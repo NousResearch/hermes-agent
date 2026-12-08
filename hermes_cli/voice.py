@@ -595,8 +595,8 @@ def _speak_whole_file(text: str) -> None:
     # Shared cleaner (markdown, emoji, ⋗ blocks, verifier footer, units); the TTS tool owns
     # provider request limits and long-form chunking.
     try:
-        from speech.synthesis.text_normalize import prepare_spoken_text
-        tts_text = prepare_spoken_text(text, max_chars=None)
+        from speech.synthesis.text_normalize import _strip_markdown_for_tts
+        tts_text = _strip_markdown_for_tts(text)
     except Exception:
         tts_text = text
         for pattern, repl in _LEGACY_TTS_STRIP:

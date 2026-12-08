@@ -318,7 +318,24 @@ export class IncrementalSpeechSentenceBuffer {
   }
 }
 
-export function sanitizeTextForSpeech(text: string): string {
+export interface SpeechPreprocessingOptions {
+  prune_identifiers?: boolean
+}
+
+function stripSpeechEmphasis(text: string, preserveIdentifiers: boolean): string {
+  if (!preserveIdentifiers) {
+    return text.replace(/[*_~>#]/g, '')
+  }
+
+  // Keep literal underscores and home-directory prefixes in technical tokens.
+  return text
+    .replace(/(?<![\p{L}\p{N}_])__(?=\S)(.+?)(?<=\S)__(?![\p{L}\p{N}_]|\.[\p{L}\p{N}_])/gu, '$1')
+    .replace(/(?<![\p{L}\p{N}_])_(?=[^_\s])(.+?)(?<=\S)_(?![\p{L}\p{N}_])/gu, '$1')
+    .replace(/~~(.+?)~~/g, '$1')
+    .replace(/[*>#]/g, '')
+}
+
+export function sanitizeTextForSpeech(text: string, options?: SpeechPreprocessingOptions): string {
   // Tables first: their right-align marker is a trailing colon (":-"), and
   // closing colons before the table detector runs would mangle it.
   const withoutTables = summarizeMarkdownTables(String(text))
@@ -334,20 +351,18 @@ export function sanitizeTextForSpeech(text: string): string {
   // run AFTER code fences/inline code/links are consumed so their contents
   // are not double-processed, and AFTER URLs/MEDIA: tokens, which own
   // themselves.
-  const withoutIdentifiers = pruneIdentifierTokens(
-    normalizeLineBreaks(pre)
-      .replace(FENCED_CODE_RE, '')
-      .replace(THINKING_PREFIX_RE, ' ')
-      .replace(MARKDOWN_LINK_RE, '$1')
-      .replace(INLINE_CODE_RE, '$1')
-      .replace(URL_RE, '')
-      .replace(MEDIA_PATH_RE, '')
-      .replace(EMOJI_RE, ' ')
-  )
+  const preserveIdentifiers = options?.prune_identifiers === false
+  const cleaned = normalizeLineBreaks(pre)
+    .replace(FENCED_CODE_RE, '')
+    .replace(THINKING_PREFIX_RE, ' ')
+    .replace(MARKDOWN_LINK_RE, '$1')
+    .replace(INLINE_CODE_RE, '$1')
+    .replace(URL_RE, '')
+    .replace(MEDIA_PATH_RE, '')
+    .replace(EMOJI_RE, ' ')
+  const withIdentifiers = preserveIdentifiers ? cleaned : pruneIdentifierTokens(cleaned)
 
-  return withoutIdentifiers
-    .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[*_~>#]/g, '')
+  return stripSpeechEmphasis(withIdentifiers.replace(/^#{1,6}\s+/gm, ''), preserveIdentifiers)
     .replace(/^\s*[-+*]\s+/gm, '')
     .replace(/:\s*$/, '.') // colon orphaned when its link/code was stripped
     .replace(/\s+/g, ' ')

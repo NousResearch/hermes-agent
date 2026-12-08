@@ -2989,8 +2989,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         headings/bullets flattened, units expanded). Chunking and delivery limits are the TTS tool's
         job."""
         try:
-            from speech.synthesis.text_normalize import prepare_spoken_text
-            return prepare_spoken_text(text, max_chars=None)
+            from speech.synthesis.text_normalize import _strip_markdown_for_tts
+            return _strip_markdown_for_tts(text)
         except Exception:
             # Keep auto-TTS best-effort if the normalizer ever fails.
             text = re.sub(r'<think[\s>].*?</think>', ' ', text, flags=re.DOTALL)

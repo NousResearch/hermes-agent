@@ -48,6 +48,18 @@ def _resolve():
     return resolve_client_voice_config()
 
 
+@pytest.mark.parametrize("direct", [False, True])
+def test_preprocessing_settings_are_available_to_direct_and_relay_clients(voice_home, direct):
+    from speech.voice.client_config import resolve_client_voice_config
+
+    voice_home({
+        "tts": {"provider": "openai", "preprocessing": {"prune_identifiers": False}},
+    })
+    result = resolve_client_voice_config(client_direct=direct)
+
+    assert result["tts"]["preprocessing"] == {"normalize_symbols": True, "prune_identifiers": False}
+
+
 def test_groq_stt_resolves_direct_with_config_key(voice_home):
     voice_home({
         "stt": {"provider": "groq", "groq": {"api_key": "gsk_test123"}},

@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
+from hermes_constants import get_hermes_home
 from speech.command_provider import (
     DEFAULT_COMMAND_TTS_MAX_TEXT_LENGTH,
     _get_named_provider_config,
@@ -461,6 +462,32 @@ class TestGenerateCommandTts:
 # ---------------------------------------------------------------------------
 
 class TestTextToSpeechToolWithCommandProvider:
+    @pytest.mark.parametrize(("preprocessing", "expected"), [
+        ({}, "速度 80 percent 設定を確認"),
+        ({"normalize_symbols": False}, "速度 80% 設定を確認"),
+        ({"prune_identifiers": False}, "速度 80 percent config.yaml 設定を確認"),
+        ({"normalize_symbols": False, "prune_identifiers": False},
+         "速度 80% config.yaml 設定を確認"),
+    ])
+    def test_preprocessing_config_controls_command_input(self, tmp_path, preprocessing, expected):
+        import hermes_yaml as yaml
+
+        home = get_hermes_home()
+        home.mkdir(parents=True, exist_ok=True)
+        (home / "config.yaml").write_text(yaml.safe_dump({"tts": {
+            "provider": "py-copy",
+            "providers": {"py-copy": {
+                "type": "command", "command": _python_copy_command(), "output_format": "mp3",
+            }},
+            "preprocessing": preprocessing,
+        }}), encoding="utf-8")
+
+        result = json.loads(text_to_speech_tool(
+            text="**速度** 80% `config.yaml` 設定を確認", output_path=str(tmp_path / "clip.mp3")))
+
+        assert result["success"], result
+        assert Path(result["file_path"]).read_text(encoding="utf-8") == expected
+
     def test_command_provider_dispatches_end_to_end(self, tmp_path):
         cfg = {
             "tts": {

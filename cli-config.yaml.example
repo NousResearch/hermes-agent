@@ -1726,6 +1726,9 @@ platform_toolsets:
 # tts:
 #   provider: "gemini"
 #   speed: 1.0              # global speed multiplier (provider-specific overrides this)
+#   preprocessing:
+#     normalize_symbols: true   # expand symbols and units, e.g. 80% → 80 percent
+#     prune_identifiers: true   # omit paths, filenames, and other dense identifiers
 #   # Per-platform audio upload limits. Built-in defaults: discord 10 MiB,
 #   # telegram 50 MiB, everything else 10 MiB, each with safety_ratio 0.85
 #   # (the fraction of max_file_bytes actually targeted). Override per platform:

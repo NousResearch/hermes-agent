@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Mapping
+from typing import Any, TypedDict
 
 # Sentinel appended to former heading lines so smooth_whitespace_for_tts folds the
 # heading into the sentence after it ("Weather, it will be sunny") instead of a bare
@@ -21,8 +23,10 @@ _MD_IMAGE_RE = re.compile(r"!\[([^\]]*)\]\((?:[^()]|\([^)]*\))*\)")
 _MD_INLINE_CODE_RE = re.compile(r"`([^`]+)`")
 _MD_BOLD_RE = re.compile(r"\*\*(.+?)\*\*", flags=re.DOTALL)
 _MD_UNDERSCORE_BOLD_RE = re.compile(r"__(.+?)__", flags=re.DOTALL)
+_MD_DELIMITED_UNDERSCORE_BOLD_RE = re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w|\.\w)", flags=re.DOTALL)
 _MD_ITALIC_RE = re.compile(r"(?<!\*)\*(?!\*)(.+?)(?<!\*)\*(?!\*)", flags=re.DOTALL)
 _MD_UNDERSCORE_ITALIC_RE = re.compile(r"(?<!_)_(?!_)(.+?)(?<!_)_(?!_)", flags=re.DOTALL)
+_MD_DELIMITED_UNDERSCORE_ITALIC_RE = re.compile(r"(?<!\w)_(?=[^_\s])(.+?)(?<=\S)_(?!\w)", flags=re.DOTALL)
 _MD_STRIKE_RE = re.compile(r"~~(.+?)~~", flags=re.DOTALL)
 _MD_HEADING_LINE_RE = re.compile(r"^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$", flags=re.MULTILINE)
 _MD_BLOCKQUOTE_RE = re.compile(r"^\s*>\s?", flags=re.MULTILINE)
@@ -56,7 +60,22 @@ _EMOJI_RE = re.compile(
 _VARIATION_SELECTOR_RE = re.compile("[︎️]")
 
 
-def strip_markdown_for_tts(text: str) -> str:
+class TTSPreprocessingOptions(TypedDict):
+    normalize_symbols: bool
+    prune_identifiers: bool
+
+
+def tts_preprocessing_options(tts_config: Mapping[str, Any] | None) -> TTSPreprocessingOptions:
+    """Resolve independent opt-outs from the profile's ``tts`` config."""
+    options = tts_config.get("preprocessing") if isinstance(tts_config, Mapping) else None
+    options = options if isinstance(options, Mapping) else {}
+    return {
+        "normalize_symbols": options.get("normalize_symbols") is not False,
+        "prune_identifiers": options.get("prune_identifiers") is not False,
+    }
+
+
+def strip_markdown_for_tts(text: str, *, preserve_identifiers: bool = False) -> str:
     """Strip Markdown/Telegram formatting while preserving readable words."""
     if not text:
         return ""
@@ -68,9 +87,11 @@ def strip_markdown_for_tts(text: str) -> str:
     text = _MEDIA_PATH_RE.sub(" ", text)
     text = _MD_INLINE_CODE_RE.sub(r"\1", text)
     text = _MD_BOLD_RE.sub(r"\1", text)
-    text = _MD_UNDERSCORE_BOLD_RE.sub(r"\1", text)
+    underscore_bold = _MD_DELIMITED_UNDERSCORE_BOLD_RE if preserve_identifiers else _MD_UNDERSCORE_BOLD_RE
+    text = underscore_bold.sub(r"\1", text)
     text = _MD_ITALIC_RE.sub(r"\1", text)
-    text = _MD_UNDERSCORE_ITALIC_RE.sub(r"\1", text)
+    underscore_italic = _MD_DELIMITED_UNDERSCORE_ITALIC_RE if preserve_identifiers else _MD_UNDERSCORE_ITALIC_RE
+    text = underscore_italic.sub(r"\1", text)
     text = _MD_STRIKE_RE.sub(r"\1", text)
     # Mark headings (do not just delete the marker): see _HEAD.
     text = _MD_HEADING_LINE_RE.sub(lambda m: m.group(1).rstrip() + _HEAD, text)
@@ -94,7 +115,7 @@ def _normalize_temperature_ranges(text: str) -> str:
     return text
 
 
-def normalize_symbols_for_tts(text: str) -> str:
+def normalize_symbols_for_tts(text: str, *, preserve_identifiers: bool = False) -> str:
     """Expand common symbols/shorthand into words a TTS engine reads well."""
     if not text:
         return ""
@@ -124,9 +145,9 @@ def normalize_symbols_for_tts(text: str) -> str:
     text = re.sub(r"(?<=\d)\s*%", " percent", text)
     # Operators and separators that commonly leak from formatted answers.
     text = re.sub("[•◦▪▫]", " ", text.replace("&", " and "))  # bullet glyphs
-    for symbol, word in (("→", " to "), ("⇒", " to "), ("≈", " about "), ("~", " about ")):
+    for symbol, word in (("→", " to "), ("⇒", " to "), ("≈", " about ")):
         text = text.replace(symbol, word)
-    return _EMOJI_RE.sub("", _VARIATION_SELECTOR_RE.sub("", text))
+    return re.sub(r"~(?!/)" if preserve_identifiers else "~", " about ", text)
 
 
 # --- Identifier-dense tokens (#119207) ---------------------------------------
@@ -186,7 +207,7 @@ def prune_identifier_tokens_for_tts(text: str) -> str:
         lambda m: " " if _is_dense_identifier(m.group(0)) else m.group(0), text)
 
 
-def smooth_whitespace_for_tts(text: str) -> str:
+def smooth_whitespace_for_tts(text: str, *, preserve_identifiers: bool = False) -> str:
     """Collapse visual formatting into calm spoken paragraphs. A _HEAD-marked heading folds into
     the next content line as a lead-in ("Weather, It will be sunny."); a heading with no content
     after it becomes its own sentence."""
@@ -228,11 +249,13 @@ def smooth_whitespace_for_tts(text: str) -> str:
         lines.append(line)
     flush_pending()
     text = "\n".join(lines)
+    # A leading dot can be part of a filename such as .env or a path such as ./.config.
+    punctuation = r"[,;:!?]" if preserve_identifiers else r"[,.;:!?]"
     for pattern, repl in ((r"\n{3,}", "\n\n"), (r"[ \t]{2,}", " "), (r"\s+([,.;:!?])", r"\1"),
                           # A sentence mark only gains a space when NOT glued to
                           # a word char on both sides — "user@example.com" is a
                           # single token, not "example. com".
-                          (r"(?<![A-Za-z0-9])[,.;:!?](?=[A-Za-z])", r"\g<0> "),
+                          (r"(?<![A-Za-z0-9])" + punctuation + r"(?=[A-Za-z])", r"\g<0> "),
                           (r"\.{4,}", "...")):
         text = re.sub(pattern, repl, text)
     # Single-line text ("Here is the list:") skips the per-line pause pass, so close a
@@ -262,7 +285,7 @@ def strip_nonspoken_blocks(text: str) -> str:
     return text
 
 
-def flatten_newlines_for_payload(text: str) -> str:
+def flatten_newlines_for_payload(text: str, *, preserve_identifiers: bool = False) -> str:
     """Collapse newlines into sentence breaks for single-line TTS payloads: some OpenAI-compatible
     backends (e.g. Kokoro) truncate at the first newline; smoothing already ends each line with
     punctuation, so this is safe.
@@ -271,7 +294,9 @@ def flatten_newlines_for_payload(text: str) -> str:
     """
     if not text:
         return ""
-    for pattern, repl in ((r"\n{2,}", ". "), (r"(?<=[.!?;:,])\n", " "), (r"\n", ". "), (r"\.\s*\.", "."),
+    # Leave adjacent periods intact when they can be a parent-directory component.
+    duplicate_stops = r"\.\s+\." if preserve_identifiers else r"\.\s*\."
+    for pattern, repl in ((r"\n{2,}", ". "), (r"(?<=[.!?;:,])\n", " "), (r"\n", ". "), (duplicate_stops, "."),
                           (r"[ \t]{2,}", " ")):
         text = re.sub(pattern, repl, text)
     # Single-line text ("Here is the list:") skips the per-line pause pass, so close a
@@ -280,21 +305,30 @@ def flatten_newlines_for_payload(text: str) -> str:
     return text.strip()
 
 
-def prepare_spoken_text(text: str, max_chars: int | None = 4000) -> str:
+def prepare_spoken_text(
+    text: str, max_chars: int | None = 4000, *, tts_config: Mapping[str, Any] | None = None,
+) -> str:
     """Return a TTS-friendly script from assistant text (deterministic cleanup, not a rewrite).
     Pipeline: non-spoken blocks > Markdown > symbols/units > identifier-dense tokens >
     line formatting into sentence pauses > single line (for newline-sensitive providers),
     then ``max_chars``."""
-    spoken = text
-    for step in (strip_nonspoken_blocks, strip_markdown_for_tts, normalize_symbols_for_tts,
-                 prune_identifier_tokens_for_tts,
-                 smooth_whitespace_for_tts, flatten_newlines_for_payload):
-        spoken = step(spoken)
+    options = tts_preprocessing_options(tts_config)
+    preserve_identifiers = not options["prune_identifiers"]
+    spoken = strip_markdown_for_tts(strip_nonspoken_blocks(text), preserve_identifiers=preserve_identifiers)
+    if options["normalize_symbols"]:
+        spoken = normalize_symbols_for_tts(spoken, preserve_identifiers=preserve_identifiers)
+    spoken = _EMOJI_RE.sub("", _VARIATION_SELECTOR_RE.sub("", spoken))
+    if options["prune_identifiers"]:
+        spoken = prune_identifier_tokens_for_tts(spoken)
+    spoken = smooth_whitespace_for_tts(spoken, preserve_identifiers=preserve_identifiers)
+    spoken = flatten_newlines_for_payload(spoken, preserve_identifiers=preserve_identifiers)
     if max_chars is not None and max_chars > 0 and len(spoken) > max_chars:
         spoken = spoken[:max_chars].rstrip()
     return spoken
 
 
 def _strip_markdown_for_tts(text: str) -> str:
-    """``prepare_spoken_text`` without a length cap (``tts_tool`` compatibility name)."""
-    return prepare_spoken_text(text, max_chars=None)
+    """Prepare an uncapped spoken script using the active profile's settings."""
+    from tools.tts_tool import _load_tts_config
+
+    return prepare_spoken_text(text, max_chars=None, tts_config=_load_tts_config())

@@ -202,8 +202,31 @@ describe('inspectAgentPlugin', () => {
     )
   })
 
+  it('carries a 64-character SHA-256 commit, lower-cased, so SHA-256 repos stay pinned to review', async () => {
+    const sha = 'ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789'
+    const request = answering(sha)
+
+    expect(await inspectAgentPlugin(request as never, { identifier: 'owner/repo', profile: 'research' })).toMatchObject(
+      {
+        ok: true,
+        agentName: 'demo',
+        sha: sha.toLowerCase()
+      }
+    )
+  })
+
   it('drops a commit that is not a full SHA', async () => {
-    for (const sha of ['main', 'abcdef0', null, undefined]) {
+    for (const sha of [
+      'main',
+      'abcdef0',
+      'a'.repeat(39),
+      'a'.repeat(41),
+      'a'.repeat(63),
+      'a'.repeat(65),
+      'g'.repeat(64),
+      null,
+      undefined
+    ]) {
       expect(await inspectAgentPlugin(answering(sha) as never, { identifier: 'owner/repo' })).not.toHaveProperty('sha')
     }
   })

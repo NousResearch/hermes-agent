@@ -1,6 +1,6 @@
 """Plugin packs — declarative, shareable plugin sets.
 
-Every plugin entry MUST pin an exact 40-character commit SHA in ``ref``; tags and branch names are
+Every plugin entry MUST pin an exact commit SHA (40-char SHA-1 or 64-char SHA-256) in ``ref``; tags and branch names are
 rejected with an error naming the entry.
 """
 
@@ -13,9 +13,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, List, Optional
 
+from hermes_cli.plugins_cmd_git import _EXACT_COMMIT_RE as _EXACT_SHA_RE
+
 logger = logging.getLogger(__name__)
 
-_EXACT_SHA_RE = re.compile(r"^[0-9a-fA-F]{40}$")
 # Secret-shaped keys are refused in config seeds and stripped from exports; packs declare secrets
 # via each plugin's ``requires_env``, which prompts at install time.
 _SECRET_KEY_RE = re.compile(r"(?i)(token|secret|passw(or)?d|api[_-]?key|private[_-]?key|credential|auth)")
@@ -33,7 +34,7 @@ class PackError(Exception):
 class PackPluginEntry:
     """One pinned plugin in a pack."""
 
-    ref: str                          # exact 40-char commit SHA (lowercased)
+    ref: str                          # exact commit SHA, 40 or 64 hex (lowercased)
     name: Optional[str] = None        # bare community-index name…
     repo: Optional[str] = None        # …or owner/repo shorthand / git URL
     subdir: Optional[str] = None      # path within the repo
@@ -192,8 +193,9 @@ def _parse_pack_entry(item: Any, label: str) -> PackPluginEntry:
     if not isinstance(ref, str) or not _EXACT_SHA_RE.fullmatch(ref.strip()):
         raise PackError(
             f"Pack plugin entry {label} has ref {ref!r}: refs must be "
-            "exact 40-character commit SHAs (tags and branch names are "
-            "rejected — pin the commit for reproducible installs).")
+            "exact commit SHAs (40-character SHA-1 or 64-character SHA-256; "
+            "tags and branch names are rejected — pin the commit for "
+            "reproducible installs).")
     subdir = item.get("subdir")
     if subdir is not None and (not isinstance(subdir, str) or not subdir.strip("/")):
         raise PackError(f"Pack plugin entry {label} has an invalid 'subdir'.")

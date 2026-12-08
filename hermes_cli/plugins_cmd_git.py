@@ -28,7 +28,7 @@ def _pc():
     return plugins_cmd
 
 
-_EXACT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_EXACT_COMMIT_RE = re.compile(r"^[0-9a-fA-F]{40}(?:[0-9a-fA-F]{24})?$")
 
 
 def _install_metadata_path() -> Path:
@@ -102,9 +102,11 @@ def _pin_annotation(name: str, metadata: dict) -> Optional[str]:
 
 
 def _normalize_exact_revision(ref: str) -> str:
-    """Lowercase a full 40-hex commit SHA; anything else is a PluginOperationError."""
+    """Lowercase a full 40- or 64-hex commit SHA; anything else is a PluginOperationError."""
     if not isinstance(ref, str) or not _EXACT_COMMIT_RE.fullmatch(ref):
-        raise _pc().PluginOperationError("--ref must be a full 40-character commit SHA.")
+        raise _pc().PluginOperationError(
+            "--ref must be a full commit SHA (40-character SHA-1 or 64-character SHA-256)."
+        )
     return ref.lower()
 
 
@@ -139,7 +141,7 @@ def _git_head_revision(repo: Path, git_exe: str) -> str:
 def _git_resolve_commit(repo: Path, git_exe: str, revision: str) -> str:
     """The COMMIT a revision names, peeling annotated tags.
 
-    A catalog pin is 40 hex, but that does not make it a commit: a tag object
+    A catalog pin is 40 or 64 hex, but that does not make it a commit: a tag object
     has a sha of its own, and a pin recorded as `git rev-parse <tag>` names the
     tag object, not the commit it points at. Git detaches at the commit, so
     comparing HEAD against the tag object's sha refuses a correct checkout

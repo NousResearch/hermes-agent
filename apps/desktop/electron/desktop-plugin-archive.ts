@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { unzipSync } from 'fflate'
 
-export const COMMIT_SHA = /^[0-9a-f]{40}$/
+export const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
 const SAFE_SEGMENT = /^(?!\.{1,2}$)[A-Za-z0-9._-]+$/
 // Nothing that leaves the folder or that Windows reads as a drive, stream or separator.

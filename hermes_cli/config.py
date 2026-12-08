@@ -2144,8 +2144,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
         has_user = bool(user_sig is not None and user_config)  # absent/blank -> tombstone (#165098) & EmptyConfigRead (#166276)
         _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if has_user else None
-        if not has_user:
-            expanded = EmptyConfigRead(expanded)
+        expanded = expanded if has_user else EmptyConfigRead(expanded)
         _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None:
             # The cache stores its own deepcopy so load_config() callers can mutate freely while
@@ -2264,6 +2263,7 @@ def save_config(
 
         _refuse_empty_read_overwrite(config_path, source_config, canonical_raw, normalized)
         note_first_stamp(config_path.parent, _raw_for_paths, normalized)
+        normalized = EmptyConfigRead.carry(source_config, normalized)
         atomic_config_replace(config_path, normalized, extra_content_on_create=_commented_sections_for_save(normalized))
         _mark_empty_read_saved(source_config)
         _secure_file(config_path)

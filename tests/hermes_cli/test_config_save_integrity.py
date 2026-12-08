@@ -318,3 +318,60 @@ def test_empty_read_guard_allows_first_run_multi_save_and_intentional_shrinks(tm
 
     save_config(copy.deepcopy(DEFAULT_CONFIG))
     assert not [k for k in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if k.startswith("section_")]
+
+
+def test_mirror_voice_sections_keeps_empty_read_guard(tmp_path, monkeypatch):
+    from hermes_cli import profile_provision
+    from hermes_cli.config_backend import ConfigWriteError
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("voice:\n  enabled: true\n", encoding="utf-8")
+    dst = tmp_path / "secondary"
+    dst.mkdir()
+    target, original = dst / "config.yaml", "display:\n  skin: ares\n"
+    target.write_text("", encoding="utf-8")
+    real_read = config_mod.read_user_config_raw
+
+    def restore_after_target_read(*args, **kwargs):
+        val = real_read(*args, **kwargs)
+        if config_mod.get_config_path() == target:
+            target.write_text(original, encoding="utf-8")
+        return val
+
+    monkeypatch.setattr(config_mod, "read_user_config_raw", restore_after_target_read)
+    with pytest.raises(ConfigWriteError, match="not saved"):
+        profile_provision._mirror_voice_sections(dst)
+    assert target.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize("restore_point", ["save_guard", "roundtrip_load"])
+def test_blank_read_refuses_late_return_before_writer_merge(home, monkeypatch, restore_point):
+    import utils.files as files_mod
+    from hermes_cli.config_backend import ConfigWriteError
+
+    path, original = home / "config.yaml", "display:\n  skin: ares\n"
+    _fresh_process(home, "")
+    cfg = load_config()
+    cfg.setdefault("dashboard", {})["public_url"] = "https://dash.example"
+
+    if restore_point == "save_guard":
+        real_guard = config_mod.require_readable_config_before_write
+
+        def restore(*args, **kwargs):
+            val = real_guard(*args, **kwargs)
+            path.write_text(original, encoding="utf-8")
+            return val
+
+        monkeypatch.setattr(config_mod, "require_readable_config_before_write", restore)
+    else:
+        real_rt_load = files_mod._roundtrip_load
+
+        def restore_rt(p):
+            path.write_text(original, encoding="utf-8")
+            return real_rt_load(p)
+
+        monkeypatch.setattr(files_mod, "_roundtrip_load", restore_rt)
+
+    with pytest.raises(ConfigWriteError, match="not saved"):
+        save_config(cfg)
+    assert path.read_text(encoding="utf-8") == original

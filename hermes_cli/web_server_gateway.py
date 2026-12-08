@@ -426,6 +426,7 @@ def _profile_action_environment(
             from terminal_backends.local import drop_deployment_stamps
             drop_deployment_stamps(action_env)
     else:
+        from agent.runtime_scope import bind_profile_scope
         from hermes_cli.env_loader import (
             _PROFILE_MANAGED_ENV_KEYS, _env_keys_defined_in_dotenv, get_secret_source_values,
         )
@@ -434,7 +435,14 @@ def _profile_action_environment(
         from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
 
         target_home = _resolve_profile_dir(profile)
-        action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
+        # build_subprocess_env's secret scrub resolves terminal.env_passthrough keys via
+        # get_secret(), which raises UnscopedSecretError under multiplexing without a bound
+        # profile scope (and otherwise reads the launch profile's ambient env). Bind the
+        # target profile's scope around the build; hydrate_secrets=False avoids blocking on
+        # external secret sources since the spawned `hermes -p <profile>` child loads its own
+        # .env and sources on startup.
+        with bind_profile_scope(target_home, hydrate_secrets=False):
+            action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
 
         profile_keys = set(_PROFILE_MANAGED_ENV_KEYS)
         try:

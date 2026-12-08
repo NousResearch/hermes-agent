@@ -20,6 +20,28 @@ set -eu
 HERMES_HOME="${HERMES_HOME:-/opt/data}"
 INSTALL_DIR="/opt/hermes"
 
+# --- Resolve commands only from root-owned directories ---
+# The image PATH puts /opt/data/.local/bin (the hermes user's own bin, which an
+# agent can write) ahead of /usr/bin. This hook runs as root, so a `readlink` or
+# `chown` saved there by an earlier session would run as root. Drop entries under
+# the hermes home or $HERMES_HOME (and relative ones) for this hook and its
+# children. Shell builtins only: no external command runs before PATH is clean.
+_hook_path=""
+_old_ifs=$IFS
+IFS=:
+set -f
+for _p in $PATH; do
+    case "$_p" in
+        /opt/data|/opt/data/*|"$HERMES_HOME"|"$HERMES_HOME"/*|""|[!/]*) continue ;;
+    esac
+    _hook_path="${_hook_path:+$_hook_path:}$_p"
+done
+set +f
+IFS=$_old_ifs
+PATH=${_hook_path:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
+export PATH
+unset _hook_path _old_ifs _p
+
 # Drop to hermes via s6-setuidgid, but skip it when already non-root.
 as_hermes() { [ "$(id -u)" = 0 ] || { "$@"; return; }; s6-setuidgid hermes "$@"; }
 
@@ -244,6 +266,139 @@ for sock in /var/run/docker.sock /run/docker.sock; do
     fi
     break
 done
+
+# --- Keep the hermes user's home on persistent storage (HERMES_PERSIST_DATA_DIR) ---
+# The hermes user's HOME is /opt/data (useradd -d, main-wrapper.sh, the exec
+# shim, PATH). On Docker the image's VOLUME keeps it on a volume. A host that
+# runs the image WITHOUT honouring VOLUME (e.g. as a VM root filesystem) and
+# persists only some other path loses everything saved under ~ whenever the
+# machine is replaced. Such a host sets HERMES_PERSIST_DATA_DIR to a directory
+# on its persistent disk; this block then makes /opt/data a symlink to it
+# before any service starts.
+#
+#   - Unset or empty: nothing happens.
+#   - /opt/data is a mount point (a real volume): refused, nothing changes.
+#   - Target missing: created and seeded with a copy of the image's /opt/data.
+#   - Target present: it is the saved home and wins; only files it lacks are
+#     added from the image, nothing is overwritten. The merge runs as hermes so
+#     links planted in that tree cannot redirect a root write.
+#   - The image's /opt/data is renamed to /opt/data.image-<epoch>, not deleted.
+#   - Already linked (restart of the same machine): ownership is checked only.
+#
+# Any failure logs one line and leaves /opt/data as it was; boot continues.
+# Called as `persist_data_dir || ...`, so `set -e` is off inside the function
+# and every step checks its own status.
+PERSIST_DATA_LINK=/opt/data
+persist_warn() { echo "[stage2] Warning: HERMES_PERSIST_DATA_DIR: $* — keeping $PERSIST_DATA_LINK as is" >&2; }
+persist_fix_owner() {
+    if find "$1" \( ! -user hermes -o ! -group hermes \) -print -quit 2>/dev/null | grep -q .; then
+        # -h and the default -P walk: links are re-owned, never followed.
+        chown -hR hermes:hermes "$1" 2>/dev/null || \
+            echo "[stage2] Warning: chown $1 failed (rootless container?) — continuing" >&2
+    fi
+}
+persist_data_dir() {
+    _pd_target="$1"
+    case "$_pd_target" in
+        /*) ;;
+        *) persist_warn "'$_pd_target' is not an absolute path"; return 0 ;;
+    esac
+    # A canonical spelling only: no trailing slash, no . or .. components, no
+    # symlinked component. Rules out the target resolving into /opt/data and a
+    # link swapped in at the target to aim the copy or chown elsewhere.
+    _pd_canon=$(realpath -m -- "$_pd_target" 2>/dev/null) || _pd_canon=""
+    if [ "$_pd_canon" != "$_pd_target" ]; then
+        persist_warn "'$_pd_target' is not a canonical path (symlink, '..' or trailing '/'; resolves to '${_pd_canon:-?}')"
+        return 0
+    fi
+    case "$_pd_target" in
+        "$PERSIST_DATA_LINK"|"$PERSIST_DATA_LINK"/*)
+            persist_warn "'$_pd_target' is inside $PERSIST_DATA_LINK"; return 0 ;;
+    esac
+    if [ -L "$PERSIST_DATA_LINK" ]; then
+        _pd_current=$(readlink -- "$PERSIST_DATA_LINK")
+        if [ "$_pd_current" != "$_pd_target" ]; then
+            persist_warn "$PERSIST_DATA_LINK already links to '$_pd_current', not '$_pd_target'"
+            return 0
+        fi
+        if [ ! -d "$_pd_target" ]; then
+            persist_warn "$PERSIST_DATA_LINK links to missing '$_pd_target'"
+            return 0
+        fi
+        persist_fix_owner "$_pd_target"
+        echo "[stage2] $PERSIST_DATA_LINK already links to $_pd_target"
+        return 0
+    fi
+    if [ ! -d "$PERSIST_DATA_LINK" ]; then
+        persist_warn "$PERSIST_DATA_LINK is not a directory"
+        return 0
+    fi
+    if mountpoint -q "$PERSIST_DATA_LINK" 2>/dev/null || \
+            [ "$(stat -c %d "$PERSIST_DATA_LINK" 2>/dev/null)" != "$(stat -c %d "$(dirname "$PERSIST_DATA_LINK")" 2>/dev/null)" ]; then
+        persist_warn "$PERSIST_DATA_LINK is a mount point (a real volume)"
+        return 0
+    fi
+    if ! mkdir -p -- "$(dirname "$_pd_target")" 2>/dev/null; then
+        persist_warn "cannot create the parent of '$_pd_target'"
+        return 0
+    fi
+    if [ -e "$_pd_target" ]; then
+        if [ ! -d "$_pd_target" ]; then
+            persist_warn "'$_pd_target' exists and is not a directory"
+            return 0
+        fi
+        persist_fix_owner "$_pd_target"
+        # Entry by entry, not `cp --update=none`: that skips existing files but
+        # still re-applies the image's modes and times to existing directories.
+        # find lists a directory before its contents, so a missing directory is
+        # copied whole and its entries are then skipped as present.
+        # shellcheck disable=SC2016  # expanded by the inner shell
+        as_hermes sh -c '
+            cd "$1" || exit 1
+            find . -mindepth 1 -print | {
+                rc=0
+                while IFS= read -r rel; do
+                    if [ -e "$2/$rel" ] || [ -L "$2/$rel" ]; then continue; fi
+                    cp -a -- "$rel" "$2/$rel" || rc=1
+                done
+                exit "$rc"
+            }
+        ' persist-merge "$PERSIST_DATA_LINK" "$_pd_target" 2>/dev/null || \
+            echo "[stage2] Warning: could not add every image default to $_pd_target; using it as saved" >&2
+    else
+        if ! mkdir -- "$_pd_target" 2>/dev/null || \
+                ! cp -a -- "$PERSIST_DATA_LINK"/. "$_pd_target"/ 2>/dev/null; then
+            persist_warn "could not seed '$_pd_target' from $PERSIST_DATA_LINK (it is treated as saved data next boot)"
+            return 0
+        fi
+        chown hermes:hermes "$_pd_target" 2>/dev/null || true
+        chmod --reference="$PERSIST_DATA_LINK" "$_pd_target" 2>/dev/null || true
+        persist_fix_owner "$_pd_target"
+    fi
+    _pd_aside="$PERSIST_DATA_LINK.image-$(date +%s)"
+    if ! mv -- "$PERSIST_DATA_LINK" "$_pd_aside" 2>/dev/null; then
+        persist_warn "could not move $PERSIST_DATA_LINK aside"
+        return 0
+    fi
+    if ! ln -s -- "$_pd_target" "$PERSIST_DATA_LINK" 2>/dev/null; then
+        mv -- "$_pd_aside" "$PERSIST_DATA_LINK" 2>/dev/null || \
+            echo "[stage2] ERROR: HERMES_PERSIST_DATA_DIR: could not restore $PERSIST_DATA_LINK from $_pd_aside" >&2
+        persist_warn "could not link $PERSIST_DATA_LINK to '$_pd_target'"
+        return 0
+    fi
+    echo "[stage2] $PERSIST_DATA_LINK now links to $_pd_target (image copy kept at $_pd_aside)"
+}
+if [ -n "${HERMES_PERSIST_DATA_DIR:-}" ]; then
+    persist_data_dir "$HERMES_PERSIST_DATA_DIR" || persist_warn "unexpected failure"
+    # The ownership and seeding below refuse to work through a symlinked
+    # HERMES_HOME; give them the real path when HERMES_HOME lives under the link.
+    if [ -L "$PERSIST_DATA_LINK" ]; then
+        case "$HERMES_HOME" in
+            "$PERSIST_DATA_LINK"|"$PERSIST_DATA_LINK"/*)
+                HERMES_HOME="$(readlink -- "$PERSIST_DATA_LINK")${HERMES_HOME#"$PERSIST_DATA_LINK"}" ;;
+        esac
+    fi
+fi
 
 # --- Fix ownership of data volume ---
 # When HERMES_UID is remapped or the top-level $HERMES_HOME isn't owned by

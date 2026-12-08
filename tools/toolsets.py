@@ -343,7 +343,8 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[st
         # Plugin toolset; shown as its MCP server alias when one exists.
         registry_toolset = name
         alias = _display_alias(name, aliases)
-        description = f"MCP server '{alias}' tools" if alias else f"Plugin toolset: {name}"
+        session_description = registry.get_plugin_toolset_description(name) if registry is not None else None
+        description = f"MCP server '{alias}' tools" if alias else (session_description or f"Plugin toolset: {name}")
     else:
         registry_toolset = aliases.get(name)
         if not registry_toolset:
@@ -478,9 +479,13 @@ def _display_alias(ts_name: str, aliases: dict[str, str]) -> Optional[str]:
 
 
 def _plugin_display_names() -> list[str]:
-    """Plugin toolset names, shown under their first non-static alias when one exists."""
+    """List generally available plugin toolsets under their first non-static alias."""
     aliases = _get_registry_toolset_aliases()
-    return [_display_alias(n, aliases) or n for n in _get_plugin_toolset_names()]
+    registry = _registry()
+    return [
+        _display_alias(name, aliases) or name for name in _get_plugin_toolset_names()
+        if registry is None or registry.get_plugin_toolset_description(name) is None
+    ]
 
 
 def get_all_toolsets() -> dict[str, dict[str, Any]]:

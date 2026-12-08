@@ -1543,7 +1543,7 @@ def get_plugin_toolset_default_platforms() -> dict[str, frozenset[str]]:
     scoped: dict[str, set[str]] = {}
     everywhere: set[str] = set()
     for tool_name in list(manager._plugin_tool_names):
-        if (entry := registry.get_entry(tool_name)) is None:
+        if (entry := registry.get_entry(tool_name)) is None or entry.owner_session_key is not None:
             continue
         if platforms := entry.default_platforms:
             scoped.setdefault(entry.toolset, set()).update(platforms)
@@ -1570,7 +1570,7 @@ def get_plugin_toolsets() -> list[tuple]:
         # A toolset that tools/toolsets.py declares stays a core toolset when a plugin adds a tool to it,
         # the rule tools.toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
         # be turned on for every platform (tools_config._enabled_plugin_toolsets).
-        if entry and entry.toolset not in TOOLSETS:
+        if entry and entry.owner_session_key is None and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
     for loaded in list(manager._plugins.values()):

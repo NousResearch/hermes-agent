@@ -2028,13 +2028,13 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
             error_type="plugin_block", error_message=block_message, middleware_trace=_tool_middleware_trace,
         )
         return result
-    if not pre_tool_block_checked:
-        emit_on_tool_start(agent, function_name=function_name, function_args=function_args,
-                           effective_task_id=effective_task_id, tool_call_id=tool_call_id,
-                           middleware_trace=_tool_middleware_trace)
     tool_start_time = time.monotonic()
     inline_executor = resolve_invoke_tool_executor(agent, function_name)
     if inline_executor is not None:
+        if not pre_tool_block_checked:
+            emit_on_tool_start(agent, function_name=function_name, function_args=function_args,
+                               effective_task_id=effective_task_id, tool_call_id=tool_call_id,
+                               middleware_trace=_tool_middleware_trace)
         inline_ctx = InlineToolContext(effective_task_id=effective_task_id, tool_call_id=tool_call_id, messages=messages)
 
         def _execute(next_args: dict) -> Any:

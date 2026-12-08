@@ -68,7 +68,8 @@ def llama_swap_context(client, server_url: str, model: str) -> Optional[int]:
     """Runtime n_ctx of *model* behind llama-swap: the typed probe for a server detection left
     unidentified, because llama-swap 404s the bare /props detection probes and serves only
     ``/props?model=<id>`` (#165607). ``GET /running`` identifies it and never
-    loads a model; /props is read only when the model (or the model an alias names) is ``ready``, so the
+    loads a model; /props is read only when the model (or the model an alias or an active-profile pin
+    names) is ``ready``, so the
     probe cannot start one even on llama-swap releases that ignore ``autoload=false``."""
     import httpx
 
@@ -81,7 +82,8 @@ def llama_swap_context(client, server_url: str, model: str) -> Optional[int]:
         running = _json_object(resp).get("running")
         states = {str(e.get("model")): e.get("state") for e in running if isinstance(e, dict) and e.get("model")} \
             if isinstance(running, list) else {}
-        model_id = model if model in states else _llama_swap_alias_target(client, server_url, model)
+        name = model if model in states else (_llama_swap_pin_target(client, server_url, model) or model)
+        model_id = name if name in states else _llama_swap_alias_target(client, server_url, name)
         if not model_id or states.get(model_id) != "ready":
             return None
         resp = client.get(f"{server_url}/props?model={quote(model)}&autoload=false")
@@ -102,4 +104,20 @@ def _llama_swap_alias_target(client, server_url: str, alias: str) -> Optional[st
         aliases = swap.get("aliases") if isinstance(swap, dict) else None
         if isinstance(aliases, list) and alias in aliases and entry.get("id"):
             return str(entry["id"])
+    return None
+
+
+def _llama_swap_pin_target(client, server_url: str, pin: str) -> Optional[str]:
+    """The model the active profile pins *pin* to (GET /api/profiles), or None. A pin such as ``main``
+    is listed in /v1/models as its own entry with no target, and llama-swap rewrites it per request."""
+    resp = client.get(f"{server_url}/api/profiles")
+    if resp.status_code != 200:
+        return None
+    body = _json_object(resp)
+    profiles = body.get("profiles")
+    for profile in profiles if isinstance(profiles, list) else []:
+        if isinstance(profile, dict) and body.get("active") and profile.get("id") == body["active"]:
+            pins = profile.get("pins")
+            target = pins.get(pin) if isinstance(pins, dict) else None
+            return target if isinstance(target, str) and target else None
     return None

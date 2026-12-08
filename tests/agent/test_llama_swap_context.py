@@ -17,7 +17,7 @@ from agent import model_metadata
 N_CTX = 500_224
 
 
-def _server(running, models=(), props_ok=True):
+def _server(running, models=(), props_ok=True, profiles=None):
     """A llama-swap-shaped server; returns (transport, requested paths)."""
     seen: list[str] = []
 
@@ -26,6 +26,8 @@ def _server(running, models=(), props_ok=True):
         seen.append(path)
         if path == "/running":
             return httpx.Response(200, json={"running": list(running)})
+        if path == "/api/profiles" and profiles is not None:
+            return httpx.Response(200, json=profiles)
         if path in ("/v1/models", "/models"):
             return httpx.Response(200, json={"object": "list", "data": list(models)})
         if path.startswith("/props?model=") and props_ok:
@@ -61,6 +63,43 @@ def test_an_alias_is_resolved_through_the_model_list(resolver):
     transport, seen = _server(running=[{"model": "qwen4-35b", "state": "ready"}], models=models)
     assert resolver(transport) == N_CTX
     assert "/props?model=main&autoload=false" in seen
+
+
+def _profiles(active, pins):
+    """GET /api/profiles as llama-swap returns it, with one profile ``coding``."""
+    return {"active": active, "profiles": [{"id": "coding", "description": "", "pins": pins}]}
+
+
+def test_an_active_profile_pin_is_resolved(resolver):
+    # The reporter's case: "main" is a profile pin, listed in /v1/models with no target.
+    models = [{"id": "main", "object": "model", "meta": {"llamaswap": {"type": "profile"}}}]
+    transport, seen = _server(running=[{"model": "qwen4-35b", "state": "ready"}], models=models,
+                              profiles=_profiles("coding", {"main": "qwen4-35b"}))
+    assert resolver(transport) == N_CTX
+    assert "/props?model=main&autoload=false" in seen
+
+
+def test_a_pin_to_an_alias_is_resolved(resolver):
+    models = [{"id": "qwen4-35b", "meta": {"llamaswap": {"type": "model", "aliases": ["fast"]}}}]
+    transport, _ = _server(running=[{"model": "qwen4-35b", "state": "ready"}], models=models,
+                           profiles=_profiles("coding", {"main": "fast"}))
+    assert resolver(transport) == N_CTX
+
+
+@pytest.mark.parametrize(
+    "running,profiles",
+    [
+        ([{"model": "other", "state": "ready"}], _profiles("coding", {"main": "qwen4-35b"})),  # target not loaded
+        ([{"model": "qwen4-35b", "state": "starting"}], _profiles("coding", {"main": "qwen4-35b"})),
+        ([{"model": "qwen4-35b", "state": "ready"}], _profiles(None, {"main": "qwen4-35b"})),  # no active profile
+        ([{"model": "qwen4-35b", "state": "ready"}], _profiles("coding", {"main": ""})),  # pin disabled
+        ([{"model": "qwen4-35b", "state": "ready"}], {"active": "coding", "profiles": "oops"}),
+    ],
+)
+def test_a_pin_is_only_read_when_its_target_is_loaded(resolver, running, profiles):
+    transport, seen = _server(running=running, profiles=profiles)
+    assert resolver(transport) is None
+    assert not any(p.startswith("/props?") for p in seen)
 
 
 @pytest.mark.parametrize("running", [[], [{"model": "main", "state": "starting"}], [{"model": "other", "state": "ready"}]])

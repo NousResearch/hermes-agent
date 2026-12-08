@@ -4,7 +4,7 @@ import { useEffect, useRef } from 'react'
 import { resumeAccountConnect } from '@/app/capabilities/connectors/data/deep-link'
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { commandFocusedPreview } from '@/app/chat/right-rail/preview-nav'
-import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope } from '@/app/open-session'
+import { mainChatOccupied, openSession, type OpenSessionWorkspaceScope, promoteSessionToMain } from '@/app/open-session'
 import { commandFocusedTerminal, wordEraseFocusedTerminal } from '@/app/right-sidebar/terminal/terminal-context-menu'
 import { openConnectionDoneLink } from '@/components/assistant-ui/connector-tool'
 import { $diskPluginsScanPending } from '@/contrib/runtime-loader'
@@ -862,7 +862,7 @@ export function useDesktopIntegrations({
         return
       }
 
-      void closeActiveTab(id => navigate(sessionRoute(id)))
+      void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner))
     })
 
     return () => unsubscribe?.()

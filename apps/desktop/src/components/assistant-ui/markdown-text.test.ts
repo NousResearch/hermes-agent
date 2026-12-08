@@ -222,10 +222,11 @@ describe('preprocessMarkdown', () => {
       const output = preprocessMarkdown(input)
       const elapsedMs = performance.now() - start
 
-      // 250ms fit a quiet runner; shared CI runners measure 260-290ms for the
-      // same linear scans, so the redos guard uses 400ms (still far below the
-      // multi-second blow-up a quadratic regression would show).
-      expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(400)
+      // 500ms (fork-calibrated; upstream uses 250ms): this fork's PR runners measure
+      // 340-410ms for the multiline case vs ~120ms locally. A quadratic regression
+      // (the failure this guards, 74fcc37) blows past either budget by orders of
+      // magnitude, so the guard keeps its teeth.
+      expect(elapsedMs, `${label}: ${elapsedMs.toFixed(1)}ms`).toBeLessThan(500)
 
       if (input.endsWith('file:///tmp/ok.png)')) {
         expect(output).toContain('(#media-image:file%3A%2F%2F%2Ftmp%2Fok.png)')

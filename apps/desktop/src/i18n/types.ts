@@ -474,6 +474,10 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       disabledMessage: (name: string) => string
       disableFailed: (name: string) => string
     }
+    configIssues: {
+      title: string
+      message: (count: number) => string
+    }
     errors: {
       elevenLabsNeedsKey: string
       elevenLabsRejectedKey: string
@@ -644,6 +648,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       keybinds: string
       keysTools: string
       keysSettings: string
+      keysCustom: string
       mcp: string
       archivedChats: string
       sessions: string
@@ -768,6 +773,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       optional: string
       createdOn: (date: string) => string
       deleteAction: string
+      editAction: string
+      editTitle: string
+      editDescription: string
+      editConfirm: string
+      saving: string
+      updated: string
+      keepSecretPlaceholder: string
+      editUnsupported: string
       otpField: string
       otpPlaceholder: string
       otpHint: string
@@ -1294,6 +1307,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       loading: string
       failedLoad: string
       empty: string
+      customTitle: string
+      customHint: string
+      addCustomKey: string
+      customKeyName: string
+      customKeyNamePlaceholder: string
+      customKeyExists: string
+      invalidKeyName: string
+      add: string
     }
     search: {
       placeholder: string
@@ -4002,6 +4023,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionNote: string
     simple: { label: string; description: string }
     advanced: { label: string; description: string }
+    actions: {
+      switchToAdvanced: string
+      switchToSimple: string
+      currentlySimple: string
+      currentlyAdvanced: string
+    }
   }
 
   zones: {
@@ -4108,6 +4135,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Greyed notice on a safety-refused turn kept for display, used when the
        *  backend sent none in display_metadata.content_refused.notice. */
       contentRefusedNotice: string
+      /** The failed-turn notice, split so the locale's retry phrase can render
+       *  as an inline button without changing the sentence around it. */
+      failedTurnRetry: {
+        before: string
+        action: string
+        after: string
+      }
       /** Layer titles for the structured error card (agent/error_surface.py).
        *  `generic` is the fallback when the backend sent no descriptor. */
       errorLayers: {

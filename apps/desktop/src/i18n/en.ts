@@ -438,6 +438,10 @@ export const en: Translations = {
       disabledMessage: name => `${name} MCP disabled. Re-enable it any time from Capabilities → MCP.`,
       disableFailed: name => `Could not disable ${name} MCP.`
     },
+    configIssues: {
+      title: 'Problems in config.yaml',
+      message: count => `Hermes found ${count} problem${count === 1 ? '' : 's'} in config.yaml. Those settings may be ignored until they are fixed.`
+    },
     errors: {
       elevenLabsNeedsKey: 'Voice input needs an ElevenLabs key. Add one in Settings → Keys.',
       elevenLabsRejectedKey: "ElevenLabs didn't accept your API key. Update it in Settings → Keys, then try again.",
@@ -790,6 +794,7 @@ export const en: Translations = {
       keybinds: 'Keyboard Shortcuts',
       keysTools: 'Tools',
       keysSettings: 'Settings',
+      keysCustom: 'Custom',
       mcp: 'MCP',
       archivedChats: 'Archived Chats',
       sessions: 'Sessions',
@@ -927,6 +932,15 @@ export const en: Translations = {
       optional: '(optional)',
       createdOn: date => `Added ${date}`,
       deleteAction: 'Remove saved item',
+      editAction: 'Edit saved item',
+      editTitle: 'Edit saved item',
+      editDescription: 'Saved secrets are never shown again. Leave a secret field blank to keep its saved value.',
+      editConfirm: 'Save changes',
+      saving: 'Saving…',
+      updated: 'Saved item updated',
+      keepSecretPlaceholder: 'Leave blank to keep',
+      editUnsupported:
+        'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',
       otpPlaceholder: 'Base32 secret or otpauth:// link',
       otpHint:
@@ -1531,7 +1545,16 @@ export const en: Translations = {
     keys: {
       loading: 'Loading API keys and credentials...',
       failedLoad: 'API keys failed to load',
-      empty: 'Nothing configured in this category yet.'
+      empty: 'Nothing configured in this category yet.',
+      customTitle: 'Custom Keys',
+      customHint:
+        'Environment variables in .env that Hermes doesn\'t define itself. Use them for skills, scripts, MCP servers or your own tools.',
+      addCustomKey: 'Add a custom key',
+      customKeyName: 'Variable name',
+      customKeyNamePlaceholder: 'e.g. MY_SERVICE_API_KEY',
+      customKeyExists: 'A variable with this name already exists.',
+      invalidKeyName: 'Use letters, numbers and underscores only (must start with a letter or underscore).',
+      add: 'Add'
     },
     search: {
       placeholder: 'Search all settings…',
@@ -3666,7 +3689,11 @@ export const en: Translations = {
     dropFiles: 'Drop files to attach',
     dropSession: 'Drop to link this chat',
     messageHermes: 'Message Hermes',
-    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Automate something with Hermes'],
+    portalPlaceholders: [
+      agent => `Ask ${agent} anything`,
+      agent => `Give ${agent} a task`,
+      agent => `Automate something with ${agent}`
+    ],
     talkToHermes: 'Talk to Hermes',
     dictate: 'Dictate',
     cancelDictation: 'Cancel dictation',
@@ -4585,6 +4612,12 @@ export const en: Translations = {
     advanced: {
       label: 'Advanced',
       description: 'For developers. Terminal, files, diffs, statusbar and layouts, as you set them.'
+    },
+    actions: {
+      switchToAdvanced: 'Switch to Advanced mode',
+      switchToSimple: 'Switch to Simple mode',
+      currentlySimple: 'Currently Simple',
+      currentlyAdvanced: 'Currently Advanced'
     }
   },
 
@@ -4692,6 +4725,11 @@ export const en: Translations = {
       responseContinuing: 'Continuing…',
       responseStopped: 'Response stopped',
       contentRefusedNotice: "This message was refused by the model's safety filter — try a different query.",
+      failedTurnRetry: {
+        before: 'Your request was not processed. ',
+        action: 'Send it again',
+        after: ' if you still want me to carry it out.'
+      },
       ...enErrorLayers,
       errorCodes: enErrorCodes,
       errorAuthKinds: {

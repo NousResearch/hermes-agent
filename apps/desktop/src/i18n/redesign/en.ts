@@ -738,7 +738,11 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
-    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
+    portalPlaceholders: [
+      agent => `Ask ${agent} anything`,
+      agent => `Give ${agent} a task`,
+      agent => `Make a routine with ${agent}`
+    ],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
     commandDescs: {

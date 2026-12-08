@@ -186,7 +186,7 @@ class AcmeProfile(ProviderProfile):
 | `account_status` | Live status for that card; subprocess- and network-free | `None` (`auth.get_auth_status(name)`) |
 | `start_device_login` | In-app device-code sign-in: returns `{user_code, verification_url, expires_in, interval, state}` | `None` |
 | `poll_device_login` | One poll of that login: `{status, interval?, credential?, message?}` | `None` |
-| `save_device_login` | Persists the approved credential (core calls it in the session's profile scope) | `None` |
+| `save_device_login` | Persists the approved credential (core calls it in the session's agent scope) | `None` |
 | `model_setup_flow` | The provider's own `hermes model` step (credential prompt, catalog, persist) | `None` (generic flow for `auth_type`) |
 | `setup_reasoning_efforts` | Effort levels the setup picker offers for a model; `()` = no reasoning control | `None` (generic ladder) |
 | `fetch_account_usage()` | `/usage` snapshot when no built-in usage fetcher owns the provider | `None` |

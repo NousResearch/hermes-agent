@@ -8,7 +8,7 @@ description: "How the messaging gateway boots, authorizes users, routes sessions
 
 The messaging gateway is the long-running process that connects Hermes to 20+ external messaging platforms through a unified architecture.
 
-## Canonical group metadata and profile discovery
+## Canonical group metadata and agent discovery {#canonical-group-metadata-and-profile-discovery}
 
 The authenticated canonical WebSocket exposes `groups.capabilities`, `groups.list`,
 `groups.state`, and `groups.log` with `session:read`; `groups.create`,
@@ -22,7 +22,7 @@ hosted-room driver still uses legacy TUI session handlers; the canonical surface
 therefore reports `driver: false` and does not advertise send, retry, approval,
 or peer-grant operations. It never imports that driver to execute a group turn.
 
-`profiles.list` requires `session:read` and returns the authenticated profile
+`profiles.list` requires `session:read` and returns the authenticated agent
 first, with its display metadata and avatar presence, then the served siblings and
 hosted-room destinations as discovery metadata. `include_sessions` defaults to
 true: `canonical_session` resolves the exact `Bot Chat` title, not the most recent
@@ -32,10 +32,10 @@ minted `local-*` chats, and pre-upgrade chats adopted under their durable bindin
 (they keep their old id). A sibling's row carries the same fields only when this
 connection already routes session verbs to it (a host-scoped grant: the Desktop's
 shared socket, the dashboard), read from that sibling's own authority with this
-connection's subject and capabilities. A profile-bound ticket gets metadata alone,
+connection's subject and capabilities. An agent-bound ticket gets metadata alone,
 and so does a sibling that is retiring, listed under a name that routes elsewhere,
 or whose store doesn't answer; a sibling still starting is not listed yet. Rows are
-reused while a profile's store has not moved. Discovery does not create, restore,
+reused while an agent's store has not moved. Discovery does not create, restore,
 or unarchive sessions, open a database handle of its own or reopen one an unserve
 closed, or run inference.
 
@@ -43,7 +43,7 @@ closed, or run inference.
 
 Desktop and Ink use authenticated `session.control.read`, `process.list`,
 `subagent.list`, and `subagent.tail` with `session_id`. They require
-`session:read` and the owning profile/session identity. These polls never restore
+`session:read` and the owning agent/session identity. These polls never restore
 a cold session: use `session.resume` first. A retired route binding returns
 `stale_generation` rather than exposing its replacement conversation.
 
@@ -103,7 +103,7 @@ on the old one); the operator can alternatively resolve the unknown row from Des
 ## Shared authority prompt attachments
 
 `prompt.submit` accepts an optional `attachments: [{path, mime}]` list beside `text`.
-The client stages image bytes in the profile image cache (`cache/images/` under the
+The client stages image bytes in the agent image cache (`cache/images/` under the
 served `HERMES_HOME`, the same place messaging adapters stage downloads); paths must be
 regular files directly in that directory, `mime` must be an image type
 (`image/png`, `image/jpeg`, `image/gif`, `image/webp`), at most 10 per submission, each
@@ -122,7 +122,7 @@ Ink and Desktop still attach through the legacy `image.attach`/`file.attach` RPC
 Ordinary gateway startup recovers accepted native inputs after adapter connection,
 route publication, and the startup restore gate. Only never-started queued work is
 eligible. Recovery uses the current routing index and connected adapter, rechecks
-sender authorization and the retained connector/profile binding, and leaves rows
+sender authorization and the retained connector/agent binding, and leaves rows
 queued when a route, transport, or authorization is unavailable. Restoring that
 configuration permits recovery on a later startup.
 
@@ -131,11 +131,11 @@ its followers do not automatically run. Legacy synthetic restart turns are exclu
 from sessions with canonical admission history, so they cannot race the durable
 queue or bypass an unknown pause. Completed inputs are not reinferred on restart.
 Under `gateway.multiplex_profiles` the bootstrap builds one session authority per
-served profile home (the default plus every directory under `profiles/`), each bound
-to that home's `state.db` and entered under that profile's runtime scope. Every
+served agent home (the default plus every directory under `profiles/`), each bound
+to that home's `state.db` and entered under that agent's runtime scope. Every
 admission path (bot message, `/p/<profile>/` API and webhook, cron fire, kanban
 dispatch, native CLI/Desktop/ACP attach) resolves its authority from the routed
-profile's home, so recovery, FIFO order and exactly-once settlement hold per profile
+agent's home, so recovery, FIFO order and exactly-once settlement hold per agent
 and a secondary's rows never land in the default's ledger. A served secondary's
 clients discover the multiplexer through the default home's descriptor
 (`served_profiles`) and attach to its control socket with their own `profile_id`
@@ -146,7 +146,7 @@ clients discover the multiplexer through the default home's descriptor
 Authenticated local sessions accept `slash.exec({session_id, command})` and
 `command.dispatch({session_id, name, arg})`. Both use the existing command registry
 and gateway handlers, without a legacy slash worker or second execution runtime.
-An optional `profile` selector must match the owning daemon's profile. Caller source
+An optional `profile` selector must match the owning daemon's agent. Caller source
 and routing overrides are rejected; another authenticated actor cannot operate the
 session.
 
@@ -156,7 +156,7 @@ and retains the existing busy rejection. Registry aliases work. Handler results 
 `{type: "exec", output}`.
 
 Skill names and configured quick-command aliases to supported commands or skills
-are resolved in the owner's profile. Skill resolution requires `session:submit` and
+are resolved in the owner's agent. Skill resolution requires `session:submit` and
 returns `{type: "skill", name, message, display}`. Desktop/Ink send the expanded
 message through their normal identified `prompt.submit`; resolution is not an
 admission ACK. The authority's durable FIFO owns retries and execution, and skill
@@ -175,7 +175,7 @@ RPCs remain separate. Catalog discovery is broader than this reviewed execution 
 `config.get({session_id, key: "busy"})` projects the session's frozen busy-input
 preference. `config.set({session_id, key: "busy", value})` accepts `interrupt`,
 `steer`, or `queue` and changes only that live session's preference, shared by its
-viewers until owner restart. Neither operation changes profile settings or the
+viewers until owner restart. Neither operation changes agent settings or the
 cached agent/system prompt. Other config keys are not handled by this adapter.
 
 `session.steer` and `session.redirect` require `session_id`, `text`, and the current
@@ -194,7 +194,7 @@ queue submission and Stop remain separate controls.
 
 Authenticated local clients can call `setup.status` and `setup.runtime_check` before
 creating a session. Both require `session:create` and run against the daemon's owned
-profile; a selector for another profile is rejected. Runtime readiness reuses the
+agent; a selector for another agent is rejected. Runtime readiness reuses the
 existing provider resolver off the event loop and does not create a legacy session
 runtime. Missing provider credentials remain a failed readiness result, not a bypass
 of onboarding.
@@ -239,7 +239,7 @@ and compression operations use the same receipt boundary. `branch` accepts an op
 answering an assistant boundary come with it); without it the whole active transcript is
 copied. A request disconnect
 does not cancel its owner-held mutation: the commit, live projection and queue
-wakeup finish together, and profile retirement joins that work before releasing
+wakeup finish together, and agent retirement joins that work before releasing
 the store. An exact old receipt cannot evict a newer running agent.
 
 Canonical wire models live in `tui_gateway/contracts/canonical*.py` and generate
@@ -290,7 +290,7 @@ main process. Never place it in a URL, cookie, public descriptor, renderer confi
 or log, and never obtain a dashboard token by scraping the public page.
 
 The existing HTTP authentication seam redeems the grant only for the matching
-ready daemon and primary profile. It requires an actual loopback socket peer,
+ready daemon and primary agent. It requires an actual loopback socket peer,
 captured before trusted-proxy rewriting, and **no Origin header at all** (even an
 empty Origin is refused). An invalid, duplicate, expired, replayed, or wrong-purpose
 header returns 401 without falling back to a supplied static token or OAuth cookie.
@@ -307,26 +307,26 @@ already running as the same OS user.
 A native grant does not retarget the daemon through a URL or JSON `profile` selector:
 each supplied selector must resolve to the served primary home. The existing
 config `current`/empty/default-name contracts are preserved rather than treating
-`default` as an alias for any arbitrary launch home. Cross-profile targets return
+`default` as an alias for any arbitrary launch home. Cross-agent targets return
 403 `profile_scope_mismatch`, including conflicting duplicate query selectors.
 `GET /api/profiles` and `GET /api/profiles/active` retain their discovery metadata
-contracts; discovery does not confer another profile's data authority. Aggregate
-session/sidebar routes require an explicit own-profile selector, and cron job routes
-require an explicit own-profile query. All-profile project/transcript aggregation,
-profile creation/import/activation, and profile rename/delete are not granted by
-this primary-profile credential. Native clients must not rewrite `all` to `current`
-or borrow the primary grant to hide a cross-profile failure.
+contracts; discovery does not confer another agent's data authority. Aggregate
+session/sidebar routes require an explicit own-agent selector, and cron job routes
+require an explicit own-agent query. All-agent project/transcript aggregation,
+agent creation/import/activation, and agent rename/delete are not granted by
+this primary-agent credential. Native clients must not rewrite `all` to `current`
+or borrow the primary grant to hide a cross-agent failure.
 
-Creating a profile from native Desktop uses a separate, same-user
+Creating an agent from native Desktop uses a separate, same-user
 `purpose: "native-profile-create"` grant carrying only `profiles:create`. It is
-accepted exclusively by `POST /api/profiles`; it does not authorize profile reads,
+accepted exclusively by `POST /api/profiles`; it does not authorize agent reads,
 import, activation, rename, deletion, or WebSocket access. The existing create
 handler validates the name and clone options. Optional `soul` content is written
-inside the staged profile before publication, so creation does not need a follow-up
-write or a running new-profile gateway; `soul_set` confirms it was applied. Older
-remote backends retain the separate, explicitly profile-scoped SOUL update.
+inside the staged agent before publication, so creation does not need a follow-up
+write or a running new-agent gateway; `soul_set` confirms it was applied. Older
+remote backends retain the separate, explicitly agent-scoped SOUL update.
 Desktop mints this grant per create
-request, never sends it to the renderer, and still uses ordinary profile-bound
+request, never sends it to the renderer, and still uses ordinary agent-bound
 grants for subsequent requests. The same expiry, one-use, daemon, socket-peer and
 Origin checks apply. Ordinary `native-http` grants still receive 403 on creation.
 
@@ -338,8 +338,8 @@ or platform-specific Windows/macOS bootstrap validation.
 ## Frozen local launch credentials
 
 Local `session.create` receipts retain the launch policy, not plaintext API keys.
-Inline credentials in the profile config are borrowed from that existing private
-source after restart: the canonical profile home, credential path, value fingerprint,
+Inline credentials in the agent config are borrowed from that existing private
+source after restart: the canonical agent home, credential path, value fingerprint,
 and frozen policy identity must match. Provider endpoints and request settings still
 come from the frozen policy, not the current config. Missing or changed credentials
 fail closed rather than selecting a different key. No second secret store is created.
@@ -367,7 +367,7 @@ including top-level one-shot launches. It does not become a process-wide option.
 | `gateway/channel_directory.py` | Maps chat IDs to human-readable names for cron delivery |
 | `gateway/hooks.py` | Hook discovery, loading, and lifecycle event dispatch |
 | `gateway/mirror.py` | Cross-session message mirroring for `send_message` |
-| `gateway/status.py` | Token lock management for profile-scoped gateway instances |
+| `gateway/status.py` | Token lock management for agent-scoped gateway instances |
 | `gateway/platform_registry.py` | Adapter registry, factories, and deferred (lazy) loaders for bundled platform plugins |
 | `plugins/platforms/<name>/` | Bundled messaging adapters (most platforms: `adapter.py` + `plugin.yaml`) |
 | `gateway/platforms/` | Shared `base.py` plus legacy/direct adapters (Signal, API server, webhooks, …) |
@@ -387,7 +387,7 @@ Hermes-Setup and Desktop onboarding show the same choice as a switch that is on 
 work without opening the app. If this is off, open Hermes after you log in to use them. You can
 change this anytime in Settings → System → Startup."
 
-The profile's `gateway.service_install_choice` stores `null`, `install`, or `decline`.
+The agent's `gateway.service_install_choice` stores `null`, `install`, or `decline`.
 Whichever surface asks first (CLI setup, the installers, Hermes-Setup, Desktop onboarding)
 records the answer, and later surfaces respect it, or an already installed service, without
 asking again. Declining records `decline` without creating, enabling, or removing a service.
@@ -413,7 +413,7 @@ The installers carry an explicit choice that needs no terminal:
 
 Hermes-Setup passes the first or second flag from its checkbox.
 
-Machine interface for Desktop and installers (the `--profile` flag selects the profile):
+Machine interface for Desktop and installers (the `--profile` flag selects the agent):
 
 - `hermes gateway service-status --json` prints one JSON line,
   `{"available", "backend", "installed", "choice", "managed", "reason"}`, and never starts or
@@ -434,7 +434,7 @@ ordinary calls never reinstall a missing service based only on stored preference
 
 ## `hermes gateway ensure`
 
-Clients (Desktop, `hermes chat`, the TUI) discover or start the profile's session
+Clients (Desktop, `hermes chat`, the TUI) discover or start the agent's session
 runtime with `hermes gateway ensure --json --timeout 60`; the summary is in the
 [CLI reference](../reference/cli-commands.md#local-runtime-discovery-and-startup).
 
@@ -446,20 +446,20 @@ requested only when no service is found. This command never installs or rewrites
 service definitions, enables linger, elevates privileges, or clears update fences.
 One exception: on Windows it re-renders the gateway launcher scripts (the `.vbs` the
 Scheduled Task and the Startup entry run, and the `.cmd` beside it) when they are
-the installer's own for the home whose gateway serves the profile (the multiplexer
-root for a served profile) and the interpreter they name no longer exists, as after
+the installer's own for the home whose gateway serves the agent (the multiplexer
+root for a served agent) and the interpreter they name no longer exists, as after
 a Microsoft Store update. The task and the Startup entry themselves
 are left unchanged. Ambiguous or inaccessible ownership fails closed.
 
-Before requesting a service start, `ensure` checks its canonical profile directory
+Before requesting a service start, `ensure` checks its canonical agent directory
 and execution account, not just its unit/task name. Linux uses the manager's
 loaded command and environment (including effective drop-ins), macOS checks the
 loaded launchd job rather than assuming the on-disk plist is current, and Windows
 queries the actual task XML, principal, and installed launcher.
 
-- `profile_mismatch`: the installed service selects a different home or profile.
-  Inspect the selected service's `HERMES_HOME` and command-line profile selector;
-  use the matching profile or explicitly repair the service configuration.
+- `profile_mismatch`: the installed service selects a different home or agent.
+  Inspect the selected service's `HERMES_HOME` and command-line agent selector;
+  use the matching agent or explicitly repair the service configuration.
 - `service_account_mismatch`: the service belongs to another account. Run the
   client as that account, or explicitly configure a service for the intended user.
 - `service_identity_unverified`: the manager did not expose enough identity data,
@@ -470,16 +470,16 @@ queries the actual task XML, principal, and installed launcher.
   arbitrary shell launchers and modified Windows launcher scripts are not
   interpreted by `ensure`. Restore an explicit supported definition through an
   intentional service-management operation before retrying.
-- `profile_runs_elsewhere` (state `inaccessible`): a plugin runs this profile's
+- `profile_runs_elsewhere` (state `inaccessible`): a plugin runs this agent's
   backend somewhere other than this host and has marked it under
   `<hermes root>/profiles_run_elsewhere/<profile>.json`. `detail` names the
-  profile and the plugin. Turn it off in that plugin to run the profile here.
+  agent and the plugin. Turn it off in that plugin to run the agent here.
 
 These refusals do not start a service, rewrite configuration, or launch an
 unmanaged replacement. Standard explicitly bound default and custom-root installs
 remain eligible; a successful start request still must pass live readiness checks.
 
-On POSIX, local bootstrap checks the profile directory before it trusts the
+On POSIX, local bootstrap checks the agent directory before it trusts the
 control socket inside it. Newly reserved homes are created with mode `0700`;
 existing permissions are never changed by `ensure`. The home keeps the operator's
 mode (a symlinked `~/.hermes`, `HERMES_HOME_MODE` `0701`/`0750`, or a `0755`
@@ -496,7 +496,7 @@ Remove the extra write bit (`chmod o-w,g-w`) before retrying local attachment.
 | `0` | Compatible session runtime ready. |
 | `2` | Invalid invocation, including invalid timeout or unknown arguments. |
 | `3` | Incompatible runtime protocol or capabilities. |
-| `4` | Authorization or profile mismatch. |
+| `4` | Authorization or agent mismatch. |
 | `5` | Deadline reached; startup may still be pending. |
 | `6` | Runtime draining or update in progress. |
 | `7` | Inaccessible runtime, conflicting supervisor, or startup failure. |
@@ -515,7 +515,7 @@ setup do not install a missing service based on an imported preference. See
 ## Local control socket (public client contract)
 
 Each gateway listens on a local control socket. It is how a client on the same machine finds the
-gateway that serves its profile and gets a WebSocket ticket, without spawning Python. Three verbs
+gateway that serves its agent and gets a WebSocket ticket, without spawning Python. Three verbs
 are public: `identify` (read-only), `resolve-profile` and the public form of `session-ticket`.
 Every other verb, the `session-ticket` parameters `subject` and `scope`, and purposes other than
 `interactive` are internal to Hermes (Desktop, the dashboard, the updater) and may change.
@@ -541,7 +541,7 @@ a trailing separator is refused as invalid parameters. Symlinks in it are resolv
 | `state`, `reason_code`, `detail` | The discovery verdict: `ready`, `draining`, `starting`, `absent`, `inaccessible`, `incompatible` or `conflict`, with its bounded code and remedy |
 | `attachable` | `ready`, or a restart's after-turn wait (`draining`/`restart_wait`) |
 | `update_fenced` | An update owns the install. `hermes gateway attach --start` would not return this verdict as it is, so a client that wants to start goes through the CLI |
-| `control` | `self` (this is the profile's own socket), `host` (the multiplexer answering for a profile it may serve) or `null` (a home outside this gateway's root) |
+| `control` | `self` (this is the agent's own socket), `host` (the multiplexer answering for an agent it may serve) or `null` (a home outside this gateway's root) |
 | `message` | When not attachable: the `gateway <state>: <reason>` lines `attach --json` prints |
 | `endpoint` | `null`, or `attach --json`'s `endpoint` plus `ws_url`, `ws_protocol` and `ticket_protocol_prefix` |
 | `install_code_sha` | The commit installed on disk now. When it differs from `endpoint.code_sha`, the gateway outlived `hermes update` |
@@ -564,13 +564,13 @@ every connection and reconnect.
 | `session-ticket`: bad envelope | `PermissionError: invalid bootstrap envelope` |
 | Missing or unknown parameters, `restart_wait` other than `refuse` | `PermissionError: invalid bootstrap parameters` (an owner older than `restart_wait` answers this too: retry once without it) |
 | The owner restarted since `resolve-profile` | `PermissionError: stale runtime instance`: resolve again |
-| A profile this gateway does not serve, an unknown purpose | `PermissionError: bootstrap binding rejected` |
+| An agent this gateway does not serve, an unknown purpose | `PermissionError: bootstrap binding rejected` |
 | 1024 tickets outstanding | `PermissionError: bootstrap capacity exhausted` |
 
-**Rendezvous.** The socket node and its `gateway.sock.path` pointer are the only files in a
-profile home a client touches. They are a rendezvous, not Hermes data: read no lock, state file or
-config. Try the profile home, then, for a named profile `<root>/profiles/<name>` (name not starting
-with `.`), the root, whose multiplexer answers for the profiles it serves. For each candidate,
+**Rendezvous.** The socket node and its `gateway.sock.path` pointer are the only files in an
+agent home a client touches. They are a rendezvous, not Hermes data: read no lock, state file or
+config. Try the agent home, then, for a named agent `<root>/profiles/<name>` (name not starting
+with `.`), the root, whose multiplexer answers for the agents it serves. For each candidate,
 canonicalized like Python's `Path.resolve`:
 
 - **POSIX (Linux, macOS):** the candidate must be a directory you own that others cannot write
@@ -590,7 +590,7 @@ canonicalized like Python's `Path.resolve`:
   A client must verify that the pipe server runs as your SID before trusting its answer; a client
   that cannot (Node) uses `hermes gateway attach --json` on every connect.
 
-Ask the first candidate that answers `resolve-profile`. A `profile_mismatch` from the profile's
+Ask the first candidate that answers `resolve-profile`. A `profile_mismatch` from the agent's
 own socket means try the next candidate; otherwise that answer is the verdict, and that socket
 mints the ticket. No candidate answering means no gateway runs.
 
@@ -601,17 +601,17 @@ Linux, `getpeereid` on macOS): it mints tickets only for its own uid, and none a
 platform reports no peer credentials. On Windows the pipe has a protected DACL that grants only
 the user's SID, refuses remote clients, claims the first instance, and requires the client's token
 SID to equal the gateway's. A ticket is 256 random bits, stored only as a hash, valid for 30
-seconds, single-use, bound to the gateway instance, the profile and the purpose, and revoked when
+seconds, single-use, bound to the gateway instance, the agent and the purpose, and revoked when
 the gateway stops. It authenticates `/api/ws` only. The gateway never logs it; a client must not
 log it, the subprotocol list or the CLI's stdout, or put it in a URL. `resolve-profile` carries no
 credential and answers any peer that can connect, like `identify`. It checks the home against
 the answering gateway's root before it looks inside it: the resolved home must be the gateway's
-own home or a named profile `<root>/profiles/<name>` directly under it, so a symlink that leads
+own home or a named agent `<root>/profiles/<name>` directly under it, so a symlink that leads
 out of the root resolves outside and is refused. Only then does it follow a private overlay's
 `gateway.lock` link, and only to an owner home that passes the same check. Any other home gets
 `profile_mismatch` with `control: null`, and nothing outside the root is opened, created or
 changed (the only calls that reach outside are resolving the home's path and an in-root
-`gateway.lock` link). For a home it accepts it does what discovery does: an unserved profile's
+`gateway.lock` link). For a home it accepts it does what discovery does: an unserved agent's
 same-user lock left at mode 0644 by an older Hermes is narrowed to 0600, as
 `hermes gateway attach` does. None of this protects against code already running as your user,
 or root.
@@ -629,7 +629,7 @@ same discovery, start, recovery and verdicts.
 
 | Flag | Meaning |
 |------|---------|
-| (none) | Discover the owner that serves the active profile. Never start one. |
+| (none) | Discover the owner that serves the active agent. Never start one. |
 | `--start` | Ensure the owner, as `ensure` does (a client's first launch). |
 | `--recover` | Discover; when the owner is not ready (it crashed, ended by its idle exit, was stopped, or an older Hermes's gateway answers), ensure it. Bound how often a client uses this, as Ink does with `OWNER_RECOVERY_LIMIT`, so a crash-looping owner is not restarted without pause. |
 | `--timeout S` | Start deadline for `--start`/`--recover` (default `60`). Discovery and the ticket mint each add at most 5 seconds. `--start` and `--recover` are mutually exclusive. |
@@ -658,14 +658,14 @@ fields. Dial `url` with `protocols` as the WebSocket subprotocols, from loopback
 
 The ticket is the WebSocket's only credential. It is minted by the control socket's
 `session-ticket` verb (purpose `interactive`, scope `profile`) over the same-user socket, or the
-SID-checked named pipe on Windows; a profile served by the default multiplexer gets its ticket
-from the multiplexer's control socket. It is single-use, bound to the caller's profile and that
+SID-checked named pipe on Windows; an agent served by the default multiplexer gets its ticket
+from the multiplexer's control socket. It is single-use, bound to the caller's agent and that
 owner's `instance_id`, and expires after 30 seconds. `attach` prints it to stdout for the calling
 process only; it never logs it. Run `attach` again for each new connection and each reconnect.
 A client that speaks the control socket itself gets the same verdict and ticket without the spawn:
 see [Local control socket](#local-control-socket-public-client-contract).
 A client that reaches the host over SSH also needs HTTP tickets, and a WebSocket ticket that is
-not bound to one profile (`hermes gateway tickets`): see
+not bound to one agent (`hermes gateway tickets`): see
 [Gateway over SSH: client contract](./gateway-ssh-clients.md).
 
 Every `attach` reply from a parsed invocation, success or refusal, also carries
@@ -726,7 +726,7 @@ When a message arrives from any platform:
    - If agent is running for this session → queue message, set interrupt event
    - If `/approve`, `/deny`, `/stop` → bypass guard (dispatched inline)
 3. **GatewayRunner._handle_message()** receives the event:
-   - Resolve session key via `_session_key_for_source()` (format: `agent:{namespace}:{platform}:{chat_type}:{chat_id}`; the namespace is `main` for the default profile, `<profile>` under multiplexing — see [Multiplexed profiles](#multiplexed-profiles))
+   - Resolve session key via `_session_key_for_source()` (format: `agent:{namespace}:{platform}:{chat_type}:{chat_id}`; the namespace is `main` for the default agent, `<profile>` under multiplexing — see [Multiplexed agents](#multiplexed-profiles))
    - Check authorization (see Authorization below)
    - Check if it's a slash command → dispatch to command handler
    - Check if agent is already running → intercept commands like `/stop`, `/status`
@@ -741,9 +741,9 @@ Session keys encode the full routing context:
 agent:{namespace}:{platform}:{chat_type}:{chat_id}
 ```
 
-For example: `agent:main:telegram:private:123456789` for the default profile, or
-`agent:work:telegram:private:123456789` when the multiplexer routes that chat to profile `work`
-(`gateway/session.py::_session_key_namespace`; a profile literally named `main` is marked `main~`).
+For example: `agent:main:telegram:private:123456789` for the default agent, or
+`agent:work:telegram:private:123456789` when the multiplexer routes that chat to agent `work`
+(`gateway/session.py::_session_key_namespace`; an agent literally named `main` is marked `main~`).
 
 Thread-aware platforms (Telegram forum topics, Discord threads, Slack threads) may include thread IDs in the chat_id portion. **Never construct session keys manually** — always use `build_session_key()` from `gateway/session.py`.
 
@@ -858,7 +858,7 @@ stop, or later turn-preparation gates.
 
 ### Token Locks
 
-Adapters that connect with unique credentials call `acquire_scoped_lock()` in `connect()` and `release_scoped_lock()` in `disconnect()`. This prevents two profiles from using the same bot token simultaneously.
+Adapters that connect with unique credentials call `acquire_scoped_lock()` in `connect()` and `release_scoped_lock()` in `disconnect()`. This prevents two agents from using the same bot token simultaneously.
 
 A lock conflict is emitted as `{scope}_lock` with `retryable=True` so a **mid-run** reconnect can recover once the other holder exits. At **startup**, though, a live foreign holder is a configuration conflict: `gateway/restart.py::is_global_startup_conflict()` recognizes the `*_lock` / `lock_conflict` code families and the startup router parks the platform `fatal` instead of retry-queueing it. With nothing else connected the gateway exits `78` (`EX_CONFIG`, `gateway_state=startup_failed`) so the supervisor stops restarting it: systemd via `RestartPreventExitStatus=78`, s6 via finish→125, launchd via `KeepAlive.SuccessfulExit=false` after the stderr wrapper maps 78→0. Alongside a genuinely transient peer failure the gateway stays alive and only the peer retries.
 
@@ -890,7 +890,7 @@ Gateway hooks are Python modules that respond to lifecycle events:
 | `agent:end` | Agent finishes and returns response |
 | `command:*` | Any slash command is executed |
 
-Hooks are discovered from `<profile home>/hooks/` (user-installed; `~/.hermes/hooks/` for the default profile, one directory per served profile under multiplexing — paths resolve at call time, never at import). Each hook is a directory with a `HOOK.yaml` manifest and `handler.py`.
+Hooks are discovered from `<profile home>/hooks/` (user-installed; `~/.hermes/hooks/` for the default agent, one directory per served agent under multiplexing — paths resolve at call time, never at import). Each hook is a directory with a `HOOK.yaml` manifest and `handler.py`.
 
 ## Memory Provider Integration
 
@@ -929,9 +929,9 @@ The gateway runs as a long-lived process, managed via:
 
 - `hermes gateway start` / `hermes gateway stop` — manual control
 - `systemctl` (Linux) or `launchctl` (macOS) — service management
-- PID file at `~/.hermes/gateway.pid` — profile-scoped process tracking
+- PID file at `~/.hermes/gateway.pid` — agent-scoped process tracking
 
-**Profile-scoped vs global**: `start_gateway()` uses profile-scoped PID files. Standalone (one gateway per profile), `hermes -p x gateway stop` stops only that profile's gateway. Under multiplexing there is ONE gateway process per host, owned by whichever profile launched it (`gateway/host_rendezvous.py` publishes its PID, home and served set; `gateway/host_attach.py` is the attach/rescan/refuse decision every lifecycle verb goes through): `hermes gateway stop` on the owner takes every served profile down, and `hermes -p x gateway stop` for a served secondary refuses with exit 78 (it has no gateway of its own). A second `gateway run` for a served profile attaches and exits 0 — under a service supervisor it exits 75 (EX_TEMPFAIL) instead, so the redundant unit is RETRIED rather than parked: "someone else serves me right now" is a runtime observation that ends when that process does, and 78 (which systemd, s6 and launchd all treat as permanent) would strand the profile. ATTACH requires a live `identify` answer from the owner; a rendezvous record with nothing answering behind it proves an owner exists but never that it serves you, so it yields a transient refusal (exit 75), never an attach. An owner that answers `multiplex: False` to the rescan is another profile's *standalone* gateway, not a multiplexer that excluded you: the verb starts this profile's own gateway beside it (the one-process-per-profile topology), it does not refuse — refusing there exited 78 and parked every launchd unit but the first to claim the host lock. `hermes gateway stop --all` uses global `ps aux` scanning to kill all gateway processes (used during updates). Liveness is decided by `gateway.status.live_gateway_pid_for_home` (PID + start-time fingerprint), never bare PID existence.
+**Agent-scoped vs global**: `start_gateway()` uses agent-scoped PID files. Standalone (one gateway per agent), `hermes -p x gateway stop` stops only that agent's gateway. Under multiplexing there is ONE gateway process per host, owned by whichever agent launched it (`gateway/host_rendezvous.py` publishes its PID, home and served set; `gateway/host_attach.py` is the attach/rescan/refuse decision every lifecycle verb goes through): `hermes gateway stop` on the owner takes every served agent down, and `hermes -p x gateway stop` for a served secondary refuses with exit 78 (it has no gateway of its own). A second `gateway run` for a served agent attaches and exits 0 — under a service supervisor it exits 75 (EX_TEMPFAIL) instead, so the redundant unit is RETRIED rather than parked: "someone else serves me right now" is a runtime observation that ends when that process does, and 78 (which systemd, s6 and launchd all treat as permanent) would strand the agent. ATTACH requires a live `identify` answer from the owner; a rendezvous record with nothing answering behind it proves an owner exists but never that it serves you, so it yields a transient refusal (exit 75), never an attach. An owner that answers `multiplex: False` to the rescan is another agent's *standalone* gateway, not a multiplexer that excluded you: the verb starts this agent's own gateway beside it (the one-process-per-agent topology), it does not refuse — refusing there exited 78 and parked every launchd unit but the first to claim the host lock. `hermes gateway stop --all` uses global `ps aux` scanning to kill all gateway processes (used during updates). Liveness is decided by `gateway.status.live_gateway_pid_for_home` (PID + start-time fingerprint), never bare PID existence.
 
 ## Background process notifications
 
@@ -950,7 +950,7 @@ receipt (the agent's next turn is the report) unless the launching turn is still
 
 The idle completion watcher also drains `watch_match` / `watch_disabled`; no user follow-up is
 required. Notify-off drains these without waking. Transport failures are retried; unavailable
-durable completion owners/transports do not spend delivery attempts. Profile-namespaced process
+durable completion owners/transports do not spend delivery attempts. Agent-namespaced process
 events keep their owning adapter, including raw progress/final notices. Adapter acceptance is
 at-least-once admission, not proof that a model turn or final outbound reply completed. API-server
 async completions remain durable delivery rows, never autonomous new model turns. Require the
@@ -1004,9 +1004,9 @@ turn re-resolves the config and the credentials, and `_agent_config_signature` a
 rebuild when the route changes — so an in-place swap buys no cache warmth and an override would pin
 an expiring access token that nothing refreshes.
 
-## Multiplexed profiles
+## Multiplexed agents {#multiplexed-profiles}
 
-With `gateway.multiplex_profiles: true` one process serves the default profile plus every live directory under `profiles/` (`hermes_cli/profiles.py::profiles_to_serve(multiplex=True)`). `os.environ` and module globals hold the **launch** profile's values, so every activity for a secondary binds its scope explicitly — a profile is home + secret scope + terminal scope together:
+With `gateway.multiplex_profiles: true` one process serves the default agent plus every live directory under `profiles/` (`hermes_cli/profiles.py::profiles_to_serve(multiplex=True)`). `os.environ` and module globals hold the **launch** agent's values, so every activity for a secondary binds its scope explicitly — an agent is home + secret scope + terminal scope together:
 
 | Activity | Binding |
 |---|---|
@@ -1014,11 +1014,11 @@ With `gateway.multiplex_profiles: true` one process serves the default profile p
 | Agent release / eviction (TTL, LRU, memory pressure) | `gateway/run_agent_cache.py::_run_release_in_profile_scope` |
 | Shutdown | `gateway/run_shutdown.py::_finalize_session` |
 | Post-turn media delivery | `gateway/platforms/base.py::_media_delivery_scope` |
-| Cron tick | `cron/scheduler_provider.py::_profile_cron_scope(home)` (one ticker, profiles in sequence) |
+| Cron tick | `cron/scheduler_provider.py::_profile_cron_scope(home)` (one ticker, agents in sequence) |
 | Child processes (`hermes -p X` workers, relay turns, browser drivers) | `terminal_backends/local.py::served_profile_child_env` |
 | Background threads | `agent/memory_provider.py::spawn_context_thread` |
 
-Secret reads fail closed (`agent.secret_scope.get_secret` raises `UnscopedSecretError`) only after `set_multiplex_active(True)`, which the gateway, cron, `gateway migrate` and the Desktop/dashboard `serve` backend set. Adapter YAML never reaches `os.environ` under multiplex: `gateway/platforms/_shared.py::apply_yaml_bridge` seeds `PlatformConfig.extra` and skips the environ write under a secondary's scope; gates read through `platform_gate_env`. Shared-ingress platforms (WhatsApp bridge, Relay) run on the default profile only; a secondary that enables one is logged once and stamped into runtime status (`run_adapters.py::_note_unserved_secondary_platform`). Per-profile isolation as the user sees it: [Multi-profile gateways § What is isolated per profile](../user-guide/multi-profile-gateways.md#what-is-isolated-per-profile).
+Secret reads fail closed (`agent.secret_scope.get_secret` raises `UnscopedSecretError`) only after `set_multiplex_active(True)`, which the gateway, cron, `gateway migrate` and the Desktop/dashboard `serve` backend set. Adapter YAML never reaches `os.environ` under multiplex: `gateway/platforms/_shared.py::apply_yaml_bridge` seeds `PlatformConfig.extra` and skips the environ write under a secondary's scope; gates read through `platform_gate_env`. Shared-ingress platforms (WhatsApp bridge, Relay) run on the default agent only; a secondary that enables one is logged once and stamped into runtime status (`run_adapters.py::_note_unserved_secondary_platform`). Per-agent isolation as the user sees it: [Multi-agent gateways § What is isolated per agent](../user-guide/multi-profile-gateways.md#what-is-isolated-per-profile).
 
 ## Mid-run plugin loading
 
@@ -1027,7 +1027,7 @@ Plugins that load after the adapters connected (install/enable from the CLI, Des
 (#87770). The pieces, all in `gateway/run_plugin_rewire.py`:
 
 - **Discovery listener** — `_start_recover_previous_run` subscribes `PluginManager.on_plugin_loaded` for the
-  launch profile and `_load_secondary_profile_config` does so per served profile. The event fires from inside
+  launch agent and `_load_secondary_profile_config` does so per served agent. The event fires from inside
   `discover_and_load` (never from an RPC) for the newly loaded plugins; the callback hops onto the gateway
   loop with `call_soon_threadsafe`.
 - **Idempotent re-wire** — `BasePlatformAdapter.rewire_plugin_handlers()` re-reads

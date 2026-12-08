@@ -227,11 +227,11 @@ When you call `ctx.register_platform()`, the following integration points are ha
 | `hermes status` | Lists plugin platforms alongside built-ins, one row each, using the gateway's own configured check |
 | `hermes gateway setup` | Plugin platforms appear in setup menu |
 | `hermes tools` / `hermes skills` | Plugin platforms in per-platform config |
-| Token lock (multi-profile) | Use `acquire_scoped_lock()` in your `connect()` |
+| Token lock (multi-agent) | Use `acquire_scoped_lock()` in your `connect()` |
 | Orphaned config warning | Descriptive log when plugin is missing |
 | Service-event authorization | `trusted_inbound=True` skips user allowlists/pairing (see below) |
 | Display defaults | `display_tier` picks the built-in tool-progress/streaming tier |
-| Profile clone credential strip | `shared_env_prefixes` keeps tool-shared keys when the adapter is not in use |
+| Agent clone credential strip | `shared_env_prefixes` keeps tool-shared keys when the adapter is not in use |
 
 ### Service adapters: `trusted_inbound`, `display_tier`, `shared_env_prefixes`, `credential_exclusive`
 
@@ -243,8 +243,8 @@ is the reference consumer.
 |---|---|---|
 | `trusted_inbound` | `bool = False` | Every inbound event comes from the service the adapter authenticated to with its own credential; there is no human sender. The gateway's user allowlists and DM pairing do not apply to this platform. Home Assistant's event bus is the consumer. **Never set it for a chat platform** — it would let anyone who can message the bot drive the agent. |
 | `display_tier` | `str = ''` | One of `'high'`, `'medium'`, `'low'`, `'minimal'`: the built-in per-platform display defaults tier (tool progress, streaming, interim messages) used when the user has no `display.platforms.<name>` override. Empty keeps the generic plugin default. Home Assistant uses `'minimal'`. |
-| `shared_env_prefixes` | `tuple[str, ...] = ()` | Env prefixes the platform shares with a non-channel capability, such as the same plugin's tools (Home Assistant: `('HASS_',)`). [Profile clones](../user-guide/profiles.md) strip keys under these prefixes only when the source profile actually runs the adapter, so a profile that only uses the tools keeps its credentials. |
-| `credential_exclusive` | `bool = True` | `False` when the credential is not a single-owner bot identity, so every profile may hold the same value (a push-relay install key, where each profile's adapter delivers on its own). A multiplexed gateway then never parks a second profile's adapter over it, and `hermes profile list`, `hermes profile create --clone-channels`, `hermes gateway migrate --multiplex`, `hermes doctor` and `hermes gateway status` report no shared credential for the platform. Leave it `True` for any chat bot token. |
+| `shared_env_prefixes` | `tuple[str, ...] = ()` | Env prefixes the platform shares with a non-channel capability, such as the same plugin's tools (Home Assistant: `('HASS_',)`). [Agent clones](../user-guide/profiles.md) strip keys under these prefixes only when the source agent actually runs the adapter, so an agent that only uses the tools keeps its credentials. |
+| `credential_exclusive` | `bool = True` | `False` when the credential is not a single-owner bot identity, so every agent may hold the same value (a push-relay install key, where each agent's adapter delivers on its own). A multiplexed gateway then never parks a second agent's adapter over it, and `hermes profile list`, `hermes profile create --clone-channels`, `hermes gateway migrate --multiplex`, `hermes doctor` and `hermes gateway status` report no shared credential for the platform. Leave it `True` for any chat bot token. |
 
 ```python
 import dataclasses
@@ -351,18 +351,18 @@ The result is a fresh `SessionModelSettings` dictionary (type import:
 `from gateway.platforms.session_model import SessionModelSettings`) with exactly
 `session_key`, `model`, `provider`, and `base_url`, all strings. It is detached in both
 directions: editing it cannot change the conversation, and later model switches cannot
-change a previously returned result. An unattached adapter or rejected profile route
+change a previously returned result. An unattached adapter or rejected agent route
 returns `None`. An attached adapter with **no session** still returns configured defaults.
 
 For each setting, a nonempty in-memory session override (or, if absent, the persisted pick) wins over the channel default
-(model/provider), then the owning profile's configured model settings. Channel model and
+(model/provider), then the owning agent's configured model settings. Channel model and
 provider defaults apply independently, including provider-only overrides. The display `base_url`
 falls back independently to the global configured endpoint even when the selected provider changes;
 it can belong to a different provider. Do not present that provider/endpoint pair as routing information.
 Missing model and endpoint are `""`; missing provider is `"openrouter"`, as in Inline's existing display.
 Both a flat `model: name` and the mapping form (`default`, or legacy `model`) are supported.
 The source's existing routing identity, or the adapter's canonical routing resolver on a
-copy of the source, selects the profile; the caller's source is not modified.
+copy of the source, selects the agent; the caller's source is not modified.
 
 This is a **settings display snapshot**, not a credential or live-inference introspection API.
 It does not allocate a session or agent, load a persisted override into memory, resolve
@@ -379,7 +379,7 @@ and leaves the legacy override view and all existing model-switch behavior uncha
 
 `BasePlatformAdapter.list_session_model_picker_providers(source, *, max_models=100,
 include_moa=True)` is the synchronous catalog counterpart. It shares the display accessor's
-source canonicalization, owning-profile config scope, session > channel > config precedence,
+source canonicalization, owning-agent config scope, session > channel > config precedence,
 and persisted-pick fallback. It returns `None` without a runner or for a rejected route;
 an attached adapter with no session can still list configured providers. It does not create
 a session or agent, rehydrate an override, or change conversation settings.
@@ -387,12 +387,12 @@ a session or agent, rehydrate an override, or change conversation settings.
 Core passes the **raw effective endpoint**, current model/provider, configured `providers`,
 custom providers (the same merged view the built-in `/model` picker uses), and
 `model_catalog.excluded_providers` to its picker catalog implementation.
-The owning profile scope remains bound throughout the catalog call, including when this
+The owning agent scope remains bound throughout the catalog call, including when this
 method is invoked through `asyncio.to_thread`. Do not feed the display URL into discovery.
 Custom endpoint live probes are disabled: those probes can save discovered models to config.
 Configured and cached custom model lists still participate, including raw endpoint matching.
 Catalogs use the built-in `/model` picker's non-blocking path: remote catalogs come from the disk
-cache and stale ones refresh in the background under the owning profile. File reads and a short
+cache and stale ones refresh in the background under the owning agent. File reads and a short
 local LM Studio probe (1.5 s timeout) remain, so **run this method
 off the event loop**. `max_models` is the catalog's per-provider hint, not a hard total cap;
 curated/aggregator providers may be uncapped. `include_moa` includes the synthetic MoA row.
@@ -485,15 +485,15 @@ Target resolution is shared across all three outbound surfaces. Parser output
 is normalized first and channel-directory IDs are trusted. A plugin parser must
 explicitly accept native target syntax; unresolved strings are never passed
 through opaquely. Unknown platforms and validator failures return a diagnostic
-instead of silently attempting delivery. Plugin force-reload/profile
+instead of silently attempting delivery. Plugin force-reload/agent
 transitions unregister owned entries, so parsers and handlers cannot leak into
-the next profile.
+the next agent.
 
 ## Env-Driven Auto-Configuration
 
 Most users set up a platform by dropping env vars into `~/.hermes/.env` rather than editing `config.yaml`. The `env_enablement_fn` hook lets your plugin pick those env vars up **before** the adapter is constructed, so `hermes gateway status`, `get_connected_platforms()`, and cron delivery see the correct state without instantiating the platform SDK.
 
-Read env through `gateway.platforms._shared.get_scoped_secret` — never `os.getenv`. Under `gateway.multiplex_profiles` the process env holds the DEFAULT profile's values; a secondary profile's `.env` exists only in its secret scope, and a raw read would enable your platform for the wrong profile with the wrong credentials. `seed_extra_from_env` builds the seed dict from a `(ENV_VAR, extra_key, conv)` table through that reader.
+Read env through `gateway.platforms._shared.get_scoped_secret` — never `os.getenv`. Under `gateway.multiplex_profiles` the process env holds the DEFAULT agent's values; a secondary agent's `.env` exists only in its secret scope, and a raw read would enable your platform for the wrong agent with the wrong credentials. `seed_extra_from_env` builds the seed dict from a `(ENV_VAR, extra_key, conv)` table through that reader.
 
 ```python
 from gateway.platforms._shared import get_scoped_secret, seed_extra_from_env
@@ -975,7 +975,7 @@ When the gateway's reconnect watcher replaces a failed adapter with a new instan
 
 ### Token Locks
 
-If the adapter holds a persistent connection with a unique credential, add a scoped lock to prevent two profiles from using the same credential:
+If the adapter holds a persistent connection with a unique credential, add a scoped lock to prevent two agents from using the same credential:
 
 ```python
 from gateway.status import acquire_scoped_lock, release_scoped_lock

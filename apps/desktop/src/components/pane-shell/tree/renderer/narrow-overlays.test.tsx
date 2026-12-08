@@ -6,6 +6,7 @@ import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-st
 import { registry } from '@/contrib/registry'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $connection } from '@/store/session'
+import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
 import { $shellChoice } from '@/store/shell-variant'
 import { stubResizeObserver } from '@/test/jsdom'
 
@@ -104,6 +105,7 @@ describe('narrow overlay in native Desktop', () => {
     // Classic's native overlay; the redesign draws a sheet with a scrim on every host (below).
     $shellChoice.set(false)
     onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
     $narrowViewport.set(true)
     render(<NarrowOverlays />)
     revealPane('sessions')
@@ -371,5 +373,93 @@ describe('narrow overlay in the redesign', () => {
       window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id: 'chat-sidebar', mode: 'close' } }))
     })
     expect(globalThis.document.querySelector('[data-narrow-overlay]')).toBeNull()
+  })
+})
+
+// The drawer is the only way to reach the session list on a narrow viewport,
+// so it must get out of the way once a chat is chosen — including the case the
+// review called out: the chosen chat is already on screen (a tile, or main), so
+// $activeSessionId never changes even though the person did open a session.
+describe('narrow overlay and an explicit session open', () => {
+  beforeEach(() => {
+    _resetUserSessionOpenForTests()
+  })
+
+  afterEach(() => {
+    _resetUserSessionOpenForTests()
+  })
+
+  it('dismisses the drawer when the person opens a chat', () => {
+    asNativeDesktop()
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+
+    act(() => noteUserSessionOpen())
+
+    expect(queryByTestId('sessions-body')).toBeNull()
+  })
+
+  it('dismisses it even when the chosen chat is already on screen', () => {
+    asNativeDesktop()
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    // Nothing writes $activeSessionId in this test: the drawer must close on
+    // the open intent alone, not on the id changing underneath it.
+    revealPane('sessions')
+    act(() => noteUserSessionOpen())
+
+    expect(queryByTestId('sessions-body')).toBeNull()
+  })
+
+  it('still opens normally after a dismissal', () => {
+    asNativeDesktop()
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    revealPane('sessions')
+    act(() => noteUserSessionOpen())
+    expect(queryByTestId('sessions-body')).toBeNull()
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+
+  it('leaves a pinned Classic overlay open on session open while dismissing the Portal drawer', () => {
+    asNativeDesktop()
+    $shellChoice.set(false)
+    onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    $narrowViewport.set(true)
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+
+    act(() => noteUserSessionOpen())
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+
+  it('does not dismiss an already-revealed drawer when subscribing after a prior session open', () => {
+    asNativeDesktop()
+    noteUserSessionOpen()
+    $shellChoice.set(false)
+    onTestFinished(() => $shellChoice.set(null))
+    declareDefaultTree(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    $narrowViewport.set(true)
+    const { queryByTestId } = render(<NarrowOverlays />)
+
+    // Reveal while Classic is active, then switch to Portal so the Portal listener effect subscribes
+    // while `reveal` is already non-null and `$userSessionOpenRevision` is already > launch.
+    revealPane('sessions')
+    expect(queryByTestId('sessions-body')).toBeTruthy()
+
+    act(() => {
+      $shellChoice.set(true)
+      $narrowViewport.set(true)
+      $layoutTree.set(split('row', [group(['sessions', 'bots']), group(['workspace'])]))
+    })
+
+    expect(queryByTestId('sessions-body')).toBeTruthy()
   })
 })

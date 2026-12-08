@@ -244,6 +244,9 @@
     --ui-cyan: #4c7f8c;
     --ui-blue: #0053fd;
     --ui-purple: #9e94d5;
+    /* Classic's warning ink, read by the `ds-warning` status utility (tokens/tailwind.css) outside
+       the redesign. --ui-yellow is a chart hue, too pale for 0.7rem text on a light card. */
+    --ui-status-warning: #b45309;
     --context-usage-system: color-mix(in srgb, var(--ui-base) 55%, transparent);
     --context-usage-tools: var(--ui-purple);
     --context-usage-rules: var(--ui-green);
@@ -285,6 +288,9 @@
     --z-over-modal-content: 210;
     --z-switcher-backdrop: 219;
     --z-switcher: 220;
+    /* Windows/Linux self-drawn caption buttons (- □ ×): ALWAYS reachable, over sheets, dialogs,
+       boot/connecting, onboarding, setup, update-hold and crash surfaces alike. */
+    --z-window-controls: 1600;
     /* Boot and blocking states, in the order they can stack. */
     --z-connecting: 1200;
     --z-onboarding: 1300;
@@ -609,6 +615,7 @@
     --ui-red: #e75e78;
     --ui-green: #55a583;
     --ui-cyan: #6f9ba6;
+    --ui-status-warning: #fbbf24;
     --ui-diff-add-foreground: color-mix(in srgb, var(--ui-green) 62%, #fff);
     --ui-diff-remove-foreground: color-mix(in srgb, var(--ui-red) 62%, #fff);
 
@@ -4191,6 +4198,12 @@ html[data-hermes-desktop-host='browser'] [data-slot='sidebar-container'] {
    WebGL's device-pixel-content-box observer and xterm's pointer-to-cell mapper
    stay in 1:1 coordinate space (fontSize is scaled in JS to match UI scale). */
 html[data-hermes-desktop-host='browser'] [data-xterm-host] {
+  zoom: calc(1 / var(--browser-ui-scale, 1));
+}
+
+/* Counter-zoom noVNC's screen host and touch fallback cursor back to 1× under Webapp CSS zoom. */
+html[data-hermes-desktop-host='browser'] [data-remote-screen],
+html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
   zoom: calc(1 / var(--browser-ui-scale, 1));
 }
 

@@ -9,6 +9,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $chatTextScale, CHAT_TEXT_SCALE_PRESETS, setChatTextScale } from '@/store/chat-text-scale'
+import { recordIaAction } from '@/store/ia-metrics'
 import { $spentTipCount, $tipsEnabled, resetTips, setTipsEnabled } from '@/store/tips'
 import { $toursEnabled, setToursEnabled } from '@/store/tours'
 import { useTheme } from '@/themes/context'
@@ -17,7 +18,7 @@ import { MakeItYours } from '../discovery/make-it-yours'
 import { $artworkChoice, NO_ARTWORK, setArtworkShown } from '../redesign/artwork'
 
 import { appearanceOverviewCopy } from './appearance-overview-copy'
-import { RedesignedInterfaceToggle } from './interface-mode-settings'
+import { InterfaceModeSettings, RedesignedInterfaceToggle } from './interface-mode-settings'
 import { ListRow, RowFootnoteAction, SettingsContent, ToggleRow } from './primitives'
 import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsPageDescription } from './settings-card'
 import { SETTING_IDS, settingElementId } from './settings-manifest'
@@ -96,6 +97,9 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
 
         <SettingsGroup meta={forHost(pages.savedHere)} title={copy.reading}>
           <SettingsCard>
+            {/* Simple | Advanced sits on the overview itself: switching modes must never require
+                opening Advanced or finding Window & layout. */}
+            <InterfaceModeSettings includeShellToggle={false} />
             <RedesignedInterfaceToggle />
             <ListRow
               action={
@@ -147,7 +151,10 @@ export function AppearanceOverview({ advanced, search }: AppearanceOverviewProps
                 description={copy.artworkDescription}
                 id={settingElementId(ids.artwork)}
                 label={copy.artwork}
-                onChange={setArtworkShown}
+                onChange={shown => {
+                  setArtworkShown(shown)
+                  recordIaAction(shown ? 'ia.theme_pick.art_default' : 'ia.theme_pick.art_none')
+                }}
               />
             )}
           </SettingsCard>

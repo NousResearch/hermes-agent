@@ -963,3 +963,76 @@ def test_uninstall_decline_checks_only_targeted_scope_when_both_systemd_units_en
     assert not user_unit.exists()
     assert setup_service._systemd_unit_enabled(gateway, True) is True
     assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+
+
+@pytest.mark.platforms("linux")
+def test_install_decline_says_existing_enabled_service_stays_on(supervisor, capsys):
+    """``gateway install --decline`` when a login service is already enabled saves the decline
+    and tells the user plainly that their existing service stays on."""
+    from argparse import Namespace
+
+    _profile, _calls = supervisor
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    capsys.readouterr()
+
+    args = _parse(["gateway", "install", "--decline"], gateway._cmd_install)
+    args.func(args)
+    out = capsys.readouterr().out
+    assert "existing login service stays on" in out
+    assert "hermes gateway uninstall --keep-running" in out
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+    assert setup_service.service_enabled("systemd") is True
+
+
+@pytest.mark.platforms("linux")
+def test_install_decline_warns_when_existing_service_probe_fails(supervisor, monkeypatch, capsys):
+    """If probing existing login state fails during ``install --decline``, save ``decline``
+    and warn via ``_probe_login_enabled`` instead of printing the plain no-service message."""
+    from argparse import Namespace
+    import subprocess
+
+    _profile, _calls = supervisor
+    gateway._cmd_install(Namespace(start_now=False, start_on_login=True))
+    capsys.readouterr()
+
+    real = gateway._run_systemctl
+
+    def timeout_on_is_enabled(args, *a, **k):
+        if "is-enabled" in args:
+            raise subprocess.TimeoutExpired(args, 10)
+        return real(args, *a, **k)
+
+    monkeypatch.setattr(gateway, "_run_systemctl", timeout_on_is_enabled)
+    args = _parse(["gateway", "install", "--decline"], gateway._cmd_install)
+    args.func(args)
+    out = capsys.readouterr().out
+    assert "could not confirm whether an existing login service is still enabled" in out
+    assert "Gateway service declined. Install it any time" not in out
+    assert config_api.load_config()["gateway"]["service_install_choice"] == "decline"
+
+
+@pytest.mark.platforms("linux")
+def test_unreadable_config_does_not_silently_drop_saved_decline_or_fake_null_status(supervisor, capsys):
+    """A corrupt config.yaml must not turn into ``choice: null`` (which would make ``--if-missing``
+    ignore a saved decline or make Desktop onboarding re-offer)."""
+    from argparse import Namespace
+    import json
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+
+    _profile, _calls = supervisor
+    config_api.get_config_path().write_text("gateway:\n  service_install_choice: [unclosed\n", encoding="utf-8")
+
+    # --if-missing warns and skips rather than treating unreadable config as unanswered.
+    gateway._cmd_install(Namespace(
+        if_missing=True, force=False, system=False, run_as_user=None,
+        start_now=False, start_on_login=True,
+    ))
+    out = capsys.readouterr().out
+    assert "Could not read saved gateway service choice" in out
+    assert not gateway.get_systemd_unit_path().exists()
+
+    # service-status --json exits 1 with reason:error so Desktop offers Retry instead of choice:null.
+    with pytest.raises(SystemExit) as exc:
+        cmd_gateway_service_status(Namespace(json=True))
+    assert exc.value.code == 1
+    assert json.loads(capsys.readouterr().out)["reason"] == "error"

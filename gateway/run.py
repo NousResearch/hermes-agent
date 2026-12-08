@@ -4175,9 +4175,8 @@ def _housekeeping_deferred_fts_retry() -> None:
     with live_stores() as stores:
         for store in stores:
             if store.search.retry_deferred_search_recovery():
-                logger.info(
-                    "Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
-                    store_location(store.scope))
+                logger.info("Deferred state.db FTS rebuild completed in-process for %s; full-text search restored.",
+                            store_location(store.scope))
 
 
 def _housekeeping_memory_trim() -> None:
@@ -4229,7 +4228,7 @@ def _start_gateway_housekeeping(
     from gateway.run_delivery_queue_watch import DRAIN_LABEL, DeliveryQueueWatch, wait_for_next_tick
     from gateway.run_profile_reconcile import _mcp_config_reconciler, profile_scoped_chore
     from gateway.run_housekeeping_disk import (
-        housekeeping_media_caches, housekeeping_paste_sweep,
+        housekeeping_media_caches, housekeeping_paste_sweep, housekeeping_settled_results,
         housekeeping_scratch_prune, maybe_post_auto_prune_prompt)
     from hermes_cli.plugins_idle_tasks import IdleTaskFence
     chores: list[tuple[int, str, Any]] = [
@@ -4267,6 +4266,7 @@ def _start_gateway_housekeeping(
         # profile's own (get_hermes_home()/load_config_readonly() bind to the scope).
         (1, "Plugin update check", profile_scoped_chore(runner, _housekeeping_plugin_update_check)),
         (1, "Deferred FTS retry tick", _housekeeping_deferred_fts_retry),
+        (1, "Settled result compaction tick", housekeeping_settled_results),
         (1, "gateway housekeeping memory trim", _housekeeping_memory_trim),
         (1, "MCP config reconcile", _mcp_config_reconciler(runner)),
         # One ``stat`` per served home, then a detached child: cheap enough for every tick, and the

@@ -17,11 +17,21 @@ import {
 } from '@/lib/browser-notifications'
 import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
-import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import {
+  type BrowserSavedConnections,
+  createBrowserSavedConnections,
+  relayBasePath
+} from '@/lib/browser-saved-connections'
 import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
-import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  type BrowserBootstrap,
+  browserBootstrap,
+  forgetParkedSignIn,
+  ticketedWebsocketUrl
+} from '@/lib/browser-transport'
 import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
@@ -29,7 +39,7 @@ import { createBrowserZoom } from '@/lib/browser-zoom'
 import { shellCopy } from '@/lib/shell-copy'
 import { failDesktopBoot } from '@/store/boot'
 import { $connection } from '@/store/session'
-import { windowProfileOverride } from '@/store/windows'
+import { secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
 import { isAllProfilesSessionListRequest, tagRegistrySessionResponse } from '../../electron/profile-session-routing'
@@ -74,6 +84,13 @@ export function installBrowserDesktopBridge(): boolean {
     ? createBrowserSavedConnections({ api, bootstrap })
     : null
 
+  // A sign-in refusal parked for a relayed connection was its old target's once it is edited or removed.
+  relays?.connections.onChanged?.(change => {
+    if (change.reason !== 'saved') {
+      forgetParkedSignIn(relayBasePath(bootstrap, change.connectionId))
+    }
+  })
+
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
 
@@ -104,10 +121,28 @@ export function installBrowserDesktopBridge(): boolean {
   // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
     if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
-      return fetchMergedBrowserSessions<T>(request, relays, bootstrapFor)
+      const pinnedSecondary = secondaryWindowOwnerRoute()
+      const pinnedRelayedId =
+        pinnedSecondary && pinnedSecondary.connectionId !== LOCAL_CONNECTION_ID ? pinnedSecondary.connectionId : null
+
+      // A relayed secondary pop-out tab is pinned to one remote gateway and must
+      // not fan session-list reads out to Hub or other saved gateways (HADESK-151),
+      // while still keeping the single-gateway legacy `/api/sessions` fallback.
+      return fetchMergedBrowserSessions<T>(
+        request,
+        relays,
+        bootstrapFor,
+        pinnedRelayedId ? { pinnedConnectionId: pinnedRelayedId } : undefined
+      )
     }
 
     const owner = request.connectionId || LOCAL_CONNECTION_ID
+
+    // A cold tab deep-linked to a relayed session reads REST before connections.list() runs.
+    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+      await relays.gateways()
+    }
+
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
     return (request.method || 'GET').toUpperCase() === 'GET'
@@ -320,7 +355,8 @@ export function installBrowserDesktopBridge(): boolean {
       bootstrap: activeBootstrap,
       bootstrapFor: relays ? bootstrapFor : undefined,
       currentProfile,
-      openWindow
+      openWindow,
+      relays
     }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)

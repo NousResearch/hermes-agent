@@ -438,8 +438,10 @@ def _sanitize_profile_path_input(path: str | Path) -> str:
 def _confined_profile_path(path: str | Path) -> Path:
     """Resolve *path* only when it stays inside an allowlisted Hermes tree.
 
-    Refuses relative and traversing paths and symlinks that leave the tree. All refusal
-    routes share ``ValueError``; predicates map it to False and never try a broader path.
+    Refuses relative and traversing paths. A symlink as the final component — an
+    operator-relocated profile dir (``profiles/<name>`` -> elsewhere) — is admitted by
+    its lexical path; the resolved target is never returned. All refusal routes share
+    ``ValueError``; predicates map it to False and never try a broader path.
     """
     try:
         raw = _sanitize_profile_path_input(path)
@@ -463,6 +465,17 @@ def _confined_profile_path(path: str | Path) -> Path:
             # A profiles root is not itself a profile: require at least one level below it.
             if os.path.basename(root_path) != "profiles" or normalized != root_path:
                 return Path(normalized)
+    # An operator-placed symlink as the profile dir itself is a supported layout
+    # (relocated profile home): admit by lexical containment, return the lexical path.
+    lexical = Path(os.path.normpath(os.path.expanduser(raw)))  # codeql[py/path-injection] codeql[hermes/py/path-injection]
+    if lexical.is_symlink():  # codeql[py/path-injection] codeql[hermes/py/path-injection]
+        for root in _allowed_profile_roots():
+            root_path = Path(os.path.normpath(os.path.expanduser(os.fspath(root))))
+            try:
+                if os.path.commonpath((str(root_path), str(lexical))) == str(root_path) and lexical != root_path:
+                    return lexical
+            except ValueError:  # different drives on Windows
+                continue
     # Sibling roots this process did not launch from (plugin discovery, backup archives) are
     # admitted only when a ``profiles`` ancestor is provably a Hermes root. A marker file in an
     # arbitrary ``profiles`` directory is self-attestation, not ownership evidence.

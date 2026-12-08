@@ -406,9 +406,13 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
     from hermes_cli.anon_auth import is_guest_state
     from hermes_cli.auth_nous import nous_grant_expiring
 
-    # A shared grant about to expire renews nothing when imported: ask for a fresh approval instead.
-    if ((shared := auth_mod._read_shared_nous_state()) and not is_guest_state(shared)
-            and not nous_grant_expiring(shared)):
+    # A shared grant about to expire renews nothing when imported, and an already-signed-in profile
+    # running `hermes auth add nous` is renewing consent (e.g. for `cloud_agents:manage`), so both
+    # go straight to a fresh device-code approval.
+    current = auth_mod.get_provider_auth_state("nous")
+    already_signed_in = bool(current and current.get("access_token") and not is_guest_state(current))
+    if (not already_signed_in and (shared := auth_mod._read_shared_nous_state())
+            and not is_guest_state(shared) and not nous_grant_expiring(shared)):
         try:
             found = f"Found existing Nous OAuth credentials at {auth_mod._nous_shared_store_path()}"
         except RuntimeError:

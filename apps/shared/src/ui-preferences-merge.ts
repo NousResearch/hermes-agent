@@ -1,10 +1,11 @@
 // A store that reads its value once (a plain atom such as the favorite models)
 // keeps what it read when a newer machine value lands later (a first snapshot
-// past the boot bound, another window's change), and its next edit carries
-// that stale view whole. Written as is, it would drop every entry the user
-// never touched (#145536 re-review). Rebasing keeps the user's edit and the
-// store's other entries: for a list, the entries the user removed go and the
-// ones they added join; for a record, the properties they changed win.
+// past the boot bound, another window's change, or a concurrent write inside
+// the watcher/poll interval), and its next edit carries that stale view whole.
+// Written as is, it would drop every entry the user never touched (#145536
+// re-review). Rebasing keeps the user's edit and the store's other entries:
+// for a list, the entries the user removed go and the ones they added join;
+// for a record, the properties they changed win.
 type Json = unknown[] | Record<string, unknown>
 
 function parse(raw: null | string): Json | null | undefined {
@@ -21,26 +22,62 @@ function parse(raw: null | string): Json | null | undefined {
   }
 }
 
-const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+/** True when a serialized preference value is a JSON list or record that can be 3-way rebased. */
+export function isMergeableJson(raw: null | string): boolean {
+  return parse(raw) != null
+}
+
+const keyOf = (value: unknown) => JSON.stringify(value)
+
+const same = (left: unknown, right: unknown) => keyOf(left) === keyOf(right)
 
 // A three-way merge: each side's removals and additions both apply, so an
 // entry another client removed stays removed. The order is this window's,
 // with the store's additions appended, unless only the store reordered.
+// Pre-serializes each list once into canonical keys so membership stays O(1)
+// and rebasing large catalog lists (`known-models`) stays O(N).
 function rebaseList(base: unknown[], theirs: unknown[], mine: unknown[]): unknown[] {
-  const has = (list: unknown[], item: unknown) => list.some(entry => same(entry, item))
+  const baseKeys = base.map(keyOf)
+  const theirsKeys = theirs.map(keyOf)
+  const mineKeys = mine.map(keyOf)
+  const baseSet = new Set(baseKeys)
+  const theirsSet = new Set(theirsKeys)
+  const mineSet = new Set(mineKeys)
 
-  const reordered = (list: unknown[]) =>
-    !same(
-      list.filter(item => has(base, item)),
-      base.filter(item => has(list, item))
-    )
+  const reordered = (keys: string[], keySet: Set<string>) => {
+    const keptInSide = keys.filter(key => baseSet.has(key))
+    const keptInBase = baseKeys.filter(key => keySet.has(key))
 
-  const [first, second] = reordered(theirs) && !reordered(mine) ? [theirs, mine] : [mine, theirs]
-  const removed = base.filter(item => !has(theirs, item) || !has(mine, item))
+    return keptInSide.length !== keptInBase.length || keptInSide.some((key, index) => key !== keptInBase[index])
+  }
 
-  const merged = first.filter(item => !has(removed, item))
+  const [first, firstKeys, second, secondKeys] =
+    reordered(theirsKeys, theirsSet) && !reordered(mineKeys, mineSet)
+      ? [theirs, theirsKeys, mine, mineKeys]
+      : [mine, mineKeys, theirs, theirsKeys]
 
-  return [...merged, ...second.filter(item => !has(merged, item) && !has(base, item))]
+  const removed = new Set(baseKeys.filter(key => !theirsSet.has(key) || !mineSet.has(key)))
+  const merged: unknown[] = []
+  const mergedSet = new Set<string>()
+
+  for (let i = 0; i < first.length; i += 1) {
+    const key = firstKeys[i]
+
+    if (!removed.has(key)) {
+      merged.push(first[i])
+      mergedSet.add(key)
+    }
+  }
+
+  for (let i = 0; i < second.length; i += 1) {
+    const key = secondKeys[i]
+
+    if (!mergedSet.has(key) && !baseSet.has(key)) {
+      merged.push(second[i])
+    }
+  }
+
+  return merged
 }
 
 function rebaseRecord(

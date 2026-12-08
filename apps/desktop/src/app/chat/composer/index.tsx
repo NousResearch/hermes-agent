@@ -548,7 +548,7 @@ export function ChatBar({
     syncDraftFromEditor
   })
 
-  useComposerImageRequests(scope.target, onAttachImageBlob)
+  useComposerImageRequests(scope.target, onAttachImageBlob, activeQueueSessionKey)
 
   // Prior history belongs to the draft that just left — undoing into another
   // conversation's text is worse than having none.
@@ -795,9 +795,30 @@ export function ChatBar({
     if (imageBlobs.length > 0 && onAttachImageBlob) {
       triggerHaptic('selection')
 
-      for (const blob of imageBlobs) {
-        void onAttachImageBlob(blob)
-      }
+      // Capture the surface and session this paste was aimed at. A paste can
+      // yield the editor before its images finish saving; the remaining blobs
+      // must not land in the composer of another session (or a dead editor).
+      const editor = event.currentTarget
+      const pastedSessionKey = activeQueueSessionKeyRef.current
+      const isCurrent = () => editor.isConnected && activeQueueSessionKeyRef.current === pastedSessionKey
+
+      // Serialize a multi-image paste so chips keep clipboard order: attach
+      // writes the chip only after its bytes are saved, so firing the saves in
+      // parallel lets whichever IPC settles first jump ahead. One refused
+      // image must not drop the rest.
+      void (async () => {
+        for (const blob of imageBlobs) {
+          if (!isCurrent()) {
+            return
+          }
+
+          try {
+            await onAttachImageBlob(blob, isCurrent)
+          } catch {
+            // The attach path reports its own failure; keep ingesting the batch.
+          }
+        }
+      })()
     }
 
     // Trim surrounding whitespace so a copy that dragged along leading/trailing

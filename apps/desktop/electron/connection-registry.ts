@@ -607,11 +607,24 @@ function normalizedSshTarget(route: { host?: unknown; port?: unknown; user?: unk
  */
 export function resolveRegistryLocalRoute(
   profile: null | string | undefined,
-  opts: { globalRemote?: boolean; localProfileExists?: boolean; profileRemoteOverride?: boolean } = {}
+  opts: {
+    authHost?: boolean
+    globalRemote?: boolean
+    localProfileExists?: boolean
+    profileRemoteOverride?: boolean
+  } = {}
 ): RegistryLocalRoute {
   const raw = String(profile ?? '').trim()
   const profileKey = raw || 'default'
   const concrete = raw.length > 0
+
+  // The Nous auth host (the local gateway that mints Hermes Cloud passes) is THIS machine's default
+  // profile, always: a remote override saved for it, or a remote primary, must not route it there.
+  // Delegating would follow the primary's route, which for a Cloud primary is the very boot waiting
+  // on this pass.
+  if (opts.authHost && (opts.profileRemoteOverride || opts.globalRemote)) {
+    return { delegate: false, poolKey: `${backendScopePrefix(LOCAL_CONNECTION_ID)}default` }
+  }
 
   // A per-profile SSH/remote override is an explicit per-profile routing
   // decision: the override owns this profile's backend, so the 'local' entry

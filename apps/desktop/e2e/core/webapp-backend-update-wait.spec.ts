@@ -21,6 +21,7 @@ interface MockUpdateState {
     title: string
     waiting_for_user?: boolean
   }>
+  activeWorkError?: string | null
   canCancel: boolean
   cancelCalls: number
   checkVersion?: string
@@ -62,13 +63,21 @@ async function installBackendUpdateRoutes(page: Page, state: MockUpdateState): P
     })
   })
 
-  await page.route('**/api/hermes/update/active-work*', route =>
-    route.fulfill({
+  await page.route('**/api/hermes/update/active-work*', route => {
+    if (state.activeWorkError) {
+      return route.fulfill({
+        body: JSON.stringify({ detail: state.activeWorkError }),
+        contentType: 'application/json',
+        status: 503
+      })
+    }
+
+    return route.fulfill({
       body: JSON.stringify({ active_work: state.activeWork, count: state.activeWork.length }),
       contentType: 'application/json',
       status: 200
     })
-  )
+  })
 
   await page.route('**/api/hermes/update/cancel*', route => {
     state.cancelCalls += 1
@@ -418,6 +427,369 @@ test('Portal Webapp backend update waiting pill stays visible when /api/status r
       await expect(waitingPill).toContainText('Backend · waiting · 1')
       await waitingPill.click()
       await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 15_000 })
+    } finally {
+      await context.close()
+    }
+  })
+})
+
+async function assertActiveWorkListContained(
+  page: Page,
+  expectedRowCount: number,
+  truncatedRowIndices: readonly number[]
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        return await page.evaluate(
+          ({ count, truncatedIndices }) => {
+            const dialog = window.document.querySelector('[role="dialog"]')
+            const list = dialog?.querySelector('[data-testid="backend-update-active-work"]')
+
+            if (!(dialog instanceof HTMLElement) || !(list instanceof HTMLElement)) {
+              return { ok: false, reason: 'missing dialog or active-work list' }
+            }
+
+            const dialogRect = dialog.getBoundingClientRect()
+            const listRect = list.getBoundingClientRect()
+            const rows = Array.from(list.querySelectorAll('li'))
+
+            if (rows.length !== count) {
+              return { ok: false, reason: `expected ${count} rows, got ${rows.length}` }
+            }
+
+            if (list.scrollWidth > list.clientWidth + 1) {
+              return {
+                ok: false,
+                reason: `list horizontally overflowed: scrollWidth=${list.scrollWidth} > clientWidth=${list.clientWidth}`
+              }
+            }
+
+            for (let i = 0; i < rows.length; i += 1) {
+              const btn = rows[i]?.querySelector('button')
+
+              if (!(btn instanceof HTMLElement)) {
+                return { ok: false, reason: `row ${i} missing Open chat button` }
+              }
+
+              const btnRect = btn.getBoundingClientRect()
+
+              if (btnRect.width < 20 || btnRect.right > listRect.right + 0.5 || btnRect.right > dialogRect.right + 0.5) {
+                return {
+                  ok: false,
+                  reason: `row ${i} button escaped bounds: btnRight=${btnRect.right.toFixed(1)} listRight=${listRect.right.toFixed(1)} dialogRight=${dialogRect.right.toFixed(1)}`
+                }
+              }
+
+              if (btnRect.left < listRect.left - 0.5 || btnRect.right > window.innerWidth + 0.5) {
+                return {
+                  ok: false,
+                  reason: `row ${i} button clipped by viewport: btn=[${btnRect.left.toFixed(1)}, ${btnRect.right.toFixed(1)}] vw=${window.innerWidth}`
+                }
+              }
+            }
+
+            for (const idx of truncatedIndices) {
+              const titleEl = rows[idx]?.querySelector('span[title]')
+
+              if (!(titleEl instanceof HTMLElement)) {
+                return { ok: false, reason: `row ${idx} missing titled span` }
+              }
+
+              const titleStyle = window.getComputedStyle(titleEl)
+
+              if (titleEl.scrollWidth <= titleEl.clientWidth || titleStyle.textOverflow !== 'ellipsis') {
+                return {
+                  ok: false,
+                  reason: `row ${idx} title did not truncate with ellipsis: scrollWidth=${titleEl.scrollWidth} clientWidth=${titleEl.clientWidth} textOverflow=${titleStyle.textOverflow}`
+                }
+              }
+            }
+
+            return { ok: true, reason: 'ok' }
+          },
+          { count: expectedRowCount, truncatedIndices: truncatedRowIndices }
+        )
+      },
+      { timeout: 10_000 }
+    )
+    .toEqual({ ok: true, reason: 'ok' })
+}
+
+async function assertBoxContainedInDialog(
+  page: Page,
+  selector: string,
+  requiredButtonLabels: readonly string[]
+): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        return await page.evaluate(
+          ({ labels, targetSelector }) => {
+            const dialog = window.document.querySelector('[role="dialog"]')
+            const box = dialog?.querySelector(targetSelector)
+
+            if (!(dialog instanceof HTMLElement) || !(box instanceof HTMLElement)) {
+              return { ok: false, reason: `missing dialog or ${targetSelector}` }
+            }
+
+            const dialogRect = dialog.getBoundingClientRect()
+            const boxRect = box.getBoundingClientRect()
+
+            if (box.scrollWidth > box.clientWidth + 1) {
+              return {
+                ok: false,
+                reason: `${targetSelector} horizontally overflowed: scrollWidth=${box.scrollWidth} > clientWidth=${box.clientWidth}`
+              }
+            }
+
+            if (boxRect.left < dialogRect.left - 0.5 || boxRect.right > dialogRect.right + 0.5) {
+              return {
+                ok: false,
+                reason: `${targetSelector} escaped dialog bounds: box=[${boxRect.left.toFixed(1)}, ${boxRect.right.toFixed(1)}] dialog=[${dialogRect.left.toFixed(1)}, ${dialogRect.right.toFixed(1)}]`
+              }
+            }
+
+            const buttons = Array.from(box.querySelectorAll('button'))
+
+            for (const label of labels) {
+              const btn = buttons.find(b => b.textContent?.trim() === label)
+
+              if (!(btn instanceof HTMLElement)) {
+                return { ok: false, reason: `${targetSelector} missing button "${label}"` }
+              }
+
+              const btnRect = btn.getBoundingClientRect()
+
+              if (
+                btnRect.width < 20 ||
+                btnRect.left < boxRect.left - 0.5 ||
+                btnRect.right > boxRect.right + 0.5 ||
+                btnRect.right > dialogRect.right + 0.5 ||
+                btnRect.right > window.innerWidth + 0.5
+              ) {
+                return {
+                  ok: false,
+                  reason: `${targetSelector} button "${label}" escaped bounds: btn=[${btnRect.left.toFixed(1)}, ${btnRect.right.toFixed(1)}] box=[${boxRect.left.toFixed(1)}, ${boxRect.right.toFixed(1)}] dialog=[${dialogRect.left.toFixed(1)}, ${dialogRect.right.toFixed(1)}]`
+                }
+              }
+            }
+
+            return { ok: true, reason: 'ok' }
+          },
+          { labels: requiredButtonLabels, targetSelector: selector }
+        )
+      },
+      { timeout: 10_000 }
+    )
+    .toEqual({ ok: true, reason: 'ok' })
+}
+
+test('long active chat titles truncate without pushing Open chat buttons past dialog bounds (Portal & Classic)', async () => {
+  await withWebapp('backend-update-wait-overflow', async (sandbox, provider, browser) => {
+    seedUiPreferences(
+      sandbox.hermesHome,
+      {
+        ...DISCOVERY_SPLASHES_SEEN,
+        'hermes.desktop.guidance.v1': JSON.stringify(GUIDANCE_SEEN),
+        'hermes-desktop-mode-v1': 'dark',
+        'hermes-desktop-tips-enabled-v1': 'false'
+      },
+      { overwrite: true }
+    )
+
+    provider.script('U1-longtitle', [{ text: ['Long title task ready.'] }])
+
+    const context = await browser.newContext({
+      colorScheme: 'dark',
+      reducedMotion: 'reduce',
+      viewport: { width: 1280, height: 860 }
+    })
+
+    try {
+      const page = await context.newPage()
+
+      const longUnbrokenError =
+        'https://example.invalid/very/long/unbroken/backend/update/preflight/error/path/without/spaces/that/must/wrap/inside/the/alert/card'
+
+      const state: MockUpdateState = {
+        activeWork: [],
+        activeWorkError: null,
+        canCancel: false,
+        cancelCalls: 0,
+        completed: false,
+        forceCalls: 0,
+        running: false,
+        startCalls: 0,
+        waitRemainingS: 1554,
+        waitingForIdle: false
+      }
+
+      await installBackendUpdateRoutes(page, state)
+      await page.goto(webappLaunchLink(sandbox))
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.locator('html')).toHaveAttribute('data-shell', 'portal', { timeout: 60_000 })
+
+      await send(page, 'U1-longtitle')
+      await expect(page.getByText('Long title task ready.')).toBeVisible({ timeout: 60_000 })
+      const realSessionId = await currentSessionId(page)
+
+      expect(realSessionId).toBeTruthy()
+
+      const longProseTitle =
+        'Synthetic long release verification pipeline with extended packaging and multi-platform smoke diagnostics report'
+      const longUnbrokenTitle =
+        'UnbrokenIdentifierWithoutSpaces_alpha_beta_gamma_delta_epsilon_zeta_eta_theta_iota_kappa_lambda_mu_nu_xi'
+
+      state.activeWork = [
+        {
+          current_tool: 'terminal',
+          elapsed_s: 420,
+          kind: 'chat',
+          profile: 'default',
+          session_id: realSessionId,
+          title: longProseTitle,
+          waiting_for_user: false
+        },
+        {
+          current_tool: 'process_manage',
+          elapsed_s: 240,
+          kind: 'chat',
+          profile: 'default',
+          session_id: `${realSessionId}-sibling-short`,
+          title: 'Short sibling task',
+          waiting_for_user: true
+        },
+        {
+          current_tool: 'web_extract',
+          elapsed_s: 120,
+          kind: 'chat',
+          profile: 'default',
+          session_id: `${realSessionId}-sibling-unbroken`,
+          title: longUnbrokenTitle,
+          waiting_for_user: false
+        }
+      ]
+      state.activeWorkError = longUnbrokenError
+
+      await page.evaluate(() => {
+        window.location.hash = '#/'
+      })
+      await expect(composer(page)).toBeVisible({ timeout: 30_000 })
+
+      // 1) Portal pre-flight error alert with a long unbroken string (desktop + phone width),
+      //    then Retry into active-work + embedded force-confirm (desktop + phone width)
+      const bell = page.getByRole('button', { name: 'Notifications' })
+      await expect(bell).toBeVisible({ timeout: 30_000 })
+      await bell.click()
+
+      const tray = page.getByRole('dialog', { name: 'Notifications' })
+      await expect(tray.getByText('Update available')).toBeVisible({ timeout: 30_000 })
+      await tray.getByRole('button', { name: 'Update' }).click()
+
+      const dialog = page.getByRole('dialog')
+      await expect(dialog.getByTestId('backend-update-preflight-error')).toBeVisible({ timeout: 30_000 })
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-preflight-error"]', ['Retry check'])
+      await page.setViewportSize({ width: 390, height: 844 })
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-preflight-error"]', ['Retry check'])
+      await page.setViewportSize({ width: 1280, height: 860 })
+
+      state.activeWorkError = null
+      await dialog.getByRole('button', { name: 'Retry check' }).click()
+      await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+      await page.setViewportSize({ width: 390, height: 844 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+      await page.setViewportSize({ width: 1280, height: 860 })
+
+      await dialog.getByRole('button', { name: 'Stop active work & update now' }).click()
+      await expect(dialog.getByTestId('backend-update-force-confirm')).toBeVisible()
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-force-confirm"]', [
+        'Stop & update now',
+        'Keep waiting'
+      ])
+      await assertActiveWorkListContained(page, 3, [0, 2])
+      await page.setViewportSize({ width: 390, height: 844 })
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-force-confirm"]', [
+        'Stop & update now',
+        'Keep waiting'
+      ])
+      await assertActiveWorkListContained(page, 3, [0, 2])
+      await page.setViewportSize({ width: 1280, height: 860 })
+      await dialog.getByRole('button', { name: 'Keep waiting' }).click()
+
+      // 2) Portal live waiting view + force-confirm (desktop width, then compact phone width)
+      await dialog.getByRole('button', { name: 'Update when idle' }).click()
+      await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 30_000 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+
+      await dialog.getByRole('button', { name: 'Stop active work & update now' }).click()
+      await expect(dialog.getByTestId('backend-update-force-confirm')).toBeVisible()
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-force-confirm"]', [
+        'Stop & update now',
+        'Keep waiting'
+      ])
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-force-confirm"]', [
+        'Stop & update now',
+        'Keep waiting'
+      ])
+      await dialog.getByRole('button', { name: 'Keep waiting' }).click()
+
+      await page.setViewportSize({ width: 1280, height: 860 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+
+      // Real click on the long-titled row's Open chat button navigates back to the session.
+      await dialog.getByTestId('backend-update-active-work').locator('li').first().getByRole('button', { name: 'Open chat' }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
+      await expect(page.getByText('Long title task ready.')).toBeVisible({ timeout: 30_000 })
+
+      // 3) Classic shell narrow max-w-sm dialog (waiting view, force-confirm, pre-flight error, pre-flight active-work)
+      const classicUrl = new URL(page.url())
+      classicUrl.searchParams.set('shell', 'classic')
+      classicUrl.hash = '#/'
+      await page.goto(classicUrl.toString())
+      await expect(composer(page)).toBeVisible({ timeout: 120_000 })
+      await expect(page.locator('html')).not.toHaveAttribute('data-shell', 'portal', { timeout: 60_000 })
+
+      const classicWaitingPill = page.getByRole('button', { name: /backend .*waiting · 3/i })
+      await expect(classicWaitingPill).toBeVisible({ timeout: 30_000 })
+      await classicWaitingPill.click()
+      await expect(dialog.getByText('Waiting for active work to finish')).toBeVisible({ timeout: 15_000 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+
+      await dialog.getByRole('button', { name: 'Stop active work & update now' }).click()
+      await expect(dialog.getByTestId('backend-update-force-confirm')).toBeVisible()
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-force-confirm"]', [
+        'Stop & update now',
+        'Keep waiting'
+      ])
+      await dialog.getByRole('button', { name: 'Keep waiting' }).click()
+
+      await dialog.getByRole('button', { name: 'Cancel update' }).click()
+      await expect(page.getByRole('dialog')).toHaveCount(0, { timeout: 15_000 })
+
+      state.activeWorkError = longUnbrokenError
+      await openAbout(page)
+      await expect(page.getByRole('button', { name: 'Update now' })).toBeVisible({ timeout: 30_000 })
+      await page.getByRole('button', { name: 'Update now' }).click()
+      await expect(dialog.getByTestId('backend-update-preflight-error')).toBeVisible({ timeout: 30_000 })
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-preflight-error"]', ['Retry check'])
+
+      state.activeWorkError = null
+      await dialog.getByRole('button', { name: 'Retry check' }).click()
+      await expect(dialog.getByTestId('backend-update-preflight')).toBeVisible({ timeout: 30_000 })
+      await assertActiveWorkListContained(page, 3, [0, 2])
+
+      await dialog.getByRole('button', { name: 'Stop active work & update now' }).click()
+      await expect(dialog.getByTestId('backend-update-force-confirm')).toBeVisible()
+      await assertBoxContainedInDialog(page, '[data-testid="backend-update-force-confirm"]', [
+        'Stop & update now',
+        'Keep waiting'
+      ])
+      await assertActiveWorkListContained(page, 3, [0, 2])
     } finally {
       await context.close()
     }

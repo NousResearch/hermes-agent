@@ -15,8 +15,10 @@ import { useI18n } from '@/i18n'
 import { sameBackendPeerLabel } from '@/lib/connection-display'
 import { triggerHaptic } from '@/lib/haptics'
 import { Check, Cloud, Globe, Loader2, Monitor, Pencil, RefreshCw, Terminal, Trash2 } from '@/lib/icons'
+import { $cloudDialFailures } from '@/store/cloud-dial-failure'
 import { $activeConnectionId } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { machineRowFacts } from '@/store/machine-status'
 import { $gatewayState } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -151,9 +153,15 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
   const roster = useStore($fleetRoster)
   const gatewayState = useStore($gatewayState)
   const activeConnectionId = useStore($activeConnectionId)
+  const failures = useStore($cloudDialFailures)
   const { conn, isPrimary } = actions
   const Icon = KIND_ICONS[conn.kind]
-  const status = connectionStatus(conn.id, { activeConnectionId, gatewayState, roster })
+  const status = connectionStatus(conn.id, {
+    activeConnectionId,
+    gatewayState,
+    roster,
+    row: machineRowFacts(conn.id, { connections: [conn] }, failures)
+  })
   const agents = connectionAgentCount(conn.id, roster)
 
   // The status is the fleet probe's; it runs on demand (not on a timer), and this page asks for it.

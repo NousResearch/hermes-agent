@@ -9,10 +9,7 @@ export function browserStartupProfileKey(basePath: string): string {
   return `hermes:webapp:default-profile:${basePath || '/'}`
 }
 
-/** A profile route this tab can apply: a valid profile name on its one connection. The profile
- * bridge and the rename/delete migrations read the stored startup route through this alone, so
- * they agree on which stored value is a startup profile. */
-export function requireProfileRoute(value: unknown): DesktopProfileRoute {
+export function parseProfileRoute(value: unknown): DesktopProfileRoute {
   if (!value || typeof value !== 'object') {
     throw new Error('A profile route is required.')
   }
@@ -27,9 +24,17 @@ export function requireProfileRoute(value: unknown): DesktopProfileRoute {
     throw new Error('Invalid connection id.')
   }
 
-  requireBrowserConnection(connectionId)
-
   return { connectionId, profile }
+}
+
+/** A profile route this tab can apply: a valid profile name on its one connection. The profile
+ * bridge and the rename/delete migrations read the stored startup route through this alone, so
+ * they agree on which stored value is a startup profile. */
+export function requireProfileRoute(value: unknown): DesktopProfileRoute {
+  const route = parseProfileRoute(value)
+  requireBrowserConnection(route.connectionId)
+
+  return route
 }
 
 function startupRoute(basePath: string): DesktopProfileRoute | null {

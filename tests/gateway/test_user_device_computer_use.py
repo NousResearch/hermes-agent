@@ -58,6 +58,7 @@ def _release(chat):
         release_computer_use_session("")
 
 
+@pytest.mark.platforms("linux")  # Xvnc + cua-driver
 @pytest.mark.asyncio
 async def test_computer_use_capture_and_click_run_on_the_users_computer(device_chat, screen, tmp_path):
     """capture(device="user") returns the user's screen as an image through device.exec (the screenshot file is

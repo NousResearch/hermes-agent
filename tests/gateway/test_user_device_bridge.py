@@ -195,6 +195,7 @@ async def _close(chat):
         process_ownership.release(Path(home))
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_device_user_tool_calls_run_through_the_declaring_connection(device_chat, tmp_path):
     """terminal / write_file / read_file with device="user" run as device.exec on the declaring
@@ -232,6 +233,7 @@ async def test_device_user_tool_calls_run_through_the_declaring_connection(devic
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_device_and_agent_terminals_keep_their_own_directories(device_chat, tmp_path):
     """One turn, parallel terminal calls on both machines: each pwd answers its own machine's directory, and a
@@ -264,6 +266,7 @@ async def test_device_and_agent_terminals_keep_their_own_directories(device_chat
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, tmp_path):
     """write_file("~/notes.txt", device="user") lands in the home the device declared (its shell's form), never
@@ -292,6 +295,7 @@ async def test_device_file_paths_use_the_users_home_not_this_hosts(device_chat, 
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path):
     """The card shows what will be written: a 200k write reaches device.authorize's detail unclipped."""
@@ -308,6 +312,7 @@ async def test_the_consent_card_gets_a_large_write_in_full(device_chat, tmp_path
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_device_requests_settle_only_from_the_declaring_connection(device_chat, tmp_path):
     """A second connection answering a device request's id does not settle it: only the transport the
@@ -338,6 +343,7 @@ async def test_device_requests_settle_only_from_the_declaring_connection(device_
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_device_user_fails_clearly_when_declined_or_disconnected(device_chat, tmp_path):
     """A declined authorize and a gone Desktop connection each return the clear tool error, and
@@ -362,6 +368,7 @@ async def test_device_user_fails_clearly_when_declined_or_disconnected(device_ch
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_background_process_on_the_device_is_polled_and_killed_through_it(device_chat, tmp_path):
     """terminal(background=true, device="user") starts the process on the user's computer and returns at once
@@ -404,6 +411,7 @@ async def test_background_process_on_the_device_is_polled_and_killed_through_it(
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_background_process_survives_the_app_forgetting_grants_and_a_connection_blip(device_chat, tmp_path):
     """A poll the app refused (it restarted and forgot the grant) or could not take (the connection dropped for
@@ -438,6 +446,7 @@ async def test_a_background_process_survives_the_app_forgetting_grants_and_a_con
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_sticky_device_follows_the_setting_not_the_connection(device_chat, tmp_path):
     """The session keeps its device across a disconnect (same fingerprint, so a notification turn
@@ -481,6 +490,7 @@ async def test_sticky_device_follows_the_setting_not_the_connection(device_chat,
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_reconnecting_with_the_setting_off_withdraws_the_chats_device(device_chat, tmp_path):
     """The app restarts with the setting Off and declares mode "off" on its new connection: the chat that had the
@@ -510,6 +520,7 @@ async def test_reconnecting_with_the_setting_off_withdraws_the_chats_device(devi
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_session_created_while_off_never_gets_the_device(device_chat, tmp_path):
     from gateway import user_device_bridge

@@ -9,7 +9,7 @@ import posixpath
 import threading
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
-from agent.subagents.registry import _active_subagents, _active_subagents_lock
+from agent.subagents import registry as _registry
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -432,8 +432,8 @@ class _ChildProgressRelay:
     def _on_tool_started(self, tool_name, preview, args, kwargs):
         self.tool_count += 1
         if self.subagent_id is not None:
-            with _active_subagents_lock:
-                rec = _active_subagents.get(self.subagent_id)
+            with _registry._active_subagents_lock:
+                rec = _registry._active_subagents.get(self.subagent_id)
                 if rec is not None:
                     rec["tool_count"] = self.tool_count
                     rec["last_tool"] = tool_name or ""

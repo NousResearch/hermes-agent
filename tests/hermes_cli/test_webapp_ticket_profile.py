@@ -84,11 +84,11 @@ def test_a_tab_opened_without_a_profile_is_answered_for_the_launch_profile(two_p
     assert _answering_home(client) == homes["default"]
 
 
-def test_a_profile_symlinked_outside_the_profiles_root_is_refused(two_profiles):
-    """Containment is on the resolved home: a profile dir symlinking out of the root mints no ticket."""
+def test_a_profile_symlinked_outside_the_profiles_root_mints_a_ticket(two_profiles):
+    """A relocated profile home (``profiles/<name>`` -> elsewhere) is a supported layout:
+    the mint admits the lexical path (upstream dials the ticket's own path, resolving only
+    to compare). Name traversal and outside-root spellings stay refused."""
     client, homes = two_profiles
-    # Inside the Hermes home (so the allowed-root/profile-exists guard passes) but outside
-    # profiles/: only the mint's resolved-containment check can refuse this spelling.
     outside = homes["default"] / "other"
     outside.mkdir()
     (outside / "config.yaml").write_text("{}", encoding="utf-8")
@@ -97,4 +97,5 @@ def test_a_profile_symlinked_outside_the_profiles_root_is_refused(two_profiles):
     minted = client.post("/api/webapp/socket-ticket?socket=gateway&profile=evil",
                          headers={"X-Hermes-Session-Token": _TOKEN})
 
-    assert minted.status_code == 400, minted.text
+    assert minted.status_code == 200, minted.text
+    assert minted.json()["ticket"]

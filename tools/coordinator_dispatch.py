@@ -12,7 +12,12 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
 
-from hermes_constants import get_default_hermes_root, get_hermes_home
+from hermes_constants import (
+    coordinator_dispatch_identity_error,
+    get_default_hermes_root,
+    get_hermes_home,
+    is_coordinator_dispatch_profile_home,
+)
 from hermes_cli.config import load_config_readonly, require_parseable_user_config
 from tools.registry import registry
 
@@ -21,6 +26,14 @@ _MAX_OUTPUT_CHARS = 8192
 _RUN_BUSY = 75
 _SHELL_SYNTAX = re.compile(r"[;&|`$()<>{}\n\r]")
 _ROUTE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_FACTORY_PROTOCOL_VERSION = 1
+_FACTORY_HANDSHAKE_ROUTE = "__hermes_factory_handshake_v1__"
+_FACTORY_ROUTES = (
+    "bigflow.factory.main.v1",
+    "bigflow.factory.p1.v1",
+    "bigflow.factory.p2.v1",
+)
 
 
 class _DispatchConfigError(ValueError):
@@ -37,7 +50,7 @@ def _safe_token(value: Any, label: str) -> str:
     return value
 
 
-def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
+def _route_config(route_name: str) -> tuple[list[str], list[str], float, str | None]:
     if not isinstance(route_name, str) or not _ROUTE_NAME.fullmatch(route_name):
         raise _DispatchConfigError("route must be a safe configured route name")
     try:
@@ -103,11 +116,18 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
         raise _DispatchConfigError(
             f"route {route_name!r}.timeout_seconds must be between 0 and 300"
         )
-    return argv, allowed_args, timeout
+    expected_sha256 = raw.get("sha256")
+    if expected_sha256 is not None and (
+        not isinstance(expected_sha256, str) or not _SHA256.fullmatch(expected_sha256)
+    ):
+        raise _DispatchConfigError(
+            f"route {route_name!r}.sha256 must be a lowercase SHA-256 digest"
+        )
+    return argv, allowed_args, timeout, expected_sha256
 
 
 @contextmanager
-def _bound_executable(path: str) -> Iterator[tuple[str, int]]:
+def _bound_executable(path: str) -> Iterator[tuple[str, int, str]]:
     """Snapshot checked bytes into an unlinked, read-only executable fd.
 
     An open source inode alone is unsafe for shebang scripts: its contents can
@@ -142,12 +162,14 @@ def _bound_executable(path: str) -> Iterator[tuple[str, int]]:
             snapshot_file = tempfile.TemporaryFile(prefix="hermes-coordinator-")
             snapshot_fd = snapshot_file.fileno()
             remaining = metadata.st_size
+            digest = hashlib.sha256()
             while remaining:
                 chunk = os.read(descriptor, min(remaining, 1024 * 1024))
                 if not chunk:
                     raise _DispatchConfigError(
                         "configured coordinator executable changed while reading"
                     )
+                digest.update(chunk)
                 os.write(snapshot_fd, chunk)
                 remaining -= len(chunk)
             os.fchmod(snapshot_fd, 0o700)
@@ -174,7 +196,7 @@ def _bound_executable(path: str) -> Iterator[tuple[str, int]]:
             snapshot_fd = executable_fd
         except OSError as exc:
             raise _DispatchConfigError("could not create coordinator snapshot") from exc
-        yield f"/proc/self/fd/{snapshot_fd}", snapshot_fd
+        yield f"/proc/self/fd/{snapshot_fd}", snapshot_fd, digest.hexdigest()
     finally:
         if snapshot_file is not None:
             snapshot_file.close()
@@ -217,10 +239,59 @@ def _route_lock(executable: str) -> Iterator[None]:
             unlock()
 
 
+def _verify_factory_contract() -> None:
+    """Verify Factory's fixed deployment contract without locking or executing it."""
+    identity_error = coordinator_dispatch_identity_error()
+    if identity_error is not None or not is_coordinator_dispatch_profile_home():
+        raise _DispatchConfigError("Factory routes require a valid dispatch-only profile marker")
+    # This must precede the cached readonly view. A stale last-known-good YAML
+    # file is not a valid authorization for Factory readiness.
+    try:
+        require_parseable_user_config(ignore_user_config=False)
+        config = load_config_readonly()
+    except Exception as exc:
+        raise _DispatchConfigError("Factory handshake config could not be read") from exc
+    section = config.get("coordinator_dispatch")
+    routes = section.get("routes") if isinstance(section, dict) else None
+    if not isinstance(routes, dict) or set(routes) != set(_FACTORY_ROUTES):
+        raise _DispatchConfigError("Factory routes require exactly the configured Factory route set")
+    for route in _FACTORY_ROUTES:
+        argv, _allowed_args, _timeout, expected_sha256 = _route_config(route)
+        if expected_sha256 is None:
+            raise _DispatchConfigError(f"Factory route {route!r} is missing its launcher SHA-256")
+        # Read and hash only. Unlike dispatch, this never locks or executes.
+        with _bound_executable(argv[0]) as (_executable, _descriptor, actual_sha256):
+            if actual_sha256 != expected_sha256:
+                raise _DispatchConfigError(f"Factory route {route!r} launcher SHA-256 does not match")
+
+
+def _factory_handshake(args: list[str] | None) -> str:
+    """Verify the installed Factory contract without acquiring a lock or spawning a launcher."""
+    if args not in (None, []):
+        raise _DispatchConfigError("Factory handshake does not accept args")
+    _verify_factory_contract()
+    return json.dumps(
+        {
+            "outcome": "ready",
+            "executed": False,
+            "success": True,
+            "protocol_version": _FACTORY_PROTOCOL_VERSION,
+            "marker_version": 1,
+            "routes": list(_FACTORY_ROUTES),
+        }
+    )
+
+
 def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
     """Run one configured route with optional arguments explicitly allowed by that route."""
     try:
-        argv, allowed_args, timeout = _route_config(route)
+        if route == _FACTORY_HANDSHAKE_ROUTE:
+            return _factory_handshake(args)
+        if route in _FACTORY_ROUTES:
+            _verify_factory_contract()
+        argv, allowed_args, timeout, expected_sha256 = _route_config(route)
+        if is_coordinator_dispatch_profile_home() and route not in _FACTORY_ROUTES:
+            raise _DispatchConfigError("dispatch-only Factory profiles accept only configured Factory routes")
         supplied = [] if args is None else args
         if not isinstance(supplied, list) or any(
             not isinstance(value, str) for value in supplied
@@ -232,8 +303,10 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
             )
         with (
             _route_lock(argv[0]),
-            _bound_executable(argv[0]) as (executable, descriptor),
+            _bound_executable(argv[0]) as (executable, descriptor, actual_sha256),
         ):
+            if expected_sha256 is not None and actual_sha256 != expected_sha256:
+                raise _DispatchConfigError("configured coordinator launcher SHA-256 does not match")
             result = subprocess.run(
                 [*argv, *supplied],
                 executable=executable,

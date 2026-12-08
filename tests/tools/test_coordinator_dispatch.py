@@ -1,5 +1,6 @@
 """Contracts for the locked-down coordinator dispatch surface."""
 
+import hashlib
 import json
 import multiprocessing
 import os
@@ -42,7 +43,7 @@ def _helper(path: Path, delay: str = "0") -> Path:
     return path
 
 
-def _subprocess_dispatch(home: Path, *, wait: bool = True):
+def _subprocess_dispatch(home: Path, route: str = "bigflow", *, wait: bool = True):
     environment = os.environ.copy()
     environment.pop("PYTHONPATH", None)
     environment.update(
@@ -55,7 +56,7 @@ def _subprocess_dispatch(home: Path, *, wait: bool = True):
         "-c",
         (
             "from tools.coordinator_dispatch import coordinator_dispatch; "
-            "print(coordinator_dispatch('bigflow'))"
+            f"print(coordinator_dispatch({route!r}))"
         ),
     ]
     if wait:
@@ -76,6 +77,44 @@ def _subprocess_dispatch(home: Path, *, wait: bool = True):
         stderr=subprocess.PIPE,
         text=True,
     )
+
+
+_FACTORY_ROUTES = (
+    "bigflow.factory.main.v1",
+    "bigflow.factory.p1.v1",
+    "bigflow.factory.p2.v1",
+)
+_FACTORY_HANDSHAKE = "__hermes_factory_handshake_v1__"
+
+
+def _write_factory_config(home: Path, launcher: Path, *, routes=None, digest=None) -> None:
+    selected = _FACTORY_ROUTES if routes is None else routes
+    launcher_digest = digest or hashlib.sha256(launcher.read_bytes()).hexdigest()
+    route_config = {
+        name: {
+            "argv": [str(launcher)],
+            "allowed_args": [],
+            "timeout_seconds": 10,
+            "sha256": launcher_digest,
+        }
+        for name in selected
+    }
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        json.dumps(
+            {
+                "platform_toolsets": {"cli": ["coordinator_dispatch"]},
+                "coordinator_dispatch": {"routes": route_config},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _mark_factory_profile(home: Path) -> None:
+    from hermes_constants import enable_coordinator_dispatch_profile
+
+    assert enable_coordinator_dispatch_profile(home) is True
 
 
 def test_coordinator_toolset_survives_explicit_terminal_selection_but_disabled_tools_do_not():
@@ -184,6 +223,80 @@ def test_dispatch_rejects_malformed_config(tmp_path):
         )
     finally:
         reset_hermes_home_override(token)
+
+
+def test_live_factory_handshake_fails_closed_and_dispatches_only_after_ready(tmp_path):
+    """The relay can prove readiness in a clean subprocess before it spawns work."""
+    home = tmp_path / "hermes" / "profiles" / "orchestrator"
+    launcher = _helper(tmp_path / "synthetic-bigflow-launcher")
+    _write_factory_config(home, launcher)
+    _mark_factory_profile(home)
+
+    ready_process = _subprocess_dispatch(home, _FACTORY_HANDSHAKE)
+    ready = json.loads(ready_process.stdout)
+    assert ready_process.returncode == 0, ready_process.stderr
+    assert ready == {
+        "outcome": "ready",
+        "executed": False,
+        "success": True,
+        "protocol_version": 1,
+        "marker_version": 1,
+        "routes": list(_FACTORY_ROUTES),
+    }
+    assert not (tmp_path / "synthetic-bigflow-launcher.log").exists()
+
+    executed_process = _subprocess_dispatch(home, _FACTORY_ROUTES[0])
+    executed = json.loads(executed_process.stdout)
+    assert executed_process.returncode == 0, executed_process.stderr
+    assert (executed["outcome"], executed["executed"], executed["success"]) == (
+        "executed", True, True,
+    )
+    assert (tmp_path / "synthetic-bigflow-launcher.log").read_text(encoding="utf-8").splitlines() == [
+        "started", "finished",
+    ]
+
+    (home / "config.yaml").write_text("coordinator_dispatch: [unterminated\n", encoding="utf-8")
+    corrupt = json.loads(_subprocess_dispatch(home, _FACTORY_HANDSHAKE).stdout)
+    assert (corrupt["outcome"], corrupt["executed"], corrupt["success"]) == ("error", False, False)
+
+    _write_factory_config(home, launcher)
+    (home / ".hermes-coordinator-dispatch").unlink()
+    missing_marker = json.loads(_subprocess_dispatch(home, _FACTORY_HANDSHAKE).stdout)
+    assert (missing_marker["outcome"], missing_marker["executed"], missing_marker["success"]) == (
+        "error", False, False,
+    )
+
+    _mark_factory_profile(home)
+    _write_factory_config(home, launcher, routes=_FACTORY_ROUTES[:2])
+    altered_routes = json.loads(_subprocess_dispatch(home, _FACTORY_HANDSHAKE).stdout)
+    assert (altered_routes["outcome"], altered_routes["executed"], altered_routes["success"]) == (
+        "error", False, False,
+    )
+
+    _write_factory_config(home, launcher, digest="0" * 64)
+    wrong_hash = json.loads(_subprocess_dispatch(home, _FACTORY_HANDSHAKE).stdout)
+    assert (wrong_hash["outcome"], wrong_hash["executed"], wrong_hash["success"]) == (
+        "error", False, False,
+    )
+    bypass = json.loads(_subprocess_dispatch(home, "unconfigured.factory.v1").stdout)
+    assert (bypass["outcome"], bypass["executed"], bypass["success"]) == ("error", False, False)
+
+
+def test_live_factory_dispatch_preserves_busy75_contract(tmp_path):
+    home = tmp_path / "hermes" / "profiles" / "orchestrator"
+    launcher = tmp_path / "synthetic-bigflow-busy"
+    launcher.write_text("#!/bin/sh\nexit 75\n", encoding="utf-8")
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+    _write_factory_config(home, launcher)
+    _mark_factory_profile(home)
+
+    assert json.loads(_subprocess_dispatch(home, _FACTORY_HANDSHAKE).stdout)["outcome"] == "ready"
+    busy_process = _subprocess_dispatch(home, _FACTORY_ROUTES[1])
+    busy = json.loads(busy_process.stdout)
+    assert busy_process.returncode == 0, busy_process.stderr
+    assert (busy["outcome"], busy["executed"], busy["success"], busy["returncode"]) == (
+        "busy", False, False, 75,
+    )
 
 
 def test_dispatch_rejects_symlink_executable(tmp_path):

@@ -1372,7 +1372,8 @@ class AIAgent(
         args = (assistant_message, messages, effective_task_id, api_call_count)
         self._executing_tools = True  # allow _vprint during tool execution even with stream consumers
         try:
-            with scoped_connection_surface(agent_connection_surface(self)):
+            from tools.cronjob_consent import job_proposal_round  # one card for every job the whole message proposes
+            with scoped_connection_surface(agent_connection_surface(self)), job_proposal_round(tool_calls):
                 if len(tool_calls) <= 1:
                     self._execute_tool_calls_sequential(*args)
                 else:

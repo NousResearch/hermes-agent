@@ -547,6 +547,10 @@ export const deOverrides = {
       accessReadWriteBody: folder => `Lesen und schreiben: ${folder}`,
       networkTitle: 'Website-Zugriff erforderlich',
       networkTitleNamed: session => `Website-Zugriff erforderlich — ${session}`,
+      scheduleTitle: 'Hermes möchte einen Job planen',
+      scheduleTitleNamed: session => `Hermes möchte einen Job planen — ${session}`,
+      scheduleEditTitle: 'Hermes möchte einen geplanten Job ändern',
+      scheduleEditTitleNamed: session => `Hermes möchte einen geplanten Job ändern — ${session}`,
       allowAction: 'Erlauben',
       denyAction: 'Ablehnen',
       inputTitle: 'Eingabe erforderlich',
@@ -5518,6 +5522,27 @@ export const deOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `${prefix} ${action.toLowerCase()} wird ausgeführt`,
         runningTool: action => `${action} wird ausgeführt`
+      },
+      cronRow: {
+        running: 'Aufgabe wird geplant',
+        leftOut: name => `„${name}“ ausgelassen`,
+        leftOutUnnamed: 'Aufgabe ausgelassen',
+        proposed: name => `„${name}“ vorgeschlagen`,
+        proposedUnnamed: 'Aufgabe vorgeschlagen',
+        done: {
+          create: name => `„${name}“ geplant`,
+          update: name => `„${name}“ aktualisiert`,
+          remove: name => `„${name}“ entfernt`,
+          pause: name => `„${name}“ pausiert`,
+          resume: name => `„${name}“ fortgesetzt`
+        },
+        unnamed: {
+          create: 'Aufgabe geplant',
+          update: 'Aufgabe aktualisiert',
+          remove: 'Aufgabe entfernt',
+          pause: 'Aufgabe pausiert',
+          resume: 'Aufgabe fortgesetzt'
+        }
       },
       titles: {
         browser_click: {

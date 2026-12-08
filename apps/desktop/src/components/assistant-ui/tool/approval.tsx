@@ -19,6 +19,7 @@ import { useSessionView } from '@/app/chat/session-view'
 import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { Button } from '@/components/ui/button'
 import { CardStack, type CardStackAction } from '@/components/ui/card-stack'
+import { Checkbox } from '@/components/ui/checkbox'
 import { Codicon } from '@/components/ui/codicon'
 import {
   Dialog,
@@ -42,15 +43,24 @@ import { notifyError } from '@/store/notifications'
 import {
   accessTarget,
   answerApproval,
+  type ApprovalJob,
   type ApprovalRequest,
   clearApprovalRequest,
   isCommandApproval,
+  isScheduleApproval,
+  isTurnApproval,
   networkTarget,
   networkTargetName,
   replayPendingApproval,
   sessionApprovalRequests,
   sessionApprovalStackSize
 } from '@/store/prompts'
+import {
+  $scheduleSelections,
+  clearScheduleSelection,
+  scheduleSelection,
+  toggleScheduleJob
+} from '@/store/schedule-selection'
 import { $showToolActivity } from '@/store/tool-activity'
 import { setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -89,8 +99,8 @@ export const PendingApprovalStack: FC = () => {
       initial={false}
       transition={reduced || requests.length ? { duration: 0 } : { duration: 0.22, ease: 'easeInOut' }}
     >
-      {/* The run summary explains a command approval; a folder or site card is not about the turn's tools. */}
-      <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isCommandApproval)} />
+      {/* The run summary explains a command or new-job approval; a folder or site card is not about the turn's tools. */}
+      <ApprovalActivity floating={placement === 'floating'} visible={requests.some(isTurnApproval)} />
       <ApprovalQueue floating={placement === 'floating'} requests={requests} total={total} />
       {/* A remote agent asking to act on this computer (Ask every time) waits in the same place. */}
       <DeviceConsentStack />
@@ -188,7 +198,7 @@ function ApprovalActivity({ floating, visible }: { floating: boolean; visible: b
   )
 }
 
-async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, reason?: string) {
+async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, reason?: string, include?: number[]) {
   const gateway = $gateway.get()
 
   if (!gateway) {
@@ -203,9 +213,10 @@ async function sendApproval(request: ApprovalRequest, choice: ApprovalChoice, re
     return
   }
 
-  await answerApproval(gateway, request, choice, false, reason)
+  await answerApproval(gateway, request, choice, false, reason, include)
   triggerHaptic(choice === 'deny' ? 'cancel' : 'submit')
   clearApprovalRequest(request.sessionId, request.requestId)
+  clearScheduleSelection(request)
   void replayPendingApproval(gateway, request.sessionId).catch(() => undefined)
 }
 
@@ -301,11 +312,11 @@ function ApprovalTargetLines({ request }: { request: ApprovalRequest }) {
 }
 
 const ApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
-  if (!isCommandApproval(request)) {
+  if (!isScheduleApproval(request) && !isCommandApproval(request)) {
     return <AccessApprovalCard position={position} request={request} stack={stack} total={total} />
   }
 
-  return <CommandApprovalCard position={position} request={request} stack={stack} total={total} />
+  return <TurnApprovalCard position={position} request={request} stack={stack} total={total} />
 }
 
 /** Focus, submit and gateway handling shared by every approval card. */
@@ -349,7 +360,7 @@ function useApprovalResponder(request: ApprovalRequest, stack: CardStackAction) 
   }, [])
 
   const respond = useCallback(
-    async (choice: ApprovalChoice, reason?: string) => {
+    async (choice: ApprovalChoice, reason?: string, include?: number[]) => {
       const pending = sessionApprovalRequests(request.sessionId).get()
 
       if (submittingRef.current || !pending.some(item => item.requestId === request.requestId)) {
@@ -366,7 +377,7 @@ function useApprovalResponder(request: ApprovalRequest, stack: CardStackAction) 
       setSubmitting(choice)
 
       try {
-        await stack.depart(() => sendApproval(request, choice, reason))
+        await stack.depart(() => sendApproval(request, choice, reason, include))
         restoreFocusOrigin()
       } catch (error) {
         releaseApprovalKey()
@@ -561,39 +572,167 @@ function DenyReasonForm({
   )
 }
 
-const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
+type ApprovalCopy = ReturnType<typeof useI18n>['t']['assistant']['approval']
+
+// A plugin `approve` rule escalates through the same gate with a synthetic display target
+// (`<tool> (plugin approval rule)`) while the real command / change lives in `description`.
+const SYNTHETIC_COMMAND_RE = /^<[^>]+> \(/
+
+interface TurnCardView {
+  icon: string
+  title: string
+  body: string
+  /** Monospace, scroll-capped: a command. A job reads as prose and is never cut. */
+  code: boolean
+  deny: string
+  primary: string
+  menuLabel?: string
+  allowSession: string
+  alwaysMenu: string
+  alwaysTitle: string
+  alwaysDescription: string
+  alwaysPreview: string
+  denyInMenu: boolean
+}
+
+// One card for the turn's own approvals; each kind supplies only its words and body.
+const TURN_CARD_VIEWS: Record<'command' | 'schedule', (request: ApprovalRequest, copy: ApprovalCopy) => TurnCardView> = {
+  command: (request, copy) => {
+    const command = request.command.trim()
+    const showsDescription = !command || SYNTHETIC_COMMAND_RE.test(command)
+
+    return {
+      icon: 'terminal',
+      title: showsDescription ? copy.commandDetails : copy.command,
+      body: showsDescription ? request.description.trim() : command,
+      code: true,
+      deny: copy.reject,
+      primary: copy.run,
+      menuLabel: copy.alwaysAllowMenu,
+      allowSession: copy.allowSession,
+      alwaysMenu: copy.alwaysAllowMenu,
+      alwaysTitle: copy.alwaysTitle,
+      alwaysDescription: copy.alwaysDescription(request.description),
+      alwaysPreview: command,
+      denyInMenu: true
+    }
+  },
+  // A new scheduled job (or a change to one): its description says what runs and when; its command is a placeholder.
+  schedule: (request, copy) => ({
+    icon: 'watch',
+    title:
+      request.kind === 'schedule_edit'
+        ? copy.schedule.editTitle
+        : request.jobs
+          ? copy.schedule.batchTitle
+          : copy.schedule.title,
+    body: request.description.trim(),
+    code: false,
+    deny: copy.deny,
+    primary: copy.allow,
+    allowSession: copy.schedule.allowSession,
+    alwaysMenu: copy.schedule.alwaysAllowMenu,
+    alwaysTitle: copy.schedule.alwaysTitle,
+    alwaysDescription: copy.schedule.alwaysDescription,
+    alwaysPreview: '',
+    denyInMenu: false
+  })
+}
+
+/** Which extra answers the backend offers; `allowPermanent: false` hides "Always allow". */
+function turnCardChoices(request: ApprovalRequest) {
+  const choices = request.choices ?? (request.smartDenied ? ['once', 'deny'] : undefined)
+
+  return {
+    allowAlways: choices ? choices.includes('always') : request.allowPermanent !== false,
+    allowSession: choices ? choices.includes('session') : true
+  }
+}
+
+/** A batched schedule card's per-job checkboxes; the description above lists each job in full. */
+function ScheduleJobChecklist({
+  busy,
+  jobs,
+  kept,
+  onToggle
+}: {
+  busy: boolean
+  jobs: ApprovalJob[]
+  kept: ReadonlySet<number>
+  onToggle: (index: number) => void
+}) {
+  const { t } = useI18n()
+  const copy = t.assistant.approval.schedule
+
+  return (
+    <div className="grid gap-1 px-2.5 pb-1.5 text-xs" data-slot="tool-approval-jobs">
+      {jobs.map(job => (
+        <label className="flex min-w-0 items-center gap-2 text-(--ui-text-primary)" key={job.index}>
+          <Checkbox
+            checked={kept.has(job.index)}
+            data-job-index={job.index}
+            disabled={busy}
+            onCheckedChange={() => onToggle(job.index)}
+          />
+          <span className="min-w-0 truncate">
+            {job.index}. {job.name || job.summary}
+          </span>
+        </label>
+      ))}
+      <p
+        className={cn('m-0', kept.size ? 'text-(--ui-text-tertiary)' : 'text-(--ui-text-secondary)')}
+        data-slot="tool-approval-jobs-count"
+      >
+        {kept.size ? copy.batchSelected(kept.size, jobs.length) : copy.batchNone}
+      </p>
+    </div>
+  )
+}
+
+/** A batched card's ticks, read from the store under its request; `keptNow` reads the store at the
+ *  moment Allow is pressed, so the answer carries the selection on screen. None for a card without jobs. */
+function useScheduleTicks(request: ApprovalRequest, jobs: ApprovalRequest['jobs']) {
+  const selections = useStore($scheduleSelections)
+  const include = jobs ? scheduleSelection(request, selections) : undefined
+
+  return {
+    include,
+    kept: new Set(include) as ReadonlySet<number>,
+    keptNow: () => (jobs ? scheduleSelection(request) : undefined)
+  }
+}
+
+const TurnApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, stack }) => {
   const { t } = useI18n()
   const copy = t.assistant.approval
+  const kind = isScheduleApproval(request) ? 'schedule' : 'command'
+  const view = TURN_CARD_VIEWS[kind](request, copy)
   const { cardRef, rememberFocusOrigin, respond, submitting } = useApprovalResponder(request, stack)
-  // "Always allow" persists the pattern to ~/.hermes/config.yaml permanently, so
-  // it goes through a confirm step rather than firing straight from the menu.
+  // "Always allow" persists to config.yaml permanently, so it goes through a confirm step rather
+  // than firing straight from the menu.
   const [confirmAlways, setConfirmAlways] = useState(false)
+  // A batched schedule card starts with every job kept. The ticks live in the store under this
+  // request (store/schedule-selection.ts), so a remount keeps them, and Allow reads the store when
+  // it is pressed: the selection sent is the one on screen.
+  const jobs = kind === 'schedule' ? request.jobs : undefined
+  const { include, kept, keptNow } = useScheduleTicks(request, jobs)
+  const toggleJob = (index: number) => toggleScheduleJob(request, index)
+
+  const allow = (choice: Exclude<ApprovalChoice, 'deny'>) => void respond(choice, undefined, keptNow())
 
   const present = stack.active
   const busy = submitting !== null || !present || stack.busy
+  // Nothing checked: an allow would save nothing (and the backend reads an empty list as every job).
+  const allowBusy = busy || include?.length === 0
 
-  // false when the backend won't honor a permanent allow → hide "Always allow".
-  const allowPermanent = request.allowPermanent !== false
-  const choices = request.choices ?? (request.smartDenied ? ['once', 'deny'] : undefined)
-  const allowSession = choices ? choices.includes('session') : true
-  const allowAlways = choices ? choices.includes('always') : allowPermanent
+  const { allowAlways, allowSession } = turnCardChoices(request)
   const hasMoreOptions = allowSession || allowAlways
-  const hasCommand = request.command.trim().length > 0
-  // A plugin `approve` rule escalates through the same gate with a synthetic
-  // display target (`<tool> (plugin approval rule)`) while the real command /
-  // change lives in `description` — the user approves a label they cannot act
-  // on otherwise. Show the description whenever the command is missing or one
-  // of these synthetic labels; a real command keeps rendering as the command.
-  const SYNTHETIC_COMMAND_RE = /^<[^>]+> \(/
-
-  const showsDescription = !hasCommand || SYNTHETIC_COMMAND_RE.test(request.command.trim())
-
-  const details = showsDescription ? request.description.trim() : request.command.trim()
 
   return (
     <article
       aria-hidden={!present || undefined}
       className="min-w-0"
+      data-approval-kind={kind === 'schedule' ? 'schedule' : undefined}
       data-request-id={request.requestId}
       data-slot="tool-approval-card"
       inert={!present}
@@ -601,34 +740,43 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
       ref={cardRef}
     >
       <div className="flex items-center gap-2 px-2.5 pt-2 text-xs text-(--ui-text-secondary)">
-        <Codicon name="terminal" size="0.875rem" />
-        <span>{showsDescription ? copy.commandDetails : copy.command}</span>
+        <Codicon name={view.icon} size="0.875rem" />
+        <span>{view.title}</span>
         {total > 1 && (
           <span className="ml-auto text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)">
             {position} / {total}
           </span>
         )}
       </div>
-      {details.length > 0 && (
-        <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">
-          {details}
-        </pre>
-      )}
+      {view.body.length > 0 &&
+        (view.code ? (
+          <pre className="m-0 max-h-40 overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-xs leading-relaxed text-(--ui-text-primary)">
+            {view.body}
+          </pre>
+        ) : (
+          <p
+            className="m-0 min-w-0 whitespace-pre-wrap px-2.5 py-2 text-xs leading-relaxed text-(--ui-text-primary) [overflow-wrap:anywhere]"
+            data-slot="tool-approval-target"
+          >
+            {view.body}
+          </p>
+        ))}
+      {jobs && <ScheduleJobChecklist busy={busy} jobs={jobs} kept={kept} onToggle={toggleJob} />}
       <div className="flex items-center justify-end gap-1.5 px-2 pb-2 pt-1" data-slot="tool-approval-actions">
         <Button data-approval-deny="" disabled={busy} onClick={() => void respond('deny')} size="sm" variant="text">
-          {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : copy.reject}
+          {submitting === 'deny' ? <Loader2 className="size-3 animate-spin" /> : view.deny}
         </Button>
         {hasMoreOptions && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button aria-label={copy.moreOptions} disabled={busy} size="sm" variant="secondary">
-                {copy.alwaysAllowMenu}
+              <Button aria-label={copy.moreOptions} disabled={allowBusy} size="sm" variant="secondary">
+                {view.menuLabel}
                 <ChevronDown className="size-3" />
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="min-w-44">
               {allowSession && (
-                <DropdownMenuItem onSelect={() => void respond('session')}>{copy.allowSession}</DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => allow('session')}>{view.allowSession}</DropdownMenuItem>
               )}
               {allowAlways && (
                 <DropdownMenuItem
@@ -639,17 +787,19 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
                     setTimeout(() => setConfirmAlways(true), 0)
                   }}
                 >
-                  {copy.alwaysAllowMenu}
+                  {view.alwaysMenu}
                 </DropdownMenuItem>
               )}
-              <DropdownMenuItem onSelect={() => void respond('deny')} variant="destructive">
-                {copy.reject}
-              </DropdownMenuItem>
+              {view.denyInMenu && (
+                <DropdownMenuItem onSelect={() => void respond('deny')} variant="destructive">
+                  {view.deny}
+                </DropdownMenuItem>
+              )}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
-        <Button data-approval-run="" disabled={busy} onClick={() => void respond('once')} size="sm">
-          {submitting === 'once' ? <Loader2 className="size-3 animate-spin" /> : copy.run}
+        <Button data-approval-run="" disabled={allowBusy} onClick={() => allow('once')} size="sm">
+          {submitting === 'once' ? <Loader2 className="size-3 animate-spin" /> : view.primary}
           <span className="opacity-60">↵</span>
         </Button>
       </div>
@@ -657,13 +807,13 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
       <Dialog onOpenChange={setConfirmAlways} open={confirmAlways}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>{copy.alwaysTitle}</DialogTitle>
-            <DialogDescription>{copy.alwaysDescription(request.description)}</DialogDescription>
+            <DialogTitle>{view.alwaysTitle}</DialogTitle>
+            <DialogDescription>{view.alwaysDescription}</DialogDescription>
           </DialogHeader>
 
-          {request.command.trim() && (
+          {view.alwaysPreview && (
             <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded-md border border-(--ui-stroke-tertiary) bg-(--ui-chat-surface-background) px-2.5 py-1.5 font-mono text-xs leading-snug text-foreground">
-              {request.command.trim()}
+              {view.alwaysPreview}
             </pre>
           )}
 
@@ -674,7 +824,7 @@ const CommandApprovalCard: FC<ApprovalCardProps> = ({ request, total, position, 
             <Button
               onClick={() => {
                 setConfirmAlways(false)
-                void respond('always')
+                allow('always')
               }}
               size="sm"
               variant="destructive"

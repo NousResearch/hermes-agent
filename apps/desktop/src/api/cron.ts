@@ -166,10 +166,14 @@ export function cancelCronJobRun(jobId: string, scope?: CronOwnerScope): Promise
   })
 }
 
-export function deleteCronJob(jobId: string, scope?: CronOwnerScope): Promise<{ ok: boolean }> {
+/** `undoSession`: the chat whose Undo removed the job; it is told at its next turn. */
+export function deleteCronJob(jobId: string, scope?: CronOwnerScope, undoSession?: string): Promise<{ ok: boolean }> {
+  const query = ownerQuery(scope)
+  const undo = undoSession ? `${query ? '&' : '?'}undo_session=${encodeURIComponent(undoSession)}` : ''
+
   return hermesApi<{ ok: boolean }>({
     ...cronScoped(scope),
-    path: `/api/cron/jobs/${encodeURIComponent(jobId)}${ownerQuery(scope)}`,
+    path: `/api/cron/jobs/${encodeURIComponent(jobId)}${query}${undo}`,
     method: 'DELETE'
   })
 }

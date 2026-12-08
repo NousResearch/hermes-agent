@@ -2,6 +2,7 @@ import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { $clarifyRequest, $clarifyRequests } from './clarify'
 import { isSessionGone, isSessionGoneForBackgroundPolling, markSessionGone } from './runtime-gone'
+import { scheduleSelection } from './schedule-selection'
 import { respondToServerRequest } from './server-requests'
 import { $activeSessionId } from './session'
 import { setSessionsWaitingOnCard } from './session-card-wait'
@@ -88,6 +89,8 @@ export interface ApprovalRequest extends KeyedPrompt {
   choices?: string[]
   command: string
   description: string
+  /** A batched schedule card's jobs (2+), each of which the user can leave out. */
+  jobs?: ApprovalJob[]
   /** What the card asks for; absent means a command (`ApprovalRequestParams.kind`). */
   kind?: ApprovalKind
   requestId?: string
@@ -102,7 +105,13 @@ export interface ApprovalRequest extends KeyedPrompt {
 // A sandbox asks for a folder (`access`) or a site (`network`) through the same
 // `approval` request and answer as a command. These cards can outlive the turn
 // that raised them: the sandbox, not the agent loop, waits on the answer.
-export type ApprovalKind = 'command' | 'access' | 'network'
+// A new scheduled job (`schedule`) is asked from inside the turn, like a command.
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
+
+const SCHEDULE_KINDS: ReadonlySet<unknown> = new Set(['schedule', 'schedule_edit'])
+
+/** A new scheduled job or a change to one: the card's body is the job description. */
+export const isScheduleApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean => SCHEDULE_KINDS.has(request.kind)
 export type ApprovalAccessLevel = 'read' | 'read_write'
 
 export interface ApprovalAccessTarget {
@@ -118,7 +127,14 @@ export interface ApprovalNetworkTarget {
 
 export type ApprovalTarget = ApprovalAccessTarget | ApprovalNetworkTarget
 
-type ApprovalKindFields = Pick<ApprovalRequest, 'kind' | 'risk' | 'target'>
+/** One job of a batched schedule card; `index` (1-based) is what the answer's `include` names. */
+export interface ApprovalJob {
+  index: number
+  name: string
+  summary: string
+}
+
+type ApprovalKindFields = Pick<ApprovalRequest, 'jobs' | 'kind' | 'risk' | 'target'>
 
 // Code points that draw nothing, end the line or reorder the text around them: controls, format
 // characters (zero-width, bidirectional marks, overrides and isolates), unassigned and private-use
@@ -162,16 +178,33 @@ const nameText = (value: unknown): string | undefined =>
 export const withSpaceRuns = (name: string): string =>
   name.replace(/ {2,}/g, spaces => ` ${'\u00a0'.repeat(spaces.length - 1)}`)
 
+/** A batched schedule card's jobs; fewer than two valid entries is a plain one-job card. */
+function scheduleJobs(raw: unknown): ApprovalJob[] | undefined {
+  const jobs = (Array.isArray(raw) ? raw : []).flatMap(job =>
+    job && typeof job === 'object' && Number.isInteger(job.index)
+      ? [{ index: job.index as number, name: wireText(job.name) ?? '', summary: wireText(job.summary) ?? '' }]
+      : []
+  )
+
+  return jobs.length >= 2 ? jobs : undefined
+}
+
 /** The kind, target and risk an approval payload carries (live request params,
  *  `approval.pending` entries, resume snapshots). Missing or unknown kinds read
  *  as a command, so an older or newer backend never gets a blank card. */
 export function approvalKindFields(raw: Record<string, unknown> | null | undefined): ApprovalKindFields {
-  if (!raw || (raw.kind !== 'access' && raw.kind !== 'network')) {
+  if (!raw || (raw.kind !== 'access' && raw.kind !== 'network' && !SCHEDULE_KINDS.has(raw.kind))) {
     return {}
   }
 
   const risk = wireText(raw.risk)
-  const fields: ApprovalKindFields = { kind: raw.kind, ...(risk ? { risk } : {}) }
+  const fields: ApprovalKindFields = { kind: raw.kind as ApprovalKind, ...(risk ? { risk } : {}) }
+
+  if (SCHEDULE_KINDS.has(raw.kind)) {
+    const jobs = scheduleJobs(raw.jobs)
+
+    return jobs ? { ...fields, jobs } : fields
+  }
 
   if (raw.kind === 'access') {
     const path = nameText(raw.path)
@@ -192,7 +225,12 @@ export const isCommandApproval = (request: Pick<ApprovalRequest, 'kind'>): boole
 /** A folder or site request that names no folder or site. It is refused and never parked:
  *  its card would offer Allow for something the user cannot read. */
 export const approvalNamesNothing = (request: Pick<ApprovalRequest, 'kind' | 'target'>): boolean =>
-  !isCommandApproval(request) && !request.target
+  (request.kind === 'access' || request.kind === 'network') && !request.target
+
+/** A command or a new scheduled job: the turn's own tool call waits on it, so
+ *  it ends with the turn and stands in for the turn's tool rows. */
+export const isTurnApproval = (request: Pick<ApprovalRequest, 'kind'>): boolean =>
+  isCommandApproval(request) || isScheduleApproval(request)
 
 export const accessTarget = (request: ApprovalRequest): ApprovalAccessTarget | null =>
   request.kind === 'access' && request.target && 'path' in request.target && !('host' in request.target)
@@ -218,6 +256,7 @@ interface PendingApprovalPayload {
   command?: unknown
   description?: unknown
   host?: unknown
+  jobs?: unknown
   kind?: unknown
   label?: unknown
   path?: unknown
@@ -257,7 +296,7 @@ const $approvalQueues = atom<Record<string, ApprovalRequest[]>>({})
 $approvalQueues.listen(queues => {
   setSessionsWaitingOnCard(
     Object.entries(queues)
-      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isCommandApproval(request)))
+      .filter(([sessionId, queue]) => sessionId && queue.some(request => !isTurnApproval(request)))
       .map(([sessionId]) => sessionId)
   )
 })
@@ -508,15 +547,25 @@ function isRequestTimeoutError(error: unknown): boolean {
 }
 
 /** `reason`: why the user denied a folder or site card, passed back with the
- *  answer. Command approvals never send one. */
+ *  answer. Command approvals never send one. `include`: the 1-based jobs an
+ *  allow of a batched schedule card keeps (absent = every job). */
 export async function answerApproval(
   gateway: ApprovalGateway | null,
-  request: Pick<ApprovalRequest, 'requestId' | 'serverRequestId' | 'sessionId'>,
+  request: Pick<ApprovalRequest, 'jobs' | 'requestId' | 'serverRequestId' | 'sessionId'>,
   choice: string,
   all = false,
-  reason?: string
+  reason?: string,
+  include?: number[]
 ): Promise<void> {
-  const why = reason?.trim() ? { reason: reason.trim() } : {}
+  // A batched schedule card's allow always names the jobs it keeps, from the card's own selection
+  // when the caller passes none (a native notification's Allow): the gateway refuses an allow of a
+  // card that lists jobs without `include` rather than reading it as every job.
+  const kept = include ?? (request.jobs?.length ? scheduleSelection(request) : undefined)
+
+  const why = {
+    ...(reason?.trim() ? { reason: reason.trim() } : {}),
+    ...(kept && choice !== 'deny' ? { include: kept } : {})
+  }
 
   if (respondToServerRequest(request.serverRequestId, { choice, ...(all ? { all: true } : {}), ...why })) {
     return
@@ -567,10 +616,10 @@ export const sessionApprovalRequests = (sessionId: string | null) =>
   computed($approvalQueues, all => all[keyFor(sessionId)] ?? EMPTY_APPROVALS)
 export const sessionApprovalRequest = (sessionId: string | null) =>
   computed(approval.$all, all => all[keyFor(sessionId)] ?? null)
-/** True while the session holds a command approval. Folder and site cards are
- *  not about the turn's tool rows, so they never stand in for them. */
+/** True while the session holds a command (or new-job) approval. Folder and site
+ *  cards are not about the turn's tool rows, so they never stand in for them. */
 export const sessionCommandApprovalPending = (sessionId: string | null) =>
-  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isCommandApproval))
+  computed($approvalQueues, all => (all[keyFor(sessionId)] ?? EMPTY_APPROVALS).some(isTurnApproval))
 /** One key's sudo card. The sessionless one (a Bot Screen package install) renders in the app
  *  shell (`AppPromptOverlays`), which is mounted outside any chat. */
 export const sessionSudoRequest = (sessionId: string | null) =>
@@ -695,7 +744,7 @@ export function clearAllPrompts(sessionId?: string | null, mode: ClearPromptsMod
     return
   }
 
-  approval.clear(sessionId, undefined, mode === 'turn-end' ? isCommandApproval : undefined)
+  approval.clear(sessionId, undefined, mode === 'turn-end' ? isTurnApproval : undefined)
   sudo.clear(sessionId)
   secret.clear(sessionId)
   vaultUnlock.clear(sessionId)

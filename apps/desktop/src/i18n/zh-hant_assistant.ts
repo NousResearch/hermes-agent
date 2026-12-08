@@ -353,6 +353,26 @@ export const zhHantAssistant = {
         badge: '你的電腦',
         badgeHint: '此操作在你的電腦上執行，而不是在代理的機器上。',
         sendFailed: '無法傳送你的回答'
+      },
+      schedule: {
+        title: '排定此工作？',
+        allowSession: '在此對話中允許',
+        alwaysAllowMenu: '一律允許新工作…',
+        alwaysTitle: '一律允許新的排程工作？',
+        alwaysDescription:
+          'Hermes 將不經詢問直接建立排程工作。從 config.yaml 的 command_allowlist 移除 cron_create 即可重新開啟詢問。',
+        timedOutSystemLine:
+          '審核已逾時 — 工作未建立。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        editTitle: '修改此工作？',
+        editTimedOutSystemLine:
+          '審核已逾時 — 工作未修改。請讓 Hermes 再試一次，或在 設定 → 安全 → 審核逾時 中提高上限。',
+        batchTitle: '排定這些工作？',
+        batchSelected: (kept: number, total: number) => `已選 ${kept}/${total}`,
+        batchNone: '至少選擇一個工作才能允許',
+        savedJob: (name: string) => `已儲存「${name}」`,
+        undo: '復原',
+        undone: '已刪除',
+        undoFailed: '無法刪除'
       }
     },
     clarify: {
@@ -442,6 +462,27 @@ export const zhHantAssistant = {
         prefixedDone: (prefix, action) => `${prefix}${action}`,
         runningPrefixedTool: (prefix, action) => `正在執行${prefix}${action}`,
         runningTool: action => `正在執行 ${action}`
+      },
+      cronRow: {
+        running: '正在安排工作',
+        leftOut: name => `未選取「${name}」`,
+        leftOutUnnamed: '未選取工作',
+        proposed: name => `已提議「${name}」`,
+        proposedUnnamed: '已提議工作',
+        done: {
+          create: name => `已安排「${name}」`,
+          update: name => `已更新「${name}」`,
+          remove: name => `已移除「${name}」`,
+          pause: name => `已暫停「${name}」`,
+          resume: name => `已恢復「${name}」`
+        },
+        unnamed: {
+          create: '已安排工作',
+          update: '已更新工作',
+          remove: '已移除工作',
+          pause: '已暫停工作',
+          resume: '已恢復工作'
+        }
       },
       titles: {
         browser_click: { done: '已點擊頁面元素', pending: '正在點擊頁面元素', pendingAction: '正在點擊' },

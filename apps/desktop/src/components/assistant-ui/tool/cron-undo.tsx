@@ -1,0 +1,144 @@
+import { useStore } from '@nanostores/react'
+import { useState } from 'react'
+
+import { deleteCronJob } from '@/api/cron'
+import { useSessionView } from '@/app/chat/session-view'
+import { Button } from '@/components/ui/button'
+import { useI18n } from '@/i18n'
+import { toolLabels } from '@/lib/connector-tools'
+import { connectionOwnerFor } from '@/store/connection-request'
+
+// Only the cron tool's own result: a tool_call bridge result is the inner tool's output (a web page,
+// an email), so text there must never become a delete button.
+const CRON_TOOLS: ReadonlySet<string> = new Set(['cronjob', 'cronjob_manage'])
+
+const JOB_ID = /^[0-9a-f]{6,32}$/
+
+function resultRecord(result: unknown): Record<string, unknown> | undefined {
+  if (typeof result === 'string') {
+    try {
+      return resultRecord(JSON.parse(result))
+    } catch {
+      return undefined
+    }
+  }
+
+  return result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
+}
+
+/** The job a cron create saved without a card, from its structured `saved_without_card` field (`undo` in
+ *  transcripts before it was renamed; tools/cronjob_tools.py);
+ *  undefined for anything else, including the same words quoted in a list or a prompt. */
+export function cronUndoJobId(toolName: string, result: unknown): string | undefined {
+  const record = CRON_TOOLS.has(toolName) ? resultRecord(result) : undefined
+  const undo = record?.success === true ? resultRecord(record.saved_without_card ?? record.undo) : undefined
+  const jobId = undo?.job_id
+
+  return typeof jobId === 'string' && JOB_ID.test(jobId) ? jobId : undefined
+}
+
+type UndoState = 'failed' | 'idle' | 'removed' | 'removing'
+
+/** "Undo" beside a job Hermes saved without a card: removes that job through the job-remove path
+ *  (`DELETE /api/cron/jobs/<id>`) on the gateway and profile that own this row's session, which can
+ *  differ from the window's foreground connection in a session tile. */
+export function CronUndoAction({ jobId }: { jobId: string }) {
+  const { t } = useI18n()
+  const storedId = useStore(useSessionView().$storedId)
+  const copy = t.assistant.approval.schedule
+  const [state, setState] = useState<UndoState>('idle')
+
+  if (state === 'removed') {
+    return <span className="shrink-0 text-(--ui-text-tertiary)" data-slot="cron-undo-done">{copy.undone}</span>
+  }
+
+  return (
+    <Button
+      className="h-5 shrink-0 rounded-md px-1.5 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))]"
+      data-slot="cron-undo"
+      disabled={state === 'removing'}
+      onClick={event => {
+        event.stopPropagation()
+        setState('removing')
+        void removeForOwner(storedId, jobId).then(setState)
+      }}
+      size="sm"
+      type="button"
+      variant="ghost"
+    >
+      {state === 'failed' ? copy.undoFailed : copy.undo}
+    </Button>
+  )
+}
+
+async function removeForOwner(sessionId: null | string, jobId: string): Promise<UndoState> {
+  const owner = sessionId ? await connectionOwnerFor(sessionId, 'cron.remove') : null
+
+  if (!owner) {
+    return 'failed'
+  }
+
+  try {
+    const result = await deleteCronJob(jobId, { connectionId: owner.connectionId, profile: owner.profile }, sessionId ?? undefined)
+
+    return result.ok ? 'removed' : 'failed'
+  } catch {
+    return 'failed'
+  }
+}
+
+interface ToolCallLike {
+  args?: unknown
+  result?: unknown
+  toolName?: string
+  type: string
+}
+
+/** Every job a reply's cron calls saved without a card, direct or through the `tool_call` bridge (one
+ *  result per call in a batch, else the single inner call's own output), as `{ jobId, name }`. */
+export function cronUndoJobs(parts: readonly ToolCallLike[]): { jobId: string; name: string }[] {
+  const found: { jobId: string; name: string }[] = []
+
+  for (const part of parts) {
+    if (part.type !== 'tool-call' || !part.toolName) {
+      continue
+    }
+
+    const inner = part.toolName === 'tool_call' ? toolLabels(part.args as never).map(label => label.name) : [part.toolName]
+    const output = resultRecord(part.result)
+    const results = inner.length > 1 && Array.isArray(output?.results) ? output.results : [part.result]
+
+    inner.forEach((name, index) => {
+      const jobId = cronUndoJobId(name, results[index])
+      const record = resultRecord(results[index])
+
+      if (jobId) {
+        found.push({ jobId, name: typeof record?.name === 'string' ? record.name : '' })
+      }
+    })
+  }
+
+  return found
+}
+
+/** The Undo controls on the reply itself, below its text: a job Hermes saved without a card can be
+ *  undone without opening the turn's collapsed tool rows. */
+export function CronUndoOnReply({ parts }: { parts: readonly ToolCallLike[] }) {
+  const { t } = useI18n()
+  const jobs = cronUndoJobs(parts)
+
+  if (jobs.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-(--message-text-indent) pt-1" data-slot="cron-undo-reply">
+      {jobs.map(job => (
+        <span className="flex items-center gap-1 text-(--ui-text-tertiary)" key={job.jobId}>
+          {job.name ? t.assistant.approval.schedule.savedJob(job.name) : null}
+          <CronUndoAction jobId={job.jobId} />
+        </span>
+      ))}
+    </div>
+  )
+}

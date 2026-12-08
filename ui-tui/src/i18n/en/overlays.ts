@@ -15,7 +15,20 @@ export const overlaysEn = {
       always: 'Always allow',
       deny: 'Deny',
       tell: 'No, and tell Hermes what to do instead',
-      tellHint: 'type what Hermes should do instead · Enter deny and send · Esc back'
+      tellHint: 'type what Hermes should do instead · Enter deny and send · Esc back',
+      // The card for a new scheduled job: its body is the job description, not a command.
+      schedule: {
+        title: '⏰ schedule this job?',
+        editTitle: '⏰ change this job?',
+        once: 'Allow',
+        session: 'Allow for this chat',
+        always: 'Always allow new jobs',
+        // A card for several proposed jobs: each one can be left out before allowing.
+        batchTitle: '⏰ schedule these jobs?',
+        batchCount: (kept: number, total: number) => `${kept} of ${total} jobs selected`,
+        batchNone: 'no job selected · an allow answers Deny',
+        batchHint: (n: number) => `↑/↓ select · Space/1-${n} toggle job · Enter confirm · Esc/Ctrl+C deny`
+      }
     },
     rewind: {
       prime: 'esc again to edit previous message',

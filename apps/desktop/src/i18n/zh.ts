@@ -332,6 +332,10 @@ export const zhOverrides = {
       accessReadWriteBody: folder => `读写：${folder}`,
       networkTitle: '需要网站访问权限',
       networkTitleNamed: session => `需要网站访问权限 — ${session}`,
+      scheduleTitle: 'Hermes 想要安排一个任务',
+      scheduleTitleNamed: session => `Hermes 想要安排一个任务 — ${session}`,
+      scheduleEditTitle: 'Hermes 想要修改一个计划任务',
+      scheduleEditTitleNamed: session => `Hermes 想要修改一个计划任务 — ${session}`,
       allowAction: '允许',
       denyAction: '拒绝',
       inputTitle: '需要输入',
@@ -4803,6 +4807,27 @@ export const zhOverrides = {
         prefixedDone: (prefix, action) => `${prefix}${action}`,
         runningPrefixedTool: (prefix, action) => `正在运行${prefix}${action}`,
         runningTool: action => `正在运行 ${action}`
+      },
+      cronRow: {
+        running: '正在安排任务',
+        leftOut: name => `未选择“${name}”`,
+        leftOutUnnamed: '未选择任务',
+        proposed: name => `已提议“${name}”`,
+        proposedUnnamed: '已提议任务',
+        done: {
+          create: name => `已安排“${name}”`,
+          update: name => `已更新“${name}”`,
+          remove: name => `已移除“${name}”`,
+          pause: name => `已暂停“${name}”`,
+          resume: name => `已恢复“${name}”`
+        },
+        unnamed: {
+          create: '已安排任务',
+          update: '已更新任务',
+          remove: '已移除任务',
+          pause: '已暂停任务',
+          resume: '已恢复任务'
+        }
       },
       titles: {
         browser_click: { done: '已点击页面元素', pending: '正在点击页面元素', pendingAction: '正在点击' },

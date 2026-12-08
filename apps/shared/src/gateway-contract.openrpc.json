@@ -5485,11 +5485,38 @@
         "title": "ApprovalChoice",
         "type": "string"
       },
+      "ApprovalJob": {
+        "additionalProperties": false,
+        "description": "One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names.",
+        "properties": {
+          "index": {
+            "title": "Index",
+            "type": "integer"
+          },
+          "name": {
+            "default": "",
+            "title": "Name",
+            "type": "string"
+          },
+          "summary": {
+            "default": "",
+            "title": "Summary",
+            "type": "string"
+          }
+        },
+        "required": [
+          "index"
+        ],
+        "title": "ApprovalJob",
+        "type": "object"
+      },
       "ApprovalKind": {
         "enum": [
           "command",
           "access",
-          "network"
+          "network",
+          "schedule",
+          "schedule_edit"
         ],
         "title": "ApprovalKind",
         "type": "string"
@@ -5584,7 +5611,7 @@
       },
       "ApprovalRequestParams": {
         "additionalProperties": true,
-        "description": "``tui_gateway/server.py::_approval_request_payload`` \u2014 the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``.\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name.",
+        "description": "``tui_gateway/server.py::_approval_request_payload`` \u2014 the command is redacted server-side.\n\n``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with\n``access`` (``path``, and ``access`` read or read_write) and for a site with ``network``\n(``host``, and an optional display ``label``). ``risk`` is one short line shown under the\nfolder or site. On those two kinds ``once`` allows until the sandbox is switched off and\n``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is\nthe agent creating a scheduled job: ``description`` is the job as the user will see it,\n``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit``\nis the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``.\nA ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry\n``include`` (the 1-based indices to keep, absent = all).\n\nAn ``access`` request without a ``path`` and a ``network`` request without a ``host`` are\nrefused: the desktop answers with an error and shows no card. A card that outlives its turn\nstays on screen only while its sender lists it in ``approval.pending``: the desktop removes\na card that list does not name.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -5740,6 +5767,21 @@
             ],
             "default": null,
             "title": "Risk"
+          },
+          "jobs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ApprovalJob"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Jobs"
           }
         },
         "required": [
@@ -5751,7 +5793,7 @@
       },
       "ApprovalRespondParams": {
         "additionalProperties": false,
-        "description": "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is\nwhy the user denied an ``access`` or ``network`` card; command approvals ignore it.",
+        "description": "``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all``\nresolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is\nwhy the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include``\nkeeps only those jobs (1-based) of a batched ``schedule`` card; absent = all.",
         "properties": {
           "session_id": {
             "title": "Session Id",
@@ -5816,6 +5858,21 @@
             ],
             "default": null,
             "title": "Reason"
+          },
+          "include": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Include"
           }
         },
         "required": [
@@ -5868,6 +5925,21 @@
             ],
             "default": null,
             "title": "Reason"
+          },
+          "include": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Include"
           }
         },
         "required": [
@@ -8189,6 +8261,21 @@
           "choice": {
             "title": "Choice",
             "type": "string"
+          },
+          "include": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "integer"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Include"
           }
         },
         "required": [
@@ -9931,6 +10018,25 @@
             "default": null,
             "title": "Description"
           },
+          "approval_kind": {
+            "anyOf": [
+              {
+                "enum": [
+                  "command",
+                  "access",
+                  "network",
+                  "schedule",
+                  "schedule_edit"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Kind"
+          },
           "edit": {
             "anyOf": [
               {
@@ -9943,6 +10049,21 @@
             ],
             "default": null,
             "title": "Edit"
+          },
+          "jobs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ApprovalJob"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Jobs"
           },
           "question": {
             "anyOf": [
@@ -28156,6 +28277,33 @@
             ],
             "default": null,
             "title": "Tool Name"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Kind"
+          },
+          "jobs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ApprovalJob"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Jobs"
           }
         },
         "title": "PendingApproval",

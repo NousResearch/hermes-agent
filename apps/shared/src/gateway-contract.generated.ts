@@ -3218,7 +3218,15 @@ export interface PendingApproval {
   smart_denied?: boolean | null
   choices?: string[] | null
   tool_name?: string | null
+  kind?: string | null
+  jobs?: ApprovalJob[] | null
   [key: string]: unknown
+}
+/** One job of a batched ``schedule`` card: ``index`` (1-based) is what ``include`` names. */
+export interface ApprovalJob {
+  index: number
+  name?: string
+  summary?: string
 }
 export interface ApprovalReceivedParams {
   session_id: string
@@ -3228,7 +3236,7 @@ export interface ApprovalReceivedParams {
 export interface ApprovalReceivedResult {
   acknowledged: boolean
 }
-/** ``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all`` resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
+/** ``choice`` is one of the offered ``approval`` choices (once / session / always / deny); ``all`` resolves every pending approval, ``request_id`` a specific one, neither the oldest. ``reason`` is why the user denied an ``access`` or ``network`` card; command approvals ignore it. ``include`` keeps only those jobs (1-based) of a batched ``schedule`` card; absent = all. */
 export interface ApprovalRespondParams {
   session_id: string
   profile?: string | null
@@ -3236,6 +3244,7 @@ export interface ApprovalRespondParams {
   all?: boolean | null
   request_id?: string | null
   reason?: string | null
+  include?: number[] | null
 }
 export interface ApprovalRespondResult {
   resolved: number
@@ -5490,7 +5499,9 @@ export interface CanonicalPendingPrompt {
   choices: string[]
   command?: string | null
   description?: string | null
+  approval_kind?: 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit' | null
   edit?: Record<string, unknown> | null
+  jobs?: ApprovalJob[] | null
   question?: string | null
   multi_select?: boolean | null
   timeout_s?: number | null
@@ -5692,6 +5703,7 @@ export interface CanonicalApprovalParams {
   execution_generation: number
   prompt_id: string
   choice: string
+  include?: number[] | null
 }
 export interface CanonicalSteerQueuedParams {
   profile?: string | null
@@ -5983,7 +5995,7 @@ export interface SetupBuildAnswer {
   build: string
   label?: string | null
 }
-/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
+/** ``tui_gateway/server.py::_approval_request_payload`` — the command is redacted server-side. ``kind`` selects the card; absent means ``command``. A sandbox asks for a folder with ``access`` (``path``, and ``access`` read or read_write) and for a site with ``network`` (``host``, and an optional display ``label``). ``risk`` is one short line shown under the folder or site. On those two kinds ``once`` allows until the sandbox is switched off and ``always`` saves the rule; a ``deny`` answer may carry the user's ``reason``. ``schedule`` is the agent creating a scheduled job: ``description`` is the job as the user will see it, ``once`` creates this job, ``session`` / ``always`` stop asking for later jobs. ``schedule_edit`` is the agent changing an existing job: ``description`` lists each change, only ``once`` / ``deny``. A ``schedule`` card for several jobs lists them in ``jobs``; an allow answer may then carry ``include`` (the 1-based indices to keep, absent = all). An ``access`` request without a ``path`` and a ``network`` request without a ``host`` are refused: the desktop answers with an error and shows no card. A card that outlives its turn stays on screen only while its sender lists it in ``approval.pending``: the desktop removes a card that list does not name. */
 export interface ApprovalRequestParams {
   session_id: string
   request_id: string
@@ -6001,15 +6013,17 @@ export interface ApprovalRequestParams {
   host?: string | null
   label?: string | null
   risk?: string | null
+  jobs?: ApprovalJob[] | null
   [key: string]: unknown
 }
-export type ApprovalKind = 'command' | 'access' | 'network'
+export type ApprovalKind = 'command' | 'access' | 'network' | 'schedule' | 'schedule_edit'
 export type ApprovalAccessLevel = 'read' | 'read_write'
 /** ``reason``: why the user denied an ``access`` or ``network`` card; command approvals ignore it. */
 export interface ApprovalResult {
   choice: ApprovalChoice
   all?: boolean | null
   reason?: string | null
+  include?: number[] | null
 }
 /** Original command, redacted server-side before any password-injection rewrite. */
 export interface SudoRequestParams {

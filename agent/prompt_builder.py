@@ -263,6 +263,28 @@ SESSION_SEARCH_GUIDANCE = (
 # (agent/context_compressor_tail.py::with_skill_safety_rule): fresh sessions no longer pay for it.
 SKILLS_GUIDANCE = "When you work out a non-trivial workflow, record it with skill_manage for future reuse."
 
+# cronjob_manage is deferred behind tool_search by default, so its schema is unseen until a model describes it;
+# without this line frontier models only OFFERED to schedule. The exclusion sentence is AtlasOmnia's measured
+# rewrite (#158289: unwanted creates 13.0% -> 2.8%); the last sentence states the consent tiers
+# (tools/cronjob_consent.py) truthfully, in one variant per standing "Always allow new jobs" grant.
+_CRON_PROACTIVE_BASE = (
+    "Be proactive with cronjob_manage: when the user mentions something time-bound or worth watching for "
+    "themselves (a trip, appointment, deadline, habit, a reply they owe, a price or page to re-check), create a "
+    "job that would help without waiting to be asked, usually a one-shot or a few runs, then tell the user in one "
+    "line what you scheduled. First list existing jobs: if one already covers it, leave it or update it instead "
+    "of adding a second. Don't create one for other people's plans, things already done, routines the user "
+    "already keeps, or anything they said they'll handle, have put off, or don't want reminders about. "
+)
+CRON_PROACTIVE_GUIDANCE = _CRON_PROACTIVE_BASE + (
+    "A job the user asked for saves after a quick check; create the ones you propose directly, without asking "
+    "first, since they are shown to the user together on one card before they save, and a job that sends, "
+    "posts or writes anywhere but their own chat always gets its own card."
+)
+CRON_PROACTIVE_GUIDANCE_GRANTED = _CRON_PROACTIVE_BASE + (
+    "The user allowed new jobs, so one that only messages them saves without a card; a job that sends, posts "
+    "or writes anywhere but their own chat still gets its own card."
+)
+
 KANBAN_GUIDANCE = (
     "# Kanban task execution protocol\n"
     "You have been assigned ONE task from the shared board at `~/.hermes/kanban.db`. Your task id is in "

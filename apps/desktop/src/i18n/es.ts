@@ -550,6 +550,10 @@ export const esOverrides = {
       accessReadWriteBody: folder => `Lectura y escritura: ${folder}`,
       networkTitle: 'Se necesita acceso a un sitio web',
       networkTitleNamed: session => `Se necesita acceso a un sitio web — ${session}`,
+      scheduleTitle: 'Hermes quiere programar una tarea',
+      scheduleTitleNamed: session => `Hermes quiere programar una tarea — ${session}`,
+      scheduleEditTitle: 'Hermes quiere cambiar una tarea programada',
+      scheduleEditTitleNamed: session => `Hermes quiere cambiar una tarea programada — ${session}`,
       allowAction: 'Permitir',
       denyAction: 'Denegar',
       inputTitle: 'Se necesita información',
@@ -5501,6 +5505,27 @@ export const esOverrides = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `Ejecutando ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `Ejecutando ${action.toLowerCase()}`
+      },
+      cronRow: {
+        running: 'Programando una tarea',
+        leftOut: name => `Excluida «${name}»`,
+        leftOutUnnamed: 'Tarea excluida',
+        proposed: name => `Propuesta «${name}»`,
+        proposedUnnamed: 'Tarea propuesta',
+        done: {
+          create: name => `Programada «${name}»`,
+          update: name => `Actualizada «${name}»`,
+          remove: name => `Eliminada «${name}»`,
+          pause: name => `Pausada «${name}»`,
+          resume: name => `Reanudada «${name}»`
+        },
+        unnamed: {
+          create: 'Tarea programada',
+          update: 'Tarea actualizada',
+          remove: 'Tarea eliminada',
+          pause: 'Tarea pausada',
+          resume: 'Tarea reanudada'
+        }
       },
       titles: {
         browser_click: {

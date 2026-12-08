@@ -349,6 +349,26 @@ export const arAssistant = {
         badge: 'حاسوبك',
         badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
         sendFailed: 'تعذر إرسال إجابتك'
+      },
+      schedule: {
+        title: 'جدولة هذه المهمة؟',
+        allowSession: 'السماح لهذه المحادثة',
+        alwaysAllowMenu: 'السماح دائمًا بالمهام الجديدة…',
+        alwaysTitle: 'السماح دائمًا بالمهام المجدولة الجديدة؟',
+        alwaysDescription:
+          'سينشئ Hermes مهام مجدولة دون أن يسأل أولًا. يمكنك إعادة تفعيل السؤال بإزالة cron_create من command_allowlist في config.yaml.',
+        timedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُنشأ المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        editTitle: 'تعديل هذه المهمة؟',
+        editTimedOutSystemLine:
+          'انتهت مهلة الموافقة — لم تُعدَّل المهمة. اطلب من Hermes المحاولة مرة أخرى، أو ارفع الحد من الإعدادات ← الأمان ← مهلة الموافقة.',
+        batchTitle: 'جدولة هذه المهام؟',
+        batchSelected: (kept: number, total: number) => `تم اختيار ${kept} من ${total}`,
+        batchNone: 'اختر مهمة واحدة على الأقل للسماح',
+        savedJob: (name: string) => `تم حفظ «${name}»`,
+        undo: 'تراجع',
+        undone: 'تمت الإزالة',
+        undoFailed: 'تعذّرت الإزالة'
       }
     },
     clarify: {
@@ -434,6 +454,27 @@ export const arAssistant = {
         prefixedDone: (prefix, action) => `${prefix} ${action}`,
         runningPrefixedTool: (prefix, action) => `جار تشغيل ${prefix.toLowerCase()} ${action.toLowerCase()}`,
         runningTool: action => `جار تشغيل ${action.toLowerCase()}`
+      },
+      cronRow: {
+        running: 'جارٍ جدولة مهمة',
+        leftOut: name => `مستبعدة: "${name}"`,
+        leftOutUnnamed: 'مهمة مستبعدة',
+        proposed: name => `مقترحة: "${name}"`,
+        proposedUnnamed: 'مهمة مقترحة',
+        done: {
+          create: name => `تمت جدولة "${name}"`,
+          update: name => `تم تحديث "${name}"`,
+          remove: name => `تمت إزالة "${name}"`,
+          pause: name => `تم إيقاف "${name}" مؤقتًا`,
+          resume: name => `تم استئناف "${name}"`
+        },
+        unnamed: {
+          create: 'تمت جدولة مهمة',
+          update: 'تم تحديث مهمة',
+          remove: 'تمت إزالة مهمة',
+          pause: 'تم إيقاف مهمة مؤقتًا',
+          resume: 'تم استئناف مهمة'
+        }
       },
       titles: {
         browser_click: {

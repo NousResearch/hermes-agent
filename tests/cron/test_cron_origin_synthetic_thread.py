@@ -118,6 +118,10 @@ class TestNearHorizonSlackThreadKept:
 
         provider = make_cron_provider()
         monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: provider)
+        # Thread capture is under test, not the user's approval of the job (a live gateway turn
+        # answers that card through its notifier; this harness has none).
+        from tools import cronjob_consent
+        monkeypatch.setattr(cronjob_consent.NewJobConsent, "__call__", lambda self, job: None)
         with jobs.use_cron_store(tmp_path / "cron"), _session_env(_TOP_LEVEL_SLACK):
             result = json.loads(cronjob_tools.registry.dispatch("cronjob_manage", {
                 "action": "create", "schedule": _run_at_in(1), "prompt": "remind me"}))

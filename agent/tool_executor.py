@@ -1895,11 +1895,13 @@ def _publish_sequential_result(agent, messages: list, ref: _ToolCallRef, managed
 def execute_tool_calls_sequential(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0, *, finalize: bool = True) -> None:
     from types import SimpleNamespace
     from agent.terminal_approval_batch import terminal_approval_batch, terminal_approval_runs
-    for calls in terminal_approval_runs(agent, assistant_message.tool_calls):
-        with terminal_approval_batch(agent, calls, messages, effective_task_id):
-            _execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=calls), messages, effective_task_id, api_call_count, finalize=False)
-        if getattr(agent, "_incremental_persistence_failed", False):
-            return
+    from tools.cronjob_consent import job_proposal_round  # one card for every job the whole message proposes
+    with job_proposal_round(assistant_message.tool_calls):
+        for calls in terminal_approval_runs(agent, assistant_message.tool_calls):
+            with terminal_approval_batch(agent, calls, messages, effective_task_id):
+                _execute_tool_calls_sequential(agent, SimpleNamespace(tool_calls=calls), messages, effective_task_id, api_call_count, finalize=False)
+            if getattr(agent, "_incremental_persistence_failed", False):
+                return
     if finalize:
         _finalize_tool_batch(agent, messages, effective_task_id, len(assistant_message.tool_calls), _budget_for_agent(agent))
 

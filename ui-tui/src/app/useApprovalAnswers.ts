@@ -28,7 +28,8 @@ const tellState = new WeakMap<object, 'steering' | 'told'>()
 
 /** The approval prompt's answers: a gateway choice, or "No, and tell Hermes what to do instead". */
 export function approvalAnswers({ approval, canonical, enqueue, respondWith, rpc, sys }: ApprovalAnswerDeps) {
-  const answerApproval = (choice: string) => {
+  // `include` (a batched schedule card): the 1-based jobs kept by an allow; absent = every job.
+  const answerApproval = (choice: string, include?: number[]) => {
     const fresh = capturePromptResponseGuard('approval', approval)
     const told = approval ? tellState.get(approval) : undefined
 
@@ -53,11 +54,12 @@ export function approvalAnswers({ approval, canonical, enqueue, respondWith, rpc
     if (approval.sharedControl) {
       return rpc<SharedControlRespondResponse>('approval.respond', {
         choice,
+        ...(include ? { include } : {}),
         ...sharedControlParams(approval)
       }).then(r => r && settle())
     }
 
-    respondWith(approval.requestId, { choice }, settle)
+    respondWith(approval.requestId, { choice, ...(include ? { include } : {}) }, settle)
   }
 
   // "No, and tell Hermes what to do instead": the instruction is steered into the held turn FIRST, so it
@@ -81,7 +83,7 @@ export function approvalAnswers({ approval, canonical, enqueue, respondWith, rpc
       text
     }).finally(() => {
       tellState.set(approval, 'told')
-      answerApproval('deny')
+      void answerApproval('deny')
     })
   }
 

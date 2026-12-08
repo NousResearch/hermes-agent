@@ -212,10 +212,12 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
         // A clarify reply without an answer (skip, Stop, cancel) is the empty answer the
         // authority records as skipped; `clarify.respond` refuses a missing field.
+        // A batched schedule card's allow carries the jobs it kept (`include`); without it the
+        // gateway saves every job on the card. preparePromptResponse drops it for any other prompt.
         const answer =
           kind === 'clarify'
             ? { answer: typeof result.answer === 'string' ? result.answer : '' }
-            : { choice: result.choice }
+            : { choice: result.choice, ...(Array.isArray(result.include) ? { include: result.include } : {}) }
 
         void this.request(`${kind}.respond`, { session_id: sid, profile, request_id: id, ...answer }).catch(() =>
           this.recoverCanonicalPrompt(id, sid, profile, generation)

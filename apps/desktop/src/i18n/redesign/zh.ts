@@ -901,6 +901,21 @@ export const zhRedesign: RedesignOverlay = {
       reloadFailed: '服务器已保存，但重新加载 MCP 工具失败 — 将在下个对话加载'
     },
     tool: {
+      cronRow: {
+        running: '正在设置例行任务',
+        leftOutUnnamed: '未选择例行任务',
+        done: {
+          create: name => `已设置“${name}”`,
+          remove: name => `已删除“${name}”`
+        },
+        unnamed: {
+          create: '例行任务已设置',
+          update: '例行任务已更新',
+          remove: '例行任务已删除',
+          pause: '例行任务已暂停',
+          resume: '例行任务已恢复'
+        }
+      },
       titles: {
         cronjob: {
           done: '例行任务',

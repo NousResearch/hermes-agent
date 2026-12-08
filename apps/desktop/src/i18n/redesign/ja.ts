@@ -689,6 +689,17 @@ export const jaRedesign: RedesignOverlay = {
       targetProfile: profile => `エージェント「${profile}」にインストールします`
     },
     tool: {
+      cronRow: {
+        running: 'ルーティンを設定中',
+        leftOutUnnamed: 'ルーティンは対象外',
+        unnamed: {
+          create: 'ルーティンを設定しました',
+          update: 'ルーティンを更新しました',
+          remove: 'ルーティンを削除しました',
+          pause: 'ルーティンを一時停止しました',
+          resume: 'ルーティンを再開しました'
+        }
+      },
       titles: {
         cronjob: {
           done: 'ルーティン',

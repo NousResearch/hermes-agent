@@ -1850,15 +1850,16 @@ def run_conversation(
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
     from tools.vision_tools_history_budget import native_turn_images
+    from tools.cronjob_turn_proposals import turn_job_proposals
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
     agent._turn_user_intervened = False
     turn_tool_tally.reset(agent)
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
-    with native_turn_images(user_message):
+    with native_turn_images(user_message), turn_job_proposals(agent) as job_turn:  # one card for its proposed jobs
         try:
-            result = _run_conversation_turn(
+            result = job_turn.result = _run_conversation_turn(
                 agent,
                 user_message,
                 system_message=system_message,

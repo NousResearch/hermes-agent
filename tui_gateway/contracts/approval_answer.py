@@ -1,0 +1,33 @@
+"""The answer side of an ``approval`` server request on the tui_gateway wire (TUI, hosted rooms).
+
+``redacted`` is the request as it goes out; ``approval_answer`` turns a client's answer into the
+optional fields ``resolve_gateway_approval`` takes."""
+
+
+def deny_reason(answer: dict) -> dict:
+    """``{"reason": ...}`` when the answer carries the user's typed deny reason (a Desktop folder/site
+    card), else nothing: ``resolve_gateway_approval`` relays it to the agent in the BLOCKED message."""
+    reason = answer.get("reason")
+    return {"reason": reason} if isinstance(reason, str) and reason.strip() else {}
+
+
+def approval_answer(answer: dict) -> dict:
+    """The deny ``reason`` and, on a batched schedule card, ``include``: the 1-based jobs to keep. An
+    absent ``include`` keeps every job on this wire; an empty list keeps none."""
+    include = answer.get("include")
+    kept = ({"include": [i for i in include if isinstance(i, int) and not isinstance(i, bool)]}
+            if isinstance(include, list) else {})
+    return {**deny_reason(answer), **kept}
+
+
+def redacted(payload: dict) -> dict:
+    """``payload`` with every text a client renders redacted like the command: the description too
+    (consent prompts carry MCP/vault text) and a batched schedule card's job rows (they quote the job's
+    prompt, which can carry a credential)."""
+    from gateway.run import _redact_approval_command
+    payload.update({k: _redact_approval_command(payload[k])
+                    for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
+    if isinstance(payload.get("jobs"), list):
+        payload["jobs"] = [{**job, **{k: _redact_approval_command(str(job.get(k) or "")) for k in ("name", "summary")}}
+                           for job in payload["jobs"] if isinstance(job, dict)]
+    return payload

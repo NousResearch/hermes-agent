@@ -169,6 +169,15 @@ def consume_gateway_turn_context_notes(agent: Any) -> str:
     return _pop_turn_note(agent, "_gateway_turn_context_notes")
 
 
+def consume_cron_session_notes(agent: Any, *earlier_ids: str) -> str:
+    """Pop what happened to this chat's jobs since its last turn: the turn-end card's answer, a job
+    removed with Undo (``cron/session_notes.py``), under its current session id and any id it had at
+    turn start (turn-start compression can rotate it)."""
+    from cron.session_notes import pop_session_notes
+    ids = dict.fromkeys(i for i in (*earlier_ids, str(getattr(agent, "session_id", "") or "")) if i)
+    return "\n".join(note for note in map(pop_session_notes, ids) if note)
+
+
 def consume_surface_switch_note(agent: Any) -> str:
     """Pop the surface-switch note staged by the system-prompt restore (#104414); rides the same
     user-message channel as the gateway notes, behind the cached prefix."""
@@ -993,7 +1002,7 @@ def _collect_pre_llm_call_context(
 
 
 def _merge_gateway_notes(
-    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str
+    agent: Any, messages: list[Any], current_turn_user_idx: int, plugin_user_context: str, turn_start_session_id: str = ""
 ) -> str:
     """Must-deliver per-turn notes ride the user-message injection channel (one-shot) so the
     ephemeral system prompt stays byte-stable: the gateway's staged notes, plugin go-live notices no
@@ -1002,8 +1011,8 @@ def _merge_gateway_notes(
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
     _turn_notes = "\n\n".join(
         part for part in (consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
-                          consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent)) if part
+                          consume_surface_switch_note(agent), consume_skills_index_note(agent),
+                          consume_cron_session_notes(agent, turn_start_session_id)) if part
     )
     if not _turn_notes:
         return plugin_user_context
@@ -1335,6 +1344,10 @@ def build_turn_context(
 
     # Preserve the original user message (no nudge injection).
     original_user_message = persist_user_message if persist_user_message is not None else user_message
+    # What the person typed, for the job tool's "you asked for this" tier (tools/cronjob_consent.py);
+    # None on a synthesized turn (background result, relayed or bot-authored message).
+    agent._turn_user_request = (
+        None if persist_user_display_kind or (turn_author or {}).get("is_bot") else original_user_message)
     should_review_memory = _tick_memory_nudge(agent)
     _emit_reaction(agent, original_user_message, persist_user_display_kind)
 
@@ -1385,6 +1398,7 @@ def build_turn_context(
         conversation_history=conversation_history, blocks=_blocks,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
+    turn_start_session_id = str(getattr(agent, "session_id", "") or "")  # compaction may rotate it
     compaction = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
@@ -1402,7 +1416,7 @@ def build_turn_context(
     # prompt in memory for the whole conversation and would never re-check its skills index.
     stage_skills_index_note(agent, active_system_prompt, messages)
     plugin_user_context = _merge_gateway_notes(
-        agent, messages, current_turn_user_idx, plugin_user_context
+        agent, messages, current_turn_user_idx, plugin_user_context, turn_start_session_id
     )
 
     _bind_interrupt_scope(agent, ra)

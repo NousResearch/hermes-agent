@@ -1180,22 +1180,32 @@ class GatewayAgent:
         (self._print_fn or print)(text)
 
     def _on_approval(self, payload, stream_callback, starts):
+        from approval.prompt import callback_accepts
         from tools.terminal_tool import _get_approval_callback
         callback = _get_approval_callback()
         choices = list(payload.get("choices") or [])
         choice = "deny"
         if callback is not None:
+            # The card kind (``schedule`` = a new cron job) picks the panel copy; command cards omit it.
+            kind = payload.get("approval_kind")
+            extra = {"kind": kind} if kind and callback_accepts(callback, "kind") else {}
+            if payload.get("jobs") and callback_accepts(callback, "jobs"):  # a batched schedule card
+                extra["jobs"] = payload["jobs"]
             try:
                 choice = callback(payload.get("command") or "", payload.get("description") or "",
                                   allow_permanent="always" in choices, allow_session="session" in choices,
-                                  smart_denied=False)
+                                  smart_denied=False, **extra)
             except TypeError:
                 choice = callback(payload.get("command") or "", payload.get("description") or "")
+        # A card that lists jobs is always answered with the jobs kept: the panel's ticks, else all it showed.
+        include = (getattr(choice, "include", None) or [job["index"] for job in payload["jobs"]]) \
+            if payload.get("jobs") else None
         if choice not in choices:
             choice = "deny"
         self.connection.call("approval.respond", session_id=self.session_id,
                              execution_generation=payload.get("execution_generation", self._generation),
-                             prompt_id=payload.get("prompt_id"), choice=choice)
+                             prompt_id=payload.get("prompt_id"), choice=str(choice),
+                             **({"include": list(include)} if include and choice != "deny" else {}))
 
     def _on_clarify(self, payload, stream_callback, starts):
         answer = ""

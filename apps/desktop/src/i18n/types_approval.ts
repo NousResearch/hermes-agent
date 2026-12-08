@@ -36,6 +36,24 @@ export interface ApprovalCopy {
   }
   /** The card a remote agent's `device.authorize` raises in Ask every time mode, and the tool row badge. */
   device: DeviceConsentCopy
+  schedule: {
+    title: string
+    allowSession: string
+    alwaysAllowMenu: string
+    alwaysTitle: string
+    alwaysDescription: string
+    timedOutSystemLine: string
+    editTitle: string
+    editTimedOutSystemLine: string
+    batchTitle: string
+    batchSelected: (kept: number, total: number) => string
+    batchNone: string
+    /** Beside the Undo under a reply: the job that was saved. */
+    savedJob: (name: string) => string
+    undo: string
+    undone: string
+    undoFailed: string
+  }
 }
 
 export interface DeviceConsentCopy {

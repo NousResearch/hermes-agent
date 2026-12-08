@@ -288,8 +288,16 @@ interface GroupPromptBase {
 interface GroupApprovalPrompt extends GroupPromptBase {
   choices: string[]
   command?: string
+  /** A batched schedule card's jobs (1-based `index`): the room shows each and an allow keeps them all. */
+  jobs?: GroupApprovalJob[]
   kind: 'approval'
   question: string
+}
+
+export interface GroupApprovalJob {
+  index: number
+  name?: string
+  summary?: string
 }
 
 interface GroupClarifyPrompt extends GroupPromptBase {

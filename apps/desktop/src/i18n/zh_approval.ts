@@ -41,5 +41,25 @@ export const zhApproval: Partial<ApprovalCopy> = {
     badge: '你的电脑',
     badgeHint: '此操作在你的电脑上运行，而不是在智能体的机器上。',
     sendFailed: '无法发送你的回答'
+  },
+  schedule: {
+    title: '安排此任务？',
+    allowSession: '在此对话中允许',
+    alwaysAllowMenu: '始终允许新任务…',
+    alwaysTitle: '始终允许新的计划任务？',
+    alwaysDescription:
+      'Hermes 将不经询问直接创建计划任务。从 config.yaml 的 command_allowlist 中移除 cron_create 即可重新开启询问。',
+    timedOutSystemLine:
+      '审批已超时 — 任务未创建。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
+    editTitle: '修改此任务？',
+    editTimedOutSystemLine:
+      '审批已超时 — 任务未修改。请让 Hermes 重试，或在 设置 → 安全 → 审批超时 中提高上限。',
+    batchTitle: '安排这些任务？',
+    batchSelected: (kept: number, total: number) => `已选 ${kept}/${total}`,
+    batchNone: '至少选择一个任务才能允许',
+    savedJob: (name: string) => `已保存“${name}”`,
+    undo: '撤销',
+    undone: '已删除',
+    undoFailed: '无法删除'
   }
 }

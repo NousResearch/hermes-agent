@@ -551,7 +551,7 @@ class KeepHostImport:
         if not errors and not problems and self.created:
             self._tombstone_created_profiles()
         left = sorted(p.name for p in (self.root / "profiles").glob("*")
-                      if p.is_dir() and p.name not in self.profiles | self.created)
+                      if p.is_dir() and not p.name.startswith(".") and p.name not in self.profiles | self.created)
         if left:
             print(f"  Left as they are (not in this backup): profile(s) {', '.join(left)}")
         if errors or problems:

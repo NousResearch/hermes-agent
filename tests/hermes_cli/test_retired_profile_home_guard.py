@@ -12,13 +12,21 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
+import threading
+import zipfile
+from argparse import Namespace
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-from hermes_cli import profiles
-from hermes_constants import named_profile_is_deleted
+from hermes_cli import profiles, profiles_initialization
+from hermes_cli.backup import run_import
+from hermes_constants import (
+    TOMBSTONE_INCOMPLETE, mark_named_profile_deleted, named_profile_is_deleted, profile_tombstone_path,
+    restoring_profile_homes,
+)
 
 MOVES = ("delete", "rename")
 
@@ -96,7 +104,6 @@ def test_a_writer_bound_to_a_retired_home_cannot_rebuild_it(root, monkeypatch, w
 
 @pytest.mark.parametrize("move", MOVES)
 def test_a_writer_thread_cannot_rebuild_it_either(root, monkeypatch, move):
-    import threading
     home = _retire("worker", move)
     errors = []
     thread = threading.Thread(target=lambda: _try(lambda: (home / "logs").mkdir(parents=True), errors))
@@ -128,7 +135,6 @@ def test_create_brings_a_retired_name_back(root, move):
 
 
 def test_import_brings_a_deleted_name_back(root, tmp_path):
-    import tarfile
     home = _retire("worker", "delete")
     tree = tmp_path / "export" / "worker"
     tree.mkdir(parents=True)
@@ -142,7 +148,6 @@ def test_import_brings_a_deleted_name_back(root, tmp_path):
 
 def test_a_writer_racing_the_rename_cannot_rebuild_the_old_home(root, monkeypatch):
     """The move and the writer's next mkdir interleave: the old name is retired before the move lands."""
-    from hermes_cli import profiles_initialization
     real = profiles_initialization.publish_staging
     seen = []
 
@@ -159,7 +164,6 @@ def test_a_writer_racing_the_rename_cannot_rebuild_the_old_home(root, monkeypatc
 
 
 def _backup(tmp_path, files):
-    import zipfile
     backup = tmp_path / "backup.zip"
     with zipfile.ZipFile(backup, "w") as zf:
         for name, body in files.items():
@@ -168,11 +172,8 @@ def _backup(tmp_path, files):
 
 
 def _import(backup, monkeypatch, **flags):
-    from argparse import Namespace
-
     import hermes_cli.gateway as gateway_mod
     import hermes_cli.gateway_setup_service as service_setup
-    from hermes_cli.backup import run_import
     monkeypatch.setattr(service_setup, "ensure_gateway_service", lambda **kw: False)
     monkeypatch.setattr(gateway_mod, "_is_service_running", lambda: False)
     return run_import(Namespace(zipfile=str(backup), force=True, **flags))
@@ -216,9 +217,7 @@ def test_a_restore_whose_target_is_the_retired_home_itself_completes(root, tmp_p
 
 
 def test_a_writer_thread_during_a_restore_is_still_refused(root):
-    import threading
 
-    from hermes_constants import restoring_profile_homes
     home = _retire("worker", "delete")
     errors = []
     with restoring_profile_homes():
@@ -230,7 +229,6 @@ def test_a_writer_thread_during_a_restore_is_still_refused(root):
 
 def test_an_existing_home_still_gets_eexist_from_an_exist_ok_mkdir(root):
     """An unfinished delete keeps its home and its record; the owner reservation re-mkdirs it exist_ok."""
-    from hermes_constants import mark_named_profile_deleted
     with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
         home = profiles.create_profile("worker", no_alias=True, no_skills=True)
     mark_named_profile_deleted(home, incomplete=True)
@@ -270,8 +268,6 @@ def test_the_guard_is_installed_once_however_often_the_module_is_reloaded(tmp_pa
 def test_a_rename_that_loses_its_source_to_a_racing_delete_keeps_the_record(root, monkeypatch):
     """A delete (or another rename) of the same name lands between this rename's checks and its move: the
     failed rename leaves the record that retired the old home."""
-    from hermes_cli import profiles_initialization
-    from hermes_constants import mark_named_profile_deleted
 
     def delete_lands_first(src, dst, exists_error):
         shutil.rmtree(src)
@@ -294,8 +290,6 @@ def test_a_create_racing_the_rename_before_its_move_never_replaces_the_home(root
     """The old name's record reads as an unfinished delete: a ``profile create`` of the old name before
     the move lands (or after a kill there) is refused and the unmoved files stay. The rename writes
     nothing to that record after the move, so no create or delete racing it there is overwritten."""
-    from hermes_cli import profiles_initialization
-    from hermes_constants import TOMBSTONE_INCOMPLETE, profile_tombstone_path
     real = profiles_initialization.publish_staging
     refused = []
 
@@ -322,7 +316,6 @@ def test_a_create_racing_the_rename_before_its_move_never_replaces_the_home(root
 def test_a_create_racing_the_rename_after_its_move_keeps_the_new_profile(root, monkeypatch):
     """A same-name create lands right after the move: the rename never writes the record the create
     cleared back, so the new profile stays live."""
-    from hermes_cli import profiles_initialization
     real = profiles_initialization.publish_staging
 
     def move_then_create(src, dst, exists_error):
@@ -342,8 +335,6 @@ def test_a_delete_racing_the_rename_after_its_move_keeps_its_unfinished_record(r
     """A same-name create and then a delete of it land right after the move, and the delete stops
     part-way: the rename leaves that delete's unfinished record, so create still names it instead of
     replacing what the delete left."""
-    from hermes_cli import profiles_initialization
-    from hermes_constants import mark_named_profile_deleted
     real = profiles_initialization.publish_staging
     seen = {}
 
@@ -372,7 +363,6 @@ def test_a_delete_racing_the_rename_after_its_move_keeps_its_unfinished_record(r
 def test_a_home_rebuilt_under_a_renamed_away_name_is_never_replaced_by_create(root):
     """A writer the guard does not cover rebuilds the renamed-away home after the move: create names it
     as an unfinished delete instead of replacing it, and leaves its files."""
-    from hermes_constants import restoring_profile_homes
     with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
          patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
         home = profiles.create_profile("worker", no_alias=True, no_skills=True)
@@ -398,26 +388,42 @@ def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, mon
     assert named_profile_is_deleted(home.with_name("gone"))
 
 
-def test_a_keep_host_restore_leaves_the_records_of_this_host(root, tmp_path, monkeypatch):
+def test_a_damaged_record_of_a_profile_live_here_does_not_block_the_restore(root, tmp_path, monkeypatch):
+    """The integrity pre-flight checks what the restore restores: a damaged record the restore would skip,
+    for a profile live here, does not refuse the backup."""
+    with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+    archive = _backup(tmp_path, {"config.yaml": "model: {}\n", "profiles/.deleted/worker": "deleted\n"})
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo("profiles/.deleted/worker")
+    raw = bytearray(archive.read_bytes())
+    raw[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF  # stored: Bad CRC-32
+    archive.write_bytes(bytes(raw))
+    assert _import(archive, monkeypatch) != 1
+    assert profiles.profile_exists("worker") and not named_profile_is_deleted(home)
+
+
+def test_a_keep_host_restore_leaves_the_records_of_this_host(root, tmp_path, monkeypatch, capsys):
     """An archive's profiles/.deleted is not a profile: a --keep-host restore does not prune this host's records."""
     home = _retire("worker", "delete")
     _import(_backup(tmp_path, {"config.yaml": "model: {}\n", "profiles/.deleted/gone": "deleted\n"}), monkeypatch,
             keep_host=True)
-    assert named_profile_is_deleted(home)
+    assert named_profile_is_deleted(home) and ".deleted" not in capsys.readouterr().out
 
 
 def test_the_steps_after_a_restore_are_still_guarded(root, tmp_path, monkeypatch):
     """The restore exemption covers the restore itself: a post-restore step (gateway revive, aliases) that
     reaches a retired home the backup never targeted is refused."""
-    from hermes_cli import backup
     home = _retire("worker", "delete")
     errors = []
-    monkeypatch.setattr(backup, "_revive_gateway_after_import",
+    monkeypatch.setattr("hermes_cli.backup._revive_gateway_after_import",
                         lambda root_: _try(lambda: (home / "logs").mkdir(parents=True), errors))
     _import(_backup(tmp_path, {"config.yaml": "model: {}\n"}), monkeypatch)
     assert errors and not home.exists()
 
 
+@pytest.mark.platforms("posix")
+@pytest.mark.require_symlinks
 def test_a_dotdot_path_is_left_to_mkdir(root, tmp_path):
     """``mkdir`` resolves ``..`` after the symlink before it: ``profiles/link/../worker`` names a directory
     in the link's target tree, not the retired home, so the guard does not guess."""

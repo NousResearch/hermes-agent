@@ -1,15 +1,15 @@
 name: advanced-kanban
 title: Advanced Kanban by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "c1bbf7ad094bd1a7325bae370d2f5fa2308ef3ba"
+sha: "4fa17d7c8b7847b5a77b64ad1250eb7fcade1be9"
 subdir: advanced-kanban
-description: "Advanced plugins by catduckgnaf. kanban_wait_then waits for CI, workflow runs, reviews, merges or time without extra cards: a worker's current card is Scheduled in place, and when the condition is met or its deadline passes it gets the outcome as a comment and returns to Ready. Chat callers get one scheduled continuation card. Disclosure: runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per wait; writes wait records under plugin-data/advanced-kanban; imports private core Kanban database modules to schedule, comment on, and unblock cards. It respects core's active_pr respawn guard, caps plugin-initiated respawns per card, and backs off cards whose worker hit a rate limit. No telemetry."
+description: "Advanced plugins by catduckgnaf. kanban_wait_then waits for CI, workflow runs, reviews, merges or time without extra cards: a worker's current card is Scheduled in place, and when the condition is met or its deadline passes it gets the outcome as a comment and returns to Ready. Chat callers get one scheduled continuation card. Disclosure: runs the gh CLI read-only under the gateway user's existing login, at most every two minutes per wait; writes wait records under plugin-data/advanced-kanban; imports private core Kanban database modules to schedule, comment on, unblock and block cards. It never re-assigns cards and leaves core's active_pr respawn guard in charge (a released PR wait can sit in Ready for up to 24 hours), caps plugin-initiated respawns per card, and backs off cards whose worker hit a rate limit. No telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-kanban#readme
-version: "1.1.5"
+version: "1.1.6"
 image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/da8e866f9d779b2bb0fdd914e934a30c08766f97/assets/advanced-kanban.jpg
 readme: true
 platforms: [linux, macos]

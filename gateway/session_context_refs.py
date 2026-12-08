@@ -9,19 +9,21 @@ import logging
 import os
 from contextlib import suppress
 from functools import partial
+from pathlib import Path
 
 from gateway.config import Platform
 
 logger = logging.getLogger(__name__)
 
 
-async def expand_references(text, *, cwd, context_length, plugins=True):
+async def expand_references(text, *, cwd, context_length, plugins=True, own_home=None):
     """``(text, refusal)``: the expanded text, or the refusal when the injection was refused. A failed
-    expansion leaves the text as typed."""
+    expansion leaves the text as typed. ``own_home`` refuses other profiles' files."""
     from agent.i18n import t
     try:
         from agent.context_references import preprocess_context_references_async
-        expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd)
+        expand = partial(preprocess_context_references_async, cwd=cwd, context_length=context_length, allowed_root=cwd,
+                         own_home=own_home)
         result = await (expand(text) if plugins else expand(text, plugins=False))
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
@@ -45,14 +47,20 @@ def _inbound_cwd(runner, source):
 
 
 async def inbound_references(runner, source, session_key, text):
-    """``expand_references`` for an inbound turn: a local session's policy cwd, else the terminal cwd."""
+    """``expand_references`` for an inbound turn: a local session's policy cwd, else the terminal cwd.
+    A turn confined to its own profile (the ``session_search`` rule) cannot attach another profile's
+    files (#157590). A local session's policy is not bound yet here, so its frozen one is judged."""
     try:
+        from gateway.session_policy import policy_for_source
+        from hermes_constants import get_hermes_home
+        from tools.session_search_tool import _cross_profile_reads_confined
         cwd = _inbound_cwd(runner, source)
+        own_home = get_hermes_home() if _cross_profile_reads_confined(policy_for_source(runner, source)) else None
         context_length = await runner._inbound_model_context_length(source, session_key)
     except Exception as exc:
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
-    return await expand_references(text, cwd=cwd, context_length=context_length)
+    return await expand_references(text, cwd=cwd, context_length=context_length, own_home=own_home)
 
 
 async def turn_references(runner, event, source, session_key, text):
@@ -93,6 +101,7 @@ async def managed_turn_text(authority, row, policy):
         return None, None
     try:
         from agent.model_metadata import get_model_context_length_async
+        own_home = _managed_own_home(authority, policy)
         model_config = policy.config(authority).get('model') or {}
         pinned = model_config.get('context_length') if isinstance(model_config, dict) else None
         with suppress(TypeError, ValueError):
@@ -104,7 +113,18 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config)
+                                   plugins=not policy.ignore_user_config, own_home=own_home)
+
+
+def _managed_own_home(authority, policy):
+    """The owning profile's home when its managed turn is confined (#157590), else None. Judged with
+    the owner's scope bound (its home only: no secrets, no terminal policy): nothing binds it this
+    early, and the launch home would read as the default profile."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from tools.session_search_tool import _cross_profile_reads_confined
+    owner = Path(str(authority.profile_id))
+    with bind_state(scope_for_profile(owner), secrets={}, terminal=False):
+        return owner if _cross_profile_reads_confined(policy) else None
 
 
 def refused_turn_result(row, refusal):

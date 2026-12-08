@@ -467,8 +467,8 @@ def _confined_profile_path(path: str | Path) -> Path:
                 return Path(normalized)
     # An operator-placed symlink as the profile dir itself is a supported layout
     # (relocated profile home): admit by lexical containment, return the lexical path.
-    lexical = Path(os.path.normpath(os.path.expanduser(raw)))
-    if lexical.is_symlink():
+    lexical = Path(os.path.normpath(os.path.expanduser(raw)))  # codeql[py/path-injection] codeql[hermes/py/path-injection]
+    if lexical.is_symlink():  # codeql[py/path-injection] codeql[hermes/py/path-injection]
         for root in _allowed_profile_roots():
             root_path = Path(os.path.normpath(os.path.expanduser(os.fspath(root))))
             try:

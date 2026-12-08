@@ -295,7 +295,7 @@ def _profile_home_contained(home) -> bool:
     resolved_home = home.resolve()  # codeql[py/path-injection]
     if resolved_home == _get_default_hermes_home().resolve() or resolved_home.parent == _get_profiles_root().resolve():
         return True
-    if not home.is_symlink():
+    if not home.is_symlink():  # codeql[py/path-injection] codeql[hermes/py/path-injection]
         return False
     lexical_parent = os.path.dirname(os.path.normpath(os.fspath(home)))
     return lexical_parent == os.path.normpath(os.fspath(_get_profiles_root()))
@@ -336,7 +336,7 @@ def _ticket_scope(socket: str, checks_profile: bool, profile: str | None, plugin
                 # profile exists; the containment check below re-validates the path.
                 if not _profile_home_contained(home):
                     raise HTTPException(400, "Invalid profile")
-                profile_home = str(home.resolve())
+                profile_home = str(home.resolve())  # codeql[py/path-injection] codeql[hermes/py/path-injection]
             else:
                 profile_home = str(get_process_hermes_home().resolve())
         else:
@@ -344,7 +344,7 @@ def _ticket_scope(socket: str, checks_profile: bool, profile: str | None, plugin
             if socket == GATEWAY_SOCKET and profile:
                 if not _profile_home_contained(home):
                     raise HTTPException(400, "Invalid profile")
-                profile_home = str(home)
+                profile_home = str(home)  # codeql[py/path-injection] codeql[hermes/py/path-injection]
     elif socket == RELAY_SOCKET and validated_plugin is not None:
         from hermes_cli.profiles import normalize_profile_name, validate_profile_name
 

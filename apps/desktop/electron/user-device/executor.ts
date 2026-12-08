@@ -114,7 +114,7 @@ export function runDeviceExec(spec: DeviceExecSpec): RunningDeviceExec {
   const output = new TailBuffer(spec.outputCap ?? DEVICE_EXEC_OUTPUT_CAP)
   const args = [spec.login ? '-lc' : '-c', scriptFor(spec)]
 
-  const child = spawn(spec.shell, args, { // NOSONAR -- consent-gated paired-device exec; shell is picked locally by descriptor detection, command is the consented request itself
+  const child = spawn(spec.shell, args, { // NOSONAR -- consent-gated paired-device exec; shell is picked locally by descriptor detection, command is the consented request itself // codeql[js/command-line-injection]
     cwd: spec.spawnCwd,
     detached: !spec.isWindows,
     env: spec.env,

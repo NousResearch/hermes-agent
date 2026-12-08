@@ -206,6 +206,9 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+_ECHO_ARGS_MAX_CHARS = 1500
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -277,14 +280,17 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             retry = json.dumps(
                 {"name": name, "arguments": corrected}, ensure_ascii=False
             )
+            if len(retry) > _ECHO_ARGS_MAX_CHARS:
+                # keep the correction readable; the stray key names stay in
+                # the message and the model still has its own arguments
+                retry = json.dumps(
+                    {"name": name, "arguments": "{...}"}, ensure_ascii=False
+                )
             return [], (
                 f"tool_call calls[{position}] has keys {stray} outside 'arguments'; "
                 f'put the tool\'s parameters inside "arguments": {retry}')
         entries.append({"name": name, "arguments": raw_args})
     return entries, None
-
-
-_ECHO_ARGS_MAX_CHARS = 1500
 
 
 def local_batch_error(entries: list[dict[str, Any]]) -> str:

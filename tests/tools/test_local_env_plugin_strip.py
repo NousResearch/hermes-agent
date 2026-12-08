@@ -129,3 +129,31 @@ def test_execute_code_and_remote_passthrough_drop_declared_keys_even_when_opted_
         assert scoped_only not in _scrub_child_env(dict(os.environ))
     finally:
         secret_scope.reset_secret_scope(token)
+
+
+def test_ssh_unsets_an_opted_in_strip_key_the_routed_profile_lacks(child_env, registered):  # health: allow F811 -- pytest resolves the fixture by its parameter name
+    """Under multiplex a passthrough name the routed profile lacks is unset on the shared remote
+    shell, so the account's own export (or another profile's) cannot answer for it. A declared
+    strip key is never forwarded, so it must still be unset rather than left to the remote."""
+    import os
+
+    from agent import secret_scope
+    from terminal_backends import env_passthrough
+    from terminal_backends.ssh import SSHEnvironment
+
+    env_passthrough.register_env_passthrough([STRIP_KEYS[0], KEPT_KEY])
+    os.environ[STRIP_KEYS[0]] = "remote-account-own"  # the remote shell inherits it
+    ssh = SSHEnvironment.__new__(SSHEnvironment)
+    # A local shell stands in for sshd: it joins the remote argv into one line and evaluates it.
+    ssh._build_ssh_command = lambda extra_args=None, send_env=(): ["bash", "-c", 'eval "$*"', "sshd"]
+    ssh.get_temp_dir = lambda: str(child_env)
+    secret_scope.set_multiplex_active(True)
+    token = secret_scope.set_secret_scope({KEPT_KEY: "routed"})
+    try:
+        proc = ssh._run_bash(f'printf "%s|%s" "${{{STRIP_KEYS[0]}-unset}}" "${{{KEPT_KEY}-unset}}"')
+        out, _ = proc.communicate(timeout=30)
+    finally:
+        secret_scope.reset_secret_scope(token)
+        secret_scope.set_multiplex_active(False)
+    assert proc.returncode == 0, out
+    assert out == "unset|routed"

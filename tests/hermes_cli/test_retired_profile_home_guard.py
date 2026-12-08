@@ -290,29 +290,52 @@ def test_a_rename_that_loses_its_source_to_a_racing_delete_keeps_the_record(root
         (home / "logs").mkdir(parents=True)
 
 
-def test_a_rename_killed_before_its_move_never_leaves_a_replaceable_home(root, monkeypatch):
-    """Until the move lands, the old name's record reads as an unfinished delete, so ``profile create``
-    never replaces files the rename has not moved yet; once it lands the record reads as settled."""
+def test_a_create_racing_the_rename_before_its_move_never_replaces_the_home(root, monkeypatch):
+    """Until the move lands, the old name's record reads as an unfinished delete: a ``profile create``
+    of the old name in that window (or after a kill there) is refused and the unmoved files stay; once
+    the move lands the record reads as settled."""
     from hermes_cli import profiles_initialization
-    from hermes_constants import TOMBSTONE_DELETED, named_profile_delete_incomplete, profile_tombstone_path
+    from hermes_constants import TOMBSTONE_DELETED, profile_tombstone_path
     real = profiles_initialization.publish_staging
-    mid_move = []
+    refused = []
 
-    def check_then_move(src, dst, exists_error):
+    def create_then_move(src, dst, exists_error):
         if dst.name == "worker-renamed":  # create publishes through it too
-            mid_move.append(named_profile_delete_incomplete(src))
+            with pytest.raises(FileExistsError, match="did not finish"):
+                profiles.create_profile("worker", no_alias=True, no_skills=True)
+            refused.append((src / "memories" / "MEMORY.md").read_text(encoding="utf-8"))
         real(src, dst, exists_error)
 
     with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
          patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
         home = profiles.create_profile("worker", no_alias=True, no_skills=True)
         for marker in ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db"):
-            (home / marker).unlink(missing_ok=True)  # only skills or memories: create would replace a settled shell
+            (home / marker).unlink(missing_ok=True)  # only memories: create would replace a settled shell
         (home / "memories").mkdir(exist_ok=True)
-        monkeypatch.setattr(profiles_initialization, "publish_staging", check_then_move)
-        profiles.rename_profile("worker", "worker-renamed")
-    assert mid_move == [True]
+        (home / "memories" / "MEMORY.md").write_text("keep\n", encoding="utf-8")
+        monkeypatch.setattr(profiles_initialization, "publish_staging", create_then_move)
+        new = profiles.rename_profile("worker", "worker-renamed")
+    assert refused == ["keep\n"] and (new / "memories" / "MEMORY.md").is_file()
     assert profile_tombstone_path(home).read_bytes() == TOMBSTONE_DELETED
+
+
+def test_a_create_racing_the_rename_after_its_move_keeps_the_new_profile(root, monkeypatch):
+    """A same-name create lands between the move and the rename settling the old name's record: the
+    settle never re-creates the record the create cleared, so the new profile stays live."""
+    from hermes_cli import profiles_initialization
+    real = profiles_initialization.publish_staging
+
+    def move_then_create(src, dst, exists_error):
+        real(src, dst, exists_error)
+        if dst.name == "worker-renamed":
+            profiles.create_profile("worker", no_alias=True, no_skills=True)
+
+    with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
+         patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+        monkeypatch.setattr(profiles_initialization, "publish_staging", move_then_create)
+        profiles.rename_profile("worker", "worker-renamed")
+    assert profiles.profile_exists("worker") and not named_profile_is_deleted(home)
 
 
 def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, monkeypatch):

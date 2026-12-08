@@ -16,7 +16,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from hermes_constants import (
     LOCAL_RUNTIME_ROOT_DIRS, _get_platform_default_hermes_home, get_default_hermes_root, get_hermes_home,
-    display_hermes_home, named_profile_is_live, restoring_profile_homes,
+    archived_tombstone_name, display_hermes_home, named_profile_is_live, restoring_profile_homes,
 )
 from persistence.core.admin import AdminUnsupported
 from persistence_assembly import open_store_admin, profile_scope, store_exists
@@ -878,8 +878,8 @@ def _import_members_exclusive(
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
     # Profiles live here before the restore: the source's rename or delete record never retires one.
-    records = {p[-1] for p in (archive_parts_or_empty(m.removeprefix(prefix)) for m in members)
-               if p[:-1] == ("profiles", ".deleted")}
+    records = {name for m in members if ".deleted" in m
+               if (name := archived_tombstone_name(archive_parts_or_empty(m.removeprefix(prefix))))}
     live_here = {name for name in records if named_profile_is_live(hermes_root / "profiles" / name)}
 
     for member in members:
@@ -914,7 +914,7 @@ def _import_members_exclusive(
         # One classification with the integrity pre-flight (_import_skipped): source-machine runtime
         # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
         if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
-                parts[:-1] == ("profiles", ".deleted") and parts[-1] in live_here):
+                archived_tombstone_name(parts) in live_here):
             skipped_runtime.append(rel)
             continue
 

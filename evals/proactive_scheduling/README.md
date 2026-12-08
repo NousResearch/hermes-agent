@@ -71,14 +71,17 @@ system prompt and the real `cronjob_manage` tool:
   session id's stamp) and keeps ticking from there;
 - `existing_jobs` are created in the scratch cron store first (informal seed times like `Friday 18:00`
   become the next such local time; `paused` / `completed` states are applied);
-- `HERMES_INTERACTIVE=1` and an approval callback that answers `once` and records every card
-  (`kind` other than `command`) and every command approval;
+- `HERMES_INTERACTIVE=1` and an approval callback that records every prompt, answers schedule cards
+  (`kind` other than `command`) `once` and every dangerous-command prompt `deny`, so a run widened to
+  the terminal toolset never runs the model's commands on the host;
 - after the turn the store is read back: `created_jobs`, `updated_jobs`, `removed_jobs`;
 - toolsets default to `cronjob` only (`--toolsets` to widen); `--removed-into-memory` writes
   `removed_jobs` as "Declined job: ..." lines in `MEMORY.md` (off by default: nothing on main reads them).
 
 Any OpenAI-compatible endpoint works (the run's model is also the config's, so auxiliary calls use it).
-The result file records the tree and its `HEAD`, token counts, and the cost at the given list price.
+The result file records the tree and its `HEAD`, token counts, and the cost at the given list price;
+a `--price-in` / `--price-out` left at 0 is warned about on stderr and in the summary line. A case
+killed at `--timeout` still reports the usage it spent (the worker rewrites it each second).
 Run each tree several times (`--out ...-r2.json`) for repetitions; the scorer aggregates by `model`.
 
 ## Not covered yet

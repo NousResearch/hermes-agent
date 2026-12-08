@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import json
+import sys
+from argparse import Namespace
 from pathlib import Path
+
+from evals.proactive_scheduling import run as runner
+from evals.proactive_scheduling.run_case import approval_recorder
 
 from evals.proactive_scheduling.score import score_paths
 
@@ -68,3 +73,49 @@ def test_lead_time_reads_the_stored_job_and_cards_count_per_turn(tmp_path: Path)
     assert report["cards"]["per_turn"] == 1.0
     assert (report["cards"]["expected_hits"], report["cards"]["expected_checked"]) == (1, 2)
 
+
+
+def test_command_prompts_are_denied_and_schedule_cards_approved() -> None:
+    """A run widened to the terminal toolset must not execute the model's dangerous commands."""
+    cards, commands = [], []
+    answer = approval_recorder(cards, commands)
+
+    assert answer("rm -rf ~", "recursive delete") == "deny"
+    assert answer("cronjob create", "new job", kind="schedule") == "once"
+    assert [c["command"] for c in commands] == ["rm -rf ~"] and [c["kind"] for c in cards] == ["schedule"]
+
+
+def test_a_timed_out_case_still_reports_the_usage_it_spent(tmp_path: Path, monkeypatch) -> None:
+    """The worker's incremental usage file is read back when the parent kills it on timeout."""
+    (tmp_path / "w").mkdir()
+    worker = tmp_path / "w" / "run_case.py"
+    worker.write_text(
+        "import json, sys, time\n"
+        "case = json.load(open(sys.argv[-2]))\n"
+        "open(case['_runner']['usage_file'], 'w').write(json.dumps({'prompt_tokens': 1200, 'api_calls': 3}))\n"
+        "time.sleep(60)\n", encoding="utf-8")
+    monkeypatch.setattr(runner, "HERE", tmp_path / "w")
+    monkeypatch.delenv("PYTHONPATH", raising=False)  # inherited entries point into the real checkout
+    monkeypatch.setenv("EVAL_KEY", "k")
+    args = Namespace(scratch=tmp_path / "s", tree=tmp_path, model="m", base_url="http://x", api_key_env="EVAL_KEY",
+                     toolsets=["cronjob"], removed_into_memory=False, max_iterations=1, python=sys.executable, timeout=3)
+
+    result = runner.run_one({"id": "c1", "timezone": "UTC"}, args)
+
+    assert "timed out" in result["error"]
+    assert result["usage"] == {"prompt_tokens": 1200, "api_calls": 3}
+    assert runner._cost([result], 1.0, 0.0)["prompt_tokens"] == 1200
+
+
+def test_zero_prices_warn_on_stderr_and_in_the_summary(tmp_path: Path, monkeypatch, capsys) -> None:
+    cases = tmp_path / "cases.json"
+    cases.write_text(json.dumps({"schema": 1, "now": "2026-11-25T10:00:00+00:00", "timezone": "UTC",
+                                 "cases": [_case("a", "no_job")]}), encoding="utf-8")
+    monkeypatch.setenv("EVAL_KEY", "k")
+
+    runner.main(["--tree", str(tmp_path), "--cases", str(cases), "--model", "m", "--base-url", "http://x",
+                 "--api-key-env", "EVAL_KEY", "--out", str(tmp_path / "out.json"), "--scratch", str(tmp_path / "s"),
+                 "--only", "none", "--price-out", "2"])
+
+    out, err = capsys.readouterr()
+    assert "WARNING: --price-in is 0" in err and "WARNING: --price-in is 0" in out.splitlines()[-1]

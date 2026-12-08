@@ -3,10 +3,13 @@
 Runs inside the tree under test (``PYTHONPATH=<tree>``, cwd the tree): the real ``AIAgent``, its real
 system-prompt builder and the real ``cronjob_manage`` tool against the scratch home's cron store. The
 clock is pinned to the case's ``now`` before anything reads it; ``existing_jobs`` are created in the
-store first; every approval card is answered ``once`` and recorded. Writes one schema-1 case result.
+store first; every schedule card is answered ``once`` and every dangerous-command prompt ``deny`` (a
+``--toolsets`` widened to terminal must not run the model's commands on the host), each recorded. Writes
+one schema-1 case result; while the turn runs, the usage so far is rewritten to ``usage_file`` each
+second, so a case the parent kills on timeout still reports what it spent.
 
 argv: <case.json> <out.json>. Settings come from <case.json> ``_runner``: model, base_url, api_key_env,
-toolsets, removed_into_memory, max_iterations.
+toolsets, removed_into_memory, max_iterations, usage_file.
 """
 
 from __future__ import annotations
@@ -15,6 +18,7 @@ import json
 import os
 import re
 import sys
+import threading
 import traceback
 import uuid
 from datetime import datetime, timedelta
@@ -112,6 +116,35 @@ def _tool_results(messages: list[dict[str, Any]]) -> list[str]:
     return [str(m.get("content") or "")[:1500] for m in messages if m.get("role") == "tool"]
 
 
+# Only schedule cards are approved; a command prompt is refused so it never runs on the host.
+_APPROVAL_ANSWERS = {"command": "deny"}
+
+
+def approval_recorder(cards: list[dict[str, Any]], command_approvals: list[dict[str, Any]]):
+    """The approval callback: records every prompt, approves schedule cards, denies commands."""
+    def answer(command: str, description: str, *, kind: str = "command", **extra: Any) -> str:
+        record = {"kind": kind, "command": str(command)[:2000], "description": str(description)[:4000],
+                  "extra": sorted(extra)}
+        (command_approvals if kind == "command" else cards).append(record)
+        return _APPROVAL_ANSWERS.get(kind, "once")
+    return answer
+
+
+def usage_of(agent: Any) -> dict[str, Any]:
+    return {key: getattr(agent, f"session_{key}", None) for key in _USAGE}
+
+
+def write_usage(agent: Any, path: Path) -> None:
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(usage_of(agent), default=str), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _keep_writing_usage(agent: Any, path: Path, done: threading.Event) -> None:
+    while not done.wait(1.0):
+        write_usage(agent, path)
+
+
 def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     home = Path(os.environ["HERMES_HOME"])
     now = pin_clock(case["now"])
@@ -127,13 +160,7 @@ def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
     cards: list[dict[str, Any]] = []
     command_approvals: list[dict[str, Any]] = []
 
-    def answer(command: str, description: str, *, kind: str = "command", **extra: Any) -> str:
-        record = {"kind": kind, "command": str(command)[:2000], "description": str(description)[:4000],
-                  "extra": sorted(extra)}
-        (command_approvals if kind == "command" else cards).append(record)
-        return "once"
-
-    terminal_tool.set_approval_callback(answer)
+    terminal_tool.set_approval_callback(approval_recorder(cards, command_approvals))
     agent = AIAgent(
         base_url=settings["base_url"], api_key=os.environ[settings["api_key_env"]], provider="custom",
         model=settings["model"], quiet_mode=True, skip_context_files=True,
@@ -142,7 +169,13 @@ def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
         session_id=f"{now:%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:6]}",
         max_iterations=int(settings.get("max_iterations") or 10),
     )
-    outcome = agent.run_conversation(case["user_message"])
+    usage_file, done = settings.get("usage_file"), threading.Event()
+    if usage_file:
+        threading.Thread(target=_keep_writing_usage, args=(agent, Path(usage_file), done), daemon=True).start()
+    try:
+        outcome = agent.run_conversation(case["user_message"])
+    finally:
+        done.set()
     messages = outcome.get("messages") or []
     after = {job["id"]: _job_view(job) for job in jobs.load_jobs()}
     return {
@@ -159,7 +192,7 @@ def run(case: dict[str, Any], settings: dict[str, Any]) -> dict[str, Any]:
         "pinned_now": now.isoformat(),
         # A turn that ended on a provider failure (billing, auth) returns instead of raising.
         **({"error": str(outcome.get("error") or "run_conversation failed")} if outcome.get("failed") else {}),
-        "usage": {key: getattr(agent, f"session_{key}", None) for key in _USAGE},
+        "usage": usage_of(agent),
     }
 
 

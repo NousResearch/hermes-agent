@@ -63,7 +63,7 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
     (home / "hermes" / "config.yaml").write_text(_config_yaml(case, args), encoding="utf-8")
     settings = {"model": args.model, "base_url": args.base_url, "api_key_env": args.api_key_env,
                 "toolsets": args.toolsets, "removed_into_memory": args.removed_into_memory,
-                "max_iterations": args.max_iterations}
+                "max_iterations": args.max_iterations, "usage_file": str(home / "usage.json")}
     case_file, out_file = home / "case.json", home / "result.json"
     case_file.write_text(json.dumps({**case, "_runner": settings}, ensure_ascii=False), encoding="utf-8")
     try:
@@ -71,7 +71,10 @@ def run_one(case: dict[str, Any], args: argparse.Namespace) -> dict[str, Any]:
                               cwd=args.tree, env=_env(home, case, args), capture_output=True, text=True,
                               timeout=args.timeout, check=False)
     except subprocess.TimeoutExpired:
-        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home),
+        # The worker rewrites its usage each second; a killed case still bills what it spent.
+        usage_file = home / "usage.json"
+        usage = json.loads(usage_file.read_text(encoding="utf-8")) if usage_file.exists() else {}
+        return {"case_id": case["id"], "tool_calls": [], "final": "", "home": str(home), "usage": usage,
                 "error": f"worker timed out after {args.timeout}s"}
     (home / "worker.log").write_text(proc.stdout + proc.stderr, encoding="utf-8")
     if not out_file.exists():
@@ -94,6 +97,12 @@ def _cost(results: list[dict[str, Any]], price_in: float, price_out: float) -> d
             "api_calls": sum(int(u.get("api_calls") or 0) for u in usage),
             "agent_estimated_usd": round(sum(float(u.get("estimated_cost_usd") or 0) for u in usage), 6),
             "usd_at_list_price": round((prompt * price_in + completion * price_out) / 1e6, 6)}
+
+
+def unpriced_warning(price_in: float, price_out: float) -> str:
+    """Why ``usd_at_list_price`` reads $0 when a price is unset; empty when both are given."""
+    missing = [flag for flag, price in (("--price-in", price_in), ("--price-out", price_out)) if not price]
+    return f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} 0: usd_at_list_price is not a real cost" if missing else ""
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -119,6 +128,9 @@ def main(argv: list[str] | None = None) -> int:
     if not os.environ.get(args.api_key_env):
         p.error(f"set {args.api_key_env}")
     args.tree, args.scratch = args.tree.resolve(), args.scratch.resolve()
+    unpriced = unpriced_warning(args.price_in, args.price_out)
+    if unpriced:
+        print(f"WARNING: {unpriced}", file=sys.stderr)
 
     cases = [c for c in load_cases(*args.cases).values() if not args.only or c["id"] in args.only]
     with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
@@ -129,7 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     errors = [r["case_id"] for r in results if r.get("error")]
-    print(f"wrote {args.out}: {len(results)} cases, {len(errors)} errors {errors or ''}; cost {report['cost']}")
+    print(f"wrote {args.out}: {len(results)} cases, {len(errors)} errors {errors or ''}; cost {report['cost']}"
+          + (f"; WARNING: {unpriced}" if unpriced else ""))
     return 1 if errors else 0
 
 

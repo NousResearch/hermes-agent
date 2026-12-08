@@ -1,7 +1,7 @@
 /**
- * Pane geometry — AABB INTERSECTION → WINDOW-CONTROL AWARENESS. The native
- * window controls (macOS traffic lights top-left / Windows-WSLg overlay
- * top-right) are a rectangle in viewport pixels. Any region whose rect
+ * Pane geometry — AABB INTERSECTION → WINDOW-CONTROL AWARENESS. The window
+ * controls (macOS traffic lights top-left; the Windows/Linux/WSLg renderer-drawn
+ * cluster top-right) are a rectangle in viewport pixels. Any region whose rect
  * intersects it must reserve that space and expose a drag strip. One
  * `intersect()` call replaces per-layout inset special cases.
  *
@@ -91,7 +91,8 @@ export function windowControlsRect(connection: ConnectionLike | null, viewportWi
     return null
   }
 
-  // Windows / WSLg fallback when nativeChrome is absent (older main/tests): native overlay on top-right.
+  // Windows / Linux / WSLg fallback when nativeChrome is absent (older main/tests): the
+  // renderer-drawn cluster owns the top-right corner.
   const overlayWidth = connection?.nativeOverlayWidth ?? 0
 
   if (overlayWidth > 0) {

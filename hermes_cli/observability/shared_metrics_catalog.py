@@ -182,6 +182,13 @@ def _catalog_platform_owner(home: str, platform: str) -> str | None:
         return None
 
 
+def config_setting_paths() -> frozenset[str]:
+    """Shipped DEFAULT_CONFIG key paths (``hermes.config.off_default``'s setting vocabulary)."""
+    from .shared_metrics_config_off_default import setting_paths
+
+    return setting_paths()
+
+
 def _norm(value: object) -> str:
     return value.strip().lower() if isinstance(value, str) else ""
 

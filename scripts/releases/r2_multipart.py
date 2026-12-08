@@ -20,6 +20,18 @@ DOWNLOAD_MAX_WORKERS = 12
 DOWNLOAD_PART_TIMEOUT = 120.0
 DOWNLOAD_PART_IDLE_TIMEOUT = 30.0
 DOWNLOAD_PART_ATTEMPTS = 4
+_CDN_CACHE_FILL_STATUSES = frozenset({"MISS", "EXPIRED", "REVALIDATED", "UPDATING"})
+
+
+def _cdn_cache_fill_status(response: http.client.HTTPResponse) -> str | None:
+    status = (response.getheader("CF-Cache-Status") or "").strip().upper()
+    if status in _CDN_CACHE_FILL_STATUSES:
+        return status
+    if status == "HIT":
+        age = (response.getheader("Age") or "").strip()
+        if age.isdigit() and int(age) == 0:
+            return "HIT (Age: 0)"
+    return None
 
 
 class _RangedSlotPool:
@@ -103,18 +115,23 @@ def _stream_range_into(
 
     write_pos = start
     received = 0
-    while chunk := response.read(1024 * 1024):
-        if r2._is_cancelled(cancel):
-            raise _DownloadCancelled()
-        received += len(chunk)
-        if received > expected_len:
-            raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}")
-        with write_lock:
-            output.seek(write_pos)
-            output.write(chunk)
-        write_pos += len(chunk)
+    try:
+        while chunk := response.read(min(1024 * 1024, expected_len - received + 1)):
+            if r2._is_cancelled(cancel):
+                raise _DownloadCancelled()
+            received += len(chunk)
+            if received > expected_len:
+                raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}")
+            with write_lock:
+                output.seek(write_pos)
+                output.write(chunk)
+            write_pos += len(chunk)
+    except http.client.IncompleteRead as error:
+        if received + len(error.partial) > expected_len:
+            raise r2._TransferMismatch(f"Ranged part exceeded expected length: {path}") from error
+        raise r2._RangedPartTruncated(f"Ranged part truncated: {path}") from error
     if received != expected_len:
-        raise r2._TransferMismatch(f"Ranged part truncated: {path}")
+        raise r2._RangedPartTruncated(f"Ranged part truncated: {path}")
 
 
 def _fetch_chunk_zero(
@@ -129,7 +146,7 @@ def _fetch_chunk_zero(
     part_timeout: float,
     part_idle_timeout: float,
 ) -> tuple[BinaryIO, Path] | None:
-    """Probe bytes 0..part_size-1. Returns None on HTTP 200 so caller delegates to single-GET."""
+    """Probe bytes 0..part_size-1. Returns None when the origin/CDN cannot serve parallel ranges."""
     from . import r2
 
     end = part_size - 1
@@ -158,6 +175,14 @@ def _fetch_chunk_zero(
                     if response.status != 206:
                         raise r2.R2RequestError("GET", parsed_path, response.status)
                     _validate_content_range(response.getheader("Content-Range"), 0, end, expected_size, parsed_path)
+                    # Cloudflare edge populates cacheable MISS/REVALIDATED/Age:0 objects sequentially from
+                    # byte 0, stalling high-offset Range bodies until the fill catches up.
+                    if cache_status := _cdn_cache_fill_status(response):
+                        log(
+                            f"  ! {parsed_path} returned CF-Cache-Status: {cache_status} for Range probe; "
+                            "falling back to single-stream GET"
+                        )
+                        return None
                     handle = cast(
                         BinaryIO,
                         tempfile.NamedTemporaryFile(
@@ -328,7 +353,7 @@ def download_file(
 ) -> bool:
     """Download a large object via parallel 206 ranges.
 
-    Returns False if chunk 0 received HTTP 200 (server ignored Range) so the caller can
+    Returns False if chunk 0 received HTTP 200 or an active CDN cache-fill status so the caller can
     delegate directly to un-ranged single-GET outside the per-part time budget.
     """
     from . import r2

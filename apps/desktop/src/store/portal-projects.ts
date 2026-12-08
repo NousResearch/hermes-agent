@@ -237,6 +237,18 @@ export function claimPendingPortalProjectSession(owner: AgentSidebarOwner, sessi
 
   return true
 }
+
+/** The first real chat an armed project New chat may claim: one listed after the
+ *  click and absent from its baseline. A provisional draft (`__hermes-new-session-draft__`
+ *  or an unsent tab stub) has no stored session to file, so it never settles the
+ *  arm or enters localStorage membership. */
+export function pendingProjectClaimCandidate(
+  rows: readonly SessionInfo[],
+  baselineIds: ReadonlySet<string>
+): SessionInfo | undefined {
+  return rows.find(row => row.id.length > 0 && !row.provisional && !baselineIds.has(row.id))
+}
+
 export function openPortalCreateProjectDialog(request: PortalCreateProjectRequest): void {
   $portalCreateProjectDialog.set(request)
 }
@@ -1314,15 +1326,18 @@ export function mergePortalProjectView(params: {
     removedIds,
     searching
   } = params
+  // An unsaved draft is never a project member: it has no session row and
+  // settles no project count, so it must not inflate this view's totals.
+  const projectSessions = loadedProjectSessions.filter(row => !row.provisional)
   if (searching || (project.backend && !backendEntry)) {
     return {
-      count: loadedProjectSessions.length,
+      count: projectSessions.length,
       failed: false,
       hasMore: false,
       hydrated: searching,
       loading: false,
       loadingMore: false,
-      sessions: [...loadedProjectSessions]
+      sessions: [...projectSessions]
     }
   }
 
@@ -1360,7 +1375,7 @@ export function mergePortalProjectView(params: {
     archivedIds,
     backendEntry,
     filtering,
-    loadedProjectSessions,
+    loadedProjectSessions: projectSessions,
     optimisticFor,
     projectId: project.id,
     removedIds
@@ -1374,7 +1389,7 @@ export function mergePortalProjectView(params: {
       excludedByState,
       filtering,
       filterSession,
-      loadedProjectSessions,
+      loadedProjectSessions: projectSessions,
       mergedById,
       projectId: project.id
     })
@@ -1403,7 +1418,7 @@ export function mergePortalProjectView(params: {
   }
 
   if (filtering) {
-    const sessions = loadedProjectSessions.filter(row => mergedById.has(row.id))
+    const sessions = projectSessions.filter(row => mergedById.has(row.id))
 
     return { ...baseFlags, count: sessions.length, hydrated: false, sessions }
   }

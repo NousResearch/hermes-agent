@@ -24,7 +24,7 @@ hermes [global-options] <command> [subcommand/options]
 | 选项 | 说明 |
 |--------|-------------|
 | `--version`, `-V` | 显示版本并退出。 |
-| `--profile <name>`, `-p <name>` | 选择本次调用使用的 Hermes profile（配置文件）。覆盖 `hermes profile use` 设置的粘性默认值。 |
+| `--profile <name>`, `-p <name>` | 选择本次调用使用的 Hermes 智能体。覆盖 `hermes profile use` 设置的粘性默认值。 |
 | `--resume <session>`, `-r <session>` | 通过 ID 或标题恢复之前的会话。 |
 | `--continue [name]`, `-c [name]` | 恢复最近的会话，或恢复最近一个匹配标题的会话。 |
 | `--worktree`, `-w` | 在隔离的 git worktree 中启动，用于并行 agent 工作流。 |
@@ -52,7 +52,7 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes login` / `logout` | **已弃用** — 请改用 `hermes auth`。 |
 | `hermes status` | 显示 agent、auth 和平台状态。 |
 | `hermes cron` | 检查并触发 cron 调度器。 |
-| `hermes kanban` | 多 profile 协作看板（任务、链接、调度器）。 |
+| `hermes kanban` | 多智能体协作看板（任务、链接、调度器）。 |
 | `hermes webhook` | 管理用于事件驱动激活的动态 webhook 订阅。 |
 | `hermes hooks` | 检查、审批或删除 `config.yaml` 中声明的 shell 脚本 hook。 |
 | `hermes doctor` | 诊断配置和依赖问题。 |
@@ -79,7 +79,7 @@ hermes [global-options] <command> [subcommand/options]
 | `hermes insights` | 显示 token/费用/活动分析。 |
 | `hermes claw` | OpenClaw 迁移辅助工具。 |
 | `hermes dashboard` | 启动用于管理配置、API 密钥和会话的 Web 控制台。 |
-| `hermes profile` | 管理 profile——多个隔离的 Hermes 实例。 |
+| `hermes profile` | 管理智能体——多个隔离的 Hermes 实例。 |
 | `hermes completion` | 打印 shell 补全脚本（bash/zsh/fish）。 |
 | `hermes --version` | 显示版本信息。 |
 | `hermes update` | 拉取最新代码并重新安装依赖。`--check` 预览而不安装；`--backup` 在拉取前对 `HERMES_HOME` 进行快照。 |
@@ -217,7 +217,7 @@ hermes gateway <subcommand>
 | `stop` | 停止服务（或前台进程）。 |
 | `restart` | 重启服务。 |
 | `status` | 显示服务状态。 |
-| `list` | 列出**所有 profile** 及每个 profile 的 gateway 当前是否运行（有 PID 时显示）。当你并行运行多个 profile 并需要单一概览时很方便。 |
+| `list` | 列出**所有智能体**及每个智能体的 gateway 当前是否运行（有 PID 时显示）。当你并行运行多个智能体并需要单一概览时很方便。 |
 | `install` | 安装为 systemd（Linux）或 launchd（macOS）后台服务。 |
 | `uninstall` | 删除已安装的服务。 |
 | `setup` | 交互式消息平台设置。 |
@@ -226,7 +226,7 @@ hermes gateway <subcommand>
 
 | 选项 | 说明 |
 |--------|-------------|
-| `--all` | 在 `start` / `restart` / `stop` 时：对**每个 profile** 的 gateway 执行操作，而不仅限于活跃的 `HERMES_HOME`。当你并行运行多个 profile 并希望在 `hermes update` 后全部重启时很有用。 |
+| `--all` | 在 `start` / `restart` / `stop` 时：对**每个智能体**的 gateway 执行操作，而不仅限于活跃的 `HERMES_HOME`。当你并行运行多个智能体并希望在 `hermes update` 后全部重启时很有用。 |
 | `--no-supervise` | 在 `run` 时：在 s6-overlay Docker 镜像内部，跳过 s6 自动监管，退回到 pre-s6 前台语义——gateway 作为容器主进程运行，无自动重启。在 s6 镜像之外为空操作。等同于设置 `HERMES_GATEWAY_NO_SUPERVISE=1`。 |
 
 :::tip WSL 用户
@@ -387,7 +387,7 @@ hermes cron <list|create|edit|pause|resume|run|remove|status|tick>
 hermes kanban [--board <slug>] <action> [options]
 ```
 
-多 profile、多项目协作看板。每个安装可托管多个看板（每个项目、仓库或领域一个）；每个看板是独立的队列，拥有自己的 SQLite 数据库和调度器作用域。新安装从名为 `default` 的单个看板开始，其数据库为 `~/.hermes/kanban.db`（向后兼容）；其他看板位于 `~/.hermes/kanban/boards/<slug>/kanban.db`。嵌入在 gateway 中的调度器每次 tick 扫描所有看板。
+多智能体、多项目协作看板。每个安装可托管多个看板（每个项目、仓库或领域一个）；每个看板是独立的队列，拥有自己的 SQLite 数据库和调度器作用域。新安装从名为 `default` 的单个看板开始，其数据库为 `~/.hermes/kanban.db`（向后兼容）；其他看板位于 `~/.hermes/kanban/boards/<slug>/kanban.db`。嵌入在 gateway 中的调度器每次 tick 扫描所有看板。
 
 **全局标志（适用于以下所有操作）：**
 
@@ -395,7 +395,7 @@ hermes kanban [--board <slug>] <action> [options]
 |------|---------|
 | `--board <slug>` | 操作特定看板。默认为当前看板（通过 `hermes kanban boards switch`、`HERMES_KANBAN_BOARD` 环境变量或 `default` 设置）。 |
 
-**这是人工/脚本操作界面。** 调度器生成的 agent worker 通过专用的 `kanban_*` [toolset](../user-guide/features/kanban.md#how-workers-interact-with-the-board)（`kanban_show`、`kanban_complete`、`kanban_block`、`kanban_create`、`kanban_link`、`kanban_comment`、`kanban_heartbeat`；编排器 profile 还可使用 `kanban_list` 和 `kanban_unblock`）驱动看板，而非调用 `hermes kanban`。Worker 的环境中固定了 `HERMES_KANBAN_BOARD`，因此物理上无法看到其他看板。
+**这是人工/脚本操作界面。** 调度器生成的 agent worker 通过专用的 `kanban_*` [toolset](../user-guide/features/kanban.md#how-workers-interact-with-the-board)（`kanban_show`、`kanban_complete`、`kanban_block`、`kanban_create`、`kanban_link`、`kanban_comment`、`kanban_heartbeat`；编排器智能体还可使用 `kanban_list` 和 `kanban_unblock`）驱动看板，而非调用 `hermes kanban`。Worker 的环境中固定了 `HERMES_KANBAN_BOARD`，因此物理上无法看到其他看板。
 
 | 操作 | 用途 |
 |--------|---------|
@@ -423,7 +423,7 @@ hermes kanban [--board <slug>] <action> [options]
 | `dispatch` | 对活跃看板执行一次调度器扫描。标志：`--dry-run`、`--max N`、`--failure-limit N`、`--json`。 |
 | `context <id>` | 打印 worker 将看到的完整上下文（标题 + 正文 + 父任务结果 + 评论）。 |
 | `specify <id>` / `specify --all` | 通过辅助 LLM 将 triage 列中的任务细化为具体规格（标题 + 包含目标、方案、验收标准的正文），然后将其提升到 `todo`。标志：`--tenant`（将 `--all` 限定到一个 tenant）、`--author`、`--json`。在 `config.yaml` 的 `auxiliary.triage_specifier` 下配置模型。 |
-| `decompose <id>` / `decompose --all` | 将 triage 列中的任务按描述拆分为子任务图，路由到专业 profile（编排器驱动路径）。当 LLM 判断任务不适合拆分时，回退到 specify 风格的单任务提升。与 `specify` 相同的标志。在 `config.yaml` 的 `auxiliary.kanban_decomposer` 下配置模型。当 `kanban.auto_decompose: true`（默认）时，每次调度器 tick 也会自动运行。参见 [自动与手动编排](../user-guide/features/kanban.md#auto-vs-manual-orchestration)。 |
+| `decompose <id>` / `decompose --all` | 将 triage 列中的任务按描述拆分为子任务图，路由到专业智能体（编排器驱动路径）。当 LLM 判断任务不适合拆分时，回退到 specify 风格的单任务提升。与 `specify` 相同的标志。在 `config.yaml` 的 `auxiliary.kanban_decomposer` 下配置模型。当 `kanban.auto_decompose: true`（默认）时，每次调度器 tick 也会自动运行。参见 [自动与手动编排](../user-guide/features/kanban.md#auto-vs-manual-orchestration)。 |
 | `gc` | 删除已归档任务的 scratch 工作区。 |
 
 示例：
@@ -512,7 +512,7 @@ hermes dump [--show-keys]
 |---------|---------|
 | **Header** | Hermes 版本、发布日期、git commit hash |
 | **Environment** | 操作系统、Python 版本、OpenAI SDK 版本 |
-| **Identity** | 活跃 profile 名称、HERMES_HOME 路径 |
+| **Identity** | 活跃智能体名称、HERMES_HOME 路径 |
 | **Model** | 已配置的默认模型和 provider |
 | **Terminal** | 后端类型（local、docker、ssh 等） |
 | **API keys** | 所有 22 个 provider/工具 API 密钥的存在性检查 |
@@ -619,7 +619,7 @@ hermes backup [options]
 
 - `*.db-wal`、`*.db-shm`、`*.db-journal` — SQLite 的 WAL/共享内存/日志附属文件。`*.db` 文件已通过 `sqlite3.backup()` 获得一致快照；将活跃附属文件一并打包会导致恢复时看到半提交状态。
 - `checkpoints/` — 每会话轨迹缓存。以 hash 为键，每次会话重新生成；无论如何都无法干净地移植到其他安装。
-- `~/.hermes` 根目录下的 `portal-recovery/` 和 `lost+found/` — 宿主自己的状态（Hermes Cloud 的恢复快照，agent 往往无权读取；以及卷的 `lost+found/`）。`hermes import` 会跳过旧归档中仍带有的这些内容。skill 或命名 profile 中的同名文件夹会保留。
+- `~/.hermes` 根目录下的 `portal-recovery/` 和 `lost+found/` — 宿主自己的状态（Hermes Cloud 的恢复快照，agent 往往无权读取；以及卷的 `lost+found/`）。`hermes import` 会跳过旧归档中仍带有的这些内容。skill 或命名智能体中的同名文件夹会保留。
 - `hermes-agent` 代码本身（这是用户数据备份，不是仓库快照）。
 
 ### 示例
@@ -697,7 +697,7 @@ hermes import ~/hermes-backup-20260423.zip --force   # 不提示直接覆盖
 hermes logs [log_name] [options]
 ```
 
-查看、跟踪和过滤 Hermes 日志文件。所有日志存储在 `~/.hermes/logs/`（非默认 profile 存储在 `<profile>/logs/`）。
+查看、跟踪和过滤 Hermes 日志文件。所有日志存储在 `~/.hermes/logs/`（非默认智能体存储在 `<profile>/logs/`）。
 
 ### 日志文件
 
@@ -1160,7 +1160,7 @@ hermes dashboard [options]
 | `--host` | `127.0.0.1` | 绑定地址 |
 | `--no-open` | — | 不自动打开浏览器 |
 | `--insecure` | 关闭 | **已弃用 / 无实际作用。** 此参数曾用于在非回环绑定上绕过鉴权；自 2026 年 6 月安全加固后，公网绑定始终需要用户名/密码或 OAuth 鉴权提供方。若需保持仅本地访问，请绑定 `127.0.0.1` 并通过隧道连接。 |
-| `--isolated` | 关闭 | 从具名 profile 启动时（`worker dashboard`），运行该 profile 专用的服务器，而不是路由到本机 Dashboard。它只列出该 profile。这只是路由/运维便利，**不是**安全边界：同一操作系统用户下的 profile 可以互相读取（接受 profile 选择参数的路由、`/api/fs/*` 以及 agent 自身的工具仍可访问同级 profile）；要隔离租户，请使用不同的操作系统用户或容器。 |
+| `--isolated` | 关闭 | 从具名智能体启动时（`worker dashboard`），运行该智能体专用的服务器，而不是路由到本机 Dashboard。它只列出该智能体。这只是路由/运维便利，**不是**安全边界：同一操作系统用户下的智能体可以互相读取（接受智能体选择参数的路由、`/api/fs/*` 以及 agent 自身的工具仍可访问同级智能体）；要隔离租户，请使用不同的操作系统用户或容器。 |
 | `--stop` | — | 停止正在运行的 `hermes dashboard` 进程并退出。 |
 | `--status` | — | 列出正在运行的 `hermes dashboard` 进程并退出。 |
 
@@ -1178,22 +1178,22 @@ hermes dashboard --port 8080 --no-open
 hermes profile <subcommand>
 ```
 
-管理 profile——多个隔离的 Hermes 实例，每个实例拥有自己的 config、会话、skill 和主目录。
+管理智能体——多个隔离的 Hermes 实例，每个实例拥有自己的 config、会话、skill 和主目录。
 
 | 子命令 | 说明 |
 |------------|-------------|
-| `list` | 列出所有 profile。 |
-| `use <name>` | 设置粘性默认 profile。 |
-| `create <name> [--clone] [--clone-all] [--clone-from <source>] [--no-alias]` | 创建新 profile。`--clone` 从活跃 profile 复制 config、`.env`、`SOUL.md` 和 skills。`--clone-all` 复制所有状态。`--clone-from` 指定源 profile，除非与 `--clone-all` 配合使用，否则会隐含 config 克隆。 |
-| `delete <name> [-y]` | 删除 profile。 |
-| `show <name>` | 显示 profile 详情（主目录、config 等）。 |
-| `alias <name> [--remove] [--name NAME]` | 管理快速访问 profile 的包装脚本。 |
-| `rename <old> <new>` | 重命名 profile。 |
-| `export <name> [-o FILE]` | 将 profile 导出为 `.tar.gz` 归档（本地备份）。 |
-| `import <archive> [--name NAME]` | 从 `.tar.gz` 归档导入 profile（本地恢复）。 |
-| `install <source> [--name N] [--alias] [--force] [-y]` | 从 git URL 或本地目录安装 profile 发行版。 |
+| `list` | 列出所有智能体。 |
+| `use <name>` | 设置粘性默认智能体。 |
+| `create <name> [--clone] [--clone-all] [--clone-from <source>] [--no-alias]` | 创建新智能体。`--clone` 从活跃智能体复制 config、`.env`、`SOUL.md` 和 skills。`--clone-all` 复制所有状态。`--clone-from` 指定源智能体，除非与 `--clone-all` 配合使用，否则会隐含 config 克隆。 |
+| `delete <name> [-y]` | 删除智能体。 |
+| `show <name>` | 显示智能体详情（主目录、config 等）。 |
+| `alias <name> [--remove] [--name NAME]` | 管理快速访问智能体的包装脚本。 |
+| `rename <old> <new>` | 重命名智能体。 |
+| `export <name> [-o FILE]` | 将智能体导出为 `.tar.gz` 归档（本地备份）。 |
+| `import <archive> [--name NAME]` | 从 `.tar.gz` 归档导入智能体（本地恢复）。 |
+| `install <source> [--name N] [--alias] [--force] [-y]` | 从 git URL 或本地目录安装智能体发行版。 |
 | `update <name> [--force-config] [-y]` | 重新拉取发行版；保留用户数据（memory、会话、auth）。 |
-| `info <name>` | 显示 profile 的发行版 manifest（版本、依赖、来源）。 |
+| `info <name>` | 显示智能体的发行版 manifest（版本、依赖、来源）。 |
 
 示例：
 
@@ -1215,7 +1215,7 @@ hermes -p work chat -q "Hello from work profile"
 hermes completion [bash|zsh|fish]
 ```
 
-将 shell 补全脚本打印到 stdout。在 shell profile 中 source 输出内容，即可对 Hermes 命令、子命令和 profile 名称进行 Tab 补全。
+将 shell 补全脚本打印到 stdout。在 shell profile 中 source 输出内容，即可对 Hermes 命令、子命令和智能体名称进行 Tab 补全。
 
 示例：
 
@@ -1249,7 +1249,7 @@ hermes update [--check] [--backup] [--restart-gateway]
 |--------|-------------|
 | `--check` | 并排打印当前 commit 和所选渠道的目标 commit，同步时退出码为 0，落后时为 1。不拉取、不安装、不重启任何内容。 |
 | `--backup` | 在拉取前创建 `HERMES_HOME` 的带标签预更新快照（config、auth、会话、skill、配对数据）。默认**关闭**——之前的始终备份行为在大型主目录上每次更新会增加数分钟。通过 `config.yaml` 中的 `update.backup: true` 永久开启。 |
-| `--restart-gateway` | 成功更新后重启正在运行的 gateway 服务。如果安装了多个 profile，隐含 `--all` 语义。 |
+| `--restart-gateway` | 成功更新后重启正在运行的 gateway 服务。如果安装了多个智能体，隐含 `--all` 语义。 |
 
 附加行为：
 

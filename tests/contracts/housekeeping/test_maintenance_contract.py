@@ -462,6 +462,12 @@ def test_session_projection_digest_tracks_the_listed_columns_only(backend, scope
     assert store_a.maintenance.session_projection_digest()[1] != first
 
 
+def test_compact_settled_results_compacts_nothing_before_the_retry_horizon(backend, scope_a):
+    _live(backend, scope_a, "cs-one")
+    # CONTRACT: with nothing settled past the retry horizon, a pass compacts nothing.
+    assert backend.open(scope_a).maintenance.compact_settled_results() == 0
+
+
 def test_retained_tree_is_live_reads_sessions_inside_the_tree(backend, scope_a, tmp_path):
     store_a = backend.open(scope_a)
     tree = tmp_path / "wt"

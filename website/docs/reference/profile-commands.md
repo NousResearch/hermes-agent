@@ -2,9 +2,9 @@
 sidebar_position: 7
 ---
 
-# Profile Commands Reference
+# Agent Commands Reference {#profile-commands-reference}
 
-This page covers all commands related to [Hermes profiles](../user-guide/profiles.md). For general CLI commands, see [CLI Commands Reference](./cli-commands.md).
+This page covers all commands related to [Hermes agents](../user-guide/profiles.md). For general CLI commands, see [CLI Commands Reference](./cli-commands.md).
 
 ## `hermes profile`
 
@@ -12,23 +12,23 @@ This page covers all commands related to [Hermes profiles](../user-guide/profile
 hermes profile <subcommand>
 ```
 
-Top-level command for managing profiles. Running `hermes profile` without a subcommand shows help.
+Top-level command for managing agents. Running `hermes profile` without a subcommand shows help.
 
 | Subcommand | Description |
 |------------|-------------|
-| `list` | List all profiles. |
-| `use` | Set the active (default) profile. |
-| `create` | Create a new profile. |
-| `describe` | Read or set a profile's description (used by the kanban orchestrator for routing). |
-| `delete` | Delete a profile. |
-| `show` | Show details about a profile. |
-| `alias` | Regenerate the shell alias for a profile. |
-| `rename` | Rename a profile. |
-| `export` | Export a profile to a tar.gz archive. |
-| `import` | Import a profile from a tar.gz archive. |
-| `install` | Install a profile distribution from a git URL or local directory. See [Profile Distributions](../user-guide/profile-distributions.md). |
-| `update` | Re-pull a distribution-managed profile and re-apply its bundle. |
-| `info` | Show distribution metadata for a profile (origin URL, commit, last update). |
+| `list` | List all agents. |
+| `use` | Set the active (default) agent. |
+| `create` | Create a new agent. |
+| `describe` | Read or set an agent's description (used by the kanban orchestrator for routing). |
+| `delete` | Delete an agent. |
+| `show` | Show details about an agent. |
+| `alias` | Regenerate the shell alias for an agent. |
+| `rename` | Rename an agent. |
+| `export` | Export an agent to a tar.gz archive. |
+| `import` | Import an agent from a tar.gz archive. |
+| `install` | Install an agent distribution from a git URL or local directory. See [Agent Distributions](../user-guide/profile-distributions.md). |
+| `update` | Re-pull a distribution-managed agent and re-apply its bundle. |
+| `info` | Show distribution metadata for an agent (origin URL, commit, last update). |
 
 ## `hermes profile list`
 
@@ -36,7 +36,7 @@ Top-level command for managing profiles. Running `hermes profile` without a subc
 hermes profile list
 ```
 
-Lists all profiles. The currently active profile is marked with `*`.
+Lists all agents. The currently active agent is marked with `*`.
 
 **Example:**
 
@@ -56,11 +56,11 @@ No options.
 hermes profile use <name>
 ```
 
-Sets `<name>` as the active profile. All subsequent `hermes` commands (without `-p`) will use this profile.
+Sets `<name>` as the active agent. All subsequent `hermes` commands (without `-p`) will use this agent.
 
 | Argument | Description |
 |----------|-------------|
-| `<name>` | Profile name to activate. Use `default` to return to the base profile. |
+| `<name>` | Agent name to activate. Use `default` to return to the base agent. |
 
 **Example:**
 
@@ -75,19 +75,19 @@ hermes profile use default
 hermes profile create <name> [options]
 ```
 
-Creates a new profile.
+Creates a new agent.
 
 | Argument / Option | Description |
 |-------------------|-------------|
-| `<name>` | Name for the new profile. Must be a valid directory name (alphanumeric, hyphens, underscores). |
-| `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current profile. Sessions, `state.db` and cron jobs are not copied. |
-| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current profile. Excludes per-profile history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source profile (a clone that inherited them would fire every job twice). When the source is the default profile, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). |
-| `--clone-from <profile>` | Clone config/skills/SOUL from a specific profile instead of the current one. Implies `--clone` unless paired with `--clone-all`. |
+| `<name>` | Name for the new agent. Must be a valid directory name (alphanumeric, hyphens, underscores). |
+| `--clone` | Copy `config.yaml`, `.env`, `SOUL.md`, skills, the curated `memories/MEMORY.md` / `memories/USER.md`, and the active `memory.provider`'s own config (`<provider>/` or `<provider>.json`, e.g. `hindsight/config.json`) from the current agent. Sessions, `state.db` and cron jobs are not copied. |
+| `--clone-all` | Copy everything (config, memories, skills, plugins) from the current agent. Excludes per-agent history: sessions, `state.db`, backups, state-snapshots, checkpoints — and cron jobs, which stay bound to the source agent (a clone that inherited them would fire every job twice). When the source is the default agent, the machine-scoped local-model trees (`models/`, `runtimes/`, `node/`) are also skipped — the same trees `hermes backup` excludes — and so are the host's own `portal-recovery/` and `lost+found/` at the root of `~/.hermes` (Hermes Cloud's recovery snapshots and the volume's `lost+found/`, often unreadable by the agent). |
+| `--clone-from <profile>` | Clone config/skills/SOUL from a specific agent instead of the current one. Implies `--clone` unless paired with `--clone-all`. |
 | `--no-alias` | Skip wrapper script creation. |
-| `--description "<text>"` | One- or two-sentence description of what this profile is good at. Used by the kanban orchestrator to route tasks based on role instead of profile name alone. Skip and add later via `hermes profile describe`. Persisted in `<profile_dir>/profile.yaml`. |
-| `--no-skills` | Create an **empty** profile with zero bundled skills enabled. Writes a `.no-bundled-skills` marker into the profile so future `hermes update` runs won't re-seed the bundled set, and refuses to combine with `--clone`, `--clone-from`, or `--clone-all` (which would copy skills in anyway). Useful for narrow orchestrator profiles or sandbox profiles that should not inherit the full skill catalog. To toggle this on an already-created profile (including the default `~/.hermes`), use `hermes skills opt-out` / `hermes skills opt-in`. |
+| `--description "<text>"` | One- or two-sentence description of what this agent is good at. Used by the kanban orchestrator to route tasks based on role instead of agent name alone. Skip and add later via `hermes profile describe`. Persisted in `<profile_dir>/profile.yaml`. |
+| `--no-skills` | Create an **empty** agent with zero bundled skills enabled. Writes a `.no-bundled-skills` marker into the agent so future `hermes update` runs won't re-seed the bundled set, and refuses to combine with `--clone`, `--clone-from`, or `--clone-all` (which would copy skills in anyway). Useful for narrow orchestrator agents or sandbox agents that should not inherit the full skill catalog. To toggle this on an already-created agent (including the default `~/.hermes`), use `hermes skills opt-out` / `hermes skills opt-in`. |
 
-Creating a profile does **not** make that profile directory the default project/workspace directory for terminal commands. If you want a profile to start in a specific project, set `terminal.cwd` in that profile's `config.yaml`.
+Creating an agent does **not** make that agent directory the default project/workspace directory for terminal commands. If you want an agent to start in a specific project, set `terminal.cwd` in that agent's `config.yaml`.
 
 **Examples:**
 
@@ -114,17 +114,17 @@ hermes profile create work2-backup --clone-from work --clone-all
 hermes profile describe [<name>] [options]
 ```
 
-Read or set a profile's description. The description is consumed by the kanban orchestrator to route tasks based on what each profile is good at, rather than guessing from the profile name alone. Persisted in `<profile_dir>/profile.yaml` so it survives reboots and is shared with the gateway.
+Read or set an agent's description. The description is consumed by the kanban orchestrator to route tasks based on what each agent is good at, rather than guessing from the agent name alone. Persisted in `<profile_dir>/profile.yaml` so it survives reboots and is shared with the gateway.
 
 With no flags, prints the current description (or `(no description set for '<name>')` if empty).
 
 | Argument / Option | Description |
 |-------------------|-------------|
-| `<name>` | Profile to describe. Required unless `--all --auto` is used. |
+| `<name>` | Agent to describe. Required unless `--all --auto` is used. |
 | `--text "<text>"` | Set the description to this exact text (user-authored). Overwrites any existing description. |
-| `--auto` | Auto-generate a 1-2 sentence description via the auxiliary LLM, based on the profile's installed skills, configured model, and name. Configure the model under `auxiliary.profile_describer` in `config.yaml`. Auto-generated descriptions are marked `description_auto: true` so the dashboard can flag them for review. |
-| `--overwrite` | With `--auto`, replace user-authored descriptions too (default: skip profiles whose description was set explicitly). |
-| `--all` | With `--auto`, sweep every profile missing a description. |
+| `--auto` | Auto-generate a 1-2 sentence description via the auxiliary LLM, based on the agent's installed skills, configured model, and name. Configure the model under `auxiliary.profile_describer` in `config.yaml`. Auto-generated descriptions are marked `description_auto: true` so the dashboard can flag them for review. |
+| `--overwrite` | With `--auto`, replace user-authored descriptions too (default: skip agents whose description was set explicitly). |
+| `--all` | With `--auto`, sweep every agent missing a description. |
 
 **Examples:**
 
@@ -148,11 +148,11 @@ hermes profile describe --all --auto
 hermes profile delete <name> [options]
 ```
 
-Deletes a profile and removes its shell alias.
+Deletes an agent and removes its shell alias.
 
 | Argument / Option | Description |
 |-------------------|-------------|
-| `<name>` | Profile to delete. |
+| `<name>` | Agent to delete. |
 | `--yes`, `-y` | Skip confirmation prompt. |
 
 **Example:**
@@ -163,7 +163,7 @@ hermes profile delete mybot --yes
 ```
 
 :::warning
-This permanently deletes the profile's entire directory including all config, memories, sessions, and skills. The `default` profile (`~/.hermes`) cannot be deleted — use `hermes uninstall` to remove everything.
+This permanently deletes the agent's entire directory including all config, memories, sessions, and skills. The `default` agent (`~/.hermes`) cannot be deleted — use `hermes uninstall` to remove everything.
 :::
 
 ## `hermes profile show`
@@ -172,15 +172,15 @@ This permanently deletes the profile's entire directory including all config, me
 hermes profile show <name>
 ```
 
-Displays details about a profile including its home directory, configured model, gateway status, skills count, and configuration file status.
+Displays details about an agent including its home directory, configured model, gateway status, skills count, and configuration file status.
 
-The skills count here (and in `hermes profile list`) is counted on the spot. The Desktop and dashboard profile lists are polled every few seconds, so they show the last known count instead and refresh it in the background — a freshly started backend may briefly show `0` skills for a profile until the first background count lands, and a skill you just installed appears in those lists within about a minute.
+The skills count here (and in `hermes profile list`) is counted on the spot. The Desktop and dashboard agent lists are polled every few seconds, so they show the last known count instead and refresh it in the background — a freshly started backend may briefly show `0` skills for an agent until the first background count lands, and a skill you just installed appears in those lists within about a minute.
 
-This shows the profile's Hermes home directory, not the terminal working directory. Terminal commands start from `terminal.cwd` (or the launch directory on the local backend when `cwd: "."`).
+This shows the agent's Hermes home directory, not the terminal working directory. Terminal commands start from `terminal.cwd` (or the launch directory on the local backend when `cwd: "."`).
 
 | Argument | Description |
 |----------|-------------|
-| `<name>` | Profile to inspect. |
+| `<name>` | Agent to inspect. |
 
 **Example:**
 
@@ -206,9 +206,9 @@ Regenerates the shell alias script at `~/.local/bin/<name>` (`<name>.bat` on Win
 
 | Argument / Option | Description |
 |-------------------|-------------|
-| `<name>` | Profile to create/update the alias for. |
-| `--remove` | Remove the wrapper script instead of creating it. Also removes an orphan alias whose profile was deleted: pass the alias name (`hermes doctor` lists them). |
-| `--name <alias>` | Custom alias name (default: profile name). |
+| `<name>` | Agent to create/update the alias for. |
+| `--remove` | Remove the wrapper script instead of creating it. Also removes an orphan alias whose agent was deleted: pass the alias name (`hermes doctor` lists them). |
+| `--name <alias>` | Custom alias name (default: agent name). |
 
 **Example:**
 
@@ -229,7 +229,7 @@ hermes profile alias work --remove
 hermes profile rename <old-name> <new-name>
 ```
 
-Renames a profile. Updates the directory and shell alias. A gateway service installed under the
+Renames an agent. Updates the directory and shell alias. A gateway service installed under the
 old name (`hermes -p <old-name> gateway install`) is removed, whether or not the gateway is
 running, because it would start the old name at the next login; reinstall it with
 `hermes -p <new-name> gateway install`. Inside the Docker image the s6 gateway slot moves to the
@@ -237,8 +237,8 @@ new name.
 
 | Argument | Description |
 |----------|-------------|
-| `<old-name>` | Current profile name. |
-| `<new-name>` | New profile name. |
+| `<old-name>` | Current agent name. |
+| `<new-name>` | New agent name. |
 
 **Example:**
 
@@ -248,11 +248,11 @@ hermes profile rename mybot assistant
 # ~/.local/bin/mybot → ~/.local/bin/assistant
 ```
 
-The rename also migrates the profile's persisted session/routing identity — session keys
+The rename also migrates the agent's persisted session/routing identity — session keys
 (`agent:<old>:*`), `sessions.profile_name`, heartbeats, and routing/delivery rows — to the new
 name. A live multiplexed gateway owns that migration (it holds the routing index in memory), so
 when it is running the CLI delegates to it. Checkpoint (`/rollback`) history of workspaces that
-live inside the profile directory is rekeyed to their new path as well, so it stays reachable
+live inside the agent directory is rekeyed to their new path as well, so it stays reachable
 after the rename; `hermes profile migrate-identity` retries that step too if it was reported as
 failed.
 
@@ -296,15 +296,15 @@ reported that its session/routing identity settlement is still pending: restart 
 reloads the routing index from the database, so the purge lands), or stop it — with no gateway
 holding the store the command performs the durable delete itself.
 
-The purge keys off `<name>` alone, so the profile directory does not have to exist — but a profile
+The purge keys off `<name>` alone, so the agent directory does not have to exist — but an agent
 that is live again under that name is refused: identity is settled by name, so purging it would take
-the new profile's routing with it. Routing keys (`agent:<name>:*`), heartbeat rows and the profile's
+the new agent's routing with it. Routing keys (`agent:<name>:*`), heartbeat rows and the agent's
 Telegram topic bindings/mode rows are deleted; `delivery_obligations` rows are marked `abandoned`
 rather than dropped, so pending delivery state is not lost silently. Session rows are not deleted by
 the purge itself — it settles identity, not history; whether a conversation record outlives a delete
-is decided by `hermes profile delete`, which removes the profile's own `profiles/<name>/`, its
+is decided by `hermes profile delete`, which removes the agent's own `profiles/<name>/`, its
 `state.db` included. Idempotent — re-running a completed purge succeeds with nothing left to purge.
-Exits non-zero when the name is a live profile again, when a live gateway refuses the purge, or when
+Exits non-zero when the name is a live agent again, when a live gateway refuses the purge, or when
 a database rejects the delete (a lock, or a partial failure).
 
 **Example:**
@@ -325,13 +325,13 @@ hermes profile purge-identity mybot
 hermes profile export <name> [options]
 ```
 
-Exports a profile as a compressed tar.gz archive — a portable snapshot you can back up, move to another machine, or hand to someone else. `auth.json`, `.env` and the other credential stores are always excluded; see [what an export file contains](../user-guide/profile-distributions.md#what-an-export-file-contains).
+Exports an agent as a compressed tar.gz archive — a portable snapshot you can back up, move to another machine, or hand to someone else. `auth.json`, `.env` and the other credential stores are always excluded; see [what an export file contains](../user-guide/profile-distributions.md#what-an-export-file-contains).
 
-Also available in chat as [`/export`](./slash-commands.md), and in the desktop app via **⌘K → Export profile…** or a profile square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
+Also available in chat as [`/export`](./slash-commands.md), and in the desktop app via **⌘K → Export agent…** or an agent square's right-click menu. A desktop export additionally stages `desktop.json` (skin, light/dark mode, custom themes, rail color, window layout) into the archive.
 
 | Argument / Option | Description |
 |-------------------|-------------|
-| `<name>` | Profile to export. |
+| `<name>` | Agent to export. |
 | `-o`, `--output <path>` | Output file path (default: `<name>.tar.gz`). |
 
 **Example:**
@@ -343,7 +343,7 @@ hermes profile export work
 hermes profile export work -o ./work-2026-03-29.tar.gz
 ```
 
-See [Export and import a profile file](../user-guide/profile-distributions.md#export-and-import-a-profile-file) for exactly what lands in the archive and what to check before sending one to someone else.
+See [Export and import an agent file](../user-guide/profile-distributions.md#export-and-import-a-profile-file) for exactly what lands in the archive and what to check before sending one to someone else.
 
 ## `hermes profile import`
 
@@ -351,14 +351,14 @@ See [Export and import a profile file](../user-guide/profile-distributions.md#ex
 hermes profile import <archive> [options]
 ```
 
-Imports a profile from a tar.gz archive, as a new profile. Refuses to overwrite an existing profile, and cannot import as `default` (the built-in root profile) — pass `--name` in either case. A shell wrapper is created when the name doesn't collide with an existing command.
+Imports an agent from a tar.gz archive, as a new agent. Refuses to overwrite an existing agent, and cannot import as `default` (the built-in root agent) — pass `--name` in either case. A shell wrapper is created when the name doesn't collide with an existing command.
 
-Also available in chat as [`/import`](./slash-commands.md), and in the desktop app via **⌘K → Import profile…** or the import button beside the profile rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new profile.
+Also available in chat as [`/import`](./slash-commands.md), and in the desktop app via **⌘K → Import agent…** or the import button beside the agent rail's **+**. A desktop import also applies any bundled `desktop.json` overlay (theme, layout) and switches you into the new agent.
 
 | Argument / Option | Description |
 |-------------------|-------------|
 | `<archive>` | Path to the tar.gz archive to import. |
-| `--name <name>` | Name for the imported profile (default: inferred from archive). |
+| `--name <name>` | Name for the imported agent (default: inferred from archive). |
 
 **Example:**
 
@@ -372,10 +372,10 @@ hermes profile import ./work-2026-03-29.tar.gz --name work-restored
 ## Distribution commands
 
 :::tip
-**New to distributions?** Start with the [Profile Distributions user guide](../user-guide/profile-distributions.md) — it covers the why, when, and how with full examples. The sections below are a dry CLI reference for when you know what you want.
+**New to distributions?** Start with the [Agent Distributions user guide](../user-guide/profile-distributions.md) — it covers the why, when, and how with full examples. The sections below are a dry CLI reference for when you know what you want.
 :::
 
-Distributions turn a profile into a shareable, versioned artifact published
+Distributions turn an agent into a shareable, versioned artifact published
 as a **git repository**. A recipient installs the distribution with a single
 command and can update it in place later without touching their local
 memories, sessions, or credentials.
@@ -388,7 +388,7 @@ The recipient's user data (memories, sessions, auth, their own edits to
 updates.
 
 :::info
-Two ways to share a profile, and they complement each other. `hermes profile export` / `import` (also `/export` and `/import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes a profile as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share a profile](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
+Two ways to share an agent, and they complement each other. `hermes profile export` / `import` (also `/export` and `/import` in chat) produce a **single file** — no repo, no manifest, and a desktop export carries your theme and layout too. Distribution (`install` / `update` / `info`) publishes an agent as a **git repo** so recipients can pull versioned updates later. Backup and restore is the export file's other job. See [Two ways to share an agent](../user-guide/profile-distributions.md#two-ways-to-share-a-profile).
 :::
 
 ### `hermes profile install`
@@ -397,14 +397,14 @@ Two ways to share a profile, and they complement each other. `hermes profile exp
 hermes profile install <source> [--name <name>] [--alias] [--force] [--yes]
 ```
 
-Installs a profile distribution from a git URL or a local directory.
+Installs an agent distribution from a git URL or a local directory.
 
 | Option | Description |
 |--------|-------------|
 | `<source>` | Git URL (`github.com/user/repo`, `https://...`, `git@...`, `ssh://`, `git://`) or a local directory containing `distribution.yaml` at its root. |
-| `--name NAME` | Override the profile name from the manifest. |
+| `--name NAME` | Override the agent name from the manifest. |
 | `--alias` | Also create a shell wrapper (e.g. `telemetry` → `hermes -p telemetry`). |
-| `--force` | Overwrite an existing profile of the same name. User data is still preserved. |
+| `--force` | Overwrite an existing agent of the same name. User data is still preserved. |
 | `-y`, `--yes` | Skip the manifest-preview confirmation prompt. |
 
 The installer shows the manifest, lists required env vars, and warns about
@@ -450,16 +450,16 @@ Pass `--force-config` to reset it to the distribution's shipped config.
 hermes profile info <name>
 ```
 
-Prints the profile's distribution manifest — name, version, required
+Prints the agent's distribution manifest — name, version, required
 Hermes version, author, env var requirements, the source URL/path, and
 the `Installed:` timestamp recorded when the distribution was last
-`install`-ed or `update`-d. Useful for checking what a shared profile
-needs before installing it, and for spotting "this profile was installed
+`install`-ed or `update`-d. Useful for checking what a shared agent
+needs before installing it, and for spotting "this agent was installed
 6 months ago and hasn't been updated."
 
 `hermes profile list` also shows the distribution name and version in a
 `Distribution` column, and `hermes profile show <name>` / `delete <name>`
-surface the source URL so you can tell at a glance which profiles came
+surface the source URL so you can tell at a glance which agents came
 from a git repo vs. were created locally.
 
 ### Private distributions
@@ -513,7 +513,7 @@ version (treated as `>=`). Install fails with a clear error if the current
 Hermes version doesn't satisfy the spec.
 
 `distribution_owned` is optional. If set, only those paths are updated;
-anything else in the profile stays user-owned. A directory of skills, such as
+anything else in the agent stays user-owned. A directory of skills, such as
 `skills/` or a category like `skills/research/`, is merged per skill: the skills
 the distribution ships are replaced, and skills you added there stay. A skill
 the author later drops from the distribution is left in place on update, as
@@ -523,7 +523,7 @@ with top-level `skills/`. If omitted, the defaults above apply.
 
 Authoring a distribution is just a git push:
 
-1. In your profile directory, create `distribution.yaml` with at least `name`
+1. In your agent directory, create `distribution.yaml` with at least `name`
    and `version`.
 2. Initialize a git repo (or use an existing one) and push to GitHub /
    GitLab / any host Hermes can clone from.
@@ -539,11 +539,11 @@ hermes -p <name> <command> [options]
 hermes --profile <name> <command> [options]
 ```
 
-Global flag to run any Hermes command under a specific profile without changing the sticky default. This overrides the active profile for the duration of the command.
+Global flag to run any Hermes command under a specific agent without changing the sticky default. This overrides the active agent for the duration of the command.
 
 | Option | Description |
 |--------|-------------|
-| `-p <name>`, `--profile <name>` | Profile to use for this command. |
+| `-p <name>`, `--profile <name>` | Agent to use for this command. |
 
 **Examples:**
 
@@ -560,7 +560,7 @@ hermes -p work config edit
 hermes completion <shell>
 ```
 
-Generates shell completion scripts. Includes completions for profile names and profile subcommands.
+Generates shell completion scripts. Includes completions for agent names and agent subcommands.
 
 | Argument | Description |
 |----------|-------------|
@@ -580,11 +580,11 @@ source ~/.bashrc
 
 After installation, tab completion works for:
 - `hermes profile <TAB>` — subcommands (list, use, create, etc.)
-- `hermes profile use <TAB>` — profile names
-- `hermes -p <TAB>` — profile names
+- `hermes profile use <TAB>` — agent names
+- `hermes -p <TAB>` — agent names
 
 ## See also
 
-- [Profiles User Guide](../user-guide/profiles.md)
+- [Agents User Guide](../user-guide/profiles.md)
 - [CLI Commands Reference](./cli-commands.md)
-- [FAQ — Profiles section](./faq.md#profiles)
+- [FAQ — Agents section](./faq.md#profiles)

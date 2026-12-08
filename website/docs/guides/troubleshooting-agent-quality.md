@@ -12,7 +12,7 @@ Sometimes Hermes seems less sharp than it was yesterday, or forgets something yo
 
 **Symptom:** Answers are shallower, code quality dropped, reasoning feels off — across the board.
 
-**Check:** Run `/model` with no arguments to show the current model, or `/status` to see the session's model, provider, and profile in one view.
+**Check:** Run `/model` with no arguments to show the current model, or `/status` to see the session's model, provider, and agent in one view.
 
 **What it means:** A model switch is a capability change, and it's easy to end up on a different model than you think:
 

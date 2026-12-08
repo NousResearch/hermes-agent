@@ -1,9 +1,10 @@
 // Dial failures the secondary redial ladder (store/gateway.ts reconnectSecondary)
 // treats as permanent for a scoped socket, and the stalled dials it budgets.
 
-import { isGatewayReauthRequired, reconnectBackoffDelayMs } from '@hermes/shared'
+import { isGatewayReauthRequired, isRelayGatewayCloseCode, isStableOpen, reconnectBackoffDelayMs } from '@hermes/shared'
 
 import { isTimeoutError } from '@/lib/with-timeout'
+import { noteCloudRowDialOutcome } from '@/store/cloud-dial-failure'
 import { gatewayState } from '@/store/gateway-registry-state'
 import type { Secondary } from '@/store/gateway-socket-entry'
 
@@ -48,6 +49,28 @@ export function isStalledDialError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
 
   return message.includes('timed out while waiting for a free slot')
+}
+
+/** Update backoff/cooldown history when a secondary socket disconnects, logging relay closes (4513/4514). */
+export function recordSecondaryDisconnect(entry: Secondary): void {
+  const close = entry.gateway.lastSocketClose
+
+  if (close && isRelayGatewayCloseCode(close.code)) {
+    console.warn(
+      `[gateway] scope="${entry.scope}" disconnected by relay (code=${close.code}${close.reason ? `, reason=${close.reason}` : ''})`
+    )
+  }
+
+  // Same stable-open rule as the primary (#83134): an accept-then-close socket
+  // is a failed attempt, so the ladder resets only after a socket that lived.
+  if (isStableOpen(entry.openedAt)) {
+    entry.reconnectAttempt = 0
+    gatewayState().dialFailures.delete(entry.scope)
+  } else if (entry.openedAt !== null) {
+    recordDialFailure(entry)
+  }
+
+  entry.openedAt = null
 }
 
 export function recordDialFailure(
@@ -99,4 +122,11 @@ export function connectionDialCoolingDown(entry: Pick<Secondary, 'connectionId' 
   }
 
   return false
+}
+
+/** One dial of *entry* settled: its Cloud outcome (`noteCloudRowDialOutcome`) is recorded only while
+ *  *entry* still owns its scope, so a replaced entry's late answer never undoes a repair. Returns
+ *  whether a real failure now stands (the socket then parks until the user opens it again). */
+export function noteSecondaryCloudOutcome(entry: Secondary, err: unknown): boolean {
+  return gatewayState().secondaries.get(entry.scope) === entry && noteCloudRowDialOutcome(entry.connectionId, err)
 }

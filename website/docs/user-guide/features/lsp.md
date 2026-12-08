@@ -436,7 +436,7 @@ staging dir.
 
 Nothing is ever installed to `/usr/local/`, `~/.local/`, or any other
 shared location — the staging dir is fully Hermes-owned and is
-removed when you reset the profile.
+removed when you reset the agent.
 
 ## Performance characteristics
 

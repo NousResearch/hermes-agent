@@ -346,9 +346,9 @@ export function VersionBundleNotice({ version }: { version: DesktopVersionInfo |
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm">
+    <div className="mx-auto w-full max-w-2xl rounded-xl border border-ds-warning/40 bg-ds-warning/10 px-4 py-3 text-left text-sm">
       <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
         <div className="min-w-0">
           <p className="font-medium">{version.bundleSwapPending ? u.bundleSwapPending : u.bundleOutOfSync}</p>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -500,7 +500,7 @@ function UpdateStatusCardBody({
         {view.tone === 'available' ? (
           <Codicon className="mt-0.5 size-4 shrink-0 text-primary" name="cloud-download" size="1rem" />
         ) : view.tone === 'error' || view.tone === 'unsupported' ? null : (
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ds-success" />
         )}
         <div className="min-w-0">
           <p className="font-medium">{view.line}</p>

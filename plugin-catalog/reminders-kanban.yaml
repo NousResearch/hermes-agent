@@ -1,8 +1,8 @@
 name: reminders-kanban
 title: "Apple Reminders Kanban"
-version: "0.1.0-beta.5"
+version: "0.1.0-beta.6"
 repo: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin
-sha: 60adae369d959d13641b0aa570aedf24a4dce174
+sha: bb4d89f179c4afd8e1e3f8400bafd47753087fe3
 subdir: plugin
 description: >-
   Turn Apple Reminders lists into a Kanban board. Delegate a reminder to Hermes, answer questions in its chat,
@@ -23,13 +23,13 @@ description: >-
 maintainer: nicolasdmolina
 tier: community
 category: desktop
-requires_hermes: ">=0.23.1"
+requires_hermes: ">=0.23.3"
 platforms:
   - macos
-docs_url: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin/blob/60adae369d959d13641b0aa570aedf24a4dce174/docs/installation.md
-image: https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/60adae369d959d13641b0aa570aedf24a4dce174/docs/media/marketplace-banner.png
+docs_url: https://github.com/nicolasdmolina/hermes-reminders-kanban-plugin/blob/bb4d89f179c4afd8e1e3f8400bafd47753087fe3/docs/installation.md
+image: https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/bb4d89f179c4afd8e1e3f8400bafd47753087fe3/docs/media/marketplace-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/60adae369d959d13641b0aa570aedf24a4dce174/docs/media/board.png
+  - https://raw.githubusercontent.com/nicolasdmolina/hermes-reminders-kanban-plugin/bb4d89f179c4afd8e1e3f8400bafd47753087fe3/docs/media/board.png
 readme: true
 known_issues:
   - "Needs Xcode Command Line Tools and macOS Reminders permission."

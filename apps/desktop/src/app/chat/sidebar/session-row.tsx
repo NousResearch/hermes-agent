@@ -11,6 +11,7 @@ import { openSession } from '@/app/open-session'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
@@ -63,6 +64,10 @@ interface SidebarSessionRowProps extends React.ComponentProps<'div'> {
   session: SessionInfo
   /** TUI-style tree stem for branched sessions (`└─ ` / `├─ `). */
   branchStem?: string
+  /** Number of sessions nested under this one, transitively. Omitted when the row has no children. */
+  branchCount?: number
+  /** Whether this row's children are showing. Only meaningful with `branchCount`. */
+  branchOpen?: boolean
   isPinned: boolean
   isSelected: boolean
   /** Backend-derived read state — same value the dot paints. */
@@ -71,6 +76,8 @@ interface SidebarSessionRowProps extends React.ComponentProps<'div'> {
   onBranch?: () => void
   onDelete: () => void
   onPin: () => void
+  /** Fold or unfold this row's branch subtree. */
+  onToggleBranch?: () => void
   /** Toggle the persisted read-state watermark. */
   onToggleUnread: () => void
   onResume: () => void
@@ -127,9 +134,52 @@ function formatAge(seconds: number, r: Translations['sidebar']['row']): string {
   return unit === 'second' ? r.ageNow : `${value}${r[AGE_KEY[unit]]}`
 }
 
+/** Disclosure control on a parent session row — folds its whole branch subtree.
+ *  Kept out of the title button (nested interactive elements are invalid) and
+ *  marked `data-row-actions` so the row's drag gesture leaves it alone. */
+function BranchToggle({
+  count,
+  label,
+  onToggle,
+  open
+}: {
+  count: number
+  label: string
+  onToggle: () => void
+  open: boolean
+}) {
+  return (
+    <Tip label={label}>
+      <button
+        aria-expanded={open}
+        aria-label={label}
+        className={cn(
+          'flex shrink-0 items-center gap-0.5 rounded-sm px-1 py-0.5 text-[0.625rem] leading-none text-(--ui-text-tertiary) transition-colors',
+          'hover:bg-(--ui-control-active-background) hover:text-foreground focus-visible:bg-(--ui-control-active-background) focus-visible:text-foreground',
+          SIDEBAR_FOCUS_VISIBLE
+        )}
+        data-branch-toggle
+        data-row-actions
+        onClick={event => {
+          event.preventDefault()
+          event.stopPropagation()
+          onToggle()
+        }}
+        onPointerDown={event => event.stopPropagation()}
+        type="button"
+      >
+        <DisclosureCaret open={open} size="0.75rem" />
+        <span className="tabular-nums">{count}</span>
+      </button>
+    </Tip>
+  )
+}
+
 function SidebarSessionRowImpl({
   session,
   branchStem,
+  branchCount,
+  branchOpen,
   isPinned,
   isSelected,
   unread,
@@ -137,6 +187,7 @@ function SidebarSessionRowImpl({
   onBranch,
   onDelete,
   onPin,
+  onToggleBranch,
   onToggleUnread,
   onResume,
   reorderable = false,
@@ -151,6 +202,17 @@ function SidebarSessionRowImpl({
 }: SidebarSessionRowProps) {
   const { t } = useI18n()
   const r = t.sidebar.row
+
+  const branchToggle =
+    branchCount && onToggleBranch ? (
+      <BranchToggle
+        count={branchCount}
+        label={r.branchToggle(branchCount, branchOpen ?? true)}
+        onToggle={onToggleBranch}
+        open={branchOpen ?? true}
+      />
+    ) : null
+
   const { cancelPrewarm, notePointerMove, startPrewarm } = useProfilePrewarm(session.profile)
   const title = sessionTitle(session)
   const density = useStore($sessionListDensity)
@@ -541,7 +603,8 @@ function SidebarSessionRowImpl({
                   <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(session)} />
                   {handoffBadge}
                   <span className="min-w-0 flex-1 self-center">
-                    {/* The row's primary action (#38072 finding 3): the title
+                    <span className="flex min-w-0 items-center gap-1">
+                      {/* The row's primary action (#38072 finding 3): the title
                         is the session row's real button — the grabber and ⋯
                         sit beside it as siblings, never inside it. No onClick
                         of its own: the click bubbles to the body div's
@@ -549,17 +612,19 @@ function SidebarSessionRowImpl({
                         exactly as they did on the old full-row button. The
                         OverflowTip stays on the truncating label so its
                         scrollWidth measurement is unchanged. */}
-                    <RowButton className={cn('block w-full rounded-sm text-left', SIDEBAR_FOCUS_VISIBLE)}>
-                      <OverflowTip label={title} placement="row">
-                        <SidebarRowLabel
-                          className="hover-marquee block font-normal group-hover:text-foreground group-data-[working=true]:text-foreground/90"
-                          onPointerEnter={armMarquee}
-                          onPointerLeave={disarmMarquee}
-                        >
-                          <span className="hover-marquee-inner">{title}</span>
-                        </SidebarRowLabel>
-                      </OverflowTip>
-                    </RowButton>
+                      <RowButton className={cn('block min-w-0 flex-1 rounded-sm text-left', SIDEBAR_FOCUS_VISIBLE)}>
+                        <OverflowTip label={title} placement="row">
+                          <SidebarRowLabel
+                            className="hover-marquee block font-normal group-hover:text-foreground group-data-[working=true]:text-foreground/90"
+                            onPointerEnter={armMarquee}
+                            onPointerLeave={disarmMarquee}
+                          >
+                            <span className="hover-marquee-inner">{title}</span>
+                          </SidebarRowLabel>
+                        </OverflowTip>
+                      </RowButton>
+                      {branchToggle}
+                    </span>
                     {/* Session-list density (#68119): comfortable adds one
                         deterministic metadata line; detailed adds the initial
                         request preview. Compact keeps today's one-line row. */}
@@ -617,20 +682,23 @@ function SidebarSessionRowImpl({
                   {/* #38072 finding 3: the card's title line is the row's real
                       button (same contract as the flat row: no onClick of its
                       own — the click bubbles to the body div's resolver). */}
-                  <RowButton className={cn('block w-full rounded-sm text-left', SIDEBAR_FOCUS_VISIBLE)}>
-                    <OverflowTip label={title} placement="row">
-                      <SidebarRowLabel
-                        className={cn(
-                          'hover-marquee text-[0.8125rem] font-medium text-(--ui-text-primary) group-data-[working=true]:text-foreground',
-                          SIDEBAR_TRUNCATED_LEADING
-                        )}
-                        onPointerEnter={armMarquee}
-                        onPointerLeave={disarmMarquee}
-                      >
-                        <span className="hover-marquee-inner">{title}</span>
-                      </SidebarRowLabel>
-                    </OverflowTip>
-                  </RowButton>
+                  <div className="flex min-w-0 items-center gap-1">
+                    <RowButton className={cn('block min-w-0 flex-1 rounded-sm text-left', SIDEBAR_FOCUS_VISIBLE)}>
+                      <OverflowTip label={title} placement="row">
+                        <SidebarRowLabel
+                          className={cn(
+                            'hover-marquee text-[0.8125rem] font-medium text-(--ui-text-primary) group-data-[working=true]:text-foreground',
+                            SIDEBAR_TRUNCATED_LEADING
+                          )}
+                          onPointerEnter={armMarquee}
+                          onPointerLeave={disarmMarquee}
+                        >
+                          <span className="hover-marquee-inner">{title}</span>
+                        </SidebarRowLabel>
+                      </OverflowTip>
+                    </RowButton>
+                    {branchToggle}
+                  </div>
                   {session.preview && rowMeta.includes('preview') ? (
                     <span
                       className={cn(
@@ -686,6 +754,8 @@ function rowPropsEqual(a: SidebarSessionRowProps, b: SidebarSessionRowProps): bo
     a.isSelected === b.isSelected &&
     a.unread === b.unread &&
     a.branchStem === b.branchStem &&
+    a.branchCount === b.branchCount &&
+    a.branchOpen === b.branchOpen &&
     a.reorderable === b.reorderable &&
     a.dragging === b.dragging &&
     a.showProfile === b.showProfile &&

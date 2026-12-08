@@ -27,6 +27,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { type SessionInfo, type SessionSearchResult } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { comboTokens } from '@/lib/keybinds/combo'
+import { branchDescendantIds, branchProfileOf, branchTreeKey } from '@/lib/session-branch-tree'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { normalizeSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { cn } from '@/lib/utils'
@@ -40,6 +41,7 @@ import {
   $dismissedAutoProjectIds,
   $panesFlipped,
   $pinnedSessionIds,
+  $sidebarBranchPinAdoptions,
   $sidebarCardRows,
   $sidebarCronOpen,
   $sidebarFiltersActive,
@@ -127,6 +129,7 @@ import {
   $unreadFinishedSessionIds,
   markAllSessionsRead,
   ownerLookupSessionRows,
+  sessionMatchesStoredId,
   sessionPinId
 } from '@/store/session'
 import { $sessionDotStateById, sessionStatusBucket } from '@/store/session-dot-state'
@@ -403,6 +406,7 @@ export function ChatSidebar({
   const agentsGrouped = grouping === 'project'
   const showAllSessions = useStore($sidebarShowAllSessions)
   const pinnedSessionIds = useStore($pinnedSessionIds)
+  const branchPinAdoptions = useStore($sidebarBranchPinAdoptions)
   const unconfirmedPinWrites = useStore($unconfirmedPinWrites)
   const pinsOpen = useStore($sidebarPinsOpen)
   const agentsOpen = useStore($sidebarRecentsOpen)
@@ -605,10 +609,31 @@ export function ChatSidebar({
     [messagingSessions, displayScope]
   )
 
+  // Every loaded row of this view's profile scope, filters ignored: pinning a
+  // parent must move its whole subtree even when a status/project filter hides
+  // some children. Archived rows join so the Archived view's Pinned section can
+  // still unpin the branch it shows. The slices stay profile-scoped exactly like
+  // `sessionByAnyId`: a twin in another profile shares stored ids (#92454) and
+  // must never join this profile's walk.
+  const branchSessions = useMemo(
+    () => [
+      ...scopedSessions,
+      ...filterSessionsByProfileScope(archivedSessions, displayScope),
+      ...visibleCronSessions,
+      ...visibleMessagingSessions
+    ],
+    [archivedSessions, displayScope, scopedSessions, visibleCronSessions, visibleMessagingSessions]
+  )
+
   // Index sessions by every id a pin might be stored under — recents, cron,
   // messaging, AND project shelf rows (so pinned chats beyond page 1 resolve).
   const sessionByAnyId = useMemo(
-    () => buildSessionByAnyId(mergeWithProjectShelf(visibleSessions, projectTree), visibleCronSessions, visibleMessagingSessions),
+    () =>
+      buildSessionByAnyId(
+        mergeWithProjectShelf(visibleSessions, projectTree),
+        visibleCronSessions,
+        visibleMessagingSessions
+      ),
     [visibleSessions, projectTree, visibleCronSessions, visibleMessagingSessions]
   )
 
@@ -624,7 +649,15 @@ export function ChatSidebar({
         [...mergeWithProjectShelf(visibleSessions, projectTree), ...cronSessions, ...messagingSessions],
         unconfirmedPinWrites
       ),
-    [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, cronSessions, messagingSessions, unconfirmedPinWrites]
+    [
+      pinnedSessionIds,
+      sessionByAnyId,
+      visibleSessions,
+      projectTree,
+      cronSessions,
+      messagingSessions,
+      unconfirmedPinWrites
+    ]
   )
 
   // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
@@ -657,6 +690,100 @@ export function ChatSidebar({
       (session._lineage_root_id != null && pinnedIdentitySet.has(session._lineage_root_id)),
     [pinnedIdentitySet]
   )
+
+  // Pin or unpin a whole branch subtree. The parent's pin is what keeps its
+  // children nested inside Pinned: pinning only the clicked row would leave the
+  // children behind as parentless roots under Recents, and unpinning only it
+  // would strand them there — the owner's nesting break, in both directions.
+  // The clicked row is the identity, not its id alone: twins in two profiles
+  // share stored ids (#92454), and only the row says which profile this toggle
+  // belongs to.
+  const togglePinnedBranch = useCallback(
+    (session: SessionInfo) => {
+      const profile = branchProfileOf(session)
+      const parentPinId = sessionPinId(session)
+      const branchIds = branchDescendantIds(branchSessions, session.id, profile)
+      const targetIds = new Set([parentPinId, ...branchIds])
+      const pinned = pinnedIdentitySet.has(parentPinId) || pinnedIdentitySet.has(session.id)
+
+      if (pinned) {
+        // A stored pin may still be spelled as a stale compression tip; drop
+        // every spelling that resolves to a row this unpin removes. Resolve
+        // inside the clicked row's profile: a twin in another profile shares
+        // the stored id but is a different conversation.
+        const removed = new Set(targetIds)
+
+        const staleSpellings = pinnedSessionIds.filter(id => {
+          if (removed.has(id)) {
+            return true
+          }
+
+          const row = branchSessions.find(
+            (candidate: SessionInfo) => branchProfileOf(candidate) === profile && sessionMatchesStoredId(candidate, id)
+          )
+
+          return row !== undefined && removed.has(sessionPinId(row))
+        })
+
+        for (const id of new Set([...removed, ...staleSpellings])) {
+          unpinSession(id)
+        }
+
+        return
+      }
+
+      pinSession(parentPinId)
+
+      for (const id of branchIds) {
+        pinSession(id)
+      }
+    },
+    [branchSessions, pinnedIdentitySet, pinnedSessionIds]
+  )
+
+  // A parent pinned before branch pinning cascaded holds only itself in
+  // Pinned, so its children render as parentless rows under Recents. Adopt
+  // each pinned parent's subtree once it resolves. Stored pins arrive page by
+  // page, so a single global "done" flag could retire the migration after the
+  // first page and leave every later pin unadopted — the adoption is therefore
+  // tracked per parent in `branchPinAdoptions` and stays resumable. A key is
+  // never removed: a later manual child unpin is the owner's choice and stays.
+  useEffect(() => {
+    if (!branchSessions.length || !pinnedSessions.length) {
+      return
+    }
+
+    const adopted = new Set(branchPinAdoptions)
+    const nextAdoptions: string[] = []
+    const pinnedIds = new Set(pinnedSessionIds)
+    const added: string[] = []
+
+    for (const session of pinnedSessions) {
+      const key = branchTreeKey(session)
+
+      if (adopted.has(key)) {
+        continue
+      }
+
+      adopted.add(key)
+      nextAdoptions.push(key)
+
+      for (const id of branchDescendantIds(branchSessions, session.id, branchProfileOf(session))) {
+        if (!pinnedIds.has(id)) {
+          pinnedIds.add(id)
+          added.push(id)
+        }
+      }
+    }
+
+    for (const id of added) {
+      pinSession(id)
+    }
+
+    if (nextAdoptions.length) {
+      $sidebarBranchPinAdoptions.set([...branchPinAdoptions, ...nextAdoptions])
+    }
+  }, [branchPinAdoptions, branchSessions, pinnedSessionIds, pinnedSessions])
 
   // What the project tree drops: pins (they live in their own section) plus
   // anything the active filters exclude, so filtering works the same whether
@@ -979,8 +1106,18 @@ export function ChatSidebar({
 
   // Entering a project lazily hydrates its full lanes (repo -> lane -> sessions)
   // from the backend — same grouping/ids as the overview, just with rows.
-  const entered = useEnteredProjectSessions(enteredProjectId, gatewayReady, projectTree, `${activeConnectionId}:${profileScope}`)
-  const { project: enteredProjectTree, failed: projectLoadFailed, loading: projectLoading, retry: retryProject } = entered
+  const entered = useEnteredProjectSessions(
+    enteredProjectId,
+    gatewayReady,
+    projectTree,
+    `${activeConnectionId}:${profileScope}`
+  )
+  const {
+    project: enteredProjectTree,
+    failed: projectLoadFailed,
+    loading: projectLoading,
+    retry: retryProject
+  } = entered
 
   // Prefer the hydrated tree; fall back to the overview node (empty lanes) while
   // the drill-in fetch is in flight, so the header/structure render immediately.
@@ -1656,7 +1793,7 @@ export function ChatSidebar({
                 onDeleteSession={onDeleteSession}
                 onResumeSession={onResumeSession}
                 onToggle={() => undefined}
-                onTogglePin={pinSession}
+                onTogglePin={togglePinnedBranch}
                 onToggleUnread={toggleUnread}
                 open
                 pinned={false}
@@ -1684,7 +1821,7 @@ export function ChatSidebar({
                 onReorderSessions={reorderPinned}
                 onResumeSession={onResumeSession}
                 onToggle={() => setSidebarPinsOpen(!pinsOpen)}
-                onTogglePin={unpinSession}
+                onTogglePin={togglePinnedBranch}
                 onToggleUnread={toggleUnread}
                 open={pinsOpen}
                 pinned
@@ -1870,7 +2007,7 @@ export function ChatSidebar({
                 onReorderSessions={showAllProfiles ? undefined : reorderSessions}
                 onResumeSession={onResumeSession}
                 onToggle={() => setSidebarRecentsOpen(!agentsOpen)}
-                onTogglePin={pinSession}
+                onTogglePin={togglePinnedBranch}
                 onToggleUnread={toggleUnread}
                 open={agentsOpen}
                 pinned={false}
@@ -1941,7 +2078,7 @@ export function ChatSidebar({
                     onDeleteSession={onDeleteSession}
                     onResumeSession={onResumeSession}
                     onToggle={() => toggleSidebarMessagingOpen(group.sourceId)}
-                    onTogglePin={pinSession}
+                    onTogglePin={togglePinnedBranch}
                     onToggleUnread={toggleUnread}
                     open={messagingOpenIds.includes(group.sourceId)}
                     pinned={false}

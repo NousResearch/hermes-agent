@@ -10,7 +10,7 @@ import { useI18n } from '@/i18n'
 import { type SidebarListRow } from '@/lib/session-date-groups'
 import { sessionBucketLabel } from '@/lib/time'
 import { cn } from '@/lib/utils'
-import { sessionPinId } from '@/store/session'
+import { toggleBranchCollapsed } from '@/store/layout'
 import { $sessionListDensity } from '@/store/session-list-density'
 
 import { SidebarDateDivider } from './chrome'
@@ -18,6 +18,8 @@ import { SidebarSessionRow } from './session-row'
 import { SESSION_CARD_ROW_ESTIMATE_PX, sessionRowEstimate } from './session-row-details'
 
 interface SessionRowCommonProps {
+  branchCount?: number
+  branchOpen?: boolean
   branchStem?: string
   card?: boolean
   isPinned: boolean
@@ -27,6 +29,7 @@ interface SessionRowCommonProps {
   onBranch?: () => void
   onDelete: () => void
   onPin: () => void
+  onToggleBranch?: () => void
   onToggleUnread: () => void
   onResume: () => void
   reorderable?: boolean
@@ -53,7 +56,7 @@ export interface VirtualSessionListProps {
   onBranchSession?: (sessionId: string, profile?: string, session?: SessionInfo) => void
   onDeleteSession: (sessionId: string, session?: SessionInfo) => void
   onResumeSession: (sessionId: string, session?: SessionInfo) => void
-  onTogglePin: (sessionId: string) => void
+  onTogglePin: (session: SessionInfo) => void
   onToggleUnread: (sessionId: string) => void
   pinned: boolean
   showProfileTags?: boolean
@@ -158,10 +161,12 @@ export const VirtualSessionList: FC<VirtualSessionListProps> = ({
       )
     }
 
-    const { branchStem, session } = row.entry
+    const { branch, branchStem, session } = row.entry
     const reorderable = sortable && !branchStem
 
     const commonProps: SessionRowCommonProps = {
+      branchCount: branch?.count,
+      branchOpen: branch?.open,
       branchStem,
       card,
       isPinned: pinned,
@@ -169,7 +174,8 @@ export const VirtualSessionList: FC<VirtualSessionListProps> = ({
       onArchive: () => onArchiveSession(session.id, session),
       onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile, session) : undefined,
       onDelete: () => onDeleteSession(session.id, session),
-      onPin: () => onTogglePin(sessionPinId(session)),
+      onPin: () => onTogglePin(session),
+      onToggleBranch: branch ? () => toggleBranchCollapsed(branch.key) : undefined,
       onToggleUnread: () => onToggleUnread(session.id),
       onResume: () => onResumeSession(session.id, session),
       reorderable,

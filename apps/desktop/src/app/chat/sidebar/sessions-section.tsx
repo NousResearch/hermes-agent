@@ -10,7 +10,7 @@ import { SidebarGroup, SidebarGroupContent } from '@/components/ui/sidebar'
 import type { HermesGitWorktree } from '@/global'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { flattenSessionsWithBranches } from '@/lib/session-branch-tree'
+import { flattenSessionsWithBranches, type SidebarBranchTreeInfo } from '@/lib/session-branch-tree'
 import {
   groupEntriesByRecency,
   groupEntriesByStatus,
@@ -21,14 +21,15 @@ import {
 import { sessionBucketLabel } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
+  $sidebarCollapsedBranches,
   $sidebarListGroupIds,
   $sidebarShowAllSessions,
   $sidebarWorkspaceNodeOpen,
   listGroupNodeId,
+  toggleBranchCollapsed,
   toggleWorkspaceNodeCollapsed
 } from '@/store/layout'
 import type { AgentProfileRoute } from '@/store/profile'
-import { sessionPinId } from '@/store/session'
 import { $sessionDotStateById, hasLiveTurn } from '@/store/session-dot-state'
 
 import { SIDEBAR_FOCUS_VISIBLE, SidebarDateDivider, SidebarSectionMeta } from './chrome'
@@ -124,7 +125,7 @@ interface SidebarSessionsSectionProps {
    *  showed, so it decides Archive vs Unarchive. */
   onArchiveSession: (sessionId: string, session?: SessionInfo) => void
   onBranchSession?: (sessionId: string, profile?: string, session?: SessionInfo) => void
-  onTogglePin: (sessionId: string) => void
+  onTogglePin: (session: SessionInfo) => void
   onToggleUnread: (sessionId: string) => void
   onNewSessionInWorkspace?: (path: null | string, owner?: AgentProfileRoute) => void
   /** Create a new session as a tile at a drop target (drag from a project "+"). */
@@ -280,17 +281,29 @@ export function SidebarSessionsSection({
   // grouped/tree views always sort by creation date and never drag.
   const sessionsDraggable = sortable && !!onReorderSessions
 
+  // The folded-subtree set is rebuilt only when the persisted array changes;
+  // passing it (even empty) also asks the tree builder for each parent's
+  // subtree size, which the row's toggle renders.
+  const collapsedBranches = useStore($sidebarCollapsedBranches)
+  const collapsedBranchSet = useMemo(() => new Set(collapsedBranches), [collapsedBranches])
+
+  // A folded parent must still reveal the conversation the user is in: the
+  // active session's ancestor chain renders open (#146838 review).
+  const keepOpenFor = useMemo(() => (activeSessionId ? new Set([activeSessionId]) : undefined), [activeSessionId])
+
   // Only Pinned arrives pre-ordered as a flat sequence. Recents keeps its
   // recency sort — the drag order is layered on per date group below, so the
   // buckets stay truthful and a reorder never costs the list its dividers.
   const displayEntries = useMemo(
-    () => flattenSessionsWithBranches(sessions, { preserveOrder }),
-    [sessions, preserveOrder]
+    () => flattenSessionsWithBranches(sessions, { collapsedBranches: collapsedBranchSet, keepOpenFor, preserveOrder }),
+    [collapsedBranchSet, keepOpenFor, sessions, preserveOrder]
   )
 
   const renderRow = useCallback(
-    (session: SessionInfo, draggable: boolean, branchStem?: string) => {
+    (session: SessionInfo, draggable: boolean, branchStem?: string, branch?: SidebarBranchTreeInfo) => {
       const rowProps = {
+        branchCount: branch?.count,
+        branchOpen: branch?.open,
         branchStem,
         card,
         isPinned: pinned,
@@ -298,7 +311,8 @@ export function SidebarSessionsSection({
         onArchive: () => onArchiveSession(session.id, session),
         onBranch: onBranchSession ? () => onBranchSession(session.id, session.profile, session) : undefined,
         onDelete: () => onDeleteSession(session.id, session),
-        onPin: () => onTogglePin(sessionPinId(session)),
+        onPin: () => onTogglePin(session),
+        onToggleBranch: branch ? () => toggleBranchCollapsed(branch.key) : undefined,
         onToggleUnread: () => onToggleUnread(session.id),
         onResume: () => onResumeSession(session.id, session),
         reorderable: draggable && !branchStem,
@@ -370,7 +384,7 @@ export function SidebarSessionsSection({
   const renderListRow = useCallback(
     (row: SidebarListRow, draggable: boolean, action?: React.ReactNode) => {
       if (row.kind === 'session') {
-        return renderRow(row.entry.session, draggable, row.entry.branchStem)
+        return renderRow(row.entry.session, draggable, row.entry.branchStem, row.entry.branch)
       }
 
       const label = 'label' in row ? row.label : sessionBucketLabel(row.bucket, dividerLabels)
@@ -395,8 +409,10 @@ export function SidebarSessionsSection({
   // Sessions inside repos/worktrees are date-ordered and static.
   const renderRows = useCallback(
     (items: SessionInfo[]) =>
-      flattenSessionsWithBranches(items).map(({ branchStem, session }) => renderRow(session, false, branchStem)),
-    [renderRow]
+      flattenSessionsWithBranches(items, { collapsedBranches: collapsedBranchSet, keepOpenFor }).map(
+        ({ branch, branchStem, session }) => renderRow(session, false, branchStem, branch)
+      ),
+    [collapsedBranchSet, keepOpenFor, renderRow]
   )
 
   // Limit complete groups, not sessions, so a burst and its branches stay
@@ -404,7 +420,7 @@ export function SidebarSessionsSection({
   const renderPreviewRows = useCallback(
     (items: SessionInfo[], projectId: string) => {
       const rows = groupEntriesByRecency(
-        flattenSessionsWithBranches(items),
+        flattenSessionsWithBranches(items, { collapsedBranches: collapsedBranchSet, keepOpenFor }),
         undefined,
         undefined,
         showAllSessions ? Infinity : 2
@@ -414,7 +430,7 @@ export function SidebarSessionsSection({
 
       return hideCollapsedGroupRows(ordered, isListGroupOpen).map(row => renderListRow(row, false))
     },
-    [isListGroupOpen, manualOrderIds, renderListRow, showAllSessions]
+    [collapsedBranchSet, isListGroupOpen, keepOpenFor, manualOrderIds, renderListRow, showAllSessions]
   )
 
   // Same as `renderRows`, but with date dividers folded in — used for
@@ -422,13 +438,13 @@ export function SidebarSessionsSection({
   // chronologically, matching the flat recents list.
   const renderRowsDated = useCallback(
     (items: SessionInfo[]) => {
-      const entries = flattenSessionsWithBranches(items)
+      const entries = flattenSessionsWithBranches(items, { collapsedBranches: collapsedBranchSet, keepOpenFor })
 
       const rows = grouping === 'date' ? groupEntriesByRecency(entries) : toSessionRows(entries)
 
       return hideCollapsedGroupRows(rows, isListGroupOpen).map(row => renderListRow(row, false))
     },
-    [grouping, isListGroupOpen, renderListRow]
+    [collapsedBranchSet, grouping, isListGroupOpen, keepOpenFor, renderListRow]
   )
 
   // Flat recents as list rows: grouped by recency when enabled, plain otherwise.
@@ -517,7 +533,9 @@ export function SidebarSessionsSection({
             renderRows={renderRowsDated}
             repoWorktrees={projectRepoWorktrees}
           />
-        ) : emptyState}
+        ) : (
+          emptyState
+        )}
       </>
     )
   } else if (showEmptyState) {

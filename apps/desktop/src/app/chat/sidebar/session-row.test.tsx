@@ -38,6 +38,7 @@ vi.mock('@/i18n', () => ({
           ageMin: 'm',
           ageNow: 'now',
           backgroundRunning: 'Running in background',
+          branchToggle: (count: number, open: boolean) => `${open ? 'Collapse' : 'Expand'} ${count} child sessions`,
           finishedUnread: 'Finished',
           handoffOrigin: (platform: string) => `Started on ${platform}`,
           messageCount: (count: number) => `${count} messages`,
@@ -166,9 +167,19 @@ function makeSession(overrides: Partial<SessionInfo> & { title: string }): Sessi
 
 const noop = vi.fn()
 
-const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
+const renderRow = (
+  session: SessionInfo,
+  extra?: {
+    branchCount?: number
+    branchOpen?: boolean
+    card?: boolean
+    onToggleBranch?: () => void
+  }
+) =>
   render(
     <SidebarSessionRow
+      branchCount={extra?.branchCount}
+      branchOpen={extra?.branchOpen}
       card={extra?.card}
       isPinned={false}
       isSelected={false}
@@ -176,6 +187,7 @@ const renderRow = (session: SessionInfo, extra?: { card?: boolean }) =>
       onDelete={noop}
       onPin={noop}
       onResume={noop}
+      onToggleBranch={extra?.onToggleBranch}
       onToggleUnread={noop}
       session={session}
       unread={false}
@@ -500,5 +512,42 @@ describe('SidebarSessionRow decoration slots', () => {
     })
 
     expect(screen.queryByTestId('lead-deco')).toBeNull()
+  })
+})
+
+describe('SidebarSessionRow branch toggle', () => {
+  it('renders no toggle on a row without children', () => {
+    const { container } = renderRow(makeSession({ title: 'Leaf' }))
+
+    expect(container.querySelector('[data-branch-toggle]')).toBeNull()
+  })
+
+  it('folds the subtree on click without resuming the row', () => {
+    noop.mockClear()
+    const onToggleBranch = vi.fn()
+
+    renderRow(makeSession({ title: 'Parent' }), { branchCount: 2, branchOpen: true, onToggleBranch })
+
+    const button = screen.getByLabelText('Collapse 2 child sessions')
+
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.click(button)
+
+    expect(onToggleBranch).toHaveBeenCalledTimes(1)
+    expect(noop).not.toHaveBeenCalled()
+  })
+
+  it('paints the folded state and count from its props', () => {
+    renderRow(makeSession({ title: 'Parent' }), {
+      branchCount: 3,
+      branchOpen: false,
+      onToggleBranch: vi.fn()
+    })
+
+    const button = screen.getByLabelText('Expand 3 child sessions')
+
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.textContent).toContain('3')
   })
 })

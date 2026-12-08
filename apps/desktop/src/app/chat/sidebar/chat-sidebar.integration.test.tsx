@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -11,6 +11,7 @@ import { en } from '@/i18n/en'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import {
   $pinnedSessionIds,
+  $sidebarBranchPinAdoptions,
   $sidebarMessagingOpenIds,
   $sidebarProjectFilter,
   $sidebarShowArchived,
@@ -589,5 +590,225 @@ describe('ChatSidebar messaging owners', () => {
     expect(telegramGroups()).toHaveLength(0)
     expect(screen.queryByText('work-1')).toBeNull()
     expect(within(row('default-1')).queryByRole('img', { name: en.sidebar.row.ownedByProfile('default') })).toBeNull()
+  })
+})
+
+describe('ChatSidebar branch pin cascade', () => {
+  const withBranch = (pinned: boolean) => {
+    const parent = makeSessionInfo({
+      id: 'pin-parent',
+      last_active: 30,
+      pinned,
+      profile: 'default',
+      started_at: 10,
+      title: 'Branch parent'
+    })
+
+    const childA = makeSessionInfo({
+      id: 'pin-child-a',
+      last_active: 20,
+      parent_session_id: 'pin-parent',
+      pinned,
+      profile: 'default',
+      started_at: 11,
+      title: 'Branch child A'
+    })
+
+    const childB = makeSessionInfo({
+      id: 'pin-child-b',
+      last_active: 15,
+      parent_session_id: 'pin-parent',
+      pinned,
+      profile: 'default',
+      started_at: 12,
+      title: 'Branch child B'
+    })
+
+    const grandchild = makeSessionInfo({
+      id: 'pin-grandchild',
+      last_active: 5,
+      parent_session_id: 'pin-child-a',
+      pinned,
+      profile: 'default',
+      started_at: 13,
+      title: 'Branch grandchild'
+    })
+
+    return [parent, childA, childB, grandchild]
+  }
+
+  // Every row `withBranch(true)` resolves as pinned is adopted once; the keys
+  // are what block a later adoption pass from re-pinning a manual child unpin.
+  const adoptedKeys = ['default::pin-parent', 'default::pin-child-a', 'default::pin-child-b', 'default::pin-grandchild']
+
+  beforeEach(() => {
+    $pinnedSessionIds.set([])
+    $sidebarBranchPinAdoptions.set([])
+    $messagingSessions.set([])
+    $sessionsLoading.set(false)
+  })
+
+  afterEach(() => {
+    cleanup()
+    $pinnedSessionIds.set([])
+    $sidebarBranchPinAdoptions.set([])
+    $messagingSessions.set([])
+    $sessions.set([])
+    $sessionsLoading.set(true)
+  })
+
+  it('adopts the children of an already-pinned parent once', () => {
+    $sessions.set(withBranch(true))
+    $sessionsLoading.set(false)
+
+    renderSidebar('/', 'chat')
+
+    expect($pinnedSessionIds.get()).toEqual(['pin-child-a', 'pin-child-b', 'pin-grandchild'])
+    expect(new Set($sidebarBranchPinAdoptions.get())).toEqual(
+      new Set(['default::pin-parent', 'default::pin-child-a', 'default::pin-child-b', 'default::pin-grandchild'])
+    )
+    // The children render inside Pinned, not as parentless rows under Sessions.
+    expect(screen.getAllByText('Branch child A')).toHaveLength(1)
+    expect(screen.getAllByText('Branch grandchild')).toHaveLength(1)
+  })
+
+  it('adopts a pin that resolves on a later page instead of retiring after the first', async () => {
+    const parentA = makeSessionInfo({
+      id: 'page-parent-a',
+      last_active: 30,
+      pinned: true,
+      profile: 'default',
+      title: 'Page parent A'
+    })
+
+    const childA = makeSessionInfo({
+      id: 'page-child-a',
+      last_active: 20,
+      parent_session_id: 'page-parent-a',
+      pinned: true,
+      profile: 'default',
+      title: 'Page child A'
+    })
+
+    const parentB = makeSessionInfo({
+      id: 'page-parent-b',
+      last_active: 10,
+      pinned: true,
+      profile: 'default',
+      title: 'Page parent B'
+    })
+
+    const childB = makeSessionInfo({
+      id: 'page-child-b',
+      last_active: 5,
+      parent_session_id: 'page-parent-b',
+      pinned: true,
+      profile: 'default',
+      title: 'Page child B'
+    })
+
+    // Both pins are stored, but only A's row is on the first page: the old
+    // global "adopted" flag retired the migration here and B stayed unadopted.
+    $pinnedSessionIds.set(['page-parent-a', 'page-parent-b'])
+    $sessions.set([parentA, childA])
+    $sessionsLoading.set(false)
+
+    renderSidebar('/', 'chat')
+
+    expect($pinnedSessionIds.get()).toEqual(['page-parent-a', 'page-parent-b', 'page-child-a'])
+
+    act(() => $sessions.set([parentA, childA, parentB, childB]))
+
+    await waitFor(() => expect($pinnedSessionIds.get()).toContain('page-child-b'))
+    expect($pinnedSessionIds.get()).toEqual(['page-parent-a', 'page-parent-b', 'page-child-a', 'page-child-b'])
+  })
+
+  it('pins only the clicked profile when another slice carries twin ids', () => {
+    const defaultParent = makeSessionInfo({
+      id: 'twin-parent',
+      last_active: 30,
+      profile: 'default',
+      title: 'Twin parent'
+    })
+
+    const defaultChild = makeSessionInfo({
+      id: 'twin-default-child',
+      last_active: 20,
+      parent_session_id: 'twin-parent',
+      profile: 'default',
+      title: 'Twin default child'
+    })
+
+    const workParent = makeSessionInfo({
+      id: 'twin-parent',
+      last_active: 25,
+      profile: 'work',
+      source: 'telegram',
+      title: 'Twin work parent'
+    })
+
+    const workChild = makeSessionInfo({
+      id: 'twin-work-child',
+      last_active: 15,
+      parent_session_id: 'twin-parent',
+      profile: 'work',
+      source: 'telegram',
+      title: 'Twin work child'
+    })
+
+    // The work twins ride the messaging slice, which the sidebar merges into
+    // its branch rows unfiltered: their identical ids used to win the parent
+    // mapping and the cascade pinned the work child instead.
+    $sessions.set([defaultParent, defaultChild])
+    $messagingSessions.set([workParent, workChild])
+    $sessionsLoading.set(false)
+
+    renderSidebar('/', 'chat')
+
+    fireEvent.click(screen.getByText('Twin parent'), { shiftKey: true })
+
+    expect($pinnedSessionIds.get()).toEqual(['twin-parent', 'twin-default-child'])
+  })
+
+  it('pins a parent together with its whole subtree', () => {
+    $sessions.set(withBranch(false))
+    $sessionsLoading.set(false)
+
+    renderSidebar('/', 'chat')
+
+    fireEvent.click(screen.getByText('Branch parent'), { shiftKey: true })
+
+    expect($pinnedSessionIds.get()).toEqual(['pin-parent', 'pin-child-a', 'pin-child-b', 'pin-grandchild'])
+    expect(screen.getAllByText('Branch parent')).toHaveLength(1)
+  })
+
+  it('unpins the whole subtree from the parent row', () => {
+    $sessions.set(withBranch(true))
+    $pinnedSessionIds.set(['pin-parent', 'pin-child-a', 'pin-child-b', 'pin-grandchild'])
+    $sidebarBranchPinAdoptions.set(adoptedKeys)
+    $sessionsLoading.set(false)
+
+    renderSidebar('/', 'chat')
+
+    fireEvent.click(screen.getByText('Branch parent'), { shiftKey: true })
+
+    expect($pinnedSessionIds.get()).toEqual([])
+  })
+
+  it('unpins only a child subtree, leaving the parent pinned', () => {
+    $sessions.set(withBranch(true))
+    $pinnedSessionIds.set(['pin-parent', 'pin-child-a', 'pin-child-b', 'pin-grandchild'])
+    $sidebarBranchPinAdoptions.set(adoptedKeys)
+    $sessionsLoading.set(false)
+
+    renderSidebar('/', 'chat')
+
+    fireEvent.click(screen.getByText('Branch child A'), { shiftKey: true })
+
+    expect($pinnedSessionIds.get()).toEqual(['pin-parent', 'pin-child-b'])
+
+    // A later adoption pass must not re-add the child the owner unpinned.
+    act(() => $sessions.set(withBranch(true)))
+    expect($pinnedSessionIds.get()).toEqual(['pin-parent', 'pin-child-b'])
   })
 })

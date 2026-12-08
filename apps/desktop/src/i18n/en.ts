@@ -3418,6 +3418,8 @@ export const en: Translations = {
       openInNewTabAlreadyOpen: 'Open in new tab, unavailable, already open',
       copyIdFailed: 'Could not copy session ID',
       sessionActions: 'Session actions',
+      branchToggle: (count, open) =>
+        `${open ? 'Collapse' : 'Expand'} ${count} ${count === 1 ? 'child session' : 'child sessions'}`,
       sessionRunning: 'Session running',
       needsInput: 'Needs your input',
       waitingForAnswer: 'Waiting for your answer',

@@ -2677,6 +2677,8 @@ export const ruOverrides = {
       openInNewTabAlreadyOpen: 'Открыть в новой вкладке, недоступно, уже открыто',
       copyIdFailed: 'Не удалось скопировать ID сеанса',
       sessionActions: 'Действия с сеансом',
+      branchToggle: (count, open) =>
+        `${open ? 'Свернуть' : 'Развернуть'} ${count} ${RU_PLURAL(count, 'дочерний сеанс', 'дочерних сеанса', 'дочерних сеансов')}`,
       sessionRunning: 'Сеанс выполняется',
       needsInput: 'Нужен ваш ввод',
       waitingForAnswer: 'Ждёт вашего ответа',

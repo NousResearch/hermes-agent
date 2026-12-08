@@ -69,6 +69,8 @@ const SIDEBAR_WORKSPACE_PARENT_ORDER_STORAGE_KEY = 'hermes.desktop.workspacePare
 const SIDEBAR_PROJECT_ORDER_STORAGE_KEY = 'hermes.desktop.projectOrder'
 const SIDEBAR_WORKSPACE_COLLAPSED_STORAGE_KEY = 'hermes.desktop.workspaceCollapsed'
 const SIDEBAR_WORKSPACE_NODE_OPEN_STORAGE_KEY = 'hermes.desktop.workspaceNodeOpen'
+const SIDEBAR_BRANCHES_COLLAPSED_STORAGE_KEY = 'hermes.desktop.branchTreeCollapsed'
+const SIDEBAR_BRANCH_PIN_ADOPTIONS_STORAGE_KEY = 'hermes.desktop.branchPinAdoptions'
 const SIDEBAR_DISMISSED_AUTO_PROJECTS_STORAGE_KEY = 'hermes.desktop.dismissedAutoProjects'
 const SIDEBAR_DISMISSED_WORKTREES_STORAGE_KEY = 'hermes.desktop.dismissedWorktrees'
 const RIGHT_RAIL_ACTIVE_TAB_STORAGE_KEY = 'hermes.desktop.rightRailActiveTab'
@@ -175,6 +177,27 @@ export const $sidebarWorkspaceNodeOpen = persistentAtom<Record<string, boolean>>
       Object.entries(raw).filter((entry): entry is [string, boolean] => typeof entry[1] === 'boolean')
     )
   })
+)
+
+// Folded branch subtrees, keyed by `branchTreeKey` (profile + lineage root, so
+// compression's id rotation keeps the choice). Absent = open, which is the
+// pre-collapse behaviour for every existing install.
+export const $sidebarCollapsedBranches = persistentAtom(
+  SIDEBAR_BRANCHES_COLLAPSED_STORAGE_KEY,
+  [] as string[],
+  Codecs.stringArray
+)
+
+// One-time adoption for pins made before pinning a parent also pinned its
+// branch, tracked per parent: stored pins resolve page by page, so a single
+// boolean could retire the migration after the first page and leave later pins
+// unadopted. Each key is `branchTreeKey` (profile + lineage root). A key is
+// added when its parent's subtree is adopted and never removed, so a later
+// manual unpin of a child stays unpinned.
+export const $sidebarBranchPinAdoptions = persistentAtom(
+  SIDEBAR_BRANCH_PIN_ADOPTIONS_STORAGE_KEY,
+  [] as string[],
+  Codecs.stringArray
 )
 
 // One-time migration off the old XOR `workspaceCollapsed` string[]. Every id in
@@ -474,6 +497,17 @@ export function setWorkspaceNodeOpen(id: string, open: boolean): void {
 // Toggle a repo/worktree/file-tree node relative to its current resolved state.
 export function toggleWorkspaceNodeCollapsed(id: string, defaultOpen = true): void {
   setWorkspaceNodeOpen(id, !workspaceNodeOpen(id, defaultOpen))
+}
+
+// Fold or unfold one branch subtree. The key is `branchTreeKey` (profile +
+// lineage root); removing it restores the default (open), so the stored array
+// stays free of explicit "open" noise.
+export function toggleBranchCollapsed(key: string): void {
+  const current = $sidebarCollapsedBranches.get()
+
+  $sidebarCollapsedBranches.set(
+    current.includes(key) ? current.filter(collapsed => collapsed !== key) : [...current, key]
+  )
 }
 
 // Fold a whole level shut (or open) in one write — the sidebar's "Collapse all"

@@ -19,7 +19,8 @@ import { readKey, writeKey } from './storage'
 // same contract as `backendScopeKey` in @hermes/shared — while a remote
 // connection gets `<key>.remote.<encoded connectionId>.<encoded profile>` by
 // default, falling back to the baseUrl when the descriptor names no registry
-// id (the shape `workspaceCwdKey` already established). Gateway-wide
+// id. Values a registry connection saved under its baseUrl before are still
+// read until the next write moves them (`legacyConnectionScopeSuffix`). Gateway-wide
 // mirrors (pins) pass `{ includeProfile: false }` so a profile switch cannot
 // fragment the cache and re-assert a stale copy.
 //
@@ -37,6 +38,7 @@ export interface ConnectionScopeDescriptor {
   connectionId?: null | string
   mode?: 'local' | 'remote'
   profile?: null | string
+  remoteKind?: 'cloud' | 'ssh' | 'url'
 }
 
 export interface ConnectionScopeOptions {
@@ -59,15 +61,10 @@ export function connectionScopeSuffix(
     return ''
   }
 
-  // Key on the REGISTRY ID, not the baseUrl: an SSH or URL connection's
-  // baseUrl is the loopback tunnel endpoint it was dialed through
-  // (`http://127.0.0.1:<random>`), a fresh port on every launch. Keyed on it,
-  // every restart orphaned that connection's pins and orders into a namespace
-  // nothing reads again — the user's pins survived only because the server
-  // re-adopts them from `sessions.pinned` (post-#77318 comment above). The
-  // registry id is stable for the life of the entry; a descriptor without one
-  // (a legacy primary remote before the route is preserved) keeps today's
-  // baseUrl shape.
+  // The registry id, not the baseUrl: an SSH connection dials through a
+  // loopback tunnel on a fresh port every launch, so a baseUrl-keyed scope
+  // rotated on every relaunch and stranded that connection's pins and order
+  // (HADESK-478). A descriptor with no id keeps the baseUrl shape.
   const base = encodeURIComponent(connection.connectionId?.trim() || connection.baseUrl || 'remote')
 
   if (!includeProfile) {
@@ -77,6 +74,41 @@ export function connectionScopeSuffix(
   const profile = encodeURIComponent(connection.profile || 'default')
 
   return `.remote.${base}.${profile}`
+}
+
+/**
+ * The suffix a registry connection's storage carried before scopes were keyed
+ * on its id (its dialed baseUrl), so values saved then are still found. Null
+ * when there is nothing to carry: no id (the suffix never moved), or an SSH
+ * connection, whose old suffix named a tunnel port the kernel may since have
+ * handed to another connection's tunnel.
+ */
+export function legacyConnectionScopeSuffix(
+  connection: ConnectionScopeDescriptor | null | undefined,
+  includeProfile = true
+): null | string {
+  if (connection?.mode !== 'remote' || !connection.connectionId?.trim() || connection.remoteKind === 'ssh') {
+    return null
+  }
+
+  return connectionScopeSuffix({ ...connection, connectionId: null }, includeProfile)
+}
+
+/** Read `key` under `connection`'s scope, else under its pre-id scope. */
+export function readConnectionScopedKey(
+  key: string,
+  connection: ConnectionScopeDescriptor | null | undefined,
+  includeProfile = true
+): null | string {
+  const raw = readKey(key + connectionScopeSuffix(connection, includeProfile))
+
+  if (raw !== null) {
+    return raw
+  }
+
+  const legacy = legacyConnectionScopeSuffix(connection, includeProfile)
+
+  return legacy === null ? null : readKey(key + legacy)
 }
 
 interface ScopedEntry<T> {
@@ -118,7 +150,7 @@ export function onConnectionScopeChange(listener: () => void): () => void {
 }
 
 function loadEntry<T>(entry: ScopedEntry<T>): T {
-  const raw = readKey(entry.key + suffixFor(entry))
+  const raw = readConnectionScopedKey(entry.key, activeConnection, entry.includeProfile)
 
   if (raw === null) {
     return entry.fallback

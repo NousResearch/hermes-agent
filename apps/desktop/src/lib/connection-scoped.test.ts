@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+// @vitest-environment jsdom
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { connectionScopeSuffix } from './connection-scoped'
 
@@ -58,5 +59,38 @@ describe('connectionScopeSuffix keys on the registry id, not the tunneled baseUr
 
   it('falls back to the baseUrl when the descriptor names no registry id', () => {
     expect(connectionScopeSuffix(remote('default'), false)).toBe(`.remote.${encodeURIComponent('https://gw.example:8443')}`)
+  })
+})
+
+/** A fresh renderer: the module graph is re-imported, as a relaunch does. */
+async function relaunch(connection: Parameters<typeof connectionScopeSuffix>[0]) {
+  vi.resetModules()
+  const scoped = await import('./connection-scoped')
+  scoped.rescopeConnectionScopedStores(connection)
+
+  return scoped.connectionScopedAtom('hermes.desktop.pinnedSessions', [] as string[], undefined, {
+    includeProfile: false
+  })
+}
+
+describe('connection-scoped storage across relaunches', () => {
+  beforeEach(() => window.localStorage.clear())
+
+  it("keeps an SSH connection's pin order when its tunnel comes up on a new port", async () => {
+    const before = await relaunch({ ...tunneled('pro-1', 37037), remoteKind: 'ssh' })
+    before.set(['b', 'a'])
+
+    const after = await relaunch({ ...tunneled('pro-1', 40115), remoteKind: 'ssh' })
+
+    expect(after.get()).toEqual(['b', 'a'])
+  })
+
+  it('still reads what a URL connection saved under its address before scopes moved to the id', async () => {
+    const address = 'https://gw.example:8443'
+    window.localStorage.setItem(`hermes.desktop.pinnedSessions.remote.${encodeURIComponent(address)}`, '["x","y"]')
+
+    const pins = await relaunch({ baseUrl: address, connectionId: 'gw', mode: 'remote', profile: 'default' })
+
+    expect(pins.get()).toEqual(['x', 'y'])
   })
 })

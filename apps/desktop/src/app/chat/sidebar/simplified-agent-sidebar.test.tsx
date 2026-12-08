@@ -213,6 +213,8 @@ describe('Portal sidebar', () => {
     $pluginRecords.set({})
     $botMeta.set({})
     $groupChats.set({})
+    $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
+    $sessionWindows.set({})
     $lastRoster.set([])
     $treeDragging.set(null)
     $sessionListPinDragging.set(false)
@@ -606,28 +608,22 @@ describe('Portal sidebar', () => {
     expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
 
-  // HADESK-489: only the window's own machine reports truncation, so an agent on another saved
-  // gateway stopped at its first page and its older chats were unreachable from the sidebar.
+  // HADESK-489: only the window's own machine reported truncation, so another machine's agent stopped at page one.
   it('pages older chats inside an agent on another machine once its window comes back full', async () => {
     const chat = (connection_id: string, n: number) =>
       makeSessionInfo({ id: `${connection_id}-${n}`, connection_id, profile: 'default', title: `${connection_id} chat ${n}` })
     $sessions.set([chat('lan', 1), chat('lan', 2), chat('lan', 3), chat('studio', 1)])
     $sessionsLimit.set(3)
     const loadMore = vi.fn()
+    mount({ onLoadMoreSessions: loadMore })
+    const lan = await screen.findByRole('group', { name: /· lan$/ })
 
-    try {
-      mount({ onLoadMoreSessions: loadMore })
-      const lan = await screen.findByRole('group', { name: /· lan$/ })
-
-      fireEvent.click(await within(lan).findByRole('button', { name: 'Load more' }))
-      expect(loadMore).toHaveBeenCalledTimes(1)
-      // A machine whose chats all fit in the window has nothing older to page.
-      expect(
-        within(screen.getByRole('group', { name: /· studio$/ })).queryByRole('button', { name: 'Load more' })
-      ).toBeNull()
-    } finally {
-      $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
-    }
+    fireEvent.click(await within(lan).findByRole('button', { name: 'Load more' }))
+    expect(loadMore).toHaveBeenCalledTimes(1)
+    // A machine whose chats all fit in the window has nothing older to page.
+    expect(
+      within(screen.getByRole('group', { name: /· studio$/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
   })
 
   it('keeps Load more on another machine whose read of the raised page failed', async () => {
@@ -637,16 +633,10 @@ describe('Portal sidebar', () => {
     // Load more raised the page to 6; lan's read failed, so its rows are still the 3-row page.
     $sessionsLimit.set(6)
     $sessionWindows.set({ lan: 3 })
+    mount()
+    const lan = await screen.findByRole('group', { name: /· lan$/ })
 
-    try {
-      mount()
-      const lan = await screen.findByRole('group', { name: /· lan$/ })
-
-      expect(await within(lan).findByRole('button', { name: 'Load more' })).toBeTruthy()
-    } finally {
-      $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
-      $sessionWindows.set({})
-    }
+    expect(await within(lan).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
 
   it('keeps an agent whose loaded chats are all pinned foldable while its older chats are unloaded', async () => {

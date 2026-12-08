@@ -51,35 +51,69 @@ def latch_first_install() -> bool:
     return True
 
 
+def _apply_onboarding_fields(
+    config: dict, *, value: bool, mark_profile_offered: bool,
+    step: str | None, restart: bool, sessionless: bool,
+) -> bool:
+    from agent.onboarding import PROFILE_BUILD_FLAG
+    from hermes_cli import config as config_mod
+
+    section = config_mod._ensure_dict(config, "onboarding")
+    # Late first-start and Next/Back requests must not reopen a completed guide.
+    if value and (sessionless or step is not None) and section.get("run") is False and not restart:
+        return False
+    if sessionless and value and step is None and not restart:
+        saved_step = section.get("step")
+        step = saved_step if saved_step in ("preferences", "model") else "preferences"
+    section["run"] = value
+    if step is not None:
+        section["step"] = step
+    if mark_profile_offered:
+        config_mod._ensure_dict(section, "seen")[PROFILE_BUILD_FLAG] = True
+    return True
+
+
 def set_run(value: bool, *, mark_profile_offered: bool = False, step: str | None = None,
             restart: bool = False, sessionless: bool = False) -> None:
     """Persist setup state; sessionless first-start latches preserve another window's progress."""
     if step is not None and step not in ("preferences", "model"):
         raise ValueError("Unknown setup step")
-    from agent.onboarding import PROFILE_BUILD_FLAG
     from hermes_cli import config as config_mod
-    from hermes_cli.config_backend import config_exists
+    from hermes_cli.config_backend import create_config_if_absent, read_config_doc
     from hermes_cli.config_version_stamp import stamp_new_config
 
     path = _root_config()
+    pinned_notices: list[str] = []
     with config_mod._CONFIG_LOCK:
-        created = not config_exists(path)
-        config = config_mod.read_user_config_raw(path)
-        section = config_mod._ensure_dict(config, "onboarding")
-        # Late first-start and Next/Back requests must not reopen a completed guide.
-        if value and (sessionless or step is not None) and section.get("run") is False and not restart:
+        try:
+            raw = read_config_doc(path)
+            created = False
+            config = dict(raw) if isinstance(raw, dict) else {}
+        except FileNotFoundError:
+            created = True
+            config = {}
+        if not _apply_onboarding_fields(
+            config, value=value, mark_profile_offered=mark_profile_offered,
+            step=step, restart=restart, sessionless=sessionless,
+        ):
             return
-        if sessionless and value and step is None and not restart:
-            saved_step = section.get("step")
-            step = saved_step if saved_step in ("preferences", "model") else "preferences"
-        section["run"] = value
-        if step is not None:
-            section["step"] = step
-        if mark_profile_offered:
-            config_mod._ensure_dict(section, "seen")[PROFILE_BUILD_FLAG] = True
         if created:
-            stamp_new_config(path.parent, config)
-        config_mod.atomic_config_write(path, config)
+            stamp_new_config(path.parent, config, pinned_out=pinned_notices)
+            if not create_config_if_absent(path, config):
+                pinned_notices.clear()
+                config = config_mod.read_user_config_raw(path)
+                if not _apply_onboarding_fields(
+                    config, value=value, mark_profile_offered=mark_profile_offered,
+                    step=step, restart=restart, sessionless=sessionless,
+                ):
+                    return
+                config_mod.atomic_config_write(path, config)
+        else:
+            config_mod.atomic_config_write(path, config)
+    if pinned_notices:
+        from hermes_cli.left_core_migration import defer_startup_notice
+        for note in pinned_notices:
+            defer_startup_notice(note, home=path.parent)
     from hermes_cli import onboarding_due
     onboarding_due.invalidate()
 

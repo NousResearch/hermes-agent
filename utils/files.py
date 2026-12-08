@@ -694,13 +694,8 @@ def _reads_back_as(text: str, config: Any) -> bool:
     return _same_yaml_data(yaml.roundtrip_yaml().load(text) or {}, config)
 
 
-def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
-    """Dump *config* to *path*, but only once the text is proven to read back as *config*.
-
-    The round-trip emitter's comment handling has written files that no longer parse (#148524)
-    and files that parse as different values (two list items fused into one string). Either way
-    the file is the user's only copy of their settings, so it is never replaced by text that does
-    not reload as exactly the data being saved."""
+def _serialize_roundtrip_yaml(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> str:
+    """Serialize *config* via *yaml_rt* and verify it reloads with identical values."""
     out = StringIO()
     yaml_rt.dump(config, out)
     text = out.getvalue() + (extra_content or "")
@@ -714,6 +709,17 @@ def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = 
         from hermes_cli.config_read_errors import _refuse_overwrite
         raise _refuse_overwrite(path, "would have been rewritten incorrectly", ValueError(problem),
                                 "Make this change by editing the file directly.")
+    return text
+
+
+def _roundtrip_dump(path: Path, yaml_rt, config, *, extra_content: str | None = None) -> None:
+    """Dump *config* to *path*, but only once the text is proven to read back as *config*.
+
+    The round-trip emitter's comment handling has written files that no longer parse (#148524)
+    and files that parse as different values (two list items fused into one string). Either way
+    the file is the user's only copy of their settings, so it is never replaced by text that does
+    not reload as exactly the data being saved."""
+    text = _serialize_roundtrip_yaml(path, yaml_rt, config, extra_content=extra_content)
     _atomic_write(path, lambda f: f.write(text), prefix=f".{path.stem}_", mode=preserve_file_mode(path))
 
 
@@ -865,6 +871,107 @@ def atomic_roundtrip_yaml_save(path: str | Path, new_state: dict, *,
 
     _merge(existing, new_state)
     _roundtrip_dump(path, yaml_rt, existing, extra_content=extra_content_on_create if creating else None)
+
+
+_HARDLINK_UNSUPPORTED_ERRNOS = frozenset({
+    errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.ENOSYS,
+})
+_LINUX_SYS_RENAMEAT2 = {
+    "x86_64": 316,
+    "amd64": 316,
+    "aarch64": 276,
+    "arm64": 276,
+    "riscv64": 276,
+    "i386": 353,
+    "i686": 353,
+    "armv7l": 382,
+    "ppc64": 357,
+    "ppc64le": 357,
+    "s390x": 347,
+}
+
+
+def _rename_noreplace(src: str, dst: str) -> bool:
+    """Atomically move *src* onto *dst* only if *dst* does not exist; return False on EEXIST."""
+    import ctypes
+    import platform
+    import sys
+
+    src_b = os.fsencode(src)
+    dst_b = os.fsencode(dst)
+    if sys.platform.startswith("linux"):
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = getattr(libc, "renameat2", None)
+        if fn is not None:
+            fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint]
+            fn.restype = ctypes.c_int
+            ctypes.set_errno(0)
+            rc = fn(-100, src_b, -100, dst_b, 1)
+        else:
+            syscall = getattr(libc, "syscall", None)
+            sys_nr = _LINUX_SYS_RENAMEAT2.get(platform.machine().lower())
+            if syscall is None or sys_nr is None:
+                raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), src, None, dst)
+            syscall.argtypes = [
+                ctypes.c_long, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint,
+            ]
+            syscall.restype = ctypes.c_long
+            ctypes.set_errno(0)
+            rc = syscall(sys_nr, -100, src_b, -100, dst_b, 1)
+    elif sys.platform == "darwin":
+        libc = ctypes.CDLL(None, use_errno=True)
+        fn = getattr(libc, "renamex_np", None)
+        if fn is None:
+            raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), src, None, dst)
+        fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
+        fn.restype = ctypes.c_int
+        ctypes.set_errno(0)
+        rc = fn(src_b, dst_b, 4)
+    else:
+        raise OSError(errno.ENOSYS, os.strerror(errno.ENOSYS), src, None, dst)
+    if rc == 0:
+        return True
+    err = ctypes.get_errno()
+    if err == errno.EEXIST:
+        return False
+    raise OSError(err, os.strerror(err), src, None, dst)
+
+
+def atomic_roundtrip_yaml_create_exclusive(path: str | Path, new_state: dict) -> bool:
+    """Create *path* (following a symlink to its target) with *new_state* only if absent; return whether created."""
+    from hermes_constants import mkdir_under_hermes_home
+
+    path = Path(path)
+    is_link = os.path.islink(path)
+    dest = Path(_publish_path(str(path)))
+    if not is_link:
+        mkdir_under_hermes_home(dest.parent)
+    yaml_rt = yaml.roundtrip_yaml()
+    doc = _rt_value(new_state)
+    text = _serialize_roundtrip_yaml(dest, yaml_rt, doc)
+    fd, tmp_path = tempfile.mkstemp(dir=str(dest.parent), prefix=f".{dest.stem}_", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        restore_file_mode(Path(tmp_path), default_new_file_mode())
+        try:
+            if _IS_WINDOWS:
+                os.rename(tmp_path, str(dest))
+                return True
+            try:
+                os.link(tmp_path, str(dest))
+                return True
+            except OSError as exc:
+                if exc.errno not in _HARDLINK_UNSUPPORTED_ERRNOS:
+                    raise
+                return _rename_noreplace(tmp_path, str(dest))
+        except FileExistsError:
+            return False
+    finally:
+        with suppress(OSError):
+            os.unlink(tmp_path)
 
 
 def safe_json_loads(text: str, default: Any = None) -> Any:

@@ -479,6 +479,19 @@ All cookies use `Path=/`. The `Secure` flag is enabled whenever the Webapp is re
 
 Every login start, success, failure, session-verify failure, and `peer_control` action is written as a JSON line to `$HERMES_HOME/logs/dashboard-auth.log`. Sensitive fields (`access_token`, `refresh_token`, `code`, `code_verifier`, `state`, `Authorization` header) are redacted before writing.
 
+## Branding the sign-in page {#branding-the-sign-in-page}
+
+The sign-in page and its notices are server-rendered, so a hosted operator can give them their own product name and styles without patching Hermes:
+
+```yaml
+branding:
+  product_name: "Acme Assistant"        # replaces "Hermes Agent" and the Nous Research sign-in mark
+  dashboard:
+    stylesheet: /assets/acme.css        # same-origin path, linked last in <head>, behind any X-Forwarded-Prefix
+```
+
+Both are empty by default, and the pages are then unchanged. The stylesheet must be a path on the Webapp's own origin — serve it there, for example from the reverse proxy in front of the Webapp; other values are ignored. Only the server-rendered sign-in pages change: the Webapp you reach after signing in does not.
+
 ## Custom providers {#custom-providers}
 
 To plug in a custom OAuth, OIDC, or password identity provider, write a Hermes plugin that registers a `DashboardAuthProvider`:

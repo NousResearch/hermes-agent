@@ -34,7 +34,18 @@ def dashboard_stylesheet() -> str:
     dashboard = _settings().get("dashboard")
     sheet = dashboard.get("stylesheet") if isinstance(dashboard, dict) else None
     sheet = sheet.strip() if isinstance(sheet, str) else ""
-    return sheet if sheet.startswith("/") and not sheet.startswith("//") else ""
+    return sheet if _is_same_origin_path(sheet) else ""
+
+
+def _is_same_origin_path(path: str) -> bool:
+    r"""Whether ``path`` stays on the page's own origin, as a browser resolves it.
+
+    A ``/`` right behind the first one makes it protocol-relative (``//host/x.css``), and so does a
+    backslash or a tab, CR or LF there: http(s) URLs read ``\`` as ``/`` and drop ASCII tab and
+    newline characters anywhere, which turns ``/\host/x.css`` into ``https://host/x.css``.
+    """
+    return (len(path) > 1 and path[0] == "/" and path[1] != "/"
+            and not any(c == "\\" or ord(c) < 0x20 for c in path))
 
 
 def brand_page(page: str, prefix: str = "") -> str:

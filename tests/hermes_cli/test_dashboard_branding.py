@@ -46,7 +46,7 @@ def test_the_sign_in_page_names_the_product_and_links_the_stylesheet_behind_the_
     assert login_page.render_login_html().count('href="/assets/acme.css"') == 1
 
 
-def test_every_notice_page_is_branded_and_the_provider_less_one_gets_the_prefix(monkeypatch, configured):
+def test_every_notice_page_is_branded_and_the_providerless_one_gets_the_prefix(monkeypatch, configured):
     configured({"product_name": "Acme", "dashboard": {"stylesheet": "/assets/acme.css"}})
     _providers(monkeypatch, [], [])
     empty = login_page.render_login_html(prefix="/hermes")
@@ -70,7 +70,33 @@ def test_the_dashboard_index_gets_the_product_name_and_stylesheet(configured):
         '<link rel="stylesheet" href="/hermes/assets/acme.css">\n</head>')
 
 
-@pytest.mark.parametrize("sheet", ["", "assets/x.css", "//evil.example/x.css", "https://evil.example/x.css", 7])
+@pytest.mark.parametrize("sheet", [
+    "", "assets/x.css", "//evil.example/x.css", "https://evil.example/x.css", 7,
+    # Browsers read these as //host/… (see _is_same_origin_path).
+    "/\\evil.example/x.css", "/\t/evil.example/x.css", "/assets/acme\ty.css",
+])
 def test_only_a_same_origin_path_is_linked(configured, sheet):
     configured({"dashboard": {"stylesheet": sheet}})
     assert branding.dashboard_stylesheet() == ""
+
+
+def test_a_path_with_surrounding_whitespace_is_stripped_and_linked(configured):
+    configured({"dashboard": {"stylesheet": "  /assets/acme.css \n"}})
+    assert branding.dashboard_stylesheet() == "/assets/acme.css"
+
+
+def test_the_keys_are_read_from_config_yaml(tmp_path, monkeypatch):
+    """Nothing stands in for ``branding._settings`` here: the keys travel config.yaml -> load_config() -> the page."""
+    from hermes_cli.config import load_config
+    config_file = tmp_path / "config.yaml"
+    config_file.write_text('branding:\n  product_name: "Acme"\n  dashboard:\n    stylesheet: /assets/acme.css\n',
+                           encoding="utf-8")
+    monkeypatch.setitem(load_config.__globals__, "get_config_path", lambda: config_file)
+    _providers(monkeypatch, [PASSWORD], [PASSWORD])
+    page = login_page.render_login_html(prefix="/hermes")
+    assert "<title>Sign in — Acme</title>" in page and 'href="/hermes/assets/acme.css"' in page
+
+
+def test_the_defaults_are_empty():
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    assert DEFAULT_CONFIG["branding"] == {"product_name": "", "dashboard": {"stylesheet": ""}}

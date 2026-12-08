@@ -290,10 +290,13 @@ def restore_api_session(authority, session_id):
     entry.session_id = target
     store._ensure_loaded()
     while True:
+        published_rev = None
         with store._lock:
             current = store._entries.get(entry.session_key)
             if current is None or current.session_id == target:
-                store._entries[entry.session_key] = current if current is not None else entry
+                if current is None:
+                    store._entries[entry.session_key] = entry
+                    published_rev = store._bump_key_revision_locked(entry.session_key)
                 break
             observed_sid = current.session_id
         # Perform SQLite lineage and replacement checks outside SessionStore._lock, then
@@ -314,7 +317,10 @@ def restore_api_session(authority, session_id):
             if not allowed:
                 raise AuthorityRefusal('admission_conflict')
             store._entries[entry.session_key] = entry
+            published_rev = store._bump_key_revision_locked(entry.session_key)
             break
+    if published_rev is not None:
+        store._fence_key_persistence(entry.session_key, published_rev)
     from gateway.session_history_mount import is_history_mount
     live = authority.sessions.get(session_id)
     if live is None:

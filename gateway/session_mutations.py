@@ -405,8 +405,7 @@ def _project_committed(authority, ref, operation, result):
         store = authority.runner.session_store
         entry = SessionEntry.from_dict(authority_persistence(authority).bindings.receipt(ref.session_id).entry)
         entry.origin = authority.sessions[ref.session_id].source
-        with store._lock:
-            store._entries[entry.session_key] = entry
+        store.publish_external_route(entry)
     if operation == 'delete':
         # Repeat local retirement on an exact retry too: publication may have
         # failed after the transaction committed. Never repeat the event.

@@ -8,7 +8,7 @@ import pytest
 
 from scripts.ci.docker_preview.approval import APPROVAL_ENVIRONMENT, require_approval
 from scripts.ci.docker_preview.publish import PublishRefused
-from tests.ci.docker_preview.publish_fakes import REPOSITORY, Canned
+from tests.ci.docker_preview.publish_fakes import REPOSITORY, Canned, cli, serve
 
 # This publish run (not the build run it publishes).
 PUBLISH_RUN = 9191
@@ -106,3 +106,19 @@ def test_each_approver_is_named_once():
     reviews = [review("octocat"), review("someone", state="rejected"), review("hubot"), review("octocat")]
 
     assert approve(api(reviews=reviews)) == ["octocat", "hubot"]
+
+
+def approval_cli(github, tmp_path):
+    output = tmp_path / "github_output"
+    output.write_text("", encoding="utf-8")
+    with serve(github) as url:
+        ran = cli("approval", "--run-id", str(PUBLISH_RUN), "--github-output", str(output),
+                  env={"GITHUB_API_URL": url})
+    return ran, output.read_text(encoding="utf-8")
+
+
+def test_the_approval_step_fails_when_nobody_approved(tmp_path):
+    ran, output = approval_cli(api(reviews=[]), tmp_path)
+
+    assert ran.returncode != 0
+    assert output == ""

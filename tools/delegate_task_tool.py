@@ -153,8 +153,10 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                         ),
                         "context_mode": _p(
                             "string",
-                            "Optional context mode. Omit or use 'blank' for the current isolated-child behavior; use 'fork' "
-                            "to copy the parent's current conversation history into the child before its goal turn.",
+                            "'blank' (default): the child knows nothing of this conversation. 'fork': the child starts from "
+                            "this conversation as it stands now, so no re-briefing; use it for workers continuing your current "
+                            "work, keep 'blank' for independent tasks and for reviewers/verifiers who must not inherit your "
+                            "framing. A fork re-sends this transcript and costs accordingly.",
                             enum=["blank", "fork"],
                         ),
                         "output_schema": _p(

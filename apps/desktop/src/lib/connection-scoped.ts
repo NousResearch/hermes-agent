@@ -17,10 +17,9 @@ import { readKey, writeKey } from './storage'
 // but its storage key follows the active connection. The local connection
 // keeps the BARE key — byte-identical behavior for single-backend users, the
 // same contract as `backendScopeKey` in @hermes/shared — while a remote
-// connection gets `<key>.remote.<encoded connectionId>.<encoded profile>` by
-// default, falling back to the baseUrl when the descriptor names no registry
-// id. Values a registry connection saved under its baseUrl before are still
-// read until the next write moves them (`legacyConnectionScopeSuffix`). Gateway-wide
+// connection gets `<key>.remote.<encoded endpoint>.<encoded profile>` by
+// default (the shape `workspaceCwdKey` already established). The endpoint is
+// the dialed baseUrl, except for SSH (`connectionEndpoint`). Gateway-wide
 // mirrors (pins) pass `{ includeProfile: false }` so a profile switch cannot
 // fragment the cache and re-assert a stale copy.
 //
@@ -38,12 +37,14 @@ export interface ConnectionScopeDescriptor {
   connectionId?: null | string
   mode?: 'local' | 'remote'
   profile?: null | string
+  /** The SSH target (`user@host`) of an SSH connection. */
+  remoteHost?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
 }
 
 export interface ConnectionScopeOptions {
   /**
-   * When false, a remote suffix is `.remote.<connectionId>` only. Use this for
+   * When false, a remote suffix is `.remote.<endpoint>` only. Use this for
    * gateway-wide mirrors (pins) so a profile switch cannot reload a stale
    * per-profile copy. Defaults to true — session order and other
    * profile-local lists stay isolated.
@@ -61,11 +62,7 @@ export function connectionScopeSuffix(
     return ''
   }
 
-  // The registry id, not the baseUrl: an SSH connection dials through a
-  // loopback tunnel on a fresh port every launch, so a baseUrl-keyed scope
-  // rotated on every relaunch and stranded that connection's pins and order
-  // (HADESK-478). A descriptor with no id keeps the baseUrl shape.
-  const base = encodeURIComponent(connection.connectionId?.trim() || connection.baseUrl || 'remote')
+  const base = encodeURIComponent(connectionEndpoint(connection))
 
   if (!includeProfile) {
     return `.remote.${base}`
@@ -77,38 +74,22 @@ export function connectionScopeSuffix(
 }
 
 /**
- * The suffix a registry connection's storage carried before scopes were keyed
- * on its id (its dialed baseUrl), so values saved then are still found. Null
- * when there is nothing to carry: no id (the suffix never moved), or an SSH
- * connection, whose old suffix named a tunnel port the kernel may since have
- * handed to another connection's tunnel.
+ * The machine a remote scope belongs to. An SSH connection dials a loopback
+ * tunnel on a fresh port every launch, so its baseUrl names nothing stable and
+ * a scope keyed on it rotated every relaunch, stranding that connection's pins
+ * and order (HADESK-478). It is keyed on its registry id plus its SSH target
+ * instead: stable across tunnels, yet new when the connection is re-pointed at
+ * another host. Every other remote keeps its baseUrl, which is its real address.
  */
-export function legacyConnectionScopeSuffix(
-  connection: ConnectionScopeDescriptor | null | undefined,
-  includeProfile = true
-): null | string {
-  if (connection?.mode !== 'remote' || !connection.connectionId?.trim() || connection.remoteKind === 'ssh') {
-    return null
+function connectionEndpoint(connection: ConnectionScopeDescriptor): string {
+  const id = connection.connectionId?.trim()
+  const host = connection.remoteHost?.trim()
+
+  if (connection.remoteKind === 'ssh' && id && host) {
+    return `ssh:${id}:${host}`
   }
 
-  return connectionScopeSuffix({ ...connection, connectionId: null }, includeProfile)
-}
-
-/** Read `key` under `connection`'s scope, else under its pre-id scope. */
-export function readConnectionScopedKey(
-  key: string,
-  connection: ConnectionScopeDescriptor | null | undefined,
-  includeProfile = true
-): null | string {
-  const raw = readKey(key + connectionScopeSuffix(connection, includeProfile))
-
-  if (raw !== null) {
-    return raw
-  }
-
-  const legacy = legacyConnectionScopeSuffix(connection, includeProfile)
-
-  return legacy === null ? null : readKey(key + legacy)
+  return connection.baseUrl || 'remote'
 }
 
 interface ScopedEntry<T> {
@@ -150,7 +131,7 @@ export function onConnectionScopeChange(listener: () => void): () => void {
 }
 
 function loadEntry<T>(entry: ScopedEntry<T>): T {
-  const raw = readConnectionScopedKey(entry.key, activeConnection, entry.includeProfile)
+  const raw = readKey(entry.key + suffixFor(entry))
 
   if (raw === null) {
     return entry.fallback

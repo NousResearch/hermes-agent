@@ -77,7 +77,7 @@ describe('ResponseLoadingIndicator timer', () => {
     $turnStartedAt.set(Date.now())
     setSessionProviderWait('session-a', ACP_ACTIVITY_NOTICE)
     renderIndicator()
-    expect(screen.getByRole('status').textContent).toContain('Processing prompt')
+    expect(screen.getByRole('status', { name: 'Processing prompt' }).textContent).toContain('Processing prompt')
 
     act(() => $activeSessionId.set('session-b'))
     expect(screen.queryByText('Processing prompt')).toBeNull()

@@ -58,6 +58,18 @@ def register_skill(
     if existing and (self.manifest.portable
                      or (existing.get("portable") and existing.get("plugin_key") != self.plugin_id)):
         raise ValueError(f"Plugin skill '{qualified}' is already registered by plugin '{existing.get('plugin_key')}'")
+    # The documented two-argument form, ctx.register_skill(name, skill_md), passes neither, so the
+    # SKILL.md frontmatter fills them, as it does for on-disk skills. Explicit arguments win, and a
+    # caller's frontmatter description wins over the file's (one dict feeds description and gates).
+    if not description or not frontmatter:
+        try:
+            from agent.skill_utils import parse_frontmatter
+            parsed, _ = parse_frontmatter(path.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError as exc:  # an unreadable SKILL.md must not abort plugin load; the skill still registers
+            logger.warning("Plugin skill %s: could not read frontmatter from %s: %s", qualified, path, exc)
+            parsed = {}
+        frontmatter = frontmatter or parsed
+        description = description or str(frontmatter.get("description") or parsed.get("description") or "").strip()
     entry = {
         "path": path, "plugin": namespace, "plugin_key": self.plugin_id, "plugin_name": self.manifest.name,
         "portable": self.manifest.portable, "bare_name": name,

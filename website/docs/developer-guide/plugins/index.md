@@ -1449,7 +1449,7 @@ skill_view("my-workflow")              # → built-in version (unchanged)
 
 **Key properties:**
 - Plugin skills are **read-only** — they don't enter `~/.hermes/skills/` and can't be edited via `skill_manage`.
-- Plugin skills are **not** listed in the system prompt's `<available_skills>` index — they're opt-in explicit loads.
+- While the plugin is enabled, plugin skills are listed in the system prompt's `<available_skills>` index and by `skills_list` under their `plugin:skill` name. The description comes from the SKILL.md frontmatter unless you pass `description=` (or `frontmatter=`) to `register_skill()`.
 - Bare skill names are unaffected — the namespace prevents collisions with built-in skills.
 - When the agent loads a plugin skill, a bundle context banner is prepended listing sibling skills from the same plugin.
 

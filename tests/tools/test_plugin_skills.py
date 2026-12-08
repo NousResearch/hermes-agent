@@ -158,6 +158,32 @@ class TestPluginContextRegisterSkill:
 
         assert ctx._manager.find_plugin_skill("testplugin:foo") == second
 
+    def test_two_arg_form_reads_description_from_skill_md(self, ctx, tmp_path):
+        # The developer guide's form, ctx.register_skill(name, skill_md), passes no description;
+        # the registry every listing reads must carry the SKILL.md's own, or <available_skills>
+        # shows a blank row.
+        skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
+        skill_md.parent.mkdir(parents=True)
+        skill_md.write_text("\ufeff---\nname: my-skill\ndescription: From the file.\nplatforms: [linux]\n---\n\nBody.\n",
+                            encoding="utf-8")
+
+        ctx.register_skill("my-skill", skill_md)
+
+        [meta] = ctx._manager.list_plugin_skill_metadata()
+        assert meta["description"] == "From the file."
+        assert meta["frontmatter"]["platforms"] == ["linux"]
+
+    def test_caller_metadata_wins_over_skill_md(self, ctx, tmp_path):
+        skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
+        skill_md.parent.mkdir(parents=True)
+        skill_md.write_text("---\nname: my-skill\ndescription: From the file.\n---\n\nBody.\n")
+
+        ctx.register_skill("a", skill_md, "From the caller.")
+        ctx.register_skill("b", skill_md, frontmatter={"description": "From caller frontmatter."})
+
+        descs = {m["name"]: m["description"] for m in ctx._manager.list_plugin_skill_metadata()}
+        assert descs == {"testplugin:a": "From the caller.", "testplugin:b": "From caller frontmatter."}
+
 # ── skill_view qualified name dispatch ────────────────────────────────────
 
 class TestSkillViewQualifiedName:

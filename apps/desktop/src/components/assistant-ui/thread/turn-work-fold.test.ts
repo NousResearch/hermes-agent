@@ -39,4 +39,16 @@ describe('turnWorkFold', () => {
 
     expect(fold?.cutoffs).toEqual({ a: 1, b: -1, c: -1 })
   })
+
+  it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {
+    // Generated images stay in the chat when the work folds; a fold over them alone would open onto nothing.
+    const image = { args: { prompt: 'orb' }, completedAt: 120, toolName: 'image_generate', type: 'tool-call' }
+
+    expect(turnWorkFold([turnWorkRow('a', [image, image]), turnWorkRow('b', [said])], 100)).toBeNull()
+    // One hidden call alongside them is work again, and the fold keeps the images out of it.
+    expect(turnWorkFold([turnWorkRow('a', [image, ran(130)]), turnWorkRow('b', [said])], 100)?.cutoffs).toEqual({
+      a: 1,
+      b: -1
+    })
+  })
 })

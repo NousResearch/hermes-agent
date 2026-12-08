@@ -10,6 +10,7 @@ lazily at call time so ``patch("tools.x.y")`` in tests keeps working.
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any, Callable, Dict, Optional, Tuple
@@ -18,6 +19,8 @@ from agent.prompt_cache_scope import conversation_id
 from tools.arg_coercion import coerce_tool_args
 from tools.arg_validation import call_with_arg_checks
 from tools.registry import registry
+
+logger = logging.getLogger(__name__)
 
 
 def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) -> dict[str, str]:
@@ -30,6 +33,31 @@ def tool_hook_ids(agent, effective_task_id: str, tool_call_id: Optional[str]) ->
         "api_request_id": getattr(agent, "_current_api_request_id", "") or "",
         "conversation_id": conversation_id(agent),
     }
+
+
+def emit_on_tool_start(
+    agent,
+    *,
+    function_name: str,
+    function_args: dict,
+    effective_task_id: str,
+    tool_call_id: Optional[str],
+    middleware_trace: Optional[list] = None,
+) -> None:
+    """Emit the non-blocking ``on_tool_start`` observer hook after authorization (fail-open)."""
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+        if not has_hook("on_tool_start"):
+            return
+        invoke_hook(
+            "on_tool_start",
+            tool_name=function_name,
+            args=function_args if isinstance(function_args, dict) else {},
+            **tool_hook_ids(agent, effective_task_id, tool_call_id),
+            middleware_trace=list(middleware_trace or []),
+        )
+    except Exception as exc:  # health: allow BLE001 -- fail-open observer must never block tool execution
+        logger.debug("on_tool_start hook error: %s", exc)
 
 
 def emit_terminal_post_tool_call(
@@ -48,7 +76,7 @@ def emit_terminal_post_tool_call(
 ) -> None:
     """Emit the one terminal ``post_tool_call`` hook for a tool_call_id (best-effort)."""
     try:
-        from model_tools import _emit_post_tool_call_hook
+        from tools.calls import _emit_post_tool_call_hook
         _emit_post_tool_call_hook(
             function_name=function_name,
             function_args=function_args,
@@ -80,10 +108,11 @@ def apply_transform_tool_result(
     reach it, so the agent paths call the same helper (after the terminal
     ``post_tool_call``) to keep the hook's "every tool" contract. Fail-open."""
     try:
-        from model_tools import _CallIds, _apply_transform_tool_result_hook
+        from tools.calls import _apply_transform_tool_result_hook
+        from tools.context import CallIds
         return _apply_transform_tool_result_hook(
             function_name, function_args, result, duration_ms,
-            _CallIds(**tool_hook_ids(agent, effective_task_id, tool_call_id)),
+            CallIds(**tool_hook_ids(agent, effective_task_id, tool_call_id)),
         )
     except Exception:
         return result
@@ -195,8 +224,8 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
     if not preview:
         return False
     from agent.browser_page_registry import backend_for_task
-    from tools.browser_session import session_for_task
-    from tools.browser_supervisor import SUPERVISOR_REGISTRY
+    from browser.session import session_for_task
+    from browser.supervisor import SUPERVISOR_REGISTRY
 
     # A plugin backend (e.g. Camofox) holding the task's live page owns the fill: browser_vault's own
     # backend selection already picks it, so an omitted target must NOT be forced to preview over it.
@@ -208,7 +237,8 @@ def _preview_is_default_vault_target(agent, task_id: str) -> bool:
 def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
     # The preview transport is the agent's GUI callback, which registry dispatch never forwards.
     import tools.browser_vault_tool  # registers the real handler
-    from model_tools import _approval_observability, _CallIds
+    from tools.calls import _approval_observability
+    from tools.context import CallIds
     from tools.registry import registry
 
     task_id = ctx.effective_task_id or "default"
@@ -216,10 +246,10 @@ def _browser_vault(agent, args: dict, ctx: InlineToolContext) -> Any:
                                  and _preview_is_default_vault_target(agent, task_id)):
         args = {**args, "target": "preview"}
     # A plugin may override browser_vault: give its handler (and the approval prompts it raises)
-    # the same session/turn identity the registry path in model_tools._execute_tool binds. No
+    # the same session/turn identity the registry path in tools.calls._execute_tool binds. No
     # turn_origin: a plugin fork never holds an inline tool (plugin_session_fork.fork_tool_allowlist).
     ids = tool_hook_ids(agent, ctx.effective_task_id, ctx.tool_call_id)
-    with _approval_observability(_CallIds(**ids)):
+    with _approval_observability(CallIds(**ids)):
         return registry.dispatch("browser_vault", args, task_id=ctx.effective_task_id,
                                  session_id=ids["session_id"], conversation_id=ids["conversation_id"],
                                  preview_callback=getattr(agent, "drive_preview_callback", None))
@@ -292,7 +322,7 @@ def _setup_mcp_shim(agent, args: dict, ctx: InlineToolContext) -> Any:
     # Replay shim for conversations whose cached prompt still names setup_mcp.
     # Not in _LEGACY_TOOL_ALIASES: inline tools bypass handle_function_call.
     return _manage_connections(agent, {
-        "action": args.get("action", "install"),
+        "action": args.get("action", "enable"),
         "connectors": [{"name": args.get("server", ""), "mcp": True}],
     }, ctx)
 
@@ -306,7 +336,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
     # Bot Mode teammate DM is injected, not registered: only a canonical Bot
     # Chat session carries the schema, and the tool re-gates on the title.
     "message_agent": _tool(
-        "tools.bot_mode_dm", "message_agent_tool", ("target", "target", ""), ("message", "message", ""),
+        "tools.message_agent_tool", "message_agent_tool", ("target", "target", ""), ("message", "message", ""),
         ("expects_reply", "expects_reply", True), ("cancel", "cancel", ""),
         ("constraints", "constraints", ""), ("expecting", "expecting", ""),
         task_id=lambda agent, ctx: ctx.effective_task_id, agent=lambda agent, ctx: agent,
@@ -355,7 +385,7 @@ _RAW_INLINE_TOOL_EXECUTORS: dict[str, InlineToolExecutor] = {
 
 def _coerced(name: str, executor: InlineToolExecutor) -> InlineToolExecutor:
     def _exec(agent, args: dict, ctx: InlineToolContext) -> Any:
-        from tools.hosted_tool_policy import hosted_tool_refusal
+        from tools.context import hosted_tool_refusal
         if refusal := hosted_tool_refusal(name):  # the table is an execution primitive: same allowlist
             return json.dumps({"error": refusal}, ensure_ascii=False)
         return call_with_arg_checks(
@@ -405,13 +435,13 @@ def is_context_engine_tool(agent, function_name: str) -> bool:
 
 def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
     """Which seam dispatches ``function_name`` instead of its tool-registry handler on some path
-    (``model_tools.handle_function_call``, the sequential path, ``invoke_tool``), or None when every
+    (``tools.calls.handle_function_call``, the sequential path, ``invoke_tool``), or None when every
     path reaches the registry handler: ``alias``, ``bridge``, ``inline``, ``connector``, and with
     ``agent`` also ``context_engine`` / ``memory_provider``. Each test is the one the dispatcher
     runs, so a registration under such a name never runs its own handler there."""
-    from model_tools import _AGENT_LOOP_TOOLS, _LEGACY_TOOL_ALIASES
+    from tools.calls import _AGENT_LOOP_TOOLS, _LEGACY_TOOL_ALIASES
     from tools.connectors import is_connector_name
-    from tools.tool_search import is_bridge_tool
+    from tools.deferral import is_bridge_tool
 
     if function_name in _LEGACY_TOOL_ALIASES:
         return "alias"

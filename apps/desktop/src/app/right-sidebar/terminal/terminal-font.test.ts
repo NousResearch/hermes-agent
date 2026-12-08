@@ -2,9 +2,11 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   applyTerminalFontFamily,
+  BASE_TERMINAL_FONT_SIZE,
   DEFAULT_TERMINAL_FONT_FAMILY,
   prepareTerminalFontFamily,
-  resolveTerminalFontFamily
+  resolveTerminalFontFamily,
+  scaledTerminalFontSize
 } from './terminal-font'
 
 describe('terminal font resolution', () => {
@@ -80,5 +82,17 @@ describe('terminal font lifecycle', () => {
 
     expect(term.options.fontFamily).toBe('newer')
     expect(term.refresh).not.toHaveBeenCalled()
+  })
+})
+
+describe('scaledTerminalFontSize', () => {
+  it('scales the base font size across Webapp UI scales and falls back cleanly on invalid inputs', () => {
+    expect(scaledTerminalFontSize(1)).toBe(BASE_TERMINAL_FONT_SIZE)
+    expect(scaledTerminalFontSize(1.25)).toBe(13.75)
+    expect(scaledTerminalFontSize(1.5)).toBe(16.5)
+    expect(scaledTerminalFontSize(0.8)).toBe(8.8)
+    expect(scaledTerminalFontSize(0)).toBe(BASE_TERMINAL_FONT_SIZE)
+    expect(scaledTerminalFontSize(-1)).toBe(BASE_TERMINAL_FONT_SIZE)
+    expect(scaledTerminalFontSize(Number.NaN)).toBe(BASE_TERMINAL_FONT_SIZE)
   })
 })

@@ -9,11 +9,11 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 import zipfile
 
 import hermes_yaml
 import pytest
+from defusedxml import ElementTree as SafeET
 
 from hermes_cli.release_channels import canonical_json
 from scripts.releases import channel_publish, desktop_targets, handoff, r2
@@ -104,7 +104,7 @@ def test_channel_handoff_binds_full_request_and_feed_bytes(tmp_path, r2_server, 
     needs = {name: {"result": "success"} for name in channel_publish.REQUIRED_JOBS}
     manifest, feeds = channel_publish.assemble(request, fetched, needs=needs)
     assert {(p["platform"], p["arch"]) for p in manifest["packages"]} == set(desktop_targets.TARGETS)
-    xml = ET.parse(next(p for p in feeds if p.suffix == ".appinstaller")).getroot()
+    xml = SafeET.parse(next(p for p in feeds if p.suffix == ".appinstaller")).getroot()
     assert xml.find("{*}UpdateSettings") is None
     assert xml.find("{*}MainBundle").get("Name") == request["identity"]["msixAppIdWithOrg"]
     feed = hermes_yaml.safe_load(next(p for p in feeds if p.suffix == ".yml").read_text(encoding="utf-8"))
@@ -481,7 +481,7 @@ def test_pinned_xml_retains_legacy_automatic_policy(tmp_path):
         write_appinstaller(out, identity="Fixture.App", publisher="CN=Fixture", version="0.0.7.0",
                            self_uri="https://archive.example/build/stable.appinstaller",
                            artifact_uri="https://archive.example/build/app.msixbundle", update_policy=policy)
-        xml = ET.parse(out).getroot()
+        xml = SafeET.parse(out).getroot()
         assert (xml.find("{*}UpdateSettings/{*}OnLaunch") is not None) == (policy == "automatic")
         assert xml.find("{*}UpdateSettings/{*}ForceUpdateFromAnyVersion") is None
 

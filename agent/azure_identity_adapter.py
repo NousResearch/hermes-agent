@@ -61,7 +61,7 @@ def _require_azure_identity():
             ensure_import(_AZURE_IDENTITY_FEATURE)
         except InstallError as exc:
             raise ImportError(_INSTALL_MSG + str(exc)) from exc
-        import azure.identity as _ai  # noqa: WPS440 — retry after lazy install
+        import azure.identity as _ai  # retry after lazy install
         return _ai
 
 

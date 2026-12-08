@@ -414,8 +414,57 @@ class TestHandleResumeCommand:
         db.close()
 
 
+class TestResumeListingNumbers:
+    """`/resume <words> <n>` resumes row n of the `/resume <words>` listing it printed."""
+
+    @pytest.mark.asyncio
+    async def test_full_listing_number_resumes_an_unnamed_row(self, tmp_path):
+        db = _storage_handle(tmp_path)
+        lane_key = _session_key_for_event(_make_event(text="/resume full"))
+        for sid in ("named_older", "unnamed_newer", "current_session_001"):
+            seed_session(db, sid, "telegram", session_key=lane_key, user_id="12345", chat_id="67890")
+            seed_messages(db, sid, {"role": "user", "content": f"hello from {sid}"})
+        db.sessions.set_title("named_older", "Named Older")
+
+        listing_event = _make_event(text="/resume full")
+        listing = await _make_runner(session_db=db, event=listing_event)._handle_resume_command(listing_event)
+        assert "• **—** (current)" in listing
+        assert "1. **—** — `unnamed_newer`" in listing
+        assert "2. **Named Older**" in listing
+        assert "`/resume full 1`" in listing  # the footer's example re-runs this listing
+
+        pick = _make_event(text="/resume full 1")
+        runner = _make_runner(session_db=db, event=pick)
+        await runner._handle_resume_command(pick)
+        assert runner.session_store.switch_session.call_args[0][1] == "unnamed_newer"
+        db.close()
+
+
+    @pytest.mark.asyncio
+    async def test_listing_speaks_the_configured_language(self, tmp_path, monkeypatch):
+        from agent import i18n
+        db = _storage_handle(tmp_path)
+        lane_key = _session_key_for_event(_make_event(text="/resume"))
+        for sid in ("named_older", "current_session_001"):
+            seed_session(db, sid, "telegram", session_key=lane_key, user_id="12345", chat_id="67890")
+            seed_messages(db, sid, {"role": "user", "content": f"hello from {sid}"})
+        db.sessions.set_title("named_older", "Named Older")
+        monkeypatch.setenv("HERMES_LANGUAGE", "de")
+        i18n.reset_language_cache()
+        try:
+            event = _make_event(text="/resume full")
+            listing = await _make_runner(session_db=db, event=event)._handle_resume_command(event)
+        finally:
+            monkeypatch.delenv("HERMES_LANGUAGE")
+            i18n.reset_language_cache()
+        assert "(aktuell)" in listing
+        assert "Fortsetzen: `/resume full 1`" in listing
+        assert "Mehr: `/resume all`" in listing
+        db.close()
+
+
 class TestHandleSessionsCommand:
-    """Tests for GatewayRunner._handle_sessions_command."""
+    """The /resume listing forms (all, full, search) that replaced /sessions."""
 
     @pytest.mark.asyncio
     async def test_sessions_full_keeps_legacy_reset_child_after_parent_resume(
@@ -426,7 +475,7 @@ class TestHandleSessionsCommand:
         from gateway.config import GatewayConfig
         from gateway.session import AsyncSessionStore, SessionStore
 
-        event = _make_event(text="/sessions full")
+        event = _make_event(text="/resume full")
         store = SessionStore(
             sessions_dir=tmp_path / "sessions",
             config=GatewayConfig(),
@@ -452,12 +501,12 @@ class TestHandleSessionsCommand:
         runner._async_session_store = AsyncSessionStore(store)
         runner._session_db = runner.persistence = db
 
-        before_resume = await runner._handle_sessions_command(event)
+        before_resume = await runner._handle_resume_command(event)
         assert "Legacy reset parent" in before_resume
 
         switched = store.switch_session(root.session_key, root_id)
         assert switched is not None
-        after_resume = await runner._handle_sessions_command(event)
+        after_resume = await runner._handle_resume_command(event)
 
         assert "Legacy reset child" in after_resume
         # The parent is now the CURRENT session: since #68547 it stays in the
@@ -477,7 +526,7 @@ class TestHandleSessionsCommand:
         from gateway.config import GatewayConfig
         from gateway.session import AsyncSessionStore, SessionStore
 
-        event = _make_event(text="/sessions full")
+        event = _make_event(text="/resume full")
         store = SessionStore(
             sessions_dir=tmp_path / "sessions",
             config=GatewayConfig(),
@@ -525,7 +574,7 @@ class TestHandleSessionsCommand:
         runner._async_session_store = AsyncSessionStore(store)
         runner._session_db = runner.persistence = db
 
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         assert "Greeting via Telegram" in result
         assert "Store memories with priority" in result
@@ -540,7 +589,7 @@ class TestHandleSessionsCommand:
         self, tmp_path
     ):
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/sessions")
+        event = _make_event(text="/resume")
         lane_key = _session_key_for_event(event)
         for i in range(11):
             sid = f"lane_root_{i}"
@@ -574,7 +623,7 @@ class TestHandleSessionsCommand:
         runner = _make_runner(
             session_db=db, current_session_id="current_tip", event=event
         )
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         # The current tip now occupies one of the 10 slots with a marker
         # (#68547) instead of being hidden; its compressed-away root stays out.
@@ -592,7 +641,7 @@ class TestHandleSessionsCommand:
     @pytest.mark.asyncio
     async def test_sessions_admin_all_preserves_cross_origin_widening(self, tmp_path):
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/sessions all")
+        event = _make_event(text="/resume all")
         lane_key = _session_key_for_event(event)
         seed_session(
             db, "tg_named", "telegram", session_key=lane_key,
@@ -608,7 +657,7 @@ class TestHandleSessionsCommand:
 
         runner = _make_runner(session_db=db, event=event)
         runner._resume_caller_is_admin = lambda _source: True
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         assert "Telegram Work" in result
         assert "Discord Work" in result
@@ -617,7 +666,7 @@ class TestHandleSessionsCommand:
     @pytest.mark.asyncio
     async def test_sessions_normalizes_telegram_lobby_source_to_bound_topic(self, tmp_path):
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/sessions")
+        event = _make_event(text="/resume")
         topic_source = SessionSource(
             platform=Platform.TELEGRAM,
             user_id="12345",
@@ -648,7 +697,7 @@ class TestHandleSessionsCommand:
         db.sessions.set_title("lobby_session", "Lobby Work")
 
         runner = _make_runner(session_db=db, event=event)
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         assert "Recovered Topic Work" in result
         assert "Lobby Work" not in result
@@ -664,7 +713,7 @@ class TestHandleSessionsCommand:
         gated behind an explicitly-configured admin, which the default test
         config is not."""
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/sessions all full")
+        event = _make_event(text="/resume all full")
         lane_key = _session_key_for_event(event)
         seed_session(
             db, "tg_named", "telegram", session_key=lane_key,
@@ -676,7 +725,7 @@ class TestHandleSessionsCommand:
 
         runner = _make_runner(session_db=db, event=event)
 
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         # Caller's own (telegram) session is shown; the cross-origin (discord)
         # session is NOT leaked even with `all`.
@@ -690,7 +739,7 @@ class TestHandleSessionsCommand:
         """`/sessions search <query>` matches titles beyond the recent-10 list
         and orders by activity, keeping the caller's own scope."""
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/sessions search an94")
+        event = _make_event(text="/resume search an94")
         lane_key = _session_key_for_event(event)
         # Bury the target under newer sessions so a plain listing misses it.
         seed_session(
@@ -707,7 +756,7 @@ class TestHandleSessionsCommand:
             db.sessions.set_title(sid, f"Filler {i}")
 
         runner = _make_runner(session_db=db, event=event)
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         assert "AN-94 Prestige Barrel Build #2" in result
         assert "target_an94" in result
@@ -720,7 +769,7 @@ class TestHandleSessionsCommand:
         """Search results honor the same owner-scoping guard as listing —
         a matching title owned by a different user/chat must not surface."""
         db = _storage_handle(tmp_path)
-        event = _make_event(text="/sessions search an94")
+        event = _make_event(text="/resume search an94")
         lane_key = _session_key_for_event(event)
         seed_session(
             db, "mine", "telegram", session_key=lane_key,
@@ -735,7 +784,7 @@ class TestHandleSessionsCommand:
         db.sessions.set_title("theirs", "AN-94 someone else's secret")
 
         runner = _make_runner(session_db=db, event=event)
-        result = await runner._handle_sessions_command(event)
+        result = await runner._handle_resume_command(event)
 
         assert "AN-94 mine" in result
         assert "theirs" not in result
@@ -797,19 +846,19 @@ class TestHandleSessionsCommand:
         tg_db.close()
 
     @pytest.mark.asyncio
-    async def test_gateway_dispatches_sessions_command(self, tmp_path):
+    async def test_gateway_dispatches_resume_listing(self, tmp_path):
         db = _storage_handle(tmp_path)
         seed_session(db, "tg_session", "telegram", user_id="12345", chat_id="67890")
         db.sessions.set_title("tg_session", "Telegram Work")
 
-        event = _make_event(text="/sessions")
+        event = _make_event(text="/resume")
         runner = _make_runner(session_db=db, event=event)
-        runner._handle_sessions_command = AsyncMock(return_value="sessions output")
+        runner._handle_resume_command = AsyncMock(return_value="sessions output")
 
         result = await runner._handle_message(event)
 
         assert result == "sessions output"
-        runner._handle_sessions_command.assert_awaited_once_with(event)
+        runner._handle_resume_command.assert_awaited_once_with(event)
         db.close()
 
 

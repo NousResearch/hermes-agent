@@ -15,6 +15,7 @@ import shutil
 import sys
 import uuid
 
+from pm.filesystem import long_root
 from pm.package import InstallError
 
 
@@ -111,7 +112,7 @@ def stage_manager_runtime(
         _write(destination / "pm-runtime.json", {})
         return executable
     except BaseException:
-        shutil.rmtree(destination, ignore_errors=True)
+        shutil.rmtree(long_root(destination), ignore_errors=True)
         raise
 
 
@@ -217,7 +218,8 @@ def ensure_environment(
 
 def ensure_project_environment(
     name: str, project: Path, *, extras: Sequence[str] = (), groups: Sequence[str] = (),
-    root: Path | None = None, explicit: bool = False, timeout: int = 1800,
+    root: Path | None = None, env: Mapping[str, str] | None = None,
+    explicit: bool = False, timeout: int = 1800,
 ) -> Path:
     """Make an isolated environment of a project's LOCKED dependencies current.
 
@@ -238,7 +240,7 @@ def ensure_project_environment(
 
     def build(generation: Path, base_python: Path) -> Path:
         return build_environment(source=project, out=generation / "venv", python=base_python,
-                                 extras=extras, groups=groups, no_install_project=True,
+                                 env=env, extras=extras, groups=groups, no_install_project=True,
                                  frozen=True, explicit=explicit, timeout=timeout)
 
     return _ensure_generation(name, root, {"manifests": manifests, "extras": extras, "groups": groups},
@@ -315,7 +317,7 @@ def _ensure_generation(
             _write(root / "active.json", {"generation": generation.name,
                                            "inputs": identity(base_python), **record})
         except BaseException:
-            shutil.rmtree(generation, ignore_errors=True)
+            shutil.rmtree(long_root(generation), ignore_errors=True)
             raise
     return python
 

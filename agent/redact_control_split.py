@@ -12,7 +12,7 @@ from bisect import bisect_left
 # ``ghp_abc\n123``) and escape the contiguous prefix regexes.
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f\u200b-\u200f\u2028-\u202f\u2060\ufeff]")
 
-# A complete escape sequence, in the tools/ansi_strip.py shapes: 7-/8-bit CSI, nF (``ESC ( B`` from
+# A complete escape sequence, in the utils/text.py shapes: 7-/8-bit CSI, nF (``ESC ( B`` from
 # ``tput sgr0``), SS2/SS3 + one char (``ESC O A``), and the cursor escapes ``ESC 7/8/=/>/M``.
 # Deleting only the ESC byte leaves ``[32m`` / ``(B`` glued to the token head and its last letter
 # defeats the prefix lookbehind, so the whole sequence must go (#81012). Matched only AT an

@@ -120,9 +120,11 @@ and it works on headless servers with no desktop browser at all.
 
 1. `browser.executable_path`, when set.
 2. The Chromium (Chrome for Testing) installed by Hermes's package manager — the
-   installers and `hermes update` install it by default. The macOS desktop app
-   does not ship it: the first browser use downloads it (about 195 MB) into
-   `~/.hermes/tools`.
+   source installers and `hermes update` install it by default. The desktop app
+   bundles (macOS, Windows, and Linux) do not ship it: the first browser use
+   downloads it (about 200 MB, gated by `security.allow_lazy_installs`) into
+   Hermes's writable tools store (`~/.hermes/tools` on macOS/Linux,
+   `%LOCALAPPDATA%\hermes\tools` on Windows).
 3. `/etc/hermes/chromium-executable-path` in the official Docker image.
 4. A system `chromium` / `chromium-browser` on `PATH` (Android/Termux, and
    platforms the package manager has no Chromium build for).
@@ -369,6 +371,12 @@ you instead of acting as if it were signed in. That happens when:
   channel), or the pinned profile doesn't exist.
 - **The cookie database is unreadable or corrupt**: the message names it and the
   SQLite error.
+- **Your browser deletes the copied cookies when it starts on the copy**: it can't
+  decrypt them because the copy's encryption key differs from your own profile's
+  (Chrome's app-bound cookie encryption on Windows does this). Hermes checks the
+  started copy's cookie jar against the snapshot, stops a copy that lost them and
+  says so. To browse signed in there, start your browser with a debugging port and
+  attach it with `/browser connect`.
 
 On macOS and Linux a running Chrome holds `Login Data`, `Login Data For Account`
 and `Web Data` (saved passwords and autofill) with a write lock, but `Cookies`
@@ -532,11 +540,11 @@ See the MCP guide for the practical setup:
 
 - [Use MCP with Hermes](../../guides/use-mcp-with-hermes.md#wsl2-bridge-hermes-in-wsl-to-windows-chrome)
 
-## Bot Desktop screen
+## Agent Screen {#bot-desktop-screen}
 
-On a gateway with the [Bot Desktop screen](bot-screen.md) running, the bot's
+On a machine with the [Agent Screen](bot-screen.md) running, the agent's
 browser and the dock's **Browser** icon are the same headed Chromium with one
-persistent profile per bot, so you can take over, sign in to a site, and hand
+persistent browser profile per agent, so you can take over, sign in to a site, and hand
 the session back to the agent. See that page for the profile location and how
 `browser.executable_path` / `browser.user_data_dir` apply there.
 
@@ -624,10 +632,10 @@ hermes tools disable browser --platform telegram  # one gateway platform
 
 Camofox moved to a plugin: `hermes plugins install camofox`. Existing Camofox
 setups (`CAMOFOX_URL` set, or `browser.cloud_provider: camofox`) are migrated automatically on
-update: the plugin is installed and the core `browser` toolset is turned off in that profile. A
-profile that had disabled `browser` everywhere (`agent.disabled_toolsets`) gets `camofox` disabled
+update: the plugin is installed and the core `browser` toolset is turned off in that agent. An
+agent that had disabled `browser` everywhere (`agent.disabled_toolsets`) gets `camofox` disabled
 too, so browsing stays off.
-A `browser.camofox` block with no `CAMOFOX_URL` is not a Camofox setup. A profile that sets up the
+A `browser.camofox` block with no `CAMOFOX_URL` is not a Camofox setup. An agent that sets up the
 plugin after the update keeps `browser_exec` alongside it.
 
 ## Practical examples

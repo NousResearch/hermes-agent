@@ -270,12 +270,15 @@ fi
 # shared module analysis cache, which CI warms before the tests (tests-os.yml).
 # Without it a test's powershell.exe child falls back to a cold per-user cache
 # and re-analyses every installed module (~22s per launch on arm64 runners).
+# Git for Windows' bash may expose these names uppercased (COMSPEC, PROGRAMFILES),
+# so both spellings are listed; without ComSpec PowerShell's cmd.exe launches fail.
+# windows-deps.ps1 (PM's ARM64 build tools) also resolves vcpkg under SYSTEMDRIVE.
 # These are location variables, not
 # credentials, so forwarding them keeps the isolation intent intact. Each is
 # only forwarded when actually set, so POSIX runs are byte-for-byte unchanged.
 WIN_ENV=()
-for _win_var in USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA SYSTEMROOT TEMP TMP \
-    ComSpec PATHEXT PROGRAMFILES ProgramFiles PROGRAMDATA ProgramData PSModuleAnalysisCachePath; do
+for _win_var in USERPROFILE HOMEDRIVE HOMEPATH LOCALAPPDATA APPDATA SYSTEMROOT SYSTEMDRIVE TEMP TMP \
+    ComSpec COMSPEC PATHEXT PROGRAMFILES ProgramFiles PROGRAMDATA ProgramData PSModuleAnalysisCachePath; do
   if [ -n "${!_win_var:-}" ]; then
     WIN_ENV+=("$_win_var=${!_win_var}")
   fi
@@ -297,8 +300,11 @@ for _tool_var in INCLUDE LIB LIBPATH VSINSTALLDIR VCINSTALLDIR VCToolsInstallDir
 done
 # setuptools locates the compiler through vswhere under "%ProgramFiles(x86)%\Microsoft Visual
 # Studio\Installer"; without that variable a primed INCLUDE/LIB still reads as "Visual C++ 14.0
-# or greater is required". The parenthesised name cannot be read with ${!var}.
-_pf86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -n1)"
+# or greater is required". The parenthesised name cannot be read with ${!var}, and Git for
+# Windows' bash may expose it uppercased (PROGRAMFILES(X86)), so match the name case-insensitively
+# like Windows does. Without it windows-deps.ps1 cannot find vswhere and tries to install Visual
+# Studio instead.
+_pf86="$(awk 'BEGIN { for (name in ENVIRON) if (tolower(name) == "programfiles(x86)") { print ENVIRON[name]; exit } }')"
 [ -z "$_pf86" ] || WIN_ENV+=("ProgramFiles(x86)=$_pf86")
 
 # ── Test-runner knobs (computed before we drop env) ────────────────────────
@@ -331,7 +337,7 @@ _pf86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -n1)"
 #     leg red), HERMES_E2E_GIT_OBJECTS names an extra object store for its
 #     smart-HTTP origin, HERMES_E2E_KEEP_ROOT keeps its sandbox roots.
 #   * HERMES_TEST_SSH_HOST / _USER / _PORT / _KEY and HERMES_TEST_DOCKER_IMAGE
-#     arm the real-backend tests (tests/tools/test_ssh_environment.py,
+#     arm the real-backend tests (tests/terminal_backends/test_ssh_environment.py,
 #     tests/tools/test_docker_backend_real.py); remote-backends.yml points them at
 #     a throwaway sshd container and a small public image. The key is a
 #     per-run throwaway, never a credential.
@@ -347,6 +353,7 @@ _pf86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -n1)"
 TEST_ENV=()
 for _test_var in HERMES_TEST_IMAGE HERMES_TEST_WORKERS HERMES_TEST_PATHS \
   HERMES_TEST_FILE_TIMEOUT HERMES_TEST_FILE_RETRIES HERMES_TEST_SLICE HERMES_TEST_FORKSERVER \
+  HERMES_TEST_POOLED HERMES_TEST_BATCH_SIZE HERMES_TEST_SHUFFLE HERMES_TEST_POOLED_STRICT \
   SSL_CERT_FILE SSL_CERT_DIR HERMES_GATEWAY_LOCK_DIR HERMES_E2E_REQUIRE_TUI CI GITHUB_ACTIONS \
   HERMES_E2E_WINDOWS_INSTALL HERMES_E2E_MACHINE_ROOT HERMES_E2E_PROFILES_ROOT HERMES_E2E_ARTIFACTS \
   HERMES_E2E_STRICT_ACCEPTANCE HERMES_E2E_UPGRADE_BASE HERMES_E2E_N1_REF \
@@ -372,9 +379,12 @@ cd "$REPO_ROOT"
 # Each test file runs in its own subprocess via run_tests_parallel.py.
 # Pre-building the bytecode cache once here (instead of each subprocess
 # compiling on first import) avoids redundant work across ~2000 processes.
-# Uses git to list tracked .py files (skips venv, node_modules, etc).
+# Uses git to list tracked .py files (skips venv, node_modules, etc); which
+# ones and why a pool reading stdin: scripts/run_tests/precompile.py.
+# A failure only costs speed (children compile on import), so it warns.
 echo "▶ pre-compiling bytecode cache"
-"$PYTHON" -m compileall -q -j 0 -- $(git ls-files '*.py') >/dev/null 2>&1 || true
+git ls-files -z '*.py' | "$PYTHON" scripts/run_tests/precompile.py \
+  || echo "⚠ pre-compiling failed (exit $?); each test process compiles on import instead" >&2
 
 echo "▶ launching test runner"
 exec env -i \

@@ -91,6 +91,9 @@ class _Miss(str):
         miss.code = code
         return miss
 
+    def __getnewargs_ex__(self):  # copy/pickle rebuild via __new__, which needs the code
+        return (self.code, str(self)), {}
+
 
 def _record(event: str, **dims: Any) -> None:
     """Count one event in opt-in shared metrics (a no-op when off; never raises)."""
@@ -559,4 +562,8 @@ def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) ->
     """Turn-loop hook; a no-op unless ``compression.prepare_ahead`` gave the compressor state."""
     compressor = getattr(agent, "context_compressor", None)
     state = getattr(compressor, "prepared_compaction", None)
-    return state.maybe_prepare(agent, compressor, messages, origin) if state is not None else None
+    if state is None:
+        return None
+    if callable(adopt := getattr(compressor, "adopt_main_credential", None)):
+        adopt(agent)  # the worker copy summarizes with the key the agent sends now (#138469)
+    return state.maybe_prepare(agent, compressor, messages, origin)

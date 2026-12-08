@@ -569,7 +569,7 @@ mcp_servers:
 - 确保服务器响应 `tools/list` RPC 方法
 - 检查该服务器下的 `tools.include`、`tools.exclude`、`tools.resources`、`tools.prompts` 或 `enabled` 设置
 - 请注意，资源/prompt 工具仅在会话实际支持相应能力时才会注册
-- 更改配置后使用 `/reload-mcp`
+- 更改配置后使用 `/reload mcp`
 
 ```bash
 # 验证 MCP 服务器已配置
@@ -599,27 +599,27 @@ hermes chat
 
 ---
 
-## Profiles（配置文件）
+## 智能体 {#profiles配置文件}
 
-### Profiles 与直接设置 HERMES_HOME 有何不同？
+### 智能体与直接设置 HERMES_HOME 有何不同？ {#profiles-与直接设置-hermes_home-有何不同}
 
-Profiles 是构建在 `HERMES_HOME` 之上的托管层。您*可以*在每次命令前手动设置 `HERMES_HOME=/some/path`，但 profiles 会为您处理所有底层工作：创建目录结构、生成 shell 别名（`hermes-work`）、在 `~/.hermes/active_profile` 中跟踪活动 profile，以及自动跨所有 profiles 同步技能更新。它们还与 tab 补全集成，让您无需记忆路径。
+智能体是构建在 `HERMES_HOME` 之上的托管层。您*可以*在每次命令前手动设置 `HERMES_HOME=/some/path`，但智能体会为您处理所有底层工作：创建目录结构、生成 shell 别名（`hermes-work`）、在 `~/.hermes/active_profile` 中跟踪活动智能体，以及自动跨所有智能体同步技能更新。它们还与 tab 补全集成，让您无需记忆路径。
 
-### 两个 profiles 可以共享同一个 bot token 吗？
+### 两个智能体可以共享同一个 bot token 吗？ {#两个-profiles-可以共享同一个-bot-token-吗}
 
-不可以。每个消息平台（Telegram、Discord 等）都需要对 bot token 的独占访问权。如果两个 profiles 同时尝试使用同一个 token，第二个网关将无法连接。请为每个 profile 创建单独的 bot — 对于 Telegram，请与 [@BotFather](https://t.me/BotFather) 对话以创建额外的 bot。
+不可以。每个消息平台（Telegram、Discord 等）都需要对 bot token 的独占访问权。如果两个智能体同时尝试使用同一个 token，第二个网关将无法连接。请为每个智能体创建单独的 bot — 对于 Telegram，请与 [@BotFather](https://t.me/BotFather) 对话以创建额外的 bot。
 
-### Profiles 共享记忆或会话吗？
+### 智能体共享记忆或会话吗？ {#profiles-共享记忆或会话吗}
 
-不共享。每个 profile 都有自己独立的记忆存储、会话数据库和技能目录，完全隔离。如果您想用现有的记忆和会话创建新 profile，请使用 `hermes profile create newname --clone-all` 从当前 profile 复制所有内容，或添加 `--clone-from <profile>` 从指定源 profile 复制。
+不共享。每个智能体都有自己独立的记忆存储、会话数据库和技能目录，完全隔离。如果您想用现有的记忆和会话创建新智能体，请使用 `hermes profile create newname --clone-all` 从当前智能体复制所有内容，或添加 `--clone-from <profile>` 从指定源智能体复制。
 
 ### 运行 `hermes update` 时会发生什么？
 
-`hermes update` 拉取最新代码并重新安装依赖项**一次**（不是每个 profile 各一次）。然后自动将更新的技能同步到所有 profiles。您只需运行一次 `hermes update` — 它覆盖机器上的每个 profile。
+`hermes update` 拉取最新代码并重新安装依赖项**一次**（不是每个智能体各一次）。然后自动将更新的技能同步到所有智能体。您只需运行一次 `hermes update` — 它覆盖机器上的每个智能体。
 
-### 可以运行多少个 profiles？
+### 可以运行多少个智能体？ {#可以运行多少个-profiles}
 
-没有硬性限制。每个 profile 只是 `~/.hermes/profiles/` 下的一个目录。实际限制取决于您的磁盘空间以及系统能处理多少个并发网关（每个网关是一个轻量级 Python 进程）。运行数十个 profiles 完全没问题；每个空闲的 profile 不占用任何资源。
+没有硬性限制。每个智能体只是 `~/.hermes/profiles/` 下的一个目录。实际限制取决于您的磁盘空间以及系统能处理多少个并发网关（每个网关是一个轻量级 Python 进程）。运行数十个智能体完全没问题；每个空闲的智能体不占用任何资源。
 
 ---
 
@@ -655,19 +655,19 @@ delegation:
 
 **场景：** 在 OpenClaw 中，您可以将多个独立智能体绑定到特定的 WhatsApp 聊天 — 一个用于家庭购物清单群组，另一个用于您的私聊。Hermes 能做到吗？
 
-**当前限制：** Hermes 的每个 profile 都需要自己的 WhatsApp 号码/会话。您无法将多个 profiles 绑定到同一个 WhatsApp 号码上的不同聊天 — WhatsApp bridge（Baileys）每个号码使用一个已认证的会话。
+**当前限制：** Hermes 的每个智能体都需要自己的 WhatsApp 号码/会话。您无法将多个智能体绑定到同一个 WhatsApp 号码上的不同聊天 — WhatsApp bridge（Baileys）每个号码使用一个已认证的会话。
 
 **变通方案：**
 
-1. **使用单个 profile 配合人格切换。** 创建不同的 `AGENTS.md` 上下文文件或使用 `/personality` 命令按聊天更改行为。智能体能感知当前所在的聊天并进行适应。
+1. **使用单个智能体配合人格切换。** 创建不同的 `AGENTS.md` 上下文文件或使用 `/personality` 命令按聊天更改行为。智能体能感知当前所在的聊天并进行适应。
 
 2. **使用 cron 作业处理专项任务。** 对于购物清单跟踪器，设置一个监控特定聊天并管理清单的 cron 作业 — 无需单独的智能体。
 
-3. **使用独立号码。** 如果您需要真正独立的智能体，将每个 profile 与其自己的 WhatsApp 号码配对。Google Voice 等服务提供的虚拟号码可用于此目的。
+3. **使用独立号码。** 如果您需要真正独立的智能体，将每个智能体与其自己的 WhatsApp 号码配对。Google Voice 等服务提供的虚拟号码可用于此目的。
 
-4. **改用 Telegram 或 Discord。** 这些平台更自然地支持按聊天绑定 — 每个 Telegram 群组或 Discord 频道获得自己的会话，您可以在同一账户上运行多个 bot token（每个 profile 一个）。
+4. **改用 Telegram 或 Discord。** 这些平台更自然地支持按聊天绑定 — 每个 Telegram 群组或 Discord 频道获得自己的会话，您可以在同一账户上运行多个 bot token（每个智能体一个）。
 
-详情请参阅 [Profiles](../user-guide/profiles.md) 和 [WhatsApp 设置](../user-guide/messaging/whatsapp.md)。
+详情请参阅 [智能体](../user-guide/profiles.md) 和 [WhatsApp 设置](../user-guide/messaging/whatsapp.md)。
 
 ### 控制 Telegram 中显示的内容（隐藏日志和推理过程）
 
@@ -743,7 +743,7 @@ skills:
    hermes backup
    ```
    归档保存到 `~/hermes-backup-<timestamp>.zip`。
-   完整备份涵盖 Hermes 数据根目录中的配置、凭据、记忆、技能、会话和 profiles。
+   完整备份涵盖 Hermes 数据根目录中的配置、凭据、记忆、技能、会话和智能体。
    它不是应用程序或运行时的完整镜像。
 
 3. 将 zip 文件复制到新机器并导入：
@@ -757,9 +757,9 @@ skills:
 
 4. 在新机器上运行 `hermes setup` 以验证 API key 和提供商配置是否正常工作。
 
-### 将单个 profile 迁移到另一台机器
+### 将单个智能体迁移到另一台机器 {#将单个-profile-迁移到另一台机器}
 
-**场景：** 您想迁移或共享某个特定 profile，而非整个安装。
+**场景：** 您想迁移或共享某个特定智能体，而非整个安装。
 
 ```bash
 # 在源机器上
@@ -769,15 +769,15 @@ hermes profile export work ./work-backup.tar.gz
 hermes profile import ./work-backup.tar.gz work
 ```
 
-导入的 profile 将包含导出时的所有配置、记忆、会话和技能。如果新机器的设置不同，您可能需要更新路径或重新向提供商进行身份验证。
+导入的智能体将包含导出时的所有配置、记忆、会话和技能。如果新机器的设置不同，您可能需要更新路径或重新向提供商进行身份验证。
 
 ### `hermes backup` 与 `hermes profile export` 的对比 {#hermes-backup-vs-hermes-profile-export}
 
 | 功能 | `hermes backup` | `hermes profile export` |
 | :--- | :--- | :--- |
-| **使用场景** | **整机迁移** | **移植/共享特定 profile** |
-| **范围** | Hermes 数据根目录，下列排除项除外 | 单个 profile 目录 |
-| **包含内容** | 所有 profiles、全局配置、API key、会话 | 单个 profile：SOUL.md、记忆、会话、技能 |
+| **使用场景** | **整机迁移** | **移植/共享特定智能体** |
+| **范围** | Hermes 数据根目录，下列排除项除外 | 单个智能体目录 |
+| **包含内容** | 所有智能体、全局配置、API key、会话 | 单个智能体：SOUL.md、记忆、会话、技能 |
 | **凭据** | **包含**（`.env` 和 `auth.json`） | **排除**（为安全共享而剥离） |
 | **格式** | `.zip` | `.tar.gz` |
 

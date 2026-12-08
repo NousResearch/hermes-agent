@@ -1,6 +1,6 @@
 """Anthropic Messages API transport: conversion via agent/anthropic_adapter.py, normalization here."""
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Collection, Dict, List, Optional
 
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
@@ -9,17 +9,23 @@ _MCP_PREFIX = "mcp__"
 _THINKING_TYPES = ("thinking", "redacted_thinking")
 
 
-def registered_tool_name(name: str, *, strip_tool_prefix: bool) -> str:
+def registered_tool_name(name: str, *, strip_tool_prefix: bool, offered: Collection[str] = ()) -> str:
     """Reverse the OAuth-wire ``mcp__`` prefix back to the registered tool name.
     Two originals map onto one wire name (``read_file`` / ``mcp_linear_get_issue``), so
-    resolve by registry lookup, never rewriting a name that already resolves natively.
-    OAuth wire aliases are checked LAST so a real tool under the wire name still wins."""
+    resolve against the names actually offered before consulting the registry. A registered
+    name can be withheld by check_fn while remaining discoverable through get_entry; it must
+    not shadow a different offered tool that shares the wire name. Registry fallback keeps
+    native precedence when no offered candidate matches. OAuth wire aliases are checked LAST."""
     if not strip_tool_prefix or not name.startswith(_MCP_PREFIX):
         return name
     from agent.anthropic_adapter import _OAUTH_TOOL_NAME_REVERSE_ALIASES
     from tools.registry import registry as _tool_registry
     bare = name[len(_MCP_PREFIX):]
-    for candidate in (name, "mcp_" + bare, bare):
+    candidates = (name, "mcp_" + bare, bare)
+    for candidate in candidates:
+        if candidate in offered:
+            return candidate
+    for candidate in candidates:
         if _tool_registry.get_entry(candidate):
             return candidate
     return _OAUTH_TOOL_NAME_REVERSE_ALIASES.get(bare, name)
@@ -69,6 +75,7 @@ class AnthropicTransport(ProviderTransport):
         import json
         from agent.anthropic_message_convert import _sanitize_replay_block, _to_plain_data
         strip_tool_prefix = kwargs.get("strip_tool_prefix", False)
+        offered_tool_names = kwargs.get("tool_names") or ()
         text_parts, reasoning_parts, reasoning_details, tool_calls = [], [], [], []
         # Anthropic signs each thinking block against the blocks PRECEDING it; when thinking
         # interleaves with tool_use the parallel lists lose that order and replay -> HTTP 400.
@@ -88,7 +95,7 @@ class AnthropicTransport(ProviderTransport):
                 if isinstance(detail, dict):
                     reasoning_details.append(detail)
             elif block.type == "tool_use":
-                name = registered_tool_name(block.name, strip_tool_prefix=strip_tool_prefix)
+                name = registered_tool_name(block.name, strip_tool_prefix=strip_tool_prefix, offered=offered_tool_names)
                 tool_calls.append(ToolCall(id=block.id, name=name, arguments=json.dumps(block.input)))
         provider_data = {"reasoning_details": reasoning_details} if reasoning_details else {}
         stop_details = _to_plain_data(getattr(response, "stop_details", None))

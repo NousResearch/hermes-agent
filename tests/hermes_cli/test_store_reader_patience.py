@@ -18,7 +18,7 @@ from hermes_cli.observability import shared_metrics_snapshot
 from persistence import StoreContention
 from persistence_assembly import open_persistence, open_store_admin, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tools import tool_result_storage
+from tools import results as tool_result_storage
 
 
 @pytest.fixture

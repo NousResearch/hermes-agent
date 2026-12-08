@@ -7,7 +7,7 @@ import json
 import os
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import hermes_yaml as yaml
 from fastapi import Depends, FastAPI, HTTPException, Request, WebSocket, WebSocketException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
@@ -127,6 +127,13 @@ def _bundle_unavailable(request: Request, message: str, status_code: int) -> Res
     return HTMLResponse(html, status_code=status_code, headers=page_headers(request, html, _NO_STORE))
 
 
+def _should_mount_headless(application: FastAPI) -> bool:
+    """Headless mode applies to ``hermes serve``, never to the gateway's Webapp surface (#158262)."""
+    if getattr(application.state, "ui_surface", None) == "webapp":
+        return False
+    return os.environ.get("HERMES_SERVE_HEADLESS") == "1"
+
+
 def mount_spa(application: FastAPI):
     """Mount the built SPA; unmatched paths fall back to index.html for client-side routing.
 
@@ -145,11 +152,13 @@ def mount_spa(application: FastAPI):
     from hermes_cli.web_server import WEB_DIST, _DASHBOARD_EMBEDDED_CHAT_ENABLED
     from hermes_cli.web_deps import _server
     from hermes_cli.web_server_surface import policy
-    from hermes_cli.web_server_static_assets import is_static_asset_path, public_font_file
+    from hermes_cli.web_server_static_assets import (
+        NO_STORE_STATIC_FILES, is_static_asset_path, public_font_file,
+    )
 
     # `hermes serve` is the headless backend: it must NEVER serve the browser SPA, even if a
     # dist is lying around, so only the JSON-RPC/WS/API surface is reachable.
-    if os.environ.get("HERMES_SERVE_HEADLESS") == "1":
+    if _should_mount_headless(application):
 
         @application.get("/{full_path:path}")
         async def no_frontend(full_path: str):
@@ -314,7 +323,8 @@ def mount_spa(application: FastAPI):
             and file_path.exists()
             and file_path.is_file()
         ):
-            return FileResponse(file_path)
+            headers = _NO_STORE if full_path in NO_STORE_STATIC_FILES else None
+            return FileResponse(file_path, headers=headers)
         if is_static_asset_path(full_path):
             font = public_font_file(dist, WEB_DIST, full_path)
             if font is not None:
@@ -360,7 +370,7 @@ def _parse_theme_layer(value: Any, default_hex: str, default_alpha: float = 1.0)
 
 
 _THEME_DEFAULT_TYPOGRAPHY: dict[str, str] = {
-    "fontSans": 'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
+    "fontSans": '"Mona Sans", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif',
     "fontMono": 'ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace',
     "baseSize": "15px",
     "lineHeight": "1.55",
@@ -464,7 +474,7 @@ def _normalise_theme_definition(data: dict[str, Any]) -> Optional[dict[str, Any]
         assets_out["custom"] = custom_assets
 
     custom_css_val = data.get("customCSS")
-    custom_css = custom_css_val[:_THEME_CUSTOM_CSS_MAX] if _nonempty_str(custom_css_val) else None
+    custom_css = custom_css_val[:_THEME_CUSTOM_CSS_MAX] if isinstance(custom_css_val, str) and _nonempty_str(custom_css_val) else None
 
     component_styles: dict[str, dict[str, str]] = {}
     for bucket, props in _dict_field(data, "componentStyles").items():
@@ -635,12 +645,136 @@ def _dashboard_plugin_entry(data: dict[str, Any], name: str, dashboard_dir: Path
     }
 
 
+def _installed_plugin_dirs(root: Path, prefix: str = "") -> list[tuple[Path, str]]:
+    """``(directory, key)`` of every plugin installed under one plugins root, keyed as the plugin
+    loader keys it: flat ``<name>``, or ``<category>/<name>`` one level into a manifest-less dir."""
+    from hermes_cli.plugin_identity import is_skipped_plugin_dir
+    found: list[tuple[Path, str]] = []
+    try:
+        children = sorted(p for p in root.iterdir() if p.is_dir() and not is_skipped_plugin_dir(p.name))
+    except OSError:
+        return found
+    markers = ("plugin.yaml", "plugin.yml", "plugin.json", "dashboard/manifest.json")
+    for child in children:
+        key = f"{prefix}/{child.name}" if prefix else child.name
+        try:
+            is_plugin = any((child / marker).exists() for marker in markers)
+        except OSError:  # an unsearchable directory is no installed plugin anyone could enable
+            continue
+        if is_plugin:
+            found.append((child, key))
+        elif not prefix:
+            found.extend(_installed_plugin_dirs(child, key))
+    return found
+
+
+class _PluginNameOwners:
+    """Which installed plugin directories answer to a name (directory, key or ``plugin.yaml`` name)
+    across the scanned ``(root, source)`` pairs, read lazily from the manifests: no plugin code runs."""
+
+    def __init__(self, roots: list[tuple[Path, str]]) -> None:
+        self._roots, self._owners = roots, None
+
+    def others(self, name: str, plugin_dir: Path, source: str) -> list[Path]:
+        """Directories of other installed plugins that answer to ``name``, for the dashboard plugin at
+        ``plugin_dir`` (key ``plugin_dir.name`` in a ``source`` root). The same key with a bundled copy on
+        either side is the same plugin (the documented override of a bundled plugin); any other
+        directory is another plugin, even one with the same leaf name (a profile's own ``plugins/foo``
+        and the root's, a flat ``foo`` and a categorized ``memory/foo``)."""
+        from pm.plugins_state import plugin_spellings
+        if self._owners is None:
+            self._owners = {}
+            for root, root_source in self._roots:
+                for directory, key in _installed_plugin_dirs(root):
+                    for spelling in plugin_spellings(directory, key) | _portable_plugin_name(directory, key):
+                        self._owners.setdefault(spelling, []).append((directory, key, root_source))
+        entries = self._owners.get(name, [])
+        same = {d for d, key, owner_source in entries if d == plugin_dir
+                or (key == plugin_dir.name and "bundled" in (source, owner_source))}
+        return [d for d, _key, _source in entries if d not in same]
+
+
+def _portable_plugin_name(plugin_dir: Path, key: str) -> set:
+    """The ``plugin.json`` name the loader keys a flat portable plugin by (none beside a ``plugin.yaml``)."""
+    from hermes_cli.agent_plugins import read_agent_plugin_manifest
+    try:
+        if "/" in key or (plugin_dir / "plugin.yaml").exists() or (plugin_dir / "plugin.yml").exists() \
+                or not (plugin_dir / "plugin.json").exists():
+            return set()
+        name = read_agent_plugin_manifest(plugin_dir)[0].get("name")
+    except (OSError, ValueError, RecursionError):  # a plugin.json the loader cannot read names no plugin
+        return set()
+    return {name} if isinstance(name, str) and name else set()
+
+
+def _dashboard_name(plugin_dir: Path) -> Any:
+    """The name ``plugin_dir``'s dashboard manifest gives it, None without a readable one."""
+    try:
+        data = json.loads((plugin_dir / "dashboard" / "manifest.json").read_text(encoding="utf-8-sig"))
+        return data.get("name", plugin_dir.name)
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def _dashboard_stamp(plugin_dir: Path) -> tuple:
+    """Size and change time of the files a discovered entry was read from, to notice an update."""
+    def stamp(path: Path) -> Optional[tuple]:
+        try:
+            status = path.stat()
+        except OSError:
+            return None
+        return status.st_mtime_ns, status.st_size
+    return tuple(stamp(plugin_dir / part) for part in ("dashboard/manifest.json", "plugin.yaml", "plugin.yml"))
+
+
+def _dashboard_name_taken(name: Any, plugin_dir: Path, source: str, spellings: frozenset, owned: frozenset,
+                          owners: _PluginNameOwners) -> bool:
+    """Whether ``name`` (from the plugin's dashboard/manifest.json) is another installed plugin's: then
+    this entry is not registered, so it neither borrows that plugin's enable state nor hides its tab.
+    ``owned`` are the names only this plugin answers to. A name it declares itself but shares (the same
+    ``plugin.yaml`` name in two directories) is taken only when another of those plugins has a dashboard of
+    that name; with no such tab this one keeps its own, turned on by its directory name."""
+    if name in owned or not isinstance(name, str):
+        return False
+    others = owners.others(name, plugin_dir, source)
+    if name in spellings:
+        # A copy in another user root (same directory) is ranked by scan order, as before.
+        others = [d for d in others if _dashboard_name(d) == name and d.name != plugin_dir.name]
+    if others:
+        _log.warning(
+            "Dashboard plugin at %s is not registered: its dashboard name '%s' is the name of the plugin "
+            "installed at %s; change name in %s/dashboard/manifest.json to this plugin's own name (until then "
+            "its dashboard tab, files and backend are not shown)",
+            plugin_dir, name, others[0], plugin_dir,
+        )
+    return bool(others)
+
+
+def _own_spellings(plugin_dir: Path, source: str, spellings: set, owners: _PluginNameOwners) -> frozenset:
+    """The names that may turn this plugin on: its directory name, and each other spelling (its ``plugin.yaml``
+    name) that no other installed plugin answers to. The loader gives such a name to the other plugin
+    (``resolve_manifest_winners`` skips the other directory), so it must not grant this one consent either; every
+    declared spelling still counts for ``plugins.disabled``."""
+    return frozenset(s for s in spellings if s == plugin_dir.name or not owners.others(s, plugin_dir, source))
+
+
 def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
     """Scan ``<plugins root>/*/dashboard/manifest.json`` across user, bundled and (opt-in)
-    project plugin sources — same three sources as ``hermes_cli.plugins`` — or ``search_dirs``."""
+    project plugin sources — same three sources as ``hermes_cli.plugins`` — or ``search_dirs``.
+
+    Each entry also records the names the plugin answers to (``_spellings``, every name the plugin
+    loader accepts for it, and ``_owned``, the ones that turn it on: those no other installed plugin
+    answers to, and its dashboard name unless it shares that name as a ``plugin.yaml`` name) so the
+    enable check matches the loader's. A dashboard name that is another installed plugin's name is skipped (see
+    :func:`_dashboard_name_taken`).
+    """
+    from pm.plugins_state import plugin_spellings
     plugins = []
     seen_names: set = set()
-    for plugins_root, source in (_dashboard_plugin_search_dirs() if search_dirs is None else search_dirs):
+    roots = _dashboard_plugin_search_dirs() if search_dirs is None else search_dirs
+    # A project plugin (opt-in, ships with the CWD) may be refused a name but never takes one from a user or bundled one.
+    owners = _PluginNameOwners([(root, source) for root, source in roots if source != "project"])
+    for plugins_root, source in roots:
         try:
             if not plugins_root.is_dir():
                 continue
@@ -658,8 +792,14 @@ def _discover_dashboard_plugins(search_dirs: Optional[list] = None) -> list:
                 name = data.get("name", child.name)
                 if name in seen_names:
                     continue
+                spellings = frozenset(plugin_spellings(child, child.name))
+                owned = _own_spellings(child, source, spellings, owners)
+                if _dashboard_name_taken(name, child, source, spellings, owned, owners):
+                    continue
                 seen_names.add(name)
-                plugins.append(_dashboard_plugin_entry(data, name, child / "dashboard", source))
+                entry = _dashboard_plugin_entry(data, name, child / "dashboard", source)
+                enabled_by = owned if name in spellings else owned | {name}
+                plugins.append({**entry, "_spellings": spellings, "_owned": enabled_by, "_stamp": _dashboard_stamp(child)})
             except OSError as exc:
                 _log.warning("Skipping unreadable dashboard plugin %s: %s", manifest_file, exc)
                 continue
@@ -875,11 +1015,18 @@ def _plugin_api_mount_skip_reason(plugin: dict[str, Any], enabled_set: set, disa
     Python runs (GHSA-mcfc-hp25-cjv7); bundled plugins are trusted but respect an explicit
     disable; project plugins (``./.hermes/plugins/``) ship with the CWD and are
     attacker-controlled when opening a malicious repo — never auto-imported (GHSA-5qr3-c538-wm9j).
+
+    ``plugins.disabled`` matches every name the plugin declares (``_spellings`` from discovery:
+    directory, key, ``plugin.yaml`` name); ``plugins.enabled`` only the ones no other installed plugin
+    answers to, plus its dashboard name unless that is a ``plugin.yaml`` name it shares (``_owned``).
+    ``plugins.disabled`` also matches its dashboard name. A project plugin needs no enable entry, but a disabled one
+    stays off like any other.
     """
     source, plugin_name = plugin.get("source"), plugin.get("name", "")
-    if source in ("user", "bundled") and plugin_name in disabled_set:
+    names = {plugin_name, *plugin.get("_spellings", ())} if source in ("user", "project") else {plugin_name}
+    if source in ("user", "bundled", "project") and names & disabled_set:
         return "explicitly disabled"
-    if source == "user" and plugin_name not in enabled_set:
+    if source == "user" and not set(plugin.get("_owned", (plugin_name,))) & enabled_set:
         return "not in plugins.enabled"
     return None
 
@@ -946,6 +1093,24 @@ async def _plugin_api_request_refused(name: str) -> bool:
     return _plugin_consent_withheld(plugin or {"name": name, "source": "user"})
 
 
+def _webapp_requires_plugin_ticket(ws: WebSocket) -> bool:
+    """True when a non-native plugin WS upgrade on the Webapp surface must present a scoped
+    ``hermes-plugin-ticket.`` subprotocol: every web-origin (browser) dial, any dial carrying a
+    gateway subprotocol ticket, and any query ``?ticket=`` dial unless ``Origin`` is absent in a
+    non-browser ``Sec-Fetch-Site`` shape (absent or ``["none"]``, matching
+    ``cookie_origin_is_allowed``). Non-browser ``?token=`` clients and absent-Origin native
+    clients dialing with unnamed ``/api/auth/ws-ticket`` query tickets fall through to
+    ``_ws_auth_ok``, matching ``/api/ws``."""
+    from hermes_cli.web_server_boundary import _gateway_ws_ticket_from_subprotocol
+    from hermes_cli.web_session_sockets import absent_origin_is_native
+
+    if any(value.strip().lower().startswith(("http://", "https://")) for value in ws.headers.getlist("origin")):
+        return True
+    if _gateway_ws_ticket_from_subprotocol(ws)[1] != "none":
+        return True
+    return "ticket" in ws.query_params and not absent_origin_is_native(ws)
+
+
 class PluginApiWebSocketGate:
     """:func:`_plugin_api_request_refused` for WebSocket upgrades. ``_plugin_api_runtime_gate`` is
     HTTP middleware and never sees one, so a plugin disabled at runtime kept accepting connections
@@ -969,21 +1134,69 @@ class PluginApiWebSocketGate:
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:
+        from hermes_cli.dashboard_auth.native_http import HEADER
+        from hermes_cli.web_server_boundary import _plugin_ws_ticket_from_subprotocol
         from hermes_cli.web_server_chat import _ws_request_is_allowed
         from hermes_cli.web_server_plugin_profiles import plugin_request_scope, refuse_secondary_plugin_socket
         name = _plugin_api_name(scope) if scope["type"] == "websocket" else ""
         if not name:
             await self.app(scope, receive, send)
             return
-        if not _ws_request_is_allowed(WebSocket(scope, receive, send)):
+        ws = WebSocket(scope, receive, send)
+        if not _ws_request_is_allowed(ws):
             await send({"type": "websocket.close", "code": 4403})
             return
+        if HEADER not in ws.headers:
+            if _plugin_ws_ticket_from_subprotocol(ws)[1] != "none":
+                await self._handle_plugin_ticket_ws(scope, receive, send, ws, name)
+                return
+            app_state = getattr(scope.get("app"), "state", None)
+            if getattr(app_state, "ui_surface", None) == "webapp" and _webapp_requires_plugin_ticket(ws):
+                # On the Webapp surface, browser plugin sockets authenticate only via scoped
+                # single-use subprotocol tickets; URL tokens and query/gateway tickets are forbidden.
+                await send({"type": "websocket.close", "code": 4401, "reason": "auth: plugin_ticket_required"})
+                return
         with _native_ws_scope(scope) as admitted, plugin_request_scope(scope):
             if admitted and not await _plugin_api_request_refused(name):
                 if not await refuse_secondary_plugin_socket(scope, receive, send, name):
                     await self.app(scope, receive, send)
                 return
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
+
+    async def _handle_plugin_ticket_ws(self, scope, receive, send, ws: WebSocket, name: str) -> None:
+        from hermes_cli.web_server_plugin_profiles import refuse_secondary_plugin_socket
+        from hermes_cli.web_server_profiles import _config_profile_scope, _hermes_home_scope
+        from hermes_cli.web_session_sockets import (
+            admitted_with,
+            redeem_plugin_ws_ticket,
+            strip_plugin_ticket_scope,
+            track,
+            wrap_plugin_ws_send,
+        )
+        app_state = getattr(scope.get("app"), "state", None)
+        auth_required = bool(getattr(app_state, "auth_required", False))
+        info, close_code, close_reason = redeem_plugin_ws_ticket(ws, name, auth_required=auth_required)
+        if info is None:
+            await send({"type": "websocket.close", "code": close_code, "reason": close_reason})
+            return
+        wrapped_scope = strip_plugin_ticket_scope(scope)
+        state = dict(wrapped_scope.get("state") or {})
+        principal = {"user_id": info.get("user_id"), "provider": info.get("provider")}
+        if info.get("issuer"):
+            principal["issuer"] = info["issuer"]
+        state["plugin_ws_ticket_principal"] = principal
+        wrapped_scope["state"] = state
+        wrapped_send, tracked = wrap_plugin_ws_send(send)
+        if (admitted := admitted_with(info)) is not None:
+            track(tracked, admitted)
+        profile_home = info.get("profile_home")
+        home_ctx = _hermes_home_scope(profile_home) if profile_home else nullcontext()
+        with home_ctx, _config_profile_scope(None):
+            if not await _plugin_api_request_refused(name):
+                if not await refuse_secondary_plugin_socket(wrapped_scope, receive, wrapped_send, name):
+                    await self.app(wrapped_scope, receive, wrapped_send)
+                return
+        await wrapped_send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
 
 
 @contextmanager
@@ -1027,10 +1240,12 @@ async def _plugin_route_secret_scope(conn: HTTPConnection, profile: Optional[str
     from hermes_cli.web_server_plugin_profiles import in_process_router_refused
     from hermes_cli.web_server_profiles import _config_profile_scope, _is_current_profile
     name = _plugin_api_name(conn.scope)
-    with _config_profile_scope(profile):
+    ticket_bound = getattr(conn.state, "plugin_ws_ticket_principal", None) is not None
+    effective_profile = None if ticket_bound else profile
+    with _config_profile_scope(effective_profile):
         # The plugin must not run on a profile that disabled it (#134889), and this router is the
         # launch profile's copy: a secondary profile reaches it only for bundled plugins (PLG-3).
-        if (not _is_current_profile(profile) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
+        if ((ticket_bound or not _is_current_profile(effective_profile)) and await _plugin_api_request_refused(name)) or in_process_router_refused(name):
             if conn.scope["type"] == "websocket":
                 raise WebSocketException(code=status.WS_1008_POLICY_VIOLATION)
             raise HTTPException(status_code=404, detail="Plugin not found")
@@ -1068,16 +1283,31 @@ def _mount_hosted_plugin_api(app, plugin: dict, api_file_name: str) -> None:
 
 def _hosted_plugin_for_request(name: str) -> Optional[tuple]:
     """``(plugin host, dashboard dir, api file)`` for plugin ``name`` in the active profile, or None
-    when that profile has no enabled user copy of it."""
-    from hermes_cli.plugins import get_plugin_manager
+    when that profile has no enabled user copy of it.
+
+    The plugin list is the launch profile's cached discovery (the copy the route was mounted from),
+    rescanned once when it has no user copy of ``name`` or that copy's manifest files changed since
+    the scan (installed again or updated); the enable check reads the requesting profile's lists on
+    every request."""
+    from hermes_cli.plugin_isolation import refuse_moved_plugin_dir, requested_plugin_host
     from hermes_cli.plugins_cmd import _get_disabled_set, _get_enabled_set
-    for plugin in _discover_dashboard_plugins():
-        if plugin.get("name") != name or not plugin.get("_api_file") or plugin.get("source") != "user":
-            continue
-        if _plugin_api_mount_skip_reason(plugin, _get_enabled_set(), _get_disabled_set()):
-            return None
-        return get_plugin_manager()._plugin_host(), str(plugin["_dir"]), str(plugin["_api_file"])
-    return None
+    from hermes_cli.web_server import _get_dashboard_plugins
+
+    def hosted_copy(plugins: list) -> Optional[dict]:
+        return next((p for p in plugins if p.get("name") == name and p.get("_api_file")
+                     and p.get("source") == "user"), None)
+
+    with _launch_profile_scope():
+        plugin = hosted_copy(_get_dashboard_plugins())
+        if plugin is None or plugin.get("_stamp") != _dashboard_stamp(Path(plugin["_dir"]).parent):
+            plugin = hosted_copy(_get_dashboard_plugins(force_rescan=True))
+    if plugin is None or _plugin_api_mount_skip_reason(plugin, _get_enabled_set(), _get_disabled_set()):
+        return None
+    # A profile-local copy was read through the process's own home name. Once that name leads elsewhere (the launch
+    # profile renamed and its old name reused, or repointed while this lookup read through it), it is another
+    # directory's plugin, whichever name the request came through: checked after the lookup's last read.
+    refuse_moved_plugin_dir(plugin["_dir"])
+    return requested_plugin_host(), str(plugin["_dir"]), str(plugin["_api_file"])
 
 
 def _mount_plugin_api_routes():

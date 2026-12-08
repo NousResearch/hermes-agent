@@ -74,6 +74,7 @@ class GatewayDashboardMount:
         self._closed = False
         self._replaced_session_token = None
         self._undo_own_sign_in = None
+        self._web_import_error: str | None = None
 
     @property
     def loaded(self) -> bool:
@@ -151,11 +152,27 @@ class GatewayDashboardMount:
                 return self.web
             if self._closed:
                 raise RuntimeError("gateway API stopped")
+            if self._web_import_error is not None:
+                raise RuntimeError(f"dashboard web module unavailable: {self._web_import_error}")
             import importlib
-            # import_module, not a sys.modules lookup: the module is listed there while another
-            # thread still runs its body. It returns a loaded module at once and waits for one
-            # that is still importing.
-            web = await asyncio.to_thread(importlib.import_module, "hermes_cli.web_server")
+            # The gateway is never the headless ``hermes serve`` backend: clear an inherited flag
+            # before importing ``web_server`` so ``mount_spa()`` never disables the Webapp (#158262).
+            for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+                os.environ.pop(key, None)
+            try:
+                # import_module, not a sys.modules lookup: the module is listed there while another
+                # thread still runs its body. It returns a loaded module at once and waits for one
+                # that is still importing.
+                web = await asyncio.to_thread(importlib.import_module, "hermes_cli.web_server")
+            except (SystemExit, ImportError) as exc:
+                # web_server raises SystemExit when its own deps are missing, and a SystemExit that
+                # escapes an asyncio task re-raises out of the event loop, taking messaging down with
+                # the dashboard. The dashboard is optional: fail it as a RuntimeError (requests get
+                # dashboard_unavailable) and remember why, so each request does not retry the import.
+                reason = str(exc).strip() or repr(exc)
+                self._web_import_error = reason
+                logger.error("Dashboard web module failed to import; gateway keeps running without it: %s", reason)
+                raise RuntimeError(f"dashboard web module unavailable: {reason}") from exc
             if self._closed:  # the listener stopped while the import ran
                 raise RuntimeError("gateway API stopped")
             if getattr(web.app.state, "gateway_runner", None) not in (None, self.runner):
@@ -429,10 +446,63 @@ def _restart_wait_read(runner, scope) -> bool:
     return scope['type'] == 'http' and restart_wait_read(runner, scope.get('method'), scope.get('path'))
 
 
-def _restart_wait_socket_ticket(runner, scope) -> bool:
-    from gateway.drain_control import restart_wait_socket_ticket
-    return scope['type'] == 'http' and restart_wait_socket_ticket(
-        runner, scope.get('method'), scope.get('path'), scope.get('query_string', b'').decode('latin-1'))
+async def _read_bounded_http_body(scope, receive, limit: int) -> tuple[bytes | None, Any]:
+    """Read at most *limit* bytes from an ASGI HTTP *receive*, returning ``(body, replay_receive)``.
+
+    Returns ``(None, receive)`` without draining past *limit* when ``Content-Length`` or streamed
+    chunks exceed *limit*, or when the client disconnects before the body ends.
+    """
+    for name, value in scope.get('headers') or ():
+        if name.lower() == b'content-length':
+            try:
+                if int(value) > limit:
+                    return None, receive
+            except ValueError:
+                return None, receive
+    chunks: list[bytes] = []
+    size = 0
+    while True:
+        message = await receive()
+        msg_type = message.get('type')
+        if msg_type == 'http.disconnect':
+            return None, receive
+        if msg_type != 'http.request':
+            continue
+        chunk = message.get('body', b'')
+        size += len(chunk)
+        if size > limit:
+            return None, receive
+        if chunk:
+            chunks.append(chunk)
+        if not message.get('more_body', False):
+            break
+    raw = b''.join(chunks)
+    delivered = False
+
+    async def replay_receive():
+        nonlocal delivered
+        if not delivered:
+            delivered = True
+            return {'type': 'http.request', 'body': raw, 'more_body': False}
+        return await receive()
+
+    return raw, replay_receive
+
+
+async def _restart_wait_socket_ticket(runner, scope, receive) -> tuple[bool, Any]:
+    from gateway.drain_control import restart_wait_open, restart_wait_socket_ticket
+    from hermes_cli.web_session_sockets import MAX_BATCH_TICKET_BODY_BYTES
+    if (scope['type'] != 'http' or scope.get('method') != 'POST'
+            or scope.get('path') != '/api/webapp/socket-ticket'
+            or not restart_wait_open(runner)):
+        return False, receive
+    body, replay_receive = await _read_bounded_http_body(scope, receive, MAX_BATCH_TICKET_BODY_BYTES)
+    if body is None:
+        return False, receive
+    query = scope.get('query_string', b'').decode('latin-1')
+    if restart_wait_socket_ticket(runner, scope.get('method'), scope.get('path'), query, body=body):
+        return True, replay_receive
+    return False, receive
 
 
 class GatewayRuntimeAPI:
@@ -447,8 +517,20 @@ class GatewayRuntimeAPI:
         self.app, self.runner, self.web_app = app, runner, web_app
 
     async def __call__(self, scope, receive, send):
-        if scope['type'] != 'websocket' or scope.get('path') != '/api/ws':
+        if scope['type'] != 'websocket':
             return await self._serve(scope, receive, send)
+        # Every WebSocket (a session, a terminal still resolving its argv, a console), counted from
+        # the moment it reaches the gateway until it ends: the s6 dependency-generation restart
+        # (gateway/dependency_generation_exit.py) never runs under one.
+        self.runner._live_websockets = getattr(self.runner, '_live_websockets', 0) + 1
+        try:
+            if scope.get('path') != '/api/ws':
+                return await self._serve(scope, receive, send)
+            return await self._serve_session_socket(scope, receive, send)
+        finally:
+            self.runner._live_websockets -= 1
+
+    async def _serve_session_socket(self, scope, receive, send):
         started = accepted = False
 
         async def send_watched(message):
@@ -478,16 +560,18 @@ class GatewayRuntimeAPI:
         draining_socket = (descriptor['state'] in {'ready', 'draining'}
             and (self.runner._draining or descriptor['state'] == 'draining')
             and scope['type'] == 'websocket' and scope['path'] == '/api/ws')
-        if ((descriptor['state'] != 'ready' or self.runner._draining) and not draining_socket
-                and not _restart_wait_read(self.runner, scope)
-                and not _restart_wait_socket_ticket(self.runner, scope)):
-            if scope['type'] == 'websocket':
-                await send({'type': 'websocket.close', 'code': 1013})
-            else:
-                from starlette.responses import JSONResponse
-                await JSONResponse({'error': 'gateway_not_ready', 'state': descriptor['state']},
-                                   status_code=503)(scope, receive, send)
-            return
+        if (descriptor['state'] != 'ready' or self.runner._draining) and not draining_socket:
+            admitted = _restart_wait_read(self.runner, scope)
+            if not admitted:
+                admitted, receive = await _restart_wait_socket_ticket(self.runner, scope, receive)
+            if not admitted:
+                if scope['type'] == 'websocket':
+                    await send({'type': 'websocket.close', 'code': 1013})
+                else:
+                    from starlette.responses import JSONResponse
+                    await JSONResponse({'error': 'gateway_not_ready', 'state': descriptor['state']},
+                                       status_code=503)(scope, receive, send)
+                return
         # Capture before Uvicorn's proxy middleware rewrites scope.client (native grants, both kinds).
         scope['hermes.gateway_socket_peer'] = scope.get('client')
         from gateway.run_idle_exit import attached_client, note_client_activity

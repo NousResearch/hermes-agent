@@ -70,13 +70,14 @@ def _tool_use_start_event(name="write_file"):
 
 
 class TestAnthropicMidToolCallStreamDrop:
-    @pytest.mark.parametrize(("is_oauth", "wire_name", "expected"), [
-        (True, "mcp__write_file", "write_file"),
-        (True, "mcp__chat_history_lookup", "session_search"),
-        (False, "mcp__write_file", "mcp__write_file"),
-        (False, "write_file", "write_file"),
+    @pytest.mark.parametrize(("is_oauth", "wire_name", "offered", "expected"), [
+        (True, "mcp__write_file", None, "write_file"),
+        (True, "mcp__chat_history_lookup", None, "session_search"),
+        (True, "mcp__linear_get_issue", {"mcp_linear_get_issue"}, "mcp_linear_get_issue"),
+        (False, "mcp__write_file", None, "mcp__write_file"),
+        (False, "write_file", None, "write_file"),
     ])
-    def test_stream_tool_name_matches_registered_name(self, is_oauth, wire_name, expected):
+    def test_stream_tool_name_matches_registered_name(self, is_oauth, wire_name, offered, expected):
         """Both the tool-started callback and a dropped-stream warning use the dispatch name."""
         def events():
             yield SimpleNamespace(type="content_block_delta", delta=SimpleNamespace(type="text_delta", text="Writing."))
@@ -85,6 +86,8 @@ class TestAnthropicMidToolCallStreamDrop:
 
         agent = _make_anthropic_agent()
         agent._is_anthropic_oauth = is_oauth
+        if offered is not None:
+            agent.valid_tool_names = offered
         started = []
         agent.tool_gen_callback = started.append
         agent.stream_delta_callback = lambda _text: None

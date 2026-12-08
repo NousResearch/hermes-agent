@@ -79,6 +79,13 @@ export async function runChannelPowerShell(script: string, input: string = ''): 
   )
 }
 
+/** The one PowerShell XML reader for downloaded descriptors and manifests: no DTDs, no resolver. */
+export const READ_SAFE_XML_PS = String.raw`function Read-SafeXml($stream) {
+  $settings=[Xml.XmlReaderSettings]::new(); $settings.DtdProcessing=[Xml.DtdProcessing]::Prohibit; $settings.XmlResolver=$null
+  $reader=[Xml.XmlReader]::Create($stream,$settings)
+  try { $xml=[Xml.XmlDocument]::new(); $xml.XmlResolver=$null; $xml.Load($reader); return ,$xml } finally { $reader.Dispose() }
+}`
+
 /** Resolve symlinks to the canonical on-disk path, tolerating a not-yet-created tail. */
 export async function canonicalChannelPath(candidate: string): Promise<string> {
   if (!path.isAbsolute(candidate) || candidate.includes('\0')) {

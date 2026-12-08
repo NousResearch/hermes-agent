@@ -41,11 +41,14 @@ export interface BackendMigrationStatus {
   commands?: MigrateCommands;
 }
 
-/** `hermes [-p NAME] gateway migrate --backends --status|--restore`, as the server spells them for this
- *  home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned, which only the engine knows. */
+/** `hermes [-p NAME] gateway migrate --backends --status|--restore` and `hermes [-p NAME] webapp`, as the
+ *  server spells them for this home: a profile outside the standard root needs `HERMES_HOME=ROOT` pinned,
+ *  which only the engine knows. */
 export interface MigrateCommands {
   status: string;
   restore: string;
+  /** Absent in a response from a server that does not send it yet. */
+  webapp?: string;
 }
 
 export interface BackendMigrationPlan {
@@ -69,6 +72,10 @@ export interface BackendMigrationPlan {
   /** null: the old backend's turn activity could not be read (never 0, never idle). */
   running_turns: number | null;
   blockers: string[];
+  /** The blockers the user's consent clears (`force_interrupt`): a chat or a gateway the move would stop. */
+  forceable_blockers?: string[];
+  /** What the move stops or replaces besides the old backend, to show before the user confirms. */
+  takes_over?: string[];
   unsupported: { supervisor: string | null; unit: string | null; instructions: string; steps?: string[] }[];
   notices: string[];
   nothing_to_do: boolean;
@@ -163,8 +170,55 @@ export function findingSentence(plan: BackendMigrationPlan): string {
   return `An older Hermes server is running ${where}. Phones and browsers that use it talk to a second copy of Hermes.`;
 }
 
+/** The dashboard's main pages, as its navigation labels them: named before a move, because the moved
+ *  address serves the web app and none of them. */
+export const DASHBOARD_PAGES = "Sessions, Analytics, Logs, Cron, Skills, Plugins, MCP, Channels, Pairing, Config, Keys, System";
+const PAGES = `this dashboard's pages (${DASHBOARD_PAGES} and its other pages)`;
+
+/** The server's own spelling of `hermes webapp` (a profile outside the standard root keeps its
+ *  `HERMES_HOME` pin). A server from before it sent one, such as an old backend not restarted since the
+ *  update, sends only the migrate commands: its spelling cannot change any more, so the same prefix is read
+ *  off its restore command. With no commands at all: `hermes -p <profile> webapp`. */
+export function webappCommand(profile: string | null | undefined, commands?: MigrateCommands | null): string {
+  if (commands?.webapp) return commands.webapp;
+  const tail = " gateway migrate --backends --restore";
+  const older = commands?.restore;
+  if (older?.endsWith(tail)) return `${older.slice(0, -tail.length)} webapp`;
+  return `hermes ${profile ? `-p ${profile} ` : ""}webapp`;
+}
+
+// The binds the gateway's sign-in gate leaves open as local-only.
+const LOCAL_ONLY = ["127.0.0.1", "[::1]", "localhost"];
+
+function publicHost(url: string | null): string | null {
+  if (!url) return null;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url; // unreadable: never taken for a local-only one
+  }
+}
+
+/** How a browser gets in afterwards, decided from the address the web app will serve and never from the
+ *  older server's sign-in state: `stays` when the web app keeps its own address (it opens there the way it
+ *  does today), `launch` when it takes a local-only address (it then opens only through the one-use link
+ *  `hermes webapp` gives), `signIn` when that address asks for sign-in, `unknown` for a plan with no address. */
+export function accessAfterMove(
+  plan: BackendMigrationPlan | null | undefined,
+): "launch" | "signIn" | "stays" | "unknown" {
+  if (plan?.keep_webapp_address) return "stays";
+  if (!plan?.new_address) return "unknown";
+  const host = plan.new_address.slice(0, plan.new_address.lastIndexOf(":"));
+  const url = publicHost(plan.public_url);
+  return LOCAL_ONLY.includes(host) && (url === null || LOCAL_ONLY.includes(url)) ? "launch" : "signIn";
+}
+
 /** What the move does and what people will notice, one line each. */
-export function impactLines(plan: BackendMigrationPlan): string[] {
+export function impactLines(
+  plan: BackendMigrationPlan,
+  profile?: string | null,
+  commands?: MigrateCommands | null,
+): string[] {
   const lines: string[] = [];
   const same = plan.old_address && plan.old_address === plan.new_address;
   // An address the engine could not read is null: never printed, never guessed.
@@ -176,12 +230,27 @@ export function impactLines(plan: BackendMigrationPlan): string[] {
         ? `Hermes itself takes over the same address (${plan.old_address}); nothing becomes reachable from anywhere new.`
         : `Hermes itself takes over${at}.`,
   );
-  if (plan.auth_before?.auth_required) {
+  lines.push(
+    plan.keep_webapp_address
+      ? same
+        ? `The web app stays on ${plan.new_address} and ${PAGES} are not served there.`
+        : `This dashboard's address stops answering: ${PAGES} are not served at the web app's address either.`
+      : `${plan.old_address ?? "This address"} then serves the Hermes web app (the browser version of Hermes Desktop), `
+        + `not this dashboard: ${PAGES} are not served there.`,
+  );
+  const access = accessAfterMove(plan);
+  if (access === "stays") {
+    lines.push("The web app opens at its address the way it does today.");
+  } else if (access === "launch") {
+    lines.push(
+      "No sign-in is set up on this loopback address, so typing or reloading it does not open the web app: "
+      + `run ${webappCommand(profile, commands)} on this computer, which opens it through a one-use link.`,
+    );
+  } else if (plan.auth_before?.auth_required) {
     lines.push("The same username and password keep working. Everyone signs in once more afterwards.");
   } else {
     lines.push("Everyone signs in once more afterwards.");
   }
-  lines.push("Browsers get the new Hermes web app instead of this dashboard page.");
   if (plan.webapp_bundle_missing) {
     lines.push("The web app is built first; this can take a few minutes.");
   }
@@ -189,7 +258,15 @@ export function impactLines(plan: BackendMigrationPlan): string[] {
     lines.push("Hermes is set up to start by itself when this computer starts.");
   }
   lines.push("The address is unavailable for a few seconds during the switch.");
-  lines.push("If anything goes wrong, everything is put back the way it was.");
+  // Putting things back, and the undo command, are promised only for a move Hermes carries out and records,
+  // never for steps followed by hand.
+  if (plan.unsupported.length === 0) lines.push("If anything goes wrong, everything is put back the way it was.");
+  lines.push(
+    plan.unsupported.length > 0
+      ? "To keep this dashboard at this address, do not carry out the move."
+      : "To keep this dashboard at this address, do not move it. After a finished move, "
+        + `${migrateCommand(profile, "--restore", commands)} on this computer puts it back.`,
+  );
   return lines;
 }
 
@@ -198,6 +275,15 @@ export function impactLines(plan: BackendMigrationPlan): string[] {
 const RUNNING_TURNS = /^\d+ turn\(s\) are running on the old backend\. Wait for them to finish, or re-run with --force-interrupt \(they are interrupted\)\.$/;
 const UNKNOWN_TURNS = /^Cannot tell whether turns are running on the old backend: [\s\S]+\. To move it, confirm it is idle, then re-run with --force-interrupt \(any running turn is interrupted\)\.$/;
 const UNREADABLE_TURNS = /^The old backend's running turns cannot be read, so this command cannot prove no reply is being written in it\. Confirm it is idle, then re-run with --force-interrupt\. Nothing changed\.$/;
+const STRAY_GATEWAY = /^A gateway for this home (runs|started) outside its service [\s\S]+ --force-interrupt to (allow that \(or stop it first: [^()]+\)|let the move stop it)\.$/;
+
+/** Whether the user's consent (the Move confirmation) clears *blocker*: the plan's own list, else the
+ *  engine's chat and stray-gateway blockers by their whole text. */
+export function consentClears(blocker: string, plan?: Pick<BackendMigrationPlan, "forceable_blockers"> | null): boolean {
+  if (plan?.forceable_blockers?.includes(blocker)) return true;
+  return RUNNING_TURNS.test(blocker) || UNKNOWN_TURNS.test(blocker) || UNREADABLE_TURNS.test(blocker)
+    || STRAY_GATEWAY.test(blocker);
+}
 
 /** Blocker text from the engine, with what to do. Only the engine's chat blockers can be forced; their
  *  closing remedy (the CLI flag) is replaced by what this card offers, and nothing else in the text is. */
@@ -217,8 +303,7 @@ export function blockerAdvice(blocker: string, byHand = false): { text: string; 
   } else {
     text = blocker.replace(/ ?Re-run with --detach\.$/, "");
   }
-  const canForce = RUNNING_TURNS.test(blocker) || UNKNOWN_TURNS.test(blocker) || UNREADABLE_TURNS.test(blocker);
-  return { text: text.trim(), canForce };
+  return { text: text.trim(), canForce: consentClears(blocker) };
 }
 
 /** The reason of a failed or rolled-back run: the route's `reason`, else the engine's message
@@ -245,6 +330,7 @@ export function rolledBackReason(reason: string): string {
     return blocker.replace(/, then re-run with --force-interrupt \(any running turn is interrupted\)\.$/, ", then try again.")
       + stopped;
   }
+  if (STRAY_GATEWAY.test(blocker)) return blocker.replace(/; re-run with --force-interrupt to let the move stop it\.$/, "; try again.") + stopped;
   if (/^the old backend changed since the check \(/.test(body)) return body.replace(/; run this command again\.$/, "; try again.");
   return reason;
 }
@@ -342,9 +428,14 @@ export function viewOf(st: BackendMigrationStatus): PollView {
 
 /** Seconds after the request with no record of the new run before its outcome counts as unknown. */
 export const NOT_STARTED_AFTER_SECONDS = 60;
-/** Seconds without an answer about the followed run before a poll stops calling it the restart (the
- *  move's own verify waits 90 s for the gateway, and its rollback starts the older server again). */
-export const UNREACHABLE_AFTER_SECONDS = 150;
+/** Seconds without an answer about the followed run before a poll stops calling it the restart: the
+ *  sum of the migration's own caps from stopping the old backend through a failed verify and rollback
+ *  (port-free 30 s + gateway restart 540 s + handoff 240 s + verify 300 s + rollback stop 240 s
+ *  + rollback gateway start 300 s + listener-gone 30 s + old backend start 90 s + rollback verify 60 s
+ *  = 1830 s). An estimate, not a bound: a launchd restart waits for the gateway to go idle for up to
+ *  the CLI's restart exit-wait budget (`agent.restart_after_turn_timeout` plus the stop envelope), and
+ *  a raised drain setting outlasts the systemctl caps. */
+export const UNREACHABLE_AFTER_SECONDS = 1830;
 
 /** Which run a poll follows. `requestedAt`: the server time the apply answer named, or `null` when that
  *  answer was lost (or the server said a move was already starting); then any record newer than

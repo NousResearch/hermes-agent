@@ -7,6 +7,22 @@ from pathlib import Path
 from hermes_cli.config_backend import config_exists, supports_file_tooling
 
 
+def _strip_update_installs(config_path: Path) -> None:
+    """Per-install update channels live in the root config.yaml, never in profile clones."""
+    if not supports_file_tooling() or not config_exists(config_path):
+        return  # a backend without config files never reads the copy (nor serves the staging home)
+    with contextlib.suppress(Exception):  # creation must not fail over an unreadable copy
+        from hermes_cli.config import atomic_config_replace, read_user_config_raw
+        cfg = read_user_config_raw(config_path)
+        update_cfg = cfg.get("update")
+        if not isinstance(update_cfg, dict) or "installs" not in update_cfg:
+            return
+        update_cfg.pop("installs", None)
+        if not update_cfg:
+            cfg.pop("update", None)
+        atomic_config_replace(config_path, cfg)
+
+
 def _migrate_profile_config_if_outdated(profile_dir: Path) -> None:
     """Migrate a copied config.yaml to the current schema (non-interactive, scoped to the new
     profile); otherwise the first desktop/doctor view shows a scary ``v0 -> latest`` warning."""

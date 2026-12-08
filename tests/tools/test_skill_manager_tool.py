@@ -1557,7 +1557,7 @@ class TestLockedGuard:
 def test_index_desc_limit_sets_the_skill_manage_description_budget(tmp_path, monkeypatch):
     """A profile that widens its index accepts descriptions up to that width, and the tool schema the
     model reads states the same budget; the default keeps 60 and the static schema bytes."""
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     desc = "Use when pulling index weights, options chains or risk factors from the shared market data API."
     content = f"---\nname: market-data\ndescription: {desc}\n---\n\nBody.\n"

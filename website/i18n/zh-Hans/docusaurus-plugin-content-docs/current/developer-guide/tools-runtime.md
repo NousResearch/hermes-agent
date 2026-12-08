@@ -11,16 +11,17 @@ Hermes 工具是自注册函数，按 toolset（工具集）分组，并通过�
 主要文件：
 
 - `tools/registry.py`
-- `model_tools.py`
-- `toolsets.py`
+- `tools/schemas.py`
+- `tools/calls.py`
+- `tools/toolsets.py`
 - `tools/terminal_tool.py`
-- `tools/environments/*`
+- `terminal_backends/*`
 
 ## 工具注册模型
 
 每个工具模块在导入时调用 `registry.register(...)`。
 
-`model_tools.py` 负责导入/发现工具模块，并构建供模型使用的 schema 列表。
+`tools/schemas.py` 负责导入/发现工具模块，并构建供模型使用的 schema 列表。
 
 ### `registry.register()` 的工作原理
 
@@ -46,26 +47,24 @@ registry.register(
 
 ### 发现机制：`discover_builtin_tools()`
 
-当 `model_tools.py` 被导入时，会调用 `tools/registry.py` 中的 `discover_builtin_tools()`。该函数使用 AST 解析扫描所有 `tools/*.py` 文件，找出包含顶层 `registry.register()` 调用的模块，然后导入它们：
+当 `tools/schemas.py` 被导入时，会调用 `tools/registry.py` 中的 `discover_builtin_tools()`。该函数按顺序导入 `_TOOL_MODULES`（内置工具模块列表）中的每个模块：
 
 ```python
 # tools/registry.py（简化版）
-def discover_builtin_tools(tools_dir=None):
-    tools_path = Path(tools_dir) if tools_dir else Path(__file__).parent
-    for path in sorted(tools_path.glob("*.py")):
-        if path.name in {"__init__.py", "registry.py", "mcp_tool.py"}:
-            continue
-        if _module_registers_tools(path):  # AST 检查顶层 registry.register()
-            importlib.import_module(f"tools.{path.stem}")
+_TOOL_MODULES = ("tools.browser_cdp_tool", "tools.clarify_tool", ...)
+
+def discover_builtin_tools():
+    for name in _TOOL_MODULES:
+        importlib.import_module(name)
 ```
 
-这种自动发现机制意味着新工具文件会被自动识别——无需手动维护列表。AST 检查只匹配顶层的 `registry.register()` 调用（不匹配函数内部的调用），因此 `tools/` 中的辅助模块不会被导入。
+启动时不做任何扫描。`scripts/check_tool_discovery.py`（`just check` 的一部分）会解析 `tools/` 下每个受版本控制的文件：如果某个模块在顶层调用了 `registry.register()` 却不在列表中，或者列表中的模块没有注册任何工具，检查就会失败。`tools/` 中的辅助模块不在列表中，也不会被导入。
 
 每次导入都会触发模块的 `registry.register()` 调用。可选工具中的错误（例如图像生成工具缺少 `fal_client`）会被捕获并记录——不会阻止其他工具加载。
 
 核心工具发现完成后，还会发现 MCP 工具和插件工具：
 
-1. **MCP 工具** — `tools.mcp_tool.discover_mcp_tools()` 读取 MCP 服务器配置，并注册来自外部服务器的工具。
+1. **MCP 工具** — `tools.mcp.client.discover_mcp_tools()` 读取 MCP 服务器配置，并注册来自外部服务器的工具。
 2. **插件工具** — `hermes_cli.plugins.discover_plugins()` 加载用户/项目/pip 插件，这些插件可能注册额外的工具。
 
 ## 工具可用性检查（`check_fn`）
@@ -105,7 +104,7 @@ Toolset 是工具的命名集合。Hermes 通过以下方式解析它们：
 
 ### `get_tool_definitions()` 如何过滤工具
 
-主入口点为 `model_tools.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`：
+主入口点为 `tools.schemas.get_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode)`：
 
 1. **若提供了 `enabled_toolsets`** — 仅包含这些 toolset 中的工具。每个 toolset 名称通过 `resolve_toolset()` 解析，将复合 toolset 展开为单个工具名称。
 
@@ -134,7 +133,7 @@ Toolset 是工具的命名集合。Hermes 通过以下方式解析它们：
     ↓
 run_agent.py agent 循环
     ↓
-model_tools.handle_function_call(name, args, task_id, user_task)
+tools.calls.handle_function_call(name, args, task_id, user_task)
     ↓
 [Agent 循环工具？] → 由 agent 循环直接处理（todo、memory、session_search、delegate_task）
     ↓
@@ -144,7 +143,7 @@ registry.dispatch(name, args, **kwargs)
     ↓
 按名称查找 ToolEntry
     ↓
-[异步 handler？] → 通过 _run_async() 桥接
+[异步 handler？] → 通过 run_async() 桥接
 [同步 handler？]  → 直接调用
     ↓
 返回结果字符串（或 JSON 错误）
@@ -175,7 +174,7 @@ registry.dispatch(name, args, **kwargs)
 
 ### 异步桥接
 
-当工具 handler 为异步时，`_run_async()` 将其桥接到同步调度路径：
+当工具 handler 为异步时，`run_async()` 将其桥接到同步调度路径：
 
 - **CLI 路径（无运行中的事件循环）** — 使用持久化事件循环以保持缓存的异步客户端存活
 - **Gateway 路径（有运行中的事件循环）** — 使用 `asyncio.run()` 启动一个一次性线程
@@ -183,7 +182,7 @@ registry.dispatch(name, args, **kwargs)
 
 ## DANGEROUS_PATTERNS 审批流程
 
-终端工具集成了定义在 `tools/approval.py` 中的危险命令审批系统：
+终端工具集成了定义在 `approval/gate.py` 中的危险命令审批系统：
 
 1. **模式检测** — `DANGEROUS_PATTERNS` 是一个 `(regex, description)` 元组列表，涵盖破坏性操作：
    - 递归删除（`rm -rf`）

@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import { beginSashDrag, endSashDrag, isSashDragging } from '@/components/pane-shell/geometry'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { WEBAPP_LAUNCH_REQUIRED } from '@/lib/browser-launch-session'
@@ -13,6 +14,7 @@ import { $terminals, closeAllTerminals, closeOtherTerminals, createTerminal, upd
 import { useTerminalSession } from './use-terminal-session'
 
 const emulator = vi.hoisted(() => ({
+  fitCalls: 0,
   input: (_data: string) => {},
   output: '',
   latestFontFamilyRef: { current: 'monospace' },
@@ -69,7 +71,9 @@ vi.mock('@xterm/xterm', () => ({
 }))
 vi.mock('@xterm/addon-fit', () => ({
   FitAddon: class {
-    fit() {}
+    fit() {
+      emulator.fitCalls += 1
+    }
   }
 }))
 vi.mock('@xterm/addon-serialize', () => ({
@@ -184,9 +188,65 @@ afterEach(() => {
   Socket.instances = []
   Socket.persistent = false
   Socket.refusal = null
+  emulator.fitCalls = 0
   emulator.output = ''
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
+})
+
+it('defers FitAddon.fit and the PTY resize until a sash drag settles', async () => {
+  seedWebappSession('test-token')
+  vi.stubGlobal('WebSocket', Socket)
+  installBrowserDesktopBridge()
+
+  const observers: Array<() => void> = []
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(callback: () => void) {
+        observers.push(callback)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+  )
+
+  const id = createTerminal('/work')
+  const { container } = render(<Harness id={id} />)
+  await waitFor(() => expect(screen.getByText('open')).toBeTruthy())
+
+  const host = container.querySelector('div')!
+  Object.defineProperty(host, 'clientWidth', { configurable: true, value: 480 })
+  Object.defineProperty(host, 'clientHeight', { configurable: true, value: 320 })
+
+  const resize = vi.spyOn(window.hermesDesktop!.terminal!, 'resize')
+  emulator.fitCalls = 0
+
+  try {
+    act(() => {
+      beginSashDrag()
+      observers.forEach(notify => notify())
+    })
+
+    // ResizeObserver churn while the seam moves: no fit, no PTY SIGWINCH.
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 40)
+    await act(async () => {
+      await promise
+    })
+    expect(emulator.fitCalls).toBe(0)
+    expect(resize).not.toHaveBeenCalled()
+
+    act(() => endSashDrag())
+
+    // Exactly one fit against the settled size.
+    await waitFor(() => expect(emulator.fitCalls).toBe(1))
+  } finally {
+    if (isSashDragging()) {
+      act(() => endSashDrag())
+    }
+  }
 })
 
 it.each([1006, 1000])('retains the saved tab on transport loss (%s) and lets Enter recover in the same scrollback', async code => {

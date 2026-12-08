@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { publishWorkspaceGeometry } from './geometry'
+import { beginSashDrag, endSashDrag, isSashDragging, onSashDragSettled, publishWorkspaceGeometry } from './geometry'
 
 class TestResizeObserver {
   observe() {}
@@ -62,4 +62,31 @@ describe('publishWorkspaceGeometry under Webapp CSS zoom', () => {
       }
     }
   )
+})
+
+describe('sash drag lifecycle', () => {
+  afterEach(() => {
+    while (isSashDragging()) {
+      endSashDrag()
+    }
+  })
+
+  it('reports a nested gesture as dragging and settles listeners once at the outermost end', () => {
+    const settled = vi.fn()
+    const stop = onSashDragSettled(settled)
+
+    beginSashDrag()
+    beginSashDrag()
+    expect(isSashDragging()).toBe(true)
+    endSashDrag()
+    expect(settled).not.toHaveBeenCalled()
+    endSashDrag()
+    expect(settled).toHaveBeenCalledTimes(1)
+    expect(isSashDragging()).toBe(false)
+
+    stop()
+    beginSashDrag()
+    endSashDrag()
+    expect(settled).toHaveBeenCalledTimes(1)
+  })
 })

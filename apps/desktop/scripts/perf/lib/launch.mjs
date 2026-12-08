@@ -295,7 +295,8 @@ export async function startIsolatedInstance({
   userDataDir,
   seedConfig = true,
   settleMs = 2500,
-  connectTimeoutMs = 90000
+  connectTimeoutMs = 90000,
+  onElectronStart
 } = {}) {
   const children = []
   const tempDirs = []
@@ -401,6 +402,10 @@ export async function startIsolatedInstance({
     children.push(electron)
     electronStarted = Boolean(electron.pid)
 
+    if (electronStarted) {
+      onElectronStart?.()
+    }
+
     // Wait for the renderer + perf driver. In prod the target URL is file://,
     // so don't match on the dev port.
     let cdp = null
@@ -491,9 +496,15 @@ export async function coldStartSamples({ runs = 3, port = 9222, devPort = 5174, 
     const userDataDir = mkdtempSync(join(tmpdir(), 'hermes-perf-cold-ud-'))
     seedConfigFrom(join(homedir(), '.hermes'), home, resolve(DESKTOP_DIR, '..', '..'))
 
+    // Only a launch that spawned Electron can have left a gateway in this home.
+    let electronStarted = false
+
     try {
       for (let i = 0; i <= runs; i++) {
         const inst = await startIsolatedInstance({
+          onElectronStart: () => {
+            electronStarted = true
+          },
           port: port + i,
           devPort: devPort + i,
           prod,
@@ -511,7 +522,7 @@ export async function coldStartSamples({ runs = 3, port = 9222, devPort = 5174, 
         await sleep(2500) // let the single-instance lock release before reuse
       }
     } finally {
-      const preserveHome = stopIsolatedGateway(home, true) === false
+      const preserveHome = stopIsolatedGateway(home, electronStarted) === false
 
       for (const dir of [home, userDataDir]) {
         if (dir === home && preserveHome) continue

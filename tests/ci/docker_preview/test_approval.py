@@ -7,6 +7,7 @@ Canned GitHub API (``publish_fakes``); no network.
 import pytest
 
 from scripts.ci.docker_preview.approval import APPROVAL_ENVIRONMENT, require_approval
+from scripts.ci.docker_preview.publish import PublishRefused
 from tests.ci.docker_preview.publish_fakes import REPOSITORY, Canned
 
 # This publish run (not the build run it publishes).
@@ -51,3 +52,8 @@ def test_an_unreadable_review_history_stops_the_publish(status):
 
 def test_an_approval_in_the_environment_names_its_approver():
     assert approve(api()) == ["octocat"]
+
+
+def test_a_run_nobody_approved_stops_the_publish():
+    with pytest.raises(PublishRefused, match="nobody approved"):
+        approve(api(reviews=[]))

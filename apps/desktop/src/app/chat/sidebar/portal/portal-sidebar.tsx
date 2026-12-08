@@ -65,9 +65,9 @@ import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
-import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
+import { type PinnedRowIdentity, type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
-import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
+import { agentKey, agentOwner, sessionAgentIdentity } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
 import { arrangeAgentChats } from './agent-chat-order'
@@ -423,6 +423,36 @@ function buildAgentChatLimits(params: {
   return { backendOwnersByAgent, dynamicLimits, resolvedProjectsByAgent }
 }
 
+/** A pinned chat's second line: its agent, and the project that agent's own list files it under —
+ *  for a branch with no project of its own, its parent's (resolveAgentProjectSessions). */
+function pinnedRowIdentity(params: {
+  agentOf: ReturnType<typeof sessionAgentIdentity>
+  allProjects: ReturnType<typeof $portalAgentProjects.get>
+  backendOwnersByAgent: ReadonlyMap<string, ReadonlyMap<string, string>>
+  backendSupport: Readonly<Record<string, boolean>>
+  optimisticMap: Readonly<Record<string, string | null | undefined>>
+  sessionsByAgent: ReadonlyMap<string, readonly SessionInfo[]>
+}) {
+  return (row: SessionInfo): PinnedRowIdentity => {
+    const agent = params.agentOf(row)
+    const owner = { connectionId: agent.connectionId, profile: agent.profile }
+    const key = agentSidebarKey(owner)
+    const agentProjects = agentPortalProjectsFor(params.allProjects, owner)
+    const projectOf = (session: SessionInfo) =>
+      resolvePortalProjectForSession(agentProjects, session, params.backendOwnersByAgent.get(key), {
+        backendSupportsProjectId: ownerSupportsProjectMembership(owner, [session], params.backendSupport),
+        optimistic: params.optimisticMap[portalOptimisticKey(owner, session.id)]
+      })
+    const parentId = row.project_id === '' ? undefined : forkParentId(row)
+    const parent = parentId
+      ? params.sessionsByAgent.get(key)?.find(s => s.id === parentId || s._lineage_root_id === parentId)
+      : undefined
+    const projectId = projectOf(row) ?? (parent ? projectOf(parent) : null)
+
+    return { agent, project: agentProjects.projects.find(project => project.id === projectId) ?? null }
+  }
+}
+
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
@@ -472,7 +502,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
   const compactDensity = useStore($portalDensity) === 'compact'
-  const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
+  const pinnedAgent = useMemo(() => sessionAgentIdentity(agents.agents, agents.owner), [agents])
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
   const [extraChatsByAgent, setExtraChatsByAgent] = useState<Record<string, number>>({})
   const allProjects = useStore($portalAgentProjects)
@@ -678,7 +708,14 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           {pinned.length > 0 ? (
             <SimplifiedPinnedSessions
               {...shared}
-              agentLabel={pinnedAgentLabel}
+              identity={pinnedRowIdentity({
+                agentOf: pinnedAgent,
+                allProjects,
+                backendOwnersByAgent,
+                backendSupport,
+                optimisticMap,
+                sessionsByAgent: agents.sessionsByAgent
+              })}
               onReorder={
                 ordering === 'updated' || ordering === 'manual'
                   ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))

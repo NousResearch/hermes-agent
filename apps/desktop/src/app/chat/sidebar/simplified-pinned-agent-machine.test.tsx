@@ -10,7 +10,8 @@ import { makeSessionInfo } from '@/test/session-info'
 
 import { SimplifiedPinnedSessions } from './simplified-pinned-sessions'
 import { sessionRowKey } from './simplified-session-identity'
-import { sessionAgentLabeler, type SimplifiedAgent } from './use-simplified-agents'
+import type { PinnedRowIdentity } from './simplified-session-list'
+import { sessionAgentIdentity, type SimplifiedAgent } from './use-simplified-agents'
 
 const noop = () => {}
 
@@ -25,15 +26,21 @@ const agent = (connectionId: string, gateway: string, label = 'Hermes'): Simplif
 const chat = (id: string, connectionId: string) =>
   makeSessionInfo({ connection_id: connectionId, id, profile: 'default', title: `Chat ${id}` })
 
-function pinnedAgentText(agents: SimplifiedAgent[], sessions: ReturnType<typeof chat>[]) {
+function pinnedSublines(
+  agents: SimplifiedAgent[],
+  sessions: ReturnType<typeof chat>[],
+  project: PinnedRowIdentity['project'] = null
+) {
+  const agentOf = sessionAgentIdentity(agents, 'laptop')
+
   render(
     <MemoryRouter>
       <StableNavigateProvider>
         <RootTooltipProvider>
           <SimplifiedPinnedSessions
             activeSessionId={null}
-            agentLabel={sessionAgentLabeler(agents, 'laptop')}
             ambiguousIds={new Set()}
+            identity={row => ({ agent: agentOf(row), project })}
             onArchiveSession={noop}
             onBranchSession={noop}
             onDeleteSession={noop}
@@ -47,8 +54,12 @@ function pinnedAgentText(agents: SimplifiedAgent[], sessions: ReturnType<typeof 
     </MemoryRouter>
   )
 
-  return [...window.document.querySelectorAll('[data-slot="pinned-section"] .portal-session-meta-agent')].map(
-    node => node.textContent
+  return [...window.document.querySelectorAll('[data-slot="pinned-section"] [data-slot="session-subline"]')].map(
+    line => ({
+      agent: line.querySelector('.portal-session-agent')?.getAttribute('aria-label'),
+      project: line.querySelector('.portal-session-project')?.textContent ?? null,
+      tag: line.querySelector('.new-session-tag')?.textContent
+    })
   )
 }
 
@@ -60,12 +71,17 @@ afterEach(cleanup)
 it('names the machine of each pinned chat once the agents span several machines', () => {
   const agents = [agent('laptop', 'Laptop'), agent('server', 'Build server')]
 
-  expect(pinnedAgentText(agents, [chat('a', 'laptop'), chat('b', 'server')])).toEqual([
-    'Hermes · Laptop',
-    'Hermes · Build server'
+  expect(pinnedSublines(agents, [chat('a', 'laptop'), chat('b', 'server')]).map(line => line.agent)).toEqual([
+    'Agents: Hermes · Laptop',
+    'Agents: Hermes · Build server'
   ])
 })
 
-it('keeps the plain profile label on a single machine', () => {
-  expect(pinnedAgentText([agent('laptop', 'Laptop', 'Coder')], [chat('a', 'laptop')])).toEqual(['Hermes'])
+// A pinned chat's second line names its project and tags its agent the way New chat does ("LOC").
+it('puts the project and the New chat agent tag under the title, without the machine on one', () => {
+  const project = { color: '#e05a4f', icon: 'globe', name: 'nous-account-service' }
+
+  expect(pinnedSublines([agent('laptop', 'Laptop', 'Local Hermes')], [chat('a', 'laptop')], project)).toEqual([
+    { agent: 'Agents: Local Hermes', project: 'nous-account-service', tag: 'LOC' }
+  ])
 })

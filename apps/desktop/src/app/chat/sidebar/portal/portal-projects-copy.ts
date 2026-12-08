@@ -38,6 +38,7 @@ export interface PortalProjectsCopy {
   importPartial: (imported: number, failed: number) => string
   importDone: (count: number) => string
   importNothing: string
+  noProject: string
 }
 
 const COPY: Record<BundledLocale, PortalProjectsCopy> = {
@@ -77,7 +78,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importPartial: (imported, failed) =>
       `Synced ${imported} chat${imported === 1 ? '' : 's'}; ${failed} failed and can be retried.`,
     importDone: count => `Synced ${count} local project filing${count === 1 ? '' : 's'} to this Hermes.`,
-    importNothing: 'All local project filings were already synced or no longer apply.'
+    importNothing: 'All local project filings were already synced or no longer apply.',
+    noProject: '(no project)'
   },
   fr: {
     newChat: 'Nouvelle discussion',
@@ -116,7 +118,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
       `Synchroniser ${count} discussion${count > 1 ? 's' : ''} classée${count > 1 ? 's' : ''} localement…`,
     importPartial: (imported, failed) => `Discussions synchronisées : ${imported} ; échecs à réessayer : ${failed}.`,
     importDone: count => `Classements locaux synchronisés avec ce Hermes : ${count}.`,
-    importNothing: 'Tous les classements locaux sont déjà synchronisés ou ne s’appliquent plus.'
+    importNothing: 'Tous les classements locaux sont déjà synchronisés ou ne s’appliquent plus.',
+    noProject: '(aucun projet)'
   },
   de: {
     newChat: 'Neuer Chat',
@@ -154,7 +157,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importPartial: (imported, failed) =>
       `Synchronisierte Chats: ${imported}; fehlgeschlagen (erneut versuchbar): ${failed}.`,
     importDone: count => `Lokale Projektzuordnungen mit diesem Hermes synchronisiert: ${count}.`,
-    importNothing: 'Alle lokalen Projektzuordnungen sind bereits synchronisiert oder gelten nicht mehr.'
+    importNothing: 'Alle lokalen Projektzuordnungen sind bereits synchronisiert oder gelten nicht mehr.',
+    noProject: '(kein Projekt)'
   },
   es: {
     newChat: 'Nuevo chat',
@@ -192,7 +196,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importPartial: (imported, failed) =>
       `Chats sincronizados: ${imported}; con error (se pueden reintentar): ${failed}.`,
     importDone: count => `Asignaciones locales sincronizadas con este Hermes: ${count}.`,
-    importNothing: 'Todas las asignaciones locales a proyectos ya estaban sincronizadas o ya no aplican.'
+    importNothing: 'Todas las asignaciones locales a proyectos ya estaban sincronizadas o ya no aplican.',
+    noProject: '(sin proyecto)'
   },
   ja: {
     newChat: '新しいチャット',
@@ -230,7 +235,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importPartial: (imported, failed) =>
       `${imported} 件のチャットを同期しました。${failed} 件は失敗しました（再試行できます）。`,
     importDone: count => `ローカルで整理したチャット ${count} 件をこの Hermes に同期しました。`,
-    importNothing: 'ローカルのプロジェクト整理はすべて同期済みか、もう適用されません。'
+    importNothing: 'ローカルのプロジェクト整理はすべて同期済みか、もう適用されません。',
+    noProject: '（プロジェクトなし）'
   },
   zh: {
     newChat: '新建对话',
@@ -267,7 +273,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importRetry: count => `同步本地归入项目的 ${count} 个对话…`,
     importPartial: (imported, failed) => `已同步 ${imported} 个对话；${failed} 个失败，可重试。`,
     importDone: count => `已将本地归入项目的 ${count} 个对话同步到此 Hermes。`,
-    importNothing: '所有本地项目归类均已同步，或已不再适用。'
+    importNothing: '所有本地项目归类均已同步，或已不再适用。',
+    noProject: '（无项目）'
   },
   'zh-hant': {
     newChat: '新增對話',
@@ -304,7 +311,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importRetry: count => `同步本機歸入專案的 ${count} 個對話…`,
     importPartial: (imported, failed) => `已同步 ${imported} 個對話；${failed} 個失敗，可重試。`,
     importDone: count => `已將本機歸入專案的 ${count} 個對話同步到此 Hermes。`,
-    importNothing: '所有本機專案歸類皆已同步，或已不再適用。'
+    importNothing: '所有本機專案歸類皆已同步，或已不再適用。',
+    noProject: '（無專案）'
   },
   ru: {
     newChat: 'Новый чат',
@@ -342,7 +350,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importPartial: (imported, failed) =>
       `Синхронизировано чатов: ${imported}; не удалось (можно повторить): ${failed}.`,
     importDone: count => `Локальные привязки к проектам синхронизированы с этим Hermes: ${count}.`,
-    importNothing: 'Все локальные привязки к проектам уже синхронизированы или больше не действуют.'
+    importNothing: 'Все локальные привязки к проектам уже синхронизированы или больше не действуют.',
+    noProject: '(без проекта)'
   },
   ar: {
     newChat: 'محادثة جديدة',
@@ -380,7 +389,8 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     importPartial: (imported, failed) =>
       `المحادثات التي تمت مزامنتها: ${imported}؛ تعذّرت مزامنة ${failed} ويمكن إعادة المحاولة.`,
     importDone: count => `تمت مزامنة الروابط المحلية بين المحادثات والمشاريع مع Hermes هذا: ${count}.`,
-    importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.'
+    importNothing: 'كل الروابط المحلية بين المحادثات والمشاريع متزامنة بالفعل أو لم تعد سارية.',
+    noProject: '(بلا مشروع)'
   }
 }
 

@@ -658,7 +658,14 @@ class ProviderProfile:
 
         try:
             with open_credentialed_url(req, timeout=timeout) as resp:
-                data = json.loads(resp.read().decode())
+                body = resp.read()
+            # urllib never inflates gzip; profiles may advertise Accept-Encoding: gzip
+            # (Kimi) and some servers gzip regardless. Magic bytes, not the header —
+            # plain JSON never starts with \x1f\x8b, so no false positives.
+            if body[:2] == b"\x1f\x8b":
+                import gzip
+                body = gzip.decompress(body)
+            data = json.loads(body.decode())
             items = data if isinstance(data, list) else data.get("data", [])
             from hermes_cli.chat_catalog import chat_catalog_ids
 

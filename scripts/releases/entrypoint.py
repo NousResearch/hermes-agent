@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set, stable
+from scripts.releases import lanes as lane_set, stable, waiver
 from scripts.releases.draft_warning import draft_body
 from scripts.releases.versioning import (
     SEED, attempt_ref, derive_next_version, marker_ref, next_attempt,
@@ -499,6 +499,74 @@ def abandon(version: str, *, repo: Path, remote: str, repository: str, execute, 
             for _version, attempt, tag in matching]
 
 
+def _run_jobs(inspect, repository: str, run_id: int) -> list[dict]:
+    """Every job of the run's latest attempt, as ``{"name", "conclusion"}`` rows."""
+    pages = json.loads(inspect([
+        "gh", "api", "--paginate", "--slurp",
+        f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+    ]) or "[]")
+    return [{"name": job["name"], "conclusion": job.get("conclusion")}
+            for page in pages for job in page.get("jobs", [])]
+
+
+def waive(version: str, jobs: list[str], reason: str, *, repo: Path, remote: str, repository: str,
+          execute, inspect) -> dict:
+    """Record a waiver for failed test jobs of the outstanding attempt, then rerun its failed jobs.
+
+    Refused unless the attempt's run has finished red, and unless every named job failed in its
+    latest attempt and is an executed test leg (scripts/releases/waiver.py). The record is an
+    annotated tag on the attempt's commit, pushed before the rerun starts, so the gates of the
+    rerun read it.
+    """
+    if not reason.strip():
+        raise ReleaseRefused("a waiver needs a --reason")
+    _refresh_claims(repo, remote)
+    matching = [found for found in _outstanding_attempts(repo, remote) if found[0] == version]
+    if len(matching) != 1:
+        raise ReleaseRefused(f"stable {version} has no outstanding attempt to waive"
+                             if not matching else f"stable {version} has more than one outstanding attempt")
+    _version, attempt, ref = matching[0]
+    commit = _claim_commit(repo, ref)
+    listed = _attempt_run(inspect, repository, ref, commit)
+    if listed is None:
+        raise ReleaseRefused(f"no Stable Release run is listed for {ref}")
+    if listed["status"] != "completed":
+        raise ReleaseRefused(f"the {ref} run is {listed['status']}; waive only after it has finished")
+    run = json.loads(inspect(["gh", "api", f"repos/{repository}/actions/runs/{listed['databaseId']}"]))
+    if run.get("conclusion") == "success":
+        raise ReleaseRefused(f"the {ref} run is already green; publish it instead")
+    try:
+        covered = waiver.plan(_run_jobs(inspect, repository, run["id"]), jobs)
+    except ValueError as error:
+        raise ReleaseRefused(str(error)) from error
+    waived_by = inspect(["gh", "api", "user", "--jq", ".login"]).strip()
+    message = waiver.record(version=version, attempt=attempt, attempt_ref=ref, run_id=run["id"],
+                            run_attempt=run["run_attempt"], jobs=covered, reason=reason.strip(),
+                            waived_by=waived_by)
+    existing = [parsed[1] for line in _git(repo, "ls-remote", "--tags", remote, f"refs/tags/waived-{ref}-*").splitlines()
+                if (parsed := waiver.parse_waiver_ref(line.split("\t")[-1].removeprefix("refs/tags/")))]
+    tag = waiver.waiver_ref(ref, max(existing, default=0) + 1)
+    _git(repo, "tag", "-f", "-a", tag, f"{ref}^{{commit}}",
+         "-m", json.dumps(message, sort_keys=True, separators=(",", ":")))
+    try:
+        _git(repo, "push", remote, f"refs/tags/{tag}")
+    except subprocess.CalledProcessError as error:
+        raise _claim_collision(repo, remote, tag, error) from error
+    execute(["gh", "run", "rerun", str(run["id"]), "--failed", "--repo", repository])
+    return {"version": version, "tag": ref, "waiver": tag, "jobs": covered, "run_url": run.get("html_url", ""),
+            "reason": message["reason"], "waived_by": waived_by}
+
+
+def waive_steps(result: dict) -> str:
+    """Say what was waived, where it is recorded, and what happens next."""
+    lines = [f"Recorded {result['waiver']} on {result['tag']} (waived by {result['waived_by']}: {result['reason']}):"]
+    lines += [f"    {name}" for names in result["jobs"].values() for name in names]
+    lines += [f"Rerunning the failed jobs of {result['run_url'] or result['tag'] + ' (run not listed)'}.",
+              "The acceptance and final gates of that rerun treat the waived jobs as passed. When the run is",
+              f"green, publish as usual: python scripts/release.py publish --version {result['version']} --remote origin"]
+    return "\n".join(lines)
+
+
 def next_steps(result: dict, *, bold: bool = False) -> str:
     """Say what was attempted, where its CI runs, and the one command that publishes it.
 
@@ -672,3 +740,11 @@ def cmd_abandon(args) -> None:
                      execute=lambda command: _execute(repo, command),
                      inspect=lambda command: _inspect(repo, command))
     print(abandon_steps(result))
+
+
+def cmd_waive(args) -> None:
+    repo, remote, repository = _command_repository(args)
+    result = waive(args.version, args.job, args.reason, repo=repo, remote=remote, repository=repository,
+                   execute=lambda command: _execute(repo, command),
+                   inspect=lambda command: _inspect(repo, command))
+    print(waive_steps(result))

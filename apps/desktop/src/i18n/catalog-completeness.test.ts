@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { TRANSLATIONS } from './catalog'
+import { BUNDLED_LOCALES, TRANSLATIONS } from './catalog'
 import { deOverrides } from './de'
 import { esOverrides } from './es'
 import { frOverrides } from './fr'
@@ -48,6 +48,19 @@ it.each(['de', 'es', 'fr', 'ja', 'ru', 'zh', 'zh-hant', 'ar'] as const)(
     expect(TRANSLATIONS[locale].updates.discontinuedBody).not.toBe(TRANSLATIONS.en.updates.discontinuedBody)
   }
 )
+
+it.each(BUNDLED_LOCALES)('%s shows a reset time only when one is known', locale => {
+  const copy = TRANSLATIONS[locale].freePlanLimit
+  const time = new Intl.DateTimeFormat(locale, { timeStyle: 'short', timeZone: 'UTC' }).format(0)
+
+  for (const format of [copy.body, copy.status]) {
+    expect(format(time)).toContain(time)
+    expect(format(null)).not.toMatch(/null|undefined|\{time\}|·\s*$/)
+    expect(format(null)).not.toContain(time)
+    expect(format(null).trim()).not.toBe('')
+  }
+  expect(copy.sendsAt(time)).toContain(time)
+})
 
 describe.each(COMPLETE_LOCALES)('%s desktop catalog', locale => {
   const catalog = catalogLeaves(locale)

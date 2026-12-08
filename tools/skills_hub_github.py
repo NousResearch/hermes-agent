@@ -145,7 +145,7 @@ class GitHubAuth:
         from agent.secret_scope import get_secret
         app_id, key_path = get_secret("GITHUB_APP_ID"), get_secret("GITHUB_APP_PRIVATE_KEY_PATH")
         installation_id = get_secret("GITHUB_APP_INSTALLATION_ID")
-        if not all([app_id, key_path, installation_id]):
+        if not app_id or not key_path or not installation_id:
             return None
         try:
             import jwt  # PyJWT

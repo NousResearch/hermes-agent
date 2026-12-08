@@ -88,9 +88,10 @@ def classic_session(tmp_path):
         with sqlite3.connect(f"file:{home / 'state.db'}?mode=ro", uri=True) as conn:
             return conn.execute(sql, args).fetchall()
 
-    def session_id():
-        """Main's bare `/title` prints the full id (the banner shows main's 8-character label)."""
-        shown = send("/title", "Session ID: ")
+    def session_id(expect="Session ID: "):
+        """Main's bare `/title` prints the full id (the banner shows main's 8-character label).
+        ``expect``: a later line to await; the title line follows a store read after the id."""
+        shown = send("/title", expect)
         return [line.split("Session ID: ", 1)[1].strip() for line in shown.splitlines() if "Session ID: " in line][-1]
 
     with (home / "gw.log").open("w") as log:
@@ -131,12 +132,11 @@ def classic_session(tmp_path):
 
 @pytest.mark.platforms("linux")
 def test_classic_view_title_and_usage_match_main(tmp_path):
-    with classic_session(tmp_path) as (send, screen, db, session_id):
+    with classic_session(tmp_path) as (send, _screen, db, session_id):
         send("first question", "RECOVERY_ACK_first question")
         send("second question", "RECOVERY_ACK_second question")
         send("/title View Title", "Session title set: View Title")
-        sid = session_id()
-        assert "Title: View Title" in screen()
+        sid = session_id("Title: View Title")
         assert db("SELECT title FROM sessions WHERE id=?", sid) == [("View Title",)]
         send("/usage", "Session Token Usage")
         active = [r[0] for r in db("SELECT content FROM messages WHERE session_id=? AND active=1 AND role='user'", sid)]

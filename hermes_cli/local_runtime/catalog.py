@@ -13,7 +13,7 @@ import logging
 import threading
 import time
 import urllib.request
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import PurePosixPath
 
 from hermes_cli.local_runtime.context_policy import (
@@ -101,6 +101,13 @@ class CatalogEntry:
     # GGUF general.architecture; prices architecture-specific buffers (estimator._WINDOW_COMPUTE_BYTES)
     # before the file is on disk.
     architecture: str = ""
+    # Window-scaled compute bytes per microbatch token and context that the engine reserved for
+    # this model at ``min_engine``: device plus host buffers, the mean of the target and MTP
+    # contexts, the largest over the windows and microbatches measured. Zero takes the
+    # architecture's price. An entry that sets it was measured whole: its ``per_layer_f16`` is
+    # what the engine keeps for each full-attention layer, qwen4exp's pooled cells included (a
+    # quarter on top of K and V, which is all the file's header declares).
+    window_compute_bytes: int = 0
     mmproj: AssetFile | None = None    # vision projector, downloads with model
     draft: AssetFile | None = None     # spec-decode draft model (e.g. DSpark)
     # How the draft decodes. draft-dspark drafts only for a model spilled past GPU memory;
@@ -132,6 +139,9 @@ class CatalogEntry:
     # level. Qwen3.8's template raises on any other level and llama-server answers HTTP 500, so
     # Hermes sends the nearest listed level in its place.
     reasoning_efforts: tuple = ()
+    # Level sent for a level the template lacks, where the nearest weaker one is the wrong
+    # stand-in. Qwen4's template has no medium, and its card says low costs agent tasks retries.
+    reasoning_effort_overrides: dict = field(default_factory=dict)
 
     @property
     def mtp_capable(self) -> bool:
@@ -151,7 +161,17 @@ class CatalogEntry:
             name=variant.model_id, weights_bytes=variant.weights_bytes, embd_table_bytes=0,
             n_ctx_train=self.n_ctx_train, layers=layers, swa_window=self.swa_window, moe=self.moe,
             architecture=self.architecture, n_vocab=self.n_vocab,
-            kv_scale=1.2 if self.mtp_capable else 1.0, lazy_bytes=variant.lazy_bytes)
+            kv_scale=1.2 if self.mtp_capable else 1.0, lazy_bytes=variant.lazy_bytes,
+            measured_window_compute=self.window_compute_bytes)
+
+    def as_measured(self, profile: ModelProfile) -> ModelProfile:
+        """``profile``, read from this entry's downloaded file, with what the entry measured. The
+        header gives the architecture and each layer's K and V, which is not all the engine keeps."""
+        if not self.window_compute_bytes:
+            return profile
+        layers = [(kind, self.per_layer_f16 if kind == LayerKind.FULL else cost)
+                  for kind, cost in profile.layers]
+        return replace(profile, layers=layers, measured_window_compute=self.window_compute_bytes)
 
     def launch_plan(self, variant: QuantVariant, budget: HardwareBudget) -> LaunchPlan:
         # Optional external drafts may use spare memory after download, never reduce this grant.
@@ -205,12 +225,16 @@ def select_variant(entry: CatalogEntry, budget: HardwareBudget) -> VariantChoice
 # QUALITY is a judgment made once at authoring time (entry.quality). SPEED is physics per machine:
 # decode is memory-bound, so predicted tok/s ≈ bandwidth / bytes-read-per-token (build size scaled
 # by decode fraction). The bandwidth axis is the `uma` flag: every discrete card that matters is
-# 900+ GB/s GDDR while the unified-memory class measures ~1/5th of that. A measured per-machine
-# bandwidth could replace these class constants without touching the rule; predictions order
-# candidates and gate the floor — they are not display values.
+# 900+ GB/s GDDR while the unified-memory class measures ~1/5th of that. The CPU engine has its
+# own figure: on a 24-core quad-channel workstation and a 28-core dual-channel desktop, b12969's
+# CPU build decoded 384-token turns at 49 to 79% of the unified-memory prediction, and Flash
+# Next, predicted at 28 tok/s, ran at 14. A measured per-machine bandwidth could replace these
+# class constants without touching the rule; predictions order candidates and gate the floor —
+# they are not display values.
 
 _DISCRETE_BANDWIDTH_GB_S = 1000.0   # representative GDDR6X/GDDR7 class
 _UMA_BANDWIDTH_GB_S = 210.0         # measured on unified-memory NVIDIA
+_CPU_BANDWIDTH_GB_S = 105.0         # the slowest of the CPU-engine readings (Flash Next, workstation)
 _HOST_BANDWIDTH_GB_S = 80.0         # spilled weights stream over host DRAM
 
 # Below this predicted decode speed a model stops feeling pleasant for agentic use (roughly
@@ -229,13 +253,13 @@ _MEASURED_DECODE_TOK_S = {
 }
 
 
-# Defaults the maker of a recognized product chose for it, keyed like the measured rates. The
-# derived rule still decides when the chosen entry is ineligible or cannot run resident, and every
-# other entry that fits stays available. The RTX Spark ships the 27B: Flash Next fits 128 GB, but
-# Windows backs GPU memory with commit outside the carve-out, so it loads only with the carve-out
-# lowered.
+# Defaults for a recognized product, in order of preference and keyed like the measured rates. The
+# first one that is eligible and runs resident wins; the derived rule decides when none does, and
+# every other entry that fits stays available. The RTX Spark gets Qwen4 35B-A3B, and the 27B where
+# Qwen4 does not fit or the installed engine cannot load it. Flash Next fits 128 GB, but Windows
+# backs GPU memory with commit outside the carve-out, so it loads only with the carve-out lowered.
 _PRODUCT_DEFAULTS = {
-    ("win32", "cuda", "NVIDIA RTX Spark N1X"): "qwen3.8-27b",
+    ("win32", "cuda", "NVIDIA RTX Spark N1X"): ("qwen4-35b-a3b", "qwen3.8-27b"),
 }
 
 
@@ -258,6 +282,7 @@ def predicted_decode_tok_s(entry: CatalogEntry, variant: QuantVariant, budget: H
     if budget.uma and entry.mtp and not spilled and (measured := _MEASURED_DECODE_TOK_S.get(key)) is not None:
         return measured
     bandwidth = (_HOST_BANDWIDTH_GB_S if spilled
+                 else _CPU_BANDWIDTH_GB_S if budget.cpu_engine
                  else _UMA_BANDWIDTH_GB_S if budget.uma
                  else _DISCRETE_BANDWIDTH_GB_S)
     bytes_per_token = max(1.0, variant.size_bytes * entry.decode_fraction)
@@ -271,7 +296,7 @@ def recommended_entry(budget: HardwareBudget,
 
     Callers pass pre-filtered entries when some are ineligible for reasons the catalog can't know
     (engine too old). Entries marked ``recommend: false`` are never picked. Reasons:
-    product-default (the product's maker chose this entry and it runs resident);
+    product-default (the first of this product's defaults that is eligible and runs resident);
     best-quality-resident (quality won among resident entries clearing the pleasant floor);
     speed-gated-quality (same, but the floor eliminated a HIGHER quality candidate).
     Returns None when no eligible entry runs resident at the pleasant floor; slower and spilled
@@ -286,10 +311,10 @@ def recommended_entry(budget: HardwareBudget,
         return predicted_decode_tok_s(t[0], t[1].variant, budget, spilled=spilled, backend=backend)
 
     resident = [(e, c) for e, c in fitting if c.zero_spill]
-    product_default = _PRODUCT_DEFAULTS.get(_hardware_key(budget, backend))
-    for entry, _ in resident:
-        if entry.id == product_default:
-            return (entry, "product-default")
+    resident_by_id = {entry.id: entry for entry, _ in resident}
+    for default in _PRODUCT_DEFAULTS.get(_hardware_key(budget, backend), ()):
+        if default in resident_by_id:
+            return (resident_by_id[default], "product-default")
     pleasant = [t for t in resident if speed(t) >= PLEASANT_FLOOR_TOK_S]
     if pleasant:
         pick = max(pleasant, key=lambda t: (t[0].quality, -t[1].variant.size_bytes))[0]
@@ -335,6 +360,7 @@ _SCALAR_FIELDS = {
     "quality": (int, 0), "decode_fraction": (float, 1.0), "architecture": (str, ""),
     "recommend": (bool, True), "draft_spec_type": (str, "draft-dspark"), "draft_depth": (int, 3),
     "draft_min_engine": (str, ""), "reasoning_efforts": (tuple, ()),
+    "window_compute_bytes": (int, 0), "reasoning_effort_overrides": (dict, {}),
 }
 
 
@@ -350,8 +376,8 @@ def _load_catalog(doc: dict) -> tuple[CatalogEntry, ...]:
                                       files=tuple(_asset_from(f) for f in v["files"]),
                                       lazy_bytes=int(v.get("lazy_bytes", 0)))
                          for v in m["variants"])
-        scalars = {k: coerce(m[k] if default is None else m.get(k, default))
-                   for k, (coerce, default) in _SCALAR_FIELDS.items()}
+        scalars: dict = {k: coerce(m[k] if default is None else m.get(k, default))
+                         for k, (coerce, default) in _SCALAR_FIELDS.items()}
         entries.append(CatalogEntry(
             id=m["id"], display_name=m["display_name"],
             description=m["description"], repo=m["repo"], variants=variants,

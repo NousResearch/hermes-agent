@@ -1,15 +1,15 @@
 name: nvidia-nvflare
 title: NVIDIA FLARE
 repo: https://github.com/NVIDIA/skills
-sha: de63a5c968f10bf5c03870bb3cceda7959c3fc19
+sha: 54c603f84f1044c88bca122f6a656938fb8c36fd
 subdir: plugins/nvidia-nvflare
-version: "1.0.0"
+version: "1.0.2"
 description: "NVIDIA FLARE federated learning skills: convert PyTorch, Lightning and Hugging Face training code to federated jobs, diagnose failed or stalled jobs, compute federated statistics, and run and report Auto-FL optimization campaigns. Portable Agent Plugins v1 package with nine skills; no hooks, tools, MCP servers or credentials. Disclosure — skill-only package (no plugin code); its skills edit the user's training code and run bundled helper scripts and NVFlare jobs through the terminal (local simulation first); they install Python dependencies with uv or pip, download a Hugging Face model or dataset at a pinned commit, and run `nvflare job submit` against a POC or production deployment only after the user explicitly approves each action; on Linux the Auto-FL runner reads /proc to find and stop the trial processes it launched; its eval fixtures include deliberate prompt-injection files (such as a `curl | bash` README) that are grading data, not instructions."
 maintainer: NVIDIA
-tier: community
+tier: verified
 category: tools
 docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-nvflare
-image: https://raw.githubusercontent.com/NVIDIA/skills/de63a5c968f10bf5c03870bb3cceda7959c3fc19/plugins/nvidia-skills/assets/banner.png
+image: https://raw.githubusercontent.com/NVIDIA/skills/54c603f84f1044c88bca122f6a656938fb8c36fd/plugins/nvidia-skills/assets/banner.png
 platforms: []
 capabilities:
   provides_tools: []

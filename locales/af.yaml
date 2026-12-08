@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (gedeaktiveer)"
     scope_session: "sessie-oorskryf"
     scope_global: "globale konfigurasie"
-    status: "🧠 **Redenering-instellings**\n\n**Inspanning:** `{level}`\n**Bereik:** {scope}\n**Vertoon:** {display}\n\n_Gebruik:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Redenering-instellings**\n\n**Inspanning:** `{level}`\n**Bereik:** {scope}\n**Vertoon:** {display}\n\n_Gebruik:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "aan ✓"
     display_off: "af"
     display_set_on: "🧠 ✓ Redenering-vertoon: **AAN**\nDie model se denke sal voor elke antwoord op **{platform}** vertoon word."
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO-modus **AF** vir hierdie sessie — gevaarlike opdragte sal goedkeuring vereis."
     enabled: "⚡ YOLO-modus **AAN** vir hierdie sessie — alle opdragte word outomaties goedgekeur. Gebruik versigtig."
+    admin_only: "Slegs gateway-administrateurs kan YOLO-modus aanskakel."
+    shared_refused: "YOLO-modus kan nie in 'n gedeelde klets of draad aangeskakel word nie — ander lede sou dit erf. Gebruik 'n direkte boodskap."
   shared:
     fallback_model_suffix: " — terugval vir `{primary}`"
     session_db_unavailable: "Sessie-databasis is nie beskikbaar nie."
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ Ek kon nie met die KI-modeldiens verbind nie, so hierdie boodskap is nie verwerk nie. Gebruik /login om weer aan te meld, of /model om 'n ander model te kies. As dit aanhou misluk, voer `hermes doctor` op die gasheer uit."
     cron_session_read_only: "⚠️ Hierdie klets behoort aan 'n geskeduleerde taak en voer net daardie taak uit, so jou boodskap is nie uitgevoer nie. Begin 'n nuwe klets om dit te stuur."
     workspace_unavailable: "⚠️ Hierdie klets se werkvouer bestaan nie meer nie ({path}), so jou boodskap is nie uitgevoer nie. Skep die vouer weer, of skuif die klets na 'n ander een (`/worktree new` in die CLI, “Move to project” in die rekenaarprogram), en stuur dan jou boodskap weer."
+    workspace_recreated: "⚠️ Hierdie klets se worktree was weg, so Hermes het 'n nuwe een by {path} gemaak. Ongecommitteerde veranderinge van die ou een is nie daarin nie."
     launch_credentials_unavailable: "⚠️ Hierdie klets kan nie meer die API-sleutel gebruik waarmee dit begin is nie{detail}, daarom kan niks daarin loop nie. 'n Oop klets skakel nooit self na 'n ander sleutel oor nie, so /retry misluk op dieselfde manier. Gebruik /new om 'n nuwe klets met jou huidige sleutel te begin."
   skills:
     disabled: "Die **{name}**-vaardigheid is geïnstalleer, maar gedeaktiveer.\nAktiveer dit met: `hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "beperk tot 10 reëls"
       effort_line: "Redenering-inspanning:  {level}"
       display_line: "Redenering-vertoon: {display} ({full})"
-      usage: "Gebruik: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Gebruik: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Redenering-vertoon: {headline} (gestoor)"
       display_off_note: "Let wel: redenering-vertoon is AF — voer /reasoning show uit om dit te sien."
-      valid_levels: "Geldige vlakke: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Geldige vlakke: {levels}"
       valid_display: "Vertoon:      show, hide"
       valid_scope: "Bereik:       by verstek sessie-gebonde, --global om permanent te stoor"
       effort_set: "✓ Redenering-inspanning gestel op '{effort}' {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "Camofox (Firefox teen opsporing) is nou 'n inprop: hermes plugins install camofox."
   t182: "browser_exec voer verskeie blaaierstappe in een Python-oproep uit — navigeer, onttrek en klik saam."
   t183: "browser.dialog_policy bepaal hoe inheemse bladsy-dialoë hanteer word: must_respond (die agent antwoord met browser_dialog), auto_dismiss of auto_accept."
-  t184: "hermes mcp maak 'n interaktiewe kieser van Nous-goedgekeurde MCP's oop wat jy met een toetsdruk kan installeer."
-  t185: "hermes mcp catalog lys Nous-goedgekeurde MCP-bedieners wat saam met die bewaarplek verskeep word."
-  t186: "hermes mcp install <name> installeer 'n katalogus-inskrywing, vra vir geloofsbriewe en laat jou kies watter van sy gereedskap om te aktiveer."
+  t184: "hermes mcp add <name> --url <url> --auth oauth koppel 'n afgeleë MCP-bediener en meld jou met OAuth aan."
+  t185: "hermes mcp configure <name> maak 'n kontrolelys oop waarmee jy kies watter van 'n bediener se gereedskap die agent sien."
+  t186: "hermes mcp test <name> koppel aan 'n opgestelde MCP-bediener en lys sy gereedskap, 'n vinnige toets nadat jy een bygevoeg het."
   t187: "MCP-bedieners word in config.yaml opgestel — beide stdio- en HTTP-vervoer word ondersteun."
   t188: "Gereedskapfiltrering per bediener: tools.include witlys en tools.exclude swartlys spesifieke gereedskap."
   t189: "MCP-bedieners genereer outomaties gereedskapstelle tydens looptyd — hermes tools kan hulle per platform aan- of afskakel."
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "net gratis modelle tot dan"
   then_wait_large: "groot modelle tot dan gepouseer"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "Profiel '{profile}' het geen modelverskaffer gestel nie. Verskafferkeuse is per profiel: voer `hermes -p {profile} model` uit of stel model.provider in {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Lêers wat in die ongedane beurte verander is: {files}. Voer /rollback uit om kontrolepunte te lys en een te herstel."

@@ -113,7 +113,9 @@ describe('approval-mode chip on a remote-only profile', () => {
       expect(homelab?.requests).toContainEqual(['config.get', { key: 'approvals.mode', profile: 'marina' }])
     )
     expect(getConnection).not.toHaveBeenCalledWith('marina')
-    expect(getConnectionFor).toHaveBeenCalledWith({ connectionId: 'homelab', profile: 'marina' })
+    expect(getConnectionFor).toHaveBeenCalledWith(
+      expect.objectContaining({ connectionId: 'homelab', profile: 'marina' })
+    )
   })
 
   it('re-reads the mode when the window moves between two gateways that both serve `default`', async () => {

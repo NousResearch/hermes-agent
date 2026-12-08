@@ -1,10 +1,9 @@
 """Plugin catalog — curated, Nous-approved Hermes plugins shipped with the repo.
 
-Mirrors the ``optional-mcps/`` MCP-catalog pattern: one YAML file per entry under the in-tree
-``plugin-catalog/`` directory, pinned to an exact 40-character commit SHA. Presence in the directory IS
-the human-merged approval gate; SHA bumps are new, re-reviewed PRs; ``removed.yaml`` is the kill list
-(installs of a removed name/repo are refused with the recorded reason). Full policy:
-``plugin-catalog/README.md``.
+One YAML file per entry under the in-tree ``plugin-catalog/`` directory, pinned to an exact
+40-character commit SHA. Presence in the directory IS the human-merged approval gate; SHA bumps are
+new, re-reviewed PRs; ``removed.yaml`` is the kill list (installs of a removed name/repo are refused
+with the recorded reason). Full policy: ``plugin-catalog/README.md``.
 
 Live refresh: the docs build publishes the same data as ONE JSON document
 (``website/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
@@ -112,6 +111,21 @@ class CatalogCapabilities:
     requires_env: list[str] = field(default_factory=list)
 
 
+@dataclass(frozen=True)
+class ReviewedScanFinding:
+    """One install-scanner finding a catalog maintainer read at the entry's pin and judged harmless.
+
+    Keyed by the scanner's ``pattern_id``, the finding's ``file`` (relative to the plugin dir, as the
+    scanner reports it) and the 1-based ``lines`` the maintainer read: the file's bytes are bound to
+    the pin, so those lines are too, and an occurrence at any other line (a broadened pattern, a new
+    match) is not the one reviewed. ``reason`` is shown wherever the finding is reported. It binds to
+    the entry's ``sha`` only: an install at any other commit, or from a URL, never sees it."""
+    pattern_id: str
+    file: str
+    lines: tuple[int, ...]
+    reason: str
+
+
 @dataclass
 class PluginCatalogEntry:
     name: str                 # catalog key, [a-z0-9_-]{1,64}
@@ -135,6 +149,8 @@ class PluginCatalogEntry:
     #                              ``default: ">=X"`` spec is resolved against the running Hermes here
     capabilities: CatalogCapabilities = field(default_factory=CatalogCapabilities)
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
+    # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
+    reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
 
     @property
     def install_identifier(self) -> str:
@@ -168,6 +184,41 @@ def get_catalog_dir() -> Path:
 
 def _str_list(raw: Any) -> list[str]:
     return [str(x) for x in raw if isinstance(x, (str, int, float))] if isinstance(raw, list) else []
+
+
+# A path the scanner reports (``a/b/c``), never a pattern: no wildcard, no ``.``/``..`` segment.
+_REVIEWED_FILE_RE = re.compile(r"^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$")
+_PATTERN_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _reviewed_scan_finding(raw: Any) -> Optional[ReviewedScanFinding]:
+    """One well-formed ``reviewed_scan_findings`` item, or ``None``."""
+    if not isinstance(raw, dict) or set(raw) != {"pattern_id", "file", "lines", "reason"}:
+        return None
+    pattern_id, file, lines, reason = raw["pattern_id"], raw["file"], raw["lines"], raw["reason"]
+    if not (isinstance(pattern_id, str) and _PATTERN_ID_RE.match(pattern_id)
+            and isinstance(file, str) and _REVIEWED_FILE_RE.match(file)
+            and not any(seg in (".", "..") for seg in file.split("/"))
+            and _reviewed_lines(lines)
+            and isinstance(reason, str) and reason.strip()):
+        return None
+    return ReviewedScanFinding(pattern_id, file, tuple(lines), reason.strip())
+
+
+def _reviewed_lines(lines: Any) -> bool:
+    """A non-empty list of distinct 1-based line numbers (``bool`` is not a line number)."""
+    return (isinstance(lines, list) and bool(lines)
+            and all(type(n) is int and n > 0 for n in lines) and len(set(lines)) == len(lines))
+
+
+def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, ...]:
+    """The entry's reviewed findings. A malformed item is dropped: an item only ever lets more in, so
+    dropping it fails closed."""
+    items = raw if isinstance(raw, list) else []
+    parsed = tuple(r for r in map(_reviewed_scan_finding, items) if r is not None)
+    if len(parsed) != len(items) or (raw is not None and not isinstance(raw, list)):
+        logger.warning("Plugin catalog: %s: ignoring malformed reviewed_scan_findings item(s)", label)
+    return parsed
 
 
 def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
@@ -223,6 +274,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         platforms=_str_list(data.get("platforms")),
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         known_issues=_str_list(data.get("known_issues")),
+        reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
         capabilities=CatalogCapabilities(
             provides_tools=_str_list(caps.get("provides_tools")), provides_hooks=_str_list(caps.get("provides_hooks")),
             provides_middleware=_str_list(caps.get("provides_middleware")),
@@ -618,24 +670,26 @@ def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
             for e in entries]
 
 
-def live_cache_signature() -> Optional[str]:
-    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and within TTL."""
+def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
+    *max_age* (the TTL; :data:`LIVE_CATALOG_MAX_STALE_SECONDS` for a caller that serves a stale copy)."""
     cache = _live_cache_path()
     try:
         st = cache.stat()
     except OSError:
         return None
-    if time.time() - st.st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+    if time.time() - st.st_mtime >= max_age:
         return None
     return f"{st.st_mtime_ns}:{st.st_size}"
 
 
-def load_catalog_cached() -> Optional[list[PluginCatalogEntry]]:
-    """Merged catalog entries from the fresh on-disk live cache (within :data:`LIVE_CATALOG_TTL_SECONDS`),
-    with ZERO network I/O. Returns ``None`` when the cache is missing, expired, or unreadable."""
+def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[list[PluginCatalogEntry]]:
+    """Merged catalog entries from the on-disk live cache when younger than *max_age* (default
+    :data:`LIVE_CATALOG_TTL_SECONDS`), with ZERO network I/O. Returns ``None`` when the cache is missing,
+    older, or unreadable."""
     cache = _live_cache_path()
     try:
-        if time.time() - cache.stat().st_mtime >= LIVE_CATALOG_TTL_SECONDS:
+        if time.time() - cache.stat().st_mtime >= max_age:
             return None
         data = json.loads(cache.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):

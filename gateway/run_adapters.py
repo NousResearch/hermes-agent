@@ -855,14 +855,16 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             from gateway.platform_registry import platform_registry
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop.
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
-            adapter = await self._create_adapter_off_loop_deps(platform, platform_config)
+            adapter = await self._create_adapter_off_loop_deps(platform, platform_config, info)
             if not adapter:
-                if not self._adapter_may_heal(platform, platform_config):
+                # Requirements unmet on THIS attempt (a slow `node --version`) are the environment, not the
+                # config: keep retrying at the backoff cap like any retryable failure (#166243).
+                if info.get("requirements_met") is not False and not self._adapter_may_heal(platform, platform_config):
                     # Became builtin/registered-but-None: a config change is needed, so stop retrying.
                     self._mark_adapter_unavailable(platform.value, platform, retrying=False, needs_attention=True)
                     self._drop_from_reconnect_queue(platform, "adapter creation returned None")
                     return
-                # Unregistered plugin: keep it queued and re-arm a failed load (capped) for the next tick.
+                # Unregistered plugin or unmet requirements: keep it queued; re-arm a failed load (capped).
                 await self._rearm_failed_plugin_load(platform, info)
                 backoff = self._bump_reconnect_backoff(
                     platform, info, attempt, "adapter_unavailable", _adapter_unavailable_message(platform),
@@ -1896,14 +1898,20 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
             adapter.gateway_runner = self
         return adapter
 
-    async def _create_adapter_off_loop_deps(self, platform: Platform, config: Any) -> Optional[BasePlatformAdapter]:
+    async def _create_adapter_off_loop_deps(
+        self, platform: Platform, config: Any, outcome: Optional[dict] = None,
+    ) -> Optional[BasePlatformAdapter]:
         """``_create_adapter`` for async callers: a registered platform's dependency probe + lazy
         install runs in the executor first, and the create that follows never re-runs the installer
         on the loop (#125607). Inline, a minutes-long pm install froze the event loop until the
-        liveness watchdog killed the gateway (exit 75)."""
+        liveness watchdog killed the gateway (exit 75). ``outcome`` receives ``requirements_met``:
+        this attempt's probe (None without a registered entry), so a reconnect can tell an unmet
+        requirement from a config problem without re-probing."""
         from gateway.platform_registry import platform_registry
         # None (no registered entry) leaves create_adapter / the built-in path to decide as before.
         deps_ok = await self._run_in_executor_with_context(platform_registry.ensure_deps, platform.value)
+        if outcome is not None:
+            outcome["requirements_met"] = deps_ok
         with platform_registry.deps_resolved_off_loop(deps_ok):
             return self._create_adapter(platform, config)
 

@@ -488,7 +488,7 @@ class GatewaySecondaryReconnectMixin:
         """One scoped attempt to rebuild+connect a secondary adapter → ``(adapter, success)``;
         ``(None, None)`` = give up for good (disabled, credential removed, refused as a duplicate, or
         adapter unavailable for a reason only a config change fixes); ``(None, False)`` = no adapter yet
-        but the platform can still heal (no plugin registered it, so a later import can succeed). Caller
+        but the platform can still heal (no plugin registered it, or its requirements were unmet). Caller
         tears down a RETURNED adapter; one whose configure/connect raised is torn down here."""
         from gateway.platform_registry import platform_registry
         from gateway.run import _platform_has_bot_credential, _profile_runtime_scope
@@ -519,9 +519,11 @@ class GatewaySecondaryReconnectMixin:
             # A re-armed plugin import + register() joins its load deadline: run it off the event loop,
             # in this profile's scope (the registry keeps deferred loaders per profile home).
             await self._run_in_executor_with_context(platform_registry.get, platform.value)
-            adapter = await self._create_adapter_off_loop_deps(platform, profile_config)
+            outcome: dict = {}
+            adapter = await self._create_adapter_off_loop_deps(platform, profile_config, outcome)
             if adapter is None:
-                if self._adapter_may_heal(platform, profile_config):
+                # Unmet requirements on this attempt are the environment: retry like the primary (#166243).
+                if outcome.get("requirements_met") is False or self._adapter_may_heal(platform, profile_config):
                     logger.info("Secondary %s: no adapter yet (profile: %s)", platform.value, profile_name)
                     return None, False
                 logger.warning(

@@ -514,11 +514,13 @@ class SessionAuthority:
                         from gateway.session_viewer_close import close_viewer_session
                         await close_viewer_session(self, session_id, end_reason)
                         return
-                    from gateway.session_acp_lifecycle import end_idle_acp_session, reopen_if_reattached
+                    from gateway.session_acp_lifecycle import (end_idle_acp_session, finalize_acp_end,
+                                                               reopen_if_reattached)
                     from gateway.session_runtime_workers import tracked_write
                     # A viewer that attached while the close was off the loop reopens it.
-                    await tracked_write(self, partial(end_idle_acp_session, self, session_id),
-                                        then=partial(reopen_if_reattached, self, session_id))
+                    ended = await tracked_write(self, partial(end_idle_acp_session, self, session_id),
+                                                then=partial(reopen_if_reattached, self, session_id))
+                    await finalize_acp_end(self, session_id, ended)
                     if orphaned:  # a plain session.detach is a live client handing the session back
                         from gateway.session_viewer_close import arm_detached_orphan_close
                         await arm_detached_orphan_close(self, session_id)
@@ -1720,11 +1722,12 @@ class SessionAuthority:
             # The FIFO is moving again (or empty): the next pause is a new episode.
             live.pause_notified = False
             if row is None:
-                from gateway.session_acp_lifecycle import end_idle_acp_session
+                from gateway.session_acp_lifecycle import end_idle_acp_session, finalize_acp_end
                 # A write (idle check + stamp in one txn): off-loop. Input scheduled meanwhile set
                 # ``rescan`` on this still-live drain, which must claim it rather than exit.
                 from gateway.session_runtime_workers import tracked_write
-                await tracked_write(self, partial(end_idle_acp_session, self, ref.session_id))
+                ended = await tracked_write(self, partial(end_idle_acp_session, self, ref.session_id))
+                await finalize_acp_end(self, ref.session_id, ended)
                 if live.rescan:
                     continue
                 from gateway.session_viewer_close import settle_viewer_close

@@ -2,7 +2,10 @@
 
 import os
 import threading
+from functools import partial
 from typing import Optional
+
+from hermes_cli.lifecycle import finalize_session
 
 EMPTY_RESPONSE_ERROR = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
 
@@ -266,6 +269,7 @@ def end_and_release_cron_session(sessions, store, agent, job_id, session_id, wor
             sessions.update_cwd(session_id, workdir)
         except (Exception, KeyboardInterrupt) as e:
             logger.debug("Job '%s': failed to stamp workdir on session row: %s", job_id, e, exc_info=True)
+    ended = False
     try:
         sessions.end(session_id, end_reason)
         # The scheduler owns cron-session finalization. AIAgent.close() also finalizes owned session rows by
@@ -274,9 +278,24 @@ def end_and_release_cron_session(sessions, store, agent, job_id, session_id, wor
         # redundant row-finalization; its resource teardown still runs in _teardown_cron_agent.
         if agent is not None:
             agent._end_session_on_close = False
+        # The first end wins: a row something else already ended is that end's to finalize.
+        record = sessions.get(session_id)
+        ended = record is not None and record.end_reason == end_reason
     except (Exception, KeyboardInterrupt) as e:
         logger.debug("Job '%s': failed to end session: %s", job_id, e, exc_info=True)
     try:
         store.close()
     except (Exception, KeyboardInterrupt) as e:
         logger.debug("Job '%s': failed to close SQLite session store: %s", job_id, e, exc_info=True)
+    if ended:
+        finalize_ended_cron_session(job_id, session_id, end_reason)
+
+
+def finalize_ended_cron_session(job_id, session_id, end_reason) -> None:
+    """The finalize every other surface runs at its session end: plugin ``on_session_finalize`` and
+    the Relay conversation close. Without it a cron run's Relay trace stays open until the process
+    stops (the one-shot gap of #79471). Bounded like the rest of cron's post-run cleanup."""
+    from cron import scheduler
+    scheduler._run_cron_cleanup_with_timeout(
+        partial(finalize_session, session_id=session_id, platform="cron", reason=end_reason),
+        job_id=job_id, label="session finalize hooks")

@@ -9,7 +9,8 @@ export function useChatAgentScope(
   parentScope: ComposerScope,
   owner: { connectionId?: string; profile?: string }
 ): ComposerScope {
-  const displayOwner = useChatOwner(sessionId)
+  // A tile's scope already names its owner and wins below, so skip the list scan for it.
+  const displayOwner = useChatOwner(parentScope.profile ? null : sessionId)
   const connectionId = owner.connectionId ?? displayOwner.connectionId
   const profile = owner.profile ?? displayOwner.profile
 

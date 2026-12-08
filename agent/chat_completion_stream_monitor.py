@@ -110,6 +110,7 @@ class StreamingWaitMonitor:
         try:
             stream.close()
         except Exception:
+            logger.debug("Provider stream did not close cleanly", exc_info=True)
             # Still checked out: poison the slot so the finally really closes the pool.
             if self._attempt_request_client is not None:
                 self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)

@@ -234,7 +234,7 @@ def test_slash_confirm_resolver_is_public_in_both_spellings_but_its_store_is_not
     the pending store's other names still warn."""
     import re
 
-    guide = Path(__file__).resolve().parents[2] / "website/docs/developer-guide/adding-platform-adapters.md"
+    guide = Path(__file__).resolve().parents[2] / "apps/docs/content/en/developer-guide/adding-platform-adapters.md"
     [block] = [b for b in re.findall(r"```python\n(.*?)```", guide.read_text(encoding="utf-8"), re.DOTALL)
                if "slash_confirm import resolve" in b]
     clean = _plugin(tmp_path / "confirmcard", {

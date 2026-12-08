@@ -6,6 +6,7 @@ packages:
   - tests-js
 
 engineStrict: true
+enableGlobalVirtualStore: false
 
 # The pnpm pin lives in pm/lock.json. The root preinstall and scripts/build/node-deps.mjs refuse
 # any other pnpm; root engines.pnpm (^12) makes pnpm <= 11 refuse even without scripts. A re-pin

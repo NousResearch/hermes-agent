@@ -17,6 +17,14 @@ const TITLEBAR_DRAG_OVERHANG = 3
 /** The Engineer-mode chat bar at the top of the chat column: 48px, in flow, inside the frame. */
 export const PORTAL_CHAT_BAR_HEIGHT = 48
 
+/** The trailing footprint of the renderer-drawn caption cluster (app/shell/window-controls.tsx):
+ *  three 2.875rem buttons plus the frame's 0.375rem trailing inset. Published in rem, not px, so
+ *  the header/sheet reservation scales with the same root font size as the DOM cluster and the
+ *  portal's own rem tokens — 9rem at the 16px default, 144 CSS px. */
+export const WINDOW_CONTROLS_RESERVE_CSS = 'calc(3 * 2.875rem + 0.375rem)'
+/** Compact/classic caption band height (the cluster's own 2.125rem) in the same rem basis. */
+export const WINDOW_CONTROLS_TOP_CSS = '2.125rem'
+
 export interface TitlebarBandInput {
   portal: boolean
   /** A coarse pointer on the browser host (`$touchPointer`): native Desktop never reports one. */
@@ -104,11 +112,21 @@ export function titlebarControlsYNudge({
  *  the renderer-drawn cluster's 144px reservation). */
 export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeOverlayWidth <= 0
 
-/** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */
+/** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. The
+ *  renderer-drawn caption cluster is a rem-sized DOM surface, so `customWindowControls` reserves
+ *  its footprint in rem (a measured native overlay keeps CSS px). */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,
-  { darwinMajor = 0, isFullscreen = false }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {}
+  {
+    darwinMajor = 0,
+    isFullscreen = false
+  }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {},
+  customWindowControls = false
 ): string {
+  if (customWindowControls && !isFullscreen) {
+    return WINDOW_CONTROLS_RESERVE_CSS
+  }
+
   if (nativeOverlayWidth > 0) {
     return `${nativeOverlayWidth}px`
   }

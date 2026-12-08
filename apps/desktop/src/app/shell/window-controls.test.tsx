@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
 import { Sheet, SheetContent } from '@/components/ui/sheet'
 import { I18nProvider } from '@/i18n'
 
@@ -35,6 +36,25 @@ afterEach(() => {
     delete desktopWindow.hermesDesktop
   }
 })
+
+/** Radix's DismissableLayer attaches its document-level outside-pointerdown listener inside a
+ *  `window.setTimeout(..., 0)`. A test that fires the press in the same task proves nothing; flush
+ *  the macrotask first so the listener the real app races is actually installed. */
+async function flushRadixDismissableLayer() {
+  await act(async () => {
+    const { promise, resolve } = Promise.withResolvers<void>()
+    setTimeout(resolve, 0)
+    await promise
+  })
+}
+
+function press(button: Element) {
+  fireEvent.pointerDown(button)
+  fireEvent.mouseDown(button)
+  fireEvent.pointerUp(button)
+  fireEvent.mouseUp(button)
+  fireEvent.click(button)
+}
 
 describe('WindowControls', () => {
   it('routes minimize, maximize and close through the desktop bridge', () => {
@@ -86,6 +106,31 @@ describe('WindowControls', () => {
     expect(cluster.className).toContain('pointer-events-auto')
     // Above --z-modal (sheets/dialogs) and the Radix sheet portal.
     expect(cluster.className).toContain('z-(--z-window-controls)')
+    // Window drag must not eat the press or a double-click.
+    expect(cluster.className).toContain('[-webkit-app-region:no-drag]')
+  })
+
+  it('returns nothing where the desktop bridge is absent (browser/webapp host)', () => {
+    delete desktopWindow.hermesDesktop
+
+    const { container } = renderControls()
+
+    expect(container.querySelector('[data-window-controls]')).toBeNull()
+  })
+
+  it('sizes the cluster and its glyphs in rem so both follow the app font size', () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+
+    const { container } = renderControls()
+    const icons = container.querySelectorAll<HTMLElement>('[data-window-controls] .codicon')
+
+    expect(icons).toHaveLength(3)
+
+    // A numeric size renders `font-size: 12px`; rem keeps the glyph in step with the rem-sized
+    // 2.875rem buttons when the root font size (not just page zoom) changes.
+    for (const icon of icons) {
+      expect(icon.style.fontSize).toBe('0.75rem')
+    }
   })
 
   it('stays clickable over an open modal Sheet without dismissing it', () => {
@@ -120,6 +165,88 @@ describe('WindowControls', () => {
     expect(close).not.toBeNull()
     fireEvent.pointerDown(close!)
     fireEvent.click(close!)
+
+    expect(windowControls.minimize).toHaveBeenCalledOnce()
+    expect(windowControls.toggleMaximize).toHaveBeenCalledOnce()
+    expect(windowControls.close).toHaveBeenCalledOnce()
+    expect(onOpenChange).not.toHaveBeenCalled()
+  })
+
+  it('keeps the caption buttons live over a modal Sheet after Radix installs its outside listener', async () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+    const onOpenChange = vi.fn()
+
+    const { container } = render(
+      <I18nProvider>
+        <Sheet modal onOpenChange={onOpenChange} open>
+          <SheetContent showCloseButton={false} side="right">
+            <div>Open routine</div>
+          </SheetContent>
+        </Sheet>
+        <WindowControls isFullscreen={false} isMaximized={false} />
+      </I18nProvider>
+    )
+
+    // DismissableLayer registers its outside pointerdown listener inside setTimeout(..., 0).
+    await flushRadixDismissableLayer()
+
+    const seen: string[] = []
+    const capture = () => seen.push('capture')
+    const bubble = () => seen.push('bubble')
+
+    window.document.addEventListener('pointerdown', capture, { capture: true })
+    window.document.addEventListener('pointerdown', bubble)
+
+    try {
+      for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
+        const button = container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
+
+        expect(button).not.toBeNull()
+        press(button!)
+      }
+    } finally {
+      window.document.removeEventListener('pointerdown', capture, true)
+      window.document.removeEventListener('pointerdown', bubble)
+    }
+
+    expect(windowControls.minimize).toHaveBeenCalledOnce()
+    expect(windowControls.toggleMaximize).toHaveBeenCalledOnce()
+    expect(windowControls.close).toHaveBeenCalledOnce()
+    expect(onOpenChange).not.toHaveBeenCalled()
+
+    // Radix listens on document in the BUBBLE phase. The document capture spy still sees the press,
+    // but the cluster's native stopImmediatePropagation at React's #root bubble listener keeps it
+    // from ever reaching document bubble, where DismissableLayer would dismiss the sheet.
+    expect(seen).toEqual(['capture', 'capture', 'capture'])
+  })
+
+  it('keeps the caption buttons live over a modal Dialog after Radix installs its outside listener', async () => {
+    desktopWindow.hermesDesktop = { windowControls } as unknown as Window['hermesDesktop']
+    const onOpenChange = vi.fn()
+
+    const { container } = render(
+      <I18nProvider>
+        <Dialog onOpenChange={onOpenChange} open>
+          <DialogContent aria-describedby={undefined}>
+            <DialogTitle>Settings</DialogTitle>
+            <div>Dialog body</div>
+          </DialogContent>
+        </Dialog>
+        <WindowControls isFullscreen={false} isMaximized={false} />
+      </I18nProvider>
+    )
+
+    await flushRadixDismissableLayer()
+
+    // The modal layer disables pointer events on the body; the cluster opts back in.
+    expect(window.document.body.style.pointerEvents).toBe('none')
+
+    for (const name of ['Minimize window', 'Maximize window', 'Close window']) {
+      const button = container.querySelector<HTMLButtonElement>(`[aria-label="${name}"]`)
+
+      expect(button).not.toBeNull()
+      press(button!)
+    }
 
     expect(windowControls.minimize).toHaveBeenCalledOnce()
     expect(windowControls.toggleMaximize).toHaveBeenCalledOnce()

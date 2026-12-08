@@ -1300,10 +1300,10 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     windowButtonPosition: connection?.windowButtonPosition
   }
 
-  const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome)
+  const customWindowControls = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
   // Windows/Linux/WSLg: the window has no native caption buttons, so the
   // renderer paints its own min/max/close (main decides via customWindowControls).
-  const customWindowControls = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
+  const titlebarToolsRight = titlebarToolsRightCss(nativeOverlayWidth, titlebarChrome, customWindowControls)
   const interfaceMode = useStore($interfaceMode)
   const shownTool = shownInMode(interfaceMode)
   const paneToolCount = rightTitlebarTools.filter(tool => !tool.hidden && shownTool(tool)).length

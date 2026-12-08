@@ -466,6 +466,12 @@ function computeTopHeaderHeight(opts: {
   return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
 }
 
+/** The top zone header's height: the redesign's chat-bar token (rem, so it scales with the root
+ *  font like the caption cluster it hosts), classic's px band. */
+function topHeaderHeightCss(portal: boolean, topHeaderHeight: number): number | string {
+  return portal ? 'var(--portal-chat-bar-height)' : topHeaderHeight
+}
+
 /** The redesign's zone header is its window-drag band; classic's band is only
  *  the tab strip plus the trailing handle, so its header must not claim a
  *  region. styles.css carves the controls of a marked header out. */
@@ -945,7 +951,7 @@ export function TreeGroup({
           )}
           data-panel-header="" {...portalDragRegion(portal)}
           data-window-drag-handle={topEdge && portal ? '' : undefined}
-          style={topEdge ? { height: topHeaderHeight } : undefined}
+          style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
         >
           {topEdge && !portal && (
             <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />

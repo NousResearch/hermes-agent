@@ -22,6 +22,8 @@ import {
   titlebarControlsYNudge,
   titlebarToolsRightCss,
   TOUCH_TITLEBAR_HEIGHT,
+  WINDOW_CONTROLS_RESERVE_CSS,
+  WINDOW_CONTROLS_TOP_CSS,
   windowLightsInRail
 } from './titlebar'
 import { installTitlebarBandProperty, titlebarHeightNow, useTitlebarHeight } from './use-touch-titlebar'
@@ -146,6 +148,74 @@ describe('titlebarBandHeight', () => {
     $connection.set({ isFullscreen: false, nativeChrome: { end: 138, start: 0, top: 34 } } as HermesConnection)
     stop()
     expect(flag()).toBe(false)
+    $connection.set(null)
+  })
+
+  it('publishes the renderer-drawn controls as a scale-safe rem footprint', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 36 }
+    } as HermesConnection)
+
+    expect(root.style.getPropertyValue('--window-controls-right')).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+    expect(root.style.getPropertyValue('--window-native-top')).toBe(WINDOW_CONTROLS_TOP_CSS)
+
+    // A native overlay (no renderer cluster) keeps its physical CSS-px reservation.
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 36 }
+    } as HermesConnection)
+
+    expect(root.style.getPropertyValue('--window-controls-right')).toBe('144px')
+    expect(root.style.getPropertyValue('--window-native-top')).toBe('36px')
+
+    stop()
+    $connection.set(null)
+  })
+
+  it('clears the rem footprint through fullscreen and restores it identically', () => {
+    const root = document.createElement('html')
+    const stop = installTitlebarBandProperty(root)
+    const reserve = () => root.style.getPropertyValue('--window-controls-right')
+    const top = () => root.style.getPropertyValue('--window-native-top')
+    const flag = () => root.hasAttribute('data-window-controls-end')
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+    } as HermesConnection)
+
+    expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+    expect(top()).toBe(WINDOW_CONTROLS_TOP_CSS)
+    expect(flag()).toBe(true)
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: true,
+      nativeChrome: { end: 0, start: 0, top: 0 },
+    } as HermesConnection)
+
+    expect(reserve()).toBe('0px')
+    expect(top()).toBe('0px')
+    expect(flag()).toBe(false)
+
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+    } as HermesConnection)
+
+    expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
+    expect(top()).toBe(WINDOW_CONTROLS_TOP_CSS)
+    expect(flag()).toBe(true)
+
+    stop()
     $connection.set(null)
   })
 

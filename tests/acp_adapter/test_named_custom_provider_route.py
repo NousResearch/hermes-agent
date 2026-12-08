@@ -49,8 +49,8 @@ def test_persist_falls_back_to_the_kind_without_a_route(tmp_path):
 def _patch_resolution(monkeypatch, *, runtime=None, error=None):
     monkeypatch.setattr("hermes_cli.config.load_config",
                         lambda: {"model": {"default": "some-model", "provider": "custom:home"}, "agent": {}})
-    monkeypatch.setattr("hermes_cli.tools_config._get_platform_tools", lambda cfg, platform: set())
-    monkeypatch.setattr("hermes_cli.tools_config.enabled_mcp_server_names", lambda cfg: set())
+    monkeypatch.setattr("tools.toolsets._get_platform_tools", lambda cfg, platform: set())
+    monkeypatch.setattr("tools.toolsets.enabled_mcp_server_names", lambda cfg: set())
     monkeypatch.setattr("hermes_constants.resolve_reasoning_config", lambda cfg, model: None)
     monkeypatch.setattr("hermes_cli.mcp_startup.ensure_mcp_discovery_before_agent_build",
                         lambda **_kw: None)

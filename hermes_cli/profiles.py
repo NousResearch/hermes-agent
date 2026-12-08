@@ -14,13 +14,14 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from agent.file_safety import HOME_CREDENTIAL_DIRS
-from hermes_cli.archive_safe import archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz
+from hermes_cli.archive_safe import (
+    archive_root_dirs, make_targz, normalize_archive_parts, safe_extract_targz, write_staged_archive_file)
 from hermes_cli import config_backend as _config_backend
 from hermes_cli.profiles_config import _migrate_profile_config_if_outdated
-from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
+from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, SECRET_CACHE_STORES, provider_plugin_snapshot_dir
 from hermes_cli.profiles_remove import _rmtree_make_writable, _rmtree_with_retry, delete_failed_error, delete_incomplete_message, record_delete_finished, wait_profile_unowned
 from hermes_cli.profiles_export_scrub import (
     GATEWAY_CONNECTION_STORE_RE as _GATEWAY_CONNECTION_STORE_RE, GATEWAY_CONNECTION_STORES as _GATEWAY_CONNECTION_STORES,
@@ -65,15 +66,15 @@ _CLONE_ALL_STRIP: list[str] = [
     "bot-desktop/browser-profile/SingletonSocket",
 ]
 
-# Infrastructure excluded from --clone-all ONLY when the source is the default profile
-# (``~/.hermes``): git checkout (+ ~3 GB venv), worktrees, sibling profiles, shared bins,
-# npm packages, and the managed local-models trees — GGUF weights (tens of GB), the
-# llama.cpp runtime binaries and the managed Node install, all re-downloadable on demand
-# and resolved from the default root only. Named profiles never hold these at root, so the
-# gate avoids silently dropping user data from a named-profile source. Export uses a root
-# allow-list instead (``_DEFAULT_EXPORT_INCLUDE_ROOT``): an archive is a portable snapshot,
-# a clone must run. The runtime trio is ``LOCAL_RUNTIME_ROOT_DIRS``, shared with
-# ``hermes_cli.backup._EXCLUDED_ROOT_DIRS`` so the two lists cannot drift.
+# Infrastructure excluded from --clone-all ONLY when the source is the default profile (``~/.hermes``):
+# git checkout (+ ~3 GB venv), worktrees, sibling profiles, shared bins, npm packages, and the managed
+# local-models trees — GGUF weights (tens of GB), the llama.cpp runtime binaries and the managed Node
+# install, all re-downloadable on demand and resolved from the default root only. Named profiles never
+# hold these at root, so the gate avoids silently dropping user data from a named-profile source. Export
+# uses a root allow-list instead (``_DEFAULT_EXPORT_INCLUDE_ROOT``): an archive is a portable snapshot, a
+# clone must run. ``LOCAL_RUNTIME_ROOT_DIRS`` is shared with ``hermes_cli.backup._EXCLUDED_ROOT_DIRS`` so
+# the lists cannot drift; ``HOST_MANAGED_ROOT_DIRS`` (Hermes Cloud's root-owned portal-recovery/, a
+# volume's lost+found/) is the host's, unreadable to the agent, and left out of backups by the same rule.
 _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     "hermes-agent",
     ".worktrees",
@@ -84,7 +85,7 @@ _CLONE_ALL_DEFAULT_EXCLUDE_ROOT: frozenset[str] =  frozenset({
     # (install/profile bucket split; see test_install_bucket_separation).
     ".hermes-runtime",
     "node",
-}) | LOCAL_RUNTIME_ROOT_DIRS
+}) | LOCAL_RUNTIME_ROOT_DIRS | HOST_MANAGED_ROOT_DIRS
 
 # Per-profile history excluded from --clone-all for ANY source: SQLite session store
 # (+wal/shm, can reach many GB), session dirs, `hermes backup` archives, quick-backup
@@ -174,13 +175,13 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "honcho.json",                  # Honcho apiKey + OAuth grant (oauth.refreshToken)
     "mem0.json",                    # Mem0 api_key (self-hosted server key) next to its settings
     "webhook_subscriptions.json",   # per-route HMAC secrets
-    "teams_pipeline_store.json",    # Graph subscription client_state (webhook shared secret)
+    "teams_pipeline_store.json",    # teams-pipeline catalog plugin: Graph subscription client_state (webhook shared secret)
     *CREDENTIAL_STORE_DIRS,         # MCP OAuth tokens, vault, pairing, messaging sessions (both layouts)
     "browser-profile", "browser_auth", "bot-desktop", "webapp",  # browser cookies / logins, Webapp sign-in
     "browser-profiles", "browser_profiles",  # live CDP profiles, Browser Use CLI dir (Cookies, Login Data)
     "feishu_comment_pairing.json",
     *SECRET_CACHE_STORES,           # Bitwarden / 1Password value caches, Photon sidecar token
-    "workspace/meetings/node_token.json",  # google_meet node RPC secret
+    "workspace/meetings/node_token.json",  # google-meet catalog plugin: node RPC secret
     "weixin/accounts",              # WeChat bot tokens + per-peer context tokens
     ".copilot_jwt.json",            # exchanged Copilot API token
     "proxy",                        # iron-proxy CA key + proxy tokens
@@ -1200,7 +1201,7 @@ def _copytree_keep_junctions(src: Path, dst: Path, ignore, dirs_exist_ok: bool =
 
     def _ignore(directory: str, names: list[str]) -> set:
         ignored = set(ignore(directory, names))
-        for name in names:
+        for name in [n for n in names if n not in ignored]:  # an excluded junction stays excluded
             target = _junction_target(os.path.join(directory, name))
             if target is not None:
                 junctions[os.path.join(directory, name)] = target
@@ -1235,7 +1236,7 @@ def _clone_all_into(source_dir: Path, profile_dir: Path, canon: str) -> Optional
     # refresh revokes the pair for every sibling. Drop the copies; the clone reads the root
     # grant through the credential-pool fallback.
     from hermes_cli.auth import strip_cloned_single_use_oauth_grants
-    stripped = strip_cloned_single_use_oauth_grants(profile_dir)
+    stripped = strip_cloned_single_use_oauth_grants(profile_dir, source_profile_dir=source_dir)
     if any(stripped.values()):
         logger.info(
             "profile %s: dropped cloned single-use OAuth grants %s "
@@ -1256,7 +1257,7 @@ def _strip_multiplex_flag(config_path: Path) -> None:
     with contextlib.suppress(Exception):  # creation must not fail over an unreadable copy
         from hermes_cli.config import atomic_config_replace, read_user_config_raw
         cfg = read_user_config_raw(config_path)
-        gateway = cfg.get("gateway") if isinstance(cfg.get("gateway"), dict) else {}
+        gateway: dict[str, Any] = raw_gw if isinstance(raw_gw := cfg.get("gateway"), dict) else {}
         if "multiplex_profiles" not in cfg and "multiplex_profiles" not in gateway:
             return
         cfg.pop("multiplex_profiles", None)
@@ -1636,7 +1637,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
     override so the runtime reads THIS profile's bot-desktop/ state, whichever profile invoked the op.
     A failure here is logged, never fatal: the profile op is what the user asked for."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.bot_desktop import runtime
+    from bots.desktop import runtime
     if not runtime.is_supported_host():
         return
     token = set_hermes_home_override(profile_dir)
@@ -1646,7 +1647,7 @@ def _stop_bot_desktop(profile_dir: Path) -> None:
             # The screen a human's exclusion protected is gone; on rename the directory (lease.json
             # included) moves with the profile, and a human lease for a dead viewer would fence the
             # agent out of the renamed profile's next screen until someone force-released it.
-            from tools.bot_desktop import lease
+            from bots.desktop import lease
             lease.release()
     except Exception as e:
         logger.warning("Could not stop the Bot Desktop of %s: %s", profile_dir, e)
@@ -1743,7 +1744,7 @@ def delete_profile(name: str, yes: bool = False) -> Path:
     # The main serve process survives this deletion. Stop only this profile's MCP
     # transports and release cached stderr handles, including completed probes.
     from hermes_constants import hermes_home_key
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers(scope=hermes_home_key(profile_dir))
 
     # Release this process's holographic memory-store connections into the profile. The
@@ -2120,8 +2121,7 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
     force-redacted first. Returns the output file path."""
     import tempfile
     canon, profile_dir = _existing_profile_dir(name)
-    # Archive base name without extension (.tar.gz appended by the writer).
-    base = str(Path(output_path)).removesuffix(".tar.gz").removesuffix(".tgz")
+    base = str(Path(output_path)).removesuffix(".tar.gz").removesuffix(".tgz")  # writer appends .tar.gz
 
     # The default profile IS ~/.hermes (dir name ".hermes"), so both paths stage a filtered
     # copy under a temp dir named after the canonical id: root allow-list for default,
@@ -2140,11 +2140,9 @@ def export_profile(name: str, output_path: str, extra_files: Optional[dict[str, 
         staged = Path(tmpdir) / canon
         shutil.copytree(profile_dir, staged, symlinks=True, ignore=ignore)
         for rel, content in (extra_files or {}).items():
-            target = staged.joinpath(*normalize_archive_parts(rel))
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_text(content, encoding="utf-8")
+            write_staged_archive_file(staged, rel, content)
         _scrub_export_secrets(staged)
-        return Path(make_targz(base, tmpdir, canon))
+        return Path(make_targz(base, tmpdir, canon, link_source=profile_dir))  # import refuses absolute links
 
 
 def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
@@ -2181,7 +2179,7 @@ def import_profile(archive_path: str, name: Optional[str] = None) -> Path:
     # clears the read-only bits extraction re-applies, which a plain rmtree can't delete on Windows.
     with _create_lock(canon), tempfile.TemporaryDirectory(  # publish as create does: a racing publish wins
             prefix=f".{canon}.staging-", dir=profile_dir.parent, ignore_cleanup_errors=True) as staging_root:
-        safe_extract_targz(archive, Path(staging_root))
+        safe_extract_targz(archive, Path(staging_root), allow_symlinks=True)  # export keeps links
         extracted = Path(staging_root) / archive_root
         if not extracted.is_dir():
             raise ValueError(f"Profile archive root is missing or invalid: {archive_root}")
@@ -2236,7 +2234,7 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     # racing writer); after it, the old name is never re-served.
     from hermes_constants import hermes_home_key
     from hermes_cli.profiles_initialization import publish_staging
-    from tools.mcp_tool_lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     gw_running = _check_gateway_running(old_dir)
     service_removed = live_mux = renamed = False
     old_identity, unfinished_delete = None, named_profile_is_deleted(old_dir)

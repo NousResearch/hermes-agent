@@ -12,7 +12,7 @@ Sometimes Hermes seems less sharp than it was yesterday, or forgets something yo
 
 **Symptom:** Answers are shallower, code quality dropped, reasoning feels off — across the board.
 
-**Check:** Run `/model` with no arguments to show the current model, or `/status` to see the session's model, provider, and profile in one view.
+**Check:** Run `/model` with no arguments to show the current model, or `/status` to see the session's model, provider, and agent in one view.
 
 **What it means:** A model switch is a capability change, and it's easy to end up on a different model than you think:
 
@@ -107,7 +107,7 @@ You can also help directly: say "remember this for next time" after a productive
 **Check:**
 
 - `/skills` — browse installed skills (a skill the agent relied on may have been removed).
-- `/reload-skills` — re-scan `~/.hermes/skills/` for newly installed or removed skills.
+- `/reload skills` — re-scan `~/.hermes/skills/` for newly installed or removed skills.
 - `/tools list` — see available tools; a tool disabled earlier with `/tools disable` stays out of the agent's toolset for the session.
 - `/context all` — per-skill and per-toolset cost listing, which doubles as an inventory of what's actually loaded.
 

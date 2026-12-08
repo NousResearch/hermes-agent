@@ -147,8 +147,8 @@ def test_session_interrupt_uses_explicit_stop_compatibility(server, monkeypatch,
 
 def test_live_session_payload_replays_pending_approval(server, monkeypatch):
     """A reattached client receives the approval that was emitted while detached."""
-    from tools import approval
-    from tools import approval_gateway_wait
+    from approval import gate as approval
+    from approval import gateway_wait as approval_gateway_wait
 
     session = {
         "agent": types.SimpleNamespace(),
@@ -589,7 +589,7 @@ def test_clear_pending_cancels_only_that_session(capture):
 
 
 def test_approval_pending_replays_unresolved_requests(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     server._sessions["ui-1"] = {"session_key": "agent-1", "history": []}
     pending = [{"request_id": "req-1", "command": "danger"}]
@@ -603,7 +603,7 @@ def test_approval_pending_replays_unresolved_requests(server, monkeypatch):
 
 
 def test_approval_received_acknowledges_exact_request(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     server._sessions["ui-1"] = {"session_key": "agent-1", "history": []}
     calls = []
@@ -626,7 +626,7 @@ def test_approval_received_acknowledges_exact_request(server, monkeypatch):
 
 
 def test_approval_response_correlates_request_id(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     server._sessions["ui-1"] = {"session_key": "agent-1", "history": []}
     calls = []
@@ -651,7 +651,7 @@ def test_approval_response_correlates_request_id(server, monkeypatch):
 def test_approval_respond_falls_back_to_request_id_lookup(server, monkeypatch):
     """A stale live sid must not 4001 an approval answer when the request_id
     resolves to a live session (durable-identity fallback, #91684)."""
-    from tools import approval
+    from approval import gate as approval
 
     live = {"session_key": "agent-live", "history": []}
     server._sessions["ui-live"] = live
@@ -687,7 +687,7 @@ def test_approval_respond_falls_back_to_request_id_lookup(server, monkeypatch):
 
 def test_approval_respond_falls_back_to_stored_session_id(server, monkeypatch):
     """session_id holding a STORED id maps to the live runtime record."""
-    from tools import approval
+    from approval import gate as approval
 
     live = {"session_key": "stored-91684", "history": []}
     server._sessions["ui-stored"] = live
@@ -714,7 +714,7 @@ def test_approval_respond_falls_back_to_stored_session_id(server, monkeypatch):
 
 
 def test_approval_respond_4001_when_nothing_resolves(server, monkeypatch):
-    from tools import approval
+    from approval import gate as approval
 
     monkeypatch.setattr(approval, "list_gateway_approvals", lambda key: [])
     response = server.handle_request(
@@ -1204,7 +1204,7 @@ def test_sync_session_key_after_compress_reanchors_active_session_lease(
     )
     monkeypatch.setattr(server, "_restart_slash_worker", lambda *_args, **_kwargs: None)
 
-    with patch.dict(sys.modules, {"tools.approval": fake_approval}):
+    with patch.dict(sys.modules, {"approval.gate": fake_approval}):
         server._sync_session_key_after_compress("ui-1", session)
 
     snapshot = active_session_registry_snapshot()
@@ -1908,8 +1908,8 @@ def test_unregister_live_transport_stops_delivery(capture, monkeypatch):
 
 def test_approval_for_a_ws_client_that_never_advertised_settles_the_queue_entry(server, monkeypatch):
     """An undeliverable approval must withdraw its queue entry before waiting (#112548)."""
-    from tools import approval as approval_mod
-    from tools import approval_gateway_wait as wait_mod
+    from approval import gate as approval_mod
+    from approval import gateway_wait as wait_mod
 
     peer = _silent_ws()
     _ws_session(server, "ws-old-approval", peer)

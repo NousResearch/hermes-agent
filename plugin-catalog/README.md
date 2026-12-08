@@ -48,6 +48,25 @@ meaningful:
    appear as warnings in the CI log and the reviewer reads them before merging.
    In exchange, installs at the pinned SHA accept `caution` without a prompt
    (`dangerous` still blocks). Review the warnings; do not merge past them.
+   When a maintainer reads a finding at the pin and judges it harmless (a
+   vendor key sent to that vendor's own API, say), they record it in the
+   entry's `reviewed_scan_findings`: one item per `pattern_id` and `file`
+   the scan reports, with the exact `lines` (1-based, as the scan prints
+   them) they read and a one-line `reason`. The pin fixes the file's bytes,
+   so it fixes those lines too: only a finding matching `pattern_id`, `file`
+   and one of its `lines` leaves the verdict, and the same pattern at any
+   other line of that file (a broadened scanner pattern, an occurrence the
+   maintainer never read) keeps its severity. Those exact findings leave the
+   verdict only in catalog CI for this
+   entry and in installs and updates from the catalog at the entry's `sha`;
+   each is still printed with its reason ("reviewed by catalog maintainers"),
+   every other finding keeps its severity, and the same code installed from
+   a URL, a local path or another commit is judged on every finding. The
+   field is maintainer-only: authors do not add it, and a PR that leaves an
+   entry carrying it with any change beyond display-only keys (the list
+   itself, `repo`, `sha`, `subdir`, ...) needs the same named approval as a
+   trusted tier. A listed line where the finding no longer occurs
+   at the pin is a CI warning; drop it from the entry.
 8. **Desktop plugins stay inside the SDK surface.** A `desktop/plugin.js` runs
    in the Desktop renderer with the app's full authority (the loader isolates
    errors, not capabilities), so a listed one may only use the plugin SDK:
@@ -94,8 +113,8 @@ meaningful:
 11. **Credentials come through Hermes, never from files.** A plugin gets
    secrets only through Hermes's routes. Its declared `requires_env` and
    `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
-   which honours the active profile (a bare `os.environ` read can pick up another
-   profile's key under multiplexing). A subscription sign-in (Codex / ChatGPT
+   which honours the active agent (a bare `os.environ` read can pick up another
+   agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
    today) is used only through `credentialed_provider_request` with
    `requires_auth`, so Hermes attaches the token and the plugin never holds it. An
    OAuth client for a third-party API (the user's own Google Cloud client, for
@@ -131,7 +150,10 @@ meaningful:
    `requires_hermes` is its only floor: set one when the package needs a recent
    Hermes (a server declaration key an older release ignores). `version` matches the
    pinned code, and Python dependencies resolve under Hermes's core constraints
-   (`hermes plugins validate --install-deps` is what CI runs).
+   (`hermes plugins validate --install-deps` is what CI runs, on the PR's own Hermes;
+   for an entry whose `requires_hermes` excludes that Hermes, such as a cap below it,
+   only the capability probe that imports the plugin may fail there, and every other
+   check still has to pass).
 15. **No skins or forks of bundled plugins.** A change to a bundled plugin is a
    PR against `hermes-agent`, not a competing listing, and vendor-lookalike skins
    are not listed under Nous branding.
@@ -220,11 +242,12 @@ title: ""                   # optional human name on cards ("NVIDIA App"); defau
 onboarding: false           # optional; offered on the Desktop onboarding card (official or verified entries only)
 default: false              # optional; installed and enabled once in every home (official or verified entries only)
 known_issues: []            # optional strings shown at the install prompt; informational, never blocks
+reviewed_scan_findings: []  # maintainers only (rule 7): [{pattern_id, file, lines, reason}] reviewed at this sha
 capabilities:
   provides_tools: []
   provides_hooks: []
   provides_middleware: []
-  requires_env: []
+  requires_env: []           # uppercase variable names ([A-Z][A-Z0-9_]*), not plugin.yaml mappings
 ```
 
 `tier` says who stands behind an entry. `official`: maintained by NousResearch.
@@ -232,16 +255,65 @@ capabilities:
 the plugin integrates into Hermes, and that company is well known or reputable.
 `community`: everything else. Only Nous maintainers set `official` or
 `verified`; a contributor PR that sets either is changed to `community` in
-review (maintainer review is the gate; no CI check inspects the tier value).
+review. The required `Plugin catalog trusted-tier approval` check
+(`.github/workflows/plugin-catalog-trusted-tier.yml`) blocks any PR that adds an
+entry at `official` or `verified`, moves an entry onto one of them, newly sets
+`default: true`, or leaves an entry carrying `reviewed_scan_findings` with any
+change beyond its display-only keys (`description`, `title`, `category`,
+`docs_url`, `image`, `screenshots`, `readme`, `known_issues`), until @teknium1 or @unsupportedpastels approves it; pin bumps of
+an entry already at its tier are not gated.
 
-`default: true` ships an entry to every Hermes home: it is installed at its pin
-and enabled at the end of every install (source installer, Desktop, Docker, Nix,
-Termux: on first start where the installer runs no Hermes code), again by
-`hermes update` for a default added since, and when a profile is created. Each
-home gets it once: a user who removes or disables it keeps that choice through
-every later update. Only `official` and `verified` entries may set it; the
-validator refuses it elsewhere and Hermes ignores it on any other tier. Homes
-with `security.allow_lazy_installs: false` fetch nothing.
+`default: true` ships an entry to every Hermes home at its pinned commit and
+enables it automatically:
+
+- **Foreground preflight before first backend/gateway start:** Docker
+  (`docker/stage2-hook.sh`, default 300 s timeout), Desktop (DMG, MSIX,
+  AppImage, and local source backends, default 120 s timeout), and
+  `hermes profile create` (120 s timeout)
+  run `python -m hermes_cli.default_plugins ensure` in the foreground before
+  starting the local backend/gateway so default plugins and their Python
+  dependencies are live for the very first session. If the deadline is reached,
+  startup continues while the detached installer child finishes in the
+  background. The preflight holds only for the kinds a process reads once at
+  start (model and memory providers, tools, hooks, skills, commands):
+  `category: platform` defaults install after those in the same child while the
+  gateway starts, and the running gateway serves each platform as it lands (the
+  install's `reload-plugins` nudge loads the plugin, its dependencies are
+  adopted in place, and the platform reconcile starts the adapter), so a
+  container or Desktop start no longer waits on them. `ensure --json` names
+  them in `background`; their outcome is in `logs/default-plugins.log`.
+- **Updates and CLI rechecks:** Source installs and `hermes update` install
+  defaults in the foreground across all profile homes. On CLI starts (including
+  Nix, Termux, and already-maintained revisions), boot bootstrap rechecks the
+  live catalog using local state only (zero network wait) and spawns the
+  detached installer child whenever the revision, cache, or default set needs a
+  pass.
+- **User choices stick:** Each home records automatic installs under
+  `_default_plugins_installed` in `config.yaml`, so a user who removes or
+  disables a default plugin keeps that choice through every later start and
+  update.
+- **Offline fail-open and retry:** When offline or if an install fails,
+  preflight fails open without stalling startup. Exponential retry backoff
+  applies to the background/CLI boot step (reopening Desktop or restarting a
+  container retries the foreground preflight immediately, failing open quickly
+  if still offline); an interrupted install leaves an in-progress marker so the
+  next pass reinstalls it cleanly.
+- **Tier and opt-out gates:** Only `official` and `verified` entries may set
+  `default: true` (the validator refuses it elsewhere and Hermes ignores it on
+  any other tier). Homes with `security.allow_lazy_installs: false` (or
+  `HERMES_DISABLE_LAZY_INSTALLS=1`) fetch nothing.
+- **Platforms leaving core:** a `category: platform` default named after a
+  platform the running core still bundles (`plugins/platforms/<name>`) is not
+  installed by default on that core, since such a plugin stands down there. It
+  becomes a default on the first core that drops the platform. Cores released
+  before this rule install it anyway, so give such an entry a version spec
+  instead of `true`: `default: ">=0.23.6"` (the first release without the
+  platform) is a default only on Hermes 0.23.6 or newer, judged like
+  `requires_hermes` (a build with an unknown version passes). Cores older than
+  the spec form read only `default: true`, so they skip it. Keep the entry's
+  `requires_hermes` at the plugin's real floor: that one gates every install,
+  including the move of an existing user's setup off a core that dropped the
+  platform before the release that `default` names.
 
 `version`, `image`, `screenshots` and `readme` are cosmetic: none is parsed or
 used to pick what installs. The sha stays the release; bump `version` in the

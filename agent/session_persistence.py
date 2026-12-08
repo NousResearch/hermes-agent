@@ -263,6 +263,7 @@ def sync_rewritten_tool_rows(agent, batch: list[dict], contents_before: list[Any
                         replacement[DB_ROW_SNAPSHOT] = snapshot
                 written = result.rewritten
             else:
+                assert callable(rewrite)
                 written = rewrite(session_id, rows, **lease)
     except (PruneRowUnresolved, TurnLeaseLost) as exc:  # another writer owns the row or turn
         logger.info("Tool-result rewrite not persisted; the stored row keeps the full body: %s", exc)
@@ -604,7 +605,7 @@ class SessionPersistenceMixin:
 
     def _save_trajectory(self, messages: list[dict[str, Any]], user_query: str, completed: bool):
         """Save conversation trajectory to JSONL file."""
-        from tools.hosted_tool_policy import host_feature_enabled
+        from tools.context import host_feature_enabled
         if not self.save_trajectories or not host_feature_enabled("trajectory_export"):
             return  # hosted: no host file for a tenant's transcript
         trajectory = self._convert_to_trajectory_format(messages, user_query, completed)

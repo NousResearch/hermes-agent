@@ -338,6 +338,7 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(h))
     monkeypatch.setattr(engine, "VERIFY_SECONDS", 0.0)
     monkeypatch.setattr(engine, "ROLLBACK_VERIFY_SECONDS", 0.0)
+    monkeypatch.setattr(engine, "RESTART_HANDOFF_SECONDS", 0.0)
     (h / "config.yaml").write_text("model:\n  default: fake-model\n", encoding="utf-8")
     (h / ".env").write_text("OPENAI_API_KEY=sk-fake-local\n", encoding="utf-8")
     os.chmod(h / ".env", 0o600)
@@ -1100,10 +1101,10 @@ def test_an_existing_refused_webapp_public_url_blocks_the_move(home, capsys, man
 # --- review round 1: the public URL the old backend really serves (env first, resolved config)
 
 
-def _url_plan(home, capsys, monkeypatch, config, env=None, managed=None, shell=None):
+def _url_plan(home, capsys, monkeypatch, config, env=None, managed=None, shell_env=None):
     from hermes_cli import managed_scope
     monkeypatch.setattr(managed_scope, "load_managed_config", lambda **_: dict(managed or {}))
-    for k, v in (shell or {}).items():
+    for k, v in (shell_env or {}).items():
         monkeypatch.setenv(k, v)
     (home / "config.yaml").write_text("model:\n  default: fake-model\n" + config, encoding="utf-8")
     host = FakeHost(home, host="127.0.0.1")
@@ -1128,7 +1129,7 @@ def test_a_blank_environment_url_falls_back_to_config_like_the_backend(home, cap
 
 def test_the_config_url_is_read_after_var_expansion(home, capsys, monkeypatch):
     code, out = _url_plan(home, capsys, monkeypatch, "dashboard:\n  public_url: ${DASH_URL}\n",
-                          shell={"DASH_URL": "https://expanded.example"})
+                          shell_env={"DASH_URL": "https://expanded.example"})
 
     assert code == engine.EXIT_OK and out["plan"]["public_url"] == "https://expanded.example"
 

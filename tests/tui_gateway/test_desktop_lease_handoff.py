@@ -26,6 +26,7 @@ import pytest
 
 from hermes_cli import active_sessions
 from hermes_cli.active_sessions import (
+    AUTHORITY_LEASE_KEY,
     SESSION_COORDINATION_UNAVAILABLE,
     SESSION_NOT_OWNED,
     ActiveSessionLease,
@@ -355,20 +356,20 @@ def test_the_predicate_refuses_everything_it_cannot_prove_idle(
 def test_lease_metadata_keeps_the_historical_shape_for_existing_consumers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    assert server._lease_metadata("live-1") == {"live_session_id": "live-1"}
+    assert server._lease_metadata("live-1") == {"live_session_id": "live-1", AUTHORITY_LEASE_KEY: 1}
     set_desktop_instance(monkeypatch, INSTANCE_A)
     desktop = server._lease_metadata("live-2")
     assert desktop["live_session_id"] == "live-2"
     assert desktop["desktop_instance_id"] == INSTANCE_A
     assert desktop["client_attached"] is True  # a claim happens on a user turn
 
-    # A claim from a non-Desktop runtime round-trips exactly the historical shape.
+    # A claim from a non-Desktop runtime carries the authority mark and nothing else.
     tui_home = tmp_path / "tui-home"
     monkeypatch.setattr(active_sessions, "_DESKTOP_INSTANCE_ID", "")
     tui_lease, message = server._claim_active_session_slot(
         "k", live_session_id="live-4", surface="tui", profile_home=tui_home)
     assert tui_lease is not None and message is None
-    assert read_ledger(tui_home)[0]["metadata"] == {"live_session_id": "live-4"}
+    assert read_ledger(tui_home)[0]["metadata"] == {"live_session_id": "live-4", AUTHORITY_LEASE_KEY: 1}
     tui_lease.release()
 
 

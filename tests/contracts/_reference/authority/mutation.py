@@ -74,7 +74,7 @@ def _authorize_history(authority: dict[str, Any], tables: dict[str, Any], actor:
         return
     if not history_row(row, owner):
         raise ProofRejected("session", session_id)
-    if _owner_user(row) and not same_owner(row["user_id"], actor.subject, owner):
+    if _owner_user(row, owner) and not same_owner(row["user_id"], actor.subject, owner):
         raise ProofRejected("session", session_id)
     if not actor.may_create:
         raise ProofRejected("session", session_id)

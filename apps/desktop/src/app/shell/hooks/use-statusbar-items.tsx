@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router'
 
+import { $apiRequestScope } from '@/api/client'
 import { ConnectionSwitcher } from '@/app/chat/sidebar/connection-switcher'
 import { ProfileSwitcher } from '@/app/chat/sidebar/profile-dropdown-switcher'
 import type { CommandCenterSection } from '@/app/command-center'
@@ -10,24 +11,24 @@ import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
-import { useChangeWorkspaceItem } from '@/app/shell/hooks/use-change-workspace'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
 import { useContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { useFocusedSessionRow } from '@/app/shell/hooks/use-focused-session-row'
+import { usePromptCacheStatusbarItem } from '@/app/shell/prompt-cache-statusbar'
 import { useSystemResourcesStatusbarItem } from '@/app/shell/system-resources-statusbar'
+import { useWorkspaceStatusbarItem } from '@/app/shell/workspace-statusbar-item'
 import { $paneVisible } from '@/components/pane-shell/tree/store'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
 import { GlyphSpinner } from '@/components/ui/glyph-spinner'
-import { useI18n } from '@/i18n'
-import { displayPath, pathLeaf } from '@/lib/display-path'
+import type { DesktopUpdateStatus } from '@/global'
+import { type Translations, useI18n } from '@/i18n'
 import { statusBarGatewayHealth } from '@/lib/gateway-health-pill'
 import {
   Activity,
   AlertCircle,
   Clock,
   Command,
-  FolderOpen,
   Globe,
   Hash,
   Layers3,
@@ -46,15 +47,14 @@ import { resolveVersionStatus } from '@/lib/version-status'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import type { ApprovalModeRequester } from '@/store/approval-mode'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $cloudOwnsUpdates } from '@/store/cloud-updates'
-import { copyFilePath, revealFile, shouldOfferLocalReveal } from '@/store/file-actions'
+import { shouldOfferLocalReveal } from '@/store/file-actions'
 import { $freeTierSignInOpen, $freeTierStatus, FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { $gateway } from '@/store/gateway'
-import { revealFileInTree } from '@/store/layout'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $profileRailVisible } from '@/store/profile-rail-prefs'
-import { $projectTree, projectNameForCwd } from '@/store/projects'
 import {
   $activeSessionId,
   $busy,
@@ -70,21 +70,26 @@ import {
 } from '@/store/session'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $focusedRuntimeId, $focusedSessionState, $sessionTiles, isSessionRemote } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
 import { $subagentsBySession, activeSubagentCount, failedSubagentCount } from '@/store/subagents'
 import { $gatewayRestarting } from '@/store/system-actions'
 import {
   $backendUpdateApply,
   $backendUpdateStatus,
+  $backendUpdateStatusScope,
   $desktopVersion,
+  $desktopVersionScope,
   $updateApply,
   $updateStatus,
-  openUpdateOverlayFor
+  backendStatusScopeKey,
+  openUpdateOverlayFor,
+  versionScopeKey
 } from '@/store/updates'
 import type { FreeTierStatus, StatusResponse, UsageStats } from '@/types/hermes'
 
 import { CRON_ROUTE, SETTINGS_ROUTE, WEBHOOKS_ROUTE } from '../../routes'
-import type { StatusbarItem } from '../statusbar-controls'
+import { STATUSBAR_WAITING, type StatusbarItem } from '../statusbar-controls'
 
 const EMPTY_USAGE: UsageStats = { calls: 0, input: 0, output: 0, total: 0 }
 
@@ -129,9 +134,82 @@ function versionItem(
   }
 }
 
+/** First non-sentinel version string across fallback sources (`status`, update check, `/api/health`). */
+function firstKnownVersion(...candidates: readonly (null | string | undefined)[]): string | undefined {
+  return candidates.find((value): value is string => Boolean(value && value !== 'unknown'))
+}
+
+interface BackendVersionItemInput {
+  applyApplying: boolean
+  applyMessage: string
+  applyStage: string
+  cloudOwnsBackend: boolean
+  connectionMode: string | undefined
+  copy: Translations['shell']['statusbar']
+  desktopBackendVersion: string | undefined
+  rollbackBody: (version: string) => string
+  status: DesktopUpdateStatus | null
+  statusVersion: string | undefined
+  waitCopy: Translations['updates']['wait']
+  waitingCount: number
+  waitingForIdle: boolean
+}
+
+/** Build the remote-mode backend version/update/waiting statusbar item. */
+function buildBackendVersionItem({
+  applyApplying,
+  applyMessage,
+  applyStage,
+  cloudOwnsBackend,
+  connectionMode,
+  copy,
+  desktopBackendVersion,
+  rollbackBody,
+  status,
+  statusVersion,
+  waitCopy,
+  waitingCount,
+  waitingForIdle
+}: BackendVersionItemInput): StatusbarItem | null {
+  // Hermes Cloud updates its agents itself: no backend pill, as outside remote mode.
+  if (connectionMode !== 'remote' || cloudOwnsBackend) {
+    return null
+  }
+
+  const restarting = applyStage === 'restart'
+  const applying = applyApplying || restarting
+  const waitingHint = waitingForIdle ? waitCopy.pillHint(waitingCount) : undefined
+  const waitingTooltip = waitingForIdle ? waitCopy.pillTooltip(Math.max(1, waitingCount)) : undefined
+
+  const resolved = resolveVersionStatus({
+    applying,
+    applyMessage,
+    behind: status?.behind ?? 0,
+    copy,
+    remote: true,
+    restarting,
+    rollback: rollbackSentence(status, rollbackBody),
+    target: 'backend',
+    updateAvailable: status?.updateAvailable,
+    version: firstKnownVersion(statusVersion, status?.currentVersion, desktopBackendVersion),
+    waitingHint,
+    waitingTooltip
+  })
+
+  return versionItem('backend', resolved, applying, copy.toggleBackendVersion)
+}
+
 /** The free model a trial runs on, named on the Sign in chip; null for a guest without the trial. */
 function freeTierTrialModel(status: FreeTierStatus | null): string | null {
   return status?.available ? status.model || FREE_TIER_MODEL : null
+}
+
+/** Items the redesign retires: Cron (its Routines live on the rail, its dot is the alert) and the
+ *  Command Center (its panels moved into Settings ▸ Usage and Settings ▸ System). */
+const RETIRED_IN_REDESIGN = new Set(['cron', 'command-center'])
+
+function withoutRetiredItems(items: readonly StatusbarItem[], redesign: boolean): readonly StatusbarItem[] {
+  return redesign ? items.filter(item => !RETIRED_IN_REDESIGN.has(item.id)) : items
 }
 
 // health: allow CC FUNC_LINES -- usage-window plans: one status-bar gauge item, hidden for every other account; this hook was over both targets on main
@@ -153,7 +231,6 @@ export function useStatusbarItems({
   const { t } = useI18n()
   const copy = t.shell.statusbar
   const freeTierCopy = t.freeTier
-  const fileMenu = t.fileMenu
   const primaryActiveSessionId = useStore($activeSessionId)
   const activeGatewayProfile = useStore($activeGatewayProfile)
   // What the button paints and flips is whether the terminal is ON SCREEN —
@@ -162,6 +239,7 @@ export function useStatusbarItems({
   const terminalShowing = useStore($paneVisible('terminal'))
   const sessionsShowing = useStore($paneVisible('sessions'))
   const profileRailVisible = useStore($profileRailVisible)
+  const simplifiedAgents = usePortalShell()
   const botsShowing = useStore($paneVisible('hermes-bots:pane'))
   const primaryBusy = useStore($busy)
   // Draft / primary composer atom — used only while the focused surface is the
@@ -208,11 +286,15 @@ export function useStatusbarItems({
   // and comes back when the setup ends.
   const freeTierSignInOpen = useStore($freeTierSignInOpen)
   const trialModel = freeTierTrialModel(freeTier)
+  const apiRequestScope = useStore($apiRequestScope)
   const updateStatus = useStore($updateStatus)
   const updateApply = useStore($updateApply)
   const backendUpdateStatus = useStore($backendUpdateStatus)
+  const backendUpdateStatusScope = useStore($backendUpdateStatusScope)
   const backendUpdateApply = useStore($backendUpdateApply)
+  const backendUpdateWait = useStore($backendUpdateWait)
   const desktopVersion = useStore($desktopVersion)
+  const desktopVersionScope = useStore($desktopVersionScope)
   const connection = useStore($connection)
   const cloudOwnsUpdates = useStore($cloudOwnsUpdates)
 
@@ -298,16 +380,14 @@ export function useStatusbarItems({
     ''
   ).trim()
 
-  // Derive the workspace's project name from the already-cached project tree
-  // (backend truth via projects.*), so the status item labels by project without
-  // a second per-session copy of the same fact. Re-derives whenever the cwd or
-  // the tree changes; null (no named project) falls back to the cwd leaf below.
-  const projectTree = useStore($projectTree)
-  const projectName = useMemo(() => projectNameForCwd(currentCwd), [currentCwd, projectTree])
-
-  const changeWorkspaceItem = useChangeWorkspaceItem(changeSessionCwd, currentCwd, busy, {
+  const workspaceItem = useWorkspaceStatusbarItem({
+    busy,
+    changeSessionCwd,
+    currentCwd,
     focusedRowConnectionId,
     focusedRuntimeId,
+    focusedWorkspaceRemote,
+    offerLocalReveal,
     primaryFocused
   })
 
@@ -330,6 +410,7 @@ export function useStatusbarItems({
 
   const { breakdown: contextBreakdown, loading: contextBreakdownLoading } = useContextBreakdown({
     busy,
+    compressions: currentUsage.compressions,
     enabled: !contextItemHidden,
     requestGateway,
     sessionId: activeSessionId
@@ -395,6 +476,7 @@ export function useStatusbarItems({
   )
 
   const systemResourcesItem = useSystemResourcesStatusbarItem()
+  const promptCacheItem = usePromptCacheStatusbarItem(currentUsage.cache_warm_until)
 
   const gatewayMenuContent = useMemo(
     () => (close: () => void) => (
@@ -440,7 +522,7 @@ export function useStatusbarItems({
   const gatewayClassName = inferenceReady
     ? undefined
     : gatewayDegraded
-      ? 'text-amber-600 hover:text-amber-600'
+      ? 'text-ds-warning hover:text-ds-warning'
       : 'text-destructive hover:text-destructive'
 
   const rollbackBody = t.settings.about.channel.rollbackBody
@@ -479,39 +561,48 @@ export function useStatusbarItems({
     rollbackBody
   ])
 
-  const backendVersionItem = useMemo<StatusbarItem | null>(() => {
-    // Hermes Cloud updates its agents itself: no backend pill, as outside remote mode.
-    if (connection?.mode !== 'remote' || cloudOwnsUpdates.backend) {
-      return null
-    }
-
-    const applying = backendUpdateApply.applying || backendUpdateApply.stage === 'restart'
-
-    const status = resolveVersionStatus({
-      applying,
-      applyMessage: backendUpdateApply.message,
-      behind: backendUpdateStatus?.behind ?? 0,
+  const backendVersionItem = useMemo<StatusbarItem | null>(
+    () =>
+      buildBackendVersionItem({
+        applyApplying: backendUpdateApply.applying,
+        applyMessage: backendUpdateApply.message,
+        applyStage: backendUpdateApply.stage,
+        cloudOwnsBackend: cloudOwnsUpdates.backend,
+        connectionMode: connection?.mode,
+        copy,
+        desktopBackendVersion:
+          desktopVersionScope === versionScopeKey(connection, apiRequestScope)
+            ? desktopVersion?.backendVersion
+            : undefined,
+        rollbackBody,
+        status:
+          backendUpdateStatusScope === backendStatusScopeKey(connection, apiRequestScope) ? backendUpdateStatus : null,
+        statusVersion: statusSnapshot?.version,
+        waitCopy: t.updates.wait,
+        waitingCount: backendUpdateWait.activeWork.length,
+        waitingForIdle: backendUpdateWait.waitingForIdle
+      }),
+    [
+      apiRequestScope,
+      cloudOwnsUpdates.backend,
+      connection,
+      desktopVersion?.backendVersion,
+      desktopVersionScope,
+      statusSnapshot?.version,
+      backendUpdateStatus,
+      backendUpdateStatusScope,
+      rollbackBody,
+      backendUpdateApply.applying,
+      backendUpdateApply.message,
+      backendUpdateApply.stage,
+      backendUpdateWait.activeWork.length,
+      backendUpdateWait.waitingForIdle,
       copy,
-      remote: true,
-      restarting: backendUpdateApply.stage === 'restart',
-      rollback: rollbackSentence(backendUpdateStatus, rollbackBody),
-      target: 'backend',
-      updateAvailable: backendUpdateStatus?.updateAvailable,
-      version: statusSnapshot?.version
-    })
+      t.updates.wait
+    ]
+  )
 
-    return versionItem('backend', status, applying, copy.toggleBackendVersion)
-  }, [
-    cloudOwnsUpdates.backend,
-    connection?.mode,
-    statusSnapshot?.version,
-    backendUpdateStatus,
-    rollbackBody,
-    backendUpdateApply.applying,
-    backendUpdateApply.message,
-    backendUpdateApply.stage,
-    copy
-  ])
+  const showLegacySelectors = sessionsShowing && !simplifiedAgents
 
   const coreLeftStatusbarItems = useMemo<readonly StatusbarItem[]>(
     () => [
@@ -528,7 +619,7 @@ export function useStatusbarItems({
         variant: 'action'
       },
       {
-        hidden: !sessionsShowing,
+        hidden: !showLegacySelectors,
         id: 'gateway-switcher',
         lockedVisible: true,
         render: () => <StatusbarGatewaySwitcher />
@@ -536,7 +627,7 @@ export function useStatusbarItems({
       {
         // The rail's stand-in: the profile picker moves down here while the
         // colored strip is hidden, so switching profiles always has a door.
-        hidden: !sessionsShowing || profileRailVisible,
+        hidden: !showLegacySelectors || profileRailVisible,
         id: 'profile-switcher',
         lockedVisible: true,
         render: () => <ProfileSwitcher compact />
@@ -586,49 +677,7 @@ export function useStatusbarItems({
         toggleLabel: copy.toggleFreeTier,
         variant: 'action'
       },
-      {
-        hidden: !currentCwd,
-        icon: <FolderOpen className="size-3" />,
-        id: 'workspace-cwd',
-        // Prefer the named project; fall back to the cwd leaf. Hover tip uses
-        // the shared display formatter (home → ~) so statusbar and branch bar
-        // agree on how a path looks.
-        label: projectName || (currentCwd ? pathLeaf(currentCwd) : undefined),
-        menuItems: currentCwd
-          ? [
-              changeWorkspaceItem,
-              {
-                id: 'copy-workspace-path',
-                label: fileMenu.copyPath,
-                onSelect: () => void copyFilePath(currentCwd),
-                title: displayPath(currentCwd)
-              },
-              // The OS file manager needs the local filesystem; a remote
-              // backend's workspace is not on this computer (the sidebar
-              // trees already hide reveal the same way), and a row tagged
-              // with another gateway is never local either.
-              ...(focusedWorkspaceRemote || !offerLocalReveal
-                ? []
-                : [
-                    {
-                      id: 'reveal-workspace-finder',
-                      label: fileMenu.revealFileManager,
-                      onSelect: () => void revealFile(currentCwd),
-                      title: displayPath(currentCwd)
-                    }
-                  ]),
-              {
-                id: 'reveal-workspace-sidebar',
-                label: fileMenu.revealInSidebar,
-                onSelect: () => revealFileInTree(currentCwd),
-                title: displayPath(currentCwd)
-              }
-            ]
-          : undefined,
-        title: currentCwd ? displayPath(currentCwd) : undefined,
-        toggleLabel: copy.toggleWorkspace,
-        variant: 'menu'
-      },
+      workspaceItem,
       {
         className: cn(
           agentsOpen && 'bg-accent/55 text-foreground',
@@ -675,18 +724,11 @@ export function useStatusbarItems({
     [
       agentsOpen,
       botsShowing,
-      changeWorkspaceItem,
       commandCenterOpen,
       copy,
-      currentCwd,
-      focusedWorkspaceRemote,
-      freeTierCopy,
-      fileMenu.copyPath,
-      fileMenu.revealFileManager,
-      fileMenu.revealInSidebar,
-      offerLocalReveal,
       trialModel,
       freeTierSignInOpen,
+      freeTierCopy,
       gatewayMenuContent,
       gatewayClassName,
       gatewayHealth,
@@ -696,11 +738,11 @@ export function useStatusbarItems({
       inferenceStatus?.reason,
       openAgents,
       profileRailVisible,
-      projectName,
-      sessionsShowing,
+      showLegacySelectors,
       subagentsFailed,
       subagentsRunning,
-      toggleCommandCenter
+      toggleCommandCenter,
+      workspaceItem
     ]
   )
 
@@ -724,7 +766,7 @@ export function useStatusbarItems({
         // not a vanished item — an enabled-but-invisible toggle reads as
         // "another item took its spot".
         id: 'context-usage',
-        label: contextUsage || '—',
+        label: contextUsage || STATUSBAR_WAITING,
         menuAlign: 'end',
         menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
         menuContent: (
@@ -743,15 +785,16 @@ export function useStatusbarItems({
         id: 'cache-hit-rate',
         // Same never-self-hide rule as the context meter: opted in means a
         // placeholder until the first cached turn reports, not a vanished item.
-        label: cacheHit || '—',
+        label: cacheHit || STATUSBAR_WAITING,
         title: copy.cacheHitRateTitle,
         toggleLabel: copy.toggleCacheHitRate,
         variant: 'text'
       },
+      promptCacheItem,
       {
         icon: <Zap className="size-3" />,
         id: 'tokens-per-second',
-        label: tokensPerSecond || '—',
+        label: tokensPerSecond || STATUSBAR_WAITING,
         title: copy.tokensPerSecondTitle,
         toggleLabel: copy.toggleTokensPerSecond,
         variant: 'text'
@@ -769,9 +812,9 @@ export function useStatusbarItems({
         // Window plans only: today's allowance (else the one that binds) at a glance; opens Billing.
         className:
           planUsed >= 0.8
-            ? 'text-red-600 dark:text-red-400'
+            ? 'text-ds-danger'
             : planUsed >= 0.5
-              ? 'text-amber-600 dark:text-amber-400'
+              ? 'text-ds-warning'
               : undefined,
         hidden: !planGauge,
         icon: <Activity className="size-3" />,
@@ -826,6 +869,7 @@ export function useStatusbarItems({
       gatewayState,
       planGauge,
       planUsed,
+      promptCacheItem,
       systemResourcesItem,
       t.modelPicker,
       terminalShowing,
@@ -835,8 +879,8 @@ export function useStatusbarItems({
   )
 
   const leftStatusbarItems = useMemo(
-    () => [...coreLeftStatusbarItems, ...extraLeftItems],
-    [coreLeftStatusbarItems, extraLeftItems]
+    () => [...withoutRetiredItems(coreLeftStatusbarItems, simplifiedAgents), ...extraLeftItems],
+    [coreLeftStatusbarItems, extraLeftItems, simplifiedAgents]
   )
 
   const statusbarItems = useMemo(

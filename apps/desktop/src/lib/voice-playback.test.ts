@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 // Teardown contract for voice-playback (#91991): a barge-in (stopVoicePlayback)
 // must drain EVERY live playback — streaming sessions (WebSocket + AudioContext)
 // and data-URL audio elements — and a settled session must never resume or
@@ -8,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlayback } from '@/store/voice-playback'
 
+import { audibleSpeechBetween } from './voice-audible-speech'
 import { playSpeechText, startSpeechStream, stopVoicePlayback } from './voice-playback'
 
 const gateway = vi.hoisted(() => {
@@ -298,5 +300,62 @@ describe('voice-playback teardown (#91991)', () => {
     expect(secondWs.close).toHaveBeenCalled()
     expect(FakeAudioContext.instances[1]?.closed).toBe(true)
     expect($voicePlayback.get().status).toBe('idle')
+  })
+
+  // HADESK-565: the voice echo guard drops a transcript that matches audible
+  // reply text, so text only counts as audible once play() really started. A
+  // rejected output device played nothing: no `speaking`, nothing to echo.
+  it.each<[string, boolean]>([
+    ['resolves', true],
+    ['rejects', false]
+  ])('a data-url play() that %s reports speaking and audible text: %s', async (_label, plays) => {
+    gateway.setNextUrl(null)
+    const text = `deploy to the staging server ${plays}`
+    const statuses: string[] = []
+    const unsubscribe = $voicePlayback.subscribe(state => statuses.push(state.status))
+
+    vi.stubGlobal(
+      'Audio',
+      class extends FakeAudio {
+        play = vi.fn(() => (plays ? Promise.resolve() : Promise.reject(new Error('NotAllowedError'))))
+      }
+    )
+
+    const playback = playSpeechText(text, { messageId: 'm2', source: 'voice-conversation' })
+    playback.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    unsubscribe()
+
+    expect(statuses.includes('speaking')).toBe(plays)
+    expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(plays)
+    stopVoicePlayback()
+  })
+
+  // HADESK-565: relay PCM carries no text, so a streamed reply's text becomes
+  // audible (echo-guard evidence) only when the server ended it and it
+  // drained. A barge mid-stream leaves which sentences played unknown.
+  it.each<[string, boolean]>([
+    ['ends and drains', true],
+    ['is cut mid-stream', false]
+  ])('a relay reply that %s marks its text audible: %s', async (_label, completes) => {
+    const text = `Should I use the staging server ${completes}?`
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+
+    ws.serverOpen()
+    session.append(text)
+    session.finish()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    ws.serverPcm(64)
+
+    if (completes) {
+      ws.serverFrame({ type: 'end' })
+      await vi.advanceTimersByTimeAsync(1_000)
+    } else {
+      stopVoicePlayback()
+    }
+
+    await expect(session.done).resolves.toBe('done')
+    expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(completes)
   })
 })

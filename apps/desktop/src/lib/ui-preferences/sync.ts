@@ -1,15 +1,15 @@
+import { isMergeableJson, rebaseWrite } from '../../../../shared/src/ui-preferences-merge'
 import type { UiPreferencesSnapshot, UiPreferencesWrite } from '../../../electron/ui-preferences'
 import { markProvisionalPreference, onPersistenceEvent, previousValueOf, provisionalPreferenceKeys } from '../storage'
 
 import { isSharedPreferenceKey } from './keys'
-import { rebaseWrite } from './merge'
 import { adoptOrphanedOutboxes, outboxTakenOver, readOutbox, saveOutbox, siblingPendingKeys, watchOutbox } from './outbox'
 
 export type { UiPreferencesSnapshot, UiPreferencesWrite }
 
 /** The host's door to the machine store: preload IPC natively, `/api/ui-preferences` in a browser. */
 export interface UiPreferencesBridge {
-  /** Native only: the store as main read it before this window painted. */
+  /** The store as read before the app mounted (native preload or Webapp boot). */
   snapshot?: null | UiPreferencesSnapshot
   read(): Promise<UiPreferencesSnapshot>
   write(payload: UiPreferencesWrite): Promise<UiPreferencesSnapshot>
@@ -59,9 +59,14 @@ function adopt(key: string, value: null | string, prune: boolean, live: boolean)
   }
 }
 
-/** `mine`, a change made from `base`, rebased onto `current` (see merge.ts);
- *  the cache takes the result, announced, when it differs from `mine`. */
+/** `mine`, a change made from `base`, rebased onto `current` (see ui-preferences-merge.ts);
+ *  the cache takes the result, announced, when it differs from `mine`. An explicit `null`
+ *  delete (e.g. Edit Models reset) is never merged back into a non-empty container. */
 function rebaseLocal(key: string, base: null | string, current: null | string, mine: null | string): null | string {
+  if (mine === null) {
+    return null
+  }
+
   const rebased = rebaseWrite(base, current, mine)
 
   if (rebased !== mine && writeRaw(key, rebased)) {
@@ -198,6 +203,9 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
   // ahead of the seed would make the seed see an existing store and skip the
   // rest of this window's values.
   let ready = false
+  // True once this window has confirmed the store's state (either empty or an
+  // applied snapshot), so `known.get(key) ?? null` is a real file-backed base.
+  let storeSynced = false
 
   const apply = (snapshot: UiPreferencesSnapshot, { live }: { live: boolean }) => {
     // A replaced store (deleted, or corrupt and kept aside) starts a new
@@ -205,6 +213,8 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     if (!snapshot.exists || (generationOf(snapshot) === generation && snapshot.revision < revision)) {
       return
     }
+
+    storeSynced = true
 
     revision = snapshot.revision
     generation = generationOf(snapshot)
@@ -281,6 +291,8 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
 
   let writing = false
   let writeDelay = RETRY_DELAY_MS
+  // The store is known only from the host's snapshot, read before the app loaded.
+  let stale = false
 
   const schedule = (delay: number) => {
     if (flushTimer === null && !writing && ready && !stopped) {
@@ -288,21 +300,67 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     }
   }
 
+  /** Read the store before the first write made on the host's snapshot and rebase
+   *  onto it, or a peer's write while the app loaded would be lost (a start that
+   *  writes nothing keeps its single read). False when there is nothing to send
+   *  now: the store is unreachable (retried like a failed write), or sync stopped. */
+  const refresh = async (): Promise<boolean> => {
+    writing = true
+
+    try {
+      const snapshot = await bridge.read()
+
+      if (!stopped) {
+        stale = false
+        apply(snapshot, { live: true })
+      }
+    } catch {
+      // Unreachable: retried below.
+    } finally {
+      writing = false
+    }
+
+    if (stale && !stopped) {
+      schedule(writeDelay)
+      writeDelay = Math.min(writeDelay * 2, MAX_RETRY_DELAY_MS)
+    }
+
+    return !stale && !stopped && !takenOver() && pending.size > 0
+  }
+
   // One write in flight at a time: two independent requests could commit out
   // of order, and the older batch's later revision would win.
   const flush = async () => {
     flushTimer = null
 
-    if (takenOver() || pending.size === 0) {
+    if (takenOver() || pending.size === 0 || (stale && !(await refresh()))) {
       return
     }
 
     const batch = new Map(pending)
+    const bases: Record<string, null | string> = {}
+
+    // Send the last store-confirmed value (`known`), never the localStorage-backed
+    // `pendingBase`, so a sibling tab's unsent edit in shared localStorage is not
+    // misread by the server as a deletion. Explicit `null` deletes skip rebasing.
+    if (storeSynced) {
+      for (const [key, value] of batch) {
+        if (value !== null && isMergeableJson(value)) {
+          bases[key] = known.get(key) ?? null
+        }
+      }
+    }
+
+    const payload: UiPreferencesWrite = {
+      ...(Object.keys(bases).length > 0 ? { bases } : {}),
+      values: Object.fromEntries(batch)
+    }
+
     let retryIn = FLUSH_DELAY_MS
     writing = true
 
     try {
-      const snapshot = await bridge.write({ values: Object.fromEntries(batch) })
+      const snapshot = await bridge.write(payload)
 
       settle(batch)
       writeDelay = RETRY_DELAY_MS
@@ -366,7 +424,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
     const value = rebaseLocal(event.key, base, current, event.value)
 
     if (!pendingBase.has(event.key)) {
-      pendingBase.set(event.key, current)
+      pendingBase.set(event.key, storeSynced ? (known.get(event.key) ?? null) : current)
     }
 
     refused.delete(event.key)
@@ -403,7 +461,7 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
             pendingBase.set(key, adopted.bases.get(key) ?? null)
           }
 
-          if (ready && known.has(key)) {
+          if (storeSynced) {
             rebasePending(key, known.get(key) ?? null)
           }
         }
@@ -487,6 +545,8 @@ export function startUiPreferencesSync(bridge: null | UiPreferencesBridge | unde
         }
 
         ready = true
+        storeSynced = true
+        stale = snapshot === initial
         apply(snapshot, { live: true })
         schedule(FLUSH_DELAY_MS)
       })

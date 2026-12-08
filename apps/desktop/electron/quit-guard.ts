@@ -74,16 +74,18 @@ export interface BackendOwnershipInput {
   ownedBackendCount: number
   /** What the primary profile resolves to; null means the local profile gateway (attached, not owned). */
   primaryRouteKind: 'cloud' | 'remote' | 'ssh' | null
+  /** The primary SSH route is attached to its host's own gateway, which outlives the app. */
+  primarySshAttached?: boolean
 }
 
 /**
  * Whether quitting takes the agent down with the app. Only SSH backends are
- * started and stopped by the app. The local gateway, a remote URL and a cloud
+ * started and stopped by the app, and not one attached to its host's own gateway. The local gateway, a remote URL and a cloud
  * backend all outlive it; but any server the app itself manages (another
  * window's SSH connection) might be where the turn is running, so it counts.
  */
-export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind }: BackendOwnershipInput): boolean {
-  return primaryRouteKind === 'ssh' || ownedBackendCount > 0
+export function backendOwnedByApp({ ownedBackendCount, primaryRouteKind, primarySshAttached = false }: BackendOwnershipInput): boolean {
+  return (primaryRouteKind === 'ssh' && !primarySshAttached) || ownedBackendCount > 0
 }
 
 /**

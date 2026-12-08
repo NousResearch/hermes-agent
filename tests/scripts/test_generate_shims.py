@@ -86,6 +86,15 @@ def test_run_as_a_script_runs_the_moved_main_with_its_argv(repo, argv):
     assert result.stdout.strip() == "argv ['a', 'b']", result.stderr
 
 
+def test_run_as_a_script_does_not_import_from_the_old_folder(repo):
+    """``python oldpkg/tool.py`` puts ``oldpkg/`` first on ``sys.path``; a folder there named like
+    an installed package must not be imported in its place by the moved module."""
+    _write(repo, {"oldpkg/sibling/__init__.py": "",
+                  "hermes_agent/oldpkg/tool.py": "import importlib.util\nprint(importlib.util.find_spec('sibling'))\n"})
+    result = _run(repo, "oldpkg/tool.py")
+    assert result.stdout.strip() == "None", result.stderr
+
+
 def test_old_name_launch_repairs_a_torn_update_before_importing_hermes_agent(repo):
     # The entry's first import, hermes_bootstrap, repairs a killed update; a merge killed while writing
     # hermes_agent/ must not stop `python -m <old name>` from reaching it.

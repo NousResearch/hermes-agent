@@ -41,12 +41,12 @@ logger = logging.getLogger(__name__)
 # (key, map) pair. Scanning stays outside the lock (#14536, #74574).
 _skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # Keep the last map callers could actually see, even when plugin lifecycle
-# invalidation drops the projection cache before /reload-skills can diff it.
+# invalidation drops the projection cache before /reload skills can diff it.
 _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # The on-disk signature each published map was scanned at (same key). The one gateway serves every
 # local session for its whole lifetime, so a skill installed or removed from another terminal must
-# move this signature and rescan on the next lookup instead of waiting for /reload-skills (CFG-8).
-_skill_commands_sig_by_key: dict[tuple, tuple] = {}
+# move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
+_skill_commands_sig_by_key: dict[tuple, Optional[tuple]] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
 # instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
@@ -72,7 +72,7 @@ def _skills_off() -> bool:
     """Skills read this host's profile skill files: off for a safe worker and in a hosted scope
     (where they are not the agent's), so nothing below discovers, reads or renders one."""
     from agent.safe_worker_policy import safe_worker_enabled
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     return safe_worker_enabled() or not host_feature_enabled("skills")
 
 
@@ -371,9 +371,10 @@ def skill_command_collision_note(name: str) -> Optional[str]:
     built-in handlers), and the ``/skills`` listing plus the command palette render the note so
     the skipped skill is explained where the user looks, not only in the log.
     """
-    from hermes_cli.commands import resolve_command
+    from hermes_cli.commands import resolve_command, retired_command
     cmd_name = slugify_skill_name(name)
-    if not cmd_name or resolve_command(cmd_name) is None:
+    # A retired name stays reserved: it answers its rename notice on every surface.
+    if not cmd_name or (resolve_command(cmd_name) is None and retired_command(cmd_name) is None):
         return None
     return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
 
@@ -462,12 +463,12 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
 _MAX_WATCHED_SCOPES = 32
 # Scopes kept resident (LRU). Each distinct (platform, profile, project) keeps a whole command map; a
 # long-lived gateway visiting many repos would otherwise keep one per repo forever. An evicted scope
-# rescans on its next lookup, exactly as after /reload-skills.
+# rescans on its next lookup, exactly as after /reload skills.
 _MAX_CACHED_SCOPES = 2 * _MAX_WATCHED_SCOPES
 
 
 # One recency order for every per-scope table: separate orders let a scope used recently in one table be
-# the oldest in another, so evicting by either dropped a live scope's /reload-skills baseline.
+# the oldest in another, so evicting by either dropped a live scope's /reload skills baseline.
 _scope_recency: dict[tuple, None] = {}
 
 
@@ -484,6 +485,57 @@ def _publish_scope(table: Optional[dict], key: tuple, value: Any = None) -> None
             scoped.pop(stale, None)
 
 
+def _recent_watched_scopes() -> list[tuple[str, Optional[str]]]:
+    """Up to ``_MAX_WATCHED_SCOPES`` unique ``(home, project)`` scopes, preferring most recently
+    used ones from ``_scope_recency`` and sorted for deterministic signature ordering."""
+    with _publish_lock:
+        live = set(_skill_commands_by_key)
+        ordered = [k for k in reversed(_scope_recency) if k in live]
+        if len(ordered) < len(live):
+            seen_keys = set(ordered)
+            ordered.extend(k for k in _skill_commands_by_key if k not in seen_keys)
+    chosen: list[tuple[str, Optional[str]]] = []
+    seen_scopes: set[tuple[str, Optional[str]]] = set()
+    for _platform, home, project in ordered:
+        if not home:
+            continue
+        pair = (home, project)
+        if pair in seen_scopes:
+            continue
+        seen_scopes.add(pair)
+        chosen.append(pair)
+        if len(chosen) >= _MAX_WATCHED_SCOPES:
+            break
+    chosen.sort(key=lambda item: (item[0], "" if item[1] is None else item[1]))
+    return chosen
+
+
+def published_scope_baseline_differs(home: str, project: Optional[str], live: Any) -> bool:
+    """Whether *live* (the watcher's signature for ``(home, project)``) differs from the baseline
+    the scope's command map was published at.
+
+    The change watcher only diffs scopes it already signed on its previous poll; a scope a client
+    fetched (publishing its map) just before a skill landed is new to the watcher, so the published
+    baseline is the only record of what that client saw. False when no baseline exists or any
+    baseline matches. Baselines published under another messaging platform carry that platform's
+    ``platform_disabled`` set, so only their tree and OS components are compared.
+    """
+    ambient = _resolve_skill_commands_platform()
+    with _publish_lock:
+        baselines = [(platform, sig) for (platform, h, p), sig in _skill_commands_sig_by_key.items()
+                     if h == home and p == project and sig is not None]
+    if not baselines:
+        return False
+    for platform, sig in baselines:
+        if platform == ambient:
+            if sig == live:
+                return False
+        elif (isinstance(sig, tuple) and isinstance(live, tuple) and len(sig) == len(live) == 3
+              and sig[0] == live[0] and sig[2] == live[2]):
+            return False
+    return True
+
+
 def published_scopes_signature() -> tuple:
     """Signature of every skill scope a session has resolved commands for, plus the ambient one.
 
@@ -495,19 +547,22 @@ def published_scopes_signature() -> tuple:
     """
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    with _publish_lock:
-        keys = list(_skill_commands_by_key)
-    scopes = sorted({(home, project) for _platform, home, project in keys if home})[:_MAX_WATCHED_SCOPES]
-    rows = [("", None, _skill_dirs_signature())]
-    for home, project in scopes:
-        home_token = set_hermes_home_override(home)
-        # No project: an empty session cwd would fall back to the process cwd; "/" resolves no repo.
-        cwd_token = set_session_cwd(project or os.path.sep)
-        try:
-            rows.append((home, project, _skill_dirs_signature()))
-        finally:
-            reset_session_cwd(cwd_token)
-            reset_hermes_home_override(home_token)
+    from tools.skills_tool import root_signature_memo
+    scopes = _recent_watched_scopes()
+
+    # One memo for the whole pass: scopes of the same profile share that profile's skills root, and
+    # re-walking it per scope cost 27x the walk on a gateway serving many profiles (#146538).
+    with root_signature_memo():
+        rows = [("", None, _skill_dirs_signature())]
+        for home, project in scopes:
+            home_token = set_hermes_home_override(home)
+            # No project: an empty session cwd would fall back to the process cwd; "/" resolves no repo.
+            cwd_token = set_session_cwd(project or os.path.sep)
+            try:
+                rows.append((home, project, _skill_dirs_signature()))
+            finally:
+                reset_session_cwd(cwd_token)
+                reset_hermes_home_override(home_token)
     return tuple(rows)
 
 
@@ -544,7 +599,7 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
             _publish_scope(None, key)
     if cached is not None:
         # A skill installed or removed from another terminal moves the dir signature: rescan, so the
-        # long-lived gateway's palette and dispatch see it without /reload-skills (CFG-8).
+        # long-lived gateway's palette and dispatch see it without /reload skills (CFG-8).
         current = _skill_dirs_signature()
         if current is None or scanned_at is None or current == scanned_at:
             return cached
@@ -684,7 +739,7 @@ def reload_skills() -> dict[str, Any]:
     """Re-scan skill dirs and return a diff of the slash-command map (``added``
     / ``removed`` / ``unchanged`` / ``total`` / ``commands``; descriptions are the
     full frontmatter field). Does NOT invalidate the skills system-prompt cache:
-    skills are called by name, so ``/reload-skills`` costs no cache reset. The
+    skills are called by name, so ``/reload skills`` costs no cache reset. The
     plugin projection is rebuilt too, so a plugin enabled/disabled/installed
     since the last scan shows up without a restart."""
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())

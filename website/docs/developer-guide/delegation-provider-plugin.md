@@ -6,8 +6,8 @@ sidebar_label: Delegation provider plugins
 # Delegation Provider Plugins
 
 A delegation provider decides **how each `delegate_task` task becomes a child run**: which model,
-provider, endpoint and reasoning effort the subagent uses, or which Hermes profile it runs as. It can
-also add per-task parameters to the `delegate_task` schema, such as an enum of profile names or of
+provider, endpoint and reasoning effort the subagent uses, or which Hermes agent it runs as. It can
+also add per-task parameters to the `delegate_task` schema, such as an enum of agent names or of
 titled model options, so the model picks a route per task.
 
 Hermes core keeps the whole subagent lifecycle: spawning, isolation, leaf/orchestrator roles, depth
@@ -84,7 +84,7 @@ hermes plugins enable delegation-tiers
 ## The interface
 
 `DelegationProvider` (`agent/delegation_provider.py`) subclasses the shared `ProviderBase`. Every
-method receives `config`, the `delegation` section of the active profile's `config.yaml`: `dict(config)`
+method receives `config`, the `delegation` section of the active agent's `config.yaml`: `dict(config)`
 is the default route, and `self.settings(config)` is your backend's own block,
 `delegation.backends.<name>` (empty when unset). Keep your settings there, never beside the core
 `delegation` keys.
@@ -112,22 +112,22 @@ A route is a dict with any of:
   same gates as `/fast` (and, for `ultrafast`, the signed-in Codex account's catalog). A tier the
   route does not offer refuses the task; otherwise it applies to that child only and is re-applied
   after the child is built, so a custom provider's `extra_body` cannot restore another tier.
-- `profile`: the name of a Hermes profile. The child runs **as that profile**: its `config.yaml`,
+- `profile`: the name of a Hermes agent. The child runs **as that agent**: its `config.yaml`,
   primary model and credentials (a `model.default` alias or named provider resolves exactly as at
   CLI startup), credential pool, fallback chain, reasoning (`agent.reasoning_effort` and
-  `agent.reasoning_overrides`), skills, `SOUL.md` and terminal policy. Core binds that profile's
+  `agent.reasoning_overrides`), skills, `SOUL.md` and terminal policy. Core binds that agent's
   scope (HERMES_HOME override, secret scope, multiplex semantics, terminal policy) around the child's
   construction, its credential lease and every conversation turn, the same binding a multiplexed
-  gateway applies to a routed turn, so a secret missing from the target profile is never read from
-  the launching profile's environment. The child's transcript stays in the launching profile's
+  gateway applies to a routed turn, so a secret missing from the target agent is never read from
+  the launching agent's environment. The child's transcript stays in the launching agent's
   session database (it is the parent's work) and it keeps the parent's toolset. Other route keys are
-  ignored on a profile route.
-- `label`: short text identifying the route (an option title, a profile name).
+  ignored on an agent route.
+- `label`: short text identifying the route (an option title, an agent name).
 
-Unknown keys are dropped. On a profile route, `service_tier` and `reasoning_effort` are ignored too.
+Unknown keys are dropped. On an agent route, `service_tier` and `reasoning_effort` are ignored too.
 
-A non-profile route without `fallback_providers` of its own gets `delegation.fallback_providers`; return
-`"fallback_providers": []` to disable fallback for a route. A profile route keeps its profile's chain.
+A non-agent route without `fallback_providers` of its own gets `delegation.fallback_providers`; return
+`"fallback_providers": []` to disable fallback for a route. An agent route keeps its agent's chain.
 
 ### Refusals are per task
 
@@ -162,7 +162,7 @@ the plugin host. Core code calls `agent.delegation_backends` directly:
 | Call | Does |
 |---|---|
 | `list_backends() -> list[BackendInfo]` | `default` first, then every registered backend: `name`, `label`, `description`, `available`, `reason` (the fix, when unavailable). |
-| `set_global_backend(name, *, session_key="", apply_now=False)` | Write `delegation.backend` to the active profile's `config.yaml`. `apply_now=True` also rebuilds the tool list of the session `session_key` names at its next turn. Raises `PermissionError` on a package-manager-managed install, and `ValueError` with the reason for a backend that cannot run (or `apply_now` without a `session_key`); nothing is written then. |
+| `set_global_backend(name, *, session_key="", apply_now=False)` | Write `delegation.backend` to the active agent's `config.yaml`. `apply_now=True` also rebuilds the tool list of the session `session_key` names at its next turn. Raises `PermissionError` on a package-manager-managed install, and `ValueError` with the reason for a backend that cannot run (or `apply_now` without a `session_key`); nothing is written then. |
 
 A plugin command that edits model routes can reuse the interactive model picker under its own heading:
 `hermes_cli.auth_model_picker.prompt_model_selection(model_ids, current_model="", title="Select the model for this route:")`
@@ -205,5 +205,5 @@ runs in the plugin host process.
 Load the plugin through the real discovery path against a temporary `HERMES_HOME` whose
 `config.yaml` sets `plugins.enabled`, `delegation.backend` and `delegation.backends.<name>`, then assert on behaviour: the
 `delegate_task` definition from `tools.registry.registry.get_definitions({"delegate_task"})` carries
-your parameter, and `tools.delegate_tool.delegate_task(...)` hands each child the route you chose.
+your parameter, and `agent.subagents.spawn.delegate_task(...)` hands each child the route you chose.
 `tests/tools/test_delegation_backends.py` in the Hermes repo is a complete example.

@@ -10,9 +10,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from tools import async_delegation as ad
-from tools.process_registry import process_registry
-from tools.process_registry_notifications import format_process_notification
+from agent.subagents import background as ad
+from terminal_backends.process_registry import process_registry
+from agent.completion_notices.rendering import format_process_notification
 from tui_gateway import server
 from tui_gateway.transport import StdioTransport, TeeTransport
 from tui_gateway.ws import WSTransport

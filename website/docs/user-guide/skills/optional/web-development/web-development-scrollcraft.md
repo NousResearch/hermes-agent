@@ -199,9 +199,9 @@ the two you looked at. Full procedure: [references/verify.md](https://github.com
 ```bash
 cd <build project> && npm i playwright-core     # once
 node <skill>/scripts/serve.mjs --root . --port 4500 &
-node <skill>/scripts/shoot.mjs --url http://localhost:4500 --out lab/shots
-node <skill>/scripts/shoot.mjs --url http://localhost:4500 --out lab/mobile --width 390 --height 844
-node <skill>/scripts/shoot.mjs --url http://localhost:4500 --out lab/reduced --reduced-motion
+node <skill>/scripts/shoot.mjs --url http://127.0.0.1:4500 --out lab/shots
+node <skill>/scripts/shoot.mjs --url http://127.0.0.1:4500 --out lab/mobile --width 390 --height 844
+node <skill>/scripts/shoot.mjs --url http://127.0.0.1:4500 --out lab/reduced --reduced-motion
 ```
 
 The harness walks each act at six positions, waits for scrub video to settle,

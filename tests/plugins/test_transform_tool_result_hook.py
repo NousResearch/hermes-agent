@@ -1,5 +1,5 @@
 """Tests for the ``transform_tool_result`` plugin hook wired into
-``model_tools.handle_function_call``.
+``tools.calls.handle_function_call``.
 
 Mirrors the ``transform_terminal_output`` hook tests from Phase 1 but
 targets the generic tool-result seam that runs for every tool dispatch.
@@ -9,7 +9,7 @@ import os
 from pathlib import Path
 
 import hermes_cli.plugins as plugins_mod
-import model_tools
+from tools import calls as call_path
 
 
 _UNSET = object()
@@ -31,7 +31,7 @@ def _run_handle_function_call(
         lambda name, args, **kw: dispatch_result,
     )
     # Skip unrelated side effects (read-loop tracker).
-    monkeypatch.setattr(model_tools, "_READ_SEARCH_TOOLS", frozenset())
+    monkeypatch.setattr(call_path, "_READ_SEARCH_TOOLS", frozenset())
 
     if invoke_hook is not _UNSET:
         # Patch the symbol actually imported inside handle_function_call.
@@ -41,7 +41,7 @@ def _run_handle_function_call(
         # post_tool_call / transform_tool_result emit paths.
         monkeypatch.setattr("hermes_cli.plugins.has_hook", lambda name: True)
 
-    return model_tools.handle_function_call(
+    return call_path.handle_function_call(
         tool_name,
         tool_args or {},
         task_id="t1",

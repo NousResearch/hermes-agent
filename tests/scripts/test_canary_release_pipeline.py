@@ -105,7 +105,8 @@ def test_the_claim_message_carries_the_canary_lanes_and_green_policy():
 def test_lanes_select_starts_each_policy_from_its_own_base():
     assert lane_set.select(policy="canary") == lane_set.CANARY
     assert lane_set.select() == lane_set.DEFAULT
-    assert lane_set.select(policy="canary", without=["termux"]) == lane_set.CANARY - {"termux"}
+    assert lane_set.select(policy="canary", with_=["termux"]) == lane_set.CANARY | {"termux"}
+    assert lane_set.select(policy="canary", without=["nix"]) == lane_set.CANARY - {"nix"}
     assert lane_set.select(policy="canary", only=["windows", "smoke"]) == {"windows", "smoke"}
     with pytest.raises(ValueError, match="cannot run upgrade"):
         lane_set.select(policy="canary", with_=["upgrade"])
@@ -121,7 +122,8 @@ def test_a_canary_without_the_full_desktop_set_builds_and_tests_but_publishes_no
         jobs = lane_set.jobs_to_run(lanes, "canary")
         assert jobs["candidate-manifest"] and not jobs["publish-canary"]
         assert stable.gate_expectations(["publish-canary"], lanes, "canary") == {"publish-canary": "skipped"}
-    assert lane_set.jobs_to_run(lane_set.select(policy="canary", without=["termux"]), "canary")["publish-canary"]
+    assert lane_set.jobs_to_run(lane_set.select(policy="canary"), "canary")["publish-canary"]
+    assert lane_set.jobs_to_run(lane_set.select(policy="canary", with_=["termux"]), "canary")["publish-canary"]
 
 
 def _admitted(require_green=True):
@@ -149,7 +151,7 @@ def test_canary_admission_needs_its_prerelease_and_emits_the_canary_policy(tmp_p
     jobs = json.loads(emitted["jobs"])
     assert jobs == lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert jobs["publish-canary"] and not jobs["publish-bundles"]
-    assert jobs["candidates-termux"] and jobs["termux-checks"]
+    assert not jobs["candidates-termux"] and not jobs["termux-checks"]
     assert jobs["candidates-linux-x64"] and jobs["candidates-linux-arm64"]
     # Old stable -> this commit runs unbundled (install-e2e); no signed-package upgrade arm runs.
     assert jobs["install-e2e"]
@@ -170,7 +172,7 @@ def test_privileged_phases_see_the_canary_channel(tmp_path, monkeypatch):
                        "release-epoch": str(stable.canary_epoch(CANARY))}
 
 
-def canary_candidates(tag=CANARY, *, digest="2" * 64):
+def canary_candidates(tag=CANARY, *, digest="2" * 64, include_termux=True):
     from scripts.releases.desktop_targets import MANIFEST_TARGETS
     from scripts.termux.deb_version import deb_version_for_tag
 
@@ -186,9 +188,10 @@ def canary_candidates(tag=CANARY, *, digest="2" * 64):
                if platform == "windows" else {"teamId": "ABCDEFGHIJ"}),
             "artifact": {"sha256": digest, "url": f"{BASE}/releases/tag/{tag}/{arch}{suffix}"},
         })
-    packages.append({"platform": "termux", "arch": "aarch64", "tag": tag, "commit": COMMIT,
-                     "identity": "hermes-agent", "version": deb_version_for_tag(tag),
-                     "artifact": {"sha256": digest, "url": f"{BASE}/releases/tag/{tag}/deb/hermes.deb"}})
+    if include_termux:
+        packages.append({"platform": "termux", "arch": "aarch64", "tag": tag, "commit": COMMIT,
+                         "identity": "hermes-agent", "version": deb_version_for_tag(tag),
+                         "artifact": {"sha256": digest, "url": f"{BASE}/releases/tag/{tag}/deb/hermes.deb"}})
     return {"schema": 2, "tag": tag, "commit": COMMIT, "releaseEpoch": stable.canary_epoch(tag),
             "archive": tag, "packages": packages,
             "smoke_results": {job: {"result": "success"} for job in stable.SMOKE_JOBS}}
@@ -200,11 +203,15 @@ def test_canary_candidates_carry_the_canary_package_versions():
     # yy.mmdd.hh.mmss, the quad scripts/msix-shared.mjs canaryPackageVersionAt stamps.
     assert stable.canary_windows_version(CANARY) == "26.1021.6.4100"
     assert channel_releases.canary_windows_version(CANARY) == "26.1021.6.4100"
-    manifest = canary_candidates()
+    desktop_only = canary_candidates(include_termux=False)
+    stable.validate_candidates(desktop_only, CANARY, COMMIT, BASE, stable.canary_epoch(CANARY), archive=CANARY)
+    stable.require_targets_match_claim(desktop_only, lane_set.CANARY)
+    stable.require_smokes_match_claim(desktop_only, lane_set.CANARY)
+    manifest = canary_candidates(include_termux=True)
     rows = stable.validate_candidates(manifest, CANARY, COMMIT, BASE, stable.canary_epoch(CANARY), archive=CANARY)
     assert set(rows) == set(lane_set.TARGET_LANE)
-    stable.require_targets_match_claim(manifest, lane_set.CANARY)
-    stable.require_smokes_match_claim(manifest, lane_set.CANARY)
+    stable.require_targets_match_claim(manifest, lane_set.select(policy="canary", with_=["termux"]))
+    stable.require_smokes_match_claim(manifest, lane_set.select(policy="canary", with_=["termux"]))
     # A canary stamped with stable's quad, or a Termux package without its ~canary version, is refused.
     wrong = copy.deepcopy(manifest)
     for row in wrong["packages"]:
@@ -470,3 +477,19 @@ def test_the_pruner_finds_the_canary_channel_by_policy_not_name(monkeypatch):
     keys.append("releases/channels/canary.json")
     with pytest.raises(RuntimeError, match="More than one protected canary-release channel"):
         r2.prune(14, dry_run=True, now_epoch=now)
+
+
+def test_channel_releases_cli_publishes_canary_and_refuses_stable(tmp_path, monkeypatch):
+    """Stable publication runs only through the sequencer's advance_stable, which checks the final
+    release receipt and the stable-release concurrency group; the standalone CLI is canary-only."""
+    from scripts.releases import channel_releases
+
+    published = []
+    monkeypatch.setattr(channel_releases, "publish_release",
+                        lambda policy, env, root: published.append(policy) or {"policy": policy})
+    with pytest.raises(SystemExit) as refused:
+        channel_releases.main(["stable", "--root", str(tmp_path)])
+    assert refused.value.code == 2
+    assert published == []
+    channel_releases.main(["canary", "--root", str(tmp_path)])
+    assert published == ["canary-release"]

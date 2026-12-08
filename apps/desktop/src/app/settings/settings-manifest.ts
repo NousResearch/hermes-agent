@@ -1,10 +1,17 @@
 import type { Translations } from '@/i18n'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
+import { isLocalGatewayTarget } from '@/lib/gateway-autostart'
 import { servedByHermesCloud } from '@/lib/hermes-cloud-host'
 import { hostHas } from '@/lib/host-capabilities'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { NATIVE_NOTIFICATION_KINDS } from '@/store/native-notifications'
 import { canUseQuickEntry } from '@/store/quick-entry'
+import { $connection } from '@/store/session'
+import { $portalShell, PORTAL_SHELL_RELEASE_ENABLED } from '@/store/shell-variant'
 import { TRANSLUCENCY_SUPPORTED } from '@/store/translucency'
 
+import { appearanceAdvancedCopy, type AppearanceAdvancedCopy } from './appearance-advanced-copy'
+import { appearanceOverviewCopy } from './appearance-overview-copy'
 import type { AppearanceSubpageId } from './appearance-subpages'
 import { nativeHostOnly } from './other-subpages'
 import type { SettingsView } from './types'
@@ -16,12 +23,33 @@ interface SettingCopy {
 
 export interface SettingDefinition {
   /** Rows that only exist on some platforms stay out of search, where a hit would scroll to nothing. */
-  available?: () => boolean
-  copy: (t: Translations) => SettingCopy
+  available?: (portal: boolean) => boolean
+  copy: (t: Translations, portal: boolean, locale: string) => SettingCopy
+  /** Extra localized keywords (such as the classic label of a renamed row) merged at search time. */
+  extraKeywords?: (t: Translations, portal: boolean) => readonly string[]
   keywords: readonly string[]
   /** The child page the row lives on; omitted when the view has no subpages. */
   subpage?: string
 }
+
+// A control whose only effect is in the native app. The redesign (`portal`) leaves a dead one out of
+// the Webapp, on the page and in search alike; classic keeps every row it has always drawn.
+const nativeControl = (works: () => boolean) => (portal: boolean) => !portal || works()
+
+export const NATIVE_CONTROL_OFFERED = {
+  /** Links leave a browser tab for another tab whatever this says; only the app has a pane to keep them in. */
+  alwaysExternalLinks: nativeControl(() => hostHas('inAppLinks')),
+  /** F12 is blocked in the main process; the Webapp's bridge has no such member. */
+  disableF12: nativeControl(() => Boolean(window.hermesDesktop?.setDisableF12)),
+  /** The power-save blocker lives in the main process, likewise. */
+  keepAwake: nativeControl(() => Boolean(window.hermesDesktop?.setKeepAwake)),
+  /** The Marketplace is searched by the main process; the Webapp's bridge answers every query with nothing. */
+  themeMarketplace: nativeControl(() => !isBrowserHostedDesktop())
+}
+
+// Same gate as the row itself (`useGatewayAutostartShown`): a remote window never gets a hit for it.
+const gatewayAutostartSearchable = () =>
+  Boolean(window.hermesDesktop?.gatewayService) && isLocalGatewayTarget($connection.get())
 
 type AppearanceCopy = Translations['settings']['appearance']
 type TitledKey = { [K in keyof AppearanceCopy]: K extends `${infer Base}Title` ? Base : never }[keyof AppearanceCopy]
@@ -43,6 +71,33 @@ const appearanceCopy =
 const appearanceSetting = (subpage: AppearanceSubpageId, keywords: readonly string[], key: TitledKey) =>
   ({ subpage, keywords, copy: appearanceCopy(key) }) satisfies SettingDefinition
 
+/** The redesign's rows carry their own names (appearance-advanced-copy.ts); `groups` is a heading map. */
+type AdvancedRowKey = {
+  [K in keyof AppearanceAdvancedCopy]: AppearanceAdvancedCopy[K] extends readonly [string, string] ? K : never
+}[keyof AppearanceAdvancedCopy]
+
+const advancedRowCopy = (row: AdvancedRowKey, locale: string): SettingCopy => {
+  const [label, description] = appearanceAdvancedCopy(locale)[row]
+
+  return { label, description }
+}
+
+/** A row the redesign renames: the redesign's words under the portal shell, the catalog's in classic.
+ *  In portal mode the localized classic label is merged into keywords so searching either name works
+ *  in every locale. */
+const redesignedAppearanceSetting = (
+  subpage: AppearanceSubpageId,
+  keywords: readonly string[],
+  key: TitledKey,
+  row: AdvancedRowKey
+) =>
+  ({
+    subpage,
+    keywords,
+    extraKeywords: (t, portal) => (portal ? [appearanceCopy(key)(t).label] : []),
+    copy: (t, portal, locale) => (portal ? advancedRowCopy(row, locale) : appearanceCopy(key)(t))
+  }) satisfies SettingDefinition
+
 /**
  * The manifest of every hand-built settings row — the ones that are not a
  * config-schema field, a credential, or a plugin (those index themselves from
@@ -61,40 +116,128 @@ export const SETTINGS_MANIFEST = {
       keywords: ['locale'],
       copy: t => ({ label: t.language.label, description: t.language.description })
     },
-    introSplash: appearanceSetting('general', ['splash', 'wordmark', 'empty chat', 'new chat'], 'introSplash'),
-    modelPricing: appearanceSetting('general', ['price', 'cost', 'tokens', 'model picker', 'cache'], 'modelPricing'),
+    introSplash: redesignedAppearanceSetting(
+      'general',
+      ['splash', 'intro', 'welcome', 'screen', 'wordmark', 'empty chat', 'new chat'],
+      'introSplash',
+      'welcome'
+    ),
+    modelPricing: redesignedAppearanceSetting(
+      'general',
+      ['price', 'cost', 'tokens', 'model picker', 'cache'],
+      'modelPricing',
+      'pricing'
+    ),
     resumeLastSession: appearanceSetting(
       'general',
       ['resume', 'reopen', 'launch', 'startup', 'last chat', 'session'],
       'resumeLastSession'
     ),
-    tips: appearanceSetting('general', ['tips', 'hints', 'coach marks', 'onboarding', 'help'], 'tips'),
-    tours: appearanceSetting('general', ['tour', 'walkthrough', 'guide', 'onboarding', 'help'], 'tours'),
+    // The overview's one switch answers both rows; its words are search terms for either.
+    tips: appearanceSetting(
+      'general',
+      ['tips', 'hints', 'coach marks', 'onboarding', 'help', 'guided', 'tours', 'tips & guided tours'],
+      'tips'
+    ),
+    tours: appearanceSetting(
+      'general',
+      ['tour', 'tours', 'walkthrough', 'guide', 'guided', 'onboarding', 'help', 'tips', 'tips & guided tours'],
+      'tours'
+    ),
     theme: appearanceSetting('theme', ['color mode', 'skin', 'light', 'dark'], 'theme'),
-    uiScale: appearanceSetting('typography', ['zoom', 'size'], 'uiScale'),
-    chatTextScale: appearanceSetting('typography', ['chat', 'text', 'font', 'size', 'scale', 'zoom'], 'chatTextScale'),
+    uiScale: redesignedAppearanceSetting(
+      'typography',
+      ['zoom', 'size', 'ui scale', 'interface scale', 'interface', 'ui'],
+      'uiScale',
+      'interfaceScale'
+    ),
+    // The overview draws this as "Text size"; classic keeps its percentage row's name.
+    chatTextScale: {
+      ...appearanceSetting(
+        'typography',
+        ['chat', 'text', 'font', 'size', 'scale', 'zoom', 'text size'],
+        'chatTextScale'
+      ),
+      extraKeywords: (t, portal) => (portal ? [appearanceCopy('chatTextScale')(t).label] : []),
+      copy: (t, portal, locale) => {
+        if (!portal) {
+          return appearanceCopy('chatTextScale')(t)
+        }
+
+        const overview = appearanceOverviewCopy(locale)
+
+        return { label: overview.size, description: overview.sizeDescription }
+      }
+    },
     chatFont: appearanceSetting('typography', ['font', 'typeface', 'family', 'text'], 'chatFont'),
     terminalFont: appearanceSetting(
       'typography',
       ['font', 'monospace', 'nerd font', 'glyphs', 'shell'],
       'terminalFont'
     ),
+    simplifiedAgents: {
+      subpage: 'general',
+      available: () => PORTAL_SHELL_RELEASE_ENABLED,
+      keywords: ['redesign', 'interface', 'classic', 'layout', 'agents', 'sidebar', 'bots'],
+      copy: t => ({ label: t.simplifiedAgents.title, description: t.simplifiedAgents.description })
+    },
     interfaceMode: {
       subpage: 'window-layout',
-      keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus'],
+      keywords: [
+        'simple',
+        'advanced',
+        'mode',
+        'interface',
+        'interface mode',
+        'simple mode',
+        'advanced mode',
+        'switch to simple mode',
+        'switch to advanced mode',
+        'turn on simple mode',
+        'turn off simple mode',
+        'chrome',
+        'minimal',
+        'focus',
+        'layout'
+      ],
+      extraKeywords: t => [
+        t.interfaceMode.title,
+        t.interfaceMode.simple.label,
+        t.interfaceMode.advanced.label,
+        t.interfaceMode.actions.switchToSimple,
+        t.interfaceMode.actions.switchToAdvanced
+      ],
       copy: t => ({ label: t.interfaceMode.title, description: t.interfaceMode.hint })
     },
-    sessionDensity: appearanceSetting(
-      'window-layout',
-      ['sidebar', 'sessions', 'compact', 'comfortable', 'density'],
-      'sessionDensity'
-    ),
-    tabStrip: appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
-    appActions: appearanceSetting(
-      'window-layout',
-      ['titlebar', 'settings gear', 'layout', 'HUD', 'left', 'right', 'tabs'],
-      'appActions'
-    ),
+    // One id, two rows: classic's session list density, the redesign's Spacing.
+    sessionDensity: {
+      subpage: 'window-layout',
+      keywords: ['sidebar', 'sessions', 'session', 'list', 'session list density', 'compact', 'comfortable', 'density'],
+      extraKeywords: (t, portal) => (portal ? [appearanceCopy('sessionDensity')(t).label] : []),
+      copy: (t, portal, locale) => {
+        if (!portal) {
+          return appearanceCopy('sessionDensity')(t)
+        }
+
+        const [label, description] = appearanceAdvancedCopy(locale).density
+
+        return { label, description }
+      }
+    },
+    tabStrip: {
+      ...appearanceSetting('window-layout', ['tabs', 'tab bar', 'strip'], 'tabStrip'),
+      // Portal decides its built-in zone strips itself; only classic exposes this global default.
+      available: portal => !portal
+    },
+    appActions: {
+      ...appearanceSetting(
+        'window-layout',
+        ['titlebar', 'settings gear', 'layout', 'HUD', 'left', 'right', 'tabs'],
+        'appActions'
+      ),
+      // The portal band owns its tools; classic's titlebar is the only one this row moves.
+      available: portal => !portal
+    },
     minimizeToTray: {
       subpage: 'window-layout',
       keywords: ['tray', 'background', 'minimize', 'dock', 'taskbar', 'menu bar'],
@@ -116,31 +259,81 @@ export const SETTINGS_MANIFEST = {
       ['composer', 'floating', 'drag', 'popout', 'pop out', 'dock', 'lock', 'peel', 'input'],
       'composerPopout'
     ),
-    userBubble: appearanceSetting('chat-display', ['opacity', 'transparent', 'message', 'bubble'], 'userBubble'),
-    textDirection: appearanceSetting(
+    userBubble: redesignedAppearanceSetting(
+      'chat-display',
+      ['user', 'opacity', 'transparent', 'transparency', 'message', 'bubble'],
+      'userBubble',
+      'bubble'
+    ),
+    textDirection: redesignedAppearanceSetting(
       'chat-display',
       ['rtl', 'ltr', 'right to left', 'left to right', 'bidi', 'arabic', 'hebrew', 'persian', 'align'],
+      'textDirection',
       'textDirection'
     ),
-    hideThreadTimeline: appearanceSetting(
+    hideThreadTimeline: redesignedAppearanceSetting(
       'chat-display',
       ['thread', 'conversation', 'timeline', 'bars', 'rail', 'navigation', 'hide'],
-      'hideThreadTimeline'
+      'hideThreadTimeline',
+      'timeline'
     ),
-    reactions: appearanceSetting('chat-display', ['emoji', 'tapback', 'react', 'reactions'], 'reactions'),
-    vibeHearts: appearanceSetting('chat-display', ['hearts', 'vibe', 'celebrate', 'confetti', 'fun'], 'vibeHearts'),
-    toolView: appearanceSetting('chat-display', ['tool display', 'technical'], 'toolView'),
-    hideCodeDiffs: appearanceSetting(
+    reactions: redesignedAppearanceSetting(
+      'chat-display',
+      ['emoji', 'tapback', 'react', 'reactions'],
+      'reactions',
+      'reactions'
+    ),
+    vibeHearts: {
+      ...redesignedAppearanceSetting(
+        'chat-display',
+        ['hearts', 'vibe', 'celebrate', 'confetti', 'fun'],
+        'vibeHearts',
+        'vibeHearts'
+      ),
+      // The portal redesign dropped vibe hearts entirely, so its search must not offer the dead row.
+      available: portal => !portal
+    },
+    toolView: redesignedAppearanceSetting(
+      'chat-display',
+      ['tool display', 'tool call display', 'tool calls', 'tools', 'technical'],
+      'toolView',
+      'toolCalls'
+    ),
+    hideCodeDiffs: redesignedAppearanceSetting(
       'chat-display',
       ['code', 'diff', 'patch', 'file edits', 'inline', 'added', 'removed'],
+      'hideCodeDiffs',
       'hideCodeDiffs'
     ),
-    reasoningCollapsed: appearanceSetting(
+    reasoningCollapsed: redesignedAppearanceSetting(
       'chat-display',
-      ['thinking', 'reasoning', 'collapse', 'expand', 'chain of thought'],
-      'reasoningCollapsed'
+      ['thinking', 'reasoning', 'collapse', 'expand', 'chain of thought', 'by default'],
+      'reasoningCollapsed',
+      'collapseThinking'
     ),
-    embeds: appearanceSetting('chat-display', ['external content', 'privacy'], 'embeds'),
+    embeds: redesignedAppearanceSetting(
+      'chat-display',
+      ['external content', 'privacy', 'inline embeds', 'inline', 'embeds', 'link previews', 'links', 'previews'],
+      'embeds',
+      'linkPreviews'
+    ),
+    // Redesign-only rows: the portal draws them, so classic never offers a hit that would scroll to nothing.
+    readingWidth: {
+      subpage: 'window-layout',
+      keywords: ['reading', 'width', 'comfortable', 'wide', 'full', 'column', 'chat', 'layout', 'measure'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => advancedRowCopy('readingWidth', locale)
+    },
+    artwork: {
+      subpage: 'general',
+      keywords: ['artwork', 'art', 'background', 'wallpaper', 'canvas', 'visual', 'paint'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => {
+        const overview = appearanceOverviewCopy(locale)
+
+        return { label: overview.artwork, description: overview.artworkDescription }
+      }
+    },
     pet: {
       subpage: 'pet',
       keywords: ['pet', 'mascot', 'petdex', 'companion', 'buddy'],
@@ -158,11 +351,13 @@ export const SETTINGS_MANIFEST = {
     keepAwake: {
       subpage: 'desktop',
       keywords: ['sleep', 'awake', 'caffeinate', 'idle', 'overnight', 'power', 'while working', 'turn'],
+      available: () => NATIVE_CONTROL_OFFERED.keepAwake($portalShell.get()),
       copy: t => ({ label: t.settings.config.keepAwakeTitle, description: t.settings.config.keepAwakeDesc })
     },
     disableF12: {
       subpage: 'desktop',
       keywords: ['devtools', 'developer tools', 'f12', 'inspector', 'debug'],
+      available: () => NATIVE_CONTROL_OFFERED.disableF12($portalShell.get()),
       copy: t => ({ label: t.settings.config.disableF12Title, description: t.settings.config.disableF12Desc })
     },
     quickEntry: {
@@ -256,7 +451,20 @@ export const SETTINGS_MANIFEST = {
     connectionMode: {
       available: nativeHostOnly,
       subpage: 'connection',
-      keywords: ['gateway', 'connection', 'local', 'cloud', 'remote', 'ssh', 'url', 'token', 'host', 'port', 'key'],
+      keywords: [
+        'machine',
+        'machines',
+        'connection',
+        'local',
+        'cloud',
+        'remote',
+        'ssh',
+        'url',
+        'token',
+        'host',
+        'port',
+        'key'
+      ],
       copy: t => ({ label: t.settings.gateway.modeTitle, description: t.settings.gateway.intro })
     },
     keychainEncryption: {
@@ -273,6 +481,19 @@ export const SETTINGS_MANIFEST = {
       subpage: 'connection',
       keywords: ['diagnostics', 'logs', 'debug', 'report', 'troubleshoot'],
       copy: t => ({ label: t.settings.gateway.diagnostics, description: t.settings.gateway.diagnosticsDesc })
+    },
+    gatewayAutostart: {
+      available: portal => !portal && gatewayAutostartSearchable(),
+      subpage: 'connection',
+      keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.tooltip })
+    }
+  },
+  system: {
+    gatewayAutostart: {
+      available: portal => portal && gatewayAutostartSearchable(),
+      keywords: ['login', 'startup', 'boot', 'autostart', 'background', 'service', 'gateway', 'mobile', 'routines'],
+      copy: t => ({ label: t.gatewayAutostart.title, description: t.gatewayAutostart.tooltip })
     }
   },
   about: {
@@ -344,15 +565,19 @@ export interface SettingSearchTarget extends SettingCopy {
 }
 
 /** Every manifest row the command palette can land on right now, copy resolved. */
-export function settingSearchTargets(t: Translations): SettingSearchTarget[] {
+export function settingSearchTargets(
+  t: Translations,
+  portal: boolean = $portalShell.get(),
+  locale: string = getRuntimeI18nLocale()
+): SettingSearchTarget[] {
   return (Object.keys(SETTINGS_MANIFEST) as ManifestViewKey[]).flatMap(viewKey =>
     Object.entries(definitions(viewKey))
-      .filter(([, setting]) => setting.available?.() ?? true)
+      .filter(([, setting]) => setting.available?.(portal) ?? true)
       .map(([key, setting]) => ({
         id: SETTING_IDS[viewKey][key as keyof (typeof SETTING_IDS)[typeof viewKey]],
-        keywords: [...setting.keywords],
+        keywords: [...setting.keywords, ...(setting.extraKeywords?.(t, portal) ?? [])],
         view: manifestView(viewKey),
-        ...setting.copy(t)
+        ...setting.copy(t, portal, locale)
       }))
   )
 }

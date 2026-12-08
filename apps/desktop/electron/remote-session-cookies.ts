@@ -232,6 +232,15 @@ export class RemoteSessionCookieStore {
     return pairs.length ? pairs.join('; ') : null
   }
 
+  /** Drop one cookie from one partition's mirror for an origin, only while it still holds `value`. */
+  forget(partition: string, originOrUrl: string, name: string, value: string): void {
+    const jar = this.jarFor(partition, originKeyFor(originOrUrl) ?? originOrUrl, false)
+
+    if (jar?.get(name)?.value === value) {
+      jar.delete(name)
+    }
+  }
+
   /**
    * Drop one partition's mirror for an origin (stale identity / forced
    * re-login). Omit the url to drop the whole partition; omit both to clear

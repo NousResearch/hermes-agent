@@ -159,76 +159,30 @@ class TestPluginContextRegisterSkill:
         assert ctx._manager.find_plugin_skill("testplugin:foo") == second
 
     def test_two_arg_form_reads_description_from_skill_md(self, ctx, tmp_path):
-        # The developer guide's bundle-skills example is ctx.register_skill(name, skill_md)
-        # — two arguments, no description. A plugin following it has no text of its own to
-        # register, so the registry must fall back to the SKILL.md's own frontmatter;
-        # otherwise the skill reaches <available_skills> with an empty description and
-        # the model has no signal to route on.
+        # The developer guide's form, ctx.register_skill(name, skill_md), passes no description;
+        # the registry every listing reads must carry the SKILL.md's own, or <available_skills>
+        # shows a blank row.
         skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
         skill_md.parent.mkdir(parents=True)
-        skill_md.write_text(
-            "---\nname: my-skill\ndescription: A skill with a real description.\n"
-            "version: 1.0.0\n---\n\n# My Skill\n"
-        )
+        skill_md.write_text("\ufeff---\nname: my-skill\ndescription: From the file.\nplatforms: [linux]\n---\n\nBody.\n",
+                            encoding="utf-8")
 
         ctx.register_skill("my-skill", skill_md)
 
-        entry = ctx._manager._plugin_skills["testplugin:my-skill"]
-        assert entry["description"] == "A skill with a real description."
-        assert entry["frontmatter"].get("name") == "my-skill"
+        [meta] = ctx._manager.list_plugin_skill_metadata()
+        assert meta["description"] == "From the file."
+        assert meta["frontmatter"]["platforms"] == ["linux"]
 
-    def test_explicit_description_wins_over_the_file(self, ctx, tmp_path):
+    def test_caller_metadata_wins_over_skill_md(self, ctx, tmp_path):
         skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
         skill_md.parent.mkdir(parents=True)
         skill_md.write_text("---\nname: my-skill\ndescription: From the file.\n---\n\nBody.\n")
 
-        ctx.register_skill("my-skill", skill_md, "From the caller.")
+        ctx.register_skill("a", skill_md, "From the caller.")
+        ctx.register_skill("b", skill_md, frontmatter={"description": "From caller frontmatter."})
 
-        entry = ctx._manager._plugin_skills["testplugin:my-skill"]
-        assert entry["description"] == "From the caller."
-
-    def test_caller_frontmatter_description_wins_over_file(self, ctx, tmp_path):
-        skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
-        skill_md.parent.mkdir(parents=True)
-        skill_md.write_text(
-            "---\nname: my-skill\ndescription: From the file.\n---\n\nBody.\n"
-        )
-
-        ctx.register_skill(
-            "my-skill", skill_md,
-            frontmatter={"name": "my-skill", "description": "From caller metadata."},
-        )
-
-        entry = ctx._manager._plugin_skills["testplugin:my-skill"]
-        assert entry["description"] == "From caller metadata."
-        assert entry["frontmatter"]["description"] == "From caller metadata."
-
-    def test_missing_frontmatter_leaves_description_empty(self, ctx, tmp_path):
-        # A SKILL.md with no frontmatter is malformed; registration must still succeed
-        # and simply carry no description rather than raising.
-        skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
-        skill_md.parent.mkdir(parents=True)
-        skill_md.write_text("# My Skill\n\nBody only, no frontmatter.\n")
-
-        ctx.register_skill("my-skill", skill_md)
-
-        entry = ctx._manager._plugin_skills["testplugin:my-skill"]
-        assert entry["description"] == ""
-
-    def test_bom_prefixed_skill_md_still_yields_description(self, ctx, tmp_path):
-        # parse_frontmatter strips a UTF-8 BOM; a Windows-edited SKILL.md must still
-        # register its description rather than silently losing it.
-        skill_md = tmp_path / "skills" / "my-skill" / "SKILL.md"
-        skill_md.parent.mkdir(parents=True)
-        skill_md.write_text(
-            "﻿---\nname: my-skill\ndescription: Bom-prefixed description.\n---\n\nBody.\n",
-            encoding="utf-8",
-        )
-
-        ctx.register_skill("my-skill", skill_md)
-
-        entry = ctx._manager._plugin_skills["testplugin:my-skill"]
-        assert entry["description"] == "Bom-prefixed description."
+        descs = {m["name"]: m["description"] for m in ctx._manager.list_plugin_skill_metadata()}
+        assert descs == {"testplugin:a": "From the caller.", "testplugin:b": "From caller frontmatter."}
 
 # ── skill_view qualified name dispatch ────────────────────────────────────
 

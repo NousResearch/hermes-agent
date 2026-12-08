@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { sidebarSnapshotMachineKey } from '@/store/sidebar-snapshot'
+
 import { connectionScopeSuffix } from './connection-scoped'
 
 const remote = (profile: string, baseUrl = 'https://gw.example:8443') => ({
@@ -57,6 +59,22 @@ describe('connectionScopeSuffix for an SSH connection', () => {
 
     expect(connectionScopeSuffix(ssh('pro-1', 57535, 'me@studio'), false)).not.toBe(scope)
     expect(connectionScopeSuffix(ssh('pro-2', 57535), false)).not.toBe(scope)
+  })
+
+  it('moves when the configured SSH port changes, keeping the default-port key bare', () => {
+    const at = (sshPort?: number) => ({ ...ssh('pro-1', 57535, 'me@box'), ...(sshPort ? { ssh: { port: sshPort } } : {}) })
+    const keys = (sshPort?: number) => [connectionScopeSuffix(at(sshPort), false), sidebarSnapshotMachineKey(at(sshPort) as never)]
+
+    expect(keys(2222)[0]).not.toBe(keys(2223)[0])
+    expect(keys(2222)[1]).not.toBe(keys(2223)[1])
+    expect(keys(2222)).toEqual([
+      connectionScopeSuffix({ ...at(2222), baseUrl: 'http://127.0.0.1:40115' }, false),
+      sidebarSnapshotMachineKey({ ...at(2222), baseUrl: 'http://127.0.0.1:40115' } as never)
+    ])
+    expect(keys()).toEqual([
+      `.remote.${encodeURIComponent('ssh:pro-1:me@box')}`,
+      `registry:pro-1:${encodeURIComponent('ssh:me@box')}`
+    ])
   })
 
   it('leaves a URL connection keyed on its address', () => {

@@ -74,14 +74,23 @@
 .page-redesigned .portal-page-sticky-controls :is(.catalog-filter-row, .capability-search-v2) {
   flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-end;
   gap: 0.5rem;
 }
 
+/* The search box sits at the row's start (it read as crowded against Filters and was the first
+   thing `overflow: hidden` sliced); Filters/Sort/actions/scope keep the end. */
+.page-redesigned .portal-page-sticky-controls .catalog-filter-row {
+  justify-content: flex-end;
+}
+
+.page-redesigned .portal-page-sticky-controls .capability-search-v2 {
+  justify-content: flex-start;
+}
+
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 > :first-child {
-  min-width: 7.5rem;
-  max-width: 15rem;
-  flex: 0 1 14rem;
+  min-width: 8rem;
+  max-width: 24rem;
+  flex: 1 1 14rem;
 }
 
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 > [data-catalog-actions] {
@@ -91,6 +100,16 @@
   align-items: center;
   gap: 0.375rem;
   margin-left: 0;
+}
+
+/* HADESK-336: the tab's setup actions ("Install from Git", `···`) follow Filters/Sort on row 2. */
+.page-redesigned .portal-page-sticky-controls .catalog-row-actions {
+  display: inline-flex;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 0.375rem;
 }
 /* Foundations 05/04 (HADESK-236): uniform 36px (2.25rem) controls, 8px apart, sentence-case Filters. */
 .page-redesigned .portal-page-sticky-controls .capability-search-v2 [data-slot='search-field'],
@@ -115,6 +134,13 @@
 .page-redesigned .portal-page-sticky-controls .catalog-filter-btn.is-filtered {
   background-color: var(--portal-surface-control-pressed);
   color: var(--ui-text-primary);
+}
+
+/* HADESK-336: the standalone Sort sits right after Filters in row 2. */
+.page-redesigned .portal-page-sticky-controls .catalog-filter-sort {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
 }
 
 .page-redesigned .portal-page-sticky-controls .capability-header-scope {
@@ -212,12 +238,6 @@
   }
 }
 
-@container page-tab-bar (max-width: 52rem) {
-  .page-redesigned .portal-page-sticky-controls .capability-header-link {
-    display: none;
-  }
-}
-
 @container page-tab-bar (max-width: 36rem) {
   .page-redesigned .portal-page-sticky-controls .capability-header-scope {
     display: none;
@@ -305,7 +325,7 @@
 
 
 /* Let Connections' scroller span the full stage width (same geometry as .capabilities-scroll on
-   Plugins & Skills): scrollbar at the stage edge, children centred on --page-content-max-width. */
+   Hermes Market): scrollbar at the stage edge, children centred on --page-content-max-width. */
 .page-redesigned .capabilities-page:has(> .conn-page) {
   max-width: none;
   padding-inline: 0;

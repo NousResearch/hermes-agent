@@ -39,16 +39,12 @@ class TestInvalidKeyAs400:
         assert (result.reason, result.should_rotate_credential) == (FailoverReason.format_error, False)
 
     def test_native_gemini_list_body_key_rejection_rotates(self):
-        """The Interactions builder unwraps Google's one-element-list body only into its message; the
-        exception keeps the raw list response, so the parsed ErrorInfo reason is the only key signal."""
-        import importlib
-        import httpx
-        interactions = importlib.import_module("plugins.model_providers.google.interactions")
+        """A list-wrapped JSON error body never reaches ``c.body``; the classifier must pick up the
+        parsed ``error.details["reason"]`` attached by a native Gemini client and rotate."""
         body = [{"error": {"code": 400, "message": "Bad Request", "status": "INVALID_ARGUMENT", "details": [
             {"@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID"}]}}]
-        response = httpx.Response(400, json=body, request=httpx.Request("POST", "https://example.invalid/v1beta"))
-        error = interactions.http_error(response, body_text=None, api_key="AQ." + "B" * 48,
-                                        base_url="https://example.invalid/v1beta")
+        error = MockAPIError("Gemini HTTP 400 (INVALID_ARGUMENT): Bad Request", status_code=400, body=body)
+        error.details = {"reason": "API_KEY_INVALID"}
         result = classify_api_error(error, provider="gemini")
         assert (result.reason, result.should_rotate_credential) == (FailoverReason.auth, True)
 
@@ -97,3 +93,22 @@ class TestInputLengthOverflowWordings:
     def test_sibling_validation_rejections_stay_format_errors(self, status, message):
         result = classify_api_error(MockAPIError(message, status_code=status), provider="custom")
         assert result.reason == FailoverReason.format_error
+
+
+class TestOverflowByErrorCode:
+    """A gateway that hides the provider's wording still names the overflow in ``error.code``."""
+
+    @pytest.mark.parametrize("status", [400, None])
+    @pytest.mark.parametrize("code", ["context_length_exceeded", "context_window_exceeded"])
+    @pytest.mark.parametrize("message", ["request was rejected by the upstream gateway",
+                                         "INVALID_REQUEST_BODY: request rejected by upstream"])
+    def test_overflow_code_compresses_under_generic_message(self, status, code, message):
+        body = {"error": {"message": message, "type": "invalid_request_error", "code": code}}
+        error = MockAPIError(message, status_code=status, body=body)
+        result = classify_api_error(error, provider="custom")
+        assert (result.reason, result.should_compress) == (FailoverReason.context_overflow, True)
+
+    def test_overflow_code_on_429_stays_a_rate_limit(self):
+        body = {"error": {"message": "slow down", "code": "context_length_exceeded"}}
+        result = classify_api_error(MockAPIError("slow down", status_code=429, body=body), provider="custom")
+        assert (result.reason, result.should_compress) == (FailoverReason.rate_limit, False)

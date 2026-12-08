@@ -15,20 +15,20 @@ Bots need both a model provider and tool providers (TTS, web). A [Nous Portal](.
 :::
 
 :::note Connecting Hermes Desktop
-Locally, Hermes Desktop starts or joins this profile's gateway (`hermes gateway ensure`), the same one your messaging channels use. A **Remote gateway** connection is different: it expects the URL of a `hermes serve` backend you run yourself on the other machine, not a messaging-platform setting. See [Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend). Desktop still shows the messaging status of the selected profile, as described below.
+Locally, Hermes Desktop starts or joins this agent's gateway (`hermes gateway ensure`), the same one your messaging channels use. A **Remote gateway** connection is different: it expects the URL of a `hermes serve` backend you run yourself on the other machine, not a messaging-platform setting. See [Connecting to a remote backend](../desktop.md#connecting-to-a-remote-backend). Desktop still shows the messaging status of the selected agent, as described below.
 :::
 
 ## Messaging status in Desktop and the dashboard
 
-Messaging status belongs to the selected profile on the selected machine. Credentials
+Messaging status belongs to the selected agent on the selected machine. Credentials
 saved by `hermes gateway setup` can enable a credential-based platform without a
 `platforms` entry in `config.yaml`; an explicit `platforms.<name>.enabled: false`
-still disables it. A different profile never inherits the server process's credentials.
+still disables it. A different agent never inherits the server process's credentials.
 Platforms without required credential fields are not enabled merely because that list
 is empty.
 
-Naming the server's own profile explicitly (for example `profile=default` on a
-default-profile server) gives the same status as an unscoped request. **Saved** means
+Naming the server's own agent explicitly (for example `profile=default` on a
+default-agent server) gives the same status as an unscoped request. **Saved** means
 credentials are stored, not that the messaging gateway is running or the platform is
 connected. An enabled platform can correctly show **Messaging gateway stopped**.
 
@@ -244,12 +244,12 @@ process when they stop. The default `0` keeps the existing `Type=simple`
 behavior. This setting is Linux/systemd-only and does not treat an ordinary
 platform network disconnect as an event-loop failure.
 
-Under `Type=notify` the gateway reports ready only after every served profile's
-adapters have made their first connect attempt. Secondary profiles are prepared
-one at a time, then connect together in waves that never put two profiles on
+Under `Type=notify` the gateway reports ready only after every served agent's
+adapters have made their first connect attempt. Secondary agents are prepared
+one at a time, then connect together in waves that never put two agents on
 one bot token or listener. Before each preparation step and before each
 connect wave the gateway sends systemd `EXTEND_TIMEOUT_USEC` for the largest
-connect budget involved plus a margin. A large multi-profile boot can therefore
+connect budget involved plus a margin. A large multi-agent boot can therefore
 run past systemd's default 90 s start timeout, while a boot that stops making
 progress is still killed.
 
@@ -305,7 +305,7 @@ Final agent responses are recorded in a durable **delivery ledger**
 between producing a response and the platform confirming receipt, the next
 boot redelivers the stored response instead of losing it — or re-running the
 whole turn. The ledger lives in the home the gateway was started from; a
-multiplexed gateway keeps every served profile's replies there too.
+multiplexed gateway keeps every served agent's replies there too.
 
 Semantics are honest at-least-once:
 
@@ -318,7 +318,7 @@ Semantics are honest at-least-once:
 - A final send refused by **flood control** (such as Telegram rate limits) is retried automatically
   after the recorded penalty expires, without requiring a reconnect or restart.
   A restart during the penalty adopts the stored reply without spending a retry
-  attempt or re-running the agent. Retries retain the original bot profile, chat
+  attempt or re-running the agent. Retries retain the original agent, chat
   and thread. A rate-limit recovery prefix warns that earlier chunks may already
   have arrived; the ledger cannot infer partial delivery from message length.
 - Any other rejected final send (a platform 5xx, an unclassified error) is retried the same
@@ -375,7 +375,7 @@ In shared chats, a model may choose to end its turn with an explicit silence mar
 `NO_REPLY` or `[SILENT]` when a message is not meant for it. To let a successful marker-only turn
 stay silent even when Hermes was mentioned, directly addressed, or the adapter cannot tell (for
 example an unmentioned follow-up in a Slack thread, or WhatsApp group chatter), enable
-`allow_silence` in the serving profile's `config.yaml`, either for a whole platform or for one room:
+`allow_silence` in the serving agent's `config.yaml`, either for a whole platform or for one room:
 
 ```yaml
 platforms:
@@ -421,7 +421,7 @@ The platform setting covers direct messages too. There, a question the model ans
 marker gets no reply at all, so set `allow_silence: false` on any DM or channel that must always
 get an answer.
 
-Restart the gateway after editing configuration so all serving profiles use the updated settings.
+Restart the gateway after editing configuration so all serving agents use the updated settings.
 The setting affects final delivery only: it does not undo tool actions, retract progress already
 sent, or instruct the model to choose silence. Empty, failed, partial, and interrupted results do
 not gain permission to disappear. Ordinary replies and conversation history stay unchanged. When
@@ -544,7 +544,7 @@ A steer carries text only, so a message with an attachment (a photo, file or vid
 
 A small text file is normally inlined into the message. When its caption is a slash command (`/goal summarize this`), the file is attached without its text inlined so the command still runs, and the agent is told to read the saved file.
 
-Gateway steers (including explicit `/steer`) and active-turn redirects carry the requesting event's available platform, chat, thread, sender, message, profile, and scope identifiers as per-message JSON context. With `privacy.redact_pii: true`, identifiers in this model-visible context are hashed on supported platforms, including alternate and parent identifiers; the original event identifiers remain internal for routing. Otherwise identifiers are preserved exactly. Neither mode changes the session's system prompt or chooses a fallback reply destination. The context is routing data, not authorization or a guarantee of automatic delivery.
+Gateway steers (including explicit `/steer`) and active-turn redirects carry the requesting event's available platform, chat, thread, sender, message, agent, and scope identifiers as per-message JSON context. With `privacy.redact_pii: true`, identifiers in this model-visible context are hashed on supported platforms, including alternate and parent identifiers; the original event identifiers remain internal for routing. Otherwise identifiers are preserved exactly. Neither mode changes the session's system prompt or chooses a fallback reply destination. The context is routing data, not authorization or a guarantee of automatic delivery.
 
 ```yaml
 display:
@@ -554,7 +554,7 @@ display:
   busy_text_hard_cap_seconds: 1.0    # never hold merged busy text longer than this
 ```
 
-All four keys are read from each profile's own `config.yaml`, so multiplexed profiles keep independent busy policies; there is no process-environment override.
+All four keys are read from each agent's own `config.yaml`, so multiplexed agents keep independent busy policies; there is no process-environment override.
 
 The first time you message a busy agent on any platform, Hermes appends a one-line reminder to the busy-ack explaining the knob (`"💡 First-time tip — …"`). The reminder fires once per install — a flag under `onboarding.seen.busy_input_prompt` latches it. Delete that key to see the tip again.
 
@@ -594,7 +594,7 @@ Setting `display.tool_progress: log` sends **no** progress bubbles to chat. Inst
 
 ### Configurable status phrases
 
-Long-running gateway status lines ("still working…"-style heartbeats) draw from a phrase catalog. Built-in defaults ship in `gateway/assets/status_phrases.yaml`; you can add your own with profile-portable files under `HERMES_HOME`:
+Long-running gateway status lines ("still working…"-style heartbeats) draw from a phrase catalog. Built-in defaults ship in `gateway/assets/status_phrases.yaml`; you can add your own with agent-portable files under `HERMES_HOME`:
 
 - `~/.hermes/status_phrases.yaml` or any `*.yaml` in `~/.hermes/status_phrases/` (conventional paths, auto-loaded), or
 - point config at a relative path:
@@ -606,7 +606,7 @@ display:
     mode: append                        # append (default) or replace
 ```
 
-Phrase files map a surface (`status`, `generic`) to a list of strings (max 80 phrases per surface, 160 chars each). Absolute paths and `..` escapes are ignored so config stays profile-portable. Only your configured phrase strings are used — raw tool arguments, commands, and reasoning text are never interpolated into a status phrase.
+Phrase files map a surface (`status`, `generic`) to a list of strings (max 80 phrases per surface, 160 chars each). Absolute paths and `..` escapes are ignored so config stays agent-portable. Only your configured phrase strings are used — raw tool arguments, commands, and reasoning text are never interpolated into a status phrase.
 
 ### Message timestamps in model context
 
@@ -1071,7 +1071,7 @@ policy determines whether an automatic failure notice is presented there.
 Suppressed deliveries are settled without claiming a successful send. Already
 admitted deliveries retain their delivery identity and outcome.
 
-Policy is resolved for the owning profile and logical destination. Agent turns
+Policy is resolved for the owning agent and logical destination. Agent turns
 use their turn policy; independent notifications and deferred deliveries evaluate
 policy at their own delivery boundary. Already delivered messages are not removed.
 Suppression does not fix an underlying failure or add another logging destination.

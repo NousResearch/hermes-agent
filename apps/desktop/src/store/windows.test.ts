@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $activeGatewayProfile } from './profile'
-import { $sessions } from './session'
+import { $connection, $sessions } from './session'
 import {
   canOpenBrowserWindow,
   canOpenSessionInTerminal,
@@ -10,7 +11,8 @@ import {
   openBrowserInNewWindow,
   openNewWindow,
   openSessionInNewWindow,
-  openSessionInTerminal
+  openSessionInTerminal,
+  secondaryWindowOwnerRoute
 } from './windows'
 
 const desktopWindow = window as unknown as { hermesDesktop?: Window['hermesDesktop'] }
@@ -200,5 +202,51 @@ describe('openSessionInTerminal', () => {
     await openSessionInTerminal('s1')
     expect(open).toHaveBeenCalledTimes(1)
     expect(notifyError).not.toHaveBeenCalled()
+  })
+})
+
+describe('secondaryWindowOwnerRoute', () => {
+  it('parses an explicit (connectionId, profile) only for secondary windows', () => {
+    expect(secondaryWindowOwnerRoute('?win=secondary&connectionId=mini&profile=research')).toEqual({
+      connectionId: 'mini',
+      profile: 'research'
+    })
+    expect(secondaryWindowOwnerRoute('?win=secondary&connectionId=mini')).toEqual({
+      connectionId: 'mini',
+      profile: 'default'
+    })
+    expect(secondaryWindowOwnerRoute('?connectionId=mini&profile=research')).toBeNull()
+    expect(secondaryWindowOwnerRoute('?win=secondary&connectionId=')).toBeNull()
+    expect(secondaryWindowOwnerRoute('?win=secondary&profile=research')).toBeNull()
+  })
+
+  it('inherits a non-local ambient connectionId for an unlisted subagent watch window on the browser host only', async () => {
+    const open = vi.fn().mockResolvedValue({ ok: true })
+    installBridge(open)
+    $activeGatewayProfile.set('research')
+    $connection.set({ connectionId: 'mini', mode: 'remote', profile: 'research', registryScoped: true } as never)
+
+    try {
+      // Native Electron keeps the prior connectionId: null argument when no owner resolved.
+      delete document.documentElement.dataset.hermesDesktopHost
+      await openSessionInNewWindow('orphan-mini-child', { watch: true })
+      expect(open).toHaveBeenLastCalledWith('orphan-mini-child', {
+        connectionId: null,
+        profile: 'research',
+        watch: true
+      })
+
+      // Browser Webapp falls back to the non-local ambient connectionId so relayed watch pop-outs keep their gateway.
+      document.documentElement.dataset.hermesDesktopHost = 'browser'
+      await openSessionInNewWindow('orphan-mini-child', { watch: true })
+      expect(open).toHaveBeenLastCalledWith('orphan-mini-child', {
+        connectionId: 'mini',
+        profile: 'research',
+        watch: true
+      })
+    } finally {
+      delete document.documentElement.dataset.hermesDesktopHost
+      $connection.set(null)
+    }
   })
 })

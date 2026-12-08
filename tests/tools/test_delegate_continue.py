@@ -129,6 +129,43 @@ def test_continue_runs_the_finished_child_on_its_transcript_route_and_toolsets()
     assert [m["content"] for m in stored][-2:] == ["now add tests for it", "done: now add tests for it"]
 
 
+def test_continue_after_the_parent_rotated_keeps_the_child_marked_as_its_parents_delegate():
+    """Regression for #162922. With ``compression.in_place: false`` a compaction moves the chat to a new session id.
+    A continue after that rebuilt the child with the chat's NEW id as its ``_delegate_from`` while the row kept its
+    original parent, so every reader that matches marker to parent took the child for the chat's continuation."""
+    from agent.subagents.spawn import delegate_task
+    from persistence.conversation.sessions import END_REASON_COMPRESSION
+
+    class _ConfigWritingModel(_ScriptedModel):
+        """Also merges the constructor config into the child's row each turn, as ``AIAgent._ensure_db_session`` does."""
+
+        def __call__(self, **kw):
+            child = super().__call__(**kw)
+            child._session_init_model_config = {}
+            run_turn = child.run_conversation.side_effect
+
+            def run_and_persist_config(*args, **kwargs):
+                result = run_turn(*args, **kwargs)
+                kw["session_db"].sessions.patch_model_config(child.session_id, child._session_init_model_config)
+                return result
+            child.run_conversation.side_effect = run_and_persist_config
+            return child
+
+    model = _ConfigWritingModel()
+    parent = _parent()
+    with patch("run_agent.AIAgent", side_effect=model):
+        sid, _ = _spawn(parent, "write the parser")
+        parent.persistence.sessions.end(parent.session_id, END_REASON_COMPRESSION)
+        parent.session_id = seed_session(parent.persistence, "parent-sess-2", "cli", parent_session_id="parent-sess")
+        out = json.loads(delegate_task(action="continue", subagent_id=sid, message="now add tests for it",
+                                       background=True, parent_agent=parent))
+        assert out.get("status") == "dispatched", out
+        _completion(out["delegation_id"])
+
+    child_row = parent.persistence.sessions.get(model.turns[1]["session_id"])
+    assert child_row.model_config["_delegate_from"] == child_row.parent_session_id == "parent-sess"
+
+
 def test_an_inherited_route_refuses_once_the_parent_switched_provider():
     from agent.subagents.spawn import delegate_task
     from agent.subagents.registry import _recent_subagents

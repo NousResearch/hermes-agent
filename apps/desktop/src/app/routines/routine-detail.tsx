@@ -7,7 +7,9 @@ import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 
 import { jobIsScriptOnly } from '../cron/cron-job-model'
+import { PageBreadcrumb } from '../redesign/page-breadcrumb'
 import { PageHeader } from '../redesign/page-header'
+import { PageCard } from '../redesign/page-section'
 
 import { deliveryTargets, routinePaused, routineSpent, routineStatus, routineTitle } from './routine-model'
 import { RoutineBanner, StatusChip, useAgentLabel } from './routine-parts'
@@ -57,29 +59,22 @@ interface RoutineDetailProps {
  *  results go; and its run history. */
 export function RoutineDetail({ actions, job, onBack, onOpenSession, source }: RoutineDetailProps) {
   const { t } = useI18n()
-  const agentLabel = useAgentLabel()
   const title = routineTitle(job)
   const live = actions.isLive(job)
 
   return (
     <div className="routines-detail">
-      <nav aria-label={t.cron.title} className="portal-page-breadcrumb">
-        {onBack ? (
-          <button className="portal-page-breadcrumb-link" onClick={onBack} type="button">
-            {t.cron.title}
-          </button>
-        ) : (
-          <span>{t.cron.title}</span>
-        )}
-        <span aria-hidden className="portal-page-breadcrumb-sep">
-          /
-        </span>
-        <span aria-current="page" className="truncate">
-          {agentLabel(job.profile ?? '')}
-        </span>
-      </nav>
       <PageHeader
         actions={<RoutineHeaderActions actions={actions} job={job} />}
+        breadcrumb={
+          <PageBreadcrumb
+            items={[
+              onBack ? { label: t.cron.title, onClick: onBack } : { label: t.cron.title },
+              { label: title }
+            ]}
+            label={t.cron.title}
+          />
+        }
         className="routines-detail-header"
         title={
           <>
@@ -178,12 +173,12 @@ function RoutineSummary({ job }: { job: CronJob }) {
   ]
 
   return (
-    <section aria-label={routineTitle(job)} className="routines-summary">
+    <PageCard aria-label={routineTitle(job)} as="section" className="routines-summary">
       <div className="routines-summary-instruction">
         <h2>{copy.instruction}</h2>
         <p data-folded={long && !expanded ? '' : undefined}>{instruction}</p>
         {long && (
-          <Button onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
+          <Button aria-expanded={expanded} onClick={() => setExpanded(!expanded)} size="inline" variant="textStrong">
             {expanded ? t.common.collapse : t.common.expand}
           </Button>
         )}
@@ -196,6 +191,6 @@ function RoutineSummary({ job }: { job: CronJob }) {
           </div>
         ))}
       </dl>
-    </section>
+    </PageCard>
   )
 }

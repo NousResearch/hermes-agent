@@ -68,7 +68,7 @@ def process_rows(now: float | None = None) -> list:
             "since_exit": max(0, int(now - exited_at)) if exited_at else 0,
             "detail": _last_output_line(proc.output_buffer),
         })
-    rows.sort(key=lambda r: (r["status"] != "running", -r["elapsed"] if r["status"] == "running" else r["since_exit"]))
+    rows.sort(key=lambda r: (r["status"] != "running", -int(r["elapsed"]) if r["status"] == "running" else int(r["since_exit"])))
     return rows
 
 

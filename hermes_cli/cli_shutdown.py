@@ -91,7 +91,7 @@ def _arm_exit_watchdog(timeout_s: float | None = None, *, from_signal: bool = Fa
         _flush_logging_and_stdio()
         # os._exit skips cleanup: a foreground command in its own process group would outlive us.
         with suppress(Exception):
-            from terminal_backends.environment import kill_live_foreground_processes
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
             kill_live_foreground_processes(now=True)
         os._exit(0)
 
@@ -136,7 +136,7 @@ def _interrupt_async_delegations() -> None:
 
 
 def _shutdown_mcp_servers() -> None:
-    from tools.mcp.lifecycle import shutdown_mcp_servers
+    from tools.mcp.runtime import shutdown_mcp_servers
     shutdown_mcp_servers()
 
 

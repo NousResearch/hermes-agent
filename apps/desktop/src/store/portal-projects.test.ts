@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as SessionsApi from '@/api/sessions'
 import type * as GatewayStore from '@/store/gateway'
 import type * as ProjectsStore from '@/store/projects'
 
 const requestGatewayForAgent = vi.fn()
+const setSessionProjectMembershipRemote = vi.fn()
 const moveSessionToProject = vi.fn().mockResolvedValue(undefined)
 const refreshProjects = vi.fn().mockResolvedValue(undefined)
 const refreshProjectTree = vi.fn().mockResolvedValue(undefined)
@@ -12,6 +14,10 @@ const refreshProjectTree = vi.fn().mockResolvedValue(undefined)
 // The profile-migration tests below load the real session-states graph, so every
 // dependency stays real here and only the gateway/file-system edges are replaced
 // (a partial store mock would leave that graph without exports it imports).
+vi.mock('@/api/sessions', async importOriginal => ({
+  ...(await importOriginal<typeof SessionsApi>()),
+  setSessionProjectMembershipRemote: (...args: unknown[]) => setSessionProjectMembershipRemote(...args)
+}))
 vi.mock('@/store/gateway', async importOriginal => ({
   ...(await importOriginal<typeof GatewayStore>()),
   activeGatewayConnectionId: () => null,
@@ -23,10 +29,13 @@ vi.mock('@/store/projects', async importOriginal => ({
   refreshProjectTree: () => refreshProjectTree()
 }))
 
-import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { isDeltaTargetCurrent, nextDeltaFenceTick } from '@/store/delta-refresh-watermarks'
+import { resetLiveSync } from '@/store/live-sync'
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
+  $portalOptimisticSessionProject,
+  $portalProjectBackendSupport,
   $portalProjectExpanded,
   $portalProjectSessions,
   agentPortalProjectsFor,
@@ -39,28 +48,40 @@ import {
   mergeBackendPortalProjects,
   mergePortalProjectView,
   moveSessionToPortalProject,
+  pendingProjectClaimCandidate,
   PORTAL_PROJECT_NAME_MAX,
   portalProjectCacheKey,
+  recordPortalBackendProjectSupport,
   rekeyPortalAgentProjects,
   renamePortalProject,
   resolvePortalProjectForSession
 } from '@/store/portal-projects'
+import { $portalCarriedSessions, carryPortalSession, visiblePortalCarriedRows } from '@/store/portal-projects-carried'
 import {
   addPortalProjectFolderSynced,
   createPortalProjectSynced,
   fetchPortalProjectSessions,
+  moveSessionToPortalProjectSynced,
+  restorePortalSessionMembershipSynced,
   setPortalProjectAppearanceSynced,
   syncPortalAgentProjects
 } from '@/store/portal-projects-sync'
+import { $sessions } from '@/store/session'
 import { dropTilesForProfile, migrateTilesForProfile } from '@/store/session-states'
+import { makeSessionInfo } from '@/test/session-info'
 const owner = { connectionId: null, profile: 'default' }
 
 beforeEach(() => {
   window.localStorage.clear()
   $portalAgentProjects.set({})
+  $portalCarriedSessions.set({})
   $portalProjectExpanded.set({})
   $portalProjectSessions.set({})
+  $portalProjectBackendSupport.set({})
+  $portalOptimisticSessionProject.set({})
+  $sessions.set([])
   requestGatewayForAgent.mockReset()
+  setSessionProjectMembershipRemote.mockReset()
   moveSessionToProject.mockClear()
   refreshProjects.mockClear()
   refreshProjectTree.mockClear()
@@ -108,9 +129,8 @@ describe('portal-projects store', () => {
     moveSessionToPortalProject(owner, 's2', null)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject.s2).toBeUndefined()
 
-    const fromKey = agentSidebarKey(owner)
     const toOwner = { connectionId: null, profile: 'ops' }
-    rekeyPortalAgentProjects(fromKey, agentSidebarKey(toOwner))
+    rekeyPortalAgentProjects(owner, toOwner)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).projects).toHaveLength(0)
     expect(agentPortalProjectsFor($portalAgentProjects.get(), toOwner).projects[0].name).toBe('Launch v2')
   })
@@ -119,8 +139,15 @@ describe('portal-projects store', () => {
     const research = { connectionId: null, profile: 'research' }
     const renamed = { connectionId: null, profile: 'renamed' }
     const project = createPortalProject(research, 'Research notes', 's1')!.project
+    const older = makeSessionInfo({ id: 's-older', profile: 'research', title: 'Older moved chat' })
+    carryPortalSession(research, 's-older', project.id, { hydrated: older, loaded: false })
 
     await migrateTilesForProfile('research', 'renamed')
+
+    // An older chat carried after a move goes with the profile, under its new name.
+    expect(visiblePortalCarriedRows($portalCarriedSessions.get())).toEqual([
+      expect.objectContaining({ id: 's-older', profile: 'renamed', project_id: project.id })
+    ])
 
     expect(agentPortalProjectsFor($portalAgentProjects.get(), research).projects).toEqual([])
     expect(agentPortalProjectsFor($portalAgentProjects.get(), renamed).projects.map(p => p.name)).toEqual([
@@ -133,6 +160,7 @@ describe('portal-projects store', () => {
 
     expect($portalAgentProjects.get()).toEqual({})
     expect($portalProjectExpanded.get()).toEqual({})
+    expect($portalCarriedSessions.get()).toEqual({})
   })
 
   it('arms from an existing chat without prematurely disarming and files the newly created session', () => {
@@ -148,6 +176,17 @@ describe('portal-projects store', () => {
     expect(claimPendingPortalProjectSession(owner, 'new-1')).toBe(true)
     expect($pendingPortalProjectForNewChat.get()).toBeNull()
     expect(agentPortalProjectsFor($portalAgentProjects.get(), owner).sessionProject['new-1']).toBe(p1.id)
+  })
+
+  it('never hands an armed project New chat a provisional draft', () => {
+    const draft = makeSessionInfo({ id: '__hermes-new-session-draft__', provisional: true })
+    const stub = makeSessionInfo({ id: 'draft-stub', provisional: true })
+    const real = makeSessionInfo({ id: 'real-new' })
+    const baseline = new Set(['existing-1'])
+
+    expect(pendingProjectClaimCandidate([draft, stub], baseline)).toBeUndefined()
+    expect(pendingProjectClaimCandidate([draft, stub, real], baseline)).toBe(real)
+    expect(pendingProjectClaimCandidate([draft], new Set())).toBeUndefined()
   })
 
   it('merges backend projects.db records and matches sessions by longest workspace folder prefix', () => {
@@ -476,5 +515,424 @@ describe('portal-projects store', () => {
       ['s-1', 'Live fresh title 1'],
       ['s-2', 'Old chat 2']
     ])
+  })
+
+  it('resolves authoritative tri-state backend project_id, archived/deleted fallback, and keeps stale localStorage inert', () => {
+    mergeBackendPortalProjects(owner, [
+      { id: 'p_bundles', name: 'Bundles' },
+      { id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }
+    ])
+    // Seed a legacy localStorage entry that disagrees with backend state.
+    moveSessionToPortalProject(owner, 's-legacy-only', 'p_bundles')
+    const entry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+    const ownerMap = new Map([['s-detached', 'p_repo']])
+
+    // 1. Explicit backend project_id claims pathless & overrides folder prefix.
+    expect(
+      resolvePortalProjectForSession(
+        entry,
+        { cwd: null, id: 's-pathless', project_id: 'p_bundles' },
+        ownerMap,
+        { backendSupportsProjectId: true }
+      )
+    ).toBe('p_bundles')
+    expect(
+      resolvePortalProjectForSession(
+        entry,
+        { cwd: '/work/repo/sub', id: 's-override', project_id: 'p_bundles' },
+        ownerMap,
+        { backendSupportsProjectId: true }
+      )
+    ).toBe('p_bundles')
+
+    // 2. Explicit backend detach ("") beats folder prefix AND backendOwnerMap.
+    expect(
+      resolvePortalProjectForSession(
+        entry,
+        { cwd: '/work/repo/sub', id: 's-detached', project_id: DETACHED_PORTAL_PROJECT },
+        ownerMap,
+        { backendSupportsProjectId: true }
+      )
+    ).toBeNull()
+
+    // 3. On a project_id-capable backend, unimported legacy localStorage entry stays inert.
+    expect(
+      resolvePortalProjectForSession(
+        entry,
+        { cwd: null, id: 's-legacy-only', project_id: null },
+        ownerMap,
+        { backendSupportsProjectId: true }
+      )
+    ).toBeNull()
+
+    // 4. Archived project_id falls back to active folder prefix; unarchiving restores ownership.
+    mergeBackendPortalProjects(owner, [
+      { archived: true, id: 'p_bundles', name: 'Bundles' },
+      { id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }
+    ])
+    const archivedEntry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+    expect(
+      resolvePortalProjectForSession(
+        archivedEntry,
+        { cwd: '/work/repo/sub', id: 's-override', project_id: 'p_bundles' },
+        undefined,
+        { backendSupportsProjectId: true }
+      )
+    ).toBe('p_repo')
+    expect(
+      resolvePortalProjectForSession(
+        archivedEntry,
+        { cwd: null, id: 's-pathless', project_id: 'p_bundles' },
+        undefined,
+        { backendSupportsProjectId: true }
+      )
+    ).toBeNull()
+
+    mergeBackendPortalProjects(owner, [
+      { archived: false, id: 'p_bundles', name: 'Bundles' },
+      { id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }
+    ])
+    const unarchivedEntry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+    expect(
+      resolvePortalProjectForSession(
+        unarchivedEntry,
+        { cwd: '/work/repo/sub', id: 's-override', project_id: 'p_bundles' },
+        undefined,
+        { backendSupportsProjectId: true }
+      )
+    ).toBe('p_bundles')
+
+    // 5. Deleted project (absent from projects) also falls back to active folder prefix.
+    mergeBackendPortalProjects(owner, [{ id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }])
+    const deletedEntry = agentPortalProjectsFor($portalAgentProjects.get(), owner)
+    expect(
+      resolvePortalProjectForSession(
+        deletedEntry,
+        { cwd: '/work/repo/sub', id: 's-override', project_id: 'p_bundles' },
+        undefined,
+        { backendSupportsProjectId: true }
+      )
+    ).toBe('p_repo')
+  })
+
+  it('persists metadata-only filing and exact Undo on project_id-capable backends without moving cwd', async () => {
+    recordPortalBackendProjectSupport(owner, true)
+    mergeBackendPortalProjects(owner, [
+      { id: 'p_bundles', name: 'Bundles' },
+      { id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }
+    ])
+    $sessions.set([
+      { cwd: '/work/other', id: 's-1', profile: 'default', project_id: null, started_at: 1 } as never
+    ])
+    setSessionProjectMembershipRemote.mockResolvedValue({ ok: true, project_id: 'p_repo', revision: 2 })
+    requestGatewayForAgent.mockResolvedValue({ projects: [] })
+
+    const repoProject = agentPortalProjectsFor($portalAgentProjects.get(), owner).projects[1]
+    const moved = await moveSessionToPortalProjectSynced(owner, 's-1', repoProject)
+    expect(moved).toBe(true)
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledTimes(1)
+
+    // Sent metadata-only PATCH (never session.workspace.move, even for folder-backed projects!).
+    expect(setSessionProjectMembershipRemote).toHaveBeenCalledWith(
+      's-1',
+      { project_id: 'p_repo', state: 'assigned' },
+      { profile: 'default' }
+    )
+    expect(requestGatewayForAgent).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      'session.workspace.move',
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything()
+    )
+    expect($sessions.get()[0].project_id).toBe('p_repo')
+
+    // Exact Undo restores prior NULL via { state: 'auto' } (not detached!).
+    setSessionProjectMembershipRemote.mockResolvedValueOnce({ ok: true, project_id: null, revision: 3 })
+    await restorePortalSessionMembershipSynced(owner, 's-1', {
+      backendSupported: true,
+      fallbackProject: null,
+      storedProjectId: null
+    })
+    expect(setSessionProjectMembershipRemote).toHaveBeenLastCalledWith(
+      's-1',
+      { state: 'auto' },
+      { profile: 'default' }
+    )
+    expect($sessions.get()[0].project_id).toBeNull()
+
+    // On refusal, moveSessionToPortalProjectSynced resolves false and rolls back optimistic state
+    // so callers suppress misleading "Moved to ..." success toasts.
+    setSessionProjectMembershipRemote.mockRejectedValueOnce(new Error('422 invalid_project'))
+    const ok = await moveSessionToPortalProjectSynced(owner, 's-1', { backend: true, id: 'p_deleted', path: null })
+    expect(ok).toBe(false)
+    expect($portalOptimisticSessionProject.get()).toEqual({})
+    expect($sessions.get()[0].project_id).toBeNull()
+  })
+
+  it('keeps legacy workspace.move fallback for folder-backed moves on older backends lacking project_id', async () => {
+    recordPortalBackendProjectSupport(owner, false)
+    mergeBackendPortalProjects(owner, [{ id: 'p_repo', name: 'Repo', primary_path: '/work/repo' }])
+    requestGatewayForAgent.mockResolvedValue({ projects: [] })
+
+    const repoProject = agentPortalProjectsFor($portalAgentProjects.get(), owner).projects[0]
+    const ok = await moveSessionToPortalProjectSynced(owner, 's-legacy', repoProject)
+    expect(ok).toBe(true)
+    expect(requestGatewayForAgent).toHaveBeenCalledWith(
+      null,
+      'default',
+      'session.workspace.move',
+      { cwd: '/work/repo', profile: 'default', session_key: 's-legacy' },
+      expect.any(Number),
+      undefined,
+      { spawnPriority: 'foreground' }
+    )
+    expect(setSessionProjectMembershipRemote).not.toHaveBeenCalled()
+  })
+
+  it('commits a per-project portalProjects watermark only when fetchPortalProjectSessions publishes rows', async () => {
+    resetLiveSync()
+    const olderTick = nextDeltaFenceTick()
+
+    // syncPortalAgentProjects with unchanged/empty counts must NOT advance the watermark for proj-a.
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'proj-a', name: 'A', primary_path: '/a' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return { projects: [{ id: 'proj-a', name: 'A', repos: [], sessionCount: 0, sessionIds: [] }] }
+      }
+
+      return {}
+    })
+    await syncPortalAgentProjects(owner)
+
+    // Tree commit fences the non-explicit shelf (`__no_project__`), while untouched explicit
+    // projects remain unfenced until fetchPortalProjectSessions publishes their rows.
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, '__no_project__')).toBe(false)
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(true)
+
+    // Fetching proj-a's project_sessions commits a watermark ONLY for proj-a (not proj-b).
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        id: 'proj-a',
+        name: 'A',
+        repos: [
+          {
+            groups: [{ sessions: [makeSessionInfo({ id: 's-pa-1', title: 'Fresh A' })] }],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 1,
+        sessionIds: ['s-pa-1']
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-a', { force: true })
+
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-a')).toBe(false)
+    expect(isDeltaTargetCurrent('portalProjects', owner, olderTick, 'proj-b')).toBe(true)
+  })
+
+  it('fences paged head rows on syncPortalAgentProjects and fetchPortalProjectSessions while leaving carried older-page rows (and lineage roots) eligible and refreshing shelf-returned tail copies', async () => {
+    resetLiveSync()
+    const headRow = makeSessionInfo({ id: 's-head', last_active: 300, title: 'Head row' })
+    const pinnedTailRow = makeSessionInfo({
+      id: 's-pinned-tail',
+      last_active: 150,
+      pinned: true,
+      title: 'Stale pinned tail'
+    })
+    const tailRow = makeSessionInfo({
+      _lineage_ids: ['s-tail-root', 's-tail-tip'],
+      _lineage_root_id: 's-tail-root',
+      id: 's-tail-tip',
+      last_active: 100,
+      title: 'Older page-2 row'
+    })
+
+    // Pre-seed a paged project that already loaded older page-2 rows (`s-pinned-tail` + lineage `s-tail-tip`).
+    $portalProjectSessions.set({
+      [portalProjectCacheKey(owner, 'proj-paged')]: {
+        failed: false,
+        hasMore: true,
+        loading: false,
+        nextCursor: 'cur-2',
+        paged: true,
+        sessionCount: 5,
+        sessionIds: ['s-head', 's-pinned-tail', 's-tail-tip'],
+        sessions: [headRow, pinnedTailRow, tailRow]
+      }
+    })
+
+    const beforeTreeDelta = nextDeltaFenceTick()
+    requestGatewayForAgent.mockImplementation(async (_conn: unknown, _profile: unknown, method: string) => {
+      if (method === 'projects.list') {
+        return { projects: [{ id: 'proj-paged', name: 'Paged', primary_path: '/p' }] }
+      }
+
+      if (method === 'projects.tree') {
+        return {
+          projects: [
+            {
+              hasMore: true,
+              id: 'proj-paged',
+              name: 'Paged',
+              nextCursor: 'cur-1',
+              previewSessions: [makeSessionInfo({ id: 's-head', last_active: 400, title: 'Fresh head from tree' })],
+              repos: [],
+              sessionCount: 5,
+              sessionIds: ['s-head'],
+              shelfSessions: [
+                makeSessionInfo({
+                  id: 's-pinned-tail',
+                  last_active: 160,
+                  pinned: true,
+                  title: 'Fresh pinned shelf title'
+                })
+              ]
+            }
+          ]
+        }
+      }
+
+      return {}
+    })
+    await syncPortalAgentProjects(owner)
+
+    // Paged syncPortalAgentProjects fences fresh page-1 row `s-head` and shelf-refreshed `s-pinned-tail`
+    // (whose list copy in `sessions` is replaced with the fresh shelf row), while keeping carried
+    // `s-tail-tip` AND its lineage root `s-tail-root` eligible.
+    const afterTree = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    expect(afterTree?.sessions?.find(row => row.id === 's-pinned-tail')?.title).toBe('Fresh pinned shelf title')
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-pinned-tail'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip'
+      })
+    ).toBe(true)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeTreeDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-root'
+      })
+    ).toBe(true)
+
+    const beforeFetchDelta = nextDeltaFenceTick()
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        hasMore: true,
+        id: 'proj-paged',
+        name: 'Paged',
+        nextCursor: 'cur-1',
+        repos: [
+          {
+            groups: [
+              {
+                sessions: [
+                  makeSessionInfo({ id: 's-head', last_active: 500, title: 'Fresh head from fetch' }),
+                  // Compressed chat `s-tail-tip` rotated onto page 1 under a new tip id sharing `_lineage_root_id`.
+                  makeSessionInfo({
+                    _lineage_ids: ['s-tail-root', 's-tail-tip', 's-tail-tip-v2'],
+                    _lineage_root_id: 's-tail-root',
+                    id: 's-tail-tip-v2',
+                    last_active: 450,
+                    title: 'Compressed chat new tip'
+                  })
+                ]
+              }
+            ],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 5,
+        sessionIds: ['s-head', 's-tail-tip-v2'],
+        shelfSessions: []
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
+
+    // Only the new compressed tip survives in `sessions` (the old `s-tail-tip` copy is dropped by lineage match),
+    // and both the new and old tip/root identities are now fenced while unrelated carried rows stay eligible.
+    const afterFetch = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    const afterFetchIds = (afterFetch?.sessions ?? []).map(row => row.id)
+    expect(afterFetchIds).toContain('s-tail-tip-v2')
+    expect(afterFetchIds).not.toContain('s-tail-tip')
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, { projectId: 'proj-paged', sessionId: 's-head' })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip-v2'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-tip'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-tail-root'
+      })
+    ).toBe(false)
+    expect(
+      isDeltaTargetCurrent('portalProjects', owner, beforeFetchDelta, {
+        projectId: 'proj-paged',
+        sessionId: 's-pinned-tail'
+      })
+    ).toBe(true)
+
+    // When a rotated compressed tip is the ONLY overlap with the previous tail, exact-ID
+    // contiguity does NOT hold -> reset to page 1 + fresh cursor rather than skipping unseen rows.
+    requestGatewayForAgent.mockResolvedValueOnce({
+      project: {
+        hasMore: true,
+        id: 'proj-paged',
+        name: 'Paged',
+        nextCursor: 'cur-fresh-gap',
+        repos: [
+          {
+            groups: [
+              {
+                sessions: [
+                  makeSessionInfo({ id: 's-burst-new', last_active: 700, title: 'Burst new chat' }),
+                  makeSessionInfo({
+                    _lineage_ids: ['s-tail-root', 's-tail-tip', 's-tail-tip-v2', 's-tail-tip-v3'],
+                    _lineage_root_id: 's-tail-root',
+                    id: 's-tail-tip-v3',
+                    last_active: 650,
+                    title: 'Compressed chat rotated again'
+                  })
+                ]
+              }
+            ],
+            name: 'repo'
+          }
+        ],
+        sessionCount: 35,
+        sessionIds: ['s-burst-new', 's-tail-tip-v3'],
+        shelfSessions: []
+      }
+    })
+    await fetchPortalProjectSessions(owner, 'proj-paged', { force: true })
+
+    const afterGap = $portalProjectSessions.get()[portalProjectCacheKey(owner, 'proj-paged')]
+    expect(afterGap?.nextCursor).toBe('cur-fresh-gap')
+    expect((afterGap?.sessions ?? []).map(row => row.id)).toEqual(['s-burst-new', 's-tail-tip-v3'])
   })
 })

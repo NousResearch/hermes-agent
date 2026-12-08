@@ -47,6 +47,24 @@ function useShownRoutine(source: RoutineSource): CronJob | null {
   return selection ? (source.jobs.find(job => sameRoutine(job, selection)) ?? null) : null
 }
 
+let pendingListReset: ReturnType<typeof setTimeout> | undefined
+
+/** Leaving Routines with a routine or sheet open lands the next visit cleanly on the list. The reset
+ *  waits a tick and a mount cancels it: React's development remount check (mount, cleanup, mount)
+ *  must not drop a routine or create sheet that a link opened on the way in. */
+function useListOnNextVisit() {
+  useEffect(() => {
+    clearTimeout(pendingListReset)
+
+    return () => {
+      pendingListReset = setTimeout(() => {
+        selectRoutine(null)
+        closeRoutineSheet()
+      })
+    }
+  }, [])
+}
+
 /** The rail's Routines destination in the redesign (HADESK-265 §6 / Figma 2663:15525):
  *  full-page Routines list by state on landing, full-page detail with Routines / breadcrumb when
  *  opened, and the shared create/edit sheet. Classic keeps CronView. */
@@ -60,9 +78,7 @@ export function RoutinesPage({ onClose, onOpenSession }: RoutinesPageProps) {
   // A one-shot "open this routine" (a notification, a sidebar link), by id or name.
   useJobFocus(source.jobs, !source.loading, openJob)
 
-  // The sheet is store state, not page state: leaving Routines with one open must not leave an empty
-  // create/edit sheet waiting to pop back up on the next visit.
-  useEffect(() => () => closeRoutineSheet(), [])
+  useListOnNextVisit()
 
   const create = () => openRoutineSheet({ mode: 'create', profile: null })
 

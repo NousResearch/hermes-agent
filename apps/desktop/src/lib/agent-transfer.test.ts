@@ -44,6 +44,10 @@ interface FakeOptions {
   undoArchive?: null | string
   /** What the cloud agent's finished restore reports it switched off. */
   messagingOff?: string[]
+  /** How many scheduled jobs the cloud agent's finished restore reports it paused. */
+  routinesPaused?: number
+  /** How many jobs the source's `hermes backup --routines-paused` reports it paused. */
+  backupPaused?: number
 }
 
 /** Both backends with the contract's routes. */
@@ -121,8 +125,10 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
     }
 
     const off = !running && side !== 'local' && options.messagingOff ? { messaging_off: options.messagingOff } : {}
+    const paused = !running && side !== 'local' && options.routinesPaused ? { routines_paused: options.routinesPaused } : {}
+    const lines = !running && side === 'local' && options.backupPaused ? ['working', `Routines paused: ${options.backupPaused}`] : ['working']
 
-    return { exit_code: running ? null : 0, lines: ['working'], running, ...undo, ...off }
+    return { exit_code: running ? null : 0, lines, running, ...undo, ...off, ...paused }
   }
 
   const routes: Record<string, Handler> = {
@@ -152,13 +158,24 @@ function fakeBackends(archive: Uint8Array, options: FakeOptions = {}) {
 const targetCalls = (calls: Call[]) => calls.filter(c => c.owner === TARGET)
 
 describe('transferAgent', () => {
+  it('sends the jobs paused, so a cloud agent that does not pause them on restore still never runs them', async () => {
+    // An agent older than the restore's --routines-paused reports no count of its own.
+    const { calls, request } = fakeBackends(new Uint8Array(10), { backupPaused: 3 })
+
+    const result = await transferAgent(request, SOURCE, TARGET, () => undefined, { timing: instant })
+
+    expect(calls.find(c => c.req.path === '/api/ops/backup')?.req.body).toEqual({ routines_paused: true })
+    expect(result.routinesPaused).toBe(3)
+  })
+
   it('streams the archive chunk by chunk from the source to the cloud agent, then restores it', async () => {
     const archive = Uint8Array.from({ length: 300 }, (_, i) => i % 251)
 
     const { calls, request, uploads } = fakeBackends(archive, {
       chunk: 90,
       flaky: 3,
-      messagingOff: ['Telegram', 'Discord']
+      messagingOff: ['Telegram', 'Discord'],
+      routinesPaused: 2
     })
 
     const progress: TransferProgress[] = []
@@ -168,6 +185,7 @@ describe('transferAgent', () => {
     expect(result).toEqual({
       gatewayDown: false,
       messagingOff: ['Telegram', 'Discord'],
+      routinesPaused: 2,
       undoArchive: '/cloud/pre-transfer.zip'
     })
     expect(progress[0].phase).toBe('backup')
@@ -277,7 +295,7 @@ describe('transferAgent', () => {
       transferAgent(fakeBackends(new Uint8Array([1]), { flaky: 10 }).request, SOURCE, TARGET, () => undefined, {
         timing: instant
       })
-    ).resolves.toEqual({ gatewayDown: false, messagingOff: [], undoArchive: '/cloud/pre-transfer.zip' })
+    ).resolves.toEqual({ gatewayDown: false, messagingOff: [], routinesPaused: 0, undoArchive: '/cloud/pre-transfer.zip' })
 
     const { calls, request } = fakeBackends(new Uint8Array([1]), { flaky: 11 })
 

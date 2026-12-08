@@ -162,6 +162,7 @@
         "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
+        "approval.slash_confirm:resolve",
         "gateway.approval_actor:clarify_refusal",
         "gateway.approval_actor:picker_refusal",
         "gateway.approval_actor:update_prompt_refusal",
@@ -229,7 +230,8 @@
       "entries": [
         "hermes_cli.plugin_session:turn_client",
         "hermes_cli.plugin_session:turn_origin",
-        "hermes_cli.plugin_session:session_viewers"
+        "hermes_cli.plugin_session:session_viewers",
+        "hermes_cli.plugin_session:webhook_delivery_platforms"
       ]
     },
     {
@@ -305,6 +307,12 @@
       "source": "plugins/index.md § Schedule a job once and read where cron delivers it",
       "entries": [
         "cron.plugin_api"
+      ]
+    },
+    {
+      "source": "plugins/index.md § Reconcile a profile's platforms in a running gateway",
+      "entries": [
+        "hermes_cli.gateway_platform_live:reconcile_running_gateway_platforms"
       ]
     },
     {

@@ -130,6 +130,7 @@ class StoredSessionRow(OpenModel):
     cwd: str | None = None
     git_branch: str | None = None
     git_repo_root: str | None = None
+    project_id: str | None = None
     parent_session_id: str | None = None
     pinned: bool | None = None
     unread: bool | None = None

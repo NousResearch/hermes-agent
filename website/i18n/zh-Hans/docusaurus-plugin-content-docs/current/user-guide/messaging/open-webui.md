@@ -87,7 +87,7 @@ docker run -d -p 3000:8080 \
 
 ### 5. 打开 UI
 
-访问 **http://localhost:3000** 。创建管理员账户（第一个用户将成为管理员）。你应该能在模型下拉列表中看到你的 agent（以你的 profile 命名，默认 profile 则显示为 **hermes-agent**）。开始聊天吧！
+访问 **http://localhost:3000** 。创建管理员账户（第一个用户将成为管理员）。你应该能在模型下拉列表中看到你的 agent（以智能体名称命名，默认智能体则显示为 **hermes-agent**）。开始聊天吧！
 
 ## Docker Compose 设置
 
@@ -134,7 +134,7 @@ docker compose up -d
 7. 点击**对勾**验证连接
 8. **保存**
 
-你的 agent 模型现在应出现在模型下拉列表中（以你的 profile 命名，默认 profile 则显示为 **hermes-agent**）。
+你的 agent 模型现在应出现在模型下拉列表中（以智能体名称命名，默认智能体则显示为 **hermes-agent**）。
 
 :::warning
 环境变量仅在 Open WebUI **首次启动**时生效。此后，连接设置存储在其内部数据库中。如需后续修改，请使用管理员 UI，或删除 Docker 卷后重新启动。
@@ -173,7 +173,7 @@ Open WebUI 目前即使在 Responses 模式下也在客户端管理对话历史�
 当你在 Open WebUI 中发送消息时：
 
 1. Open WebUI 发送包含你的消息和对话历史的 `POST /v1/chat/completions` 请求
-2. Hermes Agent 使用 API 服务器的 profile、模型/提供商配置、记忆、技能和已配置的 API 服务器工具集，在服务端创建一个 `AIAgent` 实例
+2. Hermes Agent 使用 API 服务器的智能体、模型/提供商配置、记忆、技能和已配置的 API 服务器工具集，在服务端创建一个 `AIAgent` 实例
 3. Agent 处理你的请求——它可能在 API 服务器主机上调用工具（终端、文件操作、网络搜索等）
 4. 工具执行时，**内联进度消息会流式传输到 UI**，让你实时看到 agent 的操作（例如 `` `💻 ls -la` ``、`` `🔍 Python 3.12 release` ``）
 5. Agent 的最终文本响应流式返回给 Open WebUI
@@ -231,13 +231,13 @@ Hermes Agent 可能在生成最终响应之前执行了多次工具调用（读�
 Open WebUI 在首次启动后会将 OpenAI 兼容连接设置持久化到其自身数据库中。如果你在管理员 UI 中误保存了错误的密钥，仅修改环境变量是不够的——请在 **Admin Settings → Connections** 中更新或删除已保存的连接，或重置 Open WebUI 数据目录/数据库。
 :::
 
-## 多用户设置与 Profiles
+## 多用户设置与智能体 {#多用户设置与-profiles}
 
-要为每个用户运行独立的 Hermes 实例——各自拥有独立的配置、记忆和技能——请使用 [profiles](../profiles.md)。每个 profile 在不同端口上运行自己的 API 服务器，并自动将 profile 名称作为模型名称公告给 Open WebUI。
+要为每个用户运行独立的 Hermes 实例——各自拥有独立的配置、记忆和技能——请使用 [智能体](../profiles.md)。每个智能体在不同端口上运行自己的 API 服务器，并自动将智能体名称作为模型名称公告给 Open WebUI。
 
-### 1. 创建 profiles 并配置 API 服务器
+### 1. 创建智能体并配置 API 服务器 {#1-创建-profiles-并配置-api-服务器}
 
-`API_SERVER_*` 是环境变量，而非 YAML 配置键，因此请将它们写入每个 profile 的 `.env`。选择默认平台范围之外的端口（`8644` 是 webhook 适配器，`8645` 是 wecom-callback，`8646` 是 msgraph-webhook），例如 `8650+`：
+`API_SERVER_*` 是环境变量，而非 YAML 配置键，因此请将它们写入每个智能体的 `.env`。选择默认平台范围之外的端口（`8644` 是 webhook 适配器，`8645` 是 wecom-callback，`8646` 是 msgraph-webhook），例如 `8650+`：
 
 ```bash
 hermes profile create alice
@@ -264,7 +264,7 @@ hermes -p bob gateway &
 
 ### 3. 在 Open WebUI 中添加连接
 
-在 **Admin Settings** → **Connections** → **OpenAI API** → **Manage** 中，为每个 profile 添加一个连接：
+在 **Admin Settings** → **Connections** → **OpenAI API** → **Manage** 中，为每个智能体添加一个连接：
 
 | 连接 | URL | API Key |
 |-----------|-----|---------|
@@ -274,7 +274,7 @@ hermes -p bob gateway &
 模型下拉列表将显示 `alice` 和 `bob` 作为独立模型。你可以通过管理员面板将模型分配给 Open WebUI 用户，为每个用户提供其独立的 Hermes agent。
 
 :::tip 自定义模型名称
-模型名称默认为 profile 名称。如需覆盖，请在 profile 的 `.env` 中设置 `API_SERVER_MODEL_NAME`：
+模型名称默认为智能体名称。如需覆盖，请在智能体的 `.env` 中设置 `API_SERVER_MODEL_NAME`：
 ```bash
 hermes -p alice config set API_SERVER_MODEL_NAME "Alice's Agent"
 ```

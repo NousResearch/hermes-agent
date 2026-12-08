@@ -1624,15 +1624,48 @@ def _snapshot_switch_state(agent) -> dict[str, Any]:
     snapshot = {name: getattr(agent, name, _MISSING) for name in _SWITCH_SNAPSHOT_FIELDS}
     # Shallow-copy the dict so mutating the live one doesn't poison the rollback target.
     snapshot["_client_kwargs"] = dict(getattr(agent, "_client_kwargs", {}) or {})
+    # The compressor's own pin copy and resolved window ride along: the swap re-resolves both
+    # (set_config_context_length + update_model), and _SWITCH_SNAPSHOT_FIELDS only carries the
+    # AGENT's pin copy — rolling back the agent alone left the compressor resolving (and
+    # reporting) the failed switch's window under the restored model.
+    _cc = getattr(agent, "context_compressor", None)
+    if _cc is not None:
+        snapshot["_snapshot_compressor_route"] = (
+            getattr(_cc, "model", None), getattr(_cc, "base_url", ""),
+            getattr(_cc, "api_key", ""), getattr(_cc, "provider", ""),
+            getattr(_cc, "api_mode", ""),
+        )
+        snapshot["_snapshot_compressor_pin"] = getattr(_cc, "_config_context_length", _MISSING)
+        snapshot["_snapshot_compressor_resolved"] = getattr(_cc, "_resolved_context_length", _MISSING)
     return snapshot
 
 
 def _restore_switch_snapshot(agent, snapshot: dict[str, Any]) -> None:
     for name, value in snapshot.items():
-        if value is _MISSING:
+        if value is _MISSING or name.startswith("_snapshot_compressor"):
             continue  # attribute did not exist before the swap; don't fabricate it
         with contextlib.suppress(Exception):
             setattr(agent, name, value)
+    _cc = getattr(agent, "context_compressor", None)
+    _route = snapshot.get("_snapshot_compressor_route", _MISSING)
+    if _cc is None or _route is _MISSING:
+        return
+    with contextlib.suppress(Exception):
+        _pin = snapshot.get("_snapshot_compressor_pin", _MISSING)
+        if _pin is not _MISSING:
+            _cc._config_context_length = _pin
+        _resolved = snapshot.get("_snapshot_compressor_resolved", _MISSING)
+        if _resolved is None or _resolved is _MISSING:
+            # Deferred (unresolved) window: restore identity fields without forcing a resolve.
+            _cc.model, _cc.base_url, _cc.api_key, _cc.provider, _cc.api_mode = _route
+            _cc._resolved_context_length = None
+        elif hasattr(_cc, "update_model"):
+            _cc.update_model(
+                model=_route[0], context_length=_resolved, base_url=_route[1],
+                api_key=_route[2], provider=_route[3], api_mode=_route[4],
+            )
+            if _pin is not _MISSING:
+                _cc._config_context_length = _pin
 
 
 def _resolve_switch_destination(agent, new_model, new_provider, base_url, api_mode, capabilities, old_norm, new_norm):
@@ -1750,8 +1783,10 @@ def _build_switched_client(agent, new_provider, api_key, base_url, api_mode, new
 
 def _swap_switch_runtime(agent, new_model, new_provider, api_key, base_url, api_mode, old_provider, old_norm, new_norm) -> None:
     """Swap identity/transport fields, reload the pool, rebuild the client (rolled back by the caller on error)."""
-    # Clear the per-config override so the new model's context window is re-resolved.
-    agent._config_context_length = None
+    # Clear the per-config override (both cached copies) so the new model's context window
+    # is re-resolved; _resolve_switch_context_length re-derives the destination pin after.
+    from agent.agent_init import set_config_context_length
+    set_config_context_length(agent, None)
     agent.model = new_model
     agent.provider = agent.requested_provider = new_provider
     # Re-read reasoning_echo so the flag reflects the new primary model (see _reasoning_echo_opt_in).

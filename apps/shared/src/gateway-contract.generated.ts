@@ -5102,6 +5102,7 @@ export interface CanonicalSessionInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null
@@ -5532,6 +5533,7 @@ export interface CanonicalSnapshotInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null

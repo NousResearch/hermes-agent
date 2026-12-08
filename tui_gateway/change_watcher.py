@@ -841,6 +841,20 @@ def _broadcast_watched_changes(now: float | None = None) -> None:
         _process_watch_event(
             event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
         )
+    with contextlib.suppress(Exception):  # health: allow BLE001 -- a failed poll must never end the watcher thread
+        _push_approval_mode_changes()
+
+
+def _push_approval_mode_changes() -> None:
+    """A served profile's ``approvals.mode`` moved (a settings save, ``hermes config set``, a hand edit:
+    any writer): the gateway owner in this process re-publishes ``session.info`` to that profile's open
+    chats. One config signature read per served profile; nothing in a process that runs no owner."""
+    import sys
+    runner = getattr(sys.modules.get("gateway.run_api"), "_ACTIVE_RUNNER", None)
+    if runner is None:
+        return
+    from gateway.session_approval_mode import poll_approval_modes
+    poll_approval_modes(runner)
 
 
 _skin_watcher_started = False

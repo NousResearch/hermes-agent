@@ -203,7 +203,10 @@ async def config_set(connection, ref, params):
     if key == 'personality':
         return await asyncio.to_thread(_set_personality, connection, value)
     if key in ('approvals.mode', 'approval_mode'):
-        return await asyncio.to_thread(_set_approval_mode, connection, value)
+        result = await asyncio.to_thread(_set_approval_mode, connection, value)
+        if _word(value):  # a write, not the bare read: every open chat of the profile repaints now
+            _publish_approval_mode(connection, result['value'])
+        return result
     if key in _DISPLAY_TOGGLE_KEYS or key == 'voice.voice_chat_mode':
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, key, value))}
@@ -337,6 +340,14 @@ def _set_profile_leaf(cfg, key, value):
     return {'value': new}, (key,)
 
 
+def _publish_approval_mode(connection, mode):
+    """The profile's mode was just written here: ``session.info`` on each attached session, without
+    waiting for the change watcher (which is told, so it does not publish the same mode again)."""
+    from gateway.session_approval_mode import note_approval_mode, publish_approval_mode
+    note_approval_mode(connection.authority, mode)
+    publish_approval_mode(connection.authority)
+
+
 def _set_approval_mode(connection, value):
     """``/approvals <mode>``'s own write (``hermes_cli.approval_mode``) for this profile."""
     from gateway.run import _profile_runtime_scope
@@ -379,7 +390,8 @@ async def _set_command_setting(connection, ref, params):
             with _profile_runtime_scope(Path(connection.authority.profile_id)):
                 enable = (_get_approval_mode() != 'off') if on is None else on
             return enable, _set_approval_mode(connection, 'off' if enable else 'manual')
-        enable, _ = await asyncio.to_thread(flip)
+        enable, written = await asyncio.to_thread(flip)
+        _publish_approval_mode(connection, written['value'])
         return {'key': 'yolo', 'value': '1' if enable else '0', 'scope': 'global'}
     if not value:
         raise AuthorityRefusal('invalid_params')

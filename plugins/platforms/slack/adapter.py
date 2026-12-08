@@ -69,6 +69,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
+    from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_forwarded import (
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
@@ -83,6 +84,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
     from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
+    from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
 logger = logging.getLogger(__name__)
@@ -6384,24 +6386,6 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         except Exception:
             return False
 
-    # Slack CDN hosts (``files.slack.com``, Enterprise Grid ``*.slack.com``, legacy
-    # ``*.slack-files.com``). Downloads send the bot token as a Bearer header, so a forged URL
-    # could exfiltrate it to ANY host; the private-IP SSRF check cannot close that hole.
-    _SLACK_CDN_HOST_SUFFIXES = (".slack.com", ".slack-files.com")
-    _SLACK_CDN_EXACT_HOSTS = frozenset({"slack.com", "slack-files.com"})
-
-    @classmethod
-    def _is_slack_cdn_url(cls, url: str) -> bool:
-        """Return True when *url* is an https URL on a Slack CDN host."""
-        from urllib.parse import urlparse
-        try:
-            parsed = urlparse(url)
-        except ValueError:
-            return False
-        host = (parsed.hostname or "").lower().rstrip(".")
-        return bool(host) and parsed.scheme == "https" and (
-            host in cls._SLACK_CDN_EXACT_HOSTS or host.endswith(cls._SLACK_CDN_HOST_SUFFIXES))
-
     def _resolve_download_token(self, url: str, team_id: str = "") -> str:
         """Download token: explicit team_id, else the team parsed from ``files-pri/<TEAM>-<FILE>/``
         (events may lack team info; the wrong token yields an HTML login page), else primary."""
@@ -6427,7 +6411,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if not is_safe_url(url):
             raise ValueError(
                 f"Blocked unsafe Slack file URL (SSRF protection): {safe_url_for_log(url)}")
-        if not self._is_slack_cdn_url(url):
+        if not is_slack_file_url(url):
             raise ValueError(
                 "Blocked non-Slack-CDN file URL (token-exfiltration protection): "
                 f"{safe_url_for_log(url)}")
@@ -6453,7 +6437,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
                                 f"{safe_url_for_log(target)}")
-                        if not self._is_slack_cdn_url(target):
+                        if not is_slack_file_url(target):
+                            if is_slack_signin_redirect(target):
+                                raise ValueError(
+                                    f"Slack returned HTML instead of {html_label} (sign-in redirect); "
+                                    "check bot token scopes and file permissions")
                             raise ValueError(
                                 "Blocked non-Slack-CDN file redirect (token-exfiltration protection): "
                                 f"{safe_url_for_log(target)}")

@@ -16,7 +16,9 @@ Covers the pieces added when boards became a first-class concept:
 from __future__ import annotations
 
 import json
+import logging
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -482,3 +484,104 @@ print("COMMITTED", flush=True)
         ).fetchone()[0] == "after"
     result = kb.remove_board("remove-race", archive=archive)
     assert result["action"] == ("archived" if archive else "deleted")
+
+
+# ---------------------------------------------------------------------------
+# Removal-fence diagnostics: every SH holder is named, not one slot
+# ---------------------------------------------------------------------------
+
+_HOLDER_SCRIPT = """
+import sys
+from hermes_cli import kanban_db_connect as kbc
+
+conn = kbc.connect(board=sys.argv[1])
+print("HELD", flush=True)
+assert sys.stdin.readline().strip() == "RELEASE"
+conn.close()
+print("RELEASED", flush=True)
+"""
+
+
+def _spawn_board_holder(slug):
+    """A second process holding a LOCK_SH lease on *slug* until told to stop."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _HOLDER_SCRIPT, slug],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=str(_WORKTREE), env=os.environ.copy(),
+    )
+    assert proc.stdout.readline().strip() == "HELD"
+    return proc
+
+
+def _stop_board_holder(proc):
+    try:
+        if proc.poll() is None:
+            proc.stdin.write("RELEASE\n")
+            proc.stdin.flush()
+            assert proc.stdout.readline().strip() == "RELEASED"
+            assert proc.wait(timeout=10) == 0, proc.stderr.read()
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=10)
+        proc.stdin.close()
+        proc.stdout.close()
+        proc.stderr.close()
+
+
+@pytest.mark.platforms("posix")
+def test_removal_refusal_names_every_holder_pid_and_since(fresh_home):
+    """#156335: two live connections are two holders; naming one is naming the wrong one."""
+    kb.create_board("holder-race")
+    proc = _spawn_board_holder("holder-race")
+    try:
+        with kbc.connect_closing(board="holder-race"):
+            with pytest.raises(ValueError) as excinfo:
+                kb.remove_board("holder-race")
+        message = str(excinfo.value)
+    finally:
+        _stop_board_holder(proc)
+
+    assert "active SQLite connections" in message
+    assert "2 holders" in message, message
+    assert f"pid {os.getpid()} since " in message, message
+    assert f"pid {proc.pid} since " in message, message
+    assert re.search(r"since \d{4}-\d\d-\d\d \d\d:\d\d:\d\d", message), message
+    assert "HERMES_KANBAN_BOARD_REMOVAL_OVERRIDE=1" in message, message
+    assert kb.board_exists("holder-race")
+
+
+@pytest.mark.platforms("posix")
+def test_lease_release_prunes_the_holder_record(fresh_home):
+    kb.create_board("prune")
+    lock_path = kbc._board_lifecycle_lock_path(kb.board_dir("prune") / "kanban.db")
+    assert lock_path is not None
+    me = os.getpid()
+
+    with kbc.connect_closing(board="prune"):
+        with kbc.connect_closing(board="prune"):
+            assert [pid for pid, _ in kbc._board_lock_holders(lock_path)] == [me, me]
+        assert [pid for pid, _ in kbc._board_lock_holders(lock_path)] == [me]
+
+    assert kbc._board_lock_holders(lock_path) == []
+    assert list(kbc._board_lifecycle_registry_path(lock_path).iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
+def test_removal_override_logs_holders_and_removes_anyway(fresh_home, monkeypatch, caplog):
+    kb.create_board("override")
+    monkeypatch.setenv("HERMES_KANBAN_BOARD_REMOVAL_OVERRIDE", "1")
+
+    with kbc.connect_closing(board="override"):
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.kanban_db"):
+            result = kb.remove_board("override", archive=False)
+
+    assert result["action"] == "deleted"
+    assert not kb.board_dir("override").exists()
+    logged = [
+        record.getMessage()
+        for record in caplog.records
+        if "active SQLite connections" in record.getMessage()
+    ]
+    assert len(logged) == 1, [r.getMessage() for r in caplog.records]
+    assert f"pid {os.getpid()}" in logged[0]

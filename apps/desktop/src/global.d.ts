@@ -1228,6 +1228,8 @@ export interface HermesConnection {
   remoteIdentity?: string
   remoteKind?: 'cloud' | 'ssh' | 'url'
   remoteHermesVersion?: string
+  // An SSH connection's configured destination; `port` is absent for 22.
+  ssh?: { port?: null | number }
   nativeChrome?: { start: number; top: number; end: number }
   nativeOverlayWidth: number
   source?: 'env' | 'local' | 'settings'

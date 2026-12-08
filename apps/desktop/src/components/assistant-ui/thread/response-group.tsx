@@ -113,7 +113,7 @@ export const ResponseMessages = memo(
     return sections.map(section =>
       section.response ? (
         <ResponseMessageIds.Provider key={section.key} value={section.assistantIds}>
-          <div className="group flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
+          <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
             {section.ids.map(id => (
               <ThreadPrimitive.Unstable_MessageById components={components} key={id} messageId={id} />
             ))}

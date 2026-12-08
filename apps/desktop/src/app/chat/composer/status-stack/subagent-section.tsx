@@ -19,6 +19,7 @@ import { SubagentTranscript } from './subagent-transcript'
 import { useSessionWorktrees } from './use-session-worktrees'
 
 interface SubagentSectionProps {
+  defaultCollapsed?: boolean
   sessionId: null | string
   /** Durable roster count for the STORED conversation, used while the live
    *  runtime slice is still empty after a session switch. */
@@ -59,6 +60,7 @@ function seedRowModels(
 }
 
 interface SeededSubagentSectionProps {
+  defaultCollapsed?: boolean
   durableId: null | string
   runtimeBelongsToRoute: boolean
   seeded: boolean
@@ -69,6 +71,7 @@ interface SeededSubagentSectionProps {
 /** The shelf's subagent group for the routed chat: live rows when the runtime
  *  is bound, otherwise the stored summary's roster rows paint at 0ms. */
 export function SeededSubagentSection({
+  defaultCollapsed,
   durableId,
   runtimeBelongsToRoute,
   seeded,
@@ -77,6 +80,7 @@ export function SeededSubagentSection({
 }: SeededSubagentSectionProps) {
   return (
     <SubagentSection
+      defaultCollapsed={defaultCollapsed}
       key={(runtimeBelongsToRoute ? sessionId : null) ?? durableId ?? 'subagents'}
       seedCount={seeded ? (summary?.activeCount ?? 0) : 0}
       seedTasks={seeded ? (summary?.tasks ?? []) : []}
@@ -86,7 +90,7 @@ export function SeededSubagentSection({
 }
 
 /** A composer-local roster: never borrow the global Agents panel's scope. */
-export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: SubagentSectionProps) {
+export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [], sessionId }: SubagentSectionProps) {
   const { t } = useI18n()
   const items = useSessionSlice($subagentsBySession, sessionId)
   // The branch each child works on, from the conversation's checkout record (`session.worktrees`).
@@ -197,6 +201,7 @@ export function SubagentSection({ seedCount = 0, seedTasks = [], sessionId }: Su
             spinner="braille"
           />
         }
+        defaultCollapsed={defaultCollapsed}
         icon={<Codicon className="text-(--ui-purple)" name="agent" size="0.8rem" />}
         label={t.statusStack.subagents(count)}
       >

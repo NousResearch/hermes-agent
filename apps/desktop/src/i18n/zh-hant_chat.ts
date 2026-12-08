@@ -228,6 +228,7 @@ export const zhHantChat = {
     todos: (done, total) => `任務 ${done}/${total}`,
     previousTodos: (done, total) => `先前任務 ${done}/${total}`,
     running: '執行中',
+    tasksRunning: count => `${count} 個任務執行中`,
     stop: '停止',
     dismiss: '關閉',
     exit: code => `結束碼 ${code}`,

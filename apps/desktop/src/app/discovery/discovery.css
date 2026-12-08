@@ -908,14 +908,13 @@
 
 /* ── The empty chat: heading and starter ideas (18695:18388) ──────────────────────────────── */
 
-/* Over the composer, at its leading edge: the eyebrow, then "Welcome to Hermes" and its line, 12
-   apart, with Figma's 24 + 60 + 24 before the composer. */
+/* Over the composer, at its leading edge: "Welcome to Hermes Agent" and its line, half a line apart,
+   in the composer's own column. Two lines: the agent's name is the heading's own last words, so no
+   eyebrow stands above it. */
 :root[data-shell='portal'] .discovery-landing-greeting {
   display: flex;
   flex-direction: column;
-  gap: 1.5rem;
-  /* token-exempt: Figma's gap, spacer and gap (24 + 60 + 24) above the composer */
-  margin-block-end: 6.75rem;
+  margin-block-end: var(--portal-page-rhythm);
   padding-inline: 5px;
   text-align: start;
 }
@@ -926,13 +925,41 @@
   gap: 0.75rem;
 }
 
-/* Nous/Compact (13 SemiBold, .8) at the 14px body. */
+/* A greeting's heading and its line sit tight (8px): one block of type, not two paragraphs. The
+   check-in and the developer offer keep the roomier 12. */
+:root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-landing-heading {
+  gap: 0.5rem;
+}
+
+/* The heading's own display role (page H1: Oswald Light, 40 on a 44 line, -1px) at the composer's
+   column; its line breaks balance when the stage is narrow. */
+:root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-welcome-title {
+  color: var(--portal-text-primary);
+  line-height: 1.1;
+  text-wrap: balance;
+}
+
+/* 14/21 Mona Sans in 70% ink: the supporting line the page hero carries, one step under the heading
+   (AA on the stage in both modes). */
 :root[data-shell='portal'] .discovery-landing-subtitle {
   margin: 0;
   color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
   font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-semibold);
-  line-height: 1.43;
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.5;
+}
+
+/* Compact (< 640, breakpoints.ts): the heading steps down so the greeting still reads as one block on
+   a narrow stage instead of breaking mid-phrase. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .discovery-landing-greeting {
+    margin-block-end: 1rem;
+  }
+
+  :root[data-shell='portal'] .discovery-landing-greeting[data-moment] .discovery-welcome-title {
+    font-size: var(--portal-type-display-lg-size);
+  }
 }
 
 /* "Sign up to start" at the composer's top end (18695:18460): Nous/Metadata underlined, in full ink. */

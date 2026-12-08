@@ -245,7 +245,6 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   const narrow = useStore($narrowViewport)
   const compact = useStore($widthClass) === 'compact'
   const page = useStore($workspaceIsPage)
-  const reveal = useStore($sidebarRevealSurface) === 'floating'
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
     return null
@@ -258,7 +257,6 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
       <div
         className="portal-simple-chip-host [-webkit-app-region:no-drag]"
-        data-reveal={reveal || undefined}
         data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
         id={simpleChatChipHostId(groupId)}
       />

@@ -206,6 +206,7 @@ export const arChat = {
     todos: (done, total) => `المهام ${done}/${total}`,
     previousTodos: (done, total) => `المهام السابقة ${done}/${total}`,
     running: 'قيد التشغيل',
+    tasksRunning: count => (count === 1 ? 'مهمة واحدة قيد التشغيل' : `${count} مهام قيد التشغيل`),
     stop: 'إيقاف',
     dismiss: 'تجاهل',
     exit: code => `خروج ${code}`,

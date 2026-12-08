@@ -218,7 +218,11 @@ export function TreeSplit({
   // cap it. Stacks aggregate clamps (largest-tenant semantics, mirroring the
   // max() track basis) — the active tab's caps must never resize the zone.
   const sizingFor = (child: LayoutNode, track: string | null): PaneSizing | null => {
-    if (child.type !== 'group' || child.panes.length === 0) {
+    if (child.type === 'split') {
+      return sectionFloor(child)
+    }
+
+    if (child.panes.length === 0) {
       return null
     }
 
@@ -246,6 +250,34 @@ export function TreeSplit({
       maxWidth: cap(s => s.maxWidth),
       minHeight: cssMax(all.map(s => s.minHeight)),
       maxHeight: cap(s => s.maxHeight)
+    }
+  }
+
+  // A nested SECTION (a page split above or below the chat) has no panes of its
+  // own, so without this it had no floor along this split's axis and a sibling
+  // squeezed everything in it, the chat included, to nothing. Its floor is what
+  // its visible children need: the largest across its orientation, the sum along it.
+  // A minimized zone is only its 28px strip along the section and asks nothing across.
+  const sectionFloor = (section: SplitNode): PaneSizing => {
+    const row = section.orientation === 'row'
+
+    const kids = section.children
+      .filter(kid => !isCollapsed(kid))
+      .map(kid =>
+        kid.type === 'group' && kid.minimized
+          ? { minWidth: row ? MINIMIZED_TRACK : undefined, minHeight: row ? undefined : MINIMIZED_TRACK }
+          : sizingFor(kid, null)
+      )
+
+    const floor = (pick: (s: PaneSizing) => string | undefined, along: boolean) => {
+      const mins = kids.map(s => (s ? pick(s) : undefined)).filter((v): v is string => Boolean(v))
+
+      return along && mins.length > 1 ? `calc(${mins.join(' + ')})` : cssMax(mins)
+    }
+
+    return {
+      minWidth: floor(s => s.minWidth, row),
+      minHeight: floor(s => s.minHeight, !row)
     }
   }
 

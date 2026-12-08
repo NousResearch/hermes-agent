@@ -1,0 +1,19 @@
+name: rostido
+title: Rostido
+repo: https://github.com/mmriz16/rostido-agent-plugins
+sha: 002230e6ffed44a7ddf11500f6f7e9e8449e8914
+subdir: hermes
+version: "1.0.0"
+description: "Schedule and publish social media posts, answer comments and DMs, run Comment → DM rules and read analytics across Instagram, Facebook, TikTok, YouTube, X, LinkedIn, Threads, Bluesky, Mastodon and more, through Rostido's hosted MCP server (Streamable HTTP at https://rostido.com/api/mcp, OAuth sign-in, no API key). Bundles the rostido workflow skill. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only; needs the Rostido Pro plan and one extra command after install: hermes mcp add rostido --url https://rostido.com/api/mcp --auth oauth. Disclosure — every tool call goes to rostido.com and acts on the user's Rostido account; the tool set is served by that server at runtime and is not covered by the pinned sha. Published posts go out to the user's connected social accounts, reply_to_comment and send_message reply from those accounts, hide_comment hides comments, and an active Comment → DM rule sends DMs automatically on Instagram and Facebook. The package marks the server untrusted, so Hermes asks before every tool the server does not mark read-only and refuses them in unattended runs."
+maintainer: PT Rostido Teknologi Indonesia
+tier: community
+category: tools
+docs_url: https://rostido.com/docs/mcp
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

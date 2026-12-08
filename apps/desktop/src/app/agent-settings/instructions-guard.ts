@@ -26,6 +26,9 @@ interface HistoryPatch {
   /** The own property `history` carried before the patch (`undefined`: the prototype's method). */
   previous: PropertyDescriptor | undefined
   patched: HistoryMethod
+  /** Set once uninstalled. A wrapper installed later may still call ours, so a retired patch
+   *  passes through for good: a newer guard's own patch is the one that asks. */
+  retired: boolean
 }
 
 const entries: GuardEntry[] = []
@@ -101,6 +104,7 @@ function patch(key: HistoryKey): HistoryPatch {
     const target = absolute(url)
 
     const blocked =
+      !historyPatch.retired &&
       target !== window.location.href &&
       block({
         apply: () => {
@@ -115,13 +119,16 @@ function patch(key: HistoryKey): HistoryPatch {
     }
   }
 
+  const historyPatch: HistoryPatch = { patched, previous, retired: false }
   Object.defineProperty(window.history, key, { configurable: true, value: patched, writable: true })
 
-  return { patched, previous }
+  return historyPatch
 }
 
 function restore(key: HistoryKey, historyPatch: HistoryPatch) {
-  // Something else wrapped history after us: leave its wrapper; ours passes through once disarmed.
+  historyPatch.retired = true
+
+  // Something else wrapped history after us: leave its wrapper; ours now passes through for good.
   if (window.history[key] !== historyPatch.patched) {
     return
   }

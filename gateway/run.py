@@ -4209,9 +4209,10 @@ def _drain_restart_safe_cron_deliveries(adapters, loop, runner=None) -> None:
         if profile_adapters is None:
             continue
         with _profile_runtime_scope(profile_home or get_hermes_home()):
-            owned = (getattr(runner, "_profile_bot_platforms", None) or {}).get(profile_name)
             if profile_name is not None:
-                profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, owned, adapters)
+                def _owned(name=profile_name):
+                    return (getattr(runner, "_profile_bot_platforms", None) or {}).get(name)
+                profile_adapters = sched_preflight.cron_delivery_adapters(profile_adapters, _owned, adapters)
             cron_scheduler.drain_delivery_queue(profile_adapters, loop)
 
 

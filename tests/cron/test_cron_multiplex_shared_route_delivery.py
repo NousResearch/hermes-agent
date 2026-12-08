@@ -477,3 +477,76 @@ def test_cron_fire_delivery_adapters_lends_routed_platform_when_profile_owns_ano
         assert dropped.get(Platform.SLACK) is own_slack
     finally:
         reset_hermes_home_override(token)
+
+
+def test_shared_route_adapters_observes_live_reconnect_hot_add_and_drop_mid_run(tmp_path, monkeypatch):
+    """In-flight jobs hold one ``SharedRouteAdapters`` view across execution: reconnects,
+    credential hot-adds, and mid-run drops on the gateway's live maps must be seen at delivery
+    time — both for a profile that started with a bot and for a credentialless satellite."""
+    from types import SimpleNamespace
+
+    from cron.scheduler_delivery import _resolve_target_transport
+    from gateway.cron_fire import _delivery_adapters
+
+    sat_home = _sat_root(tmp_path, monkeypatch)
+    primary, old_slack, reconnected_slack, new_discord, hot_discord, local_bot = (object() for _ in range(6))
+    config = SimpleNamespace(platforms={p: PlatformConfig(enabled=True) for p in (Platform.SLACK, Platform.DISCORD)})
+
+    def selected(view, platform):
+        resolved, _error = _resolve_target_transport(
+            {"id": "j1"}, platform, platform.value, {"platform": platform.value, "chat_id": "C1"},
+            view, config)
+        return resolved[2] if resolved else None
+
+    token = set_hermes_home_override(str(sat_home))
+    try:
+        # Profile starting with its own Slack bot + LOCAL adapter.
+        live = {Platform.SLACK: old_slack, Platform.LOCAL: local_bot}
+        owned = {Platform.SLACK, Platform.LOCAL}
+        runner = SimpleNamespace(
+            adapters={Platform.DISCORD: primary, Platform.LOCAL: local_bot},
+            _primary_profile_name="default",
+            _profile_adapters={"sat": live},
+            _profile_bot_platforms={"sat": owned},
+        )
+        view = _delivery_adapters(runner, "sat")
+        assert isinstance(view, SharedRouteAdapters)
+        assert view.owns("local") is False and view.owns(Platform.LOCAL) is False
+        assert view.get(Platform.LOCAL) is None and view.get(Platform.LOCAL, {"chat_id": "C1"}) is None
+        assert selected(view, Platform.SLACK) is old_slack
+        assert selected(view, Platform.DISCORD) is primary
+
+        # 1) Slack adapter reconnects in place.
+        live[Platform.SLACK] = reconnected_slack
+        assert selected(view, Platform.SLACK) is reconnected_slack
+
+        # 2) Discord credential hot-added mid-run.
+        owned.add(Platform.DISCORD)
+        live[Platform.DISCORD] = new_discord
+        assert selected(view, Platform.DISCORD) is new_discord
+
+        # 3) Hot-added Discord bot drops while still owned -> never borrows primary.
+        live.pop(Platform.DISCORD)
+        assert selected(view, Platform.DISCORD) is None
+
+        # 4) Credentialless satellite (empty adapter dict, no _profile_bot_platforms key yet)
+        #    hot-adds and then drops a Discord bot mid-run.
+        sat_live = {}
+        sat_runner = SimpleNamespace(
+            adapters={Platform.DISCORD: primary},
+            _primary_profile_name="default",
+            _profile_adapters={"sat": sat_live},
+            _profile_bot_platforms={},
+        )
+        sat_view = _delivery_adapters(sat_runner, "sat")
+        assert isinstance(sat_view, SharedRouteAdapters)
+        assert selected(sat_view, Platform.DISCORD) is primary
+
+        sat_runner._profile_bot_platforms.setdefault("sat", set()).add(Platform.DISCORD)
+        sat_live[Platform.DISCORD] = hot_discord
+        assert selected(sat_view, Platform.DISCORD) is hot_discord
+
+        sat_live.pop(Platform.DISCORD)
+        assert selected(sat_view, Platform.DISCORD) is None
+    finally:
+        reset_hermes_home_override(token)

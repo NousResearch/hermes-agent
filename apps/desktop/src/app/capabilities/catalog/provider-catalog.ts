@@ -15,6 +15,11 @@ import type { SourceMore } from './catalog-discovery'
 export const PROVIDER_CATALOG_KEY = 'skill-provider-catalog'
 export const PROVIDER_PREVIEW_KEY = 'skill-provider-preview'
 
+/** One source's page of a search, tagged with the source that answered. */
+type SourcePage = ProviderSearchPage & { source: string }
+/** The cursor each live source continues from; `null` starts that source's first page. */
+type SourceCursors = Record<string, string | null>
+
 /**
  * The `/hub/updates` check. Upstream check fetches every hub skill's source: cache it for a
  * while, and never let a slow or failed check hold up the page. Managed installs take their
@@ -82,11 +87,11 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
 
   const result = useInfiniteQuery({
     queryKey: [PROVIDER_CATALOG_KEY, scope, ready.map(source => source.id), query],
-    queryFn: async ({ pageParam, signal }) => Promise.all(Object.entries(pageParam).map(async ([source, cursor]) => {
+    queryFn: async ({ pageParam, signal }: { pageParam: SourceCursors; signal?: AbortSignal }): Promise<SourcePage[]> => Promise.all(Object.entries(pageParam).map(async ([source, cursor]) => {
       try { return { source, ...await searchProvider(profile, source, query, cursor, signal) } }
       catch (error) { return { source, results: [], next_cursor: null, provider_errors: [{ source, code: 'provider_unavailable', message: String(error instanceof Error ? error.message : error) }] } }
     })),
-    initialPageParam: Object.fromEntries(ready.map(source => [source.id, null])) as Record<string, string | null>,
+    initialPageParam: Object.fromEntries(ready.map(source => [source.id, null] as const)) as SourceCursors,
     getNextPageParam: nextPageParam,
     enabled: ready.length > 0,
     staleTime: 60_000,
@@ -112,8 +117,11 @@ export function useProviderCatalog(sources: CatalogSource[], profile: ProfileSco
 }
 
 /** The sources with a cursor the earlier pages have not already followed; `undefined` ends paging. */
-function nextPageParam(last: ProviderSearchPage[], pages: ProviderSearchPage[][]) {
-  const next = Object.fromEntries(last.filter(page => page.next_cursor && !pages.slice(0, -1).flat().some(previous => previous.source === page.source && previous.next_cursor === page.next_cursor)).map(page => [page.source, page.next_cursor!]))
+function nextPageParam(last: SourcePage[], pages: SourcePage[][]): SourceCursors | undefined {
+  const followed = pages.slice(0, -1).flat()
+  const next: SourceCursors = Object.fromEntries(last
+    .filter(page => page.next_cursor && !followed.some(previous => previous.source === page.source && previous.next_cursor === page.next_cursor))
+    .map(page => [page.source, page.next_cursor!] as const))
 
   return Object.keys(next).length ? next : undefined
 }

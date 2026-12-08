@@ -115,7 +115,8 @@ describe('HermesGateway offers this computer only to another machine', () => {
     const reconnected = await dialWith({ mode: 'remote' })
 
     await vi.waitFor(() => expect(declared(reconnected)).toHaveLength(1))
-    expect(declared(reconnected)[0].params.device).toEqual({ ...descriptor, mode: 'off' })
+    // Off names only the device: no hostname, username or home leaves the app.
+    expect(declared(reconnected)[0].params.device).toEqual({ device_id: descriptor.device_id, mode: 'off' })
   })
 
   it("never declares to This device's own gateway or a plugin-launched local backend", async () => {

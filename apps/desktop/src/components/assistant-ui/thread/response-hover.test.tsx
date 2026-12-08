@@ -7,6 +7,8 @@ import type { SessionMessage } from '@/types/hermes'
 
 import { stubThreadEnvironment, ThreadRuntime } from '../test-utils'
 
+import { bindResponseHover, RESPONSE_HOVER_ATTR } from './response-hover'
+
 import { Thread } from '.'
 
 beforeEach(stubThreadEnvironment)
@@ -78,4 +80,52 @@ it('puts no hover group on the turn containers, so entering a long turn cannot r
   for (const root of container.querySelectorAll('[data-slot="aui_assistant-message-root"]')) {
     expect(root.classList.contains('group')).toBe(false)
   }
+})
+
+const doc = window.document
+
+function bareResponse() {
+  const group = doc.createElement('div')
+  group.dataset.slot = 'aui_response-group'
+  const footer = doc.createElement('div')
+  group.append(footer)
+  doc.body.append(group)
+
+  const unbind = bindResponseHover(footer)
+
+  return { footer, group, unbind: () => (unbind(), group.remove()) }
+}
+
+it('moves a tapped reveal to the next response the pointer enters, like :hover', () => {
+  const a = bareResponse()
+  const b = bareResponse()
+
+  fireEvent.pointerEnter(a.group, { pointerType: 'touch' })
+  fireEvent.pointerLeave(a.group, { pointerType: 'touch' })
+  fireEvent.pointerEnter(b.group, { pointerType: 'mouse' })
+
+  expect(a.footer.hasAttribute(RESPONSE_HOVER_ATTR)).toBe(false)
+  expect(b.footer.hasAttribute(RESPONSE_HOVER_ATTR)).toBe(true)
+  a.unbind()
+  b.unbind()
+})
+
+it('adds no doc press listener per reply, and one shared listener only while a tap reveal is held', () => {
+  const add = vi.spyOn(doc, 'addEventListener')
+  const remove = vi.spyOn(doc, 'removeEventListener')
+  const count = (spy: typeof add) => spy.mock.calls.filter(([type]) => type === 'pointerdown').length
+  const live = () => count(add) - count(remove)
+  const replies = Array.from({ length: 5 }, bareResponse)
+
+  expect(live()).toBe(0)
+  for (const reply of replies.slice(0, 2)) {
+    fireEvent.pointerEnter(reply.group, { pointerType: 'touch' })
+    fireEvent.pointerLeave(reply.group, { pointerType: 'touch' })
+  }
+  expect(live()).toBe(1)
+  fireEvent.pointerDown(doc.body, { pointerType: 'touch' })
+  expect(live()).toBe(0)
+  replies.forEach(reply => reply.unbind())
+  add.mockRestore()
+  remove.mockRestore()
 })

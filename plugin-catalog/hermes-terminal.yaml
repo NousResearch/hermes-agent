@@ -1,9 +1,9 @@
 name: hermes-terminal
 repo: https://github.com/Adolanium/hermes-terminal
-sha: 03ccc444797094e00b520bb96aa6b08ddbcd4a1a
-version: "0.0.5"
-image: https://raw.githubusercontent.com/Adolanium/hermes-terminal/03ccc444797094e00b520bb96aa6b08ddbcd4a1a/assets/catalog-banner.png
-description: Run the Hermes terminal interface in a Hermes Desktop workspace tab.
+sha: 9989a639d8939ccd03d61046a9611371ddfd1785
+version: "0.0.6"
+image: https://raw.githubusercontent.com/Adolanium/hermes-terminal/9989a639d8939ccd03d61046a9611371ddfd1785/assets/catalog-banner.png
+description: "Run the Hermes terminal interface in a Hermes Desktop workspace tab. Disclosure — starts a shell in the Desktop's built-in terminal through the raw window.hermesDesktop.terminal bridge (the plugin SDK has no terminal route), on this computer or on the SSH machine for an SSH connection, and runs hermes --tui in it; on a plain HTTP connection it opens the gateway's /api/pty socket instead, with a socket URL from window.hermesDesktop.getGatewayWsUrl. The chat rail lists recent sessions with session.list. Settings are kept in Hermes plugin storage; it exposes no tools to the model."
 maintainer: Adolanium
 tier: community
 category: desktop

@@ -4180,11 +4180,137 @@ export interface SlashExecResult {
 export interface InsightsGetParams {
   days?: number | null
   profile?: string | null
+  source?: string | null
 }
 export interface InsightsGetResult {
   days: number
   sessions: number
   messages: number
+  report?: InsightsReport | null
+}
+/** The engine's ``generate()`` dict. Its empty branch ships ``overview: {}`` / ``activity: {}``, which the strict gate has no keys to validate, so the handler normalises that branch to ``empty: true`` with the scalars. */
+export interface InsightsReport {
+  days?: number
+  source_filter?: string | null
+  empty?: boolean
+  generated_at?: number | null
+  overview?: InsightsOverview | null
+  models?: InsightsModelRow[]
+  platforms?: InsightsPlatformRow[]
+  tools?: InsightsToolRow[]
+  skills?: InsightsSkills | null
+  activity?: InsightsActivity | null
+  top_sessions?: InsightsTopSession[]
+  [key: string]: unknown
+}
+/** ``agent/insights.py::InsightsEngine._compute_overview``. Every key defaults: the report is owned by that module, and a key it stops emitting must degrade one row, never the whole verb. */
+export interface InsightsOverview {
+  total_sessions?: number
+  total_messages?: number
+  total_tool_calls?: number
+  total_input_tokens?: number
+  total_output_tokens?: number
+  total_cache_read_tokens?: number
+  total_cache_write_tokens?: number
+  total_tokens?: number
+  estimated_cost?: number
+  actual_cost?: number
+  total_hours?: number
+  avg_session_duration?: number
+  avg_messages_per_session?: number
+  avg_tokens_per_session?: number
+  user_messages?: number
+  assistant_messages?: number
+  tool_messages?: number
+  date_range_start?: number | null
+  date_range_end?: number | null
+  models_with_pricing?: string[]
+  models_without_pricing?: string[]
+  unknown_cost_sessions?: number
+  included_cost_sessions?: number
+  [key: string]: unknown
+}
+export interface InsightsModelRow {
+  model?: string
+  sessions?: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  reasoning_tokens?: number
+  total_tokens?: number
+  api_calls?: number
+  tool_calls?: number
+  cost?: number
+  actual_cost?: number
+  cost_status?: string
+  has_pricing?: boolean
+  [key: string]: unknown
+}
+export interface InsightsPlatformRow {
+  platform?: string
+  sessions?: number
+  messages?: number
+  input_tokens?: number
+  output_tokens?: number
+  cache_read_tokens?: number
+  cache_write_tokens?: number
+  total_tokens?: number
+  tool_calls?: number
+  [key: string]: unknown
+}
+export interface InsightsToolRow {
+  tool?: string
+  count?: number
+  percentage?: number
+  [key: string]: unknown
+}
+export interface InsightsSkills {
+  summary?: InsightsSkillSummary
+  top_skills?: InsightsSkillRow[]
+  [key: string]: unknown
+}
+export interface InsightsSkillSummary {
+  total_skill_loads?: number
+  total_skill_edits?: number
+  total_skill_actions?: number
+  distinct_skills_used?: number
+  [key: string]: unknown
+}
+export interface InsightsSkillRow {
+  skill?: string
+  view_count?: number
+  manage_count?: number
+  total_count?: number
+  percentage?: number
+  last_used_at?: number | null
+  [key: string]: unknown
+}
+export interface InsightsActivity {
+  by_day?: InsightsDayRow[]
+  by_hour?: InsightsHourRow[]
+  busiest_day?: InsightsDayRow | null
+  busiest_hour?: InsightsHourRow | null
+  active_days?: number
+  max_streak?: number
+  [key: string]: unknown
+}
+export interface InsightsDayRow {
+  day?: string
+  count?: number
+  [key: string]: unknown
+}
+export interface InsightsHourRow {
+  hour?: number
+  count?: number
+  [key: string]: unknown
+}
+export interface InsightsTopSession {
+  label?: string
+  session_id?: string
+  value?: string
+  date?: string
+  [key: string]: unknown
 }
 export interface ConfigShowParams {
   profile?: string | null
@@ -5146,6 +5272,8 @@ export interface SessionStats {
   fallback_model?: string | null
   plan_gauge?: PlanGauge | null
   prompt_cache_warm_until?: number | null
+  session_started_at?: number | null
+  message_count?: number | null
 }
 export interface SessionAccountUsageParams {
   session_id: string
@@ -6919,7 +7047,7 @@ export interface RpcMethods {
   'image.render': { params: ImageRenderParams; result: ImageRenderResult }
   /** Recognise a terminal file drop pasted into the composer and turn it into an attachment. */
   'input.detect_drop': { params: InputDetectDropParams; result: InputDetectDropResult }
-  /** Session/message counts over the last ``days`` for the (optionally scoped) profile store. */
+  /** Session/message counts over the last ``days`` days for the (optionally scoped) profile store, plus ``report``: the full ``agent/insights.py`` report (overview, cost buckets, model/platform/tool/skill breakdowns, activity patterns, notable sessions) that main's ``/insights`` prints. */
   'insights.get': { params: InsightsGetParams; result: InsightsGetResult }
   /** Archive a skill (restorable via curator) or remove a memory chunk. */
   'learning.delete': { params: LearningNodeParams; result: LearningMutationResult }

@@ -1736,7 +1736,7 @@
     },
     {
       "name": "insights.get",
-      "summary": "Session/message counts over the last ``days`` for the (optionally scoped) profile store.",
+      "summary": "Session/message counts over the last ``days`` days for the (optionally scoped) profile store, plus ``report``: the full ``agent/insights.py`` report (overview, cost buckets, model/platform/tool/skill breakdowns, activity patterns, notable sessions) that main's ``/insights`` prints.",
       "params": [
         {
           "name": "params",
@@ -23434,6 +23434,76 @@
         "title": "InputDetectDropResult",
         "type": "object"
       },
+      "InsightsActivity": {
+        "additionalProperties": true,
+        "properties": {
+          "by_day": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsDayRow"
+            },
+            "title": "By Day",
+            "type": "array"
+          },
+          "by_hour": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsHourRow"
+            },
+            "title": "By Hour",
+            "type": "array"
+          },
+          "busiest_day": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightsDayRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "busiest_hour": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightsHourRow"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "active_days": {
+            "default": 0,
+            "title": "Active Days",
+            "type": "integer"
+          },
+          "max_streak": {
+            "default": 0,
+            "title": "Max Streak",
+            "type": "integer"
+          }
+        },
+        "title": "InsightsActivity",
+        "type": "object"
+      },
+      "InsightsDayRow": {
+        "additionalProperties": true,
+        "properties": {
+          "day": {
+            "default": "",
+            "title": "Day",
+            "type": "string"
+          },
+          "count": {
+            "default": 0,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "title": "InsightsDayRow",
+        "type": "object"
+      },
       "InsightsGetParams": {
         "additionalProperties": false,
         "properties": {
@@ -23460,6 +23530,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source"
           }
         },
         "title": "InsightsGetParams",
@@ -23479,6 +23561,17 @@
           "messages": {
             "title": "Messages",
             "type": "integer"
+          },
+          "report": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightsReport"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -23487,6 +23580,533 @@
           "messages"
         ],
         "title": "InsightsGetResult",
+        "type": "object"
+      },
+      "InsightsHourRow": {
+        "additionalProperties": true,
+        "properties": {
+          "hour": {
+            "default": 0,
+            "title": "Hour",
+            "type": "integer"
+          },
+          "count": {
+            "default": 0,
+            "title": "Count",
+            "type": "integer"
+          }
+        },
+        "title": "InsightsHourRow",
+        "type": "object"
+      },
+      "InsightsModelRow": {
+        "additionalProperties": true,
+        "properties": {
+          "model": {
+            "default": "unknown",
+            "title": "Model",
+            "type": "string"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "default": 0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "cache_read_tokens": {
+            "default": 0,
+            "title": "Cache Read Tokens",
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "default": 0,
+            "title": "Cache Write Tokens",
+            "type": "integer"
+          },
+          "reasoning_tokens": {
+            "default": 0,
+            "title": "Reasoning Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "api_calls": {
+            "default": 0,
+            "title": "Api Calls",
+            "type": "integer"
+          },
+          "tool_calls": {
+            "default": 0,
+            "title": "Tool Calls",
+            "type": "integer"
+          },
+          "cost": {
+            "default": 0.0,
+            "title": "Cost",
+            "type": "number"
+          },
+          "actual_cost": {
+            "default": 0.0,
+            "title": "Actual Cost",
+            "type": "number"
+          },
+          "cost_status": {
+            "default": "unknown",
+            "title": "Cost Status",
+            "type": "string"
+          },
+          "has_pricing": {
+            "default": false,
+            "title": "Has Pricing",
+            "type": "boolean"
+          }
+        },
+        "title": "InsightsModelRow",
+        "type": "object"
+      },
+      "InsightsOverview": {
+        "additionalProperties": true,
+        "description": "``agent/insights.py::InsightsEngine._compute_overview``. Every key defaults: the report is\nowned by that module, and a key it stops emitting must degrade one row, never the whole verb.",
+        "properties": {
+          "total_sessions": {
+            "default": 0,
+            "title": "Total Sessions",
+            "type": "integer"
+          },
+          "total_messages": {
+            "default": 0,
+            "title": "Total Messages",
+            "type": "integer"
+          },
+          "total_tool_calls": {
+            "default": 0,
+            "title": "Total Tool Calls",
+            "type": "integer"
+          },
+          "total_input_tokens": {
+            "default": 0,
+            "title": "Total Input Tokens",
+            "type": "integer"
+          },
+          "total_output_tokens": {
+            "default": 0,
+            "title": "Total Output Tokens",
+            "type": "integer"
+          },
+          "total_cache_read_tokens": {
+            "default": 0,
+            "title": "Total Cache Read Tokens",
+            "type": "integer"
+          },
+          "total_cache_write_tokens": {
+            "default": 0,
+            "title": "Total Cache Write Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "estimated_cost": {
+            "default": 0.0,
+            "title": "Estimated Cost",
+            "type": "number"
+          },
+          "actual_cost": {
+            "default": 0.0,
+            "title": "Actual Cost",
+            "type": "number"
+          },
+          "total_hours": {
+            "default": 0.0,
+            "title": "Total Hours",
+            "type": "number"
+          },
+          "avg_session_duration": {
+            "default": 0.0,
+            "title": "Avg Session Duration",
+            "type": "number"
+          },
+          "avg_messages_per_session": {
+            "default": 0.0,
+            "title": "Avg Messages Per Session",
+            "type": "number"
+          },
+          "avg_tokens_per_session": {
+            "default": 0.0,
+            "title": "Avg Tokens Per Session",
+            "type": "number"
+          },
+          "user_messages": {
+            "default": 0,
+            "title": "User Messages",
+            "type": "integer"
+          },
+          "assistant_messages": {
+            "default": 0,
+            "title": "Assistant Messages",
+            "type": "integer"
+          },
+          "tool_messages": {
+            "default": 0,
+            "title": "Tool Messages",
+            "type": "integer"
+          },
+          "date_range_start": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Range Start"
+          },
+          "date_range_end": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Date Range End"
+          },
+          "models_with_pricing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models With Pricing",
+            "type": "array"
+          },
+          "models_without_pricing": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Models Without Pricing",
+            "type": "array"
+          },
+          "unknown_cost_sessions": {
+            "default": 0,
+            "title": "Unknown Cost Sessions",
+            "type": "integer"
+          },
+          "included_cost_sessions": {
+            "default": 0,
+            "title": "Included Cost Sessions",
+            "type": "integer"
+          }
+        },
+        "title": "InsightsOverview",
+        "type": "object"
+      },
+      "InsightsPlatformRow": {
+        "additionalProperties": true,
+        "properties": {
+          "platform": {
+            "default": "unknown",
+            "title": "Platform",
+            "type": "string"
+          },
+          "sessions": {
+            "default": 0,
+            "title": "Sessions",
+            "type": "integer"
+          },
+          "messages": {
+            "default": 0,
+            "title": "Messages",
+            "type": "integer"
+          },
+          "input_tokens": {
+            "default": 0,
+            "title": "Input Tokens",
+            "type": "integer"
+          },
+          "output_tokens": {
+            "default": 0,
+            "title": "Output Tokens",
+            "type": "integer"
+          },
+          "cache_read_tokens": {
+            "default": 0,
+            "title": "Cache Read Tokens",
+            "type": "integer"
+          },
+          "cache_write_tokens": {
+            "default": 0,
+            "title": "Cache Write Tokens",
+            "type": "integer"
+          },
+          "total_tokens": {
+            "default": 0,
+            "title": "Total Tokens",
+            "type": "integer"
+          },
+          "tool_calls": {
+            "default": 0,
+            "title": "Tool Calls",
+            "type": "integer"
+          }
+        },
+        "title": "InsightsPlatformRow",
+        "type": "object"
+      },
+      "InsightsReport": {
+        "additionalProperties": true,
+        "description": "The engine's ``generate()`` dict. Its empty branch ships ``overview: {}`` / ``activity: {}``,\nwhich the strict gate has no keys to validate, so the handler normalises that branch to\n``empty: true`` with the scalars.",
+        "properties": {
+          "days": {
+            "default": 30,
+            "title": "Days",
+            "type": "integer"
+          },
+          "source_filter": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Source Filter"
+          },
+          "empty": {
+            "default": false,
+            "title": "Empty",
+            "type": "boolean"
+          },
+          "generated_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Generated At"
+          },
+          "overview": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightsOverview"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "models": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsModelRow"
+            },
+            "title": "Models",
+            "type": "array"
+          },
+          "platforms": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsPlatformRow"
+            },
+            "title": "Platforms",
+            "type": "array"
+          },
+          "tools": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsToolRow"
+            },
+            "title": "Tools",
+            "type": "array"
+          },
+          "skills": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightsSkills"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "activity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InsightsActivity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "top_sessions": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsTopSession"
+            },
+            "title": "Top Sessions",
+            "type": "array"
+          }
+        },
+        "title": "InsightsReport",
+        "type": "object"
+      },
+      "InsightsSkillRow": {
+        "additionalProperties": true,
+        "properties": {
+          "skill": {
+            "default": "",
+            "title": "Skill",
+            "type": "string"
+          },
+          "view_count": {
+            "default": 0,
+            "title": "View Count",
+            "type": "integer"
+          },
+          "manage_count": {
+            "default": 0,
+            "title": "Manage Count",
+            "type": "integer"
+          },
+          "total_count": {
+            "default": 0,
+            "title": "Total Count",
+            "type": "integer"
+          },
+          "percentage": {
+            "default": 0.0,
+            "title": "Percentage",
+            "type": "number"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Used At"
+          }
+        },
+        "title": "InsightsSkillRow",
+        "type": "object"
+      },
+      "InsightsSkillSummary": {
+        "additionalProperties": true,
+        "properties": {
+          "total_skill_loads": {
+            "default": 0,
+            "title": "Total Skill Loads",
+            "type": "integer"
+          },
+          "total_skill_edits": {
+            "default": 0,
+            "title": "Total Skill Edits",
+            "type": "integer"
+          },
+          "total_skill_actions": {
+            "default": 0,
+            "title": "Total Skill Actions",
+            "type": "integer"
+          },
+          "distinct_skills_used": {
+            "default": 0,
+            "title": "Distinct Skills Used",
+            "type": "integer"
+          }
+        },
+        "title": "InsightsSkillSummary",
+        "type": "object"
+      },
+      "InsightsSkills": {
+        "additionalProperties": true,
+        "properties": {
+          "summary": {
+            "$ref": "#/components/schemas/InsightsSkillSummary"
+          },
+          "top_skills": {
+            "items": {
+              "$ref": "#/components/schemas/InsightsSkillRow"
+            },
+            "title": "Top Skills",
+            "type": "array"
+          }
+        },
+        "title": "InsightsSkills",
+        "type": "object"
+      },
+      "InsightsToolRow": {
+        "additionalProperties": true,
+        "properties": {
+          "tool": {
+            "default": "",
+            "title": "Tool",
+            "type": "string"
+          },
+          "count": {
+            "default": 0,
+            "title": "Count",
+            "type": "integer"
+          },
+          "percentage": {
+            "default": 0.0,
+            "title": "Percentage",
+            "type": "number"
+          }
+        },
+        "title": "InsightsToolRow",
+        "type": "object"
+      },
+      "InsightsTopSession": {
+        "additionalProperties": true,
+        "properties": {
+          "label": {
+            "default": "",
+            "title": "Label",
+            "type": "string"
+          },
+          "session_id": {
+            "default": "",
+            "title": "Session Id",
+            "type": "string"
+          },
+          "value": {
+            "default": "",
+            "title": "Value",
+            "type": "string"
+          },
+          "date": {
+            "default": "",
+            "title": "Date",
+            "type": "string"
+          }
+        },
+        "title": "InsightsTopSession",
         "type": "object"
       },
       "InstallPhase": {
@@ -42905,6 +43525,30 @@
             ],
             "default": null,
             "title": "Prompt Cache Warm Until"
+          },
+          "session_started_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Session Started At"
+          },
+          "message_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Message Count"
           }
         },
         "required": [

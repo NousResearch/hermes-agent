@@ -19,11 +19,13 @@ export interface TickUsage {
   context_source?: string
   context_used?: number
   input: number
+  message_count?: number
   model?: string
   output: number
   plan_gauge?: PlanGauge
   prompt: number
   reasoning: number
+  session_started_at?: number
   total: number
 }
 
@@ -138,6 +140,20 @@ export function usageFromTick<Nested = Usage>(
 
   if (warmUntil !== undefined) {
     derived.cache_warm_until = warmUntil
+  }
+
+  // Session wall-clock and transcript size (`SessionStats`, from the owner's stored row): the live
+  // agent counters carry neither, and `/usage`'s duration and message rows read only these.
+  const meta = payload as { message_count?: number | null; session_started_at?: number | null }
+  const messages = num(meta.message_count)
+  const started = num(meta.session_started_at)
+
+  if (messages !== undefined) {
+    derived.message_count = messages
+  }
+
+  if (started !== undefined) {
+    derived.session_started_at = started
   }
 
   if (Object.keys(derived).length === 0) {

@@ -814,6 +814,49 @@ class CLIInfoMixin:
             print(f"  {line}")
         print()
 
+    def _print_stored_usage(self) -> bool:
+        """`/usage` when this process has no live counters: print the session's durable totals from the
+        stored row. True when a block printed, False when the row has none, so the caller keeps its
+        original empty-state line. The live counters start at zero on every resume and on every gateway
+        restart, while the row keeps the session's whole history (`sessions.api_call_count`, token
+        columns, `message_count`, `started_at`).
+        """
+        from cli import datetime, format_duration_compact
+        from gateway.session_usage import _stored_stats
+
+        try:
+            row = self._session_db.get_session(self.session_id) if getattr(self, "_session_db", None) else None  # ty: ignore[missing-attribute]
+        except Exception:
+            logging.getLogger(__name__).debug("stored usage lookup failed", exc_info=True)
+            return False
+        if not row or not int(row.get("api_call_count") or 0):
+            return False
+
+        s = _stored_stats(row)
+
+        def _label_row(key: str, value: str) -> None:
+            print(f"  {t(key):<26} {value}")
+
+        print()
+        print(f"  {t('cli.usage.header_session')}")
+        print(f"  {'─' * 40}")
+        _label_row("cli.usage.label_model", str(row.get("model") or ""))
+        _label_row("cli.usage.label_input_tokens", f"{s['input_tokens']:>10,}")
+        _label_row("cli.usage.label_output_tokens", f"{s['output_tokens']:>10,}")
+        if s["reasoning_tokens"]:
+            _label_row("cli.usage.label_reasoning_subset", f"{s['reasoning_tokens']:>10,}")
+        _label_row("cli.usage.label_prompt_tokens_total", f"{s['prompt_tokens']:>10,}")
+        _label_row("cli.usage.label_completion_tokens", f"{s['completion_tokens']:>10,}")
+        _label_row("cli.usage.label_total_tokens", f"{s['total_tokens']:>10,}")
+        _label_row("cli.usage.label_api_calls", f"{s['api_calls']:>10,}")
+        started = row.get("started_at")
+        if isinstance(started, (int, float)) and started > 0:
+            elapsed = format_duration_compact((datetime.now() - datetime.fromtimestamp(started)).total_seconds())
+            _label_row("cli.usage.label_session_duration", f"{elapsed:>10}")
+        print(f"  {'─' * 40}")
+        _label_row("cli.usage.label_messages", f"{int(row.get('message_count') or 0)}")
+        return True
+
     def _show_usage(self):
         """Rate limits + session token usage (when a live agent exists) + Nous credits.
 
@@ -828,17 +871,26 @@ class CLIInfoMixin:
             if not self._print_usage_account_blocks():
                 print(fallback)
 
+        def _stored_or(fallback: str) -> None:
+            # No live counters in this process (a resume, or a gateway restart, zeroed them): the durable
+            # row answers with the session's whole history, then the account blocks run exactly as
+            # `_credits_or` runs them. The fallback text survives when the row has nothing either.
+            if not self._print_stored_usage():
+                _credits_or(fallback)
+                return
+            self._print_usage_account_blocks()
+
         if not self.agent:
             # A resumed session before its first turn: its saved cache window still says live or cold.
             from agent.prompt_cache_clock import render_prompt_cache_state
             if cache_state := render_prompt_cache_state(self._status_bar_cache_warm_until(None)):
                 print(f"  {t('cli.usage.label_prompt_cache'):<17} {cache_state}")
-            _credits_or(t("cli.shared.no_active_agent"))
+            _stored_or(t("cli.shared.no_active_agent"))
             return
         agent = self.agent
         calls = agent.session_api_calls
         if calls == 0:
-            _credits_or(t("cli.usage.no_api_calls"))
+            _stored_or(t("cli.usage.no_api_calls"))
             return
 
         rl_state = agent.get_rate_limit_state()

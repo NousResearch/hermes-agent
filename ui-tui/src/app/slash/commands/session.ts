@@ -26,6 +26,7 @@ import type { SlashCommand, SlashRunCtx } from '../types.js'
 import { usageTotalsSections } from '../usagePanel.js'
 
 import { densityCommand, detailsCommand, focusCommand } from './display.js'
+import { canonicalInsights, legacyInsights } from './insights.js'
 
 // `/verbose <mode> [args]`: the other "how much detail do I see" controls, run by their own handlers.
 const VERBOSE_DETAIL_MODES: Record<string, SlashCommand> = {
@@ -910,5 +911,20 @@ export const sessionCommands: SlashCommand[] = [
         cta()
       })
     }
+  },
+
+  {
+    help: 'usage insights and analytics over the session store (`/insights 90`, `--source <platform>`)',
+    name: 'insights',
+    run: (arg, ctx, cmd) => {
+      if (ctx.sid && ctx.gateway.gw?.isCanonical) {
+        ctx.ran?.()
+
+        return canonicalInsights(arg, ctx)
+      }
+
+      legacyInsights(arg, cmd, ctx)
+    },
+    usage: '/insights [days] [--source <platform>]'
   }
 ]

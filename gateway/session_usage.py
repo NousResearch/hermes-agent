@@ -412,7 +412,14 @@ async def account_usage(connection, ref, params):
 
 
 async def stats(connection, ref, params):
-    """``session.stats {session_id}``: the same dict ``session.usage`` carries."""
+    """``session.stats {session_id}``: the same dict ``session.usage`` carries.
+
+    An agent that has called the model answers from its live counters. An agent that has not (a session
+    resumed into a fresh gateway, one evicted after a restart, a viewer that attached before any turn)
+    answers from the durable session row, the rule ``snapshot_usage`` already applies to a resume
+    snapshot: ``/usage`` on a day-old session reports that session's cumulative usage instead of the
+    empty-state line. Any miss falls through to ``usage_stats`` unchanged.
+    """
     from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
         raise AuthorityRefusal("invalid_params")
@@ -420,6 +427,34 @@ async def stats(connection, ref, params):
     agent = connection.authority.agent(ref)
     live = connection.authority.sessions.get(ref.session_id)
     result = usage_stats(agent) | await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent)
+    row = None
+    with contextlib.suppress(Exception):
+        from gateway.session_persistence import authority_persistence
+        persisted = authority_persistence(connection.authority).sessions.get(ref.session_id)
+        if persisted is not None:
+            row = persisted.as_session_row()
+    # Always start from `usage_stats`: it is the frozen wire shape the contract validates. An agent
+    # that has called the model keeps its live counters. An agent that has not (a session resumed
+    # into a fresh gateway, one evicted by a restart, a viewer that attached before any turn) has the
+    # frozen zeros, which the durable row overwrites field by field -- the rule `snapshot_usage`
+    # already applies to a resume snapshot, so `/usage` on a day-old session reports that session's
+    # cumulative usage instead of the empty-state line.
+    has_live_counters = bool(agent is not None and getattr(agent, "session_api_calls", 0))
+    if row and not has_live_counters:
+        stored = _stored_stats(row)
+        for key, value in stored.items():
+            if key in result:
+                result[key] = value
+        if "provider" in result:
+            result["provider"] = str(row.get("billing_provider") or "")
+    if row:
+        # Session wall-clock and transcript size, on both paths: the live counters carry neither, and a
+        # viewer's `/usage` needs them to be about the session rather than about this process. Counters
+        # are never overwritten here, only these two labels.
+        started = row.get("started_at")
+        if isinstance(started, (int, float)) and started > 0:
+            result["session_started_at"] = float(started)
+        result["message_count"] = int(row.get("message_count") or 0)
     result["compression_count"] = carried_compression_count(live, agent)
     if agent is None:
         warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)

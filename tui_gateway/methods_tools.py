@@ -1111,9 +1111,29 @@ def _(rid, params: dict) -> dict:
 
 
 # ─── Insights / rollback / browser / config ──────────────────────────────────
+def _insights_report(db, days: int, source: "str | None") -> dict:
+    """``agent/insights.py``'s report in its wire shape (``InsightsReport``). The engine's empty
+    branch ships ``overview: {}`` / ``activity: {}`` — dicts with no declared keys, which the strict
+    gate would reject on ``None``-typed fields — so that branch ships its scalars only, and a report
+    that fails to build degrades to the same empty shape rather than a 5017."""
+    from agent.insights import InsightsEngine
+    try:
+        report = InsightsEngine(db).generate(days=days, source=source)
+    except Exception:
+        # ``logger`` is rebound from server.py at install (``method_ctx.bind_module``), so a bare
+        # import of this module — a test — has no global by that name.
+        import logging
+        logging.getLogger("tui_gateway.insights").warning("insights.get: report generation failed", exc_info=True)
+        return {"days": days, "source_filter": source, "empty": True}
+    if report.get("empty"):
+        return {"days": report.get("days", days), "source_filter": report.get("source_filter"), "empty": True}
+    return report
+
+
 @_scoped_rpc("insights.get", 5017)
 def _(rid, params: dict) -> dict:
     days = params.get("days", 30)
+    source = _str_arg(params, "source") or None
     # ``profile`` selects that profile's store; the launch handle is never the fallback for a
     # scoped call (a foreign first touch used to pin the process-wide handle, #102526).
     from persistence.conversation.sessions import SessionQuery, SessionWindow
@@ -1123,7 +1143,10 @@ def _(rid, params: dict) -> dict:
         cutoff = time.time() - days * 86400
         entries = persistence.sessions.list_sessions(SessionQuery(), SessionWindow(limit=500), compact_rows=True)
         rows = [e.session for e in entries if (e.session.started_at or 0) >= cutoff]
-    return _ok(rid, {"days": days, "sessions": len(rows), "messages": sum(s.message_count for s in rows)})
+        # main's ``/insights`` body (hermes_cli/main_agent_cmds.py::cmd_insights → the same engine):
+        # overview, cost buckets, model/platform/tool/skill breakdowns, activity, notable sessions.
+        report = _insights_report(db, days, source)
+    return _ok(rid, {"days": days, "sessions": len(rows), "messages": sum(s.message_count for s in rows), "report": report})
 
 
 @_rpc("rollback.list", live_session=True, fail_code=5020)

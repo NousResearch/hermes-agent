@@ -382,6 +382,17 @@ def test_doctor_keeps_the_session_verdict_for_a_profile_the_multi_profile_gatewa
     assert "Vercel auth refused" not in out
 
 
+@pytest.mark.parametrize("recorded, refused", [(["default", "other"], False), (["default", "work"], True)])
+def test_doctor_follows_the_live_gateways_served_record(monkeypatch, recorded, refused):
+    """When the default gateway is live, its recorded served set decides, not the roster it could serve: an
+    eligible profile the gateway failed to serve (another gateway owns it, its store won't open) is not refused."""
+    monkeypatch.setattr("hermes_cli.gateway_multiplex_served.recorded_served_profiles", lambda *a, **kw: recorded)
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: recorded)
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert ("Vercel auth refused by the multi-profile gateway" in out) is refused
+    assert ("OIDC token via VERCEL_OIDC_TOKEN" in out) is not refused
+
+
 def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
     """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
     profile is written."""

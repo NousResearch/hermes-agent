@@ -129,3 +129,10 @@ def test_the_approval_step_outputs_the_approvers(tmp_path):
 
     assert ran.returncode == 0, ran.stderr
     assert output.splitlines() == ["approvers=octocat, hubot"]
+
+
+def test_the_approval_step_logs_who_approved(tmp_path):
+    ran, _ = approval_cli(api(), tmp_path)
+
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout.splitlines() == [f"approved in {APPROVAL_ENVIRONMENT} by octocat"]

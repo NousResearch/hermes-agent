@@ -37,7 +37,13 @@ from tools.mcp.auth import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
-from tools.mcp.auth.flows import _is_valid_cimd_url, _make_callback_handler, _parse_redirect_query, _pick_cimd_port
+from tools.mcp.auth.flows import (
+    OAuthNonInteractiveError,
+    _is_valid_cimd_url,
+    _make_callback_handler,
+    _parse_redirect_query,
+    _pick_cimd_port,
+)
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
@@ -280,6 +286,7 @@ class _MovingAuthServer:
         self.refresh_tokens = False  # token responses carry a refresh token
         self.metadata_issuer: str | None = None  # the issuer every metadata document claims, if not its own
         self.discovery_down = False  # every well-known fetch fails at the network
+        self.configured_client = True  # False: no oauth.client_id, the client registers dynamically
         self.token_posts: list[tuple[str, str, bool]] = []
         self.grants: list[str] = []  # grant_type of each /token POST, in order
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
@@ -341,7 +348,7 @@ class _MovingAuthServer:
         from mcp.shared.auth import AuthorizationCodeResult
         from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, build_provider_kwargs
 
-        oauth = {"client_id": "configured", "client_secret": self.configured_secret, **oauth_extra}
+        oauth = {**self._configured_oauth(), **oauth_extra}
         cfg, storage = prepare_oauth_config(self.name, self.MCP_URL, oauth)
         kwargs = build_provider_kwargs(cfg, storage, ssh_proxy_hint=False)
         seen: dict[str, str] = {}
@@ -369,7 +376,10 @@ class _MovingAuthServer:
         HermesTokenStorage(self.name).remove(keep_metadata=True)
 
     def device_login(self) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
-        asyncio.run(login_device(self.name, self.MCP_URL, {"client_id": "configured", "client_secret": self.configured_secret}))
+        asyncio.run(login_device(self.name, self.MCP_URL, self._configured_oauth()))
+
+    def _configured_oauth(self) -> dict:
+        return {"client_id": "configured", "client_secret": self.configured_secret} if self.configured_client else {}
 
     def forget_binding_as_before_the_fix(self, *, connected_since: bool = True) -> None:
         """Reduce the stored state to what a Hermes from before configured-client bindings wrote. Its
@@ -563,6 +573,17 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
     srv.current = as2
     srv.connect()
     assert srv.secret_posts_outside(as1) == []
+
+    # The same for a client the device login registered itself: AS1's refresh token never goes to AS2.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="dcr_device_refresh_after_metadata_loss")
+    srv.refresh_tokens, srv.configured_client = True, False
+    srv.device_login()
+    srv.forget_metadata()
+    srv.expire_tokens()
+    srv.current = as2
+    with pytest.raises(OAuthNonInteractiveError):  # its grant is dropped; a device sign-in needs `hermes mcp login`
+        srv.connect(srv.provider(flow="device"))
+    assert as2 not in [server for (server, _, _), grant in zip(srv.token_posts, srv.grants) if grant == "refresh_token"]
 
 
 def test_configured_client_device_login_after_a_move_survives_the_login_probe(hermes_home, monkeypatch) -> None:

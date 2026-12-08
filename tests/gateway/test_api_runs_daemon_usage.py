@@ -83,8 +83,10 @@ def test_canonical_run_reports_turn_cache_tokens(tmp_path):
             for text in ('FIRST', 'SECOND'):
                 status = await run_turn(client, text)
                 assert status['status'] == 'completed', status
-                assert status['usage'] == {'input_tokens': 100, 'output_tokens': 5, 'total_tokens': 105,
-                                           'cache_read_tokens': 60, 'cache_write_tokens': 0}, status
+                expected = {'input_tokens': 100, 'output_tokens': 5, 'total_tokens': 105,
+                            'cache_read_tokens': 60, 'cache_write_tokens': 0}
+                # Only the counters: usage may also carry the served runtime (#158798).
+                assert {key: status['usage'].get(key) for key in expected} == expected, status
 
     try:
         with daemon(root, home, env, barrier=True, fixture='api_daemon_witness.py'):

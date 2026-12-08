@@ -17,6 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from scripts.ci.docker_preview import publish
+from scripts.ci.docker_preview.approval import require_approval
 from scripts.ci.docker_preview.base import base_release, dev_version_at
 from scripts.ci.docker_preview.cleanup import http_get, rate_limited, report
 from scripts.ci.docker_preview.github import Fetch, http_fetch
@@ -101,6 +102,7 @@ def _comment(args: argparse.Namespace) -> int:
 
 
 def _approval(args: argparse.Namespace) -> int:
+    require_approval(_github(), os.environ["GITHUB_REPOSITORY"], args.run_id)
     return 0
 
 

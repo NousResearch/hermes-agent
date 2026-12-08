@@ -22,7 +22,7 @@ import logging
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -39,8 +39,9 @@ _CLOSE_GRACE_S = 0.2
 _MAX_EARLY_FRAMES = 64
 
 
-def sessions_mode() -> str:
-    """``gateway`` or ``legacy`` from ``dashboard.sessions``. Absent or null is ``gateway``, except on an
+def sessions_mode(load: Callable[[], dict[str, Any]] | None = None) -> str:
+    """``gateway`` or ``legacy`` from ``dashboard.sessions`` of this home's config (or of the config *load*
+    returns, for a caller that asks about another home or may only read). Absent or null is ``gateway``, except on an
     agent Hermes Cloud runs (``hosting.hosted_by_nous_cloud``), whose Portal talks to this process: there the
     default stays ``legacy`` and only an explicit ``gateway`` relays. An explicit
     false/off/no/0 is ``legacy``, as is any other value (with a warning) and a config read that raises. A
@@ -48,7 +49,7 @@ def sessions_mode() -> str:
     from hermes_cli.config import load_config
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
-        section = load_config().get("dashboard")
+        section = (load or load_config)().get("dashboard")
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable config must never stop the backend's startup
         _log.warning("dashboard.sessions unreadable; using legacy", exc_info=True)
         return LEGACY

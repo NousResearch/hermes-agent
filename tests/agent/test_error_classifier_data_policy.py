@@ -26,7 +26,8 @@ def test_data_policy_copy_gives_free_tier_users_a_way_out():
     copy = nonretryable_copy(SimpleNamespace(reason=FailoverReason.data_policy_denied), provider="nous",
                              model="some/model", summary="No endpoint qualifies.")
     free_tier = copy[copy.index("free tier"):]
-    assert "'some/model'" in copy and "upgrade" in free_tier and "/compress" in free_tier and "/new" in free_tier
+    assert "'some/model'" in copy and "upgrade" in free_tier and "/new" in free_tier
+    assert "/compress" not in copy
 
 
 def test_limit_reset_line_only_explains_a_limit():

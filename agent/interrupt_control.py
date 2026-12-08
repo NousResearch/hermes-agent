@@ -309,16 +309,29 @@ class InterruptControlMixin:
 
     def steer(self, text: str, *, ticket=None) -> bool:
         """Queue user text for delivery as its own user row after the current tool batch finishes (no
-        interrupt); multiple calls concatenate with newlines. Returns False for empty text. ``ticket``
-        names the submission, so ``withdraw_steer`` can settle exactly it, whatever text others carry."""
+        interrupt); multiple calls concatenate with newlines. Returns False for empty text or once the
+        current turn has sealed steer acceptance. ``ticket`` names the submission, so ``withdraw_steer``
+        can settle exactly it, whatever text others carry."""
         if not text or not text.strip():
             return False
         cleaned = text.strip()
         with _ic_lock(self, "_pending_steer_lock"):
+            if getattr(self, "_steer_sealed", False):
+                return False
             _set_steer_parts(self, _steer_parts(self) + [(ticket, cleaned)])
         # The turn no longer ran on its own (first-task-done detection reads this off the result).
         self._turn_user_intervened = True
         return True
+
+    def _reopen_steer(self) -> None:
+        """Re-enable steer acceptance for a newly claimed or started turn on a reused agent."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            self._steer_sealed = False
+
+    def _seal_steer(self) -> None:
+        """Close steer acceptance once the turn has left its drainable window."""
+        with _ic_lock(self, "_pending_steer_lock"):
+            self._steer_sealed = True
 
     def redirect(self, text: str) -> bool:
         """Redirect the active turn without converting it into a new task: during a model request only that
@@ -408,10 +421,12 @@ class InterruptControlMixin:
         return text
 
     def _drain_leftover_steer(self) -> Optional[str]:
-        """The turn finalizer's drain: return and clear the ticketless steers (they become the next user
-        turn) and keep each ticketed one buffered. A transfer is never a follow-up a restart may discard:
-        settlement withdraws it and its admission goes back to its own queue place."""
+        """The turn finalizer's drain: atomically seal steer acceptance for this turn, return
+        and clear the ticketless steers (they become the next user turn), and keep each ticketed
+        one buffered. A transfer is never a follow-up a restart may discard: settlement withdraws
+        it and its admission goes back to its own queue place."""
         with _ic_lock(self, "_pending_steer_lock"):
+            self._steer_sealed = True
             parts = _steer_parts(self)
             _set_steer_parts(self, [part for part in parts if part[0] is not None])
         return "\n".join(text for ticket, text in parts if ticket is None) or None

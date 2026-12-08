@@ -160,6 +160,8 @@ class CLITuiRuntimeMixin:
             print_inline_images(self, submit_images)
 
         self._program_turn_outcome = None
+        from agent.interrupt_compat import reopen_steer
+        reopen_steer(getattr(self, "agent", None))
         self._agent_running = self._interactive_turn = True
         self._sync_program_status()
         self._sync_program_resume()

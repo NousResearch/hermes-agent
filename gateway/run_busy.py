@@ -450,7 +450,12 @@ class GatewayBusySessionMixin:
     def _steer_running_agent(self, running_agent: Any, text: str) -> bool:
         """``running_agent.steer(text)`` plus fan-out to its active subagents (see
         :meth:`_steer_active_subagents`); True when the parent or any child queued it."""
+        from agent.interrupt_compat import is_steer_sealed
+        if is_steer_sealed(running_agent):
+            return False
         accepted = bool(running_agent.steer(text))
+        if not accepted and is_steer_sealed(running_agent):
+            return False
         return bool(self._steer_active_subagents(running_agent, text)) or accepted
 
     async def _session_has_compression_in_flight(self, session_key: str) -> bool:
@@ -1288,7 +1293,7 @@ class GatewayBusySessionMixin:
             logger.warning("Steer failed for session %s: %s", quick_key, exc)
             return t("gateway.steer.failed", error=exc)
         if not accepted:
-            return t("gateway.steer.rejected_empty")
+            return await _queue_fallback(t("gateway.steer.queued_no_agent"))
         self._fold_into_running_turn(running_agent, quick_key, event)
         # A pending clarify owns the turn: the agent is parked inside that tool, so no iteration
         # prep runs and the accepted steer cannot arrive until the prompt times out (#145161).

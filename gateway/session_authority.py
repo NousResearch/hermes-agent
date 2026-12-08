@@ -1303,6 +1303,8 @@ class SessionAuthority:
             clear = getattr(agent, 'clear_interrupt', None)
             if self.delivered_stops.pop(session_id, generation) != generation and clear is not None:
                 clear()
+            from agent.interrupt_compat import reopen_steer
+            reopen_steer(agent)
             if self.pending_stops.get(session_id) == generation:
                 del self.pending_stops[session_id]
                 from agent.interrupt_compat import request_hard_interrupt

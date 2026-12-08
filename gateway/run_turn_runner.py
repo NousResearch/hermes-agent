@@ -664,6 +664,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             agent.interim_assistant_callback = None
             agent.clarify_context_callback = None
             agent.thinking_progress = False
+        from agent.interrupt_compat import reopen_steer
+        reopen_steer(agent)
         ctx.agent_holder[0] = agent  # interrupt support
         if self._approval_owner is not None:
             authority, owner_id, generation = self._approval_owner

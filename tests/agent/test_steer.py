@@ -956,3 +956,153 @@ class TestLegacyHiddenPlaceholderWireSubstitution:
         wire = agent.client.chat.completions.create.call_args.kwargs["messages"]
         wire_assistants = [m for m in wire if m.get("role") == "assistant"]
         assert wire_assistants[0]["content"] == "visible text"
+
+
+class TestSteerTurnEndSeal:
+    def _loop_agent(self):
+        from unittest.mock import MagicMock, patch
+
+        with (
+            patch("tools.schemas.get_tool_definitions", return_value=[]),
+            patch("tools.schemas.check_toolset_requirements", return_value={}),
+            patch("agent.process_bootstrap.OpenAI"),
+        ):
+            agent = AIAgent(
+                api_key="test-key-1234567890",
+                base_url="https://openrouter.ai/api/v1",
+                quiet_mode=True,
+                skip_context_files=True,
+                skip_memory=True,
+            )
+        agent.client = MagicMock()
+        agent._cached_system_prompt = "You are helpful."
+        agent._use_prompt_caching = False
+        agent.tool_delay = 0
+        agent.compression_enabled = False
+        agent.save_trajectories = False
+        return agent
+
+    def test_drain_leftover_steer_seals_and_preserves_ticketed(self):
+        from agent.interrupt_compat import is_steer_sealed, reopen_steer
+
+        agent = _bare_agent()
+        assert agent.steer("ticketless") is True
+        assert agent.steer("queued", ticket="adm-1") is True
+        assert agent._drain_leftover_steer() == "ticketless"
+        assert is_steer_sealed(agent) is True
+        assert agent.steer("too late") is False
+        assert agent.steer("too late ticketed", ticket="adm-2") is False
+        assert agent.withdraw_steer("adm-1") is True
+        assert agent._pending_steer is None
+
+        reopen_steer(agent)
+        assert is_steer_sealed(agent) is False
+        assert agent.steer("next turn") is True
+        assert agent._drain_pending_steer() == "next turn"
+
+    def test_finalizer_post_drain_rejects_late_steer_and_reopens_next_turn(self):
+        from unittest.mock import patch
+
+        import agent.turn_finalizer as tf
+        from tests.agent.test_run_agent import _mock_response
+
+        agent = self._loop_agent()
+        late_results = []
+
+        def _mirror_probe(*args, **kwargs):
+            late_results.append((agent.steer("late during memory sync"), agent._pending_steer))
+
+        call_count = 0
+
+        def _create(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                return _mock_response(content="first reply", finish_reason="stop")
+            assert agent.steer("turn 2 steer") is True
+            return _mock_response(content="second reply", finish_reason="stop")
+
+        assert agent.client is not None
+        agent.client.chat.completions.create.side_effect = _create
+
+        with (
+            patch.object(agent, "_flush_messages_to_session_db"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+            patch.object(tf, "_mirror_turn_to_memory", side_effect=_mirror_probe),
+        ):
+            r1 = agent.run_conversation("first")
+            assert late_results == [(False, None)]
+            assert r1.get("pending_steer") is None
+            assert agent.steer("between turns") is False
+
+            r2 = agent.run_conversation("second")
+            assert r2.get("pending_steer") == "turn 2 steer"
+            assert agent.steer("after turn 2") is False
+
+    def test_early_return_attaches_leftover_and_exception_seals(self):
+        from unittest.mock import patch
+
+        import agent.conversation_loop as conv_loop
+
+        agent = self._loop_agent()
+
+        def _early_turn(*args, **kwargs):
+            assert agent.steer("before early return") is True
+            return {"final_response": "early", "messages": []}
+
+        with patch.object(conv_loop, "_run_conversation_turn", side_effect=_early_turn):
+            result = agent.run_conversation("hi")
+        assert result.get("pending_steer") == "before early return"
+        assert agent.steer("after early return") is False
+
+        with (
+            patch.object(conv_loop, "_run_conversation_turn", side_effect=RuntimeError("boom")),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            agent.run_conversation("hi again")
+        assert agent.steer("after crash") is False
+        assert agent._pending_steer is None
+
+    def test_concurrent_steer_and_drain_leftover_linearizes(self):
+        from agent.interrupt_compat import reopen_steer
+
+        agent = _bare_agent()
+        for i in range(50):
+            reopen_steer(agent)
+            barrier = threading.Barrier(2)
+            outcome = {}
+
+            def _steerer(idx=i):
+                barrier.wait()
+                outcome["accepted"] = agent.steer(f"msg-{idx}")
+
+            def _drainer():
+                barrier.wait()
+                outcome["drained"] = agent._drain_leftover_steer()
+
+            t1 = threading.Thread(target=_steerer)
+            t2 = threading.Thread(target=_drainer)
+            t1.start()
+            t2.start()
+            t1.join()
+            t2.join()
+
+            if outcome["accepted"]:
+                assert outcome["drained"] == f"msg-{i}"
+            else:
+                assert outcome["drained"] is None
+            assert agent._pending_steer is None
+
+    def test_compat_helpers_ignore_dynamic_mock_attributes(self):
+        from unittest.mock import MagicMock
+
+        from agent.interrupt_compat import is_steer_sealed, reopen_steer, seal_steer
+
+        mock = MagicMock()
+        assert is_steer_sealed(mock) is False
+        reopen_steer(mock)
+        seal_steer(mock)
+        assert is_steer_sealed(mock) is False
+        assert not mock.mock_calls

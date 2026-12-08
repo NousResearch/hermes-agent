@@ -1192,7 +1192,9 @@ def _ask_human(spec: _GateSpec, *, command: str, description: str,
             }
             if smart_denied:
                 data["smart_denied"] = True
-            data.update(_kind_field(kind, jobs))
+            data.update(_kind_field(kind, [{**job, "name": redact_approval_display(str(job.get("name") or "")),
+                                             "summary": redact_approval_display(str(job.get("summary") or ""))}
+                                            for job in jobs or ()]))
             decision = _await_gateway_decision(session_key, notify_cb, data, surface="gateway", identity=command)
             if decision.get("notify_failed"):
                 return _denied(spec.notify_failed, pattern_key=pattern_key,

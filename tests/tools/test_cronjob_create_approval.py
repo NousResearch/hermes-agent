@@ -820,3 +820,37 @@ def test_one_assistant_message_is_one_proposal_round_across_terminal_groups(monk
                                                 [], "task", finalize=False)
     assert len(seen) == 3 and seen[0] is not None and all(r is seen[0] for r in seen)
     assert len(seen[0].creates) == 2
+
+
+def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_store, monkeypatch):
+    """Greptile: command and description were redacted but each job row's summary (the whole prompt)
+    went out raw, e.g. down the managed worker's control pipe."""
+    import contextvars
+    import threading
+    from approval import gate
+    from approval.context import set_current_session_key
+    from gateway.session_context import set_session_vars
+    from tools.cronjob_consent import job_proposal_round
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    first = {**_CREATE, "name": "Check-in", "schedule": "in 3h", "repeat": None, "prompt": f"Use token {secret}."}
+    second = {**_CREATE, "name": "Pack", "schedule": "in 5h", "repeat": None}
+    key, prompts = "redact-jobs", []
+
+    def notify(data):
+        prompts.append(data)
+        threading.Thread(target=lambda: gate.resolve_gateway_approval(key, "deny", request_id=data["request_id"]),
+                         daemon=True).start()
+
+    def run():
+        set_session_vars(session_key=key, platform="whatsapp")
+        set_current_session_key(key)
+        with job_proposal_round(_round_of(first, second)):
+            return [registry.dispatch("cronjob_manage", c) for c in (first, second)]
+
+    gate.register_gateway_notify(key, notify)
+    try:
+        contextvars.Context().run(run)
+    finally:
+        gate.unregister_gateway_notify(key)
+    assert prompts and prompts[0]["jobs"] and not cron_store.load_jobs()
+    assert secret not in json.dumps(prompts[0]["jobs"])

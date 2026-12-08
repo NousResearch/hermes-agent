@@ -87,9 +87,11 @@ import { extractPreviewTargets } from '@/lib/preview-targets'
 import { markAssistantIdSpoken } from '@/lib/spoken-reply'
 import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
 import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
+import { $queuedPromptsBySession } from '@/store/composer-queue'
 import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
@@ -98,7 +100,7 @@ import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
 import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
-import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
+import { $connection, $currentModel, $sessions, resolveComposerSessionKey, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
 import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
@@ -1118,12 +1120,50 @@ interface ErrorActionContext {
   target: ComposerTarget
 }
 
-// Continue a cut-off reply: send "continue" through this chat's composer as if typed. When no
-// composer can take a submit right now, leave the word in the input for the user to send.
-function continueCutOffReply(target: ComposerTarget) {
-  if (!requestComposerSubmit('continue', { target })) {
-    requestComposerInsert('continue', { target })
+const ContinueReplyAction: FC<{ className: string; label: string; target: ComposerTarget }> = ({
+  className,
+  label,
+  target
+}) => {
+  const view = useSessionView()
+  const storedId = useStore(view.$storedId)
+  const runtimeId = useStore(view.$runtimeId)
+  const messageId = useAuiState(s => s.message.id)
+  const blocked = useAuiState(s => s.thread.isRunning || s.thread.isDisabled)
+  const queueKey = useStoreSelector($sessions, sessions => resolveComposerSessionKey(storedId, sessions) ?? runtimeId)
+  // A refused optimistic send can bring the same card back. Its queue entry must still lock it.
+  const submissionId = `continue:${queueKey ?? target}:${messageId}`
+  const queued = useStoreSelector($queuedPromptsBySession, queues =>
+    Boolean(queueKey && queues[queueKey]?.some(entry => entry.id === submissionId))
+  )
+  const lock = useRef(false)
+  const [submitted, setSubmitted] = useState(false)
+
+  const submit = () => {
+    if (lock.current || queued || blocked) {
+      return
+    }
+
+    lock.current = true
+    setSubmitted(true)
+    triggerHaptic('submit')
+
+    const release = () => {
+      lock.current = false
+      setSubmitted(false)
+    }
+
+    if (!requestComposerSubmit('continue', { target, submissionId, onQueuedOrRefused: release })) {
+      requestComposerInsert('continue', { target })
+      release()
+    }
   }
+
+  return (
+    <button className={className} disabled={submitted || queued || blocked} onClick={submit} type="button">
+      {label}
+    </button>
+  )
 }
 
 const textButton = (className: string, onClick: () => void, label: ReactNode) => (
@@ -1251,8 +1291,9 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
           copy.errorOpenHermesFolder
         )
       : null,
-  continue: ({ className, copy, target }) =>
-    textButton(className, () => continueCutOffReply(target), copy.errorContinue),
+  continue: ({ className, copy, target }) => (
+    <ContinueReplyAction className={className} label={copy.errorContinue} target={target} />
+  ),
   open_provider_settings: ({ className, copy, surface }) => {
     const url = providerSettingsUrl(surface)
 

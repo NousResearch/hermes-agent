@@ -93,6 +93,10 @@ interface SubmitDetail {
   /** `hidden` types the persisted user row so no bubble renders — the
    *  off-screen path for widget intents. Omit for normal visible sends. */
   displayKind?: 'hidden'
+  submissionId?: string
+  /** A queued or refused send releases the caller's local submission lock. */
+  onQueuedOrRefused?: () => void
+  claimed?: boolean
 }
 
 let activeTarget: ComposerTarget = 'main'
@@ -655,9 +659,14 @@ export const requestComposerSubmit = (
   text: string,
   {
     displayKind,
+    onQueuedOrRefused,
+    submissionId,
     surfaceId: requestedSurfaceId,
     target = 'active'
-  }: { displayKind?: 'hidden'; surfaceId?: null | string; target?: ComposerTarget | 'active' } = {}
+  }: Pick<SubmitDetail, 'displayKind' | 'onQueuedOrRefused' | 'submissionId'> & {
+    surfaceId?: null | string
+    target?: ComposerTarget | 'active'
+  } = {}
 ): boolean => {
   const trimmed = text.trim()
 
@@ -675,12 +684,20 @@ export const requestComposerSubmit = (
     return false
   }
 
-  dispatchNow<SubmitDetail>(SUBMIT_EVENT, {
+  const detail: SubmitDetail = {
     surfaceId,
     target: resolvedTarget,
     text: trimmed,
-    ...(displayKind ? { displayKind } : {})
-  })
+    ...(displayKind ? { displayKind } : {}),
+    ...(submissionId ? { submissionId } : {}),
+    ...(onQueuedOrRefused ? { onQueuedOrRefused } : {})
+  }
+
+  dispatchNow(SUBMIT_EVENT, detail)
+
+  if (!detail.claimed) {
+    onQueuedOrRefused?.()
+  }
 
   return true
 }

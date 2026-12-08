@@ -19,7 +19,12 @@ import {
 import { type ComposerDraftRetry, draftRetry } from '@/store/composer-draft-retry'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { journalOutgoingSend, type OutgoingSend } from '@/store/composer-outbox'
-import { enqueueQueuedPrompt, type QueuedPromptEntry, serverOwnsComposerQueue } from '@/store/composer-queue'
+import {
+  enqueueQueuedPrompt,
+  getQueuedPrompts,
+  type QueuedPromptEntry,
+  serverOwnsComposerQueue
+} from '@/store/composer-queue'
 import { hasConnectionRequest, skipConnectionRequest } from '@/store/connection-request'
 import { notify } from '@/store/notifications'
 import { isOnboardingChat } from '@/store/onboarding-session'
@@ -252,25 +257,41 @@ export function useComposerSubmit({
 
   useLayoutEffect(
     () =>
-      onComposerSubmitRequest(({ surfaceId: requestedSurfaceId, target, text, displayKind }) => {
+      onComposerSubmitRequest(detail => {
+        const { surfaceId: requestedSurfaceId, target, text, displayKind, submissionId, onQueuedOrRefused } = detail
+
         if (
+          !detail.claimed &&
           target === scope.target &&
           surfaceId !== null &&
           requestedSurfaceId === surfaceId &&
           paneVisible &&
           !refusesExternalSubmit(inputDisabled, backendTransition)
         ) {
+          detail.claimed = true
+
           const current = externalSubmitRef.current
           const queueKey = activeQueueSessionKeyRef.current
 
           // External requests contain only text; the unsent draft and its attachments stay in the composer.
-          const enqueue = (key: string | null = queueKey, id?: string) =>
-            void enqueueQueuedPrompt(key, {
-              text,
-              attachments: [],
-              ...(id ? { id } : {}),
-              ...(displayKind ? { displayKind } : {})
-            })
+          const enqueue = (key: string | null = queueKey, id = submissionId) => {
+            if (!submissionId || !getQueuedPrompts(key).some(entry => entry.id === submissionId)) {
+              enqueueQueuedPrompt(key, {
+                text,
+                attachments: [],
+                ...(id ? { id } : {}),
+                ...(displayKind ? { displayKind } : {})
+              })
+            }
+
+            onQueuedOrRefused?.()
+          }
+
+          if (submissionId && getQueuedPrompts(queueKey).some(entry => entry.id === submissionId)) {
+            onQueuedOrRefused?.()
+
+            return
+          }
 
           // The chat's reply is paused for its automatic continuation (store/paused-replies.ts), which may
           // already be running as a turn of its own. Like a typed message the request waits in the chat's
@@ -291,8 +312,8 @@ export function useComposerSubmit({
               text,
               [],
               displayKind,
-              undefined,
-              displayKind ? () => {} : (scope, id) => enqueue(scope ?? queueKey, id)
+              submissionId ? { submission_id: submissionId } : undefined,
+              displayKind ? (onQueuedOrRefused ?? (() => {})) : (scope, id) => enqueue(scope ?? queueKey, id)
             )
 
             return

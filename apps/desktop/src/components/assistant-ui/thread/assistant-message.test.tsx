@@ -13,6 +13,7 @@ import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/
 import { en } from '@/i18n/en'
 import type { ErrorCardCopy } from '@/i18n/types'
 import { $touchPointer } from '@/lib/touch-interaction'
+import { clearQueuedPrompts, enqueueQueuedPrompt } from '@/store/composer-queue'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { $activeSessionId } from '@/store/session'
 import { type SessionTileDelegate, setSessionTileDelegate } from '@/store/session-states'
@@ -71,6 +72,8 @@ afterEach(() => {
   requestFreshSession.mockClear()
   startManualProviderOAuth.mockClear()
   requestModelMenuToggle.mockReset().mockReturnValue(true)
+  requestComposerSubmit.mockReset().mockReturnValue(true)
+  requestComposerInsert.mockClear()
   $displayTimestamps.set(true)
   $touchPointer.set(false)
   vi.unstubAllGlobals()
@@ -502,19 +505,72 @@ describe('error card layout (Error System Overhaul)', () => {
     expect(screen.queryByRole('button', { name: en.assistant.thread.dismissError })).toBeNull()
   })
 
-  it('Continue sends "continue" through this chat\'s composer, or leaves it in the input', async () => {
+  it("disables Continue as soon as it submits through this chat's composer", async () => {
     const truncated = () => failedMessage({ code: 'truncated', layer: 'provider', provider: 'openai', retryable: true })
-    const view = render(<Harness assistant={truncated()} />)
-
-    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorContinue }))
-    expect(requestComposerSubmit).toHaveBeenCalledWith('continue', { target: 'main' })
-    expect(requestComposerInsert).not.toHaveBeenCalled()
-    view.unmount()
-
-    requestComposerSubmit.mockReturnValueOnce(false)
     render(<Harness assistant={truncated()} />)
-    fireEvent.click(await screen.findByRole('button', { name: en.assistant.thread.errorContinue }))
-    expect(requestComposerInsert).toHaveBeenCalledWith('continue', { target: 'main' })
+
+    const button = await screen.findByRole<HTMLButtonElement>('button', { name: en.assistant.thread.errorContinue })
+    fireEvent.click(button)
+    expect(button.disabled).toBe(true)
+    fireEvent.click(button)
+    expect(requestComposerSubmit).toHaveBeenCalledExactlyOnceWith(
+      'continue',
+      expect.objectContaining({ target: 'main' })
+    )
+    expect(requestComposerInsert).not.toHaveBeenCalled()
+  })
+
+  it.each(['draft only', 'refused', 'queued'] as const)('handles a Continue that is %s', async outcome => {
+    const runtimeId = 'continue-retry-session'
+    const assistant = failedMessage({ code: 'truncated', layer: 'provider', retryable: true })
+    const name = en.assistant.thread.errorContinue
+    $activeSessionId.set(runtimeId)
+
+    try {
+      if (outcome === 'draft only') {
+        requestComposerSubmit.mockReturnValueOnce(false)
+      }
+
+      const view = render(<Harness assistant={assistant} />)
+      const button = await screen.findByRole<HTMLButtonElement>('button', { name })
+      fireEvent.click(button)
+
+      if (outcome === 'draft only') {
+        expect(requestComposerInsert).toHaveBeenCalledWith('continue', { target: 'main' })
+      } else {
+        const options = requestComposerSubmit.mock.calls[0]?.[1] as {
+          onQueuedOrRefused: () => void
+          submissionId: string
+        }
+
+        act(() => {
+          if (outcome === 'queued') {
+            enqueueQueuedPrompt(runtimeId, { id: options.submissionId, text: 'continue', attachments: [] })
+          }
+
+          options.onQueuedOrRefused()
+        })
+      }
+
+      if (outcome === 'queued') {
+        // A refused optimistic message can briefly replace the original card before it comes back.
+        view.unmount()
+        render(<Harness assistant={assistant} />)
+        const restored = await screen.findByRole<HTMLButtonElement>('button', { name })
+        expect(restored.disabled).toBe(true)
+        fireEvent.click(restored)
+        expect(requestComposerSubmit).toHaveBeenCalledTimes(1)
+        act(() => clearQueuedPrompts(runtimeId))
+        expect(restored.disabled).toBe(false)
+      } else {
+        expect(button.disabled).toBe(false)
+        fireEvent.click(button)
+        expect(requestComposerSubmit).toHaveBeenCalledTimes(2)
+      }
+    } finally {
+      clearQueuedPrompts(runtimeId)
+      $activeSessionId.set(null)
+    }
   })
 
   it('names an out-of-credits turn on its card too: the banner may be off screen', async () => {

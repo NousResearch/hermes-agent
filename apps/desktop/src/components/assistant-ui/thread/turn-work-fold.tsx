@@ -76,7 +76,12 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
     boundaryCut = boundary >= 0 ? rows[boundary]!.lastWorkIndex : -1
   }
 
-  if (boundary < 0 || !rows.some(row => row.tools > 0)) {
+  // A bubble of work after the answer bubble (a late thought or call) folds whole.
+  const isLateWork = (row: TurnWorkRow, index: number) => answer >= 0 && index > answer && row.lastWorkIndex >= 0
+
+  // Late work is foldable even when nothing came before the answer (a text-only
+  // answer followed by the turn's first call in a bubble of its own).
+  if ((boundary < 0 && !rows.some(isLateWork)) || !rows.some(row => row.tools > 0)) {
     return null
   }
 
@@ -86,8 +91,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   let durationS: number | undefined
 
   rows.forEach((row, index) => {
-    // A bubble of work after the answer bubble (a late thought or call) folds whole.
-    const lateWork = answer >= 0 && index > answer && row.lastWorkIndex >= 0
+    const lateWork = isLateWork(row, index)
 
     cutoffs[row.id] = index < boundary || lateWork ? ALL_PARTS : index === boundary ? boundaryCut : -1
 

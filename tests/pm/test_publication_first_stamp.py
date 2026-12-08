@@ -170,3 +170,93 @@ def test_concurrent_config_creation_during_publication_preserves_peer_file(tmp_p
     assert doc["telemetry"] == {"shared_metrics": {"prompted": True}}
     assert "_config_version" not in doc
     assert "browser" not in doc
+
+
+def test_publish_does_not_overwrite_peer_created_after_journal_write(tmp_path, monkeypatch):
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import paths, publication
+    from pm.environments import install_state_dir
+    from pm.publication import PluginSelection, SelectionChanged
+
+    home = tmp_path / "home"
+    home.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+
+    peer_bytes = b"_config_version: 50\nonboarding:\n  run: true\n"
+    real_write = publication.durable_write_bytes
+
+    def _race_after_journal(path, data):
+        real_write(path, data)
+        if path.name == "publication.json":
+            (home / "config.yaml").write_bytes(peer_bytes)
+
+    monkeypatch.setattr(publication, "durable_write_bytes", _race_after_journal)
+
+    with runtime_lock(repo):
+        change = PluginSelection({
+            "home": str(home),
+            "enabled": ["google"],
+            "disabled": [],
+            "created_config": {"_config_version": _latest_version()},
+        })
+        with pytest.raises(SelectionChanged):
+            change.publish(repo)
+
+    assert (home / "config.yaml").read_bytes() == peer_bytes
+    assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+def test_plugin_selection_without_created_config_refuses_fresh_creation(tmp_path, monkeypatch):
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import paths
+    from pm.publication import PluginSelection, SelectionChanged
+
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".env").write_text("AGENT_BROWSER_ENGINE=lightpanda\n", encoding="utf-8")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+
+    with runtime_lock(repo), pytest.raises(SelectionChanged):
+        PluginSelection({"home": str(home), "enabled": ["google"], "disabled": []}).publish(repo)
+
+    assert not (home / "config.yaml").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_publish_refuses_dangling_symlink_without_writing_journal_or_target(tmp_path, monkeypatch):
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import paths
+    from pm.environments import install_state_dir
+    from pm.publication import PluginSelection
+
+    home = tmp_path / "home"
+    home.mkdir()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = outside / "config.yaml"
+    link = home / "config.yaml"
+    link.symlink_to(target)
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+
+    with runtime_lock(repo):
+        change = PluginSelection({
+            "home": str(home),
+            "enabled": ["google"],
+            "disabled": [],
+            "created_config": {"_config_version": _latest_version()},
+        })
+        with pytest.raises(ValueError, match="dangling symlink"):
+            change.publish(repo)
+
+    assert link.is_symlink()
+    assert not target.exists()
+    assert not (install_state_dir(repo) / "publication.json").exists()

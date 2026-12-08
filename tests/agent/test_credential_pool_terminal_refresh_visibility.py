@@ -190,6 +190,7 @@ def test_terminal_manual_codex_refresh_quarantines_same_refresh_token_alias(tmp_
     [
         (401, {"error": {"code": "refresh_token_expired", "message": "Your refresh token has expired."}}, True),
         (401, {"error": {"code": "refresh_token_invalidated", "message": "Your refresh token was revoked."}}, True),
+        (401, {"error": {"code": "invalid_refresh_token", "message": "Invalid refresh token."}}, True),
         (401, {"error": {"type": "invalid_request_error", "message": "Unauthorized."}}, True),
         (400, {"code": "refresh_token_expired"}, True),
         (403, {"error": {"type": "invalid_request_error", "message": "Forbidden."}}, False),

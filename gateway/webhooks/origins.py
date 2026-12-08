@@ -33,8 +33,10 @@ def origin_event(adapter, route_config, route_name, profile, payload, delivery_i
     adapter._delivery_info_created[source.chat_id] = now
     adapter._delivery_info_order.append((now, source.chat_id))
     adapter._prune_delivery_info(now)
-    return MessageEvent(text='', message_type=MessageType.TEXT, source=source, raw_message=payload,
+    event = MessageEvent(text='', message_type=MessageType.TEXT, source=source, raw_message=payload,
         message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC))
+    event.set_webhook_delivery_platforms(route_config.get('deliver', 'log'))
+    return event
 
 
 def _identity(authority, principal, request_id, native):

@@ -5756,6 +5756,7 @@
     "statusStack.stop",
     "statusStack.subagent",
     "statusStack.subagents",
+    "statusStack.tasksRunning",
     "statusStack.todos",
     "tips.close",
     "tips.items.artifacts.text",

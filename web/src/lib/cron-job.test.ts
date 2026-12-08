@@ -221,6 +221,66 @@ describe("cronNextRunOverdueMs", () => {
     expect(cronNextRunOverdueMs({ next_run_at: "2026-09-17T13:34:18+04:00", enabled: false }, now)).toBeNull();
     expect(cronNextRunOverdueMs({ next_run_at: "not-a-date", enabled: true }, now)).toBeNull();
   });
+
+  it("suppresses overdue only when a live execution matches next_run_at in UTC (#165767)", () => {
+    const overdueSlot = "2026-09-17T13:34:18+04:00";
+    const expected = now - Date.parse(overdueSlot);
+    expect(
+      cronNextRunOverdueMs(
+        {
+          next_run_at: overdueSlot,
+          enabled: true,
+          state: "scheduled",
+          live_execution: { status: "running", scheduled_instant: "2026-09-17T09:34:18Z" },
+        },
+        now,
+      ),
+    ).toBeNull();
+    expect(
+      cronNextRunOverdueMs(
+        {
+          next_run_at: overdueSlot,
+          enabled: true,
+          state: "scheduled",
+          live_execution: { status: "running", scheduled_instant: "2026-09-17T08:34:18Z" },
+        },
+        now,
+      ),
+    ).toBe(expected);
+    expect(
+      cronNextRunOverdueMs(
+        {
+          next_run_at: overdueSlot,
+          enabled: true,
+          state: "scheduled",
+          live_execution: { status: "running", scheduled_instant: null },
+        },
+        now,
+      ),
+    ).toBe(expected);
+    expect(
+      cronNextRunOverdueMs(
+        {
+          next_run_at: overdueSlot,
+          enabled: true,
+          state: "scheduled",
+          live_execution: { status: "running", scheduled_instant: "2026-09-17T09:34:18" },
+        },
+        now,
+      ),
+    ).toBe(expected);
+    expect(
+      cronNextRunOverdueMs(
+        {
+          next_run_at: overdueSlot,
+          enabled: true,
+          state: "scheduled",
+          live_execution: { status: "completed", scheduled_instant: "2026-09-17T09:34:18Z" },
+        },
+        now,
+      ),
+    ).toBe(expected);
+  });
 });
 
 describe("cronSchedulerStaleAgeS", () => {

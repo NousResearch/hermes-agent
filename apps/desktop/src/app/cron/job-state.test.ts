@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { CronJob } from '@/hermes'
 import { $shellChoice } from '@/store/shell-variant'
 
-import { jobTitle, truncateText } from './job-state'
+import { jobTitle, nextRunOverdueMs, truncateText } from './job-state'
 
 describe('truncateText', () => {
   // Grapheme clusters, not code points: the same shapes profile-glyph.test.tsx pins for the
@@ -35,5 +35,72 @@ describe('jobTitle', () => {
     $shellChoice.set(enabled)
 
     expect(jobTitle({ id: '' } as CronJob)).toBe(noun)
+  })
+})
+
+describe('nextRunOverdueMs', () => {
+  const now = Date.parse('2026-09-17T20:35:00+04:00')
+  const overdueSlot = '2026-09-17T13:34:18+04:00'
+  const expectedOverdue = now - Date.parse(overdueSlot)
+
+  it('suppresses overdue when a live execution matches next_run_at in UTC', () => {
+    expect(
+      nextRunOverdueMs(
+        {
+          enabled: true,
+          live_execution: { scheduled_instant: '2026-09-17T09:34:18+00:00', status: 'running' },
+          next_run_at: overdueSlot,
+          state: 'scheduled'
+        },
+        now
+      )
+    ).toBeNull()
+  })
+
+  it('keeps overdue for an earlier recurring slot, manual fire, naive timestamp, or non-live status', () => {
+    expect(
+      nextRunOverdueMs(
+        {
+          enabled: true,
+          live_execution: { scheduled_instant: '2026-09-17T08:34:18+00:00', status: 'running' },
+          next_run_at: overdueSlot,
+          state: 'scheduled'
+        },
+        now
+      )
+    ).toBe(expectedOverdue)
+    expect(
+      nextRunOverdueMs(
+        {
+          enabled: true,
+          live_execution: { scheduled_instant: null, status: 'running' },
+          next_run_at: overdueSlot,
+          state: 'scheduled'
+        },
+        now
+      )
+    ).toBe(expectedOverdue)
+    expect(
+      nextRunOverdueMs(
+        {
+          enabled: true,
+          live_execution: { scheduled_instant: '2026-09-17T09:34:18', status: 'running' },
+          next_run_at: overdueSlot,
+          state: 'scheduled'
+        },
+        now
+      )
+    ).toBe(expectedOverdue)
+    expect(
+      nextRunOverdueMs(
+        {
+          enabled: true,
+          live_execution: { scheduled_instant: '2026-09-17T09:34:18+00:00', status: 'completed' },
+          next_run_at: overdueSlot,
+          state: 'scheduled'
+        },
+        now
+      )
+    ).toBe(expectedOverdue)
   })
 })

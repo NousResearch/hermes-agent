@@ -1224,7 +1224,7 @@ compression:
   enabled: true
   threshold: 0.50
 ```
-Uses your main provider and main model. Override per-task (e.g. `auxiliary.compression.provider: openrouter` + `model: google/gemini-2.5-flash`) if you want compression on a cheaper model than your main chat model.
+Uses your main provider and main model. Override per-task (e.g. `auxiliary.compression.provider: openrouter` + `model: google/gemini-3.5-flash-lite`) if you want compression on a cheaper model than your main chat model.
 
 **Force a specific provider** (OAuth or API-key based):
 ```yaml
@@ -1798,7 +1798,7 @@ auxiliary:
   # Image analysis (vision_analyze tool + browser screenshots)
   vision:
     provider: "auto"           # "auto", "openrouter", "nous", "codex", "main", etc.
-    model: ""                  # e.g. "openai/gpt-4o", "google/gemini-2.5-flash"
+    model: ""                  # e.g. "openai/gpt-4o", "google/gemini-3.5-flash-lite"
     base_url: ""               # Custom OpenAI-compatible endpoint (overrides provider)
     api_key: ""                # API key for base_url (OPENAI_API_KEY fallback: OpenAI hosts only)
     timeout: 120               # seconds — LLM API call timeout; vision payloads need generous timeout
@@ -1834,7 +1834,7 @@ auxiliary:
     #   - provider: nous
     #     model: deepseek/deepseek-chat
     #   - provider: openrouter
-    #     model: google/gemini-2.5-flash
+    #     model: google/gemini-3.5-flash-lite
     #     base_url: ""
     #     api_key: ""
     # max_concurrency: 2       # Optional: cap simultaneous compression LLM calls so
@@ -1903,7 +1903,7 @@ auxiliary:
       - provider: nous
         model: deepseek/deepseek-chat
       - provider: openrouter
-        model: google/gemini-2.5-flash
+        model: google/gemini-3.5-flash-lite
 ```
 
 When the primary auxiliary provider (`openrouter` / `openai/gpt-4o-mini`) returns a rate-limit, connection timeout, or payment-required error, Hermes walks the `fallback_chain` in order. It skips entries whose provider matches the already-failed provider, and tries each remaining entry until one succeeds or the chain is exhausted. If all fallbacks fail, Hermes falls back to the main agent model as a final safety net.
@@ -2034,7 +2034,7 @@ auxiliary:
 auxiliary:
   vision:
     provider: "openrouter"
-    model: "openai/gpt-4o"      # or "google/gemini-2.5-flash", etc.
+    model: "openai/gpt-4o"      # or "google/gemini-3.5-flash-lite", etc.
 ```
 
 **Using Codex OAuth** (ChatGPT Pro/Plus account — no API key needed):

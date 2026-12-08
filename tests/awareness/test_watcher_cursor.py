@@ -54,25 +54,6 @@ def test_a_backlog_arrives_over_ticks_with_nothing_skipped(monkeypatch, max_page
     assert read_cursor("gmail") == "130"
 
 
-def _slack_feed(total: int, page_size: int = 10):
-    """Slack search, newest first: messages with ts 1..total; new ones can arrive and read ones can
-    be deleted meanwhile."""
-    state: dict = {"total": total, "deleted": set()}
-
-    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
-        assert request.tool == "SLACK_SEARCH_MESSAGES"
-        page = int(request.arguments.get("page") or 1)
-        newest_first = [n for n in range(state["total"], 0, -1) if n not in state["deleted"]]
-        rows = newest_first[(page - 1) * page_size:page * page_size]
-        pages = -(-len(newest_first) // page_size)
-        return {"response": {"data": {"messages": {
-            "matches": [{"ts": f"{n}.000100", "channel": {"id": "D1", "name": "dm", "is_im": True}, "user": "U9",
-                         "username": "dana", "text": f"msg {n}", "type": "message"} for n in rows],
-            "paging": {"page": page, "pages": pages}}}}}
-
-    return read, state
-
-
 def _calendar_feed(total: int, page_size: int = 10):
     """Calendar events list: ``total`` updated events in pages; returns the queries it saw."""
     queries: list[dict] = []
@@ -95,20 +76,18 @@ def _calendar_feed(total: int, page_size: int = 10):
 def test_a_slack_backlog_bigger_than_a_tick_resumes_and_skips_nothing(monkeypatch):
     from awareness.queue import commit_tick
 
-    read, state = _slack_feed(70)
+    read, state, ts = _dated_slack_feed(70)
     monkeypatch.setattr(pull, "connector_read", read)
     monkeypatch.setattr(pull, "_MAX_PAGES", 2)
     account = WatchAccount.parse("slack")
     commit_tick("slack", [], "0")
     pull.run_watch_tick(account)
     state["total"] = 75  # five new messages arrive while the backlog is read
-    pull.run_watch_tick(account)
-    state["deleted"] |= {70, 69, 68}  # and three it already read are deleted, shifting later pages up
     for _ in range(8):
         pull.run_watch_tick(account)
-    seen = sorted(int(float(c.item_id.split(":")[1])) for c in list_changes(None, limit=1000))
-    assert seen == list(range(1, 76))
-    assert float(read_cursor("slack")) == 75.0001
+    seen = {round((float(c.item_id.split(":")[1]) - ts(0)) / ts.step) for c in list_changes(None, limit=1000)}
+    assert seen == set(range(1, 76))
+    assert float(read_cursor("slack")) == ts(75)
 
 
 def test_a_calendar_backlog_resumes_with_its_own_query_and_ends_at_its_start(monkeypatch):
@@ -128,3 +107,59 @@ def test_a_calendar_backlog_resumes_with_its_own_query_and_ends_at_its_start(mon
     assert sorted(int(c.item_id.split(":")[0][1:]) for c in list_changes(None, limit=1000)) == list(range(45))
     assert {q["timeMin"] for q in queries} == {start.isoformat(timespec="seconds")}  # one query, resumed
     assert read_cursor("googlecalendar") == start.isoformat(timespec="seconds")  # the backlog's own start
+
+
+class _Stamps:
+    """Message ``n``'s Slack ts: one every six hours from 1 Dec 2026, so a backlog spans days."""
+
+    step = 6 * 3600
+
+    def __init__(self) -> None:
+        from datetime import UTC, datetime
+
+        self.base = datetime(2026, 12, 1, tzinfo=UTC).timestamp()
+
+    def __call__(self, n: int) -> float:
+        return self.base + n * self.step
+
+
+def _dated_slack_feed(total: int, page_size: int = 10):
+    """Slack search, newest first, over messages 1..total honouring the ``before:<date>`` modifier;
+    new messages can arrive (``state["total"]``) and read ones be deleted between ticks."""
+    from datetime import UTC, datetime
+
+    ts = _Stamps()
+    state: dict = {"deleted": set(), "queries": [], "total": total}
+
+    def read(request: ReadRequest, *, connect_mcp: bool = False) -> dict:
+        query = str(request.arguments["query"])
+        state["queries"].append(query)
+        before = query.partition("before:")[2]
+        limit = datetime.fromisoformat(before).replace(tzinfo=UTC).timestamp() if before else float("inf")
+        page = int(request.arguments.get("page") or 1)
+        rows = [n for n in range(state["total"], 0, -1) if n not in state["deleted"] and ts(n) < limit]
+        shown = rows[(page - 1) * page_size:page * page_size]
+        return {"response": {"data": {"messages": {
+            "matches": [{"ts": f"{ts(n):.6f}", "channel": {"id": "D1", "is_im": True}, "user": "U9",
+                         "text": f"msg {n}"} for n in shown],
+            "paging": {"page": page, "pages": -(-len(rows) // page_size)}}}}}
+
+    return read, state, ts
+
+
+def test_a_slack_backlog_survives_more_than_a_page_of_deletions_between_ticks(monkeypatch):
+    from awareness.queue import commit_tick
+
+    read, state, ts = _dated_slack_feed(200)
+    monkeypatch.setattr(pull, "connector_read", read)
+    monkeypatch.setattr(pull, "_MAX_PAGES", 3)
+    account = WatchAccount.parse("slack")
+    commit_tick("slack", [], "0")
+    pull.run_watch_tick(account)  # reads 200..171
+    state["deleted"] |= set(range(200, 140, -1))  # 60 deletions, already-read ones among them
+    for _ in range(12):
+        pull.run_watch_tick(account)
+    seen = {round((float(c.item_id.split(":")[1]) - ts(0)) / ts.step) for c in list_changes(None, limit=1000)}
+    assert set(range(1, 141)) | set(range(171, 201)) <= seen  # read before the deletions, or still there  # every message that still exists, or was read
+    assert any("before:" in q for q in state["queries"])  # resumed by timestamp, not by page offset
+    assert float(read_cursor("slack")) == ts(200)

@@ -64,9 +64,10 @@ push answers 404 and Hermes keeps pulling, with nothing to set up. A pushed chan
 turn by itself: it waits for triage and the wake limits like any other.
 
 A tick reads at most 5 pages and 50 message details. A bigger backlog arrives over the next ticks
-without skipping anything: Gmail moves its cursor to the last change it fully queued, and Calendar
-and Slack continue at the next page of the same query (saved after the items are queued), moving
-the cursor only when the backlog is finished.
+without skipping anything: Gmail moves its cursor to the last change it fully queued, Calendar
+continues at the next page of the same query, and Slack continues from the oldest message it read
+(a `before:` date anchor, so messages deleted meanwhile cannot shift an unread one past it). The
+position is saved after the items are queued, and the cursor moves only when the backlog is done.
 
 A tick reads the app's change feed with the same read-only gate as
 [`hermes connectors call`](../../reference/cli-commands.md#hermes-connectors-call):

@@ -12,7 +12,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any, Mapping, Optional
 
 from awareness.consent import WatchAccount
@@ -292,6 +292,11 @@ class _Backlog:
     page: str
     values: dict[str, Optional[str]]
     high: Optional[str] = None
+    # A search feed with a date modifier resumes from ``low``, the oldest stamp it read, not from
+    # ``page``; ``stalled`` marks a tick whose whole budget went to the anchor day's newer messages,
+    # after which the next tick continues by page within that day.
+    low: Optional[str] = None
+    stalled: bool = False
 
     @classmethod
     def load(cls, account: str) -> Optional[_Backlog]:
@@ -299,10 +304,28 @@ class _Backlog:
         if stored is None:
             return None
         raw = json.loads(stored[0])
-        return cls(page=str(raw["page"]), values=dict(raw["values"]), high=raw.get("high"))
+        return cls(page=str(raw["page"]), values=dict(raw["values"]), high=raw.get("high"), low=raw.get("low"),
+                   stalled=bool(raw.get("stalled")))
 
     def save(self, account: str) -> None:
-        write_state(resume_key(account), json.dumps({"page": self.page, "values": self.values, "high": self.high}))
+        write_state(resume_key(account), json.dumps({"page": self.page, "values": self.values, "high": self.high,
+                                                     "low": self.low, "stalled": self.stalled}))
+
+
+def _anchored(definition: WatcherDefinition, backlog: Optional[_Backlog],
+              values: dict[str, Optional[str]]) -> tuple[dict[str, Optional[str]], Optional[str]]:
+    """The query values and first page of this tick. A resumed search backlog asks only for messages
+    before the day after its oldest read one (``before:`` is exclusive and day-grained, so two days
+    keep the anchor day whatever the workspace's time zone) and starts at page 1: deleting messages
+    it already read cannot move an unread one past it. Messages of the anchor day it already read
+    come again and are deduplicated."""
+    if backlog is None:
+        return values, None
+    if not (definition.before_modifier and backlog.low):
+        return values, backlog.page
+    day = datetime.fromtimestamp(_as_number(backlog.low), UTC).date() + timedelta(days=2)
+    anchored = {**values, "query": f"{definition.search_query} before:{day.isoformat()}"}
+    return anchored, backlog.page if backlog.stalled else None
 
 
 def _resumable(definition: WatcherDefinition) -> bool:
@@ -319,6 +342,11 @@ def _resume_page(definition: WatcherDefinition, next_page: str) -> str:
     return next_page
 
 
+def _lowest(stamps: list[Optional[str]]) -> Optional[str]:
+    present = [s for s in stamps if s]
+    return min(present, key=_as_number) if present else None
+
+
 def _highest(stamps: list[Optional[str]]) -> Optional[str]:
     present = [s for s in stamps if s]
     return max(present, key=_as_number) if present else None
@@ -333,17 +361,18 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     cursor = read_cursor(account.key)
     backlog = _Backlog.load(account.key) if cursor is not None else None
     values: dict[str, Optional[str]] = backlog.values if backlog else {
-        "cursor": cursor, "now": tick_start,
+        "cursor": cursor, "now": tick_start, "query": definition.search_query or None,
         "horizon": (started + timedelta(days=definition.window_days)).isoformat(timespec="seconds"),
     }
+    query_values, first_page = _anchored(definition, backlog, values)
     start_response: Any = None
     if cursor is None and definition.start_cursor is not None:
         start_response = reader.read(definition.start_cursor, values)
     if cursor is None and definition.bootstrap is not None:
         listing = _fetch(reader, definition.bootstrap, definition.bootstrap_items, definition, values, scoped=False)
     else:
-        listing = _fetch(reader, definition.feed, definition.items, definition, values, scoped=True,
-                         page=backlog.page if backlog else None)
+        listing = _fetch(reader, definition.feed, definition.items, definition, query_values, scoped=True,
+                         page=first_page)
     items, handled = _with_details(reader, definition, account.key, listing.items, values)
     complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
@@ -366,8 +395,11 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         if backlog and high and definition.cursor_from is CursorFrom.max_item:
             new_cursor = _highest([new_cursor, high])
     elif listing.next_page and handled == len(listing.items) and _resumable(definition):
-        new_cursor, resume = cursor, _Backlog(page=_resume_page(definition, listing.next_page),
-                                              values=dict(values), high=high)
+        low = _lowest([backlog.low if backlog else None, *(str(i.get("_stamp") or "") for i in listing.items)])
+        # No older message this tick: the anchor day alone filled the budget; continue it by page.
+        stalled = bool(backlog and backlog.low and low == backlog.low)
+        page = _resume_page(definition, listing.next_page)
+        new_cursor, resume = cursor, _Backlog(page=page, values=dict(values), high=high, low=low, stalled=stalled)
     else:
         new_cursor = _partial_cursor(definition, listing.items, handled, cursor)
     check_run()

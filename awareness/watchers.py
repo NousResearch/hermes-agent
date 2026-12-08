@@ -66,6 +66,11 @@ class WatcherDefinition:
     # Authentication-Results authserv-ids written by the provider's own receiving servers: only their
     # verdict is kept (a sender can put any Authentication-Results header in their own mail).
     trusted_authserv: tuple[str, ...] = ()
+    # A search feed (``{query}`` in the feed args): its query, and whether it takes Slack's
+    # ``before:<date>`` modifier, which lets a newest-first backlog resume from the oldest message it
+    # read (a timestamp) instead of a page number that deletions shift.
+    search_query: str = ""
+    before_modifier: bool = False
 
 
 _GMAIL_ID = (("id",), ("messageId",), ("message_id",))
@@ -122,8 +127,9 @@ DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({
     "slack": WatcherDefinition(
         app="slack",
         # "to:me" is Slack search's DMs-and-mentions view; the filter keeps only those two kinds.
-        feed=Call("SLACK_SEARCH_MESSAGES", {"query": "to:me", "sort": "timestamp", "sort_dir": "desc",
+        feed=Call("SLACK_SEARCH_MESSAGES", {"query": "{query}", "sort": "timestamp", "sort_dir": "desc",
                                             "count": 50}),
+        search_query="to:me", before_modifier=True,
         items=("messages", "matches", "*"),
         page_arg="page", page_counter=("messages", "paging"), item_stamp=("ts",), newest_first=True,
         cursor_from=CursorFrom.max_item, cursor_path=("ts",),

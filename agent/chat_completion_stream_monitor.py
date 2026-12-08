@@ -9,9 +9,11 @@ import contextlib
 import logging
 import time
 from types import SimpleNamespace
+from typing import Any
 from urllib.parse import urlsplit
 
 from agent import chat_completion_wait_notice as wn
+from agent.acp_openai_bridge import ACPCompletionStream
 from agent.process_transport import is_local_server
 from agent.proxy_bypass import is_loopback_host
 from agent.sleep_clock import SleepWatch
@@ -34,6 +36,84 @@ class StreamingWaitMonitor:
     _lifetime = StreamLifetime(0.0)  # opt-in agent.stream_max_lifetime; real clock set when the monitor starts
     _lifetime_kill = None  # (attempt id, elapsed s) of the latest cap kill
     _released_attempt = 0  # the attempt the worker's except path last caught (it let go of it)
+
+    _attempt_acp_stream: ACPCompletionStream | None = None
+    _acp_activity_shown = False
+
+    def _is_acp_activity(self, chunk: Any) -> bool:
+        return self._attempt_acp_stream is not None and getattr(chunk, "hermes_acp_activity", None) is True
+
+    def _consume_progress(self, chunk: Any, is_progress: bool) -> bool:
+        if self._is_acp_activity(chunk):
+            if not self._acp_activity_shown:
+                self._acp_activity_shown = True
+                self.agent._emit_wait_notice("⚙ Model is processing")
+            return True  # Not content, reasoning, usage, or first-token delivery.
+        self._clear_acp_activity()
+        return is_progress
+
+    def _clear_acp_activity(self) -> None:
+        if self._acp_activity_shown:
+            self._acp_activity_shown = False
+            self.agent._call_callback("thinking_callback", "", origin="acp_activity")
+
+
+    def _cancel_current_stream_attempt(self, reason: str) -> None:
+        with self.stream_attempt_lock:
+            current = int(self.stream_attempt_state["current"])
+            if current:
+                self.stream_attempt_state["cancelled"].add(current)
+            stream = self._attempt_acp_stream
+        if stream is not None:
+            stream.abort()
+        if current:
+            logging.getLogger("agent.chat_completion_helpers").debug("Marked stream attempt %s cancelled: %s", current, reason)
+
+
+    def _reabort_if_cancelled(self, response: Any) -> None:
+        """Interrupt/stale abort that raced ``create()``: the one-shot pool sweep ran while
+        the connect/TLS window held no socket yet (``tcp_force_closed=0``), so nothing stopped
+        the request once it came up and the serve kept generating into a dropped consumer
+        (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
+        never a cross-thread close) so the worker unwinds as after a stale kill."""
+        with self.stream_attempt_lock:
+            current = int(self.stream_attempt_state["current"])
+            cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]
+        if not cancelled:
+            return
+        self._shutdown_stale_attempt_socket(response)
+        if self._attempt_request_client is not None:
+            # Kind-aware: the anthropic_messages wire (incl. anthropic-compatible custom endpoints)
+            # runs on a request-local Anthropic client with its own slot sweep.
+            abort = (self.agent._abort_request_anthropic_client if self.agent.api_mode == "anthropic_messages"
+                     else self.agent._abort_request_openai_client)
+            abort(self._attempt_request_client, reason="cancelled_attempt_late_connect")
+
+
+    def _register_acp_stream(self, raw_stream: Any, attempt_id: int) -> None:
+        if isinstance(raw_stream, ACPCompletionStream):
+            # Stop can win during create(). Only publish the exact wire's
+            # signal-only handle, never close Relay or the cached ACP client here.
+            with self.stream_attempt_lock:
+                state = self.stream_attempt_state
+                active = (attempt_id == state["current"] and attempt_id not in state["cancelled"]
+                          and not self._request_cancelled["value"] and not self.agent._interrupt_requested)
+                if active:
+                    self._attempt_acp_stream = raw_stream
+            if not active:
+                raw_stream.abort()
+
+
+    def _close_half_read_stream(self, stream: Any, reason: str) -> None:
+        # A half-read SSE response stays checked out of the httpx pool and the finally
+        # would cache the client WITH the leaked connection: close on the owner first.
+        try:
+            stream.close()
+        except Exception:
+            # Still checked out: poison the slot so the finally really closes the pool.
+            if self._attempt_request_client is not None:
+                self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
+
 
     def _claims_liveness(self) -> bool:
         since = self._liveness_withheld_at

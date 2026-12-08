@@ -44,6 +44,7 @@ from agent.acp_openai_bridge import (
 )
 from agent.file_safety import (
     get_nt_namespace_error, get_read_block_error, get_write_denied_error, is_write_approval_required)
+from agent.memory_provider import spawn_context_thread
 from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
 
@@ -241,6 +242,13 @@ def _render_message_content(content: Any) -> str:
                  or (isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].strip())]
         return "\n".join(parts).strip()
     return str(content).strip()
+
+
+def _foreign_session_update(message: dict[str, Any], session_id: Any) -> bool:
+    if message.get("method") != "session/update":
+        return False
+    params = message.get("params")
+    return not isinstance(params, dict) or params.get("sessionId") != session_id
 
 
 def _ensure_path_within_cwd(path_text: str, cwd: str, *, verb: str) -> Path:
@@ -545,9 +553,9 @@ class ACPClient:
             finally:
                 inbox.put(None)
 
-        stdout_pump = threading.Thread(target=_pump_stdout, daemon=True)
-        stderr_pump = threading.Thread(
-            target=_pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), daemon=True)
+        stdout_pump = spawn_context_thread(_pump_stdout, name="acp-stdout-reader")
+        stderr_pump = spawn_context_thread(
+            _pump, args=(proc.stderr, lambda line: stderr_tail.append(line.rstrip("\n"))), name="acp-stderr-reader")
         request_ids = iter(range(1, 1 << 62))
         # One budget for the WHOLE session (initialize + session/new + any prompt), not per
         # request: a hung CLI must not get 2x the caller's timeout on the foreground /model path.
@@ -586,10 +594,8 @@ class ACPClient:
                 if msg is None:
                     stdout_closed = True
                     break
-                if prompting and msg.get("method") == "session/update":
-                    update_params = msg.get("params")
-                    if not isinstance(update_params, dict) or update_params.get("sessionId") != params.get("sessionId"):
-                        continue
+                if prompting and _foreign_session_update(msg, params.get("sessionId")):
+                    continue
                 text_index = len(text_parts or ()) if prompting else 0
                 reasoning_index = len(reasoning_parts or ()) if prompting else 0
                 handled = self._handle_server_message(
@@ -597,11 +603,8 @@ class ACPClient:
                     reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
                 )
                 if stream is not None and prompting:
-                    if stream.live:
-                        stream.emit(text="".join((text_parts or [])[text_index:]),
-                                    reasoning="".join((reasoning_parts or [])[reasoning_index:]))
-                    elif len(text_parts or ()) > text_index or len(reasoning_parts or ()) > reasoning_index:
-                        stream.note_activity()
+                    stream.forward_update("".join((text_parts or [])[text_index:]),
+                                          "".join((reasoning_parts or [])[reasoning_index:]))
                 if handled or msg.get("id") != request_id:
                     continue
                 if "error" in msg:

@@ -2641,8 +2641,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.managed_stream_holder = {"stream": None}
         # Per-attempt: single-writer token, request-local client, raw HTTP response (chat wire).
         self._writer_token = self._attempt_request_client = self._attempt_stream_response = None
-        self._attempt_acp_stream = None
-        self._acp_activity_shown = False
         # The route ``api_kwargs`` was assembled for; a retry must not replay it on another one.
         self._request_route = self._live_route()
 
@@ -2690,11 +2688,6 @@ class _StreamingCall(StreamingWaitMonitor):
             except Exception:
                 logger.debug("Managed provider stream cleanup failed", exc_info=True)
 
-    def _clear_acp_activity(self) -> None:
-        if self._acp_activity_shown:
-            self._acp_activity_shown = False
-            self.agent._call_callback("thinking_callback", "", origin="acp_activity")
-
     def _start_stream_attempt(self) -> int:
         with self.stream_attempt_lock:
             self.stream_attempt_state["current"] += 1
@@ -2704,17 +2697,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
         self.result["partial_tool_names"] = []
         return attempt_id
-
-    def _cancel_current_stream_attempt(self, reason: str) -> None:
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            if current:
-                self.stream_attempt_state["cancelled"].add(current)
-            stream = self._attempt_acp_stream
-        if stream is not None:
-            stream.abort()
-        if current:
-            logger.debug("Marked stream attempt %s cancelled: %s", current, reason)
 
     def _stream_attempt_is_active(self, stream_attempt_id: int) -> bool:
         with self.stream_attempt_lock:
@@ -2789,6 +2771,8 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _take_chunk(self, diag, chunk, llamacpp: bool) -> bool:
         """Count a real chunk; a llama-server prompt-progress chunk (True) is liveness, no first token."""
+        if self._is_acp_activity(chunk):
+            return True
         progress = prompt_progress(chunk) if llamacpp else None
         if progress is None:
             self._count_chunk(diag, chunk)
@@ -2876,19 +2860,7 @@ class _StreamingCall(StreamingWaitMonitor):
         return api_timed_open(self.agent, request_client.chat.completions.create, **stream_kwargs)
 
     def _chat_stream_created(self, raw_stream: Any, attempt_id: int) -> None:
-        from agent.acp_openai_bridge import ACPCompletionStream
-
-        if isinstance(raw_stream, ACPCompletionStream):
-            # Stop can win during create(). Only publish the exact wire's
-            # signal-only handle, never close Relay or the cached ACP client here.
-            with self.stream_attempt_lock:
-                state = self.stream_attempt_state
-                active = (attempt_id == state["current"] and attempt_id not in state["cancelled"]
-                          and not self._request_cancelled["value"] and not self.agent._interrupt_requested)
-                if active:
-                    self._attempt_acp_stream = raw_stream
-            if not active:
-                raw_stream.abort()
+        self._register_acp_stream(raw_stream, attempt_id)
         response = self._attempt_stream_response = getattr(raw_stream, "response", None)
         self.agent._capture_rate_limits(response)
         self.agent._capture_credits(response)
@@ -2897,25 +2869,6 @@ class _StreamingCall(StreamingWaitMonitor):
         self.agent._check_openrouter_cache_status(response)
         self._writer_token = claim_stream_writer(self.agent)
         self._reabort_if_cancelled(response)
-
-    def _reabort_if_cancelled(self, response: Any) -> None:
-        """Interrupt/stale abort that raced ``create()``: the one-shot pool sweep ran while
-        the connect/TLS window held no socket yet (``tcp_force_closed=0``), so nothing stopped
-        the request once it came up and the serve kept generating into a dropped consumer
-        (#98974). Response headers prove the socket exists now — shut it down (shutdown-only,
-        never a cross-thread close) so the worker unwinds as after a stale kill."""
-        with self.stream_attempt_lock:
-            current = int(self.stream_attempt_state["current"])
-            cancelled = self._request_cancelled["value"] or current in self.stream_attempt_state["cancelled"]
-        if not cancelled:
-            return
-        self._shutdown_stale_attempt_socket(response)
-        if self._attempt_request_client is not None:
-            # Kind-aware: the anthropic_messages wire (incl. anthropic-compatible custom endpoints)
-            # runs on a request-local Anthropic client with its own slot sweep.
-            abort = (self.agent._abort_request_anthropic_client if self.agent.api_mode == "anthropic_messages"
-                     else self.agent._abort_request_openai_client)
-            abort(self._attempt_request_client, reason="cancelled_attempt_late_connect")
 
     def _accept_chat_chunk(self, stream_attempt_id: int, chunk: Any) -> bool:
         with contextlib.suppress(Exception):
@@ -3012,32 +2965,15 @@ class _StreamingCall(StreamingWaitMonitor):
             # Hermes interrupts the managed stream; Relay alone closes the provider stream.
             self.clients.set_stream_handle(stream)
 
-        def _close_half_read_stream(reason: str) -> None:
-            # A half-read SSE response stays checked out of the httpx pool and the finally
-            # would cache the client WITH the leaked connection: close on the owner first.
-            try:
-                stream.close()
-            except Exception:
-                # Still checked out: poison the slot so the finally really closes the pool.
-                if self._attempt_request_client is not None:
-                    self.agent._abort_request_openai_client(self._attempt_request_client, reason=reason)
-
         for chunk in _iter_provider_stream_chunks(stream, response=lambda: self._attempt_stream_response):
-            acp_activity = self._attempt_acp_stream is not None and getattr(chunk, "hermes_acp_activity", None) is True
-            is_progress = not acp_activity and self._take_chunk(_diag, chunk, llamacpp)
+            is_progress = self._take_chunk(_diag, chunk, llamacpp)
             if self.agent._interrupt_requested:
-                _close_half_read_stream("interrupt_stream_close_failed")
+                self._close_half_read_stream(stream, "interrupt_stream_close_failed")
                 break
             if not self._stream_attempt_is_active(stream_attempt_id):
                 self._discard_stale_stream_chunk(stream_attempt_id, chunk)
                 continue
-            if acp_activity:
-                if not self._acp_activity_shown:
-                    self._acp_activity_shown = True
-                    self.agent._emit_wait_notice("⚙ Model is processing")
-                continue  # Not content, reasoning, usage, or first-token delivery.
-            self._clear_acp_activity()
-            if is_progress:
+            if self._consume_progress(chunk, is_progress):
                 continue
             model_name, response_id, upstream_provider = self._chunk_identity(
                 _diag, chunk, model_name, response_id, upstream_provider)
@@ -3140,7 +3076,7 @@ class _StreamingCall(StreamingWaitMonitor):
                         self.result["partial_tool_names"].append(name)
 
         if runaway:
-            _close_half_read_stream("runaway_stream_close_failed")
+            self._close_half_read_stream(stream, "runaway_stream_close_failed")
             self._log_runaway_cut(runaway)
         tool_calls.materialize()
         self._close_managed_stream()

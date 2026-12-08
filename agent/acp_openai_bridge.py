@@ -293,11 +293,17 @@ class ACPCompletionStream:
             message.reasoning = message.reasoning_content = self._reasoning.remainder(message.reasoning_content)
             for chunk in completion_to_stream_chunks(completion):
                 self._events.put(chunk)
-        except BaseException as exc:
+        except BaseException as exc:  # health: allow BLE001 -- Reraise the worker failure in the stream consumer.
             self._events.put(exc)
         finally:
             ACTIVE_ACP_STREAM.reset(token)
             self._events.put(_CLOSED)
+
+    def forward_update(self, text: str, reasoning: str) -> None:
+        if self.live:
+            self.emit(text=text, reasoning=reasoning)
+        elif text or reasoning:
+            self.note_activity()
 
     def emit(self, *, text: str, reasoning: str) -> None:
         visible = self._text.feed(text) if text else None

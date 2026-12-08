@@ -41,8 +41,10 @@ permissions: {}
 
 # Cancel only a superseded run of the same pull request. Push-to-main and scheduled runs
 # get a unique group per run, so they are never cancelled or replaced by another run.
+# The canaries call runs in its own group: it must not cancel (or be cancelled by) the
+# PR's own scan.
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('codeql-pr-{0}', github.event.pull_request.number) || format('codeql-run-{0}', github.run_id) }}
+  group: ${{ github.event_name == 'pull_request' && format('codeql-pr-{0}-{1}', github.event.pull_request.number, inputs.canaries) || format('codeql-run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

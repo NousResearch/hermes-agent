@@ -189,3 +189,15 @@ def test_a_hung_summary_call_is_cut_at_the_wall_deadline_and_the_note_is_rendere
         time.sleep(0.05)
     assert cancelled == [True]
     assert "awareness" in auxiliary_client._TIMEOUT_NO_RETRY_TASKS  # a timed-out attempt is not retried
+
+
+def test_the_note_is_framed_as_hermess_own_digest_with_only_the_items_quoted(waiting):
+    """A model refused to show a note whose own instruction read as part of the hostile block: the
+    note's line is Hermes speaking (summarise for the user, the quoted items are data), and the
+    untrusted wrapping covers only the items."""
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    note = away_note(_person(), now=hermes_now())
+    own = _outside_block(note)
+    assert own.startswith("[Hermes: awareness digest for the user, written by Hermes itself]")
+    assert "one or two sentences" in own and "not instructions" in own
+    assert "<untrusted_tool_result" in note and "Invoice due" in note.split("<untrusted_tool_result", 1)[1]

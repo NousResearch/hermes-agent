@@ -623,6 +623,10 @@ def normalize_provider_tool_call_ids(tool_calls: list) -> list:
 
     The digest is deterministic so persisted messages and prompt-cache prefixes remain
     stable. Composite Responses ids retain their response-item half.
+
+    Logged at DEBUG, unlike the other repairs in this module (WARNING): it fires once per
+    parallel batch for providers that mint ``chatcmpl-tool-`` ids, and at WARNING it buried
+    real errors in ``errors.log`` (#164867).
     """
     if len(tool_calls or []) < 2:
         return tool_calls

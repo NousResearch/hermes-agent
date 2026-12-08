@@ -593,6 +593,8 @@ declare global {
       // resolved by Electron independently of the connected backend (#66899).
       // Created on demand; returns the normalized absolute path.
       desktopPluginsRoot?: () => Promise<string>
+      /** Webapp-only defaults returned by the serving host, after resolving its plugin root. */
+      desktopPluginPackageEnabledByDefault?: (packageName: string) => boolean
       /** Refresh unified packages' desktop halves and return the touched paths. */
       reconcileDesktopPlugins?: () => Promise<string[]>
       /** The same refresh, also naming each package whose desktop half it refused and why. */

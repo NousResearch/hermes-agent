@@ -82,6 +82,20 @@ def test_webapp_serves_a_standalone_plugins_install_origin(webapp, hermes_root):
     assert json.loads(read.json()["text"]) == origin
 
 
+def test_webapp_desktop_defaults_come_from_the_hosts_root_config(webapp, hermes_root):
+    path = "/api/desktop-plugins/root"
+    assert webapp.get(path).json()["defaultEnabledPackages"] == []
+
+    (hermes_root / "config.yaml").write_text(
+        "webapp:\n  default_desktop_plugins: [notes, 3, clock]\n", encoding="utf-8"
+    )
+    (hermes_root / "profiles" / "work" / "config.yaml").write_text(
+        "webapp:\n  default_desktop_plugins: [profile-only]\n", encoding="utf-8"
+    )
+
+    assert webapp.get(path).json()["defaultEnabledPackages"] == ["notes", "clock"]
+
+
 def test_webapp_reads_nothing_but_plugin_entries_and_markers(webapp, hermes_root):
     folder = _install(hermes_root, "notes", "export default {}")
     (folder / "secrets.txt").write_text("token", encoding="utf-8")

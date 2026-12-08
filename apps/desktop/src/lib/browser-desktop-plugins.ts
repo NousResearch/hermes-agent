@@ -11,6 +11,7 @@ type DesktopPreviewWatchBridge = Pick<
 type DesktopPluginsBridge = Pick<
   Window['hermesDesktop'],
   | 'desktopPluginsRoot'
+  | 'desktopPluginPackageEnabledByDefault'
   | 'getPluginWsUrl'
   | 'readDir'
   | 'readFileText'
@@ -37,6 +38,7 @@ export function createBrowserDesktopPluginsBridge({
   previews
 }: BrowserDesktopPluginsOptions): DesktopPluginsBridge {
   let root: null | string = null
+  let defaultEnabledPackages = new Set<string>()
 
   const get = <T>(route: string, path: string) =>
     api<T>({ path: `/api/desktop-plugins/${route}?${new URLSearchParams({ path })}` })
@@ -70,10 +72,13 @@ export function createBrowserDesktopPluginsBridge({
 
   return {
     desktopPluginsRoot: async () => {
-      root = (await api<{ root: string }>({ path: '/api/desktop-plugins/root' })).root
+      const host = await api<{ root: string; defaultEnabledPackages?: string[] }>({ path: '/api/desktop-plugins/root' })
+      root = host.root
+      defaultEnabledPackages = new Set(host.defaultEnabledPackages)
 
       return root
     },
+    desktopPluginPackageEnabledByDefault: packageName => defaultEnabledPackages.has(packageName),
     getPluginWsUrl: createBrowserPluginWsUrl({ api }),
     ...(previews
       ? {

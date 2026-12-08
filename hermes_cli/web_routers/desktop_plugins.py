@@ -22,6 +22,8 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
+from hermes_cli.config import load_config_readonly
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.desktop_plugin_halves import (
     INSTALL_ORIGIN,
     PACKAGE_MARKER,
@@ -29,6 +31,7 @@ from hermes_cli.desktop_plugin_halves import (
     reconcile_desktop_halves_report,
 )
 from hermes_cli.desktop_plugin_install import DESKTOP_PLUGINS_DIR, desktop_plugins_root
+from hermes_cli.web_server_profiles import _hermes_home_scope
 from hermes_constants import get_default_hermes_root
 
 router = APIRouter()
@@ -103,18 +106,26 @@ def _read(raw: str) -> dict:
     return {"byteSize": st.st_size, "path": str(target), "text": text, "truncated": False}
 
 
-def _root_reconciled() -> str:
+def _root_reconciled() -> dict:
     """The root, after copying unified packages' desktop halves into it: what Electron's
     ``desktopPluginsRoot`` does before every scan. On a host native Desktop only reaches over SSH,
     nothing else ever makes that copy."""
     root = desktop_plugins_root()
-    reconcile_desktop_halves(get_default_hermes_root(), root)
-    return str(root)
+    home = get_default_hermes_root()
+    reconcile_desktop_halves(home, root)
+    try:
+        with _hermes_home_scope(home):
+            webapp = load_config_readonly().get("webapp")
+    except ConfigBackendUnavailable:
+        webapp = None
+    defaults = webapp.get("default_desktop_plugins") if isinstance(webapp, dict) else None
+    names = [name for name in defaults if isinstance(name, str) and name] if isinstance(defaults, list) else []
+    return {"root": str(root), "defaultEnabledPackages": names}
 
 
 @router.get("/api/desktop-plugins/root")
 async def desktop_plugins_root_route() -> dict:
-    return {"root": await asyncio.to_thread(_root_reconciled)}
+    return await asyncio.to_thread(_root_reconciled)
 
 
 @router.post("/api/desktop-plugins/reconcile")

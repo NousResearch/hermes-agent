@@ -27,7 +27,7 @@ from typing import Any
 # Keying on exact bytes avoids stale reads on coarse-mtime filesystems (CI run 39146191939)
 # while skipping UTF-8 decode + DotEnv.parse() on repeated reads (profile list, secret_scope, etc.).
 _RAW_CACHE: OrderedDict[tuple[str, bool, bool], tuple[bytes, tuple[tuple[str, str | None], ...]]] = OrderedDict()
-_RAW_CACHE_LOCK = threading.Lock()
+_RAW_CACHE_LOCK = threading.RLock()
 _RAW_CACHE_MAX = 64
 _RAW_CACHE_GENERATION = 0
 

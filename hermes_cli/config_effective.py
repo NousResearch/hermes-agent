@@ -34,9 +34,31 @@ from hermes_constants import get_default_hermes_root, get_hermes_home
 # path -> raw user mapping from the last successful parse in this process; served (through the
 # normal pipeline) when the file is later found mid-edit as broken YAML.
 _LAST_GOOD_USER_RAW: dict[str, dict[str, Any]] = {}
-# path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping);
-# see utils.file_signature.
+# path -> (*user_signature, *managed_signature, effective, env_snapshot, root_is_mapping, plain);
+# see utils.file_signature. ``plain``: see _is_plain_tree.
 _EFFECTIVE_CACHE: dict[str, tuple[Any, ...]] = {}
+# Leaf types copy.deepcopy returns as they are.
+_ATOMS = frozenset({str, int, float, bool, type(None), bytes})
+
+
+def _is_plain_tree(value: Any, seen: set[int]) -> bool:
+    """True when *value* is only dicts and lists over atoms and no dict or list is reachable
+    twice: the trees :func:`_copy_plain_tree` copies as ``copy.deepcopy`` does (keys are shared)."""
+    if (type(value) is not dict and type(value) is not list) or id(value) in seen:
+        return False
+    seen.add(id(value))
+    for v in (value.values() if type(value) is dict else value):
+        if type(v) not in _ATOMS and not _is_plain_tree(v, seen):
+            return False
+    return True
+
+
+def _copy_plain_tree(value: Any) -> Any:
+    """``copy.deepcopy`` of a dict or list :func:`_is_plain_tree` accepted, without its memo and
+    per-leaf dispatch: every cache hit pays this copy, several times per gateway turn."""
+    if type(value) is dict:
+        return {k: v if type(v) in _ATOMS else _copy_plain_tree(v) for k, v in value.items()}
+    return [v if type(v) in _ATOMS else _copy_plain_tree(v) for v in value]
 
 
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
@@ -94,8 +116,8 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
                     loaded = read_config_doc(config_path)
                     if loaded is not None and not isinstance(loaded, dict):
                         raise TypeError("config.yaml root is not a mapping")
-                    _EFFECTIVE_CACHE[path_key] = (*cached[:n + 2], True)
-                return copy.deepcopy(cached[n])
+                    _EFFECTIVE_CACHE[path_key] = (*cached[:n + 2], True, cached[n + 3])
+                return _copy_plain_tree(cached[n]) if cached[n + 3] else copy.deepcopy(cached[n])
 
         raw: dict[str, Any] = {}
         recovered = False
@@ -140,9 +162,9 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         # A recovered result is never cached under the corrupt file's signature: a later
         # ``fail_closed`` caller must still see the parse error, not a cache hit.
         if cache_sig is not None and not recovered:
-            _EFFECTIVE_CACHE[path_key] = (
-                *cache_sig, copy.deepcopy(effective), env_snapshot, root_is_mapping,
-            )
+            plain = _is_plain_tree(effective, set())
+            kept = _copy_plain_tree(effective) if plain else copy.deepcopy(effective)
+            _EFFECTIVE_CACHE[path_key] = (*cache_sig, kept, env_snapshot, root_is_mapping, plain)
         else:
             _EFFECTIVE_CACHE.pop(path_key, None)
         return effective

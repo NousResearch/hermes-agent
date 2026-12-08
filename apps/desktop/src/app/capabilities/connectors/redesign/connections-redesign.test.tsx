@@ -12,6 +12,7 @@ import { previewInterfaceMode } from '@/store/interface-mode'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
+import { $accountOperations, type AccountOperation } from '../data/account-operations'
 import { type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
@@ -617,6 +618,91 @@ describe('ConnectionSheet', () => {
     expect(screen.getByText('Starts off')).toBeTruthy()
     expect(screen.getAllByText('Starts on').length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+  })
+})
+
+function shopifyOperation(
+  state: 'failed' | 'pending',
+  { connectUrl = null, detail = '' }: { connectUrl?: null | string; detail?: string } = {}
+): AccountOperation {
+  return {
+    connectors: ['shopify'],
+    deadlineAt: Date.now() / 1000 + 600,
+    opId: 'op_shop',
+    request: { reconnect: false },
+    scope: 'default',
+    seq: 2,
+    settled: false,
+    settledBy: null,
+    targets: [
+      {
+        action: 'connect',
+        connectUrl,
+        connectionId: '',
+        detail,
+        discoveryError: null,
+        instructions: null,
+        kind: 'connector',
+        name: 'shopify',
+        requiredEnv: [],
+        state,
+        tools: []
+      }
+    ]
+  }
+}
+
+describe('ConnectionSheet sign-in that could not start', () => {
+  const SHOPIFY = hostedCard('Shopify', 'shopify')
+
+  afterEach(() => {
+    $accountOperations.set({})
+  })
+
+  function renderShopify(operation: AccountOperation, overrides: Partial<ConnectionSheetProps> = {}) {
+    $accountOperations.set({ [operation.opId]: operation })
+
+    return renderSheet({ card: SHOPIFY, hosted: hostedView({ listSlugs: new Set(['shopify']) }), ...overrides })
+  }
+
+  it('shows the failure and its reason at once, with no waiting state and no reopen link', () => {
+    const onRetry = vi.fn()
+    const onGiveUp = vi.fn()
+    const operation = shopifyOperation('failed', { detail: 'Shop domain is required' })
+    renderShopify(operation, { onGiveUp, onRetry })
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('Shop domain is required')).toBeTruthy()
+    expect(screen.queryByText('Waiting for Shopify…')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reopen sign-in page' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledWith(operation)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel connection' }))
+    expect(onGiveUp).toHaveBeenCalledWith('op_shop')
+  })
+
+  it('says the sign-in did not finish when the vendor gave no reason', () => {
+    renderShopify(shopifyOperation('failed'))
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The sign-in did not finish.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('offers reopen only once a pending sign-in has a link to reopen', () => {
+    const open = vi.fn(async () => undefined)
+    window.hermesDesktop = { ...window.hermesDesktop, openExternal: open } as typeof window.hermesDesktop
+
+    renderShopify(shopifyOperation('pending'))
+    expect(screen.getByText('Waiting for Shopify…')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reopen sign-in page' })).toBeNull()
+    cleanup()
+
+    renderShopify(shopifyOperation('pending', { connectUrl: 'https://vendor.test/oauth' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen sign-in page' }))
+    expect(open).toHaveBeenCalledWith('https://vendor.test/oauth')
   })
 })
 

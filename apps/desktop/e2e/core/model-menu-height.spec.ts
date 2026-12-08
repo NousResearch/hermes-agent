@@ -4,25 +4,40 @@ import { type Browser, chromium, expect, type Page, test } from '@playwright/tes
 import { createServer, type ViteDevServer } from 'vite'
 
 /**
- * The composer model menu uses the height the window actually has.
+ * The composer's model menu scrolls its list only once the menu has used the height it is allowed.
  *
- * Real Chromium against the real `ModelPill` + `ModelCatalogMenu` fixture
- * (`src/test/model-menu-height.fixture.tsx`), no gateway. The list used to be
- * capped at `30dvh`, so a tall window showed a third of its height in rows and
- * left the rest empty; the contract here is that the list takes the space left
- * after the search/filter row and the footer, and that the chrome stays put
- * while the list scrolls.
+ * The menu's content is capped to the room Radix measures above the composer. The list inside it
+ * used to carry its own, smaller cap (30% of the window), so on a tall window the list scrolled
+ * while most of the allowed height stayed empty. The contract, in both shells:
  *
- * Both shells are exercised because the classic menu and the Portal picker
- * share the catalog but not their CSS.
+ *  - a list that overflows means the menu is at its allowed height;
+ *  - only the list scrolls: the search row and the footer rows stay where they are;
+ *  - the menu stays inside the window, above its trigger, at every window size and UI scale;
+ *  - a catalog that fits is not stretched.
+ *
+ * Real Chromium against the real `ModelPill` + `ModelCatalogMenu`
+ * (`src/test/model-menu-height.fixture.tsx`), no gateway: the geometry is read off the painted layout.
  */
 
 const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
+
 const SHELLS = ['classic', 'portal'] as const
+type Shell = (typeof SHELLS)[number]
+
+/** Enough rows to overflow every window below, in either shell. */
+const LONG_CATALOG = { models: 50, providers: 2 }
+const SHORT_CATALOG = { models: 6, providers: 1 }
+
+const WINDOWS = [
+  { height: 1872, name: 'a tall window', width: 1056 },
+  { height: 982, name: 'a laptop window', width: 1512 },
+  { height: 620, name: 'a short window', width: 900 },
+  { height: 420, name: 'a very short window', width: 900 }
+]
 
 let server: ViteDevServer
 let browser: Browser
-let baseUrl: string
+let url: string
 
 test.beforeAll(async () => {
   server = await createServer({
@@ -34,16 +49,16 @@ test.beforeAll(async () => {
       {
         name: 'model-menu-height-fixture',
         configureServer(vite) {
-          vite.middlewares.use('/model-menu-height-test', async (request, response, next) => {
+          vite.middlewares.use('/model-menu-height-test', async (_request, response, next) => {
             try {
               response.setHeader('Content-Type', 'text/html')
               response.end(
                 await vite.transformIndexHtml(
-                  request.url || '/model-menu-height-test',
+                  '/model-menu-height-test',
                   `<!doctype html>
-<html lang="en" style="height:100%">
+<html lang="en" data-hermes-desktop-host="browser" style="height:100%">
 <head><meta name="viewport" content="width=device-width, initial-scale=1"></head>
-<body style="margin:0;min-height:100%"><div id="root"></div>
+<body style="margin:0;height:100%;overflow:hidden"><div id="root" style="height:100%"></div>
 <script type="module" src="/src/test/model-menu-height.fixture.tsx"></script></body></html>`
                 )
               )
@@ -56,7 +71,7 @@ test.beforeAll(async () => {
     ]
   })
   await server.listen()
-  baseUrl = `${server.resolvedUrls!.local[0]}model-menu-height-test`
+  url = `${server.resolvedUrls!.local[0]}model-menu-height-test`
   browser = await chromium.launch({ executablePath: process.env.HERMES_E2E_CHROMIUM || undefined })
 })
 
@@ -65,215 +80,164 @@ test.afterAll(async () => {
   await server?.close()
 })
 
-interface MenuMetrics {
-  /** Space between the viewport top and the trigger, less Radix's 8px side offset. */
-  available: number
-  chrome: number
-  contentBottom: number
-  contentH: number
-  contentTop: number
-  listClientH: number
-  listH: number
-  listScrollH: number
-  rows: number
-  searchTop: number
-  visibleRows: number
-  viewportH: number
+const CONTENT = '[data-slot="dropdown-menu-content"]'
+const LIST = '[data-slot="model-catalog-menu"]'
+const SEARCH = '[data-slot="dropdown-menu-search"]'
+/** The menu's last child is its pinned footer, whatever rows it holds. */
+const FOOTER = `${CONTENT} > :last-child`
+/** Every selectable row in the list, whichever row kind the catalog renders. */
+const ROWS = `${LIST} [role="menuitem"], ${LIST} [role="menuitemradio"]`
+
+async function openMenu(
+  page: Page,
+  shell: Shell,
+  catalog: { models: number; providers: number },
+  scalePercent = 100
+): Promise<void> {
+  await page.goto(`${url}?shell=${shell}&providers=${catalog.providers}&models=${catalog.models}`)
+  await expect(page.getByTestId('model-pill')).toBeVisible()
+
+  await page.evaluate(async percent => {
+    ;(window as unknown as { setTestZoom: (percent: number) => void }).setTestZoom(percent)
+    await new Promise<void>(resolve => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    })
+  }, scalePercent)
+
+  await page.getByTestId('model-pill').click()
+  await expect(page.locator(LIST)).toBeVisible()
+  await expect(page.locator(FOOTER)).toBeVisible()
 }
 
-async function openMenu(page: Page, shell: (typeof SHELLS)[number], rows: number): Promise<void> {
-  await page.goto(`${baseUrl}?shell=${shell}&rows=${rows}`)
-  await page.waitForSelector('[data-testid="model-pill"]')
-  await page.click('[data-testid="model-pill"]')
-  await page.waitForSelector('[data-slot="model-catalog-menu"]')
-  await page.waitForFunction(() => (document.querySelector('[data-slot="model-catalog-menu"]')?.clientHeight ?? 0) > 0)
-  // Radix positions the content and publishes its available height only after
-  // its first measurement; read the geometry after that, not mid-placement.
-  await page.waitForFunction(() => {
-    const content = document.querySelector('[data-slot="dropdown-menu-content"]')
+/** The menu's own layout, in CSS pixels (unaffected by the web app's UI scale). */
+interface MenuLayout {
+  /** The content is itself a scroll container; it must have nothing to scroll. */
+  contentOverflow: number
+  height: number
+  listOverflow: number
+  maxHeight: number
+}
 
-    return Boolean(
-      content && getComputedStyle(content).getPropertyValue('--radix-dropdown-menu-content-available-height').trim()
-    )
-  })
-  await page.evaluate(
-    () =>
-      new Promise<void>(resolve => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      })
+function readLayout(page: Page): Promise<MenuLayout> {
+  return page.evaluate(
+    ([contentSelector, listSelector]) => {
+      const content = document.querySelector<HTMLElement>(contentSelector!)!
+      const list = document.querySelector<HTMLElement>(listSelector!)!
+
+      return {
+        contentOverflow: content.scrollHeight - content.clientHeight,
+        height: content.offsetHeight,
+        listOverflow: list.scrollHeight - list.clientHeight,
+        maxHeight: Number.parseFloat(getComputedStyle(content).maxHeight)
+      }
+    },
+    [CONTENT, LIST]
   )
 }
 
-async function readMenu(page: Page): Promise<MenuMetrics> {
-  return page.evaluate(() => {
-    const trigger = document.querySelector('[data-testid="model-pill"]')
-    const content = document.querySelector('[data-slot="dropdown-menu-content"]')
-    const list = document.querySelector('[data-slot="model-catalog-menu"]')
+/** The search row and the last footer row are painted inside the menu, and the menu inside the
+ *  window above its trigger. Boxes are in screen pixels, so this holds at any UI scale. */
+async function expectChromeInPlace(page: Page): Promise<void> {
+  const viewport = page.viewportSize()!
+  const content = (await page.locator(CONTENT).boundingBox())!
+  const trigger = (await page.getByTestId('model-pill').boundingBox())!
+  const search = (await page.locator(`${CONTENT} ${SEARCH}`).boundingBox())!
+  const footer = (await page.locator(FOOTER).boundingBox())!
 
-    if (!trigger || !content || !list) {
-      throw new Error('model menu did not render')
-    }
+  expect(content.y, 'menu top is inside the window').toBeGreaterThanOrEqual(-1)
+  expect(content.x, 'menu left is inside the window').toBeGreaterThanOrEqual(-1)
+  expect(content.x + content.width, 'menu right is inside the window').toBeLessThanOrEqual(viewport.width + 1)
+  expect(content.y + content.height, 'menu sits above its trigger').toBeLessThanOrEqual(trigger.y + 1)
 
-    const listEl = list as HTMLElement
-    const contentBox = content.getBoundingClientRect()
-    const listBox = listEl.getBoundingClientRect()
-    const triggerBox = trigger.getBoundingClientRect()
-    const chrome = [...content.children]
-      .filter(child => child !== list)
-      .reduce((total, child) => total + child.getBoundingClientRect().height, 0)
-    const rowEls = [
-      ...list.querySelectorAll('[role="menuitem"],[role="menuitemradio"],[data-slot="dropdown-menu-sub-trigger"]')
-    ]
-    const visibleRows = rowEls.filter(row => {
-      const box = row.getBoundingClientRect()
-
-      return box.top >= listBox.top - 0.5 && box.bottom <= listBox.bottom + 0.5
-    }).length
-    const search = content.querySelector('[data-slot="dropdown-menu-search"], [data-slot="model-picker-filter-bar"]')
-
-    return {
-      available: triggerBox.top - 8,
-      chrome,
-      contentBottom: contentBox.bottom,
-      contentH: contentBox.height,
-      contentTop: contentBox.top,
-      listClientH: listEl.clientHeight,
-      listH: listBox.height,
-      listScrollH: listEl.scrollHeight,
-      rows: rowEls.length,
-      searchTop: search ? search.getBoundingClientRect().top : -1,
-      visibleRows,
-      viewportH: window.innerHeight
-    }
-  })
+  expect(search.y, 'search row is inside the menu').toBeGreaterThanOrEqual(content.y - 1)
+  expect(footer.y + footer.height, 'footer is inside the menu').toBeLessThanOrEqual(content.y + content.height + 1)
 }
 
-function expectFillsAvailable(metrics: MenuMetrics): void {
-  const flexibleSpace = metrics.available - metrics.chrome
+/** Radix places the menu a frame or two after it mounts, so the opening read retries until the
+ *  placement has settled; a layout that never satisfies the contract still fails. */
+const SETTLE = { timeout: 5000 }
 
-  if (metrics.listScrollH > metrics.listH + 1) {
-    expect(metrics.listH).toBeGreaterThanOrEqual(flexibleSpace * 0.85)
-  } else {
-    // The catalog fits: the menu is content-height, not stretched.
-    expect(metrics.listH).toBeCloseTo(metrics.listScrollH, 0)
-  }
+async function expectListScrollsAlone(page: Page): Promise<void> {
+  await expect(async () => {
+    const layout = await readLayout(page)
 
-  expect(metrics.visibleRows).toBeGreaterThan(10)
+    expect(layout.listOverflow, 'the catalog is longer than the list can show').toBeGreaterThan(1)
+    expect(layout.height, 'a scrolling list means the menu is at its allowed height').toBeGreaterThanOrEqual(
+      layout.maxHeight - 1
+    )
+    expect(layout.contentOverflow, 'the menu itself has nothing to scroll').toBeLessThanOrEqual(1)
+    await expectChromeInPlace(page)
+
+    // Independent of the menu's own max-height: it must reach most of the room above the trigger.
+    const content = (await page.locator(CONTENT).boundingBox())!
+    const trigger = (await page.getByTestId('model-pill').boundingBox())!
+    const list = (await page.locator(LIST).boundingBox())!
+
+    expect(content.height, 'the menu uses most of the room above its trigger').toBeGreaterThanOrEqual(trigger.y * 0.8)
+    expect(list.height, 'the list keeps room for rows').toBeGreaterThanOrEqual(60)
+  }).toPass(SETTLE)
+
+  const searchBefore = (await page.locator(`${CONTENT} ${SEARCH}`).boundingBox())!
+
+  await page.locator(LIST).evaluate(list => {
+    list.scrollTop = list.scrollHeight
+  })
+
+  const list = (await page.locator(LIST).boundingBox())!
+  const lastModel = (await page.locator(ROWS).last().boundingBox())!
+  const searchAfter = (await page.locator(`${CONTENT} ${SEARCH}`).boundingBox())!
+
+  expect(lastModel.y + lastModel.height, 'the last model is reachable').toBeLessThanOrEqual(list.y + list.height + 1)
+  expect(Math.abs(searchAfter.y - searchBefore.y), 'scrolling the list leaves the search row put').toBeLessThanOrEqual(
+    1
+  )
+
+  await expectChromeInPlace(page)
 }
 
 for (const shell of SHELLS) {
   test.describe(`${shell} shell`, () => {
-    test('a long catalog fills the available height and keeps its chrome', async () => {
-      const context = await browser.newContext({ viewport: { height: 1872, width: 1056 } })
-      const page = await context.newPage()
+    for (const { height, name, width } of WINDOWS) {
+      test(`${name}: a long catalog fills the allowed height and only the list scrolls`, async () => {
+        const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height, width } })
+
+        try {
+          await openMenu(page, shell, LONG_CATALOG)
+          await expectListScrollsAlone(page)
+        } finally {
+          await page.close()
+        }
+      })
+    }
+
+    for (const percent of [125, 150]) {
+      test(`a web app scaled to ${percent}% keeps the same contract`, async () => {
+        const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 700, width: 1200 } })
+
+        try {
+          await openMenu(page, shell, LONG_CATALOG, percent)
+          await expectListScrollsAlone(page)
+        } finally {
+          await page.close()
+        }
+      })
+    }
+
+    test('a catalog that fits is not stretched', async () => {
+      const page = await browser.newPage({ reducedMotion: 'reduce', viewport: { height: 1872, width: 1056 } })
 
       try {
-        await openMenu(page, shell, 120)
-        const metrics = await readMenu(page)
+        await openMenu(page, shell, SHORT_CATALOG)
 
-        // Opt-in artifact for a PR body; never written in CI or a normal run.
-        if (process.env.MODEL_MENU_SHOTS) {
-          await page.screenshot({ path: `${process.env.MODEL_MENU_SHOTS}/${shell}-1872.png` })
-        }
+        await expect(async () => {
+          const layout = await readLayout(page)
 
-        // The flexible middle: everything left after the real chrome. The
-        // content's own max-height is available - 1rem in the Portal shell, so
-        // the helper allows a small tolerance rather than pinning a pixel count.
-        if (process.env.MODEL_MENU_METRICS) {
-          console.log('TALL', shell, JSON.stringify(metrics))
-        }
-        expectFillsAvailable(metrics)
-
-        // The whole menu stays inside the window, with the search row and the
-        // footer reachable.
-        expect(metrics.contentTop).toBeGreaterThanOrEqual(0)
-        expect(metrics.contentBottom).toBeLessThanOrEqual(metrics.viewportH)
-        expect(metrics.searchTop).toBeGreaterThanOrEqual(metrics.contentTop)
-
-        // Scrolling the list to its end must not move the chrome.
-        const before = metrics.searchTop
-        const scrolled = await page.evaluate(() => {
-          const list = document.querySelector('[data-slot="model-catalog-menu"]') as HTMLElement
-          list.scrollTop = list.scrollHeight
-
-          return {
-            listBottom: list.getBoundingClientRect().bottom,
-            lastRowBottom:
-              [
-                ...list.querySelectorAll(
-                  '[role="menuitem"],[role="menuitemradio"],[data-slot="dropdown-menu-sub-trigger"]'
-                )
-              ]
-                .at(-1)
-                ?.getBoundingClientRect().bottom ?? -1,
-            searchTop:
-              document
-                .querySelector('[data-slot="dropdown-menu-search"], [data-slot="model-picker-filter-bar"]')
-                ?.getBoundingClientRect().top ?? -1
-          }
-        })
-
-        expect(scrolled.lastRowBottom).toBeLessThanOrEqual(scrolled.listBottom + 0.5)
-        expect(scrolled.searchTop).toBeCloseTo(before, 1)
+          expect(layout.listOverflow, 'every model is shown').toBeLessThanOrEqual(1)
+          expect(layout.height, 'the menu is only as tall as its rows').toBeLessThan(layout.maxHeight / 2)
+          await expectChromeInPlace(page)
+        }).toPass(SETTLE)
       } finally {
-        await context.close()
-      }
-    })
-
-    test('an ordinary laptop window uses the space it has', async () => {
-      const context = await browser.newContext({ viewport: { height: 982, width: 1512 } })
-      const page = await context.newPage()
-
-      try {
-        await openMenu(page, shell, 120)
-        const metrics = await readMenu(page)
-
-        if (process.env.MODEL_MENU_METRICS) {
-          console.log('ORDINARY', shell, JSON.stringify(metrics))
-        }
-
-        expectFillsAvailable(metrics)
-        expect(metrics.contentTop).toBeGreaterThanOrEqual(0)
-        expect(metrics.contentBottom).toBeLessThanOrEqual(metrics.viewportH)
-      } finally {
-        await context.close()
-      }
-    })
-
-    test('a short window still fits, and the list scrolls', async () => {
-      const context = await browser.newContext({ viewport: { height: 620, width: 900 } })
-      const page = await context.newPage()
-
-      try {
-        await openMenu(page, shell, 120)
-        const metrics = await readMenu(page)
-
-        if (process.env.MODEL_MENU_METRICS) {
-          console.log('SHORT', shell, JSON.stringify(metrics))
-        }
-
-        expect(metrics.contentTop).toBeGreaterThanOrEqual(0)
-        expect(metrics.contentBottom).toBeLessThanOrEqual(metrics.viewportH)
-        expect(metrics.searchTop).toBeGreaterThanOrEqual(metrics.contentTop)
-        expect(metrics.listClientH).toBeGreaterThan(0)
-        expect(metrics.listScrollH).toBeGreaterThan(metrics.listClientH)
-      } finally {
-        await context.close()
-      }
-    })
-
-    test('a small catalog stays compact instead of stretching to the window', async () => {
-      const context = await browser.newContext({ viewport: { height: 1872, width: 1056 } })
-      const page = await context.newPage()
-
-      try {
-        await openMenu(page, shell, 6)
-        const metrics = await readMenu(page)
-
-        expect(metrics.contentH).toBeLessThanOrEqual(metrics.available * 0.6)
-        expect(metrics.rows).toBeGreaterThanOrEqual(6)
-      } finally {
-        await context.close()
+        await page.close()
       }
     })
   })

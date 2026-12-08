@@ -7,6 +7,7 @@ The end-to-end cases run a real parent ``AIAgent`` turn against a loopback provi
 forked child runs through the real spawn path. Only the model is scripted.
 """
 
+import itertools
 import json
 import os
 from contextlib import contextmanager
@@ -175,7 +176,7 @@ def test_child_compaction_never_touches_the_parent_transcript_or_its_rows():
         parent_rows = conversation(db, "parent")
 
     sizes = [len(r["messages"]) for r in child_requests]
-    assert any(b < a for a, b in zip(sizes, sizes[1:])), f"the child was expected to compact: {sizes}"
+    assert any(b < a for a, b in itertools.pairwise(sizes)), f"the child was expected to compact: {sizes}"
     # The parent's live transcript is its own turn only, and its stored rows match it one for one.
     roles = [m["role"] for m in out["messages"]]
     assert roles == ["user", "assistant", "tool", "tool", "assistant"]
@@ -263,6 +264,7 @@ def test_only_a_fork_on_the_parents_route_adopts_its_prefix(routed):
     if routed:  # the conversation still comes along; the system prompt stays the child's own
         assert report["fork_prefix"] == "route_mismatch"
         assert (child._cached_system_prompt, child.ephemeral_system_prompt) == (None, "CHILD PROMPT")
+        assert child._delegate_resume["fork"] == {}  # still a fork when continued: its task turn stays unpinned
         return
     assert report["fork_prefix"] == "shared"
     assert (child._cached_system_prompt, child._cached_system_prompt_static) == ("PARENT SYSTEM", "PARENT")
@@ -270,6 +272,17 @@ def test_only_a_fork_on_the_parents_route_adopts_its_prefix(routed):
     assert child.valid_tool_names == {"delegate_task", "read_file", "memory"}
     assert set(child._fork_tool_refusals) == {"delegate_task", "memory"}
     assert child.context_compressor.pin_task_turn is False
+
+
+def test_a_continued_fork_off_the_parents_route_keeps_its_task_turn_unpinned():
+    from agent.subagents.fork import repin_continued_child
+
+    parent, child = _forkable_parent(), MagicMock()
+    child.context_compressor.pin_task_turn, child._delegate_resume = True, {}
+    repin_continued_child(child, parent, {})
+    assert child.context_compressor.pin_task_turn is False
+    assert child._delegate_resume["fork"] == {}  # and the next continue knows it too
+    assert child._cached_system_prompt != "PARENT SYSTEM"
 
 
 def test_the_prefix_gate_neither_holds_nor_follows_a_shared_prefix_fork():

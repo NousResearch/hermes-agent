@@ -169,19 +169,21 @@ def _prefix_refusal(child: Any, parent_agent: Any, snap: ParentSnapshot) -> Opti
 def _pin_prefix(child: Any, parent_agent: Any, snap: ParentSnapshot) -> dict[str, str]:
     """Send the parent's exact system prompt (both tiers) and ``tools[]`` (``_prefix_refusal`` checked them);
     the tools outside the child's own set are refused at dispatch with a reason. Returns that refusal map."""
-    from agent.background_review import _FROZEN_TOOL_SNAPSHOT_GENERATION
+    from types import SimpleNamespace
+
+    from agent.background_review import _inherit_parent_tool_surface
     from agent.prompt_cache_scope import resolve_prompt_cache_scope_safe
 
     own_names = set(getattr(child, "valid_tool_names", None) or ())
-    child.tools = copy.deepcopy(snap.tools)
-    advertised = {t["function"]["name"] for t in child.tools if isinstance(t, dict) and isinstance(t.get("function"), dict)}
+    # The parent's exact tools[] with a frozen snapshot generation (the review fork's helper): advertised names
+    # stay valid, so a call reaches the refusal below instead of an unknown-tool error.
+    _inherit_parent_tool_surface(child, SimpleNamespace(tools=snap.tools))
     refused = {name: _REFUSAL.format(name=name, reason=_REFUSAL_REASONS.get(name, "subagents do not get this tool"))
-               for name in sorted(advertised - own_names)}
-    # Advertised names stay valid so a call reaches the refusal below instead of an unknown-tool error.
-    child.valid_tool_names, child._fork_tool_refusals = advertised, refused
+               for name in sorted(child.valid_tool_names - own_names)}
+    child._fork_tool_refusals = refused
     # Neither a between-turns MCP refresh nor a compaction-boundary rebuild may republish the child's own
     # prompt or tools[] over the pinned ones.
-    child._tool_snapshot_generation, child._skip_mcp_refresh = _FROZEN_TOOL_SNAPSHOT_GENERATION, True
+    child._skip_mcp_refresh = True
     child._retain_seeded_system_prompt = True
     child._cached_system_prompt, child._cached_system_prompt_static = snap.system_prompt, snap.system_prompt_static
     child.ephemeral_system_prompt = snap.ephemeral_system_prompt
@@ -219,27 +221,30 @@ def plan_fork(child: Any, parent_agent: Any, child_prompt: str, *, leaf: bool) -
         # The copied rows are this child's own transcript too (action='continue' replays it): the first flush
         # writes them instead of stamping them as already durable.
         child._session_row_replay_pending = getattr(child, "session_id", None)
+        # Every fork records its origin for action='continue' (the task-turn unpin); a shared prefix adds the pin.
         resume = getattr(child, "_delegate_resume", None)
-        if isinstance(resume, dict) and state.prefix == "shared":
-            resume["fork"] = {"system_prompt": snap.system_prompt, "system_prompt_static": snap.system_prompt_static,
-                              "ephemeral_system_prompt": snap.ephemeral_system_prompt, "tools": snap.tools}
+        if isinstance(resume, dict):
+            resume["fork"] = {} if state.prefix != "shared" else {
+                "system_prompt": snap.system_prompt, "system_prompt_static": snap.system_prompt_static,
+                "ephemeral_system_prompt": snap.ephemeral_system_prompt, "tools": snap.tools}
     child._delegate_fork = state
     return state
 
 
 def repin_continued_child(child: Any, parent_agent: Any, pin: Any) -> None:
     """action='continue' on a forked child: its saved transcript starts with the parent's conversation, so the
-    rebuilt child sends the pinned prefix again when it is still on the parent's route (else its own prompt)."""
+    rebuilt child sends the pinned prefix again when it is still on the parent's route (else its own prompt).
+    The pin (``{}`` when the fork never shared the prefix) carries over to the next continue either way."""
     if not isinstance(pin, dict):
         return
     _unpin_task_turn(child)
+    resume = getattr(child, "_delegate_resume", None)
+    if isinstance(resume, dict):
+        resume["fork"] = pin
     snap = ParentSnapshot(pin.get("system_prompt"), pin.get("system_prompt_static"), pin.get("ephemeral_system_prompt"),
                           pin.get("tools"), [], ())
     if _prefix_refusal(child, parent_agent, snap) is None:
         _pin_prefix(child, parent_agent, snap)
-        resume = getattr(child, "_delegate_resume", None)
-        if isinstance(resume, dict):
-            resume["fork"] = pin
 
 
 def fork_turn(child: Any, task_text: Any) -> Optional[tuple[list, Any]]:

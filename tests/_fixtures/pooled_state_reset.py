@@ -347,6 +347,13 @@ def _reset_relay_and_pools() -> None:
         cwds = getattr(tt, "_session_cwd", None)
         if isinstance(cwds, dict):
             cwds.clear()
+        # A live env a real agent turn left under the shared "default" container key names the
+        # backend for every later task (over TERMINAL_ENV and the task's own env). Cleared in place:
+        # test modules hold the dicts by from-import.
+        for name in ("_active_environments", "_last_activity"):
+            envs = getattr(tt, name, None)
+            if isinstance(envs, dict):
+                envs.clear()
 
 
 def _reset_approval_state() -> None:

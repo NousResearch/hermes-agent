@@ -478,6 +478,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_session_finalize` | Observer | CLI/TUI/gateway teardown through `finalize_session`; gateway shutdown may finalize without a reset. Return ignored. | Surface-dependent `session_id`, `platform`, optionally `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_delete` | Observer | After a session delete or deliberate archive commits (CLI, TUI, Desktop/dashboard, gateway API, sweeps, prune); return ignored. | `session_id`, `reason`, `profile`, optional `deleted_ids` (full set when more than one row went), `sessions_dir` | Session identifiers only; no message content. |
+| `pre_compression` | Directive/control | Once before a compaction summary is written: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery) and the gateway's `/compress`. All string/`{"context": ...}` returns are joined, sanitized like memory-provider context, and handed to the summarizer as material the summary must keep. Timeout-bounded; a raising callback is skipped. | `messages` (a copy of the transcript about to be summarized), `session_id`, `platform`, `compression_count`, `in_place` | Full transcript. |
 | `post_compaction` | Observer | Once per committed compaction, on every path: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery), the gateway's `/compress` (`session.mutate compress`), Codex app-server compactions, micro-compaction and proactive tool-result pruning. Not fired for attempts that changed nothing (aborted, blocked, refused). Timeout-bounded; return ignored. | `session_id`, `old_session_id`, `kind`, `reason`, `before_tokens`, `after_tokens`, `messages_removed` | Identifiers and counts only. |
 | `post_curator_run` | Observer | After a curator pass wrote its per-run report (`logs/curator/<run>/run.json` + `REPORT.md`), in the process that ran the pass. Return ignored. | `run_dir`, `run_json_path`, `report_md_path`, `dry_run` | Local filesystem paths; the report names skills. |
 | `agent_loop_stopped` | Observer | Immediately after a real running agent is interrupted — gateway `_interrupt_and_clear_session` or TUI/desktop `session.interrupt`; return ignored. | `session_key`, `platform`, `reason`, `invalidation_reason` | Session/routing identifiers and interruption reasons; no message body. |
@@ -1200,6 +1201,36 @@ def my_callback(session_id: str, reason: str, profile: str | None, **kwargs):
 ---
 
 See the **[Build a Plugin guide](../../developer-guide/plugins/index.md)** for the full walkthrough including tool schemas, handlers, and advanced hook patterns.
+
+---
+
+### `pre_compression`
+
+Fires once **before** a compaction summary is written, while the whole transcript is still there, so a plugin or shell hook can journal it, or tell the summarizer what must survive (the ticket you are on, a test that keeps failing, a decision the user made).
+
+**Callback signature:**
+
+```python
+def my_callback(messages: list, session_id: str, platform: str, **kwargs):
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `messages` | `list[dict]` | A copy of the transcript about to be compacted. Changing it changes nothing. |
+| `session_id` | `str` | The session being compacted. |
+| `platform` | `str` | `"cli"`, `"telegram"`, ... (empty when unknown). |
+| `compression_count` | `int` | Compactions this session has had before this one. |
+| `in_place` | `bool` | `True` when the compaction rewrites the session in place instead of rotating to a new one. |
+
+**Return value:** `None`, a string, or `{"context": "..."}`. Every non-empty one is joined, redacted and size-capped the same way memory-provider context is, and sent to the summarizer as source material to preserve (it is framed as data, not as new instructions). A summary prepared in the background without it is not reused. A shell hook does the same by printing `{"context": "..."}` on stdout.
+
+**Fires:** in the process that compacts (agent loop for CLI, TUI, Desktop, gateway agents and cron; the gateway for its `/compress`). Bounded by `plugins.hook_callback_timeout`; a callback that raises or times out is skipped and the compaction runs as usual.
+
+```yaml
+hooks:
+  pre_compression:
+    - command: "~/.hermes/agent-hooks/keep-ticket.sh"   # prints {"context": "Current ticket: ENG-1234"}
+```
 
 ---
 

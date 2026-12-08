@@ -5,17 +5,21 @@ import multiprocessing
 import os
 import stat
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+from tests.waiting import wait_until
 
 pytestmark = pytest.mark.platforms("linux")
 
 
-def _write_route_config(home: Path, executable: Path, *, allowed_args=None) -> None:
-    route = {"argv": [str(executable)], "timeout_seconds": 10}
+def _write_route_config(
+    home: Path, executable: Path, *, fixed_args=(), allowed_args=None
+) -> None:
+    route = {"argv": [str(executable), *fixed_args], "timeout_seconds": 10}
     if allowed_args is not None:
         route["allowed_args"] = allowed_args
     (home / "config.yaml").write_text(
@@ -36,6 +40,42 @@ def _helper(path: Path, delay: str = "0") -> Path:
     )
     path.chmod(path.stat().st_mode | stat.S_IXUSR)
     return path
+
+
+def _subprocess_dispatch(home: Path, *, wait: bool = True):
+    environment = os.environ.copy()
+    environment.pop("PYTHONPATH", None)
+    environment.update(
+        HOME=str(home.parent),
+        HERMES_HOME=str(home),
+        HERMES_DISABLE_LAZY_INSTALLS="1",
+    )
+    command = [
+        sys.executable,
+        "-c",
+        (
+            "from tools.coordinator_dispatch import coordinator_dispatch; "
+            "print(coordinator_dispatch('bigflow'))"
+        ),
+    ]
+    if wait:
+        return subprocess.run(
+            command,
+            cwd=Path(__file__).resolve().parents[2],
+            env=environment,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    return subprocess.Popen(
+        command,
+        cwd=Path(__file__).resolve().parents[2],
+        env=environment,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
 
 
 def test_coordinator_toolset_survives_explicit_terminal_selection_but_disabled_tools_do_not():
@@ -107,15 +147,21 @@ def test_dispatch_rejects_bad_routes_and_model_shell_args(tmp_path):
         )
         missing = json.loads(coordinator_dispatch("missing"))
         assert (missing["outcome"], missing["executed"], missing["success"]) == (
-            "error", False, False
+            "error",
+            False,
+            False,
         )
         outside = json.loads(coordinator_dispatch("../outside"))
         assert (outside["outcome"], outside["executed"], outside["success"]) == (
-            "error", False, False
+            "error",
+            False,
+            False,
         )
         result = json.loads(coordinator_dispatch("bigflow", ["--ok", "; touch pwned"]))
         assert (result["outcome"], result["executed"], result["success"]) == (
-            "error", False, False
+            "error",
+            False,
+            False,
         )
         assert not (tmp_path / "pwned").exists()
     finally:
@@ -132,7 +178,9 @@ def test_dispatch_rejects_malformed_config(tmp_path):
         )
         result = json.loads(coordinator_dispatch("bigflow"))
         assert (result["outcome"], result["executed"], result["success"]) == (
-            "error", False, False
+            "error",
+            False,
+            False,
         )
     finally:
         reset_hermes_home_override(token)
@@ -209,7 +257,9 @@ def test_same_launcher_is_serialized_across_profiles(tmp_path):
     assert sorted(
         (item["outcome"], item["executed"], item["success"]) for item in payloads
     ) == [("busy", False, False), ("executed", True, True)]
-    assert (tmp_path / "shared-helper.log").read_text(encoding="utf-8").splitlines() == [
+    assert (tmp_path / "shared-helper.log").read_text(
+        encoding="utf-8"
+    ).splitlines() == [
         "started",
         "finished",
     ]
@@ -237,7 +287,9 @@ def test_dispatch_executes_validated_inode_when_path_is_swapped(tmp_path, monkey
         reset_hermes_home_override(token)
 
     assert (result["outcome"], result["executed"], result["success"]) == (
-        "executed", True, True
+        "executed",
+        True,
+        True,
     )
     assert result["stdout"] == ""
     assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == [
@@ -246,7 +298,9 @@ def test_dispatch_executes_validated_inode_when_path_is_swapped(tmp_path, monkey
     ]
 
 
-def test_dispatch_executes_snapshot_when_shebang_is_rewritten_in_place(tmp_path, monkeypatch):
+def test_dispatch_executes_snapshot_when_shebang_is_rewritten_in_place(
+    tmp_path, monkeypatch
+):
     from tools import coordinator_dispatch as dispatch_module
 
     helper = _helper(tmp_path / "helper")
@@ -265,10 +319,15 @@ def test_dispatch_executes_snapshot_when_shebang_is_rewritten_in_place(tmp_path,
         reset_hermes_home_override(token)
 
     assert (result["outcome"], result["executed"], result["success"]) == (
-        "executed", True, True
+        "executed",
+        True,
+        True,
     )
     assert result["stdout"] == ""
-    assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == ["started", "finished"]
+    assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == [
+        "started",
+        "finished",
+    ]
 
 
 def test_dispatch_preserves_oauth_environment_and_writes_no_auth_state(
@@ -288,9 +347,124 @@ def test_dispatch_preserves_oauth_environment_and_writes_no_auth_state(
     try:
         result = json.loads(coordinator_dispatch("bigflow"))
         assert (result["outcome"], result["executed"], result["success"]) == (
-            "executed", True, True
+            "executed",
+            True,
+            True,
         )
         assert result["stdout"] == f"oauth-token|{original_home}"
         assert not (tmp_path / ".env").exists()
     finally:
         reset_hermes_home_override(token)
+
+
+def test_offline_launcher_lock_contract_in_both_orderings(tmp_path):
+    """Hermes d6a18e5ff6e67eb7ebd22ee932f4fec54741e408 regression against
+    BigFlow 1c159aa0c3739fba47eac182f41df08abd2bc5f7's rc75 contract.
+    """
+    user_home = tmp_path / "user"
+    hermes_home = user_home / ".hermes"
+    hermes_home.mkdir(parents=True)
+    jobs = tmp_path / "jobs.json"
+    jobs.write_text('{"jobs":[{"id":"synthetic"}]}', encoding="utf-8")
+    lock = tmp_path / "launcher.lock"
+    acquired = tmp_path / "acquired"
+    release = tmp_path / "release"
+    launcher = tmp_path / "synthetic-launcher"
+    launcher.write_text(
+        f"""#!/bin/sh
+[ -s '{jobs}' ] || exit 41
+exec 9>>'{lock}'
+if ! flock -n 9; then
+  printf 'launcher busy\n'
+  printf 'agreed lock contention\n' >&2
+  [ "$1" = scheduler ] && exit 0
+  exit 75
+fi
+printf '%s\n' "$1" >>'{acquired}'
+if [ "$1" = hold ]; then
+  while [ ! -e '{release}' ]; do sleep 0.01; done
+fi
+if [ "$1" = fail ]; then
+  printf 'ordinary failure\n'
+  printf 'not lock contention\n' >&2
+  exit 23
+fi
+printf 'launcher ran\n'
+""",
+        encoding="utf-8",
+    )
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR)
+    launcher_environment = {
+        **os.environ,
+        "HOME": str(user_home),
+        "HERMES_HOME": str(hermes_home),
+    }
+    launcher_environment.pop("FACTORY_COORDINATOR_DISPATCH", None)
+
+    _write_route_config(hermes_home, launcher, fixed_args=("hold",))
+    scheduler = subprocess.Popen([launcher, "hold"], env=launcher_environment)
+    try:
+        wait_until(
+            lambda: acquired.exists(), what="synthetic scheduler lock acquisition"
+        )
+        busy_process = _subprocess_dispatch(hermes_home)
+        busy = json.loads(busy_process.stdout)
+        assert busy_process.returncode == 0, busy_process.stderr
+        assert (busy["outcome"], busy["executed"], busy["success"]) == (
+            "busy",
+            False,
+            False,
+        )
+        assert (busy["returncode"], busy["stdout"], busy["stderr"]) == (
+            75,
+            "launcher busy\n",
+            "agreed lock contention\n",
+        )
+    finally:
+        release.touch()
+        scheduler.wait(timeout=5)
+    assert scheduler.returncode == 0
+
+    acquired.unlink()
+    release.unlink()
+    dispatcher = _subprocess_dispatch(hermes_home, wait=False)
+    try:
+        wait_until(
+            lambda: acquired.exists(), what="synthetic dispatcher lock acquisition"
+        )
+        scheduler_busy = subprocess.run(
+            [launcher, "scheduler"],
+            env=launcher_environment,
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        assert scheduler_busy.returncode == 0
+        assert scheduler_busy.stdout == "launcher busy\n"
+    finally:
+        release.touch()
+    dispatcher_stdout, dispatcher_stderr = dispatcher.communicate(timeout=10)
+    executed = json.loads(dispatcher_stdout)
+    assert dispatcher.returncode == 0, dispatcher_stderr
+    assert (executed["outcome"], executed["executed"], executed["success"]) == (
+        "executed",
+        True,
+        True,
+    )
+    assert executed["returncode"] == 0
+
+    _write_route_config(hermes_home, launcher, fixed_args=("fail",))
+    failed_process = _subprocess_dispatch(hermes_home)
+    failed = json.loads(failed_process.stdout)
+    assert failed_process.returncode == 0, failed_process.stderr
+    assert (failed["outcome"], failed["executed"], failed["success"]) == (
+        "failed",
+        True,
+        False,
+    )
+    assert (failed["returncode"], failed["stdout"], failed["stderr"]) == (
+        23,
+        "ordinary failure\n",
+        "not lock contention\n",
+    )

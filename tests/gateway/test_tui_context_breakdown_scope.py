@@ -395,3 +395,40 @@ def test_an_idle_custom_endpoint_shows_its_last_resolved_window_not_the_built_in
     # Another model on that row's route never borrows its window.
     assert _idle_lookup({'model': {**config['model'], 'default': 'gpt-6-luna'}}, 'gpt-6-luna', row) == 0
     assert attempts == []
+    # The endpoint edited with the model and provider kept: the saved window was the old server's.
+    moved = {'model': {**config['model'], 'base_url': 'https://other.example/v1'}}
+    assert _idle_lookup(moved, model, row) == 0
+    assert _idle_lookup({'model': {**config['model'], 'base_url': url + '/'}}, model, row) == 500_000
+    monkeypatch.setenv('CUSTOM_BASE_URL', 'https://env.example/v1')  # outranks config: the endpoint is unknown
+    assert _idle_lookup(config, model, row) == 0
+    assert attempts == []
+
+
+def test_a_custom_endpoint_listing_the_model_without_a_window_saves_no_built_in_guess(tmp_path, monkeypatch):
+    """A custom endpoint whose ``/models`` lists the model but advertises no window: the turn still runs on the
+    built-in table's 1.05M (a name match), but the session never saves that as the endpoint's window, so a
+    reopened idle chat shows the token count alone."""
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+    from gateway.session_tui_reads import _idle_lookup
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    url, model = 'https://gateway.example/v1', 'gpt-6-sol'
+    config = {'model': {'default': model, 'provider': 'custom', 'base_url': url}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata', lambda *a, **k: {model: {'id': model}})
+    monkeypatch.setattr(model_metadata, '_query_ollama_api_show', lambda *a, **k: None, raising=False)
+    compressor = ContextCompressor(model=model, base_url=url, provider='custom', quiet_mode=True)
+    assert compressor.context_length == 1_050_000  # live behavior kept: the catalog's name match
+
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=url,
+                            context_compressor=compressor, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    anchor = {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2, 'base_last_role': 'assistant',
+              'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'}
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+    persist_usage_anchor(agent, anchor)
+    route = patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
+    assert route['base_url'] == url and 'context_length' not in route
+    assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 0

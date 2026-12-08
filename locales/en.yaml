@@ -929,6 +929,10 @@ gateway:
   cron_store:
     unwritable: "⚠️ Cron store {store} is not writable ({error}) since {since}. Scheduled jobs are being skipped until it accepts writes again. Fix: {fix}."
     recovered: "✅ Cron store {store} is writable again; {skipped} skipped run(s), catching up once per job."
+  gateway_health:
+    alert: "⚠️ Gateway health gate: gateway {verdict} ({reason}) after {ticks} consecutive skipped tick(s) — skipped job(s): {jobs}. Check with `hermes gateway status`; restart with `hermes gateway start`."
+    recovered: "✅ Gateway health gate: recovered — gateway healthy again after {ticks} consecutive skipped tick(s); {jobs} job(s) resumed."
+    recovered_plain: "✅ Gateway health gate: recovered — gateway healthy again."
 
   whoami:
     scope_dm: "DM"

@@ -130,8 +130,9 @@ def _(rid, params: dict) -> dict:
 
 @contextlib.contextmanager
 def _project_tree_reader(db):
-    """A read-only handle on a writable store's file, so a long tree read stays off its writer connection when
-    its pooled readers are busy; ``db`` itself when it is already a reader, has no file, or the handle can't open."""
+    """A dedicated reader for a writable store's existing file, else ``db``; ``db`` too when that reader can't
+    open. ``check_drift`` reports a failed open to this caller only instead of recording it as the store's
+    init error."""
     import sqlite3
 
     from persistence.core.errors import PersistenceError
@@ -141,9 +142,9 @@ def _project_tree_reader(db):
     if path is None or not path.is_file():
         yield db
         return
-    # check_drift: a failed open is reported to this caller only, not recorded as the store's init error.
-    with open_persistence_reader(path, check_drift=True) as reader:
+    with contextlib.ExitStack() as handles:
         try:
+            reader = handles.enter_context(open_persistence_reader(path, check_drift=True))
             reader.ready()
         except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
             logger.debug("projects reader for %s unavailable, reading the shared store: %s", path, exc)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
@@ -154,7 +155,7 @@ def _project_tree_reader(db):
 
 def _stamped_project_tree(db, params, **kwargs):
     """``_build_project_tree`` + profile stamping shared by the two tree RPCs; identical
-    concurrent requests share one build (``_coalesced_tree_build``), and only that build opens a reader."""
+    concurrent requests share one build (``_coalesced_tree_build``)."""
     from hermes_constants import get_hermes_home
     from tui_gateway.project_tree import stamp_profile
 

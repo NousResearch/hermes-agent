@@ -162,3 +162,44 @@ def test_reconcile_recovered_routing_does_not_resurrect_retired_db_only_routes(t
     held_routes = getattr(store, "_unparsed_routes", None) or {}
     assert held_key not in held_routes
     assert kept_held_key in held_routes
+
+
+def test_mark_turn_active_and_set_prompt_pin_do_not_hold_lock_during_save(tmp_path, monkeypatch):
+    """While ``mark_turn_active`` or ``set_prompt_pin`` is blocked inside ``_save_entry``,
+    another thread can acquire ``SessionStore._lock`` immediately."""
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
+    key = "agent:main:telegram:dm:42"
+    now = datetime.now(UTC)
+    store._entries[key] = SessionEntry(session_key=key, session_id="sid-hot", created_at=now, updated_at=now, origin=source)
+
+    for op in (
+        lambda: store.mark_turn_active(key),
+        lambda: store.set_prompt_pin(key, {"system_prompt": "hello"}, expected_session_id="sid-hot"),
+    ):
+        in_save = threading.Event()
+        release_save = threading.Event()
+        acquired = threading.Event()
+
+        def slow_save(*args, **kwargs):
+            in_save.set()
+            assert release_save.wait(5.0)
+
+        def try_lock():
+            with store._lock:
+                acquired.set()
+
+        monkeypatch.setattr(store, "_save_entry", slow_save)
+        worker = threading.Thread(target=op, daemon=True)
+        worker.start()
+        try:
+            assert in_save.wait(5.0)
+            probe = threading.Thread(target=try_lock, daemon=True)
+            probe.start()
+            assert acquired.wait(2.0), "SessionStore._lock was held across _save_entry"
+            probe.join(2.0)
+        finally:
+            release_save.set()
+            worker.join(5.0)

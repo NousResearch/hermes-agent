@@ -890,3 +890,19 @@ def test_an_edit_whose_previewed_run_passed_while_waiting_recomputes(cron_store,
 def test_an_edit_with_a_run_finished_while_waiting_recomputes(cron_store, monkeypatch):
     t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(minutes=7), ran=True)
     assert saved != t0 + timedelta(hours=2) and saved > t0 + timedelta(hours=2)
+
+
+def test_an_edit_keeps_a_run_now_queued_while_its_card_waited(cron_store, monkeypatch):
+    """Greptile: "run now" while the card waits sets next_run_at to now; the preview must not undo it."""
+    job = _existing_job(cron_store)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+    queued = {}
+
+    def answer(*_a, **_k):
+        queued.update(cron_store.trigger_job(job["id"]) or {})
+        return "once"
+    terminal_tool.set_approval_callback(answer)
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"],
+                                                             "prompt": "Drink a cup of tea."}))
+    assert result["success"] is True and queued.get("next_run_at")
+    assert cron_store.get_job(job["id"])["next_run_at"] == queued["next_run_at"]

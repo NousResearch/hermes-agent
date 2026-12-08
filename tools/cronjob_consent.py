@@ -555,8 +555,10 @@ def _edit_fingerprint(job: dict[str, Any]) -> tuple:
 
 
 def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
-    return (current.get("last_run_at") != job.get("last_run_at")
-            or (current.get("repeat") or {}).get("completed") != (job.get("repeat") or {}).get("completed"))
+    """A run finished, or one was queued ("run now" sets next_run_at and manual_run_at), while the card
+    waited: the save's own time stands, so neither is undone by the card's older preview."""
+    return any(current.get(k) != job.get(k) for k in ("last_run_at", "next_run_at", "manual_run_at")) \
+        or (current.get("repeat") or {}).get("completed") != (job.get("repeat") or {}).get("completed")
 
 
 def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, apply=None,

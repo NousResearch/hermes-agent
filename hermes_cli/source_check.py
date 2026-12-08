@@ -736,6 +736,8 @@ def main() -> None:
     parser.add_argument("--cache-path", type=Path)
     parser.add_argument("--branch-config-path", type=Path)
     parser.add_argument("--force", action="store_true")
+    parser.add_argument("--passive", action="store_true",
+                        help="honour updates.check:false instead of forcing a network check")
     parser.add_argument("--set-channel", type=validate_name,
                         help="Persist this install's channel (the Desktop selector), then report as usual.")
     args = parser.parse_args()

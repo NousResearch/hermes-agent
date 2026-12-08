@@ -50,6 +50,10 @@ function probeFlags(probe: SourceUpdateProbe): string[] {
 
   return [
     ...flags.flatMap(([flag, value]): string[] => (value ? [flag, value] : [])),
+    // A probe is a background poll unless the user asked for it: --force, or a channel
+    // selection (the runtime flips --set-channel into a force). Passive polls honour
+    // updates.check:false instead of comparing against GitHub (#126888).
+    ...(probe.force || probe.setChannel ? [] : ['--passive']),
     ...(probe.force ? ['--force'] : [])
   ]
 }

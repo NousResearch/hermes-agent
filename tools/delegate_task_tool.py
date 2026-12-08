@@ -279,12 +279,21 @@ def _strip_model_hidden_task_fields(tasks: Any) -> Any:
     return [{k: v for k, v in t.items() if k not in _MODEL_HIDDEN_TASK_FIELDS} if isinstance(t, dict) else t for t in tasks]
 
 
+def _model_tasks(args: dict) -> Any:
+    """The model's ``tasks``; a legacy single ``goal`` call that sets ``fork`` becomes a one-entry list, so the flag
+    reaches the task instead of being dropped with the top-level shape."""
+    tasks = args.get("tasks")
+    if not tasks and isinstance(args.get("goal"), str) and args.get("fork") is not None:
+        tasks = [{k: args[k] for k in ("goal", "context", "output_schema", "role", "fork") if args.get(k) is not None}]
+    return _strip_model_hidden_task_fields(tasks)
+
+
 registry.register(
     name="delegate_task",
     toolset="delegation",
     schema=DELEGATE_TASK_SCHEMA,
     handler=lambda args, **kw: delegate_task(
-        goal=args.get("goal"), context=args.get("context"), tasks=_strip_model_hidden_task_fields(args.get("tasks")),
+        goal=args.get("goal"), context=args.get("context"), tasks=_model_tasks(args),
         max_iterations=args.get("max_iterations"), role=args.get("role"),
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
@@ -294,5 +303,5 @@ registry.register(
     emoji="🔀",
     dynamic_schema_overrides=_build_dynamic_schema_overrides,
     # The single-task top-level shape, kept for old transcripts.
-    compat_args=("goal", "context", "images", "max_iterations", "output_schema", "role"),
+    compat_args=("goal", "context", "images", "max_iterations", "output_schema", "role", "fork"),
 )

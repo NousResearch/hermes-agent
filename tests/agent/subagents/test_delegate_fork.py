@@ -406,3 +406,11 @@ def test_fork_prefix_matches_on_the_messages_and_responses_wires(route):
     assert _without_markers(child_request[rows][:shared]) == _without_markers(parent_request[rows])
     child.close()
     parent.close()
+
+
+def test_a_single_goal_call_that_sets_fork_keeps_the_flag():
+    from tools.delegate_task_tool import _model_tasks
+
+    assert _model_tasks({"goal": "g", "context": "c", "fork": "true"}) == [{"goal": "g", "context": "c", "fork": "true"}]
+    assert _model_tasks({"goal": "g"}) is None  # no fork: the legacy shape is left to the normal path
+    assert _model_tasks({"tasks": [{"goal": "t", "fork": True}], "goal": "g", "fork": False}) == [{"goal": "t", "fork": True}]

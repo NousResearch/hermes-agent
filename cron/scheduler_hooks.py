@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional
@@ -153,8 +154,13 @@ def cron_run_finished(job: dict, execution_id: Optional[str], d) -> None:
     before start). An ``unknown`` row is not settled: receipt recovery reports it when it books
     the real result, so the event never fires twice for one execution.
 
-    ``d`` is the run's ``_RunDelivery``, or ``None`` when the run raised before composing a notice."""
-    if not execution_id:
+    ``d`` is the run's ``_RunDelivery``, or ``None`` when the run raised before composing a notice.
+
+    Called from the run body's ``finally``: while a ``KeyboardInterrupt`` / ``SystemExit`` is in
+    flight the process is shutting down, so no plugin callback (each bounded only by
+    ``plugins.hook_callback_timeout``) may hold that up."""
+    in_flight = sys.exc_info()[1]
+    if not execution_id or (in_flight is not None and not isinstance(in_flight, Exception)):
         return
     try:
         from hermes_cli.lifecycle import has_hook, invoke_hook

@@ -1283,7 +1283,7 @@ Callbacks run in registration order: a `replace` becomes the `text` every later 
 
 ### `on_cron_run_finished`
 
-Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing. A run whose result is `unknown` (its admission could not be verified) fires when receipt recovery books the real result, never twice.
+Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing. A run whose result is `unknown` (its admission could not be verified) fires when receipt recovery books the real result, never twice. A run cut short by Ctrl-C or a process exit (`KeyboardInterrupt` / `SystemExit`) fires nothing, so no plugin callback delays shutdown.
 
 **Callback signature:**
 

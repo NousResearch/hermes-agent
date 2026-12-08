@@ -1602,10 +1602,10 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         from gateway.restart_when_idle import await_idle
         return await await_idle(self)
 
-    def request_restart(self, *, detached: bool = False, via_service: bool = False) -> bool:
+    def request_restart(self, *, detached: bool = False, via_service: bool = False, defer_outside_window: bool = False) -> bool:
         """Restart when idle: admission stays open until ``stop()`` begins (gateway/restart_when_idle.py)."""
         from gateway.restart_when_idle import request_restart
-        return request_restart(self, detached=detached, via_service=via_service)
+        return request_restart(self, detached=detached, via_service=via_service, defer_outside_window=defer_outside_window)
 
     def _start_systemd_watchdog(self) -> bool:
         """Start sd_notify only after a configured gateway is truly running."""

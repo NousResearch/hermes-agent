@@ -97,10 +97,13 @@ def test_handback_failure_never_takes_ownership(restart_calls, sigusr1_returns, 
     assert not restart_calls["stopped"] and not restart_calls["started"]
 
 
-def test_plain_manual_gateway_still_uses_stop_and_run(restart_calls, monkeypatch):
+def test_plain_manual_gateway_drains_then_restarts_in_process(restart_calls, monkeypatch):
+    """No supervisor to hand back to, so the CLI still replaces the gateway itself — but only after
+    the gateway drained: a bare ``stop_profile_gateway()`` SIGTERM interrupted in-flight turns and
+    reported "shutting down" instead of "restarting" (losing the resume_pending handoff)."""
     monkeypatch.setattr(gw, "_capture_gateway_argv", lambda pid: ["/usr/bin/python", "-m", "hermes_cli.main", "gateway", "run"])
     _run_restart()
-    assert restart_calls["sigusr1"] is None, "no supervisor marker: the detached fallback is the restart"
+    assert restart_calls["sigusr1"] == (4321, 7.0), "an unsupervised gateway is drained through the in-band path too"
     assert restart_calls["started"], "a plain manually-run gateway must still be restarted in-process"
 
 

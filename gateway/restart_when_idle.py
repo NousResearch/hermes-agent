@@ -238,13 +238,20 @@ async def await_idle(runner) -> bool:
     return True
 
 
-def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
-    """Schedule the restart-when-idle task (idempotent). Admission stays open until ``stop()``."""
+def request_restart(runner, *, detached: bool, via_service: bool,
+                    defer_outside_window: bool = False) -> bool:
+    """Schedule the restart-when-idle task (idempotent). Admission stays open until ``stop()``.
+
+    ``defer_outside_window`` holds the restart until ``gateway.restart_window`` opens (no window
+    configured: no effect). Only the chat ``/restart`` opts in; a service restart (SIGUSR1, update
+    pause) and every forced restart ignore the window.
+    """
     if runner._restart_task_started:
         return False
     runner._restart_requested = True
     runner._restart_detached = detached
     runner._restart_via_service = via_service
+    runner._restart_defer_outside_window = bool(defer_outside_window)
     runner._restart_task_started = True
     if getattr(runner, "_restart_force_event", None) is None:
         runner._restart_force_event = asyncio.Event()
@@ -277,6 +284,7 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
             runner._restart_task_started = runner._restart_requested = False
             # Drop the failed restart's plan too: a later plain stop would otherwise exit 75 and be relaunched.
             runner._restart_detached = runner._restart_via_service = False
+            runner._restart_defer_outside_window = False
             chat_restart = getattr(runner, "_restart_command_source", None) is not None
             runner._restart_command_source = None  # a /restart's requester: the next restart is not theirs
             runner._restart_force_event = None
@@ -292,8 +300,12 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
                     logger.warning("Could not remove the failed /restart's notice", exc_info=True)
 
     async def _restart_when_idle() -> None:
+        from gateway.restart_window import await_window
         failures = 0
-        while await await_idle(runner):
+        window_ok = True
+        if getattr(runner, "_restart_defer_outside_window", False):
+            window_ok = await await_window(runner)
+        while window_ok and await await_idle(runner):
             if getattr(runner, "_stop_task", None) is not None:
                 return
             try:

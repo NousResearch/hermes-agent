@@ -5374,13 +5374,11 @@ def _cmd_restart(args):
         return
     refuse_restart_of_service_managed_gateway(supervised_pid)
 
-    if stop_profile_gateway():
-        print("✓ Stopped gateway for this profile")
-    _wait_for_gateway_exit(timeout=10.0, force_after=5.0)
-    _wait_for_api_server_port_free()
-    _forget_host_gateway_probe()
-    print("Starting gateway...")
-    start_restart_replacement(args, force=force)
+    # Nobody supervises a manual/nohup/detached gateway, so drain it over SIGUSR1 first and stop it
+    # only when that cannot complete (see hermes_cli/gateway_manual_restart.py).
+    from hermes_cli.gateway_manual_restart import restart_unsupervised_gateway
+
+    restart_unsupervised_gateway(supervised_pid, args, force)
 
 
 # ``hermes gateway status`` hints for a manually-run / stopped gateway, keyed by host kind.

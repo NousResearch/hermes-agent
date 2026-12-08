@@ -979,14 +979,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
     },
     "webapp": {"enabled": False, "host": "127.0.0.1", "port": 9120, "public_url": ""},  # gateway/webapp_listener.py
-    # Operator branding (hermes_cli/branding.py, #137507). Empty = the defaults, unchanged.
-    "branding": {
-        "product_name": "",  # replaces "Hermes Agent" on the sign-in pages and in the dashboard's browser title
-        "dashboard": {"stylesheet": ""},  # a same-origin path linked last in those pages' <head>, e.g. /assets/acme.css
-    },
+    "branding": {"product_name": "", "dashboard": {"stylesheet": ""}},  # hermes_cli/branding.py (#137507); empty = unchanged. product_name replaces "Hermes Agent" and the sign-in mark; dashboard.stylesheet is a same-origin path linked last in <head>
     "dashboard": {
-        # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
-        "theme": "default",
+        "theme": "default",  # Visual theme: "default" | "midnight" | "ember" | "mono" | "cyberpunk" | "rose"
         # Process-isolation rollout controls. Read via the raw config loader, so tui_gateway.server
         # also owns explicit defaults.
         "turn_isolation": False,

@@ -9,9 +9,12 @@ byte-for-byte what it was.
 from __future__ import annotations
 
 import html
+import logging
 
 DEFAULT_PRODUCT_NAME = "Hermes Agent"
 _SIGN_IN_MARK = '<div class="brand">Nous<span class="dot"></span>Research</div>'
+
+logger = logging.getLogger(__name__)
 
 
 def _settings() -> dict:
@@ -19,6 +22,7 @@ def _settings() -> dict:
         from hermes_cli.config import load_config
         branding = (load_config() or {}).get("branding")
     except Exception:  # an unreadable config falls back to the defaults, never breaks a sign-in page
+        logger.debug("dashboard-auth.branding: load_config() raised; keeping the default branding", exc_info=True)
         return {}
     return branding if isinstance(branding, dict) else {}
 

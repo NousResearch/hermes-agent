@@ -260,7 +260,7 @@ export function OverlayView({
               // classic overlay keeps its floating card under the compact band.
               page
                 ? 'bottom-0 start-(--global-nav-width) end-0 top-0 bg-background outline-none'
-                : 'inset-0 bg-black/22 p-[calc(var(--titlebar-height)+0.625rem)] backdrop-blur-[0.125rem] sm:p-[calc(var(--titlebar-height)+0.875rem)]'
+                : 'inset-0 bg-black/22 p-[calc(var(--titlebar-height)+0.625rem)] sm:p-[calc(var(--titlebar-height)+0.875rem)]'
             ]
       )}
       // Every OverlayView-based overlay (settings, command-center, agents, cron,

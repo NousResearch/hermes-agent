@@ -89,7 +89,11 @@
 :root[data-renderer-animations-paused]
   [data-slot='aui_assistant-message-content']
   .aui-md
-  [data-slot='code-card'][data-streaming='true'] {
+  [data-slot='code-card'][data-streaming='true'],
+:root[data-renderer-animations-paused]
+  [data-slot='aui_assistant-message-content']
+  .aui-md
+  [data-slot='code-card'][data-streaming='true']::after {
   animation-play-state: paused !important;
 }
 
@@ -757,25 +761,26 @@
   /* Clear mode (native window opacity) fades EVERYTHING in the window
      uniformly, so when an overlay opens over a session two layers of text
      fade by the same amount and fight through the overlay's light default
-     scrim (bg-black/22 + 2px blur). While clear is active, the scrim works
-     for a living: darken it and widen the blur so the covered transcript
-     drops away and the overlay's own text is the only line of type in front
-     of the desktop. Set on <html> by store/translucency.ts whenever
+     scrim (bg-black/22). While clear is active, the scrim works for a
+     living: darken it so the covered transcript drops away and the overlay's
+     own text is the only line of type in front of the desktop. No
+     backdrop-filter here: the filter re-reads the window backdrop whenever
+     anything underneath moves, i.e. every frame of a streaming transcript
+     under the overlay. Set on <html> by store/translucency.ts whenever
      mode='clear' and intensity > 0; !important because the utility classes
      live in a later cascade layer. */
   :root[data-hermes-clear] [data-overlay-surface] {
-    background-color: rgb(0 0 0 / 0.55) !important;
-    backdrop-filter: blur(0.5rem) !important;
+    background-color: rgb(0 0 0 / 0.66) !important;
   }
 
   /* Translucency peek: while the user holds the intensity slider (or for a
      short pulse after a frost/area/mode click) the entire overlay layer —
-     scrim, blur and near-opaque card as ONE group — ghosts down so the live
-     window behind it becomes the preview. The layer keeps pointer events:
-     a held drag keeps delivering to the slider it started on. Opacity is
-     the one property that fades the scrim, its backdrop-blur and the card
-     together without relayout. Asymmetric easing: quick reveal while the
-     hand is on the control, unhurried return.
+     scrim and near-opaque card as ONE group — ghosts down so the live window
+     behind it becomes the preview. The layer keeps pointer events: a held
+     drag keeps delivering to the slider it started on. Opacity is the one
+     property that fades the scrim and the card together without relayout.
+     Asymmetric easing: quick reveal while the hand is on the control,
+     unhurried return.
 
      Both the peek and its return are scoped to a settings overlay that has
      ARMED the interaction ([data-translucency-peek-scope], set by the
@@ -2419,12 +2424,28 @@ body.guest-pointer-lock :is(webview, iframe) {
 }
 
 [data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'][data-streaming='true'] {
-  animation:
-    code-card-stream-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both,
-    code-card-stream-glow 1.8s ease-in-out 180ms infinite alternate;
+  animation: code-card-stream-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  /* The pulse must not touch box-shadow: interpolating it repaints the card on
+     every frame, and with a fence streaming in each pane that was the app's
+     strongest sustained paint cost. The static shadow carries the slab's lift;
+     the ::after below pulses its opacity (compositor-only). The card clips its
+     own children (overflow: hidden), so the pulsing ring is drawn inset. */
   box-shadow:
     0 0 0 0.0625rem color-mix(in srgb, var(--dt-ring) 10%, transparent),
     0 0.625rem 1.75rem color-mix(in srgb, var(--dt-ring) 8%, transparent);
+}
+
+[data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'][data-streaming='true']::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 0.0625rem color-mix(in srgb, var(--dt-ring) 12%, transparent),
+    inset 0 0 0.75rem color-mix(in srgb, var(--dt-ring) 9%, transparent);
+  opacity: 0.35;
+  animation: code-card-stream-glow 1.8s ease-in-out 180ms infinite alternate;
 }
 
 [data-slot='aui_assistant-message-content']
@@ -2925,22 +2946,21 @@ button[data-slot='aui_msg-reactions'] svg {
   }
 }
 
+/* Opacity only: the ::after holds the (static) ring and the compositor fades
+   it, so a streaming card costs no paint invalidation per frame. */
 @keyframes code-card-stream-glow {
   from {
-    box-shadow:
-      0 0 0 0.0625rem color-mix(in srgb, var(--dt-ring) 6%, transparent),
-      0 0.5rem 1.5rem color-mix(in srgb, var(--dt-ring) 5%, transparent);
+    opacity: 0.35;
   }
 
   to {
-    box-shadow:
-      0 0 0 0.0625rem color-mix(in srgb, var(--dt-ring) 12%, transparent),
-      0 0.75rem 2rem color-mix(in srgb, var(--dt-ring) 10%, transparent);
+    opacity: 1;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  [data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'][data-streaming='true'] {
+  [data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'][data-streaming='true'],
+  [data-slot='aui_assistant-message-content'] .aui-md [data-slot='code-card'][data-streaming='true']::after {
     animation: none;
   }
 }
@@ -4246,6 +4266,37 @@ html[data-hermes-desktop-host='browser'] [data-remote-screen-cursor] {
    author `!important` rule beats the widget's inline non-important style. */
 [data-pane-hidden] * {
   visibility: inherit !important;
+}
+
+/* Visibility suppresses pixels, not work: a hidden tab keeps ticking every CSS
+   animation (spinners, arc borders, the streaming-card pulse) and keeps their
+   promoted layers, so N background tabs burn compositor frames forever.
+   Pause them instead. The layout box is untouched here — no display /
+   visibility / content-visibility change — so xterm and scroll restoration
+   round-trip exactly as before. */
+[data-pane-hidden],
+[data-pane-hidden] *,
+[data-pane-hidden] *::before,
+[data-pane-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+/* A paused animation still holds its layer hint; drop it so a parked pane
+   keeps no promoted compositor layer for a spinner or arc that cannot move. */
+[data-pane-hidden] .glyph-spinner__strip,
+[data-pane-hidden] .arc-border::before {
+  will-change: auto !important;
+}
+
+/* Per-pane layout containment: a pane's relayout and scroll work stays inside
+   it, so one streaming pane cannot dirty its siblings or the window. `style`
+   scopes counters/quotes to the pane. Deliberately no `paint` or `size`: the
+   zones already clip, pane-owned shadows must keep painting, and no pane
+   content is clipped by this. Popovers, menus, selects, tooltips and dialogs
+   all portal out (dialog-portal-context.ts), so containment can never clip
+   them. */
+[data-tree-group] {
+  contain: layout style;
 }
 
 /* ── Error card (Error System Overhaul · Figma "Error handling", node 222:7762) ──

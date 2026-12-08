@@ -269,7 +269,18 @@ def _idle_lookup(config: dict, model, row=None) -> int:
         window = get_model_context_length(model, base_url=base_url, provider=provider, custom_providers=custom,
                                           config_context_length=pinned)
         guessed = last_defaulted_context_length() is not None
-    return 0 if guessed else int(window or 0)
+    return _saved_window(row, model, base_url) if guessed else int(window or 0)
+
+
+def _saved_window(row, model: str, base_url: str) -> int:
+    """The window the session's agent last resolved for this model on this endpoint (saved beside its last
+    provider reading), else 0: what a turn got where offline the resolver could only guess (a custom
+    endpoint's own ``/models`` decides its window)."""
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    ran = (row.model_config if row is not None else {}).get(CONTEXT_ROUTE_MODEL_CONFIG_KEY) or {}
+    window = ran.get('context_length')
+    same = ran.get('model') == model and str(ran.get('base_url') or '').rstrip('/') == base_url.rstrip('/')
+    return window if same and type(window) is int and window > 0 else 0
 
 
 def _idle_route(config: dict, model: str, row) -> tuple[str, str]:

@@ -175,9 +175,10 @@ def test_mark_turn_active_and_set_prompt_pin_do_not_hold_lock_during_save(tmp_pa
     now = datetime.now(UTC)
     store._entries[key] = SessionEntry(session_key=key, session_id="sid-hot", created_at=now, updated_at=now, origin=source)
 
+    valid_pin = {"version": 1, "context_key": "k1", "context_prompt": "hello", "redact_pii": False}
     for op in (
         lambda: store.mark_turn_active(key),
-        lambda: store.set_prompt_pin(key, {"system_prompt": "hello"}, expected_session_id="sid-hot"),
+        lambda: store.set_prompt_pin(key, valid_pin, expected_session_id="sid-hot"),
     ):
         in_save = threading.Event()
         release_save = threading.Event()

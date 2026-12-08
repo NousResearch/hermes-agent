@@ -42,6 +42,7 @@ approval:
     second_one: "{count} секунда"
     second_other: "{count} секунд"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "Сервер '{server}' налаштовано як 'trust: untrusted'. Схваліть, щоб запустити '{tool}' один раз, або відхиліть, щоб заблокувати запуск."
     mcp_untrusted_title: "MCP-сервер '{server}' запитує дозвіл"
     payment_fill_command: "Заповнити дані платіжної картки '{label}' на {origin}"
@@ -1032,6 +1033,10 @@ gateway:
     free_tier_remaining: "\nДеякі чати все ще на безкоштовному тарифі; використайте /model у тих чатах, щоб перемкнутися."
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ Cron-завдання '{job_name}' завершилося з помилкою: {cause}. {action} Журнал запусків: `hermes cron runs {job_id}`."
       action_transient: "{backup_phrase} Завдання знову запуститься в наступний запланований час; `hermes cron run {job_id}` запустить його просто зараз."
       action_billing: "Поповніть баланс або дочекайтеся скидання ліміту, або закріпіть за завданням іншого провайдера командою `hermes cron edit {job_id} --provider <name>`."

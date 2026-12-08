@@ -42,6 +42,7 @@ approval:
     second_one: "{count} 秒"
     second_other: "{count} 秒"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "服务器 '{server}' 配置为 'trust: untrusted'。批准则运行 '{tool}' 一次，拒绝则阻止它。"
     mcp_untrusted_title: "MCP 服务器 '{server}' 正在请求"
     payment_fill_command: "在 {origin} 上填写支付卡 '{label}'"
@@ -1032,6 +1033,10 @@ gateway:
     free_tier_remaining: "\n部分聊天仍在使用免费套餐；请在那些聊天中用 /model 切换。"
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ 定时任务 '{job_name}' 失败：{cause}。{action} 运行日志：`hermes cron runs {job_id}`。"
       action_transient: "{backup_phrase}它会在下一个计划时间再次运行；运行 `hermes cron run {job_id}` 可立即重试。"
       action_billing: "请充值或等待额度重置，或用 `hermes cron edit {job_id} --provider <name>` 指定其他提供方。"

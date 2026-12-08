@@ -42,6 +42,7 @@ approval:
     second_one: "{count}초"
     second_other: "{count}초"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "서버 '{server}'은(는) 'trust: untrusted'로 설정되어 있어요. 승인하면 '{tool}'을(를) 한 번 실행하고, 거부하면 차단해요."
     mcp_untrusted_title: "MCP 서버 '{server}'의 요청"
     payment_fill_command: "{origin}에 결제 카드 '{label}' 입력"
@@ -1032,6 +1033,10 @@ gateway:
     free_tier_remaining: "\n일부 채팅은 아직 무료 등급을 사용 중이에요. 해당 채팅에서 /model로 전환하세요."
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ 예약 작업 '{job_name}'이(가) 실패했어요: {cause}. {action} 실행 로그: `hermes cron runs {job_id}`."
       action_transient: "{backup_phrase} 다음 예약 시간에 다시 실행돼요. 지금 바로 시도하려면 `hermes cron run {job_id}`를 실행하세요."
       action_billing: "충전하거나 한도가 초기화될 때까지 기다리세요. 또는 `hermes cron edit {job_id} --provider <name>`로 다른 제공자를 고정하세요."

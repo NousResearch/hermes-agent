@@ -42,6 +42,7 @@ approval:
     second_one: "{count} Sekunde"
     second_other: "{count} Sekunden"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "Server '{server}' ist mit 'trust: untrusted' konfiguriert. Genehmigen Sie, um '{tool}' einmal auszuführen, oder lehnen Sie ab, um es zu blockieren."
     mcp_untrusted_title: "MCP-Server '{server}' bittet um Erlaubnis"
     payment_fill_command: "Zahlungskarte '{label}' auf {origin} ausfüllen"
@@ -1032,6 +1033,10 @@ gateway:
     free_tier_remaining: "\nEinige Chats sind noch auf der kostenlosen Stufe; verwenden Sie /model in diesen Chats zum Wechseln."
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ Cron-Job '{job_name}' fehlgeschlagen: {cause}. {action} Lauf-Protokoll: `hermes cron runs {job_id}`."
       action_transient: "{backup_phrase} Der Job läuft zum nächsten geplanten Zeitpunkt erneut; `hermes cron run {job_id}` startet ihn sofort."
       action_billing: "Laden Sie Guthaben auf oder warten Sie, bis das Limit zurückgesetzt wird, oder legen Sie mit `hermes cron edit {job_id} --provider <name>` einen anderen Anbieter fest."

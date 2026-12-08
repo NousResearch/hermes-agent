@@ -42,6 +42,7 @@ approval:
     second_one: "{count} segundo"
     second_other: "{count} segundos"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "O servidor '{server}' está configurado como 'trust: untrusted'. Aprove para executar '{tool}' uma vez ou negue para bloqueá-la."
     mcp_untrusted_title: "O servidor MCP '{server}' está pedindo permissão"
     payment_fill_command: "Preencher o cartão de pagamento '{label}' em {origin}"
@@ -1032,6 +1033,10 @@ gateway:
     free_tier_remaining: "\nAlguns chats ainda estão no nível gratuito; use /model nesses chats para trocar."
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ A tarefa cron '{job_name}' falhou: {cause}. {action} Log de execuções: `hermes cron runs {job_id}`."
       action_transient: "{backup_phrase} Ela será executada novamente no próximo horário agendado; `hermes cron run {job_id}` tenta agora."
       action_billing: "Recarregue o saldo ou aguarde a redefinição do limite, ou fixe outro fornecedor com `hermes cron edit {job_id} --provider <name>`."

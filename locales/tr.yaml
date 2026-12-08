@@ -42,6 +42,7 @@ approval:
     second_one: "{count} saniye"
     second_other: "{count} saniye"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "'{server}' sunucusu 'trust: untrusted' olarak yapılandırılmış. '{tool}' aracını bir kez çalıştırmak için onaylayın veya engellemek için reddedin."
     mcp_untrusted_title: "'{server}' MCP sunucusu onay istiyor"
     payment_fill_command: "{origin} üzerinde '{label}' ödeme kartını doldur"
@@ -1032,6 +1033,10 @@ gateway:
     free_tier_remaining: "\nBazı sohbetler hâlâ ücretsiz katmanda; o sohbetlerde geçiş yapmak için /model kullanın."
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ '{job_name}' cron işi başarısız oldu: {cause}. {action} Çalıştırma günlüğü: `hermes cron runs {job_id}`."
       action_transient: "{backup_phrase} Bir sonraki planlanan zamanında yeniden çalışacak; hemen denemek için `hermes cron run {job_id}` kullanın."
       action_billing: "Bakiye yükleyin veya limitin sıfırlanmasını bekleyin ya da `hermes cron edit {job_id} --provider <name>` ile başka bir sağlayıcı sabitleyin."

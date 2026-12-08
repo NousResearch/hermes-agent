@@ -42,6 +42,7 @@ approval:
     second_one: "{count} másodperc"
     second_other: "{count} másodperc"
   elicitation:
+    mcp_read_only_hint_ignored: "Server-declared readOnlyHint=true is ignored on untrusted servers; this tool may modify external state."
     mcp_untrusted_description: "A(z) '{server}' szerver 'trust: untrusted' beállítással van konfigurálva. Hagyd jóvá a(z) '{tool}' egyszeri futtatásához, vagy utasítsd el a blokkolásához."
     mcp_untrusted_title: "A(z) '{server}' MCP-szerver kérdez"
     payment_fill_command: "A(z) '{label}' bankkártya kitöltése itt: {origin}"
@@ -1046,6 +1047,10 @@ gateway:
     free_tier_remaining: "\nNéhány csevegés még az ingyenes szinten van; ott a /model paranccsal válthatsz."
   cron:
     failure:
+      action_discontinued: "{remedy} If this job pins its provider, change it with `hermes cron edit {job_id} --provider <name>`, then `hermes cron run {job_id}` to retry."
+      action_guardrail_blocked: "The provider's prompt-injection guardrail blocked the request (not your key; tool output is scanned too): set it to Redact or Flag in the provider's settings (OpenRouter: Workspaces → Guardrails), or pin another provider with `hermes cron edit {job_id} --provider <name>`."
+      action_reasoning_configuration: "Retrying won't help: set a reasoning effort this model allows (the `reasoning_effort` setting), or pin another model with `hermes cron edit {job_id} --model <name>`."
+      action_region_blocked: "Retrying won't help from here: pin a provider or model that serves this region with `hermes cron edit {job_id} --provider <name>` and `--model <name>`."
       provider: "⚠️ A(z) '{job_name}' cron-feladat sikertelen: {cause}. {action} Futási napló: `hermes cron runs {job_id}`."
       action_transient: "{backup_phrase} A következő ütemezett időpontban újra lefut; a `hermes cron run {job_id}` azonnal megpróbálja."
       action_billing: "Töltsd fel az egyenleget, vagy várd meg, amíg a limit visszaáll, esetleg rögzíts egy másik szolgáltatót: `hermes cron edit {job_id} --provider <name>`."

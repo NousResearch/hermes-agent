@@ -266,13 +266,21 @@ def _record_macos(
     channel_request: dict | None,
     legacy_commit_build: bool,
 ) -> dict:
-    version = (
-        channel_request["version"]
-        if channel_request is not None
-        else expected_version if legacy_commit_build else release_version(tag)
-    )
+    from hermes_cli.update_channel import artifact_version, is_commit_tag
+
+    if channel_request is not None:
+        version = str(channel_request["version"])
+    elif legacy_commit_build:
+        if expected_version is None:
+            raise ValueError("Legacy commit build requires an expected core version")
+        version = expected_version
+    else:
+        version = release_version(tag)
+    is_commit = channel_request is None and is_commit_tag(tag)
+    file_version = artifact_version(version)
+    accepted_file_versions = {file_version, version} if (is_commit and not legacy_commit_build) else {file_version}
     package = single(root.glob(f"*-mac-{arch}.zip"))
-    if not package.name.endswith(f"-{version}-mac-{arch}.zip"):
+    if not any(package.name.endswith(f"-{candidate}-mac-{arch}.zip") for candidate in accepted_file_versions):
         raise ValueError("macOS artifact filename differs from requested version")
     require_squirrel_downloadable(package)
     app = single(root.glob("mac*/*.app"))
@@ -298,9 +306,6 @@ def _record_macos(
         )))
     stamp_matches(stamp, tag, commit, channel_request=channel_request,
                   legacy_commit_build=legacy_commit_build)
-    from hermes_cli.update_channel import is_commit_tag
-
-    is_commit = channel_request is None and is_commit_tag(tag)
     if not is_commit or (not legacy_commit_build and stamp.get("signedDmg") is True):
         _verify_macos_dmg(
             root,
@@ -355,7 +360,7 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
            *, channel_request: dict | None = None, executable_version_probe=None,
            legacy_commit_build: bool = False) -> None:
     """Read identities from the built packages, never from the workflow matrix."""
-    from hermes_cli.update_channel import is_commit_tag, tag_core
+    from hermes_cli.update_channel import artifact_version, is_commit_tag, tag_core
 
     if legacy_commit_build and (channel_request is not None or not is_commit_tag(tag)):
         raise ValueError("Legacy commit build mode is only allowed for commit claims")
@@ -364,8 +369,19 @@ def record(platform: str, arch: str, root: Path, tag: str, commit: str, out: Pat
     if platform == "windows":
         package = single(p for p in root.glob(f"*-win-{arch}.msix") if not p.name.startswith("Store-"))
         if channel_request is None:
-            expected_file_version = expected_version if legacy_commit_build else release_version(tag)
-            if not package.name.endswith(f"-{expected_file_version}-win-{arch}.msix"):
+            if legacy_commit_build:
+                if expected_version is None:
+                    raise ValueError("Legacy commit build requires an expected core version")
+                raw_version = expected_version
+            else:
+                raw_version = release_version(tag)
+            expected_file_version = artifact_version(raw_version)
+            accepted_file_versions = (
+                {expected_file_version, raw_version}
+                if (is_commit_tag(tag) and not legacy_commit_build)
+                else {expected_file_version}
+            )
+            if not any(package.name.endswith(f"-{candidate}-win-{arch}.msix") for candidate in accepted_file_versions):
                 raise ValueError("Windows artifact filename differs from release tag")
         version_sidecar = root / f"version-info-{arch}.json"
         with zipfile.ZipFile(package) as archive:

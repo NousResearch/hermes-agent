@@ -22,7 +22,7 @@ from typing import Any, Literal
 
 import hermes_yaml as yaml
 
-from hermes_cli.update_channel import is_canary_tag, release_version
+from hermes_cli.update_channel import artifact_version, is_canary_tag, release_version
 from scripts.releases import handoff, r2
 from scripts.releases.semver import compare as semver_compare, is_valid_version
 
@@ -186,7 +186,7 @@ def linux_feed_references(text: str) -> list[str]:
 
 
 def _expected_appimage_name(version: str, arch: str) -> str:
-    return f"HermesBundled-{version}-linux-{APPIMAGE_ARCH[arch]}.AppImage"
+    return f"HermesBundled-{artifact_version(version)}-linux-{APPIMAGE_ARCH[arch]}.AppImage"
 
 
 def _format_feed_yaml(feed: dict[str, Any]) -> str:
@@ -201,9 +201,10 @@ def plan_linux_feeds(
 ) -> dict[str, dict[str, Any]]:
     """Prevalidate and rewrite both Linux arch feeds together before any R2 write.
 
-    Preserves literal ``+`` in canary versions and filenames. Fails closed if
-    either architecture is missing, an unexpected architecture is passed, or
-    either manifest disagrees with ``tag`` / ``archive``.
+    Preserves literal ``+`` in canary SemVer versions while requiring ``_`` in
+    artifact filenames. Fails closed if either architecture is missing, an
+    unexpected architecture is passed, or either manifest disagrees with ``tag``
+    / ``archive``.
     """
     version = release_version(tag)
     if not version or not is_valid_version(version):

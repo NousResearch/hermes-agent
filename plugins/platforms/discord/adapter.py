@@ -1169,7 +1169,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
@@ -5992,10 +5992,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         reference = getattr(message, "reference", None)
         resolved_reference = getattr(reference, "resolved", None) if reference else None
         referenced_attachments = list(getattr(resolved_reference, "attachments", None) or [])
-        # A file on someone else's replied-to message, or on a forwarded one (a snapshot names no author), is
-        # not the sender's text: cached with a path note, not inlined.
-        _replied_author_id = getattr(getattr(resolved_reference, "author", None), "id", None)
-        others_files = snapshot_attachments + ([] if _replied_author_id == message.author.id else referenced_attachments)
+        others_files = files_not_the_senders(message, resolved_reference, snapshot_attachments, referenced_attachments)
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):
             msg_type = MessageType.COMMAND

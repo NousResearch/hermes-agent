@@ -38,7 +38,6 @@ if str(_checkout_root) not in sys.path:
     sys.path.append(str(_checkout_root))
 
 from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide
-from agent.context_references import inert_references
 from agent.i18n import t
 from agent.retry_utils import parse_retry_after_seconds
 from agent.secret_scope import get_secret
@@ -71,10 +70,14 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_vault_code import SlackVaultCodeMixin
     from .adapter_image_batch import collect_image_uploads
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
+    from .adapter_authorship import (
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
     from .adapter_forwarded import (
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
 except ImportError:  # pragma: no cover - plugin loaded outside package context
+    from adapter_authorship import (  # type: ignore
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
     from adapter_forwarded import (  # type: ignore
         append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
         slack_file_marker as _slack_file_marker)
@@ -658,23 +661,6 @@ _SLACK_MRKDWN_LINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.\-]*:[^>|]+)(?:\|([^>
 #: Optional label Slack adds to a mention in flat text while blocks carry the bare id
 #: (``<@U…|name>``, ``<#C…|general>``, ``<!subteam^S…|@marketing>``, ``<!here|@here>``).
 _SLACK_ENTITY_LABEL_RE = re.compile(r"<([@#!][^>|]*)\|[^>]*>")
-#: A labelled special mention (``<!subteam^S…|@handle>``, ``<!here|@here>``): Slack fills in the label. No ``<``
-#: inside (Slack sends it as ``&lt;``), so a token that never closes is scanned only up to the next one.
-_SLACK_SPECIAL_LABEL_RE = re.compile(r"<![^<>|]*\|[^<>]*>")
-#: A user mention, optionally labelled (``<@U123|alice>``); bounded the same way.
-_SLACK_USER_MENTION_RE = re.compile(r"<@([A-Z0-9]+)(?:\|[^<>]*)?>")
-
-
-def _special_label_spans(text: str) -> list[tuple[int, int]]:
-    return [m.span() for m in _SLACK_SPECIAL_LABEL_RE.finditer(text)]
-
-
-def _inert_special_labels(text: str) -> str:
-    """``text`` with any ``@`` reference touching a labelled special mention made inert: a user group's
-    handle is picked by whoever created the group, not by the sender."""
-    return inert_references(text, within=_special_label_spans(text))
-
-
 _SLACK_FENCED_CODE_RE = re.compile(r"(?<!`)\n*```[ \t]*\n?(.*?)\n?[ \t]*```\n*(?!`)", re.DOTALL)
 _SLACK_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _SLACK_DATE_RE = re.compile(r"<!date\^([^>|]*)(?:\|([^>]*))?>")
@@ -989,12 +975,6 @@ _SLACK_API_ERROR_TEMPLATES = (
     (_SLACK_PERMISSION_ERRORS,
      "Slack attachment access failed for {file_label} because the bot does not have permission "
      "({error}). Check workspace permissions/scopes and reinstall if needed."))
-
-
-def _attachment_label(file_obj: Optional[dict[str, Any]]) -> str:
-    """Human label for a Slack file object in user-facing diagnostics. Its ``@`` is neutralized: a
-    notice joins the turn text, which is read for ``@`` references, and the uploader picks the name."""
-    return str((file_obj or {}).get("name") or (file_obj or {}).get("id") or "this attachment").replace("@", "_")
 
 
 def _is_transient_transport_error(e: BaseException) -> bool:
@@ -1417,7 +1397,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         error = str(response.get("error", "") or "").strip()
         if not error:
             return None
-        file_label = _attachment_label(file_obj)
+        file_label = attachment_label(file_obj)
         if error == "missing_scope":
             needed = str(response.get("needed", "") or "").strip()
             provided = str(response.get("provided", "") or "").strip()
@@ -1434,7 +1414,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
     def _describe_slack_download_failure(
         self, exc: Exception, *, file_obj: Optional[dict[str, Any]] = None) -> Optional[str]:
         """Translate Slack download exceptions into user-facing attachment diagnostics."""
-        file_label = _attachment_label(file_obj)
+        file_label = attachment_label(file_obj)
         response = getattr(exc, "response", None)
         api_detail = self._describe_slack_api_error(response, file_obj=file_obj)
         if api_detail:
@@ -3320,33 +3300,16 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return name
 
     async def _humanize_user_mentions(self, text: str, chat_id: str = "", team_id: str = "") -> str:
-        """``<@UID>`` → ``@DisplayName`` (opaque IDs make the agent confuse a human's mention with
-        its own). The bot's own mention is stripped before this runs. A special mention's label
-        (``<!subteam^S…|@handle>``, a handle the group's creator picked) stays as sent, inert."""
+        """``<@UID>`` → ``@DisplayName`` (opaque IDs make the agent confuse a human's mention with its
+        own), with ``@`` references inert (``splice_mentions``). The bot's own mention is stripped before this runs."""
         if not text or ("<@" not in text and "<!" not in text):
             return text
-        matches = list(_SLACK_USER_MENTION_RE.finditer(text))
+        matches = list(USER_MENTION_RE.finditer(text))
         names: dict[str, str] = {}
         for uid in {match.group(1) for match in matches}:
             name = await self._resolve_user_name(uid, chat_id=chat_id, team_id=team_id)
             names[uid] = (name or uid).strip() or uid
-        # The member picks the name: ``file:notes.txt``, ``diff``, or ``file:`` next to the sender's
-        # ``notes.txt`` must not become a reference, so every one touching an inserted name goes inert.
-        # Pieces are joined literally (as a ``re`` template ``dev\ops`` raises, ``\g<0>`` re-injects).
-        pieces: list[str] = []
-        spans: list[tuple[int, int]] = []
-        pos = length = 0
-        for match in matches:
-            mention = f"@{names[match.group(1)]}"
-            pieces += [text[pos:match.start()], mention]
-            length += match.start() - pos
-            spans.append((length, length + len(mention)))
-            length += len(mention)
-            pos = match.end()
-        pieces.append(text[pos:])
-        text = "".join(pieces)
-        spans += _special_label_spans(text)
-        return inert_references(text, within=spans)
+        return splice_mentions(text, matches, names)
 
     def _build_identity_prompt(self, team_id: str = "") -> str:
         """Ephemeral system-prompt line naming the bot's handle, injected via the per-turn
@@ -4387,13 +4350,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 continue
             if att_footer:
                 section = f"{section}\n   _{att_footer}_"
-            # The linked page wrote a preview, not the sender: its ``@`` references stay literal. A table the
-            # sender pasted (an attachment of table blocks and nothing else) stays theirs, like a top-level one.
-            blocks = att.get("blocks") or []
-            preview = (header or att_text or att_fallback or att_footer
-                       or att.get("original_url") or att.get("app_unfurl_url"))
-            pasted_table = not preview and all(isinstance(b, dict) and b.get("type") == "table" for b in blocks)
-            att_parts.append(section if pasted_table else inert_references(section))
+            att_parts.append(unfurl_part(att, section, header, att_text, att_fallback, att_footer))
         if att_parts:
             text = (text.strip() + "\n\n" + "\n\n".join(att_parts)).strip()
             logger.debug("Slack: appended %d link unfurl(s) to message text", len(att_parts))
@@ -4870,9 +4827,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # above); render as ``@DisplayName`` so the agent knows who is addressed.
         text = await self._humanize_user_mentions(text, chat_id=channel_id, team_id=team_id)
         return MessageEvent(
-            # A command keeps its canonical text (raw ``<@U…>``), but its arguments can become a turn
-            # (``/queue``, ``/steer``), so a special mention's label is inert there too.
-            text=(_inert_special_labels(command_probe_text) if is_command_text else text),
+            text=(inert_special_labels(command_probe_text) if is_command_text else text),
             message_type=msg_type,
             source=source,
             raw_message=event,
@@ -5008,10 +4963,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         media_types = list(thread_root_media_types)
         media_text_inlined: list[bool] = [False] * len(media_urls)
         notices: list[str] = []
-        own_files = sum(isinstance(f, dict) for f in event.get("files") or [])
-        # A forwarded file can also sit on the event itself; the dedupe keeps that copy, so match by id too.
-        forwarded = {f.get("id") for f in files_with_forwarded(None, event.get("attachments")) if f.get("id")}
-        sender = event.get("user")
+        not_senders = not_senders_file(event)
         for i, f in enumerate(files_with_forwarded(event.get("files"), event.get("attachments"))):
             if f.get("file_access") == "check_file_info":
                 f = await self._resolve_file_stub(f, channel_id, team_id, notices)
@@ -5026,12 +4978,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
                 if cached is None:  # skipped by the document size gate
                     notices.append(skipped_attachment_notice(
-                        "Slack", _attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
+                        "Slack", attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
                     continue
                 cached_path, media_type, injection = cached
-                # A forwarded file, or another member's upload shared onto this message ("Share file"), is
-                # its uploader's text, not the sender's: path note only.
-                if i >= own_files or f.get("id") in forwarded or f.get("user") not in (None, "", sender):
+                if not_senders(i, f):  # forwarded, or shared from another member: path note only
                     injection = ""
                 media_urls.append(cached_path)
                 media_types.append(media_type)

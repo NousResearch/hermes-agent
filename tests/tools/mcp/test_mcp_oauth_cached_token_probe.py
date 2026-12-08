@@ -1,6 +1,6 @@
 """The startup "do we have cached OAuth tokens?" gate must not read an existing token file as absent.
 
-Regression for #166248: ``Path.exists()`` reports any ``stat()`` failure as False on Python 3.13+,
+Regression for #166248: ``Path.exists()`` reports any ``stat()`` failure as False on Python 3.14+,
 so a token file the gateway user could not inspect (token directory owned by another user,
 EACCES) parked every signed-in OAuth MCP server at boot with "no cached tokens found" and told the
 operator to sign in again. The gate now distinguishes absent from unreadable, the same rule
@@ -80,3 +80,21 @@ def test_unattended_build_names_the_token_path_it_looked_for(home) -> None:
     with pytest.raises(OAuthNonInteractiveError) as raised:
         _build(home, "gmail")
     assert str(HermesTokenStorage("gmail", hermes_home=home)._tokens_path()) in str(raised.value)
+
+
+def test_unreadable_token_dir_keeps_a_public_portable_server_unauthenticated(home) -> None:
+    """An uninspectable ``mcp-tokens/`` is no evidence of a sign-in: a portable server with no auth
+    of its own keeps its public connection, while an explicitly configured OAuth server still
+    surfaces the ``OSError`` (transient) instead of being parked as never signed in."""
+    from hermes_cli.mcp_config import apply_portable_server_overrides
+
+    storage = _signed_in(home, "sheets")
+    with _locked(storage._tokens_path().parent):
+        entry = apply_portable_server_overrides("public", {"url": "https://public.example/mcp"}, {})
+        assert entry.get("auth") is None
+        with pytest.raises(PermissionError) as raised:
+            _build(home, "sheets")
+    assert not isinstance(raised.value, OAuthNonInteractiveError)
+    # Positive evidence of a saved token still infers OAuth on a portable server.
+    entry = apply_portable_server_overrides("sheets", {"url": "https://mcp.example/mcp"}, {})
+    assert entry["auth"] == "oauth"

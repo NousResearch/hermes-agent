@@ -35,7 +35,7 @@ from terminal_backends.local_env_policy import (
     _HERMES_PROVIDER_ENV_FORCE_PREFIX,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
-    _plugin_terminal_env_strip_keys,
+    _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
@@ -422,7 +422,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     # Credential names fold to uppercase for membership: on Windows the env block
     # itself is case-insensitive, so a lowercase-stored ``gh_token`` IS GH_TOKEN.
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
-    strip_folded = _ALWAYS_STRIP_FOLDED | {k.upper() for k in _plugin_terminal_env_strip_keys()} | home_secrets
+    strip_folded = _ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded() | home_secrets
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):
@@ -1452,7 +1452,7 @@ class LocalEnvironment(BaseEnvironment):
         declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
         # Strip keys match in any case (``_filter_secret_env``), so exclude the env's own spellings too.
-        folded = {k.upper() for k in _plugin_terminal_env_strip_keys()}
+        folded = _plugin_terminal_env_strip_folded()
         env = os.environ | (getattr(self, "env", None) or {})  # absent on bare test doubles (__new__)
         live = {n for n in env if isinstance(n, str) and n.upper() in folded}
         declared = (n for n in _home_declared_key_env() | folded | live

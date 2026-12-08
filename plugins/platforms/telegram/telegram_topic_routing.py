@@ -49,8 +49,12 @@ class TelegramTopicRoutingMixin:
         """Routing signal only, never an agent turn (#136567). The user-chosen name is NOT cached in
         ``_dm_topics``: entries there mark operator-declared topics, which session-title auto-rename skips."""
         message = getattr(update, "effective_message", None)
-        if message is not None and getattr(message, "forum_topic_created", None) is not None:
-            self._admit_topic_follow(message)
+        if message is None or getattr(message, "forum_topic_created", None) is None:
+            return
+        self._admit_topic_follow(message)
+        # A topic created with the default (no) icon is not a user icon choice: leave it to auto-icon.
+        if self._chat_type_str(getattr(message, "chat", None)) == "private" and self._is_user_authorized_from_message(message):
+            self._note_user_topic_icon(message, getattr(message.forum_topic_created, "icon_custom_emoji_id", None) or None)
 
     def _adopt_created_topic_thread(self, message: Any, chat_type: str, thread_id: Optional[str]) -> Optional[str]:
         """Thread id of the topic this sender just created, for its thread-less follow-up messages."""

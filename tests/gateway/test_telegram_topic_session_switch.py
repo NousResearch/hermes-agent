@@ -72,7 +72,7 @@ async def test_branch_here_in_topic_rebinds_topic_and_renames_it(tmp_path):
     assert "ozon" in reply and branch_id != "parent"
     assert _bound_session(db) == branch_id
     runner.adapters[next(iter(runner.adapters))].rename_dm_topic.assert_awaited_once_with(
-        chat_id=CHAT, thread_id=THREAD, name="ozon")
+        chat_id=CHAT, thread_id=THREAD, name="ozon", icon_custom_emoji_id=None)
 
 
 @pytest.mark.asyncio
@@ -85,7 +85,7 @@ async def test_resume_in_topic_rebinds_topic_to_resumed_session(tmp_path):
     assert "Earlier Topic Work" in reply
     assert _bound_session(db) == "earlier"
     runner.adapters[next(iter(runner.adapters))].rename_dm_topic.assert_awaited_once_with(
-        chat_id=CHAT, thread_id=THREAD, name="Earlier Topic Work")
+        chat_id=CHAT, thread_id=THREAD, name="Earlier Topic Work", icon_custom_emoji_id=None)
 
 
 @pytest.mark.asyncio
@@ -174,7 +174,7 @@ async def test_older_resume_parked_in_its_rename_does_not_land_its_title_last(tm
     adapter = runner.adapters[next(iter(runner.adapters))]
     a_renaming, release_a, landed = asyncio.Event(), asyncio.Event(), []
 
-    async def rename(*, chat_id, thread_id, name):
+    async def rename(*, chat_id, thread_id, name, icon_custom_emoji_id=None):
         if not a_renaming.is_set():
             a_renaming.set()
             await release_a.wait()
@@ -209,7 +209,7 @@ async def test_message_while_newer_resume_waits_on_older_rename_keeps_newer_sess
     adapter = runner.adapters[next(iter(runner.adapters))]
     a_renaming, release_a, landed = asyncio.Event(), asyncio.Event(), []
 
-    async def rename(*, chat_id, thread_id, name):
+    async def rename(*, chat_id, thread_id, name, icon_custom_emoji_id=None):
         if name == "Older Work":
             a_renaming.set()
             await release_a.wait()

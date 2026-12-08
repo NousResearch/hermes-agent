@@ -702,7 +702,17 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
 
     def _spawn_reconnect_watcher(self, *, on_give_up=None):
         """Launch the reconnect watcher. ``on_spawn`` is load-bearing: without it a supervised
-        respawn leaves ``_reconnect_watcher_task`` dead and ``_ensure_...`` spawns a second one."""
+        respawn leaves ``_reconnect_watcher_task`` dead and ``_ensure_...`` spawns a second one.
+
+        Idempotent: a live watcher is returned untouched. The watcher is started from THREE call
+        sites and a fatal landing during startup previously created TWO watchers - both then
+        dialed the same platform (Discord allows one gateway connection per token), one got
+        kicked, and the loser re-queued while the winner was installed, wedging the platform in
+        ``retrying`` with a live adapter.
+        """
+        existing = getattr(self, "_reconnect_watcher_task", None)
+        if existing is not None and not existing.done():
+            return existing
         self._reconnect_watcher_task = self._spawn_supervised(
             self._platform_reconnect_watcher, "platform_reconnect_watcher",
             on_spawn=lambda t: setattr(self, "_reconnect_watcher_task", t),

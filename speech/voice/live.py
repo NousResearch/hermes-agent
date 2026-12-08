@@ -32,6 +32,7 @@ from hermes_cli.urllib_security import open_credentialed_url
 logger = logging.getLogger(__name__)
 
 GPT_LIVE_MODE = "gpt-live"
+GEMINI_LIVE_MODE = "gemini-live"
 CHAINED_MODE = "chained"
 DEFAULT_LIVE_MODEL = "gpt-live-1"
 DEFAULT_LIVE_VOICE = "marin"
@@ -106,10 +107,14 @@ def _live_section(voice: Optional[dict[str, Any]] = None) -> dict[str, Any]:
 
 
 def voice_chat_mode(voice: Optional[dict[str, Any]] = None) -> str:
-    """``chained`` (default) or ``gpt-live``. Accepts the underscore spelling too."""
+    """``chained`` (default), ``gpt-live``, or ``gemini-live``. Accepts underscore/compact spellings too."""
     raw = (voice if voice is not None else _voice_section()).get("voice_chat_mode")
     mode = str(raw or CHAINED_MODE).strip().lower().replace("_", "-")
-    return GPT_LIVE_MODE if mode in {GPT_LIVE_MODE, "gptlive", "live"} else CHAINED_MODE
+    if mode in {GPT_LIVE_MODE, "gptlive", "live"}:
+        return GPT_LIVE_MODE
+    if mode in {GEMINI_LIVE_MODE, "geminilive"}:
+        return GEMINI_LIVE_MODE
+    return CHAINED_MODE
 
 
 def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
@@ -129,20 +134,37 @@ def live_instructions(live: Optional[dict[str, Any]] = None) -> str:
     return f"{LIVE_PERSONA}\n\n{extra}" if extra else LIVE_PERSONA
 
 
-def resolve_gpt_live_status() -> dict[str, Any]:
-    """Non-secret readiness verdict for the client: which mode is selected and whether GPT-Live
-    can start (a key resolves). Never returns the key."""
+def resolve_voice_live_status() -> dict[str, Any]:
+    """Non-secret readiness verdict for the client: which voice chat mode is selected and
+    whether each full-duplex engine (GPT-Live, Gemini Live) can start. Never returns a key."""
+    from speech.voice.gemini_live import resolve_gemini_live_status
+
     voice = _voice_section()
     mode = voice_chat_mode(voice)
     live = _live_section(voice)
     api_key, _base = _resolve_credentials(live)
-    return {
-        "mode": mode,
+    gpt_live = {
         "available": bool(api_key),
         "reason": None if api_key else "no OpenAI API key (set OPENAI_API_KEY or voice.gpt_live.api_key)",
         "model": str(live.get("model") or DEFAULT_LIVE_MODEL),
         "voice": str(live.get("voice") or DEFAULT_LIVE_VOICE),
     }
+    gemini_live = resolve_gemini_live_status(voice)
+    active = gemini_live if mode == GEMINI_LIVE_MODE else gpt_live
+    return {
+        "mode": mode,
+        "available": active["available"],
+        "reason": active["reason"],
+        "model": active["model"],
+        "voice": active["voice"],
+        "gpt_live": gpt_live,
+        "gemini_live": gemini_live,
+    }
+
+
+def resolve_gpt_live_status() -> dict[str, Any]:
+    """Backwards-compatible alias for :func:`resolve_voice_live_status`."""
+    return resolve_voice_live_status()
 
 
 def build_session_config(history: Optional[list] = None) -> dict[str, Any]:

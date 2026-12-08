@@ -323,7 +323,7 @@ export const zhOverrides = {
       liveEndedClosed: '实时语音会话已被服务端关闭。',
       liveError: '实时语音',
       liveDelegationFailed: '无法将请求交给 Hermes',
-      liveUnavailable: reason => `GPT-Live 语音聊天不可用：${reason}。已改用语音转文字。`
+      liveUnavailable: reason => `实时语音聊天不可用：${reason}。已改用语音转文字。`
     },
     native: {
       approvalTitle: '需要批准',
@@ -1024,6 +1024,13 @@ export const zhOverrides = {
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人设'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人设',
+          googleSearch: 'Gemini Live Google 搜索',
+          turnDetection: 'Gemini Live 轮次检测'
         }
       },
       stt: {
@@ -1202,6 +1209,13 @@ export const zhOverrides = {
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填写自定义音色 ID。',
           instructions: '附加到实时语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。'
+        },
+        geminiLive: {
+          model: '用于全双工语音聊天的 Gemini Live 原生音频模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加到 Gemini Live 语音人设的句子（语气、语速、语言）。Hermes 保留自己的系统提示词。',
+          googleSearch: '允许 Gemini Live 使用 Google 搜索辅助快速语音回答。',
+          turnDetection: 'Gemini Live 语音活动与轮次检测灵敏度。'
         }
       },
       stt: {
@@ -3463,9 +3477,12 @@ export const zhOverrides = {
     voiceEngineChained: '语音转文字 + Hermes 语音',
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
     voiceEngineLiveNeedsKey: '需要 OpenAI API 密钥',
+    voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
+    voiceEngineGeminiLiveNeedsKey: '需要 Gemini API 密钥',
     voiceEngineChangeFailed: '无法更改语音聊天引擎',
     voiceEngineChainedShort: '语音转文字',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceDictation: '语音听写',
     speakReplies: '朗读回复',
     stopSpeakingReplies: '停止朗读回复',

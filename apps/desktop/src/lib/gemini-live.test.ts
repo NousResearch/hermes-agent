@@ -1,0 +1,419 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
+
+import { float32ToPcm16, GeminiLiveSession, resampleLinear } from './gemini-live'
+import type { VoiceLiveHandlers } from './voice-live'
+
+class FakeWebSocket {
+  static readonly CONNECTING = 0
+  static readonly OPEN = 1
+  static readonly CLOSING = 2
+  static readonly CLOSED = 3
+  static instances: FakeWebSocket[] = []
+
+  readonly url: string
+  binaryType = 'blob'
+  readyState = FakeWebSocket.CONNECTING
+  sent: string[] = []
+  onopen: ((ev: Event) => void) | null = null
+  onmessage: ((ev: MessageEvent) => void) | null = null
+  onerror: ((ev: Event) => void) | null = null
+  onclose: ((ev: CloseEvent) => void) | null = null
+
+  constructor(url: string) {
+    this.url = url
+    FakeWebSocket.instances.push(this)
+  }
+
+  send(data: string): void {
+    this.sent.push(data)
+  }
+
+  close(code = 1000, reason = ''): void {
+    if (this.readyState === FakeWebSocket.CLOSED) {
+      return
+    }
+
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.({ code, reason } as CloseEvent)
+  }
+
+  openAndSetup(): void {
+    this.readyState = FakeWebSocket.OPEN
+    this.onopen?.(new Event('open'))
+    this.receive({ setupComplete: {} })
+  }
+
+  receive(frame: Record<string, unknown>): void {
+    this.onmessage?.({ data: JSON.stringify(frame) } as MessageEvent)
+  }
+
+  drop(code = 1006, reason = ''): void {
+    this.readyState = FakeWebSocket.CLOSED
+    this.onclose?.({ code, reason } as CloseEvent)
+  }
+
+  parsedSent(): Array<Record<string, unknown>> {
+    return this.sent.map(raw => JSON.parse(raw) as Record<string, unknown>)
+  }
+}
+
+function makeFakeMic() {
+  const track = { enabled: true, stop: vi.fn() }
+  const stream = {
+    getAudioTracks: () => [track],
+    getTracks: () => [track]
+  }
+  const getUserMedia = vi.fn(async () => stream)
+
+  Object.defineProperty(window.navigator, 'mediaDevices', {
+    configurable: true,
+    value: { getUserMedia }
+  })
+
+  return { getUserMedia, stream, track }
+}
+
+function installSessionApi(
+  factory?: (callIndex: number, request: Record<string, unknown>) => Record<string, unknown>
+) {
+  let index = 0
+  const api = vi.fn(async (request: Record<string, unknown>) => {
+    const current = index
+    index += 1
+
+    if (factory) {
+      return factory(current, request)
+    }
+
+    return {
+      expires_at: '2099-01-01T00:00:00Z',
+      model: 'gemini-3.1-flash-live-preview',
+      ok: true,
+      resumed: Boolean((request.body as Record<string, unknown> | undefined)?.resume_handle),
+      token: `tok-${current}`,
+      voice: 'Aoede',
+      ws_url: 'wss://generativelanguage.googleapis.com/ws/live'
+    }
+  })
+
+  Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+
+  return api
+}
+
+function createHandlers() {
+  return {
+    onClosed: vi.fn<VoiceLiveHandlers['onClosed']>(),
+    onDelegation: vi.fn<VoiceLiveHandlers['onDelegation']>(),
+    onError: vi.fn<VoiceLiveHandlers['onError']>(),
+    onSpeakingChange: vi.fn<NonNullable<VoiceLiveHandlers['onSpeakingChange']>>(),
+    onTranscript: vi.fn<NonNullable<VoiceLiveHandlers['onTranscript']>>()
+  }
+}
+
+async function startLiveSession(
+  handlers = createHandlers(),
+  owner: null | { connectionId?: null | string; profile?: null | string } = null
+) {
+  const session = new GeminiLiveSession(handlers, owner)
+  const startPromise = session.start([])
+
+  await vi.waitFor(() => expect(FakeWebSocket.instances.length).toBeGreaterThan(0))
+  const ws = FakeWebSocket.instances.at(-1)!
+  ws.openAndSetup()
+  await startPromise
+
+  return { handlers, session, ws }
+}
+
+describe('GeminiLiveSession', () => {
+  beforeEach(() => {
+    FakeWebSocket.instances = []
+    vi.stubGlobal('WebSocket', FakeWebSocket)
+    makeFakeMic()
+    installSessionApi()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+  })
+
+  it('throws NotSupportedError when mediaDevices is unavailable', async () => {
+    Reflect.deleteProperty(window.navigator, 'mediaDevices')
+    const session = new GeminiLiveSession(createHandlers())
+    const error = await session.start([]).catch((err: unknown) => err)
+
+    expect(error).toBeInstanceOf(DOMException)
+    expect((error as DOMException).name).toBe('NotSupportedError')
+    expect(FakeWebSocket.instances).toHaveLength(0)
+  })
+
+  it('mints an owner-scoped ephemeral token, opens the socket, and sends setup', async () => {
+    const api = installSessionApi()
+    setApiRequestConnection('gw-active')
+    setApiRequestProfile('research')
+
+    const { session, ws } = await startLiveSession(createHandlers(), {
+      connectionId: 'gw-bots',
+      profile: 'bot-gemini'
+    })
+
+    expect(session.connected).toBe(true)
+    expect(api).toHaveBeenCalledTimes(1)
+    const req = api.mock.calls[0][0] as { connectionId?: string; path: string; profile?: string }
+    expect(req.path).toBe('/api/audio/voice-live/gemini/session')
+    expect(req.connectionId).toBe('gw-bots')
+    expect(req.profile).toBe('bot-gemini')
+
+    expect(ws.url).toBe('wss://generativelanguage.googleapis.com/ws/live?access_token=tok-0')
+    expect(ws.parsedSent()[0]).toEqual({ setup: { model: 'models/gemini-3.1-flash-live-preview' } })
+    session.close()
+  })
+
+  it('handles ask_hermes, steer_hermes, and cancel_hermes tool calls with immediate responses', async () => {
+    const { handlers, session, ws } = await startLiveSession()
+
+    ws.receive({
+      serverContent: { inputTranscription: { text: 'Check the build status' } }
+    })
+
+    ws.receive({
+      toolCall: {
+        functionCalls: [{ args: { request: 'Check the CI build status' }, id: 'call-1', name: 'ask_hermes' }]
+      }
+    })
+
+    expect(session.activeDelegationId).toBe('call-1')
+    expect(handlers.onDelegation).toHaveBeenCalledWith(
+      'call-1',
+      expect.arrayContaining([expect.objectContaining({ speaker: 'user', text: 'Check the build status' })]),
+      { action: 'ask', request: 'Check the CI build status' }
+    )
+    expect(ws.parsedSent().at(-1)).toEqual({
+      toolResponse: {
+        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working' } }]
+      }
+    })
+
+    ws.receive({
+      toolCall: {
+        functionCalls: [{ args: { message: 'Only check Linux jobs' }, id: 'call-2', name: 'steer_hermes' }]
+      }
+    })
+
+    expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), {
+      action: 'steer',
+      request: 'Only check Linux jobs'
+    })
+    expect(ws.parsedSent().at(-1)).toEqual({
+      toolResponse: {
+        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered' } }]
+      }
+    })
+
+    ws.receive({
+      toolCall: {
+        functionCalls: [{ args: {}, id: 'call-3', name: 'cancel_hermes' }]
+      }
+    })
+
+    expect(session.activeDelegationId).toBeNull()
+    expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), { action: 'cancel' })
+    expect(ws.parsedSent().at(-1)).toEqual({
+      toolResponse: {
+        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled' } }]
+      }
+    })
+
+    session.close()
+  })
+
+  it('queues speak/think updates during an active turn and flushes after turnComplete', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+
+    // Model is mid-turn; updates must wait rather than interrupting.
+    ws.receive({
+      serverContent: { modelTurn: { parts: [] } }
+    })
+
+    session.think('call-1', 'Running tests')
+    session.speak('call-1', 'All 12 tests passed.')
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    const beforeComplete = ws.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(beforeComplete).toHaveLength(0)
+
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.advanceTimersByTimeAsync(400)
+
+    const afterComplete = ws.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(afterComplete).toHaveLength(1)
+    const text = (afterComplete[0].realtimeInput as { text: string }).text
+    expect(text).toContain('Running tests')
+    expect(text).toContain('All 12 tests passed.')
+
+    session.close()
+  })
+
+  it('auto-clears userSpeaking after 2.5s idle so queued notices are not stranded', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+
+    ws.receive({ serverContent: { inputTranscription: { text: 'hello' } } })
+    session.speak('call-1', 'Hermes reply ready.')
+
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame)).toHaveLength(0)
+
+    // After 2.5s idle, userSpeaking auto-clears and notice flushes.
+    await vi.advanceTimersByTimeAsync(1_600)
+    const sent = ws.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(sent).toHaveLength(1)
+    expect((sent[0].realtimeInput as { text: string }).text).toContain('Hermes reply ready.')
+
+    session.close()
+  })
+
+  it('resets turnOpen and flushes queued notices after reconnecting from a mid-turn drop', async () => {
+    vi.useFakeTimers()
+    const api = installSessionApi()
+    const { session, ws } = await startLiveSession()
+
+    ws.receive({ sessionResumptionUpdate: { newHandle: 'resume-abc', resumable: true } })
+    ws.receive({ serverContent: { modelTurn: { parts: [] } } })
+    session.speak('call-1', 'Build finished while reconnecting.')
+
+    // Socket drops mid-turn before turnComplete arrives.
+    ws.drop(1006, '')
+
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    const reconnectedWs = FakeWebSocket.instances[1]
+    reconnectedWs.openAndSetup()
+
+    // Confirm resume_handle was sent to the backend.
+    const secondBody = (api.mock.calls[1][0] as { body: Record<string, unknown> }).body
+    expect(secondBody.resume_handle).toBe('resume-abc')
+
+    // Because turnOpen was reset on reconnect and pendingNotices were scheduled, the notice flushes.
+    await vi.advanceTimersByTimeAsync(300)
+    const flushed = reconnectedWs.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(flushed).toHaveLength(1)
+    expect((flushed[0].realtimeInput as { text: string }).text).toContain('Build finished while reconnecting.')
+
+    session.close()
+  })
+
+  it('defers goAway rotation past an active turn and rotates after turnComplete or the 4s fallback', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+
+    ws.receive({ serverContent: { modelTurn: { parts: [] } } })
+    ws.receive({ goAway: { timeLeft: '30s' } })
+
+    // Still mid-turn: must NOT rotate immediately.
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(FakeWebSocket.instances).toHaveLength(1)
+
+    // Turn finishes: deferred goAway rotates cleanly.
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    FakeWebSocket.instances[1].openAndSetup()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    // Second test: goAway mid-turn without turnComplete rotates on the 4s fallback.
+    FakeWebSocket.instances[1].receive({ serverContent: { modelTurn: { parts: [] } } })
+    FakeWebSocket.instances[1].receive({ goAway: { timeLeft: '5s' } })
+    await vi.advanceTimersByTimeAsync(3_500)
+    expect(FakeWebSocket.instances).toHaveLength(2)
+
+    await vi.advanceTimersByTimeAsync(600)
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(3))
+    FakeWebSocket.instances[2].openAndSetup()
+
+    session.close()
+  })
+
+  it('retries with no_search then fallback model on quota close before first audio', async () => {
+    const api = installSessionApi((index, req) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      return {
+        expires_at: '2099-01-01T00:00:00Z',
+        model: typeof body.model === 'string' ? body.model : 'gemini-3.1-flash-live-preview',
+        ok: true,
+        resumed: false,
+        token: `tok-${index}`,
+        voice: 'Aoede',
+        ws_url: 'wss://generativelanguage.googleapis.com/ws/live'
+      }
+    })
+
+    const session = new GeminiLiveSession(createHandlers())
+    const startPromise = session.start([])
+
+    // Attempt 1: quota close during setup
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(1))
+    FakeWebSocket.instances[0].drop(1011, 'Resource exhausted: quota exceeded')
+
+    // Attempt 2: no_search=true, still quota
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(2))
+    expect((api.mock.calls[1][0] as { body: Record<string, unknown> }).body.no_search).toBe(true)
+    FakeWebSocket.instances[1].drop(1011, 'Quota exceeded for this model')
+
+    // Attempt 3: fallback model succeeds
+    await vi.waitFor(() => expect(FakeWebSocket.instances).toHaveLength(3))
+    expect((api.mock.calls[2][0] as { body: Record<string, unknown> }).body.model).toBe(
+      'gemini-2.5-flash-native-audio-latest'
+    )
+    FakeWebSocket.instances[2].openAndSetup()
+
+    await startPromise
+    expect(session.connected).toBe(true)
+    session.close()
+  })
+
+  it('mutes mic tracks with audioStreamEnd and closes cleanly', async () => {
+    const { track } = makeFakeMic()
+    const { handlers, session, ws } = await startLiveSession()
+
+    session.setMuted(true)
+    expect(track.enabled).toBe(false)
+    expect(ws.parsedSent().at(-1)).toEqual({ realtimeInput: { audioStreamEnd: true } })
+
+    session.setMuted(false)
+    expect(track.enabled).toBe(true)
+
+    session.close()
+    expect(track.stop).toHaveBeenCalledTimes(1)
+    expect(handlers.onClosed).toHaveBeenCalledWith('close_requested', expect.any(Number))
+    expect(session.connected).toBe(false)
+  })
+})
+
+describe('Gemini Live audio helpers', () => {
+  it('resamples linearly when input rate differs from 16 kHz', () => {
+    const input = new Float32Array([0, 0.25, 0.5, 0.75, 1, 0.75, 0.5, 0.25])
+    const down = resampleLinear(input, 32_000, 16_000)
+
+    expect(down).toHaveLength(4)
+    expect(down[0]).toBeCloseTo(0, 5)
+    expect(down[1]).toBeCloseTo(0.5, 5)
+    expect(down[2]).toBeCloseTo(1, 5)
+    expect(down[3]).toBeCloseTo(0.5, 5)
+  })
+
+  it('converts clamped float32 samples into signed 16-bit PCM', () => {
+    const pcm = float32ToPcm16(new Float32Array([-1.5, -1, 0, 1, 1.5]))
+
+    expect(Array.from(pcm)).toEqual([-32768, -32768, 0, 32767, 32767])
+  })
+})

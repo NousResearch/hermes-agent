@@ -206,6 +206,12 @@ $GAPI gmail send --to user@example.com --subject "Hello" --body "Message text"
 $GAPI gmail send --to user@example.com --subject "Report" --body "<h1>Q4</h1><p>Details...</p>" --html
 $GAPI gmail send --to user@example.com --subject "Hello" --from '"Research Agent" <user@example.com>' --body "Message text"
 
+# Send mail as an alias: --from must be the primary address or a verified
+# "Send mail as" address (Gmail would otherwise silently send from the primary).
+# A bare address picks up the alias's display name and reply-to from Gmail.
+$GAPI gmail send-as     # [{address, displayName, isPrimary, isDefault, replyToAddress?}]
+$GAPI gmail send --to user@example.com --subject "Re: ticket" --from team@example.com --body "..."
+
 # Reply (automatically threads and sets In-Reply-To)
 $GAPI gmail reply MESSAGE_ID --body "Thanks, that works for me."
 $GAPI gmail reply MESSAGE_ID --from '"Support Bot" <user@example.com>' --body "Thanks"
@@ -251,6 +257,9 @@ $GAPI drive upload /path/to/image.png --name "Logo.png" --parent FOLDER_ID
 $GAPI drive download FILE_ID
 $GAPI drive download DOC_ID --output ~/doc.pdf
 $GAPI drive download DOC_ID --export-mime text/plain --output ~/doc.txt
+
+# Copy a file server-side (e.g. a template Doc), then edit the copy
+$GAPI drive copy TEMPLATE_ID --name "Proposal - Acme" --parent FOLDER_ID
 
 # Create a folder
 $GAPI drive create-folder "Reports"

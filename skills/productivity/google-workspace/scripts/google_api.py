@@ -12,7 +12,9 @@ Usage:
   python google_api.py gmail reply MESSAGE_ID --body "Thanks"
   python google_api.py calendar list [--from DATE] [--to DATE] [--calendar primary]
   python google_api.py calendar create --summary "Meeting" --start DATETIME --end DATETIME
+  python google_api.py gmail send-as
   python google_api.py drive search "budget report" [--max 10]
+  python google_api.py drive copy FILE_ID [--name NAME] [--parent FOLDER_ID]
   python google_api.py contacts list [--max 20]
   python google_api.py sheets get SHEET_ID RANGE
   python google_api.py sheets update SHEET_ID RANGE --values '[[...]]'
@@ -376,15 +378,80 @@ def gmail_get(args):
 
 
 
+def _usable_send_as(entries: list) -> list[dict]:
+    """Addresses Gmail will actually send from: the primary plus aliases whose
+    verification is ``accepted``. Gmail silently rewrites any other From to the
+    primary address, so these are the only honest choices."""
+    usable, seen = [], set()
+    for entry in entries or []:
+        address = str(entry.get("sendAsEmail") or "").strip()
+        if "@" not in address or address.lower() in seen:
+            continue
+        if not entry.get("isPrimary") and entry.get("verificationStatus") != "accepted":
+            continue
+        seen.add(address.lower())
+        name = " ".join(str(entry.get("displayName") or "").split())  # no CR/LF injection
+        row = {"address": address, "displayName": name,
+               "isPrimary": bool(entry.get("isPrimary")), "isDefault": bool(entry.get("isDefault"))}
+        reply_to = str(entry.get("replyToAddress") or "").strip()
+        if "@" in reply_to and not any(c in reply_to for c in "\r\n"):
+            row["replyToAddress"] = reply_to
+        usable.append(row)
+    return usable
+
+
+def _list_send_as() -> list[dict]:
+    if _gws_binary():
+        result = _run_gws(["gmail", "users", "settings", "sendAs", "list"], params={"userId": "me"})
+    else:
+        result = build_service("gmail", "v1").users().settings().sendAs().list(userId="me").execute()
+    return _usable_send_as(result.get("sendAs", []))
+
+
+def _resolve_sender(from_header: str) -> tuple[str, str]:
+    """Return (From, Reply-To) for a ``--from`` value checked against Gmail's
+    Send-mail-as list. Unknown or unverified address = error naming the usable
+    ones, never a send Gmail would quietly re-address. A bare address takes the
+    alias's display name and reply-to from Gmail settings."""
+    if not from_header:
+        return "", ""
+    from email.utils import formataddr, parseaddr
+
+    name, address = parseaddr(from_header)
+    usable = _list_send_as()
+    match = next((u for u in usable if u["address"].lower() == address.lower()), None)
+    if not address or match is None:
+        print(json.dumps({
+            "error": f"{address or from_header!r} is not a verified Send mail as address of this "
+                     "mailbox; Gmail would send from the primary address instead",
+            "sendAs": [u["address"] for u in usable],
+        }, indent=2, ensure_ascii=False), file=sys.stderr)
+        sys.exit(1)
+    display = name or match["displayName"]
+    sender = formataddr((display, match["address"])) if display else match["address"]
+    return sender, match.get("replyToAddress", "")
+
+
+def _set_sender(message, sender: str, reply_to: str) -> None:
+    if sender:
+        message["From"] = sender
+    if reply_to:
+        message["Reply-To"] = reply_to
+
+
+def gmail_send_as(args):
+    print(json.dumps(_list_send_as(), indent=2, ensure_ascii=False))
+
+
 def gmail_send(args):
+    sender, reply_to = _resolve_sender(args.from_header)
     if _gws_binary():
         message = MIMEText(args.body, "html" if args.html else "plain")
         message["To"] = args.to
         message["Subject"] = args.subject
         if args.cc:
             message["Cc"] = args.cc
-        if args.from_header:
-            message["From"] = args.from_header
+        _set_sender(message, sender, reply_to)
 
         raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
         body = {"raw": raw}
@@ -405,8 +472,7 @@ def gmail_send(args):
     message["Subject"] = args.subject
     if args.cc:
         message["Cc"] = args.cc
-    if args.from_header:
-        message["From"] = args.from_header
+    _set_sender(message, sender, reply_to)
 
     raw = base64.urlsafe_b64encode(message.as_bytes()).decode()
     body = {"raw": raw}
@@ -420,6 +486,7 @@ def gmail_send(args):
 
 
 def gmail_reply(args):
+    sender, reply_to = _resolve_sender(args.from_header)
     if _gws_binary():
         original = _run_gws(
             ["gmail", "users", "messages", "get"],
@@ -439,8 +506,7 @@ def gmail_reply(args):
         message = MIMEText(args.body)
         message["To"] = headers.get("from", "")
         message["Subject"] = subject
-        if args.from_header:
-            message["From"] = args.from_header
+        _set_sender(message, sender, reply_to)
         if headers.get("message-id"):
             message["In-Reply-To"] = headers["message-id"]
             message["References"] = headers["message-id"]
@@ -468,8 +534,7 @@ def gmail_reply(args):
     message = MIMEText(args.body)
     message["To"] = headers.get("from", "")
     message["Subject"] = subject
-    if args.from_header:
-        message["From"] = args.from_header
+    _set_sender(message, sender, reply_to)
     if headers.get("message-id"):
         message["In-Reply-To"] = headers["message-id"]
         message["References"] = headers["message-id"]
@@ -746,6 +811,30 @@ def drive_download(args):
         "name": name,
         "path": str(out_path),
         "mimeType": mime,
+    }, indent=2, ensure_ascii=False))
+
+
+def drive_copy(args):
+    """Copy a Drive file server-side (no bytes pass through), e.g. a template Doc
+    to edit. The copy keeps the source's type; --parent picks the folder."""
+    body = {}
+    if args.name:
+        body["name"] = args.name
+    if args.parent:
+        body["parents"] = [args.parent]
+    params = {"fileId": args.file_id, "supportsAllDrives": True,
+              "fields": "id, name, mimeType, parents, webViewLink"}
+    if _gws_binary():
+        result = _run_gws(["drive", "files", "copy"], params=params, body=body)
+    else:
+        result = build_service("drive", "v3").files().copy(body=body, **params).execute()
+    print(json.dumps({
+        "status": "copied",
+        "source": args.file_id,
+        "id": result["id"],
+        "name": result.get("name", ""),
+        "mimeType": result.get("mimeType", ""),
+        "webViewLink": result.get("webViewLink", ""),
     }, indent=2, ensure_ascii=False))
 
 
@@ -1166,7 +1255,7 @@ def main():
     p.add_argument("--subject", required=True)
     p.add_argument("--body", required=True)
     p.add_argument("--cc", default="")
-    p.add_argument("--from", dest="from_header", default="", help="Custom From header (e.g. '\"Agent Name\" <user@example.com>')")
+    p.add_argument("--from", dest="from_header", default="", help="Send from a verified Send mail as address (list: `gmail send-as`); a bare address takes its Gmail display name")
     p.add_argument("--html", action="store_true", help="Send body as HTML")
     p.add_argument("--thread-id", default="", help="Thread ID for threading")
     p.set_defaults(func=gmail_send)
@@ -1174,8 +1263,11 @@ def main():
     p = gmail_sub.add_parser("reply")
     p.add_argument("message_id", help="Message ID to reply to")
     p.add_argument("--body", required=True)
-    p.add_argument("--from", dest="from_header", default="", help="Custom From header (e.g. '\"Agent Name\" <user@example.com>')")
+    p.add_argument("--from", dest="from_header", default="", help="Send from a verified Send mail as address (list: `gmail send-as`); a bare address takes its Gmail display name")
     p.set_defaults(func=gmail_reply)
+
+    p = gmail_sub.add_parser("send-as", help="List verified Send mail as addresses usable with --from")
+    p.set_defaults(func=gmail_send_as)
 
     p = gmail_sub.add_parser("labels")
     p.set_defaults(func=gmail_labels)
@@ -1232,6 +1324,12 @@ def main():
     p.add_argument("--parent", default="", help="Parent folder ID")
     p.add_argument("--mime-type", default="", help="Override MIME type (auto-detected if omitted)")
     p.set_defaults(func=drive_upload)
+
+    p = drv_sub.add_parser("copy")
+    p.add_argument("file_id")
+    p.add_argument("--name", default="", help="Name of the copy (Drive default: 'Copy of <name>')")
+    p.add_argument("--parent", default="", help="Folder ID for the copy (default: the source's folder)")
+    p.set_defaults(func=drive_copy)
 
     p = drv_sub.add_parser("download")
     p.add_argument("file_id")

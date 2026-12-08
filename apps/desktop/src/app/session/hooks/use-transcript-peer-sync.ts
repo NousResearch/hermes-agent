@@ -6,8 +6,98 @@ import {
   resolveActiveTranscriptSession
 } from '@/app/contrib/hooks/use-background-sync'
 import type { ClientSessionState } from '@/app/types'
-import { $sessionTiles } from '@/store/session-states'
-import { onTranscriptChanged } from '@/store/transcript-sync'
+import { sessionWindowKey } from '@/lib/browser-window'
+import { $activeGatewayProfile } from '@/store/profile'
+import { $connection, ownerLookupSessionRows, sessionMatchesStoredId } from '@/store/session'
+import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
+import { onTranscriptChanged, type TranscriptChangedPayload } from '@/store/transcript-sync'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
+
+function resolvePeerSyncScope(
+  storedSessionId: string,
+  runtimeId: string,
+  fallbackProfile?: null | string
+): ReturnType<typeof profileScopeForTranscriptSession> {
+  const verifiedTileOwner = $sessionTiles
+    .get()
+    .find(tile => tile.storedSessionId === storedSessionId && tile.runtimeId === runtimeId)?.ownerRoute
+
+  if (verifiedTileOwner) {
+    return profileScopeForTranscriptSession({ ownerRoute: verifiedTileOwner, profile: verifiedTileOwner.profile })
+  }
+
+  // Prefer the socket-proven runtime owner over any stored-ID hint so an
+  // unlisted remote runtime cannot be hijacked by a stale hint for the same id
+  // on another gateway.
+  const runtimeOwner = runtimeSessionOwner(runtimeId)
+
+  if (runtimeOwner && typeof runtimeOwner === 'object') {
+    return runtimeOwner
+  }
+
+  const matchingRows = ownerLookupSessionRows().filter(session => sessionMatchesStoredId(session, storedSessionId))
+  const uniqueRow = matchingRows.length === 1 ? matchingRows[0] : null
+  const uniqueConnectionId = uniqueRow?.connection_id?.trim() || null
+
+  if (uniqueConnectionId) {
+    return {
+      connectionId: uniqueConnectionId,
+      profile:
+        uniqueRow?.profile ??
+        fallbackProfile ??
+        (typeof runtimeOwner === 'string' ? runtimeOwner : undefined) ??
+        'default'
+    }
+  }
+
+  const resolved = resolveActiveTranscriptSession(storedSessionId, runtimeId)
+
+  if (resolved?.ownerRoute) {
+    return profileScopeForTranscriptSession(resolved)
+  }
+
+  return (
+    fallbackProfile ??
+    profileScopeForTranscriptSession(resolved) ??
+    (typeof runtimeOwner === 'string' ? runtimeOwner : undefined)
+  )
+}
+
+function payloadMatchesViewScope(
+  payload: TranscriptChangedPayload,
+  storedSessionId: string,
+  ownerScope: ReturnType<typeof profileScopeForTranscriptSession>
+): boolean {
+  if (payload.connectionId === undefined && payload.profile === undefined) {
+    return true
+  }
+
+  const windowOwner = secondaryWindowOwnerRoute()
+  const ambientConnectionId = $connection.get()?.connectionId ?? windowOwner?.connectionId ?? null
+  const ambientProfile = $connection.get()?.profile ?? windowOwner?.profile ?? $activeGatewayProfile.get()
+
+  const viewConnectionId =
+    ownerScope && typeof ownerScope === 'object' ? (ownerScope.connectionId ?? ambientConnectionId) : ambientConnectionId
+  const viewProfile =
+    ownerScope && typeof ownerScope === 'object'
+      ? ownerScope.profile
+      : typeof ownerScope === 'string'
+        ? ownerScope
+        : ambientProfile
+
+  return (
+    sessionWindowKey({
+      connectionId: payload.connectionId,
+      profile: payload.profile,
+      sessionId: storedSessionId
+    }) ===
+    sessionWindowKey({
+      connectionId: viewConnectionId,
+      profile: viewProfile,
+      sessionId: storedSessionId
+    })
+  )
+}
 
 interface TranscriptPeerSyncOptions {
   activeSessionIdRef: MutableRefObject<string | null>
@@ -45,13 +135,17 @@ export function useTranscriptPeerSync({
         const runtimeId = activeSessionIdRef.current
 
         if (!cancelled && selected === storedSessionId && runtimeId && !busyRef.current) {
-          await hydrateStoredSessionTranscript({
-            attempts: 1,
-            runtimeSessionId: runtimeId,
-            storedProfile: profileScopeForTranscriptSession(resolveActiveTranscriptSession(storedSessionId, runtimeId)),
-            storedSessionId,
-            updateSessionState
-          })
+          const storedProfile = resolvePeerSyncScope(storedSessionId, runtimeId)
+
+          if (payloadMatchesViewScope(payload, storedSessionId, storedProfile)) {
+            await hydrateStoredSessionTranscript({
+              attempts: 1,
+              runtimeSessionId: runtimeId,
+              storedProfile,
+              storedSessionId,
+              updateSessionState
+            })
+          }
         }
 
         if (cancelled) {
@@ -63,16 +157,21 @@ export function useTranscriptPeerSync({
             continue
           }
 
-          const owner = tile.ownerRoute
-            ? { ownerRoute: tile.ownerRoute, profile: tile.ownerProfile ?? tile.ownerRoute.profile }
-            : tile.ownerProfile
-              ? { profile: tile.ownerProfile }
-              : resolveActiveTranscriptSession(storedSessionId, tile.runtimeId)
+          const storedProfile = tile.ownerRoute
+            ? profileScopeForTranscriptSession({
+                ownerRoute: tile.ownerRoute,
+                profile: tile.ownerProfile ?? tile.ownerRoute.profile
+              })
+            : resolvePeerSyncScope(storedSessionId, tile.runtimeId, tile.ownerProfile)
+
+          if (!payloadMatchesViewScope(payload, storedSessionId, storedProfile)) {
+            continue
+          }
 
           await hydrateStoredSessionTranscript({
             attempts: 1,
             runtimeSessionId: tile.runtimeId,
-            storedProfile: profileScopeForTranscriptSession(owner),
+            storedProfile,
             storedSessionId,
             updateSessionState
           })

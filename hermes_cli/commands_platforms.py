@@ -10,7 +10,8 @@ from typing import Any
 
 from agent.i18n import t
 from hermes_cli.commands import (
-    COMMAND_REGISTRY, _is_gateway_available, _iter_plugin_command_entries, _resolve_config_gates)
+    COMMAND_REGISTRY, RETIRED_COMMANDS, _is_gateway_available, _iter_plugin_command_entries,
+    _resolve_config_gates)
 
 # Logger name parity with the origin module (tests capture "hermes_cli.commands").
 logger = logging.getLogger("hermes_cli.commands")
@@ -111,10 +112,10 @@ _TELEGRAM_PRIORITY_TIERS: dict[str, tuple[str, ...]] = {
 # Built-ins that must survive Telegram's small visible menu cap (everything else stays
 # dispatchable when typed). Order = rank: everyday, maintenance, mid-turn control, operational.
 _TELEGRAM_MENU_PRIORITY = (
-    "help", "new", "stop", "status", "egress", "resume", "sessions", "model",
-    "debug", "restart", "update", "verbose", "commands",
+    "help", "new", "stop", "status", "resume", "model",
+    "debug", "restart", "update", "verbose",
     "approve", "deny", "queue", "steer", "bg", "btw",
-    "reasoning", "usage", "platforms", "platform", "profile", "whoami")
+    "reasoning", "usage", "platforms", "profile", "whoami")
 
 
 def _telegram_command_menu_config() -> dict[str, Any]:
@@ -174,8 +175,9 @@ def _prioritize_telegram_menu_candidates(
             "configured": configured_rank.get(raw_name, configured_rank.get(final_name)),
             "default": default_rank.get(final_name) if source == "core" else None}
         for tier, table in enumerate(tiers):
-            if indexes[table] is not None:
-                return (tier, indexes[table], stable_index)
+            idx_val = indexes[table]
+            if idx_val is not None:
+                return (tier, idx_val, stable_index)
         return (len(tiers), 0, stable_index)
 
     return [c for _i, c in sorted(enumerate(candidates), key=lambda item: _rank(*item))]
@@ -268,7 +270,7 @@ def _collect_gateway_skill_entries(
                     out.append((name, _truncate_desc(desc, desc_limit), cmd_key, name))
         except Exception:
             pass
-        return _clamp_command_names(out, reserved_names)
+        return [(r[0], r[1], r[2], r[3]) for r in _clamp_command_names(out, reserved_names)]
 
     def _plugin_rows():
         from hermes_cli.plugins import get_plugin_commands
@@ -408,8 +410,8 @@ _SLACK_RESERVED_COMMANDS = frozenset({
 # rather than a recurring interactive surface (context, loop, save, approvals). Keep TIGHT — the
 # parity test reads this set. Aliases are never pinned ahead of canonicals.
 _SLACK_VIA_HERMES_ONLY = frozenset({
-    "topup", "moa", "debug", "egress", "init", "version", "diff", "update", "heartbeat",
-    "refine", "review", "pause", "whoami", "platform", "insights", "login",
+    "billing", "moa", "debug", "init", "version", "diff", "update",
+    "refine", "review", "pause", "whoami", "platforms", "insights", "login",
     # Recovery-only, after a restart lost a turn: `/hermes discard` reaches it.
     "discard",
     # One-time answer to the low-disk prompt; `/hermes autoprune on` reaches it.
@@ -462,10 +464,13 @@ def slack_app_manifest(
 
 
 def slack_subcommand_map() -> dict[str, str]:
-    """name/alias -> "/command" for the Slack ``/hermes`` handler, plugin commands included."""
+    """name/alias -> "/command" for the Slack ``/hermes`` handler (input only), plugin commands and
+    retired names included: ``/hermes topup`` reaches the gateway as ``/topup`` and its rename notice."""
     mapping: dict[str, str] = {
         name: f"/{name}"
         for cmd in _gateway_available_commands() for name in (cmd.name, *cmd.aliases)}
     for name, _description, _args_hint in _iter_plugin_command_entries():
+        mapping.setdefault(name, f"/{name}")
+    for name in RETIRED_COMMANDS:
         mapping.setdefault(name, f"/{name}")
     return mapping

@@ -19,7 +19,7 @@ import uuid
 from collections import namedtuple
 from functools import partial
 from types import SimpleNamespace
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
@@ -84,7 +84,7 @@ _backends: dict[str, ComputerUseBackend] = {}
 _backend_call_locks: dict[str, threading.RLock] = {}
 _backend_permission_modes: dict[str, str] = {}
 _backend_displays: dict[str, str] = {}  # DISPLAY the cached backend was spawned against (Bot Desktop rebind)
-# Approval grants live in the shared store (``tools.approval``: session set + permanent allowlist), keyed by the
+# Approval grants live in the shared store (``approval.gate``: session set + permanent allowlist), keyed by the
 # gate's session key, so a computer_use "always" is one allowlist entry like any terminal pattern. Only the
 # once-per-session escalation warning is tracked here.
 _approval_lock = threading.Lock()
@@ -139,8 +139,8 @@ def _cua_permission_mode(session_id: str) -> str:
         from tools.computer_use.cua_backend import _cua_configured_permission_mode
         configured = _cua_configured_permission_mode()
     with contextlib.suppress(Exception):
-        from tools.approval import is_approval_bypass_active_for_session
-        from tools.approval_context import get_current_session_key
+        from approval.gate import is_approval_bypass_active_for_session
+        from approval.context import get_current_session_key
         if is_approval_bypass_active_for_session(session_id) or (
                 bool(key := get_current_session_key(default="")) and is_approval_bypass_active_for_session(key)):
             with _approval_lock:
@@ -182,23 +182,29 @@ def _stop_backend(backend: ComputerUseBackend, call_lock: Optional[threading.RLo
     except Exception as e:
         on_error(e)
 
-def _scoped_sid(session_id: str) -> str:
+def _scoped_sid(session_id: str, device_task: Optional[str] = None) -> str:
     """Cache key for one Hermes session's backend. Outside a served-profile scope it is the bare id
     (legacy keys byte-identical); under a multiplexed turn the routed profile's home key is appended
     so two profiles that share a session id (or a DISPLAY) never share one cua-driver (#110032).
     Every cache path — lookup, install, release — goes through this, so release finds what lookup made."""
     from hermes_constants import get_hermes_home_override, hermes_home_key
-    sid = str(session_id or "")
+    sid = str(session_id or "") + (f"#{device_task}" if device_task else "")
     return sid if get_hermes_home_override() is None else f"{sid}@{hermes_home_key()}"
 
-def _get_backend(session_id: str = "") -> ComputerUseBackend:
-    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id)
+def _get_backend(session_id: str = "", device_task: Optional[str] = None) -> ComputerUseBackend:
+    bare_sid, sid = str(session_id or ""), _scoped_sid(session_id, device_task)
     while True:
         with _backend_lock:
             # Mode resolved under the cache lock; YOLO mutation never holds the approval lock while releasing it.
             permission_mode = _cua_permission_mode(bare_sid)  # approval state is keyed by the Hermes session id
             if (cached := _backends.get(sid)) is None:
-                backend = _new_backend(permission_mode)
+                # device="user": the user's computer's driver, through its device environment
+                if device_task:
+                    # health: allow PLC0415 -- like _new_backend: the cua_backend chain (POSIX-only imports) loads at call time
+                    from tools.computer_use.cua_backend_device import device_backend
+                    backend = device_backend(device_task, permission_mode)
+                else:
+                    backend = _new_backend(permission_mode)
                 backend.start()  # under the cache lock: one backend per session; a concurrent toggle releases it
                 return _install_backend(sid, backend, permission_mode)
             from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
@@ -211,7 +217,7 @@ def _get_backend(session_id: str = "") -> ComputerUseBackend:
         _stop_backend(cached, stale_lock, lambda e: None)
 
 @contextlib.contextmanager
-def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
+def _backend_for_call(session_id: str = "", device_task: Optional[str] = None) -> Generator[ComputerUseBackend, None, None]:
     """Hold a live backend through dispatch, retrying admission but never an action.
 
     A display/mode change or release can retire a backend before lock lookup or
@@ -220,9 +226,9 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
     """
     from tools.computer_use.cua_backend import backend_display_stale, desktop_identity
 
-    sid = _scoped_sid(session_id)
+    sid = _scoped_sid(session_id, device_task)
     while True:
-        backend = _get_backend(session_id=session_id)
+        backend = _get_backend(session_id=session_id, **({"device_task": device_task} if device_task else {}))
         with _backend_lock:
             if _backends.get(sid) is not backend:
                 continue
@@ -244,16 +250,21 @@ def _backend_for_call(session_id: str = "") -> Iterator[ComputerUseBackend]:
 def release_computer_use_session(session_id: str) -> bool:
     """Release one session-owned backend (lifecycle seam for hosts/plugins); idempotent, True iff one was released.
     Cache entries are removed BEFORE stopping so new lookups cannot retain the stale target/ref namespace. Approval
-    grants are not touched here: they live in the shared store and die with ``tools.approval.clear_session``."""
+    grants are not touched here: they live in the shared store and die with ``approval.gate.clear_session``."""
     sid = _scoped_sid(session_id)
     _reset_screenshot_dedup(sid)  # the next capture of a re-created session must deliver pixels
+    # The session's backends on the user's computer (``#<device task>`` keys) go with it.
+    head, _, scope = sid.partition("@")
     with _backend_lock:
-        backend, call_lock = _detach_locked(sid)
-    if backend is None:
-        return False
-    _stop_backend(backend, call_lock,
-                  lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=True))
-    return True
+        keys = [key for key in _backends if key == sid or (
+            key.partition("@")[0].startswith(f"{head}#") and key.partition("@")[2] == scope)]
+        detached = list(map(_detach_locked, keys))
+    for backend, call_lock in detached:
+        if backend is None:
+            continue
+        _stop_backend(backend, call_lock,
+                      lambda e: logger.debug("computer_use backend release failed for session %s", sid, exc_info=e))
+    return any(backend is not None for backend, _ in detached)
 
 @atexit.register
 def _shutdown_backend_atexit() -> None:
@@ -283,15 +294,20 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
         return json.dumps({"error": "missing `action`"})
     session_id = str(kwargs.get("session_id") or "")  # approval-state / daemon-mode isolation key
     # Bot Desktop lease: while a human drives the screen every action, capture included, is refused.
-    from tools.bot_desktop import lease as _bd_lease
-    from tools.bot_desktop.runtime import ensure_started_for_tool as _bd_ensure_started
+    from bots.desktop import lease as _bd_lease
+    from bots.desktop.runtime import ensure_started_for_tool as _bd_ensure_started
     def _refused(e: Exception) -> str:
         return json.dumps({"ok": False, "action": action, "code": "human_has_control", "error": str(e)})
+    # health: allow PLC0415 -- the device binding reaches terminal_tool's POSIX-only chain; computer_use import stays light
+    from tools.user_device.binding import device_task_for
+    # device="user" drives the user's own screen: this machine's Bot Desktop lease and screen say nothing about it.
+    device_task = device_task_for(kwargs.get("task_id"))
     try:
-        admitted = _bd_lease.assert_agent_may_act()
+        admitted = None if device_task else _bd_lease.assert_agent_may_act()
     except _bd_lease.HumanHasControl as e:
         return _refused(e)
-    _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
+    if admitted is not None:
+        _bd_ensure_started()  # headless gateway: bring the profile's screen up before the backend probes DISPLAY
     if (err := _reject_unsafe(action, args)) is not None:
         return err
     scopes = ([action] if action in _ACTIONS and _ACTIONS[action].destructive else []) + (
@@ -303,7 +319,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
     # releases the admitted call lock on every dispatch return or exception.
     call = contextlib.ExitStack()
     try:
-        backend = call.enter_context(_backend_for_call(session_id))
+        backend = call.enter_context(_backend_for_call(session_id, device_task))
     except Exception as e:
         from plugins.computer_use import DEFAULT_BACKEND, configured_backend_name
         hint = ({"hint": "If the cua-driver binary is missing, run `hermes computer-use install`. If a Python "
@@ -316,7 +332,8 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
             # seconds, and a human may have taken over meanwhile. A result produced after such a flip is
             # discarded too — it may picture what they typed.
             try:
-                _bd_lease.assert_agent_may_act()
+                if admitted is not None:
+                    _bd_lease.assert_agent_may_act()
             except _bd_lease.HumanHasControl as e:
                 return _refused(e)
 
@@ -324,7 +341,7 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
                 # Any lease transition since admission voids the frame — including a full take-over /
                 # hand-back cycle that already finished: it still belongs to the human's turn. Capture
                 # paths call this BEFORE the frame is persisted, spilled or sent to auxiliary vision.
-                if _bd_lease.get().epoch != admitted.epoch:
+                if admitted is not None and _bd_lease.get().epoch != admitted.epoch:
                     raise _bd_lease.HumanHasControl(
                         "A human took over this desktop while the action ran; its result was discarded. "
                         "Tell the user what you need and re-capture once they hand back.")
@@ -340,11 +357,11 @@ def handle_computer_use(args: dict[str, Any], **kwargs) -> Any:
 
 def _request_approval(action: str, args: dict[str, Any]) -> Optional[str]:
     """None if approved, else a JSON error string. The decision (yolo bypass, session/permanent grants, CLI prompt,
-    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``tools.approval``'s shared gate,
+    gateway pending, cron/unattended policy, fail-closed with nobody to ask) is ``approval.gate``'s shared gate,
     so a computer_use grant is one store entry like any terminal pattern. Scope key ``cua:<action>:<mode>``:
     foreground delivery is a visible focus change, so a background ``session`` grant must NOT cover it (#67052).
     """
-    from tools.approval import _run_approval_gate
+    from approval.gate import _run_approval_gate
 
     mode = "foreground" if args.get("delivery_mode") == "foreground" else "background"
     description = f"Allow computer_use to perform `{action}`?"
@@ -804,11 +821,14 @@ def _write_cache_file(what: str, subdir: str, legacy: str, name: str, pattern: s
 
 def _persist_capture_image(cap: CaptureResult) -> Optional[str]:
     """Copy of the capture in Hermes' media cache so attachment surfaces can deliver it (None without an image)."""
+    png_b64 = cap.png_b64
+    if not png_b64:
+        return None
     return _write_cache_file(
         "screenshot persistence", "cache/images", "image_cache", f"computer_use_{uuid.uuid4().hex}{_capture_image_format(cap)[1]}",
         "computer_use_*.*", _MAX_CAPTURE_FILES,
-        lambda p: _write_private_bytes(p, base64.b64decode(cap.png_b64, validate=False)),
-    ) if cap.png_b64 else None
+        lambda p: _write_private_bytes(p, base64.b64decode(png_b64, validate=False)),
+    )
 
 def _spill_elements_to_file(cap: CaptureResult) -> Optional[str]:
     """FULL element tree (untruncated labels) in a cache file — the read_file/search_files escape hatch for capped text."""
@@ -886,7 +906,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         return None
     problem, temp_image_path = "aux-vision import failed", None
     try:
-        from model_tools import _run_async
+        from tools.context import run_async  # health: allow PLC0415 -- this module must import on a host without fcntl, and tools.context imports utils
         from tools.vision_tools import vision_analyze_tool
         problem = "failed to decode capture base64"
         raw = base64.b64decode(cap.png_b64, validate=False)
@@ -896,7 +916,7 @@ def _route_capture_through_aux_vision(cap: CaptureResult, summary: str, *, visib
         raw, scale_note = _shrink_capture_for_vision(raw, ext)
         _write_private_bytes(temp_image_path, raw)
         prompt = _VISION_PROMPT + summary + (f"\n\nNote: {scale_note}" if scale_note else "")
-        result_json = _run_async(vision_analyze_tool(str(temp_image_path), prompt))
+        result_json = run_async(vision_analyze_tool(str(temp_image_path), prompt))
     except Exception as exc:
         if problem:
             logger.debug("computer_use: %s: %s", problem, exc)

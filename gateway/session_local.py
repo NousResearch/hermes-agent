@@ -7,7 +7,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -325,7 +325,7 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
     elif any(params.get(name) is True for name in BYPASS_FIELDS):
         policy = _bypass_policy(params, private_secrets=private_secrets, client_local=client_local)
     else:
-        from gateway.session_local_route import resolve_launch_route
+        from gateway.session_local_route import entry_default_model, resolve_launch_route
         raw_model, sent = params.get('model'), params
         with profile_env_scope():  # an alias's ``key_env`` / ``${VAR}`` key reads the same .env
             config = load_profile_config()
@@ -345,8 +345,10 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
         marks = {LOCAL_DESKTOP_CHAT: True} if desktop_local and policy.source == 'gui' else {}
         if policy.model is None:
             from hermes_cli.anon_auth import GUEST_MODEL
-            policy = replace(policy, model=_resolve_gateway_model(policy.config()) or None)
-            if policy.model == GUEST_MODEL:
+            # Owner-filled like the profile default, so the client's request (and its exact retry) stays as sent.
+            entry_model = entry_default_model(params, config)
+            policy = replace(policy, model=entry_model or _resolve_gateway_model(policy.config()) or None)
+            if not entry_model and policy.model == GUEST_MODEL:
                 # Follows its profile, so the provider the user connects later replaces the trial model.
                 marks[FOLLOW_ADOPTED] = True
         if marks:
@@ -384,6 +386,11 @@ def stage_local_session(authority, actor, params, *, trusted_policy=None, truste
             if key is None or not hmac.compare_digest(key, params.get('api_key') or ''):
                 raise AuthorityRefusal('admission_conflict')
         return restore_local_session(authority, sid)
+    if params.get('project_id'):
+        from hermes_cli.projects_db import is_active_project_id
+        if not is_active_project_id(store.scope.profile_dir, params['project_id']):
+            raise AuthorityRefusal('invalid_project', field='project_id',
+                                   detail=f"unknown or archived project: {params['project_id']}")
     from gateway.session_policy import launch_skills
     if launch_skills(params) and skills_prompt is None:
         # `-s` is rendered off-loop by the RPC handler (render_launch_skills); a caller that
@@ -439,46 +446,155 @@ def _lazy_model(authority, policy):
         return GUEST_MODEL if free_tier_route() else model
 
 
-def _reasoning_fields(agent, policy, model, authority=None, override=None):
-    """Main's session-info effort/tier fields, from the built agent or (lazy) what the policy's next turn
-    resolves (a following session's current profile): a resumed Desktop slice holds its reasoning pill
-    pending until ``reasoning_effort`` arrives."""
-    from agent.fast_mode import parse_service_tier
-    from agent.voice_turn_route import session_runtime_view
-    if agent is None and policy is None:
-        return {}
-    view = session_runtime_view(agent) if agent is not None else None
-    if view is None:
+def _resolved_provider_identity(provider, requested_provider, base_url, model, *, config=None):
+    name = str(provider or '').strip()
+    if not name or name.lower() == 'auto':
+        return ''
+    if name.lower() != 'custom':
+        return name
+    from hermes_cli.runtime_provider_custom import session_provider_identity
+    return session_provider_identity(name, requested_provider, base_url, model, config=config)
+
+
+def _session_provider(authority, agent, policy):
+    from gateway.session_authorities import owner_scope
+    scope = owner_scope(authority) if authority is not None and hasattr(authority, 'profile_id') else nullcontext()
+    if agent is not None:
+        from agent.voice_turn_route import session_runtime_view
+        view = session_runtime_view(agent)
+        config = policy.config(authority, secrets=False) if policy is not None and authority is not None else None
+        with scope:
+            return _resolved_provider_identity(
+                getattr(view, 'provider', None), getattr(view, 'requested_provider', None),
+                getattr(view, 'base_url', None), getattr(view, 'model', None), config=config,
+            )
+    if policy is None:
+        return ''
+    effective, next_model = policy.effective(authority, secrets=False)
+    route = effective.get('model') or {}
+    with scope:
+        return _resolved_provider_identity(
+            route.get('provider'), None, route.get('base_url'), next_model, config=effective,
+        )
+
+
+def publish_local_session_info(authority, ref, payload=None, *, live=None):
+    # Stamp idle session.info at publish time rather than inside local_session_info so
+    # CanonicalSnapshotInfo (extra='forbid') stays valid on session.create/resume.
+    target = authority.sessions[ref.session_id] if live is None else live
+    handle_fn = getattr(authority, '_handle', None)
+    stream = target.event_stream
+    read_then_lock = getattr(stream, 'read_then_lock', None)
+    if callable(handle_fn) and callable(read_then_lock):
+        from gateway.session_events import Overtaken
+
+        def read_snapshot():
+            frame = dict(local_session_info(authority, ref) if payload is None else payload)
+            return frame, handle_fn(ref)
+
+        def publish(snapshot):
+            frame, handle = snapshot
+            frame.setdefault('execution_generation', handle.execution_generation)
+            frame.setdefault('revision', handle.revision)
+            return stream.publish(ref.session_id, frame, event_type='session.info')
+
+        try:
+            return read_then_lock(read_snapshot, publish)
+        except Overtaken:
+            # Already-committed caller mutations (e.g. service_tier_config) must not fail, and we
+            # must never emit an unfenced stale revision: schedule a coalesced fresh publish instead.
+            import logging
+            logging.getLogger(__name__).warning(
+                'publish_local_session_info overtaken by durable frames for %s; scheduling fresh publish',
+                ref.session_id)
+            schedule_retry = getattr(authority, '_schedule_pending_retry', None)
+            if callable(schedule_retry):
+                schedule_retry(target, ref, include_local_info=True)
+            return None
+    info = dict(local_session_info(authority, ref) if payload is None else payload)
+    if callable(handle_fn):
+        handle = handle_fn(ref)  # reads storage: before stream.lock (persistence.core.io_guard)
+        info.setdefault('execution_generation', handle.execution_generation)
+        info.setdefault('revision', handle.revision)
+    lock = getattr(stream, 'lock', None)
+    with lock if lock is not None else nullcontext():
+        return stream.publish(ref.session_id, info, event_type='session.info')
+
+
+def _resolve_session_effort_fields(
+    authority, live, agent, policy, *, model=None, reasoning_override=None, tier_override=None,
+):
+    """Route-resolved effort/tier fields shared by ``local_session_info`` and ``service_tier_fast``.
+
+    Handles cold messaging chats via ``messaging_route_info``, warm agents via
+    ``session_runtime_view`` (yielding to ``policy.effective`` when ``follows_profile`` is set and an
+    explicit ``tier_override`` is evaluated), and lazy LOCAL policies via ``policy.effective``.
+    """
+    if (agent is None and policy is None and live.source is not None
+            and live.source.platform != Platform.LOCAL):
+        if getattr(authority.runner, '_channel_override_for', None) is None:
+            return {}
+        from gateway.session_messaging_picks import messaging_route_info
+        return messaging_route_info(authority.runner, live)
+    use_agent = agent is not None and not (tier_override is not None and policy is not None and policy.follows_profile)
+    if use_agent:
+        from agent.voice_turn_route import session_runtime_view
+        view = session_runtime_view(agent)
+        config = None if tier_override is not None else getattr(view, 'reasoning_config', None)
+        tier = (tier_override if tier_override is not None else getattr(view, 'service_tier', None)) or ''
+        resolved_model = model or getattr(agent, 'model', None)
+        provider = getattr(view, 'provider', None)
+        base_url = getattr(view, 'base_url', None)
+        api_mode = getattr(view, 'api_mode', None)
+    elif policy is not None:
+        from agent.fast_mode import parse_service_tier
         from hermes_constants import resolve_reasoning_config
         effective, next_model = policy.effective(authority, secrets=False)
         route = effective.get('model') or {}
-    config = (getattr(view, 'reasoning_config', None) if view is not None
-              else override if override is not None else resolve_reasoning_config(effective, next_model or ''))
-    tier = (getattr(view, 'service_tier', None) if view is not None
-            else parse_service_tier((effective.get('agent') or {}).get('service_tier'))) or ''
-    provider = getattr(view, 'provider', None) if view is not None else route.get('provider')
-    base_url = getattr(view, 'base_url', None) if view is not None else route.get('base_url')
-    return effort_fields(config, tier, model, provider, base_url, getattr(view, 'api_mode', None))
+        config = (None if tier_override is not None
+                  else reasoning_override if reasoning_override is not None
+                  else resolve_reasoning_config(effective, next_model or ''))
+        tier = (tier_override if tier_override is not None
+                else parse_service_tier((effective.get('agent') or {}).get('service_tier')) or '')
+        resolved_model = model or next_model
+        provider, base_url, api_mode = route.get('provider'), route.get('base_url'), route.get('api_mode')
+    else:
+        return {}
+    if tier_override is not None and not resolved_model:
+        return {}
+    return effort_fields(config, tier, resolved_model, provider, base_url, api_mode)
 
 
 def effort_fields(config, tier, model, provider, base_url, api_mode=None):
     """Session-info ``reasoning_effort`` / ``_wire`` / ``service_tier`` / ``fast`` for one resolved route."""
     from agent.fast_mode import STATIC_TIERS
-    from agent.reasoning_effort import clamp_effort, route_supported_efforts
+    from agent.reasoning_effort import session_effort_wire
     from hermes_cli.models import resolve_fast_mode_overrides
     tier = tier or ''
     effort = ''
     if isinstance(config, dict):
         effort = 'none' if config.get('enabled') is False else str(config.get('effort') or '')
-    wire = ''
-    if effort and effort != 'none':
-        wire = str(clamp_effort(effort, route_supported_efforts(provider, model, api_mode, base_url)) or '')
+    wire = session_effort_wire(effort, provider, model, api_mode, base_url)
     try:
         fast = tier in STATIC_TIERS and resolve_fast_mode_overrides(
             model, provider=provider or None, base_url=base_url or None, tier=tier) is not None
     except Exception:  # health: allow BLE001 -- main's _fast_tier_applies gate: unknown means not Fast
         fast = False
     return {'reasoning_effort': effort, 'reasoning_effort_wire': wire, 'service_tier': tier, 'fast': fast}
+
+
+def service_tier_fast(authority, ref, tier: str) -> bool:
+    """Whether ``tier`` activates fast mode on ``ref``'s effective route."""
+    from agent.fast_mode import STATIC_TIERS
+    if tier not in STATIC_TIERS:
+        return False
+    from gateway.session_policy import policy_for_source
+    live = authority.sessions[ref.session_id]
+    has_agent_lookup = (getattr(authority.runner, '_resident_agent_for', None) is not None
+                        or getattr(authority.runner, '_cached_agent_for', None) is not None)
+    agent = authority.agent(ref) if has_agent_lookup else None
+    policy = policy_for_source(authority.runner, live.source)
+    return bool(_resolve_session_effort_fields(authority, live, agent, policy, tier_override=tier).get('fast'))
 
 
 def local_session_info(authority, ref):
@@ -494,6 +610,7 @@ def local_session_info(authority, ref):
     info = {'source': source,
             'model': (getattr(agent, 'model', policy.current_model(authority) if policy else None) if agent is not None
                       else _lazy_model(authority, policy)),
+            'provider': _session_provider(authority, agent, policy),
             'lazy': agent is None,
             'profile_id': authority.profile_id, 'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL,
             # Main's TUI labels a named profile's composer (``alpha ❯``) from this field.
@@ -504,13 +621,13 @@ def local_session_info(authority, ref):
     peek = getattr(authority.runner, '_peek_session_state', None)
     state = peek(live.route) if peek is not None else None
     override = state.conversation.reasoning_override if state is not None else None  # a typed /reasoning
-    if agent is None and policy is None and live.source is not None and live.source.platform != Platform.LOCAL:
-        # A messaging chat not built yet: what its next turn resolves (its /model and /reasoning picks
-        # included), so a viewer's model and reasoning pill never wait on a field that never comes.
-        from gateway.session_messaging_picks import messaging_route_info
-        info.update(messaging_route_info(authority.runner, live))
-    else:
-        info.update(_reasoning_fields(agent, policy, info['model'], authority, override))
+    info.update(_resolve_session_effort_fields(
+        authority, live, agent, policy, model=info['model'], reasoning_override=override,
+    ))
+    from gateway.session_state import SERVICE_TIER_UNSET
+    pin = state.conversation.service_tier_override if state is not None else SERVICE_TIER_UNSET
+    if pin is not SERVICE_TIER_UNSET:  # a session /fast is the next turn's tier, over the agent's or policy's
+        info.update(service_tier=pin or '', fast=service_tier_fast(authority, ref, pin or ''))
     if policy:
         # The creation request the route was frozen with (secrets already extracted), so a
         # resuming client can tell "same flags again" from a real override attempt.
@@ -525,6 +642,12 @@ def local_session_info(authority, ref):
         if warning := ' '.join(filter(None, notices)):
             info['config_warning'] = warning
     info.update(_classic_cli_fields(authority, ref, live, agent, policy))
+    # The owning profile's approvals.mode: a profile setting every chat of the profile shows, and the
+    # field a re-publish carries when the mode changes (``session_approval_mode``).
+    from gateway.session_approval_mode import profile_approval_mode
+    info['approval_mode'] = profile_approval_mode(authority)
+    if not info.get('provider'):  # unknown (an auto route before its agent builds): '' clears a viewer's
+        info.pop('provider', None)
     return info
 
 
@@ -543,7 +666,7 @@ def _classic_cli_fields(authority, ref, live, agent, policy):
         row = store.sessions.get(stored_id)
     yolo = bool(policy is not None and getattr(policy, 'yolo', False))
     with contextlib.suppress(Exception):
-        from tools.approval import is_session_yolo_enabled
+        from approval.gate import is_session_yolo_enabled
         yolo = yolo or is_session_yolo_enabled(live.route)
     api_mode = getattr(agent, 'api_mode', None) if agent is not None else None
     if api_mode is None and policy is not None:

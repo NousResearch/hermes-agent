@@ -25,6 +25,8 @@ export interface ActionStatus {
   undo_archive?: null | string
   /** The messaging platforms a transfer's restore switched off (`hermes import --messaging-off`). */
   messaging_off?: string[]
+  /** How many scheduled jobs a transfer's restore brought over paused (`hermes import --routines-paused`). */
+  routines_paused?: number
   /** Set when the restore finished but the agent's gateway did not start again. */
   gateway_down?: string
 }
@@ -43,6 +45,8 @@ export interface TransferResult {
   undoArchive: string
   /** The messaging bots that came over switched off on the cloud agent (their names). */
   messagingOff: string[]
+  /** How many scheduled jobs came over paused on the cloud agent. */
+  routinesPaused: number
   /** The files arrived but the cloud agent's gateway did not start again: it needs a restart. */
   gatewayDown: boolean
 }
@@ -186,15 +190,31 @@ export function failureText(lines: string[]): string {
   return lines.slice(-3).join('\n')
 }
 
-/** `hermes backup` on `owner`; resolves to the archive path on that backend. */
-export async function runBackup(
+interface BackupOptions {
+  /** A transfer: the archive's scheduled jobs are paused, so a cloud agent older than the restore's
+   *  own `--routines-paused` still never runs a routine the source runs. */
+  routinesPaused?: boolean
+  signal?: AbortSignal
+  timing?: TransferTiming
+}
+
+/** The line `hermes backup --routines-paused` ends with: how many jobs it paused. */
+const ROUTINES_PAUSED_LINE = 'Routines paused: '
+
+const routinesPausedIn = (lines: string[]): number => {
+  const count = Number(lines.find(line => line.startsWith(ROUTINES_PAUSED_LINE))?.slice(ROUTINES_PAUSED_LINE.length))
+
+  return Number.isInteger(count) ? count : 0
+}
+
+async function backupAction(
   request: TransferRequestFn,
   owner: TransferEndpoint,
-  onLine: (line: string) => void = () => undefined,
-  { signal, timing = realTiming }: { signal?: AbortSignal; timing?: TransferTiming } = {}
-): Promise<string> {
+  onLine: (line: string) => void,
+  { routinesPaused = false, signal, timing = realTiming }: BackupOptions
+): Promise<{ archive: string; status: ActionStatus }> {
   const started = await request<{ archive?: string; name: string }>(owner, {
-    body: {},
+    body: routinesPaused ? { routines_paused: true } : {},
     method: 'POST',
     path: '/api/ops/backup'
   })
@@ -203,9 +223,19 @@ export async function runBackup(
     throw new Error('The backup did not say where it was written.')
   }
 
-  await waitForAction(request, owner, started.name, onLine, { signal, timing })
+  const status = await waitForAction(request, owner, started.name, onLine, { signal, timing })
 
-  return started.archive
+  return { archive: started.archive, status }
+}
+
+/** `hermes backup` on `owner`; resolves to the archive path on that backend. */
+export async function runBackup(
+  request: TransferRequestFn,
+  owner: TransferEndpoint,
+  onLine: (line: string) => void = () => undefined,
+  options: BackupOptions = {}
+): Promise<string> {
+  return (await backupAction(request, owner, onLine, options)).archive
 }
 
 interface SourceChunk {
@@ -370,14 +400,26 @@ export async function transferAgent(
   { onUndoArchive, signal, timing = realTiming }: TransferOptions = {}
 ): Promise<TransferResult> {
   signal?.throwIfAborted()
-  const status = await request<null | { import_keep_host?: number }>(target, { path: '/api/status' })
+  const status = await request<null | { config_file_tooling?: boolean; import_keep_host?: number }>(target, {
+    path: '/api/status'
+  })
 
   if (!status?.import_keep_host) {
     throw new Error('This cloud agent needs a Hermes update before it can receive a transfer.')
   }
 
+  // Its restore writes config.yaml; a cloud agent on remote configuration has none and refuses it.
+  if (status.config_file_tooling === false) {
+    throw new Error('This cloud agent keeps its settings in remote configuration, so it cannot receive a transfer.')
+  }
+
   onProgress({ phase: 'backup' })
-  const archive = await runBackup(request, source, line => onProgress({ line, phase: 'backup' }), { signal, timing })
+  const { archive, status: backedUp } = await backupAction(
+    request,
+    source,
+    line => onProgress({ line, phase: 'backup' }),
+    { routinesPaused: true, signal, timing }
+  )
 
   onProgress({ fraction: 0, phase: 'upload' })
 
@@ -426,7 +468,13 @@ export async function transferAgent(
     throw new TransferRestoreError('The cloud agent did not report its undo point.', null)
   }
 
-  return { gatewayDown: Boolean(finished.gateway_down), messagingOff: finished.messaging_off ?? [], undoArchive }
+  return {
+    gatewayDown: Boolean(finished.gateway_down),
+    messagingOff: finished.messaging_off ?? [],
+    // The jobs arrive paused from the archive, so a current agent's own restore finds none to pause.
+    routinesPaused: Math.max(finished.routines_paused ?? 0, routinesPausedIn(backedUp.lines)),
+    undoArchive
+  }
 }
 
 export interface UndoPoint {

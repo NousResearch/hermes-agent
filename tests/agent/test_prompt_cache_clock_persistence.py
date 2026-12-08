@@ -68,6 +68,31 @@ def test_resume_restores_the_stored_window(tmp_path, monkeypatch):
         db.close()
 
 
+def test_a_resumed_session_reads_live_or_cold_before_any_agent_exists(tmp_path, monkeypatch):
+    """Reopening a session after a restart: the status bars' deadline comes from the saved clock alone, the
+    same end the resumed agent will read, and cold at once when the saved route moved (``/model`` since) or
+    a compaction committed (the next request rewrites the prefix either way)."""
+    from agent.prompt_cache_clock import prompt_cache_warm_until, stored_prompt_cache_warm_until
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    db = _open(tmp_path)
+    try:
+        seed_session(db, "s1", "cli")
+        seed_messages(db, "s1", *({"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"} for i in range(4)))
+        _save(db, "s1", _event())
+
+        def stored(route=_OR):
+            return stored_prompt_cache_warm_until(db.sessions.get("s1").prompt_cache_clock, session_id="s1",
+                                                  generation=db.usage.prompt_cache_generation("s1"), saved_route=route)
+
+        assert stored() == prompt_cache_warm_until(_resumed_agent(db, "s1")) == 4_600.0
+        assert stored((*_OR[:2], "anthropic/claude-opus-4.6")) == 0.0
+        db.messages.compact("s1", [NewMessage.from_live({"role": "user", "content": "[summary]"})])
+        assert stored() == 0.0
+    finally:
+        db.close()
+
+
 def test_a_compaction_committed_before_the_restart_keeps_the_saved_clock_invalid(tmp_path, monkeypatch):
     """In-place /compress archives rows without touching the saved clock. The event keeps the
     generation it was recorded at, so a reopened session (whose compressor count restarts at 0)

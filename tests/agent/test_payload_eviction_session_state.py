@@ -51,8 +51,12 @@ def test_durable_evictions_follow_the_session_route_and_continuation_boundary(tm
     db = open_persistence(profile_scope(home=tmp_path), eager=True)
     config = ({"_branched_from": "origin"} if case == "branch-continuation" else
               {"_reset_from": "origin"} if case == "reset-continuation" else None)
+    inbox = {"job_id": "fixture-job", "run_id": "fixture-run"}
+    worktrees = [{"path": str(tmp_path / "checkout"), "subagent_id": None, "goal": None}]
     seed_session(db, "origin", "cli")
-    seed_session(db, "session", "cli", parent_session_id="origin" if config else None, model_config=config)
+    seed_session(db, "session", "cli", parent_session_id="origin" if config else None,
+                 model_config={**(config or {}), "cron_inbox": inbox, "cron_inbox_continued": True,
+                               "_worktrees": worktrees})
     history = _history()
     original = deepcopy(history)
     first = _agent(db, "session")
@@ -76,6 +80,10 @@ def test_durable_evictions_follow_the_session_route_and_continuation_boundary(tm
             setattr(restored, case, str(getattr(restored, case)) + "/other")
         wire = _build(restored, history)
         should_strip = case in {"resume", "continuation", "branch-continuation", "reset-continuation"}
+        if sid == "child":
+            assert db.sessions.get_model_config_value(sid, "cron_inbox") == (inbox if should_strip else None)
+            assert db.sessions.get_model_config_value(sid, "cron_inbox_continued") is (True if should_strip else None)
+            assert db.sessions.get_model_config_value(sid, "_worktrees") == (worktrees if should_strip else None)
         assert (IMAGE not in str(wire)) is should_strip
         assert "Retained page text" in str(wire) and history == original
         persisted = json.dumps(db.sessions.get_model_config_value("session", STATE_KEY))
@@ -91,6 +99,7 @@ def test_worker_receipts_can_restore_the_replay_sidecar_on_a_new_execution(tmp_p
     seed_session(db, "session", "cli")
     epoch = db.runtime.begin_epoch(instance_id="durable-byte-state")
     stores = []
+    worktrees = [{"path": str(tmp_path / "checkout"), "subagent_id": None, "goal": None}]
     try:
         for index in range(2):
             scope = dict(epoch=epoch, execution_id=f"execution-{index}", session_id="session", generation=0)
@@ -101,10 +110,14 @@ def test_worker_receipts_can_restore_the_replay_sidecar_on_a_new_execution(tmp_p
             agent = _agent(store, "session", managed=True)
             if index == 0:
                 assert agent._try_strip_image_parts_from_tool_messages(deepcopy(_history()), remember_model=False, remember_bytes=True)
+                store.patch_session_model_config("session", {"_context_route": {"model": "fixture-vision"},
+                                                            "_worktrees": worktrees})
                 store.finish()
                 store.close()
             else:
                 assert IMAGE not in str(_build(agent, _history()))
+                assert store.get_session_model_config_value("session", "_context_route") == {"model": "fixture-vision"}
+                assert store.get_session_model_config_value("session", "_worktrees") == worktrees
     finally:
         for store in stores:
             store.close()

@@ -90,6 +90,17 @@ class TestMinimaxM3OpenAIReasoningWireShape:
         assert extra_body == {"reasoning_split": True}
         assert top_level == {}
 
+    def test_m4_openai_route_never_disables_thinking(self):
+        import providers
+
+        profile = providers.get_provider_profile("minimax")
+        extra_body, _ = profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="MiniMax-M4",
+            base_url="https://api.minimax.io/v1",
+        )
+        assert extra_body == {"reasoning_split": True, "thinking": {"type": "adaptive"}}
+
 
     @pytest.mark.parametrize(
         "model,base_url",

@@ -128,8 +128,8 @@ def test_idle_released_record_never_rewinds_the_new_owners_transcript(resident, 
 def test_idle_release_keeps_the_lease_of_a_record_driving_local_wakeups(resident, work):
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_cli.loops import LoopManager
-    from tools.process_registry import process_registry
-    from tools.process_registry_awaiting import release, take_ready
+    from terminal_backends.process_registry import process_registry
+    from agent.completion_notices.awaiting import release, take_ready
 
     sid = f"wakeup-{work}"
     resident.add(sid)

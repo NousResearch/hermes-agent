@@ -51,6 +51,54 @@ test('primary remote descriptor preserves a resolved registry connection id', ()
   assert.equal(connection.isFullscreen, false)
 })
 
+test('primary remote descriptor keeps the gateway endpoint of an SSH connection attached to its host gateway', () => {
+  // Without it every REST call of that connection goes out with no ticket and the gateway answers 401.
+  const gatewayEndpoint = {
+    api_origin: 'http://127.0.0.1:41237',
+    authority_epoch: 1,
+    capabilities: ['session-authority-v1'],
+    instance_id: 'gw-1',
+    profile_id: '/home/dev/.hermes',
+    runtime_protocol: 1,
+    supervisor: 'none',
+    transport: 'ssh' as const
+  }
+
+  const connection = createPrimaryRemoteConnection(
+    {
+      authMode: 'native',
+      baseUrl: 'http://127.0.0.1:37263',
+      gatewayEndpoint,
+      remoteKind: 'ssh',
+      source: 'settings',
+      token: '',
+      wsUrl: 'ws://127.0.0.1:37263/api/ws?native_dial=unminted'
+    },
+    [],
+    {}
+  )
+
+  assert.equal(connection.authMode, 'native')
+  assert.deepEqual(connection.gatewayEndpoint, gatewayEndpoint)
+})
+
+test('primary remote descriptor type-checks the gateway endpoint it carries', () => {
+  // An endpoint missing the fields callers rely on (instance_id, api_origin, …) is a compile error.
+  const connection = createPrimaryRemoteConnection(
+    {
+      baseUrl: 'http://127.0.0.1:37263',
+      // @ts-expect-error not a GatewayEndpoint
+      gatewayEndpoint: { profile_id: '/home/dev/.hermes' },
+      token: '',
+      wsUrl: 'ws://127.0.0.1:37263/api/ws'
+    },
+    [],
+    {}
+  )
+
+  assert.equal(connection.baseUrl, 'http://127.0.0.1:37263')
+})
+
 test('primary remote descriptor preserves the gateway extra headers for REST calls', () => {
   // Chat and the Test button carry the headers via the exact-URL WS store, but
   // fetchJsonForBackend reads descriptor.headers — dropping them here made every

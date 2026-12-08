@@ -7,7 +7,6 @@ the answer with Python discovery of the same home on the same live socket.
 
 import asyncio
 import json
-from dataclasses import asdict
 from pathlib import Path
 
 import pytest
@@ -54,7 +53,8 @@ def _ask(socket_home: Path, verb: str, params: dict) -> dict:
 def _discovered(verdict) -> dict:
     endpoint = None
     if verdict.endpoint is not None:
-        endpoint = {**asdict(verdict.endpoint), "capabilities": sorted(verdict.endpoint.capabilities)}
+        from hermes_cli.gateway_runtime import endpoint_payload  # the wire shape: sessions_only only when true
+        endpoint = endpoint_payload(verdict.endpoint)
     return {"state": verdict.state, "reason_code": verdict.reason_code, "detail": verdict.detail, "endpoint": endpoint}
 
 

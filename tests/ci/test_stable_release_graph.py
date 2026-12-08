@@ -799,6 +799,7 @@ def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
     assert gate(purge["if"], {}, needs("canary", canary="success"))
     # A publication that half-ran may have overwritten objects, so a red one still purges.
     assert gate(purge["if"], {}, needs("canary", canary="failure"))
+    assert gate(purge["if"], {}, needs("stable", bundles="failure"))
     # A Docker-only stable run publishes no bundles, but its green sequencer pass can finish an
     # older release or repair Linux feeds.
     assert gate(purge["if"], {}, needs("stable", complete="success"))
@@ -831,5 +832,11 @@ def test_reconciler_purges_after_a_failed_sequencer_pass_but_not_one_that_never_
     assert names.index(purge["name"]) > names.index(sequencer["name"])
     assert str(purge.get("continue-on-error")).lower() == "true"
     assert sequencer["id"] == "sequencer"
-    condition = purge["if"]
-    assert "!cancelled()" in condition and f"steps.{sequencer['id']}.conclusion != 'skipped'" in condition
+
+    def runs(conclusion, **state):
+        return gate(purge["if"], {}, {}, steps={sequencer["id"]: {"conclusion": conclusion}}, **state)
+
+    assert runs("success")
+    assert runs("failure", failed=True)
+    assert not runs("skipped", failed=True)
+    assert not runs("failure", cancelled=True)

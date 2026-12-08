@@ -50,7 +50,7 @@ concurrency:
 jobs:
   analyze:
     name: Analyze (${{ matrix.language }}${{ matrix.category-suffix }})
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04  # fork: Blacksmith pool stalled 2026-12-08 (runs queued 1h+, repo idle); GitHub-hosted until it recovers
     # The slowest leg (Python) takes ~13 min on this repo; a hung extractor would otherwise bill the 6 h default.
     timeout-minutes: 45
     permissions:
@@ -194,7 +194,7 @@ jobs:
     name: Alert-count drift
     needs: analyze
     if: ${{ !cancelled() && !inputs.canaries }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04  # fork: Blacksmith pool stalled 2026-12-08 (see analyze job)
     timeout-minutes: 10
     permissions:
       contents: read
@@ -217,7 +217,7 @@ jobs:
     name: Report a failed run
     needs: [analyze, drift]
     if: ${{ failure() && (github.event_name == 'schedule' || inputs.notify) }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04  # fork: Blacksmith pool stalled 2026-12-08 (see analyze job)
     timeout-minutes: 5
     permissions:
       contents: read

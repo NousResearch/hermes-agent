@@ -10,6 +10,7 @@ import type { ChatMessage } from '@/lib/chat-messages'
 import {
   activeConnectionScopeSuffix,
   connectionScopeSuffix,
+  readConnectionScopedKey,
   rescopeConnectionScopedStores
 } from '@/lib/connection-scoped'
 import { hostHas } from '@/lib/host-capabilities'
@@ -354,12 +355,14 @@ function workspaceCwdKey(connection: HermesConnection | null = $connection.get()
     return profile === 'default' ? WORKSPACE_CWD_KEY : `${WORKSPACE_CWD_KEY}.profile.${encodeURIComponent(profile)}`
   }
 
-  const base = encodeURIComponent(connection.baseUrl || 'remote')
-
-  return `${WORKSPACE_CWD_KEY}.remote.${base}.${encodeURIComponent(profile)}`
+  return `${WORKSPACE_CWD_KEY}${connectionScopeSuffix(connection)}`
 }
 
-export const getRememberedWorkspaceCwd = (): string => storedString(workspaceCwdKey())?.trim() || ''
+export const getRememberedWorkspaceCwd = (connection = $connection.get()): string =>
+  (connection?.mode === 'remote'
+    ? readConnectionScopedKey(WORKSPACE_CWD_KEY, connection)
+    : storedString(workspaceCwdKey(connection))
+  )?.trim() || ''
 export type NewChatWorkspaceTarget = null | string | undefined
 
 export const getConfiguredDefaultProjectDir = (): string => configuredDefaultProjectDir

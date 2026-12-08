@@ -3,7 +3,7 @@
 import base64
 import json
 import sys
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import httpx
 import pytest
@@ -13,16 +13,72 @@ from tools.registry import registry
 from tests.tools.test_audio_prepare import stereo_wav
 
 
+def _install_stub_google_plugin(monkeypatch):
+    """Register a minimal external ``google`` plugin stub in sys.modules and providers."""
+    import providers
+    from providers.base import ProviderProfile
+
+    pkg_name = "_test_google_provider_stub"
+    pkg_mod = ModuleType(pkg_name)
+    pkg_mod.__path__ = []
+    api_key_mod = ModuleType(f"{pkg_name}.api_key")
+    adapter_mod = ModuleType(f"{pkg_name}.native_adapter")
+
+    class GeminiAPIError(Exception):
+        pass
+
+    class AsyncGeminiNativeClient:
+        def __init__(self, calls):
+            self.calls = calls
+            self.chat = SimpleNamespace(completions=SimpleNamespace(create=self._create))
+
+        async def _create(self, **kwargs):
+            self.calls.append(kwargs)
+            return SimpleNamespace(
+                choices=[SimpleNamespace(message=SimpleNamespace(content="Strings and wind."))],
+                usage=None,
+            )
+
+        async def close(self):
+            return None
+
+    setattr(adapter_mod, "GeminiAPIError", GeminiAPIError)
+    setattr(adapter_mod, "AsyncGeminiNativeClient", AsyncGeminiNativeClient)
+
+    class _StubGeminiProfile(ProviderProfile):
+        pass
+
+    _StubGeminiProfile.__module__ = f"{pkg_name}.api_key"
+    stub_profile = _StubGeminiProfile(name="gemini")
+
+    monkeypatch.setitem(sys.modules, pkg_name, pkg_mod)
+    monkeypatch.setitem(sys.modules, f"{pkg_name}.api_key", api_key_mod)
+    monkeypatch.setitem(sys.modules, f"{pkg_name}.native_adapter", adapter_mod)
+    real_get = providers.get_provider_profile
+    monkeypatch.setattr(
+        providers,
+        "get_provider_profile",
+        lambda name: stub_profile if name == "gemini" else real_get(name),
+    )
+    return adapter_mod
+
+
 def test_native_adapter_follows_the_plugin_move_and_degrades_without_it(monkeypatch):
     """The native client comes from the google plugin; an unloaded plugin is not a crash."""
+    import providers
     from tools import audio_tools
 
-    adapter = audio_tools._native_adapter()
-    assert adapter is not None
-    assert adapter.AsyncGeminiNativeClient is not None
-    # ``None`` in sys.modules halts the import, the way an absent plugin does.
-    monkeypatch.setitem(sys.modules, "plugins.model_providers.google.native_adapter", None)
+    # Without an installed google plugin, _native_adapter() degrades to None.
+    real_get = providers.get_provider_profile
+    monkeypatch.setattr(providers, "get_provider_profile", lambda name: None if name == "gemini" else real_get(name))
+    monkeypatch.delitem(sys.modules, "plugins.model_providers.google.native_adapter", raising=False)
     assert audio_tools._native_adapter() is None
+
+    # With an external google plugin registered, _native_adapter() resolves its native_adapter module.
+    stub_adapter = _install_stub_google_plugin(monkeypatch)
+    adapter = audio_tools._native_adapter()
+    assert adapter is stub_adapter
+    assert getattr(adapter, "AsyncGeminiNativeClient", None) is not None
 
 
 @pytest.fixture
@@ -135,27 +191,29 @@ def test_provider_failure_does_not_fallback_or_echo_audio(audio_route, tmp_path)
 
 @pytest.mark.parametrize("container,mime", [("wav", "audio/wav"), ("m4a", "audio/m4a")])
 def test_gemini_native_route_receives_inline_audio(audio_route, tmp_path, monkeypatch, container, mime):
+    from agent import auxiliary_client
     from hermes_cli.config import save_config
+
     cfg, _, _ = audio_route
     cfg["auxiliary"]["audio"] = {"provider": "gemini", "model": "gemini-audio-model", "api_key": "test-gemini-key"}
     save_config(cfg)
+    stub_adapter = _install_stub_google_plugin(monkeypatch)
     captured = []
+    client = stub_adapter.AsyncGeminiNativeClient(captured)
+    monkeypatch.setattr(
+        auxiliary_client,
+        "resolve_provider_client",
+        lambda *a, **kw: (client, "gemini-audio-model"),
+    )
 
-    def post(client, url, *, json, headers, timeout):
-        captured.append((url, json, headers))
-        return httpx.Response(200, json={
-            "candidates": [{"content": {"parts": [{"text": "Strings and wind."}]}, "finishReason": "STOP"}],
-        }, request=httpx.Request("POST", url))
-
-    monkeypatch.setattr(httpx.Client, "post", post)
     path = tmp_path / f"recording.{container}"
     # The request test checks byte preservation; real M4A decoding is tested with ffmpeg separately.
     path.write_bytes(stereo_wav() if container == "wav" else b"\x00\x00\x00\x18ftypM4A " + b"fixture")
     assert analyze(path)["analysis"] == "Strings and wind."
     assert len(captured) == 1
-    url, payload, headers = captured[0]
-    assert "generativelanguage.googleapis.com" in str(url)
-    assert headers["x-goog-api-key"] == "test-gemini-key"
-    parts = payload["contents"][0]["parts"]
-    assert base64.b64decode(parts[1]["inlineData"]["data"]) == path.read_bytes()
-    assert parts[1]["inlineData"]["mimeType"] == mime
+    call = captured[0]
+    assert call["model"] == "gemini-audio-model"
+    audio_block = call["messages"][0]["content"][1]
+    assert audio_block["type"] == "input_audio"
+    assert audio_block["input_audio"]["format"] == container
+    assert base64.b64decode(audio_block["input_audio"]["data"]) == path.read_bytes()

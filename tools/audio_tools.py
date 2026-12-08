@@ -43,22 +43,39 @@ _NATIVE_ADAPTER_MODULE = "plugins.model_providers.google.native_adapter"
 
 
 def _native_adapter() -> ModuleType | None:
-    """The Google plugin's native Gemini adapter module, or ``None`` when it never loaded.
+    """The Google plugin's native Gemini adapter module, or ``None`` when unavailable.
 
-    Bundled providers live in ``plugins/model-providers`` — a directory name no module path can
-    spell — so the provider loader republishes that package as ``plugins.model_providers.google``
-    once it has run. Resolved per call, not at import time: importing this tool never depends on
-    a plugin having loaded, and a profile without one has no native route rather than a crash.
+    The ``google`` provider plugin lives outside core (installed under a per-home
+    module namespace or loaded as a package), so resolve its ``native_adapter``
+    submodule from the registered ``gemini`` profile's package on use rather than
+    hardcoding a bundled path. Importing this tool never depends on a plugin having
+    loaded, and a profile without one has no native route rather than a crash.
     """
     module = sys.modules.get(_NATIVE_ADAPTER_MODULE)
     if module is not None:
         return module
     try:
         from providers import get_provider_profile
-        get_provider_profile("gemini")  # nothing has loaded the bundled plugin yet
-        return importlib.import_module(_NATIVE_ADAPTER_MODULE)
-    except ImportError:  # plugin absent or blocked: no native route, never a crash
-        return None
+        profile = get_provider_profile("gemini")
+    except Exception:
+        profile = None
+    candidates: list[str] = []
+    if profile is not None:
+        mod_name = type(profile).__module__
+        pkg = mod_name.rpartition(".")[0] or mod_name
+        candidates.append(f"{pkg}.native_adapter")
+    candidates.append(_NATIVE_ADAPTER_MODULE)
+    for name in candidates:
+        if name in sys.modules:
+            mod = sys.modules[name]
+            if mod is not None:
+                return mod
+            continue
+        try:
+            return importlib.import_module(name)
+        except ImportError:
+            continue
+    return None
 
 
 def check_audio_requirements() -> bool:

@@ -974,8 +974,9 @@ _SLACK_API_ERROR_TEMPLATES = (
 
 
 def _attachment_label(file_obj: Optional[dict[str, Any]]) -> str:
-    """Human label for a Slack file object in user-facing diagnostics."""
-    return str((file_obj or {}).get("name") or (file_obj or {}).get("id") or "this attachment")
+    """Human label for a Slack file object in user-facing diagnostics. Its ``@`` is neutralized: a
+    notice joins the turn text, which is read for ``@`` references, and the uploader picks the name."""
+    return str((file_obj or {}).get("name") or (file_obj or {}).get("id") or "this attachment").replace("@", "_")
 
 
 def _is_transient_transport_error(e: BaseException) -> bool:

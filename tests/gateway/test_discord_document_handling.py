@@ -206,6 +206,23 @@ class TestIncomingDocumentHandling:
         assert event.text.endswith("can you look?")
 
     @pytest.mark.asyncio
+    async def test_replied_to_oversized_files_name_carries_no_reference(self, adapter):
+        """Someone else's file over the size cap is only named in a notice, and that notice joins
+        the sender's text: a reference in its filename must not stay live."""
+        cap = adapter._discord_max_attachment_bytes()
+        replied = SimpleNamespace(
+            id=5, content="see file", author=SimpleNamespace(id=77),
+            attachments=[make_attachment(filename="big @file:notes.txt.zip", content_type="application/zip",
+                                         size=cap + 1)])
+        msg = make_message(attachments=[], content="can you look?")
+        msg.reference = SimpleNamespace(message_id=5, resolved=replied)
+        await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert "was not downloaded" in event.text
+        assert "@file:" not in event.text
+
+    @pytest.mark.asyncio
     async def test_large_txt_cached_not_injected(self, adapter):
         """.txt over 100KB should be cached but NOT injected into event.text."""
         large_content = b"x" * (200 * 1024)

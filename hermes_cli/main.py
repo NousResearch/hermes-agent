@@ -2634,8 +2634,13 @@ def _prepare_agent_startup(args) -> None:
     # `-t terminal` simply spawns nothing; `-t all` keeps the full set.
     try:
         from hermes_cli.mcp_startup import set_mcp_server_filter
+        from hermes_cli.config import load_config
+        from tools.toolsets import coordinator_profile_denials
 
-        set_mcp_server_filter(getattr(args, "toolsets", None))
+        configured = load_config()
+        selected = (configured.get("platform_toolsets") or {}).get("cli")
+        requested = selected if coordinator_profile_denials(configured) else getattr(args, "toolsets", None)
+        set_mcp_server_filter(requested)
     except Exception:
         logger.debug("MCP server filter setup failed", exc_info=True)
 

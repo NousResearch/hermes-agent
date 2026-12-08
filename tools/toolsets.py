@@ -989,6 +989,7 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
         toolset_names = [_platform_default_toolset(platform)]
     # YAML may parse bare numeric names (``12306:``) as int; normalise so sorted() never mixes types.
     toolset_names = [str(ts) for ts in toolset_names]
+    coordinator_only = platform == "cli" and toolset_names == ["coordinator_dispatch"]
 
     # Expand legacy toolset aliases.  Older Hermes versions and clients used
     # bare ``"hermes"`` as a composite toolset covering both the CLI and the
@@ -1037,7 +1038,12 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     # An explicitly saved empty list means zero toolsets with no MCP merge
     # (#82010); falling through to every enabled server would be fail-open.
     if not (explicitly_configured and not toolset_names):
-        enabled_toolsets |= _merge_mcp_servers(config, toolset_names, explicit_passthrough, include_default_mcp_servers)
+        enabled_toolsets |= _merge_mcp_servers(
+            config,
+            toolset_names,
+            explicit_passthrough,
+            include_default_mcp_servers and not coordinator_only,
+        )
 
     # Legacy profile opt-in is a fallback only. A saved platform list (even
     # empty) is authoritative, so a later disable cannot silently re-enable it.
@@ -1055,6 +1061,26 @@ def _get_platform_tools(config: dict, platform: str, *, include_default_mcp_serv
     if explicitly_configured and toolset_names:
         _warn_all_invalid_platform_toolsets(platform, toolset_names, config)
     return enabled_toolsets
+
+
+_COORDINATOR_PROFILE_DENIALS = ("terminal", "code_execution", "cronjob")
+
+
+def coordinator_profile_denials(config: dict, platform: str = "cli") -> tuple[str, ...]:
+    """Config-owned denials for the deliberately single-tool coordinator CLI profile."""
+    rows = config.get("platform_toolsets")
+    if not isinstance(rows, dict):
+        return ()
+    selected = parse_platform_toolsets_value(rows.get(platform))
+    return _COORDINATOR_PROFILE_DENIALS if selected == ["coordinator_dispatch"] else ()
+
+
+def effective_disabled_toolsets(config: dict, platform: str = "cli") -> list[str] | None:
+    """Saved disabled toolsets plus non-bypassable denials implied by the profile allowlist."""
+    from agent.skill_utils import parse_config_string_list
+
+    configured = parse_config_string_list((config.get("agent") or {}).get("disabled_toolsets"))
+    return list(dict.fromkeys([*configured, *coordinator_profile_denials(config, platform)])) or None
 
 
 def _prune_toolsets_stripped_by_disabled(enabled_toolsets: set[str], disabled_names: list[str]) -> set[str]:

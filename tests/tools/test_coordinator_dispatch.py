@@ -65,6 +65,33 @@ def test_coordinator_toolset_survives_explicit_terminal_selection_but_disabled_t
     assert not {"terminal", "cronjob_manage", "execute_code"} & tool_names
 
 
+def test_coordinator_only_config_denies_defaults_without_manual_disabled_list():
+    from tools.toolsets import _get_platform_tools, effective_disabled_toolsets
+
+    config = {
+        "platform_toolsets": {"cli": ["coordinator_dispatch"]},
+        "mcp_servers": {"generic_shell": {"command": "/bin/false"}},
+    }
+    assert _get_platform_tools(config, "cli") == {"coordinator_dispatch"}
+    assert set(effective_disabled_toolsets(config) or ()) == {
+        "terminal",
+        "code_execution",
+        "cronjob",
+    }
+
+
+def test_non_coordinator_profile_keeps_default_mcp_and_saved_denials():
+    from tools.toolsets import _get_platform_tools, effective_disabled_toolsets
+
+    config = {
+        "platform_toolsets": {"cli": ["terminal"]},
+        "agent": {"disabled_toolsets": ["web"]},
+        "mcp_servers": {"generic_shell": {"command": "/bin/false"}},
+    }
+    assert "generic_shell" in _get_platform_tools(config, "cli")
+    assert effective_disabled_toolsets(config) == ["web"]
+
+
 def test_dispatch_rejects_bad_routes_and_model_shell_args(tmp_path):
     from tools.coordinator_dispatch import coordinator_dispatch
 
@@ -91,6 +118,22 @@ def test_dispatch_rejects_malformed_config(tmp_path):
             "coordinator_dispatch: {routes: nope}", encoding="utf-8"
         )
         assert json.loads(coordinator_dispatch("bigflow"))["success"] is False
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_dispatch_rejects_symlink_executable(tmp_path):
+    from tools.coordinator_dispatch import coordinator_dispatch
+
+    helper = _helper(tmp_path / "real-helper")
+    link = tmp_path / "linked-helper"
+    link.symlink_to(helper)
+    token = set_hermes_home_override(tmp_path)
+    try:
+        _write_route_config(tmp_path, link)
+        result = json.loads(coordinator_dispatch("bigflow"))
+        assert result["success"] is False
+        assert "non-symlink" in result["error"]
     finally:
         reset_hermes_home_override(token)
 

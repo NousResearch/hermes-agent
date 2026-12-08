@@ -141,8 +141,6 @@ terminal, cron, and code-execution toolsets disabled:
 ```yaml
 platform_toolsets:
   cli: [coordinator_dispatch]
-agent:
-  disabled_toolsets: [terminal, cronjob, code_execution]
 coordinator_dispatch:
   routes:
     bigflow_factory:
@@ -150,6 +148,10 @@ coordinator_dispatch:
       allowed_args: ["--dry-run"]
       timeout_seconds: 120
 ```
+
+That exact CLI allowlist is a fail-closed coordinator profile: Hermes automatically denies terminal,
+cron, and code execution, does not merge default MCP servers, and refuses launch-time toolset overrides.
+Other platform toolset selections keep their normal behavior.
 
 The dispatcher executable owns BigFlow's canonical launcher, flock, claim, and worker behavior.
 The model may select a configured route and pass only exact `allowed_args`; it cannot supply shell

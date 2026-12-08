@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import stat
 import subprocess
 from contextlib import contextmanager
 from pathlib import Path
@@ -28,7 +29,7 @@ def _safe_token(value: Any, label: str) -> str:
     return value
 
 
-def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
+def _route_config(route_name: str) -> tuple[list[str], list[str], float, tuple[int, int, int, int]]:
     if not isinstance(route_name, str) or not _ROUTE_NAME.fullmatch(route_name):
         raise _DispatchConfigError("route must be a safe configured route name")
     try:
@@ -58,13 +59,19 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
         for index, value in enumerate(argv)
     ]
     executable = Path(argv[0])
-    if (
-        not executable.is_absolute()
-        or not executable.is_file()
-        or not os.access(executable, os.X_OK)
-    ):
+    if not executable.is_absolute():
         raise _DispatchConfigError(
             f"route {route_name!r} executable must be an absolute executable"
+        )
+    try:
+        executable_stat = executable.stat(follow_symlinks=False)
+    except OSError as exc:
+        raise _DispatchConfigError(
+            f"route {route_name!r} executable must be an absolute executable"
+        ) from exc
+    if not stat.S_ISREG(executable_stat.st_mode) or executable.is_symlink() or not os.access(executable, os.X_OK):
+        raise _DispatchConfigError(
+            f"route {route_name!r} executable must be a regular, non-symlink executable"
         )
     if not isinstance(allowed_args, list) or any(
         not isinstance(value, str) for value in allowed_args
@@ -86,7 +93,16 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
         raise _DispatchConfigError(
             f"route {route_name!r}.timeout_seconds must be between 0 and 300"
         )
-    return argv, allowed_args, timeout
+    identity = (executable_stat.st_dev, executable_stat.st_ino, executable_stat.st_size, executable_stat.st_mtime_ns)
+    return argv, allowed_args, timeout, identity
+
+
+def _revalidate_executable(path: str, expected: tuple[int, int, int, int]) -> None:
+    """Narrow the config-read-to-exec replacement window immediately before spawn."""
+    current = Path(path).stat(follow_symlinks=False)
+    identity = (current.st_dev, current.st_ino, current.st_size, current.st_mtime_ns)
+    if not stat.S_ISREG(current.st_mode) or identity != expected:
+        raise _DispatchConfigError("configured coordinator executable changed before launch")
 
 
 @contextmanager
@@ -122,7 +138,7 @@ def _route_lock(route_name: str) -> Iterator[None]:
 def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
     """Run one configured route with optional arguments explicitly allowed by that route."""
     try:
-        argv, allowed_args, timeout = _route_config(route)
+        argv, allowed_args, timeout, executable_identity = _route_config(route)
         supplied = [] if args is None else args
         if not isinstance(supplied, list) or any(
             not isinstance(value, str) for value in supplied
@@ -133,6 +149,7 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
                 "one or more args are not allowed by the configured route"
             )
         with _route_lock(route):
+            _revalidate_executable(argv[0], executable_identity)
             result = subprocess.run(
                 [*argv, *supplied],
                 shell=False,

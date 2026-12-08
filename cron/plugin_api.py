@@ -96,7 +96,7 @@ def ensure_named_job(
     """
     from cron.jobs import _normalize_job_record, load_jobs
     from cron.scheduler import CronSchedulerRegistrationError, create_job_with_scheduler_registration
-    from cron.scheduler_provider import resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler
 
     if not isinstance(name, str) or not name or name != name.strip():
         raise ValueError(
@@ -112,7 +112,7 @@ def ensure_named_job(
             job = matches[0]
             if job.get("enabled", True):
                 try:
-                    resolve_cron_scheduler().register_job(job)
+                    effective_cron_scheduler().register_job(job)
                 except Exception as exc:
                     raise CronSchedulerRegistrationError(job, exc) from exc
             return job

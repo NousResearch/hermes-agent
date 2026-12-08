@@ -171,6 +171,9 @@ There is deliberately no in-dashboard execution fallback. The verifier is
   - invalid/missing/forged/expired/wrong-aud/wrong-purpose token → **401**, no
     execution.
   - missing `job_id` → **400**.
+  - the `cron-fire` verb on a gateway running the built-in ticker (more than
+    one profile, below) → **200 `{"status": "gone"}`**, nothing claimed: that
+    ticker runs the job.
   - gateway still starting (a scale-to-zero wake) → the fire waits up to 7 s,
     counted from receipt, for the gateway to finish starting. If it doesn't, or
     a drain begins meanwhile → **503** `{"error": "gateway unreachable; retry"}`
@@ -256,6 +259,12 @@ starts the built-in ticker for the rest of the process so jobs keep firing on
 time instead of only through the late misfire sweep
 (`cron.misfire_grace_minutes`). Transient failures (5xx, transport) do not
 degrade; the next reconcile retries them.
+
+**More than one profile.** The NAS registry is keyed by instance, not by
+profile, so Chronos serves single-profile hosts only. Elsewhere the gateway runs
+the built-in ticker, and every arming path asks the same
+`effective_cron_scheduler()`, so nothing is armed in NAS. A gateway that fell
+back cancels the one-shots armed for each profile's jobs at start (best-effort).
 
 ## Escape hatch (not default)
 

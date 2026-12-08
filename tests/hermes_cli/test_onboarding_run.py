@@ -340,7 +340,7 @@ def test_set_run_missing_libc_renameat2_uses_raw_syscall_fallback(root, monkeypa
 def test_set_run_unsupported_hardlink_and_noreplace_rename_fails_closed(root, monkeypatch):
     import errno
     import os
-    from utils import files as files_mod
+    from utils import atomic_rename
     from hermes_cli.left_core_migration import claim_kept_notices
 
     (root / ".env").write_text("AGENT_BROWSER_PROFILE=rel-profile\n", encoding="utf-8")
@@ -352,7 +352,7 @@ def test_set_run_unsupported_hardlink_and_noreplace_rename_fails_closed(root, mo
         raise OSError(errno.EINVAL, "RENAME_NOREPLACE unsupported")
 
     monkeypatch.setattr(os, "link", _no_hardlink)
-    monkeypatch.setattr(files_mod, "_rename_noreplace", _no_rename_noreplace)
+    monkeypatch.setattr(atomic_rename, "rename_noreplace", _no_rename_noreplace)
 
     with pytest.raises(OSError) as exc_info:
         onboarding_run.set_run(True)

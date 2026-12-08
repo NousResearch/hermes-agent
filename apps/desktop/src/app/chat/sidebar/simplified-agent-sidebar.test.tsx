@@ -62,6 +62,7 @@ import {
 import { $worktreeDialog } from '@/store/projects'
 import {
   $cronSessions,
+  $freshDraftReady,
   $gatewayState,
   $messagingPlatformTotals,
   $messagingSessions,
@@ -1621,5 +1622,63 @@ describe('Portal sidebar', () => {
     // Clicking the untagged pinned chat must re-expand the local device heading.
     fireEvent.click(within(screen.getByRole('region', { name: 'Pinned' })).getByText('Pinned plan'))
     expect(heading()?.getAttribute('data-open')).toBe('true')
+  })
+
+  it('keeps all three baseline chats visible beside an open provisional draft with no Show more button', () => {
+    $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
+    $sessions.set([
+      makeSessionInfo({ id: 'chat-3', last_active: 300, profile: 'default', title: 'Chat three' }),
+      makeSessionInfo({ id: 'chat-2', last_active: 200, profile: 'default', title: 'Chat two' }),
+      makeSessionInfo({ id: 'chat-1', last_active: 100, profile: 'default', title: 'Chat one' })
+    ])
+    $freshDraftReady.set(true)
+
+    let view: ReturnType<typeof mount> | undefined
+
+    try {
+      view = mount()
+
+      expect(view.container.querySelectorAll('.portal-session-row[data-provisional="true"]')).toHaveLength(1)
+      expect(screen.getByText('Chat three')).toBeTruthy()
+      expect(screen.getByText('Chat two')).toBeTruthy()
+      expect(screen.getByText('Chat one')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: /Show more/ })).toBeNull()
+    } finally {
+      view?.unmount()
+      $freshDraftReady.set(false)
+    }
+  })
+
+  it('snaps Show more to all remaining stored chats when 12 stay hidden beside an open provisional draft', () => {
+    $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
+    $sessions.set(
+      Array.from({ length: AGENT_CHAT_CAP + 12 }, (_, index) =>
+        makeSessionInfo({
+          id: `stored-${index}`,
+          last_active: 1000 - index,
+          profile: 'default',
+          title: `Stored chat ${index}`
+        })
+      )
+    )
+    $freshDraftReady.set(true)
+
+    let view: ReturnType<typeof mount> | undefined
+
+    try {
+      view = mount()
+
+      // 3 baseline stored chats + provisional draft visible, 12 stored chats hidden (<= snap threshold).
+      expect(view.container.querySelectorAll('.portal-session-row[data-provisional="true"]')).toHaveLength(1)
+      expect(screen.getAllByText(/^Stored chat \d+$/)).toHaveLength(AGENT_CHAT_CAP)
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show more' }))
+
+      expect(screen.getAllByText(/^Stored chat \d+$/)).toHaveLength(AGENT_CHAT_CAP + 12)
+      expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+    } finally {
+      view?.unmount()
+      $freshDraftReady.set(false)
+    }
   })
 })

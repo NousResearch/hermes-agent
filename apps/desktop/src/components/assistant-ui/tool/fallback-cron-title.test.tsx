@@ -60,6 +60,12 @@ describe.each(['direct', 'bridged'] as const)('the cron row title (%s)', path =>
     expect(buildToolView(part as ToolPart, '').title).toBe('Scheduling a job')
   })
 
+  it('reads a job kept for the turn-end card as proposed, never as scheduled', () => {
+    renderRow(path, { action: 'create', name: 'Pack' }, { success: true, proposed: true, name: 'Pack' })
+    expect(screen.getByText('Proposed "Pack"')).toBeTruthy()
+    expect(screen.queryByText('Scheduled "Pack"')).toBeNull()
+  })
+
   it('shows a job left out on a batched card neutrally: "Left out", no error mark', () => {
     const { container } = renderRow(path, { action: 'create', name: 'Pack' }, LEFT_OUT)
     expect(screen.getByText('Left out "Pack"')).toBeTruthy()

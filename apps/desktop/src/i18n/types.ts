@@ -4372,6 +4372,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         /** A job the user unticked on a batched schedule card: neutral, never a failure. */
         leftOut: (name: string) => string
         leftOutUnnamed: string
+        proposed: (name: string) => string
+        proposedUnnamed: string
         done: Record<CronRowAction, (name: string) => string>
         /** The same, when the result names no job. */
         unnamed: Record<CronRowAction, string>

@@ -5535,6 +5535,8 @@ export const frOverrides = {
         running: 'Planification d’une tâche',
         leftOut: name => `« ${name} » écartée`,
         leftOutUnnamed: 'Tâche écartée',
+        proposed: name => `« ${name} » proposée`,
+        proposedUnnamed: 'Tâche proposée',
         done: {
           create: name => `« ${name} » planifiée`,
           update: name => `« ${name} » modifiée`,

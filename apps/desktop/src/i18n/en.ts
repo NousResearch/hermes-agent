@@ -4916,6 +4916,8 @@ export const en: Translations = {
         running: 'Scheduling a job',
         leftOut: name => `Left out "${name}"`,
         leftOutUnnamed: 'Left out a job',
+        proposed: name => `Proposed "${name}"`,
+        proposedUnnamed: 'Proposed a job',
         done: {
           create: name => `Scheduled "${name}"`,
           update: name => `Updated "${name}"`,

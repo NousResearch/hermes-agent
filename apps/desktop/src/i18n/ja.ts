@@ -3817,6 +3817,8 @@ export const jaOverrides = {
         running: 'ジョブを設定中',
         leftOut: name => `「${name}」は対象外`,
         leftOutUnnamed: 'ジョブは対象外',
+        proposed: name => `「${name}」を提案`,
+        proposedUnnamed: 'ジョブを提案',
         done: {
           create: name => `「${name}」を設定しました`,
           update: name => `「${name}」を更新しました`,

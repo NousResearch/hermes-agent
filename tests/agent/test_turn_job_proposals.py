@@ -128,3 +128,28 @@ def test_undo_tells_the_chat_that_saved_the_job_at_its_next_turn(tmp_path, monke
         assert pop_session_notes("sess-desktop") == (
             '[Schedule] The user removed "Call the bank" with Undo; it is no longer scheduled.')
         assert jobs.load_jobs() == []
+
+
+def test_a_kept_job_its_scheduler_refused_still_counts_as_saved(chat, monkeypatch):
+    """Greptile: an external scheduler can refuse a job create already stored (``job_saved``); the note
+    must not call it unsaved, or the model re-creates a duplicate."""
+    from tools import cronjob_tools, cronjob_turn_proposals as turn
+    from cron.session_notes import pop_session_notes
+    agent, _cards, _jobs = chat
+    monkeypatch.setattr(cronjob_tools, "_cronjob_handler", lambda args: json.dumps(
+        {"success": False, "job_saved": True, "job_id": "abc123abc123", "error": "provider refused"}))
+    with turn.turn_job_proposals(agent) as proposals:
+        turn.defer({"action": "create"}, {"name": "Check-in", "next_run_at": None})
+        proposals.result = {"completed": True}
+    note = pop_session_notes("sess-proposals")
+    assert 'saved "Check-in"' in note and "not saved" not in note
+
+
+def test_notes_queued_before_a_session_rotation_still_reach_the_next_turn(chat):
+    """Greptile: turn-start compression can rotate the session id before the notes are read."""
+    from agent.turn_context import consume_cron_session_notes
+    from cron.session_notes import add_session_note
+    agent, _cards, _jobs = chat
+    add_session_note("sess-before-rotation", "[Schedule] The user removed \"Call the bank\" with Undo.")
+    assert "Call the bank" in consume_cron_session_notes(agent, "sess-before-rotation")
+    assert consume_cron_session_notes(agent, "sess-before-rotation") == ""

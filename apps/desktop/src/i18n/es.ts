@@ -5510,6 +5510,8 @@ export const esOverrides = {
         running: 'Programando una tarea',
         leftOut: name => `Excluida «${name}»`,
         leftOutUnnamed: 'Tarea excluida',
+        proposed: name => `Propuesta «${name}»`,
+        proposedUnnamed: 'Tarea propuesta',
         done: {
           create: name => `Programada «${name}»`,
           update: name => `Actualizada «${name}»`,

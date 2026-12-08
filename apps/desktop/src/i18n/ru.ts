@@ -3979,6 +3979,8 @@ export const ruOverrides = {
         running: 'Планирую задачу',
         leftOut: name => `Не выбрано: «${name}»`,
         leftOutUnnamed: 'Задача не выбрана',
+        proposed: name => `Предложено: «${name}»`,
+        proposedUnnamed: 'Задача предложена',
         done: {
           create: name => `Запланировано: «${name}»`,
           update: name => `Обновлено: «${name}»`,

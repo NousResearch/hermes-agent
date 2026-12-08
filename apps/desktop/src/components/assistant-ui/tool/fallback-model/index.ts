@@ -1427,6 +1427,15 @@ function cronRowTitle(part: ToolPart, args: Record<string, unknown>): ToolTitleP
     }
   }
 
+  // Kept for the turn-end card, not saved: never "Scheduled" before (or after a Deny of) the card.
+  if (result.proposed === true) {
+    return {
+      title: name
+        ? translateNow('assistant.tool.cronRow.proposed', name)
+        : translateNow('assistant.tool.cronRow.proposedUnnamed')
+    }
+  }
+
   return {
     title: name
       ? translateNow(`assistant.tool.cronRow.done.${action}`, name)

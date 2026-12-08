@@ -100,7 +100,8 @@ def _save(proposal: _Proposal) -> Optional[str]:
         result = json.loads(_cronjob_handler(proposal.args))
     finally:
         _replaying.reset(token)
-    return result.get("job_id") if result.get("success") else None
+    # Saved but its external scheduler refused it (``job_saved``): the job exists, so it is not "unsaved".
+    return result.get("job_id") if result.get("success") or result.get("job_saved") else None
 
 
 def _ask(proposals: list[_Proposal]) -> tuple[set[int], str]:

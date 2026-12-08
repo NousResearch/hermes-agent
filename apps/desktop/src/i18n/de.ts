@@ -5527,6 +5527,8 @@ export const deOverrides = {
         running: 'Aufgabe wird geplant',
         leftOut: name => `„${name}“ ausgelassen`,
         leftOutUnnamed: 'Aufgabe ausgelassen',
+        proposed: name => `„${name}“ vorgeschlagen`,
+        proposedUnnamed: 'Aufgabe vorgeschlagen',
         done: {
           create: name => `„${name}“ geplant`,
           update: name => `„${name}“ aktualisiert`,

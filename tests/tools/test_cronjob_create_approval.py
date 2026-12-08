@@ -981,3 +981,15 @@ def test_a_job_that_names_no_toolsets_but_reaches_mcp_servers_says_so_on_both_li
     card = asked[0][1]
     assert "it can use your MCP servers" in card and "tools: your MCP servers" in card
     assert "tools: none" not in card
+
+
+def test_a_tools_change_between_two_read_only_sets_still_asks(cron_store, monkeypatch):
+    """Greptile P1: both sets read "only looks things up", but adding session_search gives later runs the
+    user's past chats. The edit card compares (and lists) the exact toolsets."""
+    job = cron_store.create_job(prompt="Check the flight.", schedule="every day at 8am", name="Flight",
+                                enabled_toolsets=["web", "no_mcp"])
+    asked = _asking(monkeypatch, "deny")
+    result = json.loads(registry.dispatch("cronjob_manage", {
+        "action": "update", "job_id": job["id"], "enabled_toolsets": ["web", "session_search", "no_mcp"]}))
+    assert result["declined"] is True and len(asked) == 1
+    assert "tools: no_mcp, web -> no_mcp, session_search, web" in asked[0][1]

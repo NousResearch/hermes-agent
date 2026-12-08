@@ -632,7 +632,9 @@ EDIT_CARD_FIELDS = (
      else str(j["attach_to_session"])),
     ("monitor", "monitor", lambda j: j.get("monitor_script") or j.get("monitor_url") or ""),
     ("script", "script", lambda j: j.get("script") or ""),
-    ("enabled_toolsets", "tools", lambda j: "" if j.get("enabled_toolsets") is None else _toolsets_shown(j)),
+    # Exact names, not _toolsets_shown's words: a change between two read-only sets must still ask.
+    ("enabled_toolsets", "tools", lambda j: "" if j.get("enabled_toolsets") is None
+     else ", ".join(sorted(j["enabled_toolsets"])) or "none"),
     ("workdir", "workdir", lambda j: j.get("workdir") or ""),
     ("model", "model", lambda j: "/".join(p for p in (j.get("provider"), j.get("model")) if p)),
     ("state", "state", lambda j: "paused" if cron_jobs.effective_job_state(j) == "paused" else "active"),

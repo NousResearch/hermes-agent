@@ -459,6 +459,8 @@ export const arAssistant = {
         running: 'جارٍ جدولة مهمة',
         leftOut: name => `مستبعدة: "${name}"`,
         leftOutUnnamed: 'مهمة مستبعدة',
+        proposed: name => `مقترحة: "${name}"`,
+        proposedUnnamed: 'مهمة مقترحة',
         done: {
           create: name => `تمت جدولة "${name}"`,
           update: name => `تم تحديث "${name}"`,

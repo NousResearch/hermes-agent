@@ -467,6 +467,8 @@ export const zhHantAssistant = {
         running: '正在安排工作',
         leftOut: name => `未選取「${name}」`,
         leftOutUnnamed: '未選取工作',
+        proposed: name => `已提議「${name}」`,
+        proposedUnnamed: '已提議工作',
         done: {
           create: name => `已安排「${name}」`,
           update: name => `已更新「${name}」`,

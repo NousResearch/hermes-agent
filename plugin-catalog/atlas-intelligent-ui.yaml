@@ -19,6 +19,8 @@ category: desktop
 requires_hermes: '>=0.21.0'
 docs_url: https://github.com/sesantanajr/hermes-atlas-intelligent-ui/blob/529f7be3e8beb0e153138dee73efea78d008ac40/README.md
 version: '1.2.1'
+known_issues:
+  - "The `atlas_update` tool, `hermes atlas` CLI subcommand and `/atlas` slash command collide with the existing `atlas` pursuit-tracker plugin when both are enabled in the same Hermes profile. Registration order may silently select the wrong handler; do not enable both in the same profile. Use separate profiles until the namespaces are isolated."
 capabilities:
   provides_tools:
     - atlas_components

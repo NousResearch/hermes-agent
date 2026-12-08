@@ -293,6 +293,11 @@ def test_the_approve_job_waits_in_the_approval_environment_without_secrets():
         assert "continue-on-error" not in step
         assert "if" not in step
     assert steps_of(job)[-1] is checks[0]
+    # Nothing changes how the command runs or what its exit code means.
+    assert "defaults" not in workflow() and "defaults" not in job
+    assert set(checks[0]) == {"name", "id", "env", "run"}
+    assert checks[0]["run"] == ('python3 -m scripts.ci.docker_preview approval --run-id "$GITHUB_RUN_ID" '
+                                '--github-output "$GITHUB_OUTPUT"')
     assert gha.render(checks[0]["env"]["GH_TOKEN"], context()) == "ghs_token"
     assert '--run-id "$GITHUB_RUN_ID"' in checks[0]["run"]
     assert '--github-output "$GITHUB_OUTPUT"' in checks[0]["run"]
@@ -313,10 +318,12 @@ def test_nothing_that_holds_the_docker_hub_token_runs_before_an_approval():
 def test_push_and_manifest_wait_for_a_passed_approval(name, approval):
     job = jobs()[name]
     results = {"decide": "success", "approve": approval, "push": "success"}
-    ctx = {**context(), "needs": {"decide": {"result": "success", "outputs": {"publish": "true"}}},
-           "__status__": status([results[need] for need in needs_of(job)])}
+    needs = {need: {"result": results[need]} for need in needs_of(job)}
+    needs["decide"]["outputs"] = {"publish": "true"}
+    ctx = {**context(), "needs": needs, "__status__": status([results[need] for need in needs_of(job)])}
     assert job_runs(job, ctx) is False
     # The same job with the approval passed does run.
+    needs["approve"]["result"] = "success"
     ctx["__status__"] = status([{**results, "approve": "success"}[need] for need in needs_of(job)])
     assert job_runs(job, ctx) is True
 

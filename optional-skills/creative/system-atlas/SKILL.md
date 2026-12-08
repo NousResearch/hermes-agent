@@ -27,7 +27,7 @@ Use whenever someone wants to discuss, design, review, or explain an architectur
 ## Prerequisites
 
 - Node.js (any recent version; the build uses only `node:fs`, `node:path`, `node:url` — no npm install needed).
-- A static server for verification (`npx serve` or `python3 -m http.server`).
+- A static server for verification, bound to loopback (`npx serve -l tcp://127.0.0.1:3000` or `python3 -m http.server --bind 127.0.0.1`).
 
 ## How to Run
 
@@ -68,7 +68,7 @@ Follow the order — each step was earned by a correction the first time round.
 
 ## Publishing
 
-`atlas.html` is one self-contained file — no build step, no external assets beyond a Google Fonts stylesheet. Serve the folder with any static server (`npx serve`, `python3 -m http.server`) and hand over the URL, or let the repo's pages host serve the committed file. One URL, republished after every data change, never a second copy. If you keep a stable published URL, put it in `META.artifactUrl` so `SYSTEM.md` links to it.
+`atlas.html` is one self-contained file — no build step, no external assets beyond a Google Fonts stylesheet. Serve the folder with any static server bound to loopback (`npx serve -l tcp://127.0.0.1:3000`, `python3 -m http.server --bind 127.0.0.1`) and hand over the URL, or let the repo's pages host serve the committed file. One URL, republished after every data change, never a second copy. If you keep a stable published URL, put it in `META.artifactUrl` so `SYSTEM.md` links to it.
 
 ## Pitfalls
 

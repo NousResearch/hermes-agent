@@ -1,6 +1,6 @@
 name: hermes-rc
 repo: https://github.com/dork40/hermes-rc
-sha: c38822ba9cd9bae63c99d22dd6bac630b677f9c3
+sha: 264aa6887862662f04735e724b5fbfcfc7761d5f
 subdir: plugin/hermes-rc
 description: >-
   /rc remote control, like Claude's: type /rc and scan the QR code with the open-source
@@ -22,13 +22,13 @@ description: >-
   Tether APK on the project's GitHub releases. Shell commands: qrencode, tailscale ip,
   systemctl --user, sudo -n ufw status (read-only, to print the rule if the firewall blocks
   the port), and on Hyprland hyprctl plus kitty (QR popup). No third-party network
-  services, no telemetry. It never answers approval prompts, and the phone cannot answer them.
+  services, no telemetry. It never answers approval prompts, and the phone cannot answer them (approval commands /approve, /deny, /yolo, /approvals and their aliases typed on the phone are refused).
 maintainer: dork40
 tier: community
 category: tools
 requires_hermes: ">=0.23.4"
 docs_url: https://github.com/dork40/hermes-rc#readme
-version: "0.3.2"
+version: "0.3.3"
 platforms: [linux]
 capabilities:
   provides_tools: []

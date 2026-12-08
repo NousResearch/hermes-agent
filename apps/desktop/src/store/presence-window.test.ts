@@ -320,6 +320,43 @@ describe('the report goes where a submit for the session in view goes', () => {
       notePrimaryRider({ connectionId: null, gateway }, riderScope, false)
     }
   })
+
+  it('tracks a viewed shared-primary secondary profile chat so unfocused turnDone alerts after switching to Settings', async () => {
+    const { gateway, socket } = await openGateway()
+    setPrimaryGateway(gateway, 'default')
+    $gateway.set(gateway)
+    let focused = true
+    vi.spyOn(document, 'hasFocus').mockImplementation(() => focused)
+    const notify = vi.fn(async () => true)
+    const supported = Promise.resolve(true)
+    window.hermesDesktop = { notify, notifySupported: () => supported } as never
+    const riderScope = registryBackendScopeKey(null, 'work')
+    notePrimaryRider({ connectionId: null, gateway }, riderScope, true)
+    $sessions.set([{ id: 'stored-1', profile: 'work', title: 'Work chat' } as never])
+    showChat('stored-1', 'rt-work-1')
+
+    try {
+      stop = startPresenceReporter()
+      await supported
+      document.dispatchEvent(new Event('keydown'))
+      await settle()
+
+      // Switch to Settings and alt-tab away without submitting a prompt.
+      window.location.hash = '#/settings/notifications'
+      $activeSessionId.set(null)
+      $selectedStoredSessionId.set(null)
+      focused = false
+      window.dispatchEvent(new Event('blur'))
+      await settle()
+
+      expect(reports(socket).at(-1)).toEqual(expect.objectContaining({ can_alert: true, sessions: [] }))
+      expect(reports(socket).every(report => Array.isArray(report.sessions) && report.sessions.length === 0)).toBe(true)
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'rt-work-1', title: 'Hermes finished' })).toBe(true)
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ title: 'Hermes finished — Work chat' }))
+    } finally {
+      notePrimaryRider({ connectionId: null, gateway }, riderScope, false)
+    }
+  })
 })
 
 describe('a reply counts as on screen only while the main chat is the tab in front', () => {

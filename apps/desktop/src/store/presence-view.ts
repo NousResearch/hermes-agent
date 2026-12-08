@@ -91,6 +91,6 @@ export function presenceView(): PresenceView {
   const channel = ownerChannel(owner)
 
   return channel === undefined
-    ? { channel: $gateway.get(), kind: 'unroutable' }
+    ? { channel: $gateway.get(), kind: 'unroutable', sessionId: bound.runtimeId }
     : { channel, kind: 'session', sessionId: bound.runtimeId }
 }

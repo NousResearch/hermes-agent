@@ -92,8 +92,8 @@ export interface PresenceChannel {
 export type PresenceView =
   /** Nothing in view; `channel` is the window's primary connection. */
   | { kind: 'none'; channel: PresenceChannel | null }
-  /** In view, but the backend could not tell it from another session on the same socket; `channel` is the shared primary socket when known. */
-  | { kind: 'unroutable'; channel?: PresenceChannel | null }
+  /** In view, but the backend could not tell it from another session on the same socket; `channel` is the shared primary socket when known, and `sessionId` is preserved only for local interactive chat tracking. */
+  | { kind: 'unroutable'; channel?: PresenceChannel | null; sessionId?: string }
   /** `channel` is null while the owning connection is not open. */
   | { kind: 'session'; channel: PresenceChannel | null; sessionId: string }
 
@@ -463,7 +463,7 @@ export function startPresenceReporter(): () => void {
     view: () => {
       const current = presenceView()
 
-      if (current.kind === 'session') {
+      if (current.kind === 'session' || (current.kind === 'unroutable' && current.sessionId)) {
         noteDesktopChatSession(current.sessionId)
       }
 

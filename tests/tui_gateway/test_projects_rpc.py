@@ -883,9 +883,11 @@ def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp
 
 
 @_TREE_SHAPES
-def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params):
+@pytest.mark.parametrize("failing", ["connect", "enter"])
+def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params, failing):
     import sqlite3
 
+    import persistence_assembly
     import storage_user_copy
 
     launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
@@ -897,6 +899,14 @@ def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatc
         def fail_reader_open(self, timeout):
             raise sqlite3.OperationalError("unable to open database file")
 
-        monkeypatch.setattr(holder_type(), "_connect_read_only", fail_reader_open)
+        @contextlib.contextmanager
+        def fail_reader_enter(path, **kwargs):
+            raise OSError("cannot resolve the store path")
+            yield
+
+        if failing == "connect":
+            monkeypatch.setattr(holder_type(), "_connect_read_only", fail_reader_open)
+        else:
+            monkeypatch.setattr(persistence_assembly, "open_persistence_reader", fail_reader_enter)
         _assert_tree_session(method, _call(method, call_params))
         assert storage_user_copy.get_last_init_error() is None

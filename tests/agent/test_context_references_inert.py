@@ -34,7 +34,7 @@ class _Provider(ContextReferenceProvider):
 @pytest.fixture(autouse=True)
 def _plugin_kinds():
     _context_reference_providers.clear()
-    for prefix in ("jira", "x-y", "a_b", "z9"):
+    for prefix in ("jira", "x-y", "a_b", "z9", "diff-pr"):
         register_context_reference_provider(_Provider(prefix))
     yield
     _context_reference_providers.clear()
@@ -70,6 +70,7 @@ def _overlapping(text: str, span: tuple[int, int]) -> list[str]:
     ("hey ", "@file", ":notes.txt"),  # a member's name, the sender's tail
     ("", "@jira:", "X-1"),
     ("see @fil", "e:notes.txt", ""),
+    ("see @diff-pr:", "@notes", ""),  # a plugin kind that starts like @diff
 ])
 def test_text_spliced_in_never_completes_a_reference(before, inserted, after):
     """Neutralising the spliced text alone is not enough: the reference can start or end in the
@@ -94,6 +95,8 @@ def test_the_senders_own_reference_beside_spliced_text_stays_live():
     out = inert_references(text, within=[(text.index("@Bob"), len(text))])
     assert out == text
     assert [r.raw for r in parse_context_references(out)] == ["@file:mine.txt"]
+    text = "see @diff:@Bob"  # the parser reads only ``@diff`` here, which the name does not touch
+    assert inert_references(text, within=[(text.index("@Bob"), len(text))]) == text
 
 
 @pytest.mark.parametrize("text", ["ada@example.com", "@Alice Example", "@alice", "@bob: hi", "ping @diffie",

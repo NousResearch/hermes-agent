@@ -117,7 +117,7 @@ _PLUGIN_REFERENCE_PATTERN = re.compile(
 # ``@kind:`` with a value to come (non-space, or the end of a fragment: ``@file:`` ending a name). It matches
 # only up to the ``:``, so a reference inside another's value (``@file:@diff``) is found as well and every
 # character is scanned once; ``inert_references`` finds where each reference ends.
-_REFERENCE_START = re.compile(r"(?<![\w/])@(?:(?:diff|staged)\b|[A-Za-z][\w-]*:(?=\S|$))")
+_REFERENCE_START = re.compile(r"(?<![\w/])@(?:(?:diff|staged)(?![\w-])|[A-Za-z][\w-]*:(?=\S|$)|(?:diff|staged)\b)")
 _REFERENCE_QUOTED_VALUE = re.compile(rf"{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?")
 _WHITESPACE = re.compile(r"\s")
 # ``@file:`` value: quoted path or bare path, each with an optional ``:start[-end]`` range.

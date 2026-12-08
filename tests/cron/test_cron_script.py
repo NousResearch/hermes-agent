@@ -482,7 +482,12 @@ class TestBuildJobPromptWithScript:
             prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "crash.py"})
         assert "## Script Error" in prompt and "Script exited with code 1" in prompt, prompt
         assert "secret-token" not in prompt and "`hermes logs`" in prompt, prompt
-        assert "secret-token" in caplog.text
+        # The captured output reached the log; assert a plain marker, not the credential, which
+        # a future redaction rule may mask there too.
+        assert "Command ['curl'" in caplog.text and "Command ['curl'" not in prompt
+        # A runner refusal with no fixed head echoes its configured value: only the generic line goes.
+        prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "../secret-token.py"})
+        assert "did not finish successfully" in prompt and "secret-token" not in prompt, prompt
 
     def test_no_script_unchanged(self, cron_env):
         from cron.scheduler import _build_job_prompt

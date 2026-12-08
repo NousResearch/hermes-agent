@@ -621,6 +621,7 @@ export async function loadArtifactsForSessions(
   const artifacts: ArtifactRecord[] = []
   const failures: ArtifactLoadFailure[] = []
   const maxPageJsonChars = options.maxPageJsonChars ?? MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS
+  let published = 0
 
   // Keep only one transcript page resident at a time. Recent sessions can each
   // be tens of megabytes, so retaining complete transcripts exhausts the
@@ -659,8 +660,9 @@ export async function loadArtifactsForSessions(
       failures.push({ error, session })
     }
 
-    // Only publish complete sessions. A later page can still fail the safe-load check.
-    if (index + 1 < sessions.length) {
+    // Only publish complete sessions that added rows. A later page can still fail the safe-load check.
+    if (index + 1 < sessions.length && artifacts.length > published) {
+      published = artifacts.length
       options.onProgress?.(artifacts.slice())
     }
   }

@@ -8,7 +8,6 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -35,8 +34,7 @@ import type {
 } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isCodeSkewRestartRequired } from '@/lib/code-skew-error'
-import { AlertTriangle, ChevronDown, Cpu, Loader2 } from '@/lib/icons'
-import { isSubmitEnter } from '@/lib/ime'
+import { AlertTriangle, Cpu, Loader2 } from '@/lib/icons'
 import { catalogProviderMatches, connectableInProviders, findCatalogProvider } from '@/lib/model-options'
 import { composerServiceTier } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
@@ -52,7 +50,6 @@ import { agentSettingsSearch } from '../agent-settings/settings-routes'
 import { hermesConfigCacheWriter, invalidateHermesConfig, useHermesConfigRecord } from '../hooks/use-config-record'
 import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { PanelEmpty } from '../overlays/panel'
-import { PageSectionHeader } from '../redesign/page-section'
 import { SETTINGS_ROUTE } from '../routes'
 
 import {
@@ -65,9 +62,10 @@ import {
 import { CONTROL_TEXT } from './constants'
 import { getNested, setNested } from './helpers'
 import { ModelSelect, withActive } from './model-select'
+import { MainModelSection, type ModelSettingsSubpage, MoreModelSettingsSection } from './model-settings-unified'
 import { ListRow, ListRowSkeleton, Pill, RowFootnoteAction, SectionHeading, SectionHeadingSkeleton } from './primitives'
 import { useSettingsRequestScope } from './profile-scope'
-import { SettingsCard, SettingsDisclosure } from './settings-card'
+import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 import { useSettingsEditsActiveAgent } from './settings-owner-request'
 import { dismissStaleAux, readStaleAuxDismissal, staleAuxFingerprint } from './stale-aux-dismissal'
 
@@ -416,9 +414,12 @@ function StaleAuxWarning({ applying, onDismiss, onReset, slots, taskLabel }: Sta
 
 interface ModelSettingsProps {
   agentLayout?: boolean
+  unifiedLayout?: boolean
   mainFooter?: ReactNode
+  defaultsExtra?: ReactNode
   advancedChildren?: ReactNode
   advancedOpen?: boolean
+  onOpenSubpage?: (page: ModelSettingsSubpage) => void
   /** Visibility only: changing pages must not reset drafts or cancel autosave. */
   subpage?: string
   /** Notified after the main model is applied, so live UI stores can sync. */
@@ -432,12 +433,14 @@ interface ModelSettingsProps {
 
 interface MainModelDefaultsProps {
   config: HermesConfigRecord
+  extraRows?: ReactNode
   mainModel: { model: string; provider: string }
   onChange: (key: string, value: boolean | string) => Promise<void>
   providers: readonly ModelOptionProvider[]
+  unifiedLayout?: boolean
 }
 
-function MainModelDefaults({ config, mainModel, onChange, providers }: MainModelDefaultsProps) {
+function MainModelDefaults({ config, extraRows, mainModel, onChange, providers, unifiedLayout }: MainModelDefaultsProps) {
   const { t } = useI18n()
   const m = t.settings.model
 
@@ -468,13 +471,12 @@ function MainModelDefaults({ config, mainModel, onChange, providers }: MainModel
   const fastOn = tier === 'priority'
   const speedValue: SpeedTier = fastOn ? 'fast' : tier === 'ultrafast' ? 'ultrafast' : 'normal'
 
-  if (!reasoningSupported && !fastSupported && !ultrafastSupported) {
+  if (!reasoningSupported && !fastSupported && !ultrafastSupported && !extraRows) {
     return null
   }
 
-  return (
-    <div className="mt-6 grid gap-1">
-      <p className="mb-1 text-xs text-muted-foreground">{m.defaultsLabel}</p>
+  const rows = (
+    <>
       {reasoningSupported && (
         <ListRow
           action={
@@ -491,6 +493,7 @@ function MainModelDefaults({ config, mainModel, onChange, providers }: MainModel
               </SelectContent>
             </Select>
           }
+          description={unifiedLayout ? 'How hard the main model thinks before responding.' : undefined}
           title={m.reasoning}
         />
       )}
@@ -525,6 +528,22 @@ function MainModelDefaults({ config, mainModel, onChange, providers }: MainModel
           />
         )
       )}
+      {extraRows}
+    </>
+  )
+
+  if (unifiedLayout) {
+    return (
+      <SettingsGroup title={m.defaultsLabel}>
+        <SettingsCard data-slot="unified-model-defaults-card">{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
+  return (
+    <div className="mt-6 grid gap-1">
+      <p className="mb-1 text-xs text-muted-foreground">{m.defaultsLabel}</p>
+      {rows}
     </div>
   )
 }
@@ -534,9 +553,12 @@ export function ModelSettings({
   scopeProfile: requestedProfile,
   subpage,
   agentLayout,
+  unifiedLayout,
   mainFooter,
+  defaultsExtra,
   advancedChildren,
-  advancedOpen
+  advancedOpen,
+  onOpenSubpage
 }: ModelSettingsProps) {
   const scopeProfile = useSettingsRequestScope(requestedProfile)
   const editsActiveAgent = useSettingsEditsActiveAgent(requestedProfile)
@@ -1239,121 +1261,51 @@ export function ModelSettings({
     </>
   )
 
-  const mainDefaults = config && mainModel && (
-    <MainModelDefaults config={config} mainModel={mainModel} onChange={writeAgentDefault} providers={providers} />
-  )
+  const mainDefaults = renderMainModelDefaults({
+    config,
+    defaultsExtra,
+    defaultsLabel: m.defaultsLabel,
+    mainModel,
+    onChange: writeAgentDefault,
+    providers,
+    unifiedLayout
+  })
+
+  const moreModelSettings = onOpenSubpage ? (
+    <MoreModelSettingsSection auxiliary={auxiliary} config={config} moa={moa} onOpenSubpage={onOpenSubpage} />
+  ) : null
 
   return (
-    <div className="model-settings-stack">
+    <div className={unifiedLayout ? 'global-settings-overview' : 'model-settings-stack'}>
       {!showMain && errorNotice}
       {showMain && (
-        <section className={agentLayout ? 'agent-settings-main-model' : undefined}>
-          {agentLayout && <PageSectionHeader heading="h3" title={t.settings.subpages.modelMain} />}
-          <MainModelControls
-            description={m.appliesDesc}
-            enabled={agentLayout}
-            label={mainModel?.model || m.model}
-            title={m.model}
-          >
-            <p className="mb-3 text-xs text-muted-foreground">{m.appliesDesc}</p>
-            <div className="grid gap-1">
-              <ListRow
-                action={
-                  <Select onValueChange={switchProvider} value={selectedProviderRow?.slug ?? selectedProvider}>
-                    <SelectTrigger
-                      aria-label={m.provider}
-                      className={cn(
-                        'w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate',
-                        CONTROL_TEXT
-                      )}
-                    >
-                      <SelectValue placeholder={m.provider} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {mainProviderOptions.map(provider => (
-                        <SelectItem key={provider.slug || 'none'} value={provider.slug || 'none'}>
-                          {provider.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                }
-                title={m.provider}
-              />
-              <ListRow
-                action={
-                  needsSetup ? (
-                    setupIsApiKey ? (
-                      <div className="grid w-full min-w-0 max-w-full @2xl:w-72 justify-items-end gap-2">
-                        <Input
-                          autoComplete="off"
-                          className={cn('min-w-0', CONTROL_TEXT)}
-                          onChange={event => setApiKeyDraft(event.target.value)}
-                          onKeyDown={event => {
-                            if (isSubmitEnter(event)) {
-                              void activateApiKeyProvider()
-                            }
-                          }}
-                          placeholder={`Paste ${selectedProviderRow?.key_env ?? 'API key'}`}
-                          type="password"
-                          value={apiKeyDraft}
-                        />
-                        <Button
-                          disabled={!apiKeyDraft.trim() || activating}
-                          onClick={() => void activateApiKeyProvider()}
-                          size="sm"
-                        >
-                          {activating && <Loader2 className="size-3.5 animate-spin" />}
-                          {activating ? 'Activating...' : 'Activate'}
-                        </Button>
-                      </div>
-                    ) : (
-                      <Button onClick={startProviderSetup} size="sm" variant="textStrong">
-                        {m.setUpProvider(selectedProviderRow?.name ?? m.setupProviderFallback)}
-                      </Button>
-                    )
-                  ) : (
-                    <ModelSelect
-                      aria-label={m.model}
-                      className="w-full min-w-0 max-w-full @2xl:w-72 [&_[data-slot=select-value]]:truncate"
-                      models={selectedProviderModels}
-                      onValueChange={setSelectedModel}
-                      provider={selectedProviderRow}
-                      providerSlug={selectedProvider}
-                      value={selectedModel}
-                    />
-                  )
-                }
-                title={m.model}
-              />
-            </div>
-            {!needsSetup && (
-              <div className="flex justify-end pt-1">
-                <Button
-                  disabled={!selectedProvider || !selectedModel || applying}
-                  onClick={() => void applyMainModel()}
-                  size="sm"
-                >
-                  {applying && <Loader2 className="size-3.5 animate-spin" />}
-                  {applying ? m.applying : t.common.apply}
-                </Button>
-              </div>
-            )}
-            {needsSetup && !setupIsApiKey && selectedProviderRow && (
-              <p className="mt-2 text-xs text-muted-foreground">
-                {selectedProviderRow?.auth_type === 'api_key'
-                  ? `${selectedProviderRow?.name} needs an API key — set it up to choose a model.`
-                  : `${selectedProviderRow?.name} signs in through your browser — Hermes runs the flow for you.`}
-              </p>
-            )}
-            {!agentLayout && mainDefaults}
-            {!agentLayout && mainNotices}
-          </MainModelControls>
-          {/* A closed picker popover must not hide a load or apply failure. */}
-          {agentLayout && mainNotices}
-        </section>
+        <MainModelSection
+          activating={activating}
+          agentLayout={agentLayout}
+          apiKeyDraft={apiKeyDraft}
+          applying={applying}
+          mainDefaults={mainDefaults}
+          mainModel={mainModel}
+          mainNotices={mainNotices}
+          mainProviderOptions={mainProviderOptions}
+          needsSetup={needsSetup}
+          onActivateApiKey={() => void activateApiKeyProvider()}
+          onApiKeyDraftChange={setApiKeyDraft}
+          onApply={() => void applyMainModel()}
+          onSelectModel={setSelectedModel}
+          onStartProviderSetup={startProviderSetup}
+          onSwitchProvider={switchProvider}
+          selectedModel={selectedModel}
+          selectedProvider={selectedProvider}
+          selectedProviderModels={selectedProviderModels}
+          selectedProviderRow={selectedProviderRow}
+          setupIsApiKey={setupIsApiKey}
+          unifiedLayout={unifiedLayout}
+        />
       )}
       {mainFooter}
+      {unifiedLayout && mainDefaults}
+      {shouldShowMoreModelSettings(unifiedLayout, agentLayout, advancedOpen) && moreModelSettings}
       <ModelAdvanced enabled={agentLayout} open={advancedOpen} title={t.settings.sections.advanced}>
         {agentLayout && mainDefaults}
         {advancedChildren}
@@ -1807,42 +1759,53 @@ function ModelAdvanced({
   )
 }
 
-function MainModelControls({
-  children,
-  enabled,
-  label,
-  title,
-  description
+
+function shouldShowMoreModelSettings(
+  unifiedLayout: boolean | undefined,
+  agentLayout: boolean | undefined,
+  advancedOpen: boolean | undefined
+): boolean {
+  return Boolean(unifiedLayout || (agentLayout && !advancedOpen))
+}
+
+function renderMainModelDefaults({
+  config,
+  defaultsExtra,
+  defaultsLabel,
+  mainModel,
+  onChange,
+  providers,
+  unifiedLayout
 }: {
-  children: ReactNode
-  enabled?: boolean
-  label: string
-  title: string
-  description: string
-}) {
-  if (!enabled) {
-    return <>{children}</>
+  config: HermesConfigRecord | undefined
+  defaultsExtra: ReactNode
+  defaultsLabel: string
+  mainModel: { model: string; provider: string } | null
+  onChange: (key: string, value: boolean | string) => Promise<void>
+  providers: readonly ModelOptionProvider[]
+  unifiedLayout?: boolean
+}): ReactNode {
+  if (config && mainModel) {
+    return (
+      <MainModelDefaults
+        config={config}
+        extraRows={unifiedLayout ? defaultsExtra : undefined}
+        mainModel={mainModel}
+        onChange={onChange}
+        providers={providers}
+        unifiedLayout={unifiedLayout}
+      />
+    )
   }
 
-  return (
-    <SettingsCard>
-      <ListRow
-        action={
-          <Popover>
-            <PopoverTrigger asChild>
-              <Button aria-label={title} className="max-w-full" size="lg" variant="outline">
-                <span className="truncate">{label}</span>
-                <ChevronDown />
-              </Button>
-            </PopoverTrigger>
-            <PopoverContent align="end" className="w-[min(28rem,calc(100vw-2rem))] max-h-[80vh] overflow-y-auto">
-              {children}
-            </PopoverContent>
-          </Popover>
-        }
-        description={description}
-        title={title}
-      />
-    </SettingsCard>
-  )
+  if (unifiedLayout && defaultsExtra) {
+    return (
+      <SettingsGroup title={defaultsLabel}>
+        <SettingsCard data-slot="unified-model-defaults-card">{defaultsExtra}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
+  return null
 }
+

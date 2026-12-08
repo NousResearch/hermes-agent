@@ -325,6 +325,27 @@ def get_version_info() -> VersionInfo:
     return info
 
 
+def release_date_label() -> str:
+    """``YYYY.M.D`` for the revision actually installed, not a hand-edited literal.
+
+    The banner, ``--version``, ``/api/status`` and both gateway inventories printed
+    ``hermes_cli.__release_date__`` — a string a human had to remember to edit at release
+    time. That memory has not been honoured since 2026-09-24: every install running a
+    later release advertises a September date, so users cannot tell a stale checkout from
+    a fresh one. The install stamp and live git both record the commit date; use it, and
+    keep the literal only for a tree where neither exists.
+    """
+    commit_date = getattr(get_version_info(), "commit_date", None)
+    if isinstance(commit_date, int) and commit_date > 0:
+        from datetime import UTC, datetime
+
+        stamped = datetime.fromtimestamp(commit_date, UTC)
+        return f"{stamped.year}.{stamped.month}.{stamped.day}"
+    from hermes_cli import __release_date__
+
+    return __release_date__
+
+
 def hermes_user_agent(product: str = "hermes-cli") -> str:
     """``<product>/<base version>`` for an outbound request.
 

@@ -68,8 +68,7 @@ def _skin_color(key: str, fallback: str) -> str:
 
 # === ASCII Art & Branding ===
 
-from hermes_cli import __release_date__ as RELEASE_DATE
-from hermes_cli.version_info import get_version_info
+from hermes_cli.version_info import get_version_info, release_date_label
 
 HERMES_AGENT_LOGO = """[bold #FFD700]██╗  ██╗███████╗██████╗ ███╗   ███╗███████╗███████╗       █████╗  ██████╗ ███████╗███╗   ██╗████████╗[/]
 [bold #FFD700]██║  ██║██╔════╝██╔══██╗████╗ ████║██╔════╝██╔════╝      ██╔══██╗██╔════╝ ██╔════╝████╗  ██║╚══██╔══╝[/]
@@ -224,7 +223,7 @@ def format_banner_version_label() -> str:
             return f"{label} · installer"
         return label
 
-    base = f"Hermes Agent v{get_version_info().derived_version} ({RELEASE_DATE})"
+    base = f"Hermes Agent v{get_version_info().derived_version} ({release_date_label()})"
     from hermes_cli.config_backend import ConfigBackendUnavailable, user_config_ignored
     from hermes_cli.update_channel import read_channel_config, resolve_update_channel
 

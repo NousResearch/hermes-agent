@@ -22,7 +22,7 @@ import {
   patchMainComposerAttachmentOccurrence,
   revokeDiscardedAttachmentPreviews
 } from '@/store/composer'
-import { serverOwnsComposerQueue } from '@/store/composer-queue'
+import { queuePausedOnLostTurn, serverOwnsComposerQueue } from '@/store/composer-queue'
 import { $hudMode } from '@/store/hud'
 import { noteSentMessage } from '@/store/ia-first-result'
 import { clearNotifications, notify, notifyError } from '@/store/notifications'
@@ -313,6 +313,31 @@ type SubmitReceipt = Pick<PromptSubmitResult, 'forwarded' | 'user_row_id'> & {
 }
 
 /** A refusal the backend issued before admitting anything, so an identityless retry cannot duplicate a turn. */
+/** Same composer queue key the queue panel and queue-if-busy read for this target. */
+function pausedOnLostTurn(storedSessionId: null | string | undefined, runtimeId: null | string): boolean {
+  const stored = storedSessionId ?? (runtimeId ? $sessionStates.get()[runtimeId]?.storedSessionId : null) ?? null
+  const queueKey = resolveComposerSessionKey(stored, $sessions.get()) || stored || runtimeId
+
+  return Boolean(queueKey && queuePausedOnLostTurn(queueKey))
+}
+
+/** Whether a send to an owner-held queue is admitted behind work instead of starting a turn: a
+ *  drain, a target mid-turn, or an owner FIFO paused on a lost turn. That last one holds every
+ *  new send until the user's Discard; arming it as a turn start showed Stop on an idle session,
+ *  since no turn goes live and the owner's running=false reads as a pre-start report. */
+function admitsToOwnerQueue(
+  options: SubmitTextOptions | undefined,
+  guardSessionId: null | string,
+  foregroundBusy: boolean,
+  selectedStoredSessionId: null | string
+): boolean {
+  return Boolean(
+    options?.fromQueue ||
+      isTargetSessionBusy($sessionStates.get(), guardSessionId, foregroundBusy) ||
+      pausedOnLostTurn(options?.storedSessionId ?? (options?.sessionId ? null : selectedStoredSessionId), guardSessionId)
+  )
+}
+
 function isPreAdmissionRefusal(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) {
     return false
@@ -428,8 +453,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       const serverQueue = serverOwnsComposerQueue(options?.storedSessionId ?? guardSessionId)
 
       const queueAdmission =
-        serverQueue &&
-        Boolean(options?.fromQueue || isTargetSessionBusy($sessionStates.get(), guardSessionId, busyRef.current))
+        serverQueue && admitsToOwnerQueue(options, guardSessionId, busyRef.current, selectedStoredSessionIdRef.current)
 
       if (
         !hasSendable ||

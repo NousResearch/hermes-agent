@@ -197,13 +197,14 @@ def _item_id(definition: WatcherDefinition, item: Mapping[str, Any]) -> Optional
 _DMARC_PASS = re.compile(r"\bdmarc=pass\b[^;]*\bheader\.from=([^\s;]+)", re.IGNORECASE)
 
 
-def _auth_verdict(definition: WatcherDefinition, value: str) -> str:
-    """An Authentication-Results value reduced to its DMARC passes, kept only when the provider's own
-    receiving server wrote it (its authserv-id leads the value), before any length cut."""
+def _dmarc_pass_domains(definition: WatcherDefinition, value: str) -> str:
+    """The domains an Authentication-Results value records a DMARC pass for (comma-separated), kept
+    only when the provider's own receiving server wrote it (its authserv-id leads the value), parsed
+    from the full value before any length cut. Quoted values (``header.from="example.com"``) count."""
     authserv = value.split(";", 1)[0].strip().lower()
     if authserv not in definition.trusted_authserv:
         return ""
-    return "; ".join(f"dmarc=pass header.from={domain.strip().lower()}" for domain in _DMARC_PASS.findall(value))
+    return ",".join(domain.strip().strip('"').lower().rstrip(".") for domain in _DMARC_PASS.findall(value))
 
 
 def _summary(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str, str]:
@@ -214,8 +215,8 @@ def _summary(definition: WatcherDefinition, item: Mapping[str, Any]) -> dict[str
         if value is None:
             continue
         text = ",".join(map(str, value)) if isinstance(value, list) else str(value)
-        if name == "auth":
-            text = _auth_verdict(definition, text)
+        if name == "dmarc_pass":
+            text = _dmarc_pass_domains(definition, text)
         if text:
             summary[name] = text[:200]
     return summary

@@ -77,7 +77,7 @@ _GMAIL_SUMMARY = {
     "thread": (("threadId",),),
     # The receiving server's verdict on the sender (the topmost Authentication-Results header, which
     # the provider adds); reduced to its DMARC passes, important_senders trusts an address only with one.
-    "auth": (("payload", "headers", {"name": "Authentication-Results"}, "value"),),
+    "dmarc_pass": (("payload", "headers", {"name": "Authentication-Results"}, "value"),),
 }
 
 DEFINITIONS: Mapping[str, WatcherDefinition] = MappingProxyType({

@@ -9,7 +9,6 @@ failed insert leaves the old cursor in place and the next tick reads the same ch
 from __future__ import annotations
 
 import json
-import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -74,13 +73,9 @@ class Change:
     summary: Mapping[str, str] = field(default_factory=dict)
 
 
-_DMARC_PASS = re.compile(r"\bdmarc=pass\b[^;]*\bheader\.from=([^\s;]+)", re.IGNORECASE)
-
-
-def _dmarc_pass(auth: Optional[str], address: str) -> bool:
-    """Whether an Authentication-Results value records a DMARC pass for ``address``'s domain."""
-    domain = address.rsplit("@", 1)[-1]
-    return any(match.group(1).strip().lower().rstrip(".") == domain for match in _DMARC_PASS.finditer(str(auth or "")))
+def _dmarc_pass(domains: Optional[str], address: str) -> bool:
+    """Whether the watcher recorded a DMARC pass (``dmarc_pass``: checked domains) for ``address``."""
+    return address.rsplit("@", 1)[-1] in {d.strip() for d in str(domains or "").split(",") if d.strip()}
 
 
 @dataclass(frozen=True)
@@ -114,12 +109,12 @@ class QueuedChange:
     def sender_ids(self) -> frozenset[str]:
         """What identifies the sender for ``awareness.important_senders``, counting only identities
         the provider vouches for: a Slack user id (assigned by Slack), and a mail ``From`` address
-        only when the receiving server's Authentication-Results says ``dmarc=pass`` for it. Never a
+        only when the watcher recorded the provider's DMARC pass for its domain (``dmarc_pass``). Never a
         display name, never an unauthenticated address or a calendar organizer (both are the
         sender's own claim)."""
         ids: set[str] = set()
         address = parseaddr(str(self.summary.get("from") or ""))[1].strip().lower()
-        if address.count("@") == 1 and " " not in address and _dmarc_pass(self.summary.get("auth"), address):
+        if address.count("@") == 1 and " " not in address and _dmarc_pass(self.summary.get("dmarc_pass"), address):
             ids.add(address)
         user_id = str(self.summary.get("user_id") or "").strip().lower()
         if user_id:

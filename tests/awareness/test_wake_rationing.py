@@ -120,16 +120,16 @@ def test_important_senders_match_the_address_never_the_display_name():
                             received_at=night.isoformat(), source=ChangeSource.pull, state=ChangeState.wake,
                             triaged_at=night.isoformat())
 
-    passed = "mx.google.com; dkim=pass header.i=@example.com; dmarc=pass (p=REJECT) header.from=example.com"
-    crafted = [item("a", **{"from": '"boss@example.com" <mallory@evil.example>', "auth": passed}),
-               item("b", **{"from": "Boss <boss@example.com.evil.example>", "auth": passed}),
+    passed = "example.com"  # the watcher's checked DMARC-pass domains
+    crafted = [item("a", **{"from": '"boss@example.com" <mallory@evil.example>', "dmarc_pass": passed}),
+               item("b", **{"from": "Boss <boss@example.com.evil.example>", "dmarc_pass": passed}),
                item("c", **{"from": "boss@example.com via Mallory <mallory@evil.example>"}),
                item("d", **{"from": "U024BE7LH", "user_id": "U999"}),
                # A forged From: the right address, but the receiving server did not vouch for it.
-               item("g", **{"from": "Boss <boss@example.com>", "auth": "mx.google.com; dmarc=fail header.from=example.com"}),
+               item("g", **{"from": "Boss <boss@example.com>", "dmarc_pass": "other.example"}),
                item("h", **{"from": "Boss <boss@example.com>"})]
     assert plan_wake(crafted, now=night, settings=settings, wakes_today=0).wake == ()
-    real = [item("e", **{"from": "The Boss <BOSS@example.com>", "auth": passed}), item("f", user_id="u024be7lh")]
+    real = [item("e", **{"from": "The Boss <BOSS@example.com>", "dmarc_pass": passed}), item("f", user_id="u024be7lh")]
     assert [i.item_id for i in plan_wake(real, now=night, settings=settings, wakes_today=0).wake] == ["e", "f"]
 
 
@@ -169,5 +169,7 @@ def test_only_the_providers_own_dmarc_verdict_vouches_for_a_sender():
     # Gmail's own verdict, with the DMARC clause past 200 characters of DKIM detail: trusted.
     genuine = change(f"mx.google.com; {padding}; spf=pass; dmarc=pass (p=REJECT) header.from=example.com")
     assert genuine.sender_ids == {"boss@example.com"}
+    assert change('mx.google.com; dmarc=pass (p=NONE) header.from="example.com"').sender_ids == {"boss@example.com"}
+    assert change("mx.google.com; dmarc=fail (p=REJECT) header.from=example.com").sender_ids == frozenset()
     # The same clause in a header the sender wrote (another authserv-id): never trusted.
     assert change("evil.example; dmarc=pass header.from=example.com").sender_ids == frozenset()

@@ -112,7 +112,7 @@ def reconnect_attempt(monkeypatch):
     runner._sync_voice_mode_state_to_adapter = Mock()
     runner._bind_voice_input_callback = Mock()
     runner._update_platform_runtime_status = Mock()
-    runner._schedule_planned_restart_replay = Mock()
+    runner._schedule_restart_notice_replay = Mock()
     runner._redeliver_failed_obligations_for_platform = AsyncMock()
     runner._schedule_resume_pending_sessions = Mock()
     monkeypatch.setattr("gateway.channel_directory.build_channel_directory", AsyncMock())
@@ -148,7 +148,7 @@ async def test_wiring_failure_keeps_outage_queued_and_disposes_unpublished_candi
 @pytest.mark.asyncio
 async def test_followup_failure_does_not_dispose_published_adapter(reconnect_attempt):
     runner, info, candidate, dispose = reconnect_attempt
-    runner._schedule_planned_restart_replay.side_effect = RuntimeError("follow-up failed")
+    runner._schedule_restart_notice_replay.side_effect = RuntimeError("follow-up failed")
     await runner._reconnect_failed_platform(Platform.DISCORD, 1)
     assert runner.adapters[Platform.DISCORD] is candidate
     assert Platform.DISCORD not in runner._failed_platforms
@@ -165,7 +165,7 @@ async def test_successful_reconnect_publishes_and_replays_once(reconnect_attempt
     assert runner.delivery_router.adapters[Platform.DISCORD] is candidate
     assert Platform.DISCORD not in runner._failed_platforms
     assert not info.get("connecting")
-    runner._schedule_planned_restart_replay.assert_called_once_with()
+    runner._schedule_restart_notice_replay.assert_called_once_with()
     runner._redeliver_failed_obligations_for_platform.assert_awaited_once_with(Platform.DISCORD)
     dispose.assert_not_awaited()
 
@@ -198,6 +198,10 @@ async def test_retired_reconnect_preserves_acked_telegram_inbound_on_current_own
         def __init__(self):
             self._held_inbound_events = []
             self._held_inbound_successor = None
+            # Teardown salvage walks these buffers before handing held updates over.
+            self._pending_text_batches = {}
+            self._pending_photo_batches = {}
+            self._media_group_events = {}
 
         def _is_permanent_fatal(self):
             return False
@@ -239,7 +243,7 @@ async def test_retired_reconnect_preserves_acked_telegram_inbound_on_current_own
 
 @pytest.mark.asyncio
 async def test_registry_lookup_cannot_drop_a_replacement_outage(reconnect_attempt):
-    runner, info, candidate, dispose = reconnect_attempt
+    runner, info, _candidate, dispose = reconnect_attempt
     new_info = {"config": info["config"], "attempts": 0, "next_retry": 0}
 
     async def registry_lookup(*args, **kwargs):

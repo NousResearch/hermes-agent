@@ -202,6 +202,18 @@ class GatewayBusySessionMixin:
                 return overflow.pop(index)
         return None
 
+    def _defer_past_failed_settlement(
+        self, result: Any, adapter: Any, source: SessionSource, session_key: str,
+        pending_event: Optional[MessageEvent],
+    ) -> bool:
+        """Leave the post-turn drain until the failed turn is settled when settlement rewrites what the
+        next turn sees: the compression-exhausted reset (a fresh session) and the content-policy
+        rewind (the refused turn leaves the model context and the agent is evicted). A follow-up run
+        recursively here would start before either, on the history that is about to be dropped."""
+        if not (result.get("compression_exhausted") or result.get("failure_reason") == "content_policy_blocked"):
+            return False
+        return self._defer_past_exhaustion_reset(result, adapter, source, session_key, pending_event)
+
     def _defer_past_exhaustion_reset(
         self, result: Any, adapter: Any, source: SessionSource, session_key: str,
         pending_event: Optional[MessageEvent],
@@ -218,6 +230,11 @@ class GatewayBusySessionMixin:
         leftover_steer = (result.get("pending_steer") or "").strip()
         if pending_event is None and not leftover_steer:
             return False
+        if pending_event is None and not self._adapter_drains_after_turn(session_key):
+            # Nothing drains a slot after this authority-run row: the steer goes back on the turn's
+            # receipt (``_return_steer_on_receipt``) instead of running ahead of settlement.
+            self._return_steer_on_receipt(session_key, leftover_steer)
+            return True
         if leftover_steer:
             if pending_event is not None:
                 self._session_state(session_key).conversation.queued_events.insert(0, pending_event)
@@ -225,6 +242,14 @@ class GatewayBusySessionMixin:
         adapter._pending_messages[session_key] = pending_event
         logger.info("Deferring queued follow-up for session %s until after its compression-exhausted reset", session_key)
         return True
+
+    def _adapter_drains_after_turn(self, session_key: str) -> bool:
+        """Whether the adapter's post-handler drain runs after this turn: always outside an authority
+        admission; inside one only when an adapter task awaits it (``_adapter_drains_after``)."""
+        from gateway.session_ingress import executing_admission
+        if not executing_admission.get():
+            return True
+        return getattr(self._session_state(session_key).turn.event, "_adapter_drains_after", False) is True
 
     def _take_steer_before_eviction(self, session_key: str, source: Any, event: Any = None) -> Optional[str]:
         """Take the ticketless steer still buffered on the session's cached agent before a failed
@@ -254,12 +279,24 @@ class GatewayBusySessionMixin:
         drain = getattr(agent, "_drain_leftover_steer", None) or getattr(agent, "_drain_pending_steer", None)
         text = drain() if callable(drain) else None
         text = (text.strip() or None) if isinstance(text, str) else None
-        if text and not drains and isinstance(result, dict):
-            prior = str(result.get("pending_steer") or "").strip()
-            result["pending_steer"] = f"{prior}\n{text}" if prior else text
-            logger.info("Returned a /steer left on the evicted agent of session %s on its turn result", session_key)
+        if text and not drains:
+            self._return_steer_on_receipt(session_key, text)
             return None
         return text
+
+    def _return_steer_on_receipt(self, session_key: str, text: str) -> None:
+        """Hand *text* back as ``pending_steer`` on the executing admission's captured result (the
+        receipt its submitter reads), once: text the result already carries is not added again."""
+        from gateway.session_results import execution_result
+        captured = execution_result.get()
+        result = captured.get("result") if isinstance(captured, dict) else None
+        if not isinstance(result, dict):
+            return
+        prior = str(result.get("pending_steer") or "").strip()
+        if f"\n{text}\n" in f"\n{prior}\n":
+            return
+        result["pending_steer"] = f"{prior}\n{text}" if prior else text
+        logger.info("Returned a /steer of session %s on its turn result", session_key)
 
     def _queue_steer_after_eviction(self, session_key: str, source: SessionSource, steer: Optional[str]) -> None:
         """Queue a steer ``_take_steer_before_eviction`` took as the session's next turn, at the FIFO

@@ -62,8 +62,8 @@ def _runtime_key(agent: Any) -> tuple[Any, ...]:
     return (agent.provider, agent.model, agent.base_url, agent.api_mode)
 
 
-# The route's own verdicts decide what goes out for a configured effort (sent, floored or omitted):
-# a fork resending the voice effort on that route needs them, or it repeats a rejected disable.
+# The route's own verdicts decide what goes out for an effort (sent, floored or omitted): a fork
+# resending the voice turn's effort on that route needs them, or it repeats a rejected disable.
 _REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
                        "_reasoning_effort_levels")
 
@@ -238,8 +238,12 @@ def end_voice_turn_route(agent: Any) -> None:
     if not state:
         return
     if getattr(agent, "_turn_received_provider_response", False) and not getattr(agent, "_fallback_activated", False):
+        # The last accepted request's reasoning; an omitted one (None) is the configured effort,
+        # which the copied verdicts omit again.
+        accepted = getattr(agent, "_accepted_wire_reasoning", None)
         agent._voice_review_reasoning = {
-            "route": _runtime_key(agent), "reasoning_config": copy.deepcopy(agent.reasoning_config),
+            "route": _runtime_key(agent),
+            "reasoning_config": copy.deepcopy(agent.reasoning_config if accepted is None else accepted),
             "verdicts": {name: copy.deepcopy(getattr(agent, name)) for name in _REASONING_VERDICTS if hasattr(agent, name)},
         }
     agent._voice_route_state = None

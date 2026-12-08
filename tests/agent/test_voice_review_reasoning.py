@@ -4,7 +4,7 @@ import pytest
 
 from agent.background_review import build_cache_parity_fork, release_cache_parity_fork
 from run_agent import AIAgent
-from tests.fakes.fake_llm_provider import Error, FakeLLMServer, write_hermes_home
+from tests.fakes.fake_llm_provider import Error, FakeLLMServer, Text, write_hermes_home
 
 # Voice turns inherit the session's effort unless one is set: these tests set it explicitly.
 _VOICE_OFF = "auxiliary:\n  voice_chat:\n    reasoning_effort: none\n"
@@ -239,3 +239,32 @@ def test_routed_review_keeps_its_own_effort_after_a_voice_turn(tmp_path, monkeyp
             efforts.append(server.main_requests()[-1].get("reasoning_effort"))
         parent.release_clients()
         assert efforts == ["medium", "medium"]
+
+
+@pytest.mark.parametrize("ending, review_effort", [
+    ("one_shot", "none"),  # thinking-only truncation: the recovery request went out with reasoning off
+    ("failed_retry", "high"),  # that recovery request failed: the last accepted request was "high"
+])
+def test_review_resends_the_turns_last_accepted_reasoning(tmp_path, monkeypatch, ending, review_effort):
+    script = [Text("", reasoning="thinking", finish_reason="length")]
+    script += [Text("done")] if ending == "one_shot" else [Error(status=400, message="invalid request")]
+    with FakeLLMServer(script) as server:
+        home = write_hermes_home(tmp_path / "home", server.base_url,
+                                 extra_config="auxiliary:\n  voice_chat:\n    reasoning_effort: high\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        parent = AIAgent(model="fake-model", provider="custom", base_url=server.base_url, api_key="sk-test-main",
+                         quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
+                         reasoning_config={"enabled": False})
+        parent._voice_turn_pending = True
+        voice = parent.run_conversation("voice")
+        sent = len(server.main_requests())
+        assert [r.get("reasoning_effort") for r in server.main_requests()[:2]] == ["high", "none"]
+
+        fork, _, _ = build_cache_parity_fork(parent, max_iterations=2)
+        try:
+            fork.run_conversation("review the turn", conversation_history=voice["messages"])
+        finally:
+            release_cache_parity_fork(parent, fork, task="background_review")
+            parent.release_clients()
+        assert [r.get("reasoning_effort") for r in server.main_requests()[sent:]] == [review_effort]
+        assert parent.reasoning_config == {"enabled": False}

@@ -165,6 +165,7 @@ export function NarrowOverlays() {
   const overlayRef = useRef<HTMLDivElement>(null)
   const outsidePress = useRef<{ id: number; x: number; y: number } | null>(null)
   const wcOverlap = useWindowControlsOverlap(overlayRef, reveal !== null)
+  const wcDragOverlap = windowControlsDragOverlap(wcOverlap)
 
   const onMouseLeave = useCallback<MouseEventHandler<HTMLDivElement>>(event => {
     // The overlay's chrome and its stable guest are DOM siblings, but one
@@ -406,7 +407,7 @@ export function NarrowOverlays() {
             wcOverlap
           })}
         >
-          {windowControlsDragOverlap(wcOverlap) && (
+          {wcDragOverlap && (
             <div
               aria-hidden="true"
               className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""

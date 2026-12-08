@@ -621,6 +621,19 @@ function beginOrTapTabDrag(params: {
   }
 }
 
+function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useWindowControlsOverlap> }) {
+  const drag = windowControlsDragOverlap(overlap)
+
+  return drag ? (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
+      data-window-controls-drag=""
+      style={{ height: drag.height, left: drag.x, top: drag.y, width: drag.width }}
+    />
+  ) : null
+}
+
 export function TreeGroup({
   node,
   parentAxis,
@@ -899,13 +912,7 @@ export function TreeGroup({
       ref={ref}
       style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
-      {windowControlsDragOverlap(wcOverlap) && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
-          style={{ height: wcDragOverlap.height, left: wcDragOverlap.x, top: wcDragOverlap.y, width: wcDragOverlap.width }}
-        />
-      )}
+      <WindowControlsDragSpacer overlap={wcOverlap} />
 
       {/* Minimized in a ROW: a narrow vertical rail — same PaneTab shell as
           the horizontal strip, just `vertical`. Click a tab to restore +

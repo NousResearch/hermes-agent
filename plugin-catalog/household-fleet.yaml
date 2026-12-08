@@ -1,0 +1,29 @@
+# Plugin-catalog entry for household-fleet.
+#
+# This file is the artifact to submit: copy it to `plugin-catalog/household-fleet.yaml`
+# in NousResearch/hermes-agent and open a PR. The `sha` below is the exact commit it pins;
+# re-pin (new PR) whenever the code changes upstream.
+name: household-fleet
+repo: https://github.com/rishiruben/hermes-household-fleet
+sha: 77e7f7b7dab0d83435cea75ef6b0699a7467b3db
+description: "Signal over schedule for multi-agent setups: a deterministic message gate (silence by default, tiered budgets, quiet hours, per-subject dedupe, nudge ladder, ack/park/snooze) and a task-registry mirror that pushes per-agent summaries and to-do lists into Home Assistant. Disclosure — pushes task titles, statuses and due dates to the Home Assistant instance at `HASS_URL` using your `HASS_TOKEN` (default `http://homeassistant.local:8123`, plain HTTP unless you set an https URL); the token is never sent on redirects."
+maintainer: rishiruben
+tier: community
+category: automation
+requires_hermes: ">=0.21.0"
+docs_url: https://github.com/rishiruben/hermes-household-fleet#readme
+version: "0.1.1"
+platforms: [linux, macos]
+title: "Household Fleet"
+capabilities:
+  provides_tools:
+    - fleet_comms_decide
+    - fleet_comms_send
+    - fleet_comms_state
+    - fleet_comms_status
+    - fleet_tasks_push
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - HASS_URL
+    - HASS_TOKEN

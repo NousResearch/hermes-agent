@@ -8,6 +8,18 @@ import { cn } from '@/lib/utils'
 
 export type { SpinnerName }
 
+/**
+ * Height of one animation frame / the visible clip window.
+ *
+ * Braille comes from a system fallback face whose ink is roughly 1.33em tall
+ * (a 12px face measures 12px ascent + 4px descent), so the old 1em window cut
+ * the bottom row of dots off — worst in the 14px tool-row cell, where the glyph
+ * is also set at 0.95rem. 1.5em gives the ink room; `glyph-spinner.css` gives
+ * the extra height back to layout with negative block margins, so callers that
+ * size the cell (1rem run-summary icon, 0.875rem tool glyph) are unaffected.
+ */
+export const GLYPH_SPINNER_FRAME_HEIGHT = '1.5em'
+
 interface NormalisedSpinner {
   frames: readonly string[]
   interval: number
@@ -102,7 +114,12 @@ export function GlyphSpinner({
           The frames are decorative, and this is a live region — the old
           implementation rewrote its text ~12x/second, which would announce a
           new glyph on every tick. */}
-      <span aria-hidden="true" className="glyph-spinner" data-paused={paused || !visible ? 'true' : undefined}>
+      <span
+        aria-hidden="true"
+        className="glyph-spinner"
+        data-paused={paused || !visible ? 'true' : undefined}
+        style={{ '--glyph-spinner-frame-height': GLYPH_SPINNER_FRAME_HEIGHT } as CSSProperties}
+      >
         <span className="glyph-spinner__strip" style={vars}>
           {spin.frames.map((frame, index) => (
             <span className="glyph-spinner__frame" key={`${index}:${frame}`}>

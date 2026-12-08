@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from tools.skills_hub_clawhub import ClawHubSource
-from tools.url_safety import _reset_allow_private_cache
+from utils.url_safety import _reset_allow_private_cache
 
 
 @contextmanager

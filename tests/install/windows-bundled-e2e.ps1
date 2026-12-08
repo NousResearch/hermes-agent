@@ -72,6 +72,7 @@ $PortFile = Join-Path $Work 'feed-url'
 $Helper = Join-Path $Assets 'windows-bundled-helpers.mjs'
 $server = Start-Process -FilePath $Node -ArgumentList @('"'+$Helper+'"', 'serve', '--feed', '"'+$Feed+'"', '--port-file', '"'+$PortFile+'"') -PassThru -RedirectStandardOutput (Join-Path $Proof 'feed.log') -RedirectStandardError (Join-Path $Proof 'feed-error.log')
 $installed = $false
+$old = $null
 $mock = $null
 $oldDriver = $null
 $passed = $false
@@ -93,6 +94,8 @@ try {
     Add-AppxPackage -AppInstallerFile $descriptor
     $installed = $true
     $old = Installed $m.old
+    # Captured now: once App Installer removes the OLD package, its AppxPackage object reads an empty InstallLocation.
+    $oldInstallLocation = [string]$old.package.InstallLocation
     # Pin a real OS-registered update source before launching the application.
     $old.package | Select-Object Name, Version, Publisher, Architecture, InstallLocation | ConvertTo-Json | Set-Content (Join-Path $Proof 'old-package.json')
     $marker = Join-Path $env:HERMES_HOME 'bundle-state-marker'
@@ -148,8 +151,7 @@ try {
     if (-not $new -or $newRows.Count -ne 1) { throw 'Native update did not automatically relaunch the new package' }
     $newProcess = $newRows[0]
     if ($newProcess.CreationDate -le $oldProcess.CreationDate) { throw 'New process was not created after OLD' }
-    $stale = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($old.package.InstallLocation + '\', [StringComparison]::OrdinalIgnoreCase) })
-    if ($stale.Count) { throw 'Old payload processes remain alive' }
+    & (Join-Path $Assets 'windows-stale-processes.ps1') -OldInstallLocation $oldInstallLocation -ProofDir $Proof
     $healthy = $false
     $deadline = (Get-Date).AddMinutes(3)
     do {
@@ -184,7 +186,8 @@ try {
 } finally {
     if (-not $passed) {
         # Before teardown removes the package; a collection error must not replace the leg's own.
-        try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir (Join-Path $Proof 'update-evidence') -Since $LegStart -Identity $m.old.identity }
+        $oldLoc = if ($old) { $oldInstallLocation } else { '' }
+        try { & (Join-Path $Assets 'windows-update-evidence.ps1') -OutDir (Join-Path $Proof 'update-evidence') -Since $LegStart -Identity $m.old.identity -OldInstallLocation $oldLoc }
         catch { Write-Host "  [evidence] collection failed: $($_.Exception.Message)" }
     }
     if ($mock -and -not $mock.HasExited) { Stop-Process -Id $mock.Id -ErrorAction SilentlyContinue }

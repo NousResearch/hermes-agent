@@ -36,6 +36,67 @@ def shared_dependency_answers():
         _shared_answers.reset(token)
 
 
+# Pinned checkouts already cloned in this block, reused while one catalog entry is installed into
+# several profile homes (the default plugins on ``hermes update``): ``(url, commit, subdir)`` ->
+# ``(copy, head)``, with the copies under a temporary directory removed when the block ends.
+_shared_clones: ContextVar[Optional[tuple[Path, dict]]] = ContextVar("plugin_shared_clones", default=None)
+
+
+@contextmanager
+def shared_clones():
+    """Inside this block each pinned ``(url, commit, subdir)`` checkout is cloned from its remote once;
+    later installs of it get a copy of that checkout. A failed clone is not reused: the next install
+    tries the remote again. Nothing outlives the block. With no room for the copies (a read-only
+    temp dir) every install clones as it would outside the block."""
+    if _shared_clones.get() is not None:
+        yield
+        return
+    try:
+        holder = tempfile.TemporaryDirectory(prefix="hermes-plugin-clones-", ignore_cleanup_errors=True)
+    except OSError:
+        logger.debug("no temporary directory for shared plugin clones; cloning per home", exc_info=True)
+        yield
+        return
+    with holder as tmp:
+        token = _shared_clones.set((Path(tmp), {}))
+        try:
+            yield
+        finally:
+            _shared_clones.reset(token)
+
+
+def _clone_pinned(tmp_clone: Path, git_url: str, revision: Optional[str], subdir: Optional[str]) -> str:
+    """``_clone_plugin_repo``, served from :func:`shared_clones` for a commit already cloned in its block.
+    Only an exact commit is shared: a branch may move between two installs."""
+    import shutil
+
+    shared = _shared_clones.get()
+    if shared is None or revision is None:
+        return _pc()._clone_plugin_repo(tmp_clone, git_url, revision, subdir)
+    root, clones = shared
+    key = (git_url, revision, subdir)
+    if key in clones:
+        copy, head = clones[key]
+        try:
+            shutil.copytree(copy, tmp_clone, symlinks=True)
+            return head
+        except OSError:  # a local copy that fails costs a clone, never the install
+            logger.debug("shared plugin clone of %s unusable; cloning again", git_url, exc_info=True)
+            shutil.rmtree(tmp_clone, ignore_errors=True)
+            del clones[key]
+    head = _pc()._clone_plugin_repo(tmp_clone, git_url, revision, subdir)
+    copy = None
+    try:
+        copy = Path(tempfile.mkdtemp(dir=root)) / "plugin"
+        shutil.copytree(tmp_clone, copy, symlinks=True)
+        clones[key] = (copy, head)
+    except OSError:
+        logger.debug("could not keep the clone of %s for the next home", git_url, exc_info=True)
+        if copy is not None:
+            shutil.rmtree(copy, ignore_errors=True)
+    return head
+
+
 def _ask_yes_no(key: tuple, prompt: str, console) -> bool:
     answers = _shared_answers.get()
     if answers is not None and key in answers:
@@ -60,10 +121,15 @@ class _ConsentRefusal(str):
     """A refusal reason (user-facing text) carrying its closed extension-install ``failure_class``,
     so publication classifies the refusal without matching the copy."""
 
+    failure_class: str
+
     def __new__(cls, text: str, failure_class: str) -> _ConsentRefusal:
         refusal = super().__new__(cls, text)
         refusal.failure_class = failure_class
         return refusal
+
+    def __getnewargs_ex__(self):  # copy/pickle rebuild via __new__, which needs the class
+        return (str(self), self.failure_class), {}
 
 
 def _install_plugin_python_deps(
@@ -83,14 +149,15 @@ def _install_plugin_python_deps(
     *assume_yes* is ``--yes-deps``: the user's own non-interactive answer
     to the Python question, so a headless install is not refused (#122134).
     """
-    from pm.plugin_declarations import read_python_declaration
+    from pm.plugin_declarations import assess_workspace_membership, read_python_declaration
 
     try:
         declaration = read_python_declaration(target)
-        deps = declaration.install_requirements
+        assessment = assess_workspace_membership(declaration)
+        deps = assessment.unsatisfied_requirements
+        has_python = assessment.needs_member
     except Exception as exc:
         return False, _ConsentRefusal(f"invalid Python dependency declaration: {exc}", "manifest_invalid")
-    has_python = declaration.installs_packages
     has_package_json = (target / "package.json").is_file()
     if not has_python and not has_package_json:
         return True, None  # no declared deps at all
@@ -323,7 +390,7 @@ def _refuse_unavailable_portable_plugin(plugin_name: str, tree: Path, app_title:
         return
     from hermes_cli.agent_plugins import load_agent_plugin
     from hermes_platform.resolver.availability import availability
-    from tools.mcp_liveness import availability_problem, describe
+    from tools.mcp.errors import availability_problem, describe
 
     try:
         package = load_agent_plugin(tree, tree.parent / ".hermes-install-data")
@@ -384,13 +451,13 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     (possibly an annotated tag), which a re-pin since the dialog opened moves: the commit actually checked
     out is what must equal the reviewed one."""
     if not inspected_sha:
-        return _pc()._clone_plugin_repo(tmp_clone, git_url, requested_revision, subdir)
+        return _clone_pinned(tmp_clone, git_url, requested_revision, subdir)
     sha = _pc()._normalize_exact_revision(inspected_sha)
     if not catalog_pin and requested_revision is not None and requested_revision != sha:
         raise _pc().PluginOperationError(
             f"This plugin is pinned to commit {requested_revision[:12]}, not the commit {sha[:12]} you reviewed. "
             "Reinstall it with that pin, or re-open the install dialog.", failure_class="already_installed")
-    head = _pc()._clone_plugin_repo(tmp_clone, git_url, requested_revision, subdir)
+    head = _clone_pinned(tmp_clone, git_url, requested_revision, subdir)
     git_exe = _pc()._resolve_git_executable()
     if git_exe:
         sha = _pc()._git_resolve_commit(tmp_clone, git_exe, sha)
@@ -409,6 +476,8 @@ def _install_plugin_core(
     ref: Optional[str] = None,
     scan_decision_cb=None,
     reviewed_pin: Optional[str] = None,
+    reviewed_scan_findings: tuple = (),
+    scan_notes: Optional[list] = None,
     python_deps: bool = True,
     assume_deps_consent: bool = False,
     catalog: Optional[dict] = None,
@@ -421,7 +490,10 @@ def _install_plugin_core(
 
     *reviewed_pin* is the curated-catalog sha for this install; the scan trusts the tree
     only when the checked-out revision is exactly that sha (an annotated-tag pin is peeled to
-    its commit first — HEAD can only ever be the commit). *python_deps* False refuses active
+    its commit first — HEAD can only ever be the commit). *reviewed_scan_findings* (the entry's
+    maintainer-reviewed findings) reach the scan only under that same condition, so an off-pin
+    ``--ref`` checkout is judged on every finding; each one applied is appended to *scan_notes* when given
+    (the caller's result ``warnings``) instead of printed. *python_deps* False refuses active
     replacements; it never bypasses PM dependency admission. *assume_deps_consent* is the
     caller's ``--yes-deps`` answer carried into the publication consent gate, so a headless
     install of an active replacement is not refused non-interactively (#122134). *catalog*
@@ -505,7 +577,8 @@ def _install_plugin_core(
         merged = before_swap(manifest, tmp_target) if before_swap is not None else None
         # Scan BEFORE anything is moved into place; raises PluginScanBlocked when blocked.
         _pc()._scan_merged_tree(tmp_target, identifier, merged, force=force if accept_caution is None else accept_caution,
-                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin)
+                                scan_decision_cb=scan_decision_cb, reviewed_pin=at_reviewed_pin,
+                                reviewed=reviewed_scan_findings if at_reviewed_pin else (), notes=scan_notes)
         if not python_deps:
             from pm.workspace import enabled_plugin_dirs
 
@@ -669,6 +742,8 @@ def cmd_install(
     setup): the catalog line, questions, warnings, errors and the outcome print, the catalog
     description, clone line and default "Installed" panel do not.
     """
+    from rich.markup import escape
+
     from hermes_cli import plugins_cmd_catalog as catalog
     console = _pc()._console()
     entry, identifier = _announce_source(identifier, console, brief=brief)
@@ -705,7 +780,9 @@ def cmd_install(
         target, installed_manifest, installed_name = recorded_install(
             _install, catalog_name=entry.name if entry is not None else None, identifier=identifier)
     except _pc().PluginOperationError as e:
-        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] {e}")
+        # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
+        _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
+                             f"{escape(str(e))}")
     if not _pc()._looks_like_plugin_dir(target):
         console.print(
             f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
@@ -888,12 +965,14 @@ def _resolve_source(identifier: str, catalog_name: Optional[str]) -> tuple:
 
 
 def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assume_deps_consent: bool,
-                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None) -> tuple | dict:
+                step: Callable[[InstallPhase], None], inspected_sha: Optional[str] = None,
+                scan_notes: Optional[list] = None) -> tuple | dict:
     """``(target, manifest, installed_name)`` of the tree to enable, or the error result. A catalog
     entry already on disk and not enabled (an earlier enable was refused) is used as it is, unless
     an approved *ref* names another commit; a fresh install clones at *ref* when set, else the pin.
     With no *ref*, either source is held to *inspected_sha* when given: a catalog entry re-pinned since
-    the dialog read it is refused like a moved branch, and only a tree on disk at that commit is reused."""
+    the dialog read it is refused like a moved branch, and only a tree on disk at that commit is reused.
+    *scan_notes* collects the maintainer-reviewed findings a catalog install's scan let through."""
     from hermes_cli import plugins_cmd_catalog as catalog
     ref = (ref or "").strip() or None
     inspected_sha = None if ref else inspected_sha
@@ -904,7 +983,8 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
     def _install() -> tuple:
         if entry is not None:
             return catalog.install_catalog_entry(entry, force=force, ref=ref, allow_removed=False,
-                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha)
+                                                 assume_deps_consent=assume_deps_consent, inspected_sha=inspected_sha,
+                                                 scan_notes=scan_notes)
         return _pc()._install_plugin_core(identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent,
                                           inspected_sha=inspected_sha)
 
@@ -918,25 +998,42 @@ def _place_tree(entry, identifier: str, *, force: bool, ref: Optional[str], assu
         return {"ok": False, "error": str(exc), **({"source_moved": True} if isinstance(exc, _pc().PluginSourceMoved) else {})}
 
 
-def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], None]) -> Optional[dict]:
-    """None once enabled, else the refusal result. Enabling admits the plugin, and admission resolves
+_ENABLE_RACE_ATTEMPTS = 3
+
+
+def _enable_placed(installed_name: str, deps, step: Callable[[InstallPhase], None], *,
+                   unless_disabled: bool) -> dict:
+    """``{"enabled": bool}`` (False: *unless_disabled* and ``plugins.disabled`` names it when the enable
+    writes), else the refusal result (``"ok": False``). Enabling admits the plugin, and admission resolves
     its Python dependencies."""
-    from hermes_cli.plugins_admission import AdmissionRefused
+    from hermes_cli.plugins_admission import AdmissionRefused, SelectionRaced
 
     if deps:
         step(InstallPhase.python_packages)
     try:
-        # _set_plugin_enabled serializes per home itself (parallel install-card rows).
-        _pc()._set_plugin_enabled(installed_name, enable=True)
+        # _set_plugin_enabled serializes per home itself (parallel install-card rows). It re-reads the
+        # selection each attempt, so an enable another writer's selection change beat (a second
+        # installer, a profile's gateway, an operator's disable) re-applies to theirs; past a few such
+        # races it is reported.
+        for attempt in range(_ENABLE_RACE_ATTEMPTS):
+            try:
+                enabled = _pc()._set_plugin_enabled(installed_name, enable=True, unless_disabled=unless_disabled)
+                break
+            except SelectionRaced:
+                if attempt == _ENABLE_RACE_ATTEMPTS - 1:
+                    raise
     except (AdmissionRefused, _pc().PluginOperationError) as exc:
-        return {"ok": False, "error": f"enable refused: {exc}", "plugin_name": installed_name, "enabled": False}
-    return None
+        # raced: other writers kept changing the selection; a later attempt has nothing to wait out.
+        return {"ok": False, "error": f"enable refused: {exc}", "plugin_name": installed_name, "enabled": False,
+                **({"raced": True} if isinstance(exc, SelectionRaced) else {})}
+    return {"enabled": enabled}
 
 
 def dashboard_install_plugin(
     identifier: str, *, force: bool, enable: bool, catalog_name: Optional[str] = None,
     ref: Optional[str] = None, assume_deps_consent: Optional[bool] = None,
     on_step: Optional[Callable[[InstallPhase], None]] = None, inspected_sha: Optional[str] = None,
+    unattended: bool = False,
 ) -> dict[str, Any]:
     """Non-interactive install for the dashboard/TUI. *catalog_name* installs a curated entry at its
     pinned SHA (identifier may be empty); *ref* pins either source to one full commit SHA (same
@@ -947,7 +1044,9 @@ def dashboard_install_plugin(
     the same plugin unselected installs and enables. A forced replacement still needs explicit consent.
     *on_step* hears each slow phase as it starts (the catalog card draws it under its bar). *inspected_sha*
     is the commit an install dialog reviewed: a custom source whose branch moved since, or a catalog entry
-    re-pinned since, is refused."""
+    re-pinned since, is refused. *unattended* (an automatic install nobody asked for) never lifts a
+    ``plugins.disabled`` entry, one written while the download ran included: the plugin is placed but
+    left off (``"enabled": False, "kept_disabled": True``)."""
     if assume_deps_consent is None:
         assume_deps_consent = enable and not force
     step = on_step or (lambda _phase: None)
@@ -959,13 +1058,29 @@ def dashboard_install_plugin(
     if error is not None:
         return error
     placed = _place_tree(entry, identifier, force=force, ref=ref, assume_deps_consent=assume_deps_consent, step=step,
-                         inspected_sha=inspected_sha)
+                         inspected_sha=inspected_sha, scan_notes=warnings)
     if isinstance(placed, dict):
         return placed
     target, installed_manifest, installed_name = placed
     deps = _pc()._python_dependency_summary(target, warnings)
-    if enable and (refused := _enable_placed(installed_name, deps, step)):
-        return refused
+    needs_python_sync = False
+    if deps:
+        from pm.plugin_declarations import needs_workspace_member, read_python_declaration
+        from pm.workspace import enabled_member_dirs
+
+        try:
+            decl = read_python_declaration(target)
+            needs_python_sync = needs_workspace_member(decl) or (
+                decl.installs_packages and bool(enabled_member_dirs())
+            )
+        except (OSError, ValueError):
+            needs_python_sync = True
+    kept_disabled = False
+    if enable:
+        outcome = _enable_placed(installed_name, needs_python_sync, step, unless_disabled=unattended)
+        if outcome.get("ok") is False:
+            return outcome
+        kept_disabled, enable = not outcome["enabled"], outcome["enabled"]
     ap = target / "after-install.md"
     # Deps first, then load: the plugin activates in this process (TUI/Desktop server subscribers see it)
     # and in the running gateway; ``activation`` says what is live now vs next session (#87770).
@@ -980,4 +1095,5 @@ def dashboard_install_plugin(
         "missing_env": [s["name"] for s in _pc()._missing_env_specs(installed_manifest)],
         "after_install_path": str(ap) if ap.exists() else None, "enabled": enable, **activated,
         "known_issues": list(entry.known_issues) if entry else [],
+        **({"kept_disabled": True} if kept_disabled else {}),
     }

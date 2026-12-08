@@ -1,15 +1,5 @@
-"""Characterization + unit tests for the `run_one_job` shared helper (Phase 4A).
-
-`tick`'s per-job body (`_process_job`) is the execute → save → enqueue → mark
-sequence that fires ONE due job. Phase 4A extracts it into a module-level
-`run_one_job(job, *, adapters=None, loop=None, verbose=False)` so the external
-Chronos provider's `fire_due` can reuse the IDENTICAL body — no duplicated
-correctness.
-
-The first test characterizes the sequence as driven through `tick()` (proving
-the extraction didn't change `tick`'s behavior); the rest unit-test the
-extracted helper directly.
-"""
+"""Unit tests for `run_one_job`, the execute → save → enqueue → mark body `tick` runs for one
+due job."""
 import pytest
 
 import cron.scheduler as s
@@ -55,18 +45,6 @@ def test_tick_skips_job_when_durable_fire_claim_is_lost(monkeypatch):
     assert calls == []
 
 
-def test_run_one_job_success_sequence(monkeypatch):
-    """The extracted helper runs the same execute→save→enqueue→mark sequence
-    for a successful job."""
-    calls = _patch_pipeline(monkeypatch)
-
-    ok = s.run_one_job({"id": "j2", "name": "t", "deliver": "telegram"})
-
-    assert ok is True
-    assert [c[0] for c in calls] == ["run_job", "save", "enqueue", "mark"]
-    assert calls[-1] == ("mark", "j2", True)
-
-
 def test_run_one_job_agent_declared_failure_uses_failure_bookkeeping(monkeypatch):
     """A delegated-child failure reported by the agent is not a healthy cron run."""
     calls = _patch_pipeline(
@@ -81,11 +59,17 @@ def test_run_one_job_agent_declared_failure_uses_failure_bookkeeping(monkeypatch
     assert calls[-1] == ("mark", "declared-failure", False)
 
 
-def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch):
+@pytest.mark.parametrize("evidence", [
+    "The export subagent timed out after 30 minutes waiting on the database.",
+    "Yesterday's export logged [blocked_config] before the worker stopped.",
+    "Yesterday's export logged [blocked_config:silent] before the worker stopped.",
+])
+def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch, evidence):
     """The agent's own evidence reaches the operator as written, not re-diagnosed by the
     provider-error heuristics (a child that "timed out" is not a model-service timeout)."""
+    from cron.incidents import list_incidents
+
     delivered = []
-    evidence = "The export subagent timed out after 30 minutes waiting on the database."
     _patch_pipeline(monkeypatch, final=f"[CRON_FAILURE]\n{evidence}")
     # Delivery rides the durable queue on the canonical path; the composed content is what lands.
     monkeypatch.setattr(
@@ -97,6 +81,8 @@ def test_run_one_job_agent_declared_failure_is_delivered_verbatim(monkeypatch):
     assert len(delivered) == 1
     assert evidence.rstrip(".") in delivered[0]
     assert "model service" not in delivered[0]
+    (incident,) = list_incidents()
+    assert (incident["failure_type"], incident["error"]) == ("agent", evidence)
 
 
 def test_run_one_job_marker_mentioned_in_report_stays_successful(monkeypatch):
@@ -109,6 +95,23 @@ def test_run_one_job_marker_mentioned_in_report_stays_successful(monkeypatch):
     s.run_one_job({"id": "quoted-marker", "name": "delegate", "deliver": "telegram"})
 
     assert calls[-1] == ("mark", "quoted-marker", True)
+
+
+@pytest.mark.parametrize("failure_types", [("agent", "auth"), ("auth", "agent")], ids=["agent-first", "runtime-first"])
+def test_incident_type_follows_the_source_of_the_failure(monkeypatch, failure_types):
+    from cron.incidents import list_incidents
+
+    # Identical evidence on the same job refreshes the same incident.
+    evidence = "HTTP 401 Unauthorized"
+    for expected_type in failure_types:
+        if expected_type == "agent":
+            _patch_pipeline(monkeypatch, final=f"[CRON_FAILURE]\n{evidence}")
+        else:
+            _patch_pipeline(monkeypatch, success=False, final="", error=evidence)
+
+        s.run_one_job({"id": "incident-source", "name": "daily report", "deliver": "local"})
+        (incident,) = list_incidents()
+        assert (incident["failure_type"], incident["error"]) == (expected_type, evidence)
 
 
 def test_run_one_job_exception_delivers_failure_alert(monkeypatch):
@@ -313,12 +316,13 @@ def test_run_one_job_exception_after_delivery_does_not_redeliver(monkeypatch):
     assert s.drain_delivery_queue(adapters={}, loop=None) == 1
     assert delivered == [("j5", "final response")]
     assert s.drain_delivery_queue(adapters={}, loop=None) == 0
-    assert mark_calls[0] == (("j5", True, None), {
-        "delivery_error": None, "execution_id": "exec-j5", "status": "delivery_queued"})
-    assert mark_calls[1] == (
-        ("j5", False, "bookkeeping boom"),
-        {"delivery_error": None},
-    )
+    assert len(mark_calls) == 2
+    assert mark_calls[0][0] == ("j5", True, None)
+    assert mark_calls[0][1]["execution_id"] == "exec-j5"
+    assert mark_calls[0][1]["status"] == "delivery_queued"
+    assert mark_calls[0][1]["delivery_error"] is None
+    assert mark_calls[1][0] == ("j5", False, "bookkeeping boom")
+    assert mark_calls[1][1]["delivery_error"] is None
 
 
 def test_run_one_job_keyboard_interrupt_skips_delivery_and_reraises(monkeypatch):

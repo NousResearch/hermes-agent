@@ -278,7 +278,10 @@ def test_resuming_an_unpublished_canary_refuses_policy_or_lane_mismatch(canary_r
 
     # Resuming with different lanes is refused without dispatching.
     with pytest.raises(ValueError, match="lanes"):
-        release.cmd_canary(canary_args("20260818T120000Z", require_green=False, without_lanes=["termux"]))
+        release.cmd_canary(canary_args("20260818T120000Z", require_green=False, with_lanes=["termux"]))
+    assert calls == []
+    with pytest.raises(ValueError, match="lanes"):
+        release.cmd_canary(canary_args("20260818T120000Z", require_green=False, without_lanes=["nix"]))
     assert calls == []
 
     # Matching lanes and green policy resumes and dispatches cleanly.
@@ -309,10 +312,10 @@ def test_the_claim_records_the_chosen_lanes_and_green_policy(canary_repo):
         release.cmd_canary(canary_args(with_lanes=["upgrade"]))
     assert not git("tag", "--list", "canary.*") and calls == []
     tag = "canary.20260818T103000Z-v1.2.3"
-    release.cmd_canary(canary_args(without_lanes=["nix,termux"], require_green=False))
+    release.cmd_canary(canary_args(without_lanes=["nix,linux"], require_green=False))
     message = git("--git-dir", str(remote), "tag", "-l", tag, "--format=%(contents)")
     claim = stable.canary_claim(message, tag=tag, commit=git("rev-parse", "HEAD"))
-    assert claim["lanes"] == lane_set.CANARY - {"nix", "termux"}
+    assert claim["lanes"] == lane_set.CANARY - {"nix", "linux"}
     assert claim["requireGreen"] is False
 
 

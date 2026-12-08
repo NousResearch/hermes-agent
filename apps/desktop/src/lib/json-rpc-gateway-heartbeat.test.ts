@@ -174,4 +174,48 @@ describe('JsonRpcGatewayClient heartbeat recovery', () => {
     await throttledTick()
     expect(client.connectionState).toBe('closed')
   })
+
+  // Wiring receipt (#165247): the client must hand `workingSessionCount`
+  // down to the channel's stall probe and report `silenceMs` at the close
+  // edge. The channel's own stall tests build the channel directly, so ONLY
+  // this test reddens if the client option or the getter is dropped — the
+  // desktop/web paths would silently lose the stall probe.
+  it('feeds workingSessionCount into the stall probe and exposes silenceMs on the client', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('WebSocket', { OPEN: FakeSocket.OPEN })
+    const socket = new FakeSocket()
+
+    const client = new JsonRpcGatewayClient({
+      heartbeatDeadlineMs: 45_000,
+      heartbeatIntervalMs: 15,
+      socketFactory: () => socket as unknown as WebSocket,
+      workingSessionCount: () => 1
+    })
+
+    const connected = client.connect('ws://gateway.test/api/ws')
+
+    socket.emit('open')
+    await connected
+    socket.message({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { type: 'gateway.ready', payload: { heartbeat: true } }
+    })
+
+    // A request the user is waiting on, unanswered.
+    void client.request('session.prompt.submit', {}, 0).catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(31)
+
+    // The stall probe went out as a real request (no `heartbeat-` id), and
+    // with one session in flight the unanswered probe must NOT drop the
+    // socket — the shared policy defers it behind the streak (#94769).
+    const probes = socket.sent.filter(text => text.includes('"gateway.ping"') && !text.includes('"heartbeat-'))
+
+    expect(probes).toHaveLength(1)
+    // Probe timeout (5 s) fires with one session in flight: one failure,
+    // busy → the shared policy defers; only the streak of 2 may drop it.
+    await vi.advanceTimersByTimeAsync(5_001)
+    expect(client.connectionState).toBe('open')
+    expect(client.silenceMs).toBeGreaterThanOrEqual(30)
+  })
 })

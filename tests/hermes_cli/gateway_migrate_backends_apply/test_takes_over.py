@@ -8,9 +8,11 @@ from __future__ import annotations
 import json
 import os
 import stat
+from subprocess import CompletedProcess
 
 import pytest
 
+from hermes_cli import gateway as gw
 from hermes_cli import gateway_migrate_backends_apply as engine
 from hermes_cli import gateway_migrate_backends_host as host_mod
 from hermes_cli.gateway_migrate_backends_host import SystemHost
@@ -28,7 +30,7 @@ _STRAY = 6041
 def _stray_host(home, **stray):
     host = FakeHost(home)
     host.stray_pid = _STRAY
-    host.stray = {_STRAY: {"idle_exit": True, "chats": 0, **stray}}
+    host.stray = {_STRAY: {"idle_exit": True, "chats": 1, **stray}}  # a chat is running on it
     return host
 
 
@@ -135,13 +137,45 @@ def test_a_failed_move_puts_the_legacy_unit_back(home, tmp_path):
     assert [u["unit"] for u in host.legacy_records] == ["hermes.service"]
 
 
-def test_the_legacy_units_own_gateway_is_replaced_not_reported_as_outside_its_service(home, tmp_path, capsys):
+@pytest.mark.platforms("linux")
+@pytest.mark.parametrize("failed_action", ["stop", "disable"])
+def test_move_rolls_back_when_systemd_cannot_stop_the_legacy_gateway(home, tmp_path, monkeypatch, failed_action):
+    host, path = _legacy_host(home, tmp_path)
+    before = path.read_bytes()
+    real_host = SystemHost(home)
+    monkeypatch.setattr(real_host, "gateway_kind", lambda: "systemd")
+    monkeypatch.setattr(real_host, "unit_props", lambda unit, scope: {})
+    monkeypatch.setattr(gw, "_legacy_unit_search_paths", lambda: [(False, path.parent)])
+    host.remove_legacy_units = real_host.remove_legacy_units
+    calls = []
+
+    def systemctl(args, **kwargs):
+        calls.append(args)
+        return CompletedProcess(args, 1 if args[0] == failed_action else 0)
+
+    monkeypatch.setattr(gw, "_run_systemctl", systemctl)
+    monkeypatch.setattr(host_mod, "_systemctl", lambda scope, args, **kwargs: systemctl(args, **kwargs))
+
+    result = engine.cmd_apply(host, _args())
+
+    assert (result, path.exists(), "gateway_start" in host.calls) == (
+        engine.EXIT_ROLLED_BACK, True, False,
+    )
+    assert path.read_bytes() == before
+    assert [failed_action, "hermes.service"] in calls
+    assert "restore_legacy_unit:hermes.service" in host.calls
+
+
+@pytest.mark.parametrize("stray", [{}, {"idle_exit": True, "chats": 0}], ids=["as-installed", "idle-exit-argv"])
+def test_the_legacy_units_own_gateway_is_replaced_not_reported_as_outside_its_service(home, tmp_path, capsys, stray):
     host, _ = _legacy_host(home, tmp_path)
     host.stray_pid = 7070  # the legacy unit's MainPID
+    host.stray = {7070: stray}
 
     code, out = _plan(host, capsys)
 
     assert code == engine.EXIT_OK and out["plan"]["blockers"] == [] and out["plan"]["forceable_blockers"] == []
+    assert not any("outside its service" in line for line in out["plan"]["takes_over"])
 
 
 @pytest.mark.parametrize(("unit", "env", "expected"), [

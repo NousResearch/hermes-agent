@@ -28,21 +28,23 @@ WhatsApp does **not** officially support third-party bots outside the Business A
 :::warning WhatsApp Web Protocol Updates
 WhatsApp periodically updates their Web protocol, which can temporarily break compatibility
 with third-party bridges. When this happens, Hermes will update the bridge dependency. If the
-bot stops working after a WhatsApp update, pull the latest Hermes version and re-pair.
+bot stops working after a WhatsApp update, pull the latest Hermes version first. A 405 reconnect
+loop means WhatsApp refused the WhatsApp Web build, not that the account logged out: see
+[WhatsApp Web version](#whatsapp-web-version) before re-pairing.
 :::
 
-## Multiple profiles
+## Multiple agents {#multiple-profiles}
 
-The host multiplexer can serve a separate paired WhatsApp session for each profile.
-Run `hermes -p work whatsapp` to pair a secondary profile, then enable WhatsApp
-for that profile. An enabled profile without `creds.json` is skipped with the
+The host multiplexer can serve a separate paired WhatsApp session for each agent.
+Run `hermes -p work whatsapp` to pair a secondary agent, then enable WhatsApp
+for that agent. An enabled agent without `creds.json` is skipped with the
 `whatsapp_unpaired` status and its pairing command.
 
 An explicit `platforms.whatsapp.extra.bridge_port` takes precedence. Otherwise,
-a secondary selects the first free port in 3001 to 3999 that no other profile's
+a secondary selects the first free port in 3001 to 3999 that no other agent's
 record claims, and saves it in its own `platforms/whatsapp/bridge_port` file for
 subsequent starts. Operators can pre-create that file with a port number; delete
-it to have a new port allocated. The launch profile uses port 3000 unless it
+it to have a new port allocated. The launch agent uses port 3000 unless it
 already has that file (from serving as a secondary), in which case its gateway
 and `hermes send --to whatsapp:<chat_id>` both keep using the recorded port.
 
@@ -51,14 +53,14 @@ session pidfile identifies that process (pid, kernel start time, and the port it
 was started on), which is
 what a gateway crash leaves behind. An unhealthy one is reaped by that same
 identity and restarted. Any other process bound on the port is a fatal error
-for that profile only. Set `platforms.whatsapp.extra.bridge_port` to a
+for that agent only. Set `platforms.whatsapp.extra.bridge_port` to a
 distinct free port, or stop the process holding it. Other
-profiles continue running. `hermes gateway status --profile work` reports the
-profile's own WhatsApp adapter rather than shared ingress.
+agents continue running. `hermes gateway status --profile work` reports the
+agent's own WhatsApp adapter rather than shared ingress.
 
-Profiles that each run their own gateway, rather than one multiplexed gateway,
+Agents that each run their own gateway, rather than one multiplexed gateway,
 all use port 3000 unless configured otherwise. Give each one a distinct port in
-that profile's `config.yaml`:
+that agent's `config.yaml`:
 
 ```yaml
 platforms:
@@ -68,15 +70,15 @@ platforms:
 ```
 
 A gateway identifies a running bridge by the session directory the bridge
-reports in `/health`. A bridge serving another profile's session is never
-adopted and never stopped: the second profile's WhatsApp fails to start with
+reports in `/health`. A bridge serving another agent's session is never
+adopted and never stopped: the second agent's WhatsApp fails to start with
 `whatsapp_bridge_foreign_session`, naming the port and the other session. A
 process that holds the port but does not answer `/health` in time is left
 running too, and WhatsApp fails with the retryable
 `whatsapp_bridge_unresponsive`. `hermes send --to whatsapp:<chat_id>` and cron
-delivery check the same field and send nothing through another profile's bridge
+delivery check the same field and send nothing through another agent's bridge
 or through one whose `/health` fails. If you
-override `session_path`, keep it distinct per profile, or the profiles share one
+override `session_path`, keep it distinct per agent, or the agents share one
 WhatsApp login. Bridges started by an older Hermes report no session directory
 and are restarted once, as after a bridge update.
 
@@ -97,7 +99,7 @@ gateway on first start), and the bridge requires it as a bearer token on every
 route. Before adopting a bridge that is already running, the gateway first sends
 a challenge to `GET /auth-proof` and adopts the listener only when it proves it
 holds the secret, so an impostor that bound the port first never learns the
-token. A listener that fails the proof (another profile's bridge, which holds
+token. A listener that fails the proof (another agent's bridge, which holds
 its own token, or an impostor) is never stopped by port: once this session's
 own bridge has been stopped by its pidfile, a listener still holding the port
 fails WhatsApp with `whatsapp_bridge_foreign_session`. Every newly spawned
@@ -287,6 +289,51 @@ with reconnection logic.
 
 ---
 
+## WhatsApp Web version
+
+The bridge connects as a WhatsApp Web client and has to present a WhatsApp Web build that WhatsApp
+still accepts. By default it looks the build up on every connect: it asks both Baileys' published
+version and web.whatsapp.com and uses the newer one. When neither answers, it reuses the newest
+build it already saw in this run, and before any answer it falls back to the build bundled with
+Baileys, which WhatsApp is the most likely to refuse.
+
+When WhatsApp refuses the build, the connection closes with **405**. A 405 is not a logout, and
+Hermes never deletes the session for it:
+
+- **Gateway:** `bridge.log` names the build and where it came from on every connect and every 405
+  (`WhatsApp refused WhatsApp Web 2.3000.1023456789 (automatic lookup) (405, 3 in a row)`); the
+  source also says when the build is the last lookup answer or Baileys' bundled build because no
+  version source answered.
+  Consecutive 405s back off from 3 seconds up to 5 minutes between attempts, each one looking the
+  build up again, so the bridge recovers by itself once a source reports the new build. The
+  bridge's `/health` reports `waVersion`, `waVersionSource` and `versionRefusals`.
+- **Pairing** (`hermes whatsapp`, dashboard): stops at once with WhatsApp's close code and the build
+  it tried, instead of waiting for a QR that never comes.
+
+If automatic resolution keeps getting 405, update Hermes first (`hermes update`). As an emergency
+control you can pin the build in the agent's `config.yaml`:
+
+```yaml
+# ~/.hermes/config.yaml (or ~/.hermes/profiles/<name>/config.yaml)
+whatsapp:
+  web_version: "2.3000.1023456789"   # three dot-separated numbers; "" or absent = automatic
+```
+
+- The pin wins over automatic resolution and skips the lookups, so it also works while every
+  version host is unreachable. It is read wherever config.yaml can hold a WhatsApp setting
+  (`whatsapp:`, `platforms.whatsapp`, `gateway.platforms.whatsapp`, each with or without
+  `extra:`), with the gateway's precedence: a value under `platforms.whatsapp.extra` wins.
+  Pairing and the gateway always read the same value.
+- It belongs to that agent only: other agents keep their own value or automatic resolution.
+- A malformed value stops the WhatsApp connection (gateway status `whatsapp_web_version_invalid`)
+  or pairing with an error naming the expected format. Nothing connects with a guessed build.
+- Changes reach the gateway bridge on the next gateway restart (`hermes gateway restart`) and
+  pairing on the next `hermes whatsapp` or dashboard pairing run.
+- A pin goes stale the next time WhatsApp raises its minimum build. Remove it once automatic
+  resolution connects again.
+
+---
+
 ## Voice Messages
 
 Hermes supports voice on WhatsApp:
@@ -303,7 +350,7 @@ whatsapp:
   send_read_receipts: false                 # Mark accepted inbound messages as read (blue ticks)
 ```
 
-When `send_read_receipts` is `true`, the adapter marks policy-accepted inbound messages as read after DM/group/mention filtering passes. Rejected messages (e.g., from non-allowlisted senders) are not marked read. Disabled by default for privacy. Changing this setting, like any other bridge setting (DM and group policy, allowlists, mention settings, mode, `reply_prefix`, debug, owner-message forwarding, message length, chunk delay, send timeout, the media cache directories) or the bridge's `package.json`, restarts the bridge subprocess on the next connection, without re-pairing.
+When `send_read_receipts` is `true`, the adapter marks policy-accepted inbound messages as read after DM/group/mention filtering passes. Rejected messages (e.g., from non-allowlisted senders) are not marked read. Disabled by default for privacy. Changing this setting, like any other bridge setting (DM and group policy, allowlists, mention settings, mode, `reply_prefix`, `web_version`, debug, owner-message forwarding, message length, chunk delay, send timeout, the media cache directories) or the bridge's `package.json`, restarts the bridge subprocess on the next connection, without re-pairing.
 
 Delivery and read status of the messages Hermes sends is logged to `gateway.log`, one line per status change (`server_ack`, `delivered`, `read`, `played`, or `error` with WhatsApp's error code). In groups, each recipient's receipt is its own line with `recipient=`. Messages typed by a person on the linked phone are not logged.
 
@@ -418,11 +465,14 @@ platforms:
 | Problem | Solution |
 |---------|----------|
 | **QR code not scanning** | Ensure terminal is wide enough (60+ columns). Try a different terminal. Make sure you're scanning from the correct WhatsApp account (bot number, not personal). |
+| **Pairing stops with "WhatsApp closed the connection before linking (405 …)"** | WhatsApp refused the connection before showing a QR (405 usually means it rejected this WhatsApp Web build). Run `hermes whatsapp` again; if it repeats, run `hermes update` and retry, or pin a current build with [`whatsapp.web_version`](#whatsapp-web-version). |
+| **`bridge.log` repeats "WhatsApp refused WhatsApp Web … (405 …)"** | The session is fine; do not re-pair. Run `hermes update`, or pin a current build with [`whatsapp.web_version`](#whatsapp-web-version) and restart the gateway. |
 | **QR code expires** | QR codes refresh every ~20 seconds. If it times out, restart `hermes whatsapp`. |
 | **Session not persisting** | Check that `~/.hermes/platforms/whatsapp/session` exists and is writable. If containerized, mount it as a persistent volume. |
 | **Logged out unexpectedly** | WhatsApp unlinks devices after long inactivity. Keep the phone on and connected to the network, then re-pair with `hermes whatsapp` if needed. |
-| **Bridge crashes or reconnect loops** | Restart the gateway, update Hermes, and re-pair if the session was invalidated by a WhatsApp protocol change. |
-| **Bot stops working after WhatsApp update** | Update Hermes to get the latest bridge version, then re-pair. |
+| **Bridge crashes or reconnect loops** | Restart the gateway and update Hermes. For a 405 loop see [WhatsApp Web version](#whatsapp-web-version); re-pair only if the log says the session logged out. |
+| **Bot stops working after WhatsApp update** | Update Hermes to get the latest bridge version. Re-pair only if the log says the session logged out. |
+| **`bridge.log` says "WhatsApp cannot decrypt incoming messages … (Bad MAC)"** | The socket is up but the paired session no longer decrypts what contacts send (repeated `Bad MAC` / `No session record` with no successful decrypt since). The dashboard and desktop app show WhatsApp as `retrying` with this message, and the bridge's `/health` reports `healthy: false` with a `decrypt` block. Re-pair from the dashboard or run `hermes whatsapp`; the warning clears by itself if a message decrypts again. |
 | **macOS: "Node.js not installed" but node works in terminal** | launchd services don't inherit your shell PATH. Run `hermes gateway install` to re-snapshot your current PATH into the plist, then `hermes gateway start`. See the [Gateway Service docs](./index.md#macos-launchd) for details. |
 | **Messages not being received** | Verify `WHATSAPP_ALLOWED_USERS` includes the sender's number (with country code, no `+` or spaces), or set it to `*` to allow everyone. Set `WHATSAPP_DEBUG=true` in `.env` and restart the gateway to see raw message events in `bridge.log`. |
 | **Bot replies to strangers with a pairing code** | Set `whatsapp.unauthorized_dm_behavior: ignore` in `~/.hermes/config.yaml` if you want unauthorized DMs to be silently ignored instead. |

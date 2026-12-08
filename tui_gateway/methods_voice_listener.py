@@ -21,8 +21,9 @@ from .method_ctx import bind_module
 # One physical mic, one OWNER: the voice turn (sid, session record, transport, context) it listens
 # for. A turn start claims the mic; a different owner bumps _fd_gen, the live listener stops at its
 # next block and its exit starts the next one in the new owner's context (one input stream at a
-# time). Capture settings, STT config/credentials, stop phrases, the interrupt target and event
-# delivery all come from the owner a listener was started for, so a take already tripped finishes
+# time). Capture settings, STT config/credentials, stop phrases and the interrupt target come from
+# the owner a listener was started for, and its events go to that owner's session (a sessionless
+# owner's go to the push-to-talk target), so a take already tripped finishes
 # under the owner it began with. A listener's owner (and its context) is released when that listener
 # ends; a pending owner is kept for the hand-off.
 
@@ -45,14 +46,20 @@ def _fd_owner_from_context() -> dict:
 
 
 def _fd_spawn_listener(owner: dict, gen: int) -> None:
-    try:
-        # health: allow HX012 -- runs in the OWNER's captured context; a hand-off spawns from the old listener
-        threading.Thread(target=owner["ctx"].run, args=(_full_duplex_listener, gen, owner),
-                         daemon=True, name="voice-full-duplex").start()
-    except RuntimeError:  # no worker will run _fd_listener_exit: run it here (release, or a newer claim's spawn)
-        logger.warning("full-duplex listener thread could not start; no barge-in for that turn",  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-                       exc_info=True)
-        _fd_listener_exit(gen)
+    """Start *owner*'s listener. A start that fails takes the exit step in place (a loop, not
+    recursion): the mic is released, or a claim that landed meanwhile gets the next attempt."""
+    while True:
+        try:
+            # health: allow HX012 -- runs in the OWNER's captured context; a hand-off spawns from the old listener
+            threading.Thread(target=owner["ctx"].run, args=(_full_duplex_listener, gen, owner),
+                             daemon=True, name="voice-full-duplex").start()
+            return
+        except RuntimeError:
+            logger.warning("full-duplex listener thread could not start; handing the mic on or releasing it",  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+                           exc_info=True)
+            if (pending := _fd_next_owner(gen)) is None:
+                return
+            owner, gen = pending
 
 
 def _arm_full_duplex_listener(claim: bool = True) -> None:
@@ -75,15 +82,20 @@ def _arm_full_duplex_listener(claim: bool = True) -> None:
     _fd_spawn_listener(owner, gen)
 
 
-def _fd_listener_exit(gen: int) -> None:
-    """A listener ended: start the pending owner's listener after a hand-off, else release the mic."""
+def _fd_next_owner(gen: int) -> tuple[dict, int] | None:
+    """Listener *gen* is gone: the pending owner after a hand-off, else release the mic (``None``)."""
     global _fd_listener_active, _fd_owner
     with _fd_listener_lock:
         if _fd_gen == gen or _fd_owner is None or not _voice_mode_enabled():  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             _fd_listener_active, _fd_owner = False, None
-            return
-        owner, gen = _fd_owner, _fd_gen
-    _fd_spawn_listener(owner, gen)
+            return None
+        return _fd_owner, _fd_gen
+
+
+def _fd_listener_exit(gen: int) -> None:
+    """A listener ended: start the pending owner's listener after a hand-off, else release the mic."""
+    if (pending := _fd_next_owner(gen)) is not None:
+        _fd_spawn_listener(*pending)
 
 
 def _release_fd_listener_owner() -> None:
@@ -145,7 +157,7 @@ def _full_duplex_listener(gen: int, owner: dict) -> None:
         tripped = threading.Event()
 
         def _on_trigger(phase: str) -> None:
-            if _superseded():  # tripped in the block after a hand-off: not this owner's speech
+            if _superseded():  # tripped after a hand-off or shutdown: drop it
                 logger.debug("full-duplex listener: trip after the mic moved; dropped")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                 return
             tripped.set()

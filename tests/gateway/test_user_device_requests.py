@@ -23,6 +23,7 @@ class _HangingDesktop(_DesktopDevice):
         return super().write(frame)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_device_request_stops_waiting_when_its_connection_closes(device_chat):
     """The exec's only possible answerer closed: the call fails at once with not-connected, not at the tool's
@@ -46,6 +47,7 @@ async def test_a_device_request_stops_waiting_when_its_connection_closes(device_
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_answered_device_requests_publish_nothing_into_the_session_stream(device_chat):
     """Each device.exec answered by its connection is not a session event: no ``request.cancel resolved`` per
@@ -64,6 +66,7 @@ async def test_answered_device_requests_publish_nothing_into_the_session_stream(
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_grant_the_app_forgot_is_asked_for_again_once(device_chat):
     """The app restarted and forgot the chat's "Allow for this chat" grant: the next call's exec is refused as an
@@ -83,6 +86,7 @@ async def test_a_grant_the_app_forgot_is_asked_for_again_once(device_chat):
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_this_hosts_sudo_password_never_reaches_the_users_computer(device_chat, monkeypatch):
     from gateway import user_device_bridge
@@ -99,6 +103,7 @@ async def test_this_hosts_sudo_password_never_reaches_the_users_computer(device_
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_deleting_a_session_lets_go_of_its_device_route(device_chat):
     """A deleted session's route (and the connection it holds) is pruned, with its device environments' bindings."""
@@ -122,6 +127,7 @@ async def test_deleting_a_session_lets_go_of_its_device_route(device_chat):
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_the_consent_card_shows_a_v4a_patch_sent_without_mode(device_chat, tmp_path):
     """The model-facing patch call sends ``patch`` alone: the card must show that body, not an empty replace."""
@@ -138,6 +144,7 @@ async def test_the_consent_card_shows_a_v4a_patch_sent_without_mode(device_chat,
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_promoted_background_job_keeps_its_once_grant(device_chat, tmp_path):
     """A trailing `&` the terminal runs as a background job (no background flag) keeps the Allow-once grant its
@@ -158,6 +165,7 @@ async def test_a_promoted_background_job_keeps_its_once_grant(device_chat, tmp_p
         await _close(chat)
 
 
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_file_past_the_apps_output_cap_arrives_whole(device_chat, tmp_path):
     """The app keeps only the last ~1 MiB of an exec's output: a 3 MB file (a large screenshot) comes back in
@@ -188,7 +196,7 @@ async def test_a_file_past_the_apps_output_cap_arrives_whole(device_chat, tmp_pa
         await _close(chat)
 
 
-@pytest.mark.platforms("posix")
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
 async def test_a_command_that_timed_out_while_its_card_waited_never_starts_late(device_chat):
     """The app forgot the grant (it restarted) and the person answers the new card only after the command's

@@ -45,6 +45,7 @@ class _DesktopSocket:
         return [f for f in self.frames if f.get("method") == method]
 
 
+@pytest.mark.platforms("posix")  # the fake app runs real bash
 def test_a_sidecar_session_runs_device_user_calls_on_the_declaring_socket(tmp_path, monkeypatch):
     import tools.terminal_tool  # registers the terminal tool
     from tools.calls import handle_function_call

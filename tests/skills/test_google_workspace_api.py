@@ -289,3 +289,54 @@ def test_docs_append_carries_tab_id_and_refuses_ambiguous_writes(api_module, mon
         api_module.docs_append(types.SimpleNamespace(doc_id="doc1", text="more", tab=None))
     err = json.loads(capsys.readouterr().err)
     assert "tabs" in err and len(err["tabs"]) == 3
+
+
+def _fake_gmail_gws(sent):
+    send_as = {"sendAs": [
+        {"sendAsEmail": "me@example.com", "isPrimary": True, "isDefault": True},
+        {"sendAsEmail": "team@example.com", "verificationStatus": "accepted",
+         "displayName": "Team\r\nBcc: x@evil.test", "replyToAddress": "help@example.com"},
+        {"sendAsEmail": "pending@example.com", "verificationStatus": "pending"},
+    ]}
+
+    def run(parts, params=None, body=None):
+        if parts[-2:] == ["sendAs", "list"]:
+            return send_as
+        sent.append(body)
+        return {"id": "m1", "threadId": "t1"}
+    return run
+
+
+def test_gmail_send_from_must_be_a_verified_send_as_address(api_module, monkeypatch, capsys):
+    """Gmail silently re-addresses a From that is not a verified Send mail as
+    address, so an unverified --from refuses before sending; a bare verified
+    alias carries its Gmail display name (CR/LF folded) and reply-to."""
+    import base64 as b64
+    import email
+
+    sent = []
+    monkeypatch.setattr(api_module, "_run_gws", _fake_gmail_gws(sent))
+    args = types.SimpleNamespace(to="a@b.test", subject="s", body="b", cc="", html=False,
+                                 thread_id="", from_header="pending@example.com")
+    with pytest.raises(SystemExit):
+        api_module.gmail_send(args)
+    assert sent == []
+    assert json.loads(capsys.readouterr().err)["sendAs"] == ["me@example.com", "team@example.com"]
+
+    args.from_header = "TEAM@example.com"
+    api_module.gmail_send(args)
+    msg = email.message_from_bytes(b64.urlsafe_b64decode(sent[0]["raw"]))
+    assert msg["From"] == '"Team Bcc: x@evil.test" <team@example.com>'
+    assert msg["Reply-To"] == "help@example.com"
+    assert msg["Bcc"] is None
+
+
+def test_drive_copy_copies_server_side_with_name_and_folder(api_module, monkeypatch, capsys):
+    calls = []
+    monkeypatch.setattr(api_module, "_run_gws", lambda parts, params=None, body=None: (
+        calls.append((parts, params, body)) or {"id": "new1", "name": "Proposal", "mimeType": "doc"}))
+    api_module.drive_copy(types.SimpleNamespace(file_id="tmpl", name="Proposal", parent="fold"))
+    parts, params, body = calls[0]
+    assert parts == ["drive", "files", "copy"] and params["fileId"] == "tmpl"
+    assert body == {"name": "Proposal", "parents": ["fold"]}
+    assert json.loads(capsys.readouterr().out)["id"] == "new1"

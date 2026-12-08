@@ -32,6 +32,7 @@ from approval.detection.home_fold import _rewrite_resolved_hermes_home, _rewrite
 from approval.detection.shell_tokens import _shell_tokens_with_spans
 from approval.detection.windows_hardline import whatif_preview_is_real, windows_hardline_patterns, windows_whatif_strict_patterns
 from approval.detection.applescript import OSASCRIPT_OPAQUE_DESCRIPTION, OSASCRIPT_RISKY_DESCRIPTION, classify_osascript
+from approval.detection.quoted_args import unquoted_word_variant
 from approval.detection.quoted_newlines import _mask_quoted_newlines
 from approval.detection.variation_selectors import _EMOJI_RANGE, _HIDDEN_VARIATION_SELECTOR_RE
 from approval.detection.wmic import WmicShadowDeleteMatcher
@@ -712,8 +713,6 @@ DANGEROUS_PATTERNS = [
     # Removing a container or volume is strictly more destructive than stopping it, and the canonical
     # `container` spelling and the prunes (every stopped container, unused volume/image data) are the same
     # verbs (#132483). `docker image rm`/`rmi`/`network rm` stay ungated: a pull or a recreate restores them.
-    # Descriptions must name a word `hermes approvals suggest` treats as destructive (`rm`, `delete`), or
-    # it offers the class for the permanent allowlist.
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'(?:rm|container\s+(?:rm|remove))\b', "docker/podman rm (container destruction)"),
     (r'\bdocker(?:-compose|\s+compose)\s+' + _GLOBAL_FLAGS + r'rm\b', "docker compose rm (container destruction)"),
     (r'\b(?:docker|podman)\s+' + _GLOBAL_FLAGS + r'volume\s+(?:rm|remove|prune)\b', "docker/podman volume rm/prune (volume data destruction)"),
@@ -1174,29 +1173,39 @@ def _interpreter_exec_flag(family: str, args: list[str]) -> str | None:
 
 def _bash_exec_payload(args: list[str]) -> tuple[bool, str | None]:
     """Return whether Bash ``-c`` occurs and the command string it owns.
-    Bash's O/o options consume the following argument even when they precede a later ``-c`` or
-    share its short-option bundle; the two startup-file long options own their next token.
-    Parsing those first prevents both missed payloads and false ``-c`` hits."""
+
+    ``-c`` is an invocation flag, not an option that immediately consumes the
+    next word. Shells keep parsing invocation options after it: in
+    ``sh -c -x cmd`` and ``bash -c -o nounset cmd``, ``cmd`` is the command
+    string. Parse the complete option prefix, including option operands and
+    ``--``, before selecting the first non-option word as the payload.
+    """
     index = 0
+    found_c = False
     while index < len(args):
         token = args[index]
-        if token == "--" or not token.startswith(("-", "+")):
+        if token == "--":
+            index += 1
+            break
+        if not token.startswith(("-", "+")):
             break
         if token in _BASH_OPTIONS_WITH_ARG:
             index += 2
             continue
-        chars = token[1:]
-        # Bash option letters are case-sensitive; restricting to the documented alphabet
-        # preserves invalid controls such as `-Wc`.
-        if token.startswith("--") or not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
+        if token.startswith("--"):
             index += 1
             continue
-        consumed_option_arg = int("O" in chars or "o" in chars)
-        if "c" in chars:
-            payload_index = index + 1 + consumed_option_arg
-            return True, (args[payload_index] if payload_index < len(args) else None)
-        index += 1 + consumed_option_arg
-    return False, None
+        chars = token[1:]
+        # Bash option letters are case-sensitive. Restricting this to its
+        # documented alphabet preserves invalid controls such as `-Wc`.
+        if not set(chars) <= _BASH_SHORT_OPTION_LETTERS:
+            index += 1
+            continue
+        found_c = found_c or "c" in chars  # `+c` is the command-string flag too
+        consumed_option_arg = "O" in chars or "o" in chars
+        index += 1 + int(consumed_option_arg)
+    payload = args[index] if found_c and index < len(args) else None
+    return found_c, payload
 
 
 def _read_tool_exec_flag(tool: str, args: list[str]) -> tuple[str, str] | None:
@@ -1364,7 +1373,7 @@ def _replace_simple_command_substitutions(word: str) -> str:
         opener = 2 if word.startswith("$(", i) else 1 if word[i] == "`" else 0
         end = (_scan_dollar_paren_end if opener == 2 else _scan_backtick_end)(word, i) if opener else None
         replacement = _literal_command_substitution_output(word[i + opener:end - 1]) if end is not None else None
-        if replacement is None:
+        if replacement is None or end is None:
             replacement, end = word[i], i + 1
         chars.append(replacement)
         i = end
@@ -1525,67 +1534,6 @@ def _shell_command_segment(command: str, start: int) -> str:
     return command[start:end].strip()
 
 
-def _dequoted_escape(char: str, quote: str | None) -> str:
-    """What a backslash escape leaves after shell quote removal."""
-    if char == "\n":
-        return ""
-    return char if quote is None or char in '$`"\\' else "\\" + char
-
-
-def _deny_command_variants(command: str):
-    """Add executable projections without reparsing normalized argument data.
-
-    Whole-input matching is retained for existing globs. New projections parse
-    the original quote state, preserve path-specific rules, and fold only the
-    executable basename (never arbitrary argument paths).
-    """
-    yield from _command_detection_variants(command, floors=True)
-    # Heredoc bodies are masked first, then ANSI-C expanded: `$'...'` inside a body is literal data.
-    pending = list(dict.fromkeys(
-        expand_ansi_c_quotes(source) for source in heredoc_scan_sources(command, _SHELL_NAMES_RE, floors=True)))
-    seen = set()
-    while pending:
-        source = pending.pop()
-        if source in seen:
-            continue
-        seen.add(source)
-        for start, end, word in _iter_shell_command_word_spans(source):
-            segment = _shell_command_segment(source, start)
-            executable = _deobfuscate_shell_word_for_detection(word)
-            tail = segment[end - start:]
-            # Collapse only unquoted inter-word whitespace; quoted prose is data.
-            parts, bare = [], []
-            for kind, i, j, quote in _scan_shell(tail):
-                if kind == "char" and quote is None and tail[i].isspace():
-                    if not parts or parts[-1] != " ":
-                        parts.append(" ")
-                        bare.append(" ")
-                else:
-                    parts.append(tail[i:j])
-                    # Quote removal as the shell performs it, so `git "status"` meets a `git status` rule.
-                    if kind == "esc":
-                        bare.append(_dequoted_escape(tail[i + 1], quote))
-                    elif kind != "quote":
-                        bare.append(tail[i:j])
-            tail = "".join(parts)
-            for name in dict.fromkeys((executable, os.path.basename(executable))):
-                candidate = name + tail
-                yield candidate
-                yield name + "".join(bare)
-                # Apply the existing text matching semantics only AFTER locating
-                # executable positions; never parse its rewritten quotes again.
-                yield _normalize_command_for_detection(candidate)
-            if os.path.basename(executable) == "env":
-                tokens = _shell_segment_tokens(segment, 0)
-                if tokens:
-                    payload = _env_split_payload(tokens)
-                    if payload:
-                        pending.append(payload)
-        for _, payload in _execution_flag_findings(source):
-            if payload:
-                pending.append(payload)
-
-
 def _command_detection_variants(
         command: str, eval_depth: int = 0, capped: list[str] | None = None, *, floors: bool = False):
     """Variants of the command with provably inert heredoc bodies dropped (#140704).
@@ -1686,6 +1634,7 @@ def _single_command_detection_variants(
     joined = _join_escaped_word_chars(command)
     if joined != command and fresh(variant := _normalize_command_for_detection(_mask_quoted_newlines(joined))):
         yield variant
+    yield from filter(fresh, [unquoted_word_variant(command, _iter_shell_command_word_spans, _normalize_command_for_detection, _mark_command_starts)])  # rm '-rf' X (#131539)
     # Quoting/escaping can spell an executable in pieces (r\m, r''m). Keep that deobfuscation scoped
     # to command words so arguments don't false-positive.
     # One variant with EVERY command word deobfuscated, not one full-length variant per word: a heredoc

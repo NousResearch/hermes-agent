@@ -7,6 +7,7 @@ Owner-memory checks arrive as data: ``gate`` is the ``GateRefusal`` the caller d
 
 from __future__ import annotations
 
+import builtins
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum, StrEnum
@@ -148,7 +149,12 @@ AdmissionGate = GateRefusal | Callable[[], GateRefusal | None] | None
 
 def raise_gate(gate: AdmissionGate) -> None:
     """Raise ``gate``'s refusal when it is one, or when the callable answers one now; return when open."""
-    decided = gate() if callable(gate) else gate
+    if isinstance(gate, GateRefusal):
+        decided: GateRefusal | None = gate
+    elif callable(gate):
+        decided = gate()
+    else:
+        decided = None
     if decided is not None:
         raise decided.refusal()
 
@@ -294,11 +300,11 @@ class AdmissionRepository(Protocol):
         """Mark this owner's started admission ``unknown`` after its settlement failed: another owner or generation refuses ``stale_generation``; a terminal or unknown row answers its status; a queued row refuses ``stale_generation``; else the row goes ``unknown``, its transfers settle (delivered ones ``interrupted``, others queued again) and the session revision bumps."""
         ...
 
-    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> list[str]:
+    def rehome_queued(self, *, epoch: int, old_session_id: str, new_session_id: str, principal_prefix: str) -> builtins.list[str]:
         """Move the old owner's queued ``principal_prefix*`` admissions to ``new_session_id``, keeping ids, request ids and ``seq``, re-keying their digests; nothing moves behind an ``unknown`` row; both revisions bump when any moved. Returns the moved ids in FIFO order."""
         ...
 
-    def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str], new_target: str) -> list[str]:
+    def retarget_local_automation(self, *, epoch: int, session_id: str, principal_id: str, old_targets: Iterable[str], new_target: str) -> builtins.list[str]:
         """Point the queued ``principal_id`` automation rows whose ``local_automation_v1.target`` is in ``old_targets`` at ``new_target``, re-keying their digests; nothing moves behind an ``unknown`` row; the revision bumps when any moved."""
         ...
 
@@ -335,11 +341,11 @@ class AdmissionRepository(Protocol):
         """The live row at its exact (principal, target, request) identity."""
         ...
 
-    def match(self, *, request_id: str | None = None, admission_id: str | None = None, principal_id: str | None = None, session_id: str | None = None, include_retired: bool = False) -> list[AdmissionRecord]:
+    def match(self, *, request_id: str | None = None, admission_id: str | None = None, principal_id: str | None = None, session_id: str | None = None, include_retired: bool = False) -> builtins.list[AdmissionRecord]:
         """Live rows matching every given filter, in ``seq`` order; ``include_retired`` appends the API tombstones carrying ``request_id`` that match the other filters."""
         ...
 
-    def list(self, *, session_id: str, pending_only: bool = True) -> list[AdmissionRecord]:
+    def list(self, *, session_id: str, pending_only: bool = True) -> builtins.list[AdmissionRecord]:
         """The session's rows in ``seq`` order; pending is ``queued``, ``started`` or ``unknown``."""
         ...
 
@@ -363,7 +369,7 @@ class AdmissionRepository(Protocol):
         """The distinct targets holding an admission in ``statuses`` (and of ``principal_id`` when given)."""
         ...
 
-    def list_unknown(self) -> list[AdmissionRecord]:
+    def list_unknown(self) -> builtins.list[AdmissionRecord]:
         """Every ``unknown`` admission in ``seq`` order."""
         ...
 
@@ -375,11 +381,11 @@ class AdmissionRepository(Protocol):
         """A queued, started or unknown admission on ``session_id``, or a live worker on ``session_id`` or ``target``."""
         ...
 
-    def webhook_ingress_payloads(self, *, chat_id: str) -> list[Mapping[str, Any]]:
+    def webhook_ingress_payloads(self, *, chat_id: str) -> builtins.list[Mapping[str, Any]]:
         """Payloads of the signed webhook ingress admissions for ``chat_id``: ``native_text_v1.source`` names the chat on platform ``webhook`` and carries no ``automation``."""
         ...
 
-    def unfinalized_webhook_admissions(self) -> list[str]:
+    def unfinalized_webhook_admissions(self) -> builtins.list[str]:
         """Ids of terminal webhook ingress admissions with a generation whose ``webhook`` session has not ended."""
         ...
 
@@ -387,7 +393,7 @@ class AdmissionRepository(Protocol):
         """The given ids that are terminal, live or tombstoned."""
         ...
 
-    def api_compaction_candidates(self) -> list[str]:
+    def api_compaction_candidates(self) -> builtins.list[str]:
         """Terminal API admissions carrying an inline image beside committed media, or a client history outside ``responses:``."""
         ...
 
@@ -395,10 +401,10 @@ class AdmissionRepository(Protocol):
         """One read: the highest ``messages.id`` and the reference paths a transcript row mentions by their ``<sha256>/<name>`` tail, raw or JSON-escaped."""
         ...
 
-    def settled_media(self) -> list[Sequence[Mapping[str, Any]]]:
+    def settled_media(self) -> builtins.list[Sequence[Mapping[str, Any]]]:
         """The ``attachments_v1`` and ``native_text_v1`` media lists of terminal admissions, one list per row."""
         ...
 
-    def retired_candidates(self, kind: Literal['media', 'spillover']) -> list[tuple[str, Any]]:
+    def retired_candidates(self, kind: Literal['media', 'spillover']) -> builtins.list[tuple[str, Any]]:
         """``(key, decoded value)`` of the durable retirement candidates of ``kind`` in key order."""
         ...

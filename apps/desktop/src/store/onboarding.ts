@@ -1,4 +1,4 @@
-import type { ModelOptionProvider } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, type ModelOptionProvider } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { invalidateAllConnectors } from '@/app/capabilities/connectors/data/keys'
@@ -33,10 +33,12 @@ import { $gatewayBootGeneration } from '@/store/live-sync'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { setMainModelAssignment } from '@/store/model-assignment'
 import { dismissNotification, notify, notifyError } from '@/store/notifications'
+import { $setupGuidePhase } from '@/store/onboarding-phase'
 import { afterOnboardingSurfaceClear, onboardingSurfaceOpen } from '@/store/onboarding-presence'
 import { captureOnboardingScope, type OnboardingScope } from '@/store/onboarding-scope'
 import { requestRoute } from '@/store/recovery-requests'
 import { setModelPickerOpen } from '@/store/session'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import type { AppHandoffStatus, OAuthPollResponse, OAuthProvider, OAuthStartResponse } from '@/types/hermes'
 
 type PkceStart = Extract<OAuthStartResponse, { flow: 'pkce' }>
@@ -49,7 +51,9 @@ export interface OnboardingSignedIn {
   handoff: AppHandoffStatus | null
 }
 
-function signedInFrom(result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>): OnboardingSignedIn | undefined {
+function signedInFrom(
+  result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>
+): OnboardingSignedIn | undefined {
   const email = result.account_email ?? null
   const handoff = result.handoff_status ?? null
 
@@ -803,6 +807,22 @@ export function startManualProviderOAuth(providerId: string, profile?: ProfileSc
   startManualOnboarding(null, profile)
 }
 
+/** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
+ *  shares), held by the gateway that owns Cloud machines -- this computer's on Desktop, the serving
+ *  one in the Webapp -- under its default profile, whichever connection the window shows. `authHost`:
+ *  that default is this machine's own even under a remote override for it, the one the pass mint reads. */
+export const CLOUD_NOUS_SIGN_IN_SCOPE = {
+  authHost: true,
+  connectionId: LOCAL_CONNECTION_ID,
+  profile: 'default'
+} as const
+
+/** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). Its success is
+ *  heard like every Nous sign-in's (lib/cloud-signin.ts). */
+export function startCloudNousSignIn() {
+  startManualProviderOAuth('nous', CLOUD_NOUS_SIGN_IN_SCOPE)
+}
+
 // Read the pending provider id without clearing it. The overlay only clears it
 // (via clearPendingProviderOAuth) once it has actually launched that provider,
 // so a transient empty/failed provider fetch doesn't drop the hand-off and the
@@ -987,11 +1007,12 @@ async function applyFreeTierIntro(ctx: OnboardingContext, runtime: RuntimeReadin
   setFreeTierRoute(runtime.freeTier)
   await refreshFreeTierStatus(ctx.requestGateway)
 
-  // The onboarding intro is the introduction: opening it acks the notice
-  // (store/onboarding-run.ts). Read the status when the overlay is free, not
-  // now, so that ack is honoured.
+  // Setup itself introduces the model. Completed/skipped guides must not reopen a second welcome overlay.
   afterOnboardingSurfaceClear(() => {
-    if (freeTierReadyPending($freeTierStatus.get(), runtime.freeTier ?? null)) {
+    if (
+      (!$setupGuideOnboarding.get() || !['done', 'skipped'].includes($setupGuidePhase.get())) &&
+      freeTierReadyPending($freeTierStatus.get(), runtime.freeTier ?? null)
+    ) {
       patch({ freeTierReady: true })
     }
   })

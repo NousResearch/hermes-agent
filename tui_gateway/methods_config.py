@@ -8,6 +8,7 @@ import threading
 
 from .method_ctx import HandlerRegistry, bind_module
 from ._env import env_int
+from .methods_projects import _coalesced_tree_build
 
 from hermes_constants import DEFAULT_INDICATOR_STYLE, INDICATOR_STYLES
 from hermes_constants import display_hermes_home as _display_hermes_home
@@ -127,11 +128,17 @@ def _(rid, params: dict) -> dict:
 
 
 def _stamped_project_tree(db, params, **kwargs):
-    """``_build_project_tree`` + profile stamping shared by the two tree RPCs."""
+    """``_build_project_tree`` + profile stamping shared by the two tree RPCs; identical
+    concurrent requests share one build (``_coalesced_tree_build``)."""
+    from hermes_constants import get_hermes_home
     from tui_gateway.project_tree import stamp_profile
-    tree, active_id = _build_project_tree(db, **kwargs)
-    stamp_profile(tree["projects"], _response_profile_name(params.get("profile")))
-    return tree, active_id
+
+    def build():
+        tree, active_id = _build_project_tree(db, **kwargs)
+        stamp_profile(tree["projects"], _response_profile_name(params.get("profile")))
+        return tree, active_id
+    key = (str(get_hermes_home()), str(params.get("profile") or ""), tuple(sorted(kwargs.items())))
+    return _coalesced_tree_build(key, build)
 
 
 @_projects_handler("projects.tree")
@@ -142,6 +149,9 @@ def _(rid, params: dict) -> dict:
     with _profile_db(params) as db:
         if db is None:
             return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
+        if params.get("per_project_limit") is not None:
+            from tui_gateway.project_tree_paging import handle_projects_tree_paged
+            return handle_projects_tree_paged(rid, params, db)
         tree, active_id = _stamped_project_tree(
             db, params, preview_limit=int(params.get("preview_limit") or 3), hydrate=False,
             session_limit=int(params.get("session_limit") or 2000), include_discovered=True)
@@ -158,11 +168,15 @@ def _(rid, params: dict) -> dict:
     with _profile_db(params) as db:
         if db is None:
             return _ok(rid, {"project": None})
+        if params.get("limit") is not None or params.get("cursor") is not None:
+            from tui_gateway.project_tree_paging import handle_project_sessions_paged
+            return handle_project_sessions_paged(rid, params, db, project_id)
         # Drill-in only needs the entered project: skip the zero-session discovery tier.
         tree, _active = _stamped_project_tree(
             db, params, preview_limit=0, hydrate=True,
-            session_limit=int(params.get("session_limit") or 5000), include_discovered=False)
-        return _ok(rid, {"project": next((p for p in tree["projects"] if p["id"] == project_id), None)})
+            session_limit=int(params.get("session_limit") or 5000), include_discovered=False,
+            only_project_id=project_id)
+        return _ok(rid, {"project": next(iter(tree["projects"]), None)})
 
 
 # ── config.get — one getter per key returning the result payload.

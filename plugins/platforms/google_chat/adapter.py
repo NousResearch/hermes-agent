@@ -45,7 +45,13 @@ def _adc_would_borrow_foreign_credentials() -> bool:
 # start). ``_load_google_modules()`` rebinds these; ``HttpError = Exception`` keeps
 # ``except HttpError`` valid meanwhile.
 GOOGLE_CHAT_AVAILABLE: bool = False
-httplib2 = pubsub_v1 = gax_exceptions = service_account = AuthorizedHttp = build_service = MediaFileUpload = None  # type: ignore
+httplib2: Any = None
+pubsub_v1: Any = None
+gax_exceptions: Any = None
+service_account: Any = None
+AuthorizedHttp: Any = None
+build_service: Any = None
+MediaFileUpload: Any = None
 HttpError: Any = Exception  # type: ignore
 
 _google_modules_loaded: bool = False
@@ -405,7 +411,10 @@ class GoogleChatAdapter(BasePlatformAdapter):
         # Load here (not only in connect()) so direct method calls see real
         # ``MediaFileUpload`` / ``HttpError`` classes. Idempotent.
         _load_google_modules()
-        self._subscriber = self._chat_api = self._credentials = self._streaming_pull_future = None
+        self._subscriber: Any = None
+        self._chat_api: Any = None
+        self._credentials: Any = None
+        self._streaming_pull_future: Any = None
         self._project_id = self._subscription_path = self._bot_user_id = None  # bot id is users/{id}
         self._supervisor_task: Optional[asyncio.Task] = None
         self._loop: Optional[asyncio.AbstractEventLoop] = None

@@ -178,6 +178,19 @@ class SessionEfficiency:
     cache_read: int = 0
     cache_route: dict[str, str] | None = None
     cache_ended_ns: int = 0
+    # Piece digests of the last answered primary request, and of the one in flight.
+    prefix_answered: tuple | None = None
+    prefix_in_flight: tuple | None = None
+
+    def answer_prefix(self) -> str:
+        """The request in flight was answered: where it left the previous answered one; it becomes the baseline."""
+        from agent.prompt_cache_lifecycle.divergence import diverged_at
+
+        current, self.prefix_in_flight = self.prefix_in_flight, None
+        if current is None:
+            return "unknown"
+        point, self.prefix_answered = diverged_at(self.prefix_answered, current), current
+        return point
 
     def finish_turn(
         self, cost: TurnCost, terminal: dict[str, str], *, route: dict[str, str] | None,
@@ -224,8 +237,10 @@ class SessionEfficiency:
         return "cache_expired" if idle_s >= CACHE_TTL_S else "provider_reported_miss"
 
 
-def cache_break_row(cause: str, route: dict[str, str] | None) -> tuple[str, dict[str, str]]:
-    return contract.CACHE_BREAK_MARK, {**_route(route), "cause": cause}
+def cache_break_row(
+    cause: str, route: dict[str, str] | None, prefix_diverged_at: str = "not_measured",
+) -> tuple[str, dict[str, str]]:
+    return contract.CACHE_BREAK_MARK, {**_route(route), "cause": cause, "prefix_diverged_at": prefix_diverged_at}
 
 
 # ---- agent-side entry points (agent thread; never raise) ---------------------------------------
@@ -307,6 +322,20 @@ def observe_request_tools(agent: Any, tools_for_api: Any) -> None:
         record_session_tools(str(getattr(agent, "session_id", "") or ""), agent, tools_for_api or [])
     except Exception:
         logger.debug("Shared-metrics tool overhead not observed", exc_info=True)
+
+
+def observe_request_prefix(agent: Any, api_kwargs: Any) -> None:
+    """Piece digests of one primary request, so a cold read after it can say where its prompt changed."""
+    try:
+        if not isinstance(api_kwargs, dict) or getattr(agent, "_persist_disabled", False) \
+                or _internal_agent(agent) or not _enabled():
+            return
+        from agent.prompt_cache_lifecycle.divergence import request_pieces
+        from .relay_shared_metrics import record_request_prefix
+
+        record_request_prefix(str(getattr(agent, "session_id", "") or ""), request_pieces(api_kwargs))
+    except Exception:
+        logger.debug("Shared-metrics request prefix not observed", exc_info=True)
 
 
 def tool_snapshot(agent: Any, tools_for_api: list) -> tuple[tuple[str, ...], frozenset[str], int, int]:

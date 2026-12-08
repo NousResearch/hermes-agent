@@ -17,7 +17,7 @@ from unittest.mock import patch
 import pytest
 
 from agent.vault_backends.local import LocalLoginBackend
-from agent.vault_store import VaultStore, normalize_origin
+from agent.vault_store import VaultStore, normalize_origin, totp_now
 
 _PASSWORD = "dummy-password-7"
 _OTP_SEED = "JBSWY3DPEHPK3PXP"  # base32 test seed, not a real account
@@ -280,3 +280,94 @@ def test_a_login_saved_for_an_ipv6_literal_fills_on_that_page(vault):
     assert out.get("error_type") != "origin_mismatch", out
     assert backend.resolved == ["password"] and len(page.writes) == 1
     assert '"http://[fd00:db8::1]"' in page.writes[0]  # the in-page origin assert names the page's own origin
+
+
+_SITE_B = "https://other-site.example"
+_SITE_B_PASSWORD = "site-b-password-9"
+_SITE_B_SEED = "GEZDGNBVGY3TQOJQ"  # base32 test seed, not a real account
+
+
+def _move_to_site_b(store, item_id: str) -> None:
+    store.update_item(item_id, origin=_SITE_B, secret={"password": _SITE_B_PASSWORD, "otp_secret": _SITE_B_SEED})
+
+
+class _EditedMidFillPage(_FakePage):
+    """Inspecting the page's inputs (inside the fill, before the password is resolved) is the moment the
+    user saves an edit that moves the item to site B with a new password."""
+
+    def __init__(self, href, controls, store, item_id):
+        super().__init__(href, controls)
+        self.store, self.item_id, self.edited = store, item_id, False
+
+    def evaluate_runtime(self, expression: str, *, session_id=None, **kwargs) -> dict:
+        if "let landed = 0" in expression:  # the read-back (build_fill_verify_js): the page kept the value
+            return {"ok": True, "result": json.dumps({"landed": 1, "reverted": 0, "missing": []})}
+        if not self.edited and "let filled = 0" not in expression \
+                and expression.strip() != "window.location.href":
+            self.edited = True
+            _move_to_site_b(self.store, self.item_id)
+        return super().evaluate_runtime(expression, session_id=session_id, **kwargs)
+
+
+class TestLocalItemEditedMidFill:
+    """``vault.update`` changes a local item's origin and secret under the same id. The local backend's
+    ``fill_context`` takes one locked snapshot: the in-context origin re-check and every secret resolved come
+    from it, so an edit that lands mid-fill either refuses the fill or leaves it on the pre-edit secret for
+    the origin it checked. Never the new site's secret on the checked page."""
+
+    def test_an_edit_landing_mid_fill_never_writes_the_new_sites_password(self, vault):
+        from tools import browser_vault_tool
+
+        store, backend, _ = vault
+        meta = _login(store, otp=False)
+        page = _EditedMidFillPage("https://bank.example/login", _LOGIN_CONTROLS, store, meta.id)
+        with _on_page(page):
+            out = json.loads(browser_vault_tool.browser_vault_fill(meta.id, task_id="t", with_identifier=False))
+        assert page.edited and store.get_meta(meta.id).origin == _SITE_B
+        assert all(_SITE_B_PASSWORD not in write for write in page.writes), out
+        # The fill goes ahead on the snapshot it checked: site A's own password, on site A's page.
+        assert out["success"] is True and backend.resolved == ["password"]
+        [write] = page.writes
+        assert _PASSWORD in write and '"https://bank.example"' in write
+
+    def test_an_edit_before_the_fill_context_refuses_the_checked_origin(self, vault):
+        from tools.browser_vault_context import snapshot_refusal
+
+        store, backend, _ = vault
+        meta = _login(store)
+        checked = backend.get_meta(meta.id)  # the pre-check read, before fill_context is entered
+        _move_to_site_b(store, meta.id)
+        with backend.fill_context():
+            refusal = snapshot_refusal(backend, meta.id, checked, "https://bank.example")
+        assert refusal is not None and refusal["error_type"] == "origin_mismatch"
+
+    def test_secrets_resolved_inside_the_fill_context_are_the_checked_snapshots(self, vault):
+        from tools.browser_vault_context import snapshot_refusal
+
+        store, backend, _ = vault
+        meta = _login(store)
+        with backend.fill_context():
+            assert snapshot_refusal(backend, meta.id, meta, "https://bank.example") is None
+            _move_to_site_b(store, meta.id)  # the edit is saved (the store lock is not held across the fill)
+            assert backend.resolve_password(meta.id) == _PASSWORD
+            assert backend.resolve_otp(meta.id) == totp_now(_OTP_SEED)
+            assert backend.get_meta(meta.id).origin == "https://bank.example"
+        assert backend.resolve_password(meta.id) == _SITE_B_PASSWORD  # the next fill sees the edit
+
+    def test_enter_code_after_an_edit_mints_no_code_for_the_old_origin(self, vault):
+        from tools import browser_vault_tool
+
+        store, backend, asked = vault
+        meta = _login(store)
+        page = _FakePage("https://bank.example/2fa", _OTP_CONTROLS)
+        original = backend.fill_context
+
+        def edit_then_enter():
+            _move_to_site_b(store, meta.id)  # saved between the origin pre-check and the fill context
+            return original()
+
+        backend.fill_context = edit_then_enter
+        with _on_page(page):
+            out = json.loads(browser_vault_tool.browser_vault_enter_code(meta.id, task_id="t"))
+        assert out.get("error_type") == "origin_mismatch", out
+        assert backend.resolved == [] and page.writes == [] and asked == []

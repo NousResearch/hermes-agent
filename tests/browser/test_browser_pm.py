@@ -286,3 +286,83 @@ def test_browser_readiness_ignores_ambient_chromium(browser_store, monkeypatch):
     assert launcher.chromium_ready()[0] is False
     publish("chromium")
     assert launcher.chromium_ready()[0] is True
+
+
+@pytest.mark.parametrize("allow_lazy", [True, False])
+def test_sealed_bundle_installs_chromium_into_writable_store_on_first_use(tmp_path, monkeypatch, allow_lazy):
+    """A sealed desktop bundle ships no Chromium in its read-only payload store. First browser use
+    acquires PM's pinned archive into the writable store without touching the payload when lazy
+    installs are allowed, and refuses cleanly without writing when they are disabled."""
+    import hashlib
+    import zipfile
+    from functools import partial
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+
+    home = tmp_path / "home"
+    home.mkdir()
+    payload = tmp_path / "payload"
+    shipped = payload / "tools"
+    shipped.mkdir(parents=True)
+    (payload / "manifest.json").write_text('{"repo":"hermes-agent","store":"tools","venv":"venv"}', encoding="utf-8")
+    (shipped / "facts.json").write_text('{"schema": 1, "packages": {}}\n', encoding="utf-8")
+    shipped_before = sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*"))
+    facts_before = (shipped / "facts.json").read_bytes()
+
+    target = pm.current_target()
+    version = "1254+158.0.8127.88"
+    inner = "chrome-win64/chrome.exe" if target.startswith("win32") else "chrome-linux64/chrome"
+    docroot = tmp_path / "mirror"
+    docroot.mkdir()
+    archive = docroot / "chrome-fixture.zip"
+    with zipfile.ZipFile(archive, "w") as zf:
+        info = zipfile.ZipInfo(inner)
+        info.external_attr = 0o755 << 16
+        zf.writestr(info, b"#!/bin/sh\n")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=str(docroot)))
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        lock = pm.Lockfile(tmp_path / "lock.json")
+        lock.set_pin("chromium", version, {
+            target: {"url": f"http://127.0.0.1:{server.server_port}/{archive.name}", "sha256": digest},
+        })
+        lock.save()
+
+        monkeypatch.setattr(Path, "home", lambda: home)
+        monkeypatch.setenv("HOME", str(home))
+        monkeypatch.setenv("HERMES_HOME", str(home / ".hermes"))
+        monkeypatch.setenv("HERMES_RUNTIME_DIR", str(shipped))
+        monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0" if allow_lazy else "1")
+        monkeypatch.setenv("PATH", "")
+        monkeypatch.delenv("TERMUX_VERSION", raising=False)
+        monkeypatch.setattr(paths, "lockfile_path", lambda: lock.path)
+        monkeypatch.setattr("pm.client.is_runtime", lambda: True)
+        monkeypatch.setattr(launcher, "running_in_docker", lambda: False)
+        monkeypatch.setattr(launcher, "_autoinstall_attempted", False)
+
+        ok, hint = launcher.chromium_ready()
+        writable = paths.writable_store_root()
+        assert writable != shipped
+        assert sorted(p.relative_to(shipped).as_posix() for p in shipped.rglob("*")) == shipped_before
+        assert (shipped / "facts.json").read_bytes() == facts_before
+
+        if allow_lazy:
+            assert (ok, hint) == (True, "")
+            resolved = launcher._resolve_executable()
+            assert resolved is not None
+            assert Path(resolved).is_file()
+            assert Path(resolved).resolve().is_relative_to(writable.resolve())
+            fact = pm.Facts(writable / "facts.json").get("chromium")
+            assert fact is not None and fact["entry"] == "chromium-1254"
+            assert (writable / fact["entry"] / "INSTALLATION_COMPLETE").is_file()
+        else:
+            assert ok is False
+            assert "hermes pm install chromium" in hint
+            assert not (writable / "facts.json").exists()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

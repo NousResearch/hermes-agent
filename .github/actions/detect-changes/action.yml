@@ -63,6 +63,9 @@ outputs:
   desktop_updater:
     description: Run the Windows desktop-update hand-off (windows.ps1) integration tests.
     value: ${{ steps.classify.outputs.desktop_updater }}
+  windows_arm64:
+    description: Run Windows ARM64 OS-specific tests (pm, platform, lockfiles, Windows installers and build deps).
+    value: ${{ steps.classify.outputs.windows_arm64 }}
   rust:
     description: Run `cargo test` for the Tauri bootstrap installer.
     value: ${{ steps.classify.outputs.rust }}

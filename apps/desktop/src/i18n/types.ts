@@ -12,6 +12,7 @@ import type { PortalComposerCopy } from './portal-composer-types'
 import type { SimplifiedAgentsCopy } from './simplified-agents'
 import type { AppTourTranslations } from './types_app_tour'
 import type { ApprovalCopy } from './types_approval'
+import type { AwarenessCopy } from './types_awareness'
 import type { BackupTransferTranslations } from './types_backup_transfer'
 import type { BillingTranslations } from './types_billing'
 import type { BootTranslations } from './types_boot'
@@ -104,6 +105,7 @@ interface ModeOptionCopy {
 }
 
 export interface Translations extends NoticeTranslations, BillingTranslations {
+  awareness: AwarenessCopy
   simplifiedAgents: SimplifiedAgentsCopy
   /** Shared-metrics consent: first-run dialog + Settings › Safety toggles. */
   sharedMetrics: SharedMetricsTranslations

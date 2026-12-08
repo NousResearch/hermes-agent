@@ -1,0 +1,92 @@
+"""The Desktop's watch switch and Awareness panel answer from the CLI's own consent and status code.
+
+``awareness.watch.set`` must write the calling profile's ``tools.connectors.watch`` (and only that
+profile's) and create the same watcher job ``hermes connectors watch`` creates; ``awareness.status``
+must list it with the settings the panel edits through ``config.set``.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+import pytest
+import hermes_yaml as yaml
+
+from tui_gateway import server
+
+
+def _read(home: Path) -> dict:
+    path = home / "config.yaml"
+    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
+
+
+@pytest.fixture
+def homes(tmp_path, monkeypatch):
+    from tui_gateway import launch_profile_policy
+
+    launch = tmp_path / "launch"
+    worker = launch / "profiles" / "worker"
+    for home in (launch, worker):
+        home.mkdir(parents=True)
+        (home / "config.yaml").write_text("model:\n  default: test\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(launch))
+    monkeypatch.setattr(launch_profile_policy, "_snapshot", None)
+    monkeypatch.setattr(server, "_hermes_home", str(launch))
+    monkeypatch.setattr(server, "_served_profile_homes", set())
+    monkeypatch.setattr(server, "_cfg_cache", None)
+    monkeypatch.setattr(server, "_cfg_sig", None)
+    monkeypatch.setattr(server, "_cfg_path", None)
+    return launch, worker
+
+
+def _call(method: str, **params):
+    """The Desktop routes a named profile by its ``profile`` param."""
+    return server._methods[method]("rid", {"profile": "worker", **params})
+
+
+def _watched(home: Path) -> list:
+    return ((_read(home).get("tools") or {}).get("connectors") or {}).get("watch") or []
+
+
+def test_watch_switch_writes_the_calling_profile_and_status_lists_it(homes):
+    launch, worker = homes
+
+    answer = _call("awareness.watch.set", account="mcp:mailfeed", on=True)
+
+    assert answer["result"] == {"key": "mcp:mailfeed", "label": "mcp:mailfeed", "watching": True,
+                                "changed": True, "warning": None}
+    assert _watched(worker) == ["mcp:mailfeed"]
+    assert _watched(launch) == []
+    status = _call("awareness.status")["result"]
+    assert [a["key"] for a in status["accounts"]] == ["mcp:mailfeed"]
+    assert status["max_wakes_per_day"] == 12 and status["wakes_today"] == 0
+    assert status["quiet_start"] == "22:00" and status["digest_at"] == "08:00"
+    assert status["next_digest_at"]  # watching created the digest job
+    assert _call("awareness.status")["result"]["accounts"][0]["broken"] is None
+
+    off = _call("awareness.watch.set", account="mcp:mailfeed", on=False)["result"]
+    assert off["watching"] is False and off["changed"] is True
+    assert _watched(worker) == []
+    assert _call("awareness.status")["result"]["accounts"] == []
+
+
+def test_an_unknown_app_is_refused_and_nothing_is_written(homes):
+    _launch, worker = homes
+
+    answer = _call("awareness.watch.set", account="notanapp", on=True)
+
+    assert answer["error"]["code"] == 4000 and "no watcher" in answer["error"]["message"]
+    assert _watched(worker) == []
+
+
+def test_panel_settings_round_trip_and_a_bad_clock_is_refused(homes):
+    launch, worker = homes
+
+    assert _call("config.set", key="awareness.quiet_hours.start", value="7:30")["result"]["value"] == "07:30"
+    assert _call("config.set", key="awareness.max_wakes_per_day", value="4")["result"]["value"] == "4"
+    assert _call("config.set", key="awareness.digest_at", value="25:00")["error"]["code"] == 4002
+
+    awareness = _read(worker)["awareness"]
+    assert awareness == {"quiet_hours": {"start": "07:30"}, "max_wakes_per_day": 4}
+    assert "awareness" not in _read(launch)
+    status = _call("awareness.status")["result"]
+    assert status["quiet_start"] == "07:30" and status["max_wakes_per_day"] == 4 and status["digest_at"] == "08:00"

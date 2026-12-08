@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 import sys
 import time
+from dataclasses import dataclass
 from typing import Any, Callable, NoReturn
 
 _POLL_SECONDS = 2.0
@@ -127,7 +128,34 @@ def _is_watched(row: dict[str, Any], watched: set[str]) -> bool:
     return app in watched or (bool(row.get("alias")) and f"{app}/{row['alias']}" in watched)
 
 
-def _hosted_watch_check(app: str, name: str | None) -> dict[str, Any] | None:
+_NOT_SIGNED_IN_WATCH = ("Not signed in to Nous Portal: the watcher will report itself broken until you sign in "
+                        "(hermes auth upgrade) and connect the account.")
+
+
+class WatchRefused(Exception):
+    """A watch the user asked for that Hermes will not set; the message says why. ``usage`` marks a
+    malformed request (the CLI's exit status 2) rather than one the account state refused (1)."""
+
+    def __init__(self, message: str, *, usage: bool = False) -> None:
+        super().__init__(message)
+        self.usage = usage
+
+
+@dataclass(frozen=True)
+class WatchChange:
+    """What :func:`set_account_watch` did: the account as stored, whether consent changed, the
+    watcher job (on), and a warning the caller shows (consent saved before signing in)."""
+
+    account: Any
+    on: bool
+    changed: bool
+    job_id: str | None = None
+    warning: str | None = None
+    # Nous Portal also pushes this account's changes (the subscription it named), when it does.
+    push: str | None = None
+
+
+def _hosted_watch_check(app: str, name: str | None, connection_id: str | None = None) -> dict[str, Any] | None:
     """A signed-in profile may only watch an account it has, addressed the way reads address it.
     Returns its Portal row (None when not signed in), whose connection id keys the watch."""
     from tools.connectors import connectors_available
@@ -139,9 +167,15 @@ def _hosted_watch_check(app: str, name: str | None) -> dict[str, Any] | None:
         rows = None
     if rows is None:
         # Consent is the user's to give before signing in; the watcher reports itself broken until then.
-        print("Not signed in to Nous Portal: the watcher will report itself broken until you sign in "
-              "(hermes auth upgrade) and connect the account.", file=sys.stderr)
         return None
+    if connection_id:
+        row = next((r for r in rows if str(r.get("connectionId")) == connection_id), None)
+        if row is None:
+            _fail(f"This {app} account is not connected. Connect it again: hermes connectors connect {app}")
+        if len(rows) > 1 and not row.get("alias"):
+            _fail(f"Name this account first, so its watcher can address it: "
+                  f"hermes connectors rename {app} {_account_name(row)} --to <new-name>")
+        return row
     if name:
         row = _match_named(app, rows, name)
         if not row.get("alias"):
@@ -163,51 +197,71 @@ def _with_connection(account, row: dict[str, Any] | None):
     return account.with_connection(str(row["connectionId"]), str(row.get("alias") or "") or None)
 
 
-def _set_watch(account, on: bool) -> None:
-    from awareness.watch_jobs import WATCH_SCHEDULE, start_watching, stop_watching
-
-    if on:
-        job, push = start_watching(account)
-        print(f"Watching {account.label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job['id']}), reads only, and "
-              f"wakes the agent only for what needs you (hermes awareness status). "
-              f"Stop: hermes connectors watch {account.label} off")
-        if push:
-            print(f"Nous Portal also pushes its changes ({push}), so they arrive within the next check.")
-        return
-    print(f"Stopped watching {account.label}." if stop_watching(account) else f"{account.label} was not watched.")
-
-
-def _watch(args) -> int:
-    from awareness.consent import WatchAccount, main_profile_refusal
+def set_account_watch(text: str, on: bool) -> WatchChange:
+    """Turn watching of one account on or off: the one consent path the CLI and the Desktop's
+    ``awareness.watch.set`` both run. ``text`` is ``<app>``, ``<app>/<name>``, ``<app>@<connection
+    id>`` or ``mcp:<server>``. Raises :class:`WatchRefused` with the user-facing reason."""
+    from awareness.consent import WatchAccount, main_profile_refusal, watched_accounts
+    from awareness.watch_jobs import start_watching, stop_watching
     from awareness.watchers import DEFINITIONS
     from tools.connectors.gateway.errors import ToolGatewayError
 
-    try:
-        account = WatchAccount.parse(args.account)
-    except ValueError as exc:
-        print(str(exc), file=sys.stderr)
-        return 2
-    on = args.state == "on"
     if on and (refusal := main_profile_refusal()):
-        print(refusal, file=sys.stderr)
-        return 1
+        raise WatchRefused(refusal)
     try:
-        if on and account.app is not None:
-            if account.app not in DEFINITIONS:
-                print(f"Hermes has no watcher for {account.app} yet. Watchable apps: "
-                      f"{', '.join(sorted(DEFINITIONS))}.", file=sys.stderr)
-                return 2
-            account = _with_connection(account, _hosted_watch_check(account.app, account.account))
-        _set_watch(account, on)
-    except (_CommandError, ToolGatewayError) as exc:
+        account = WatchAccount.parse(text)
+    except ValueError as exc:
+        raise WatchRefused(str(exc), usage=True) from exc
+    if not on:
+        return WatchChange(account=account, on=False, changed=stop_watching(account))
+    warning = None
+    if account.app is not None:
+        if account.app not in DEFINITIONS:
+            raise WatchRefused(f"Hermes has no watcher for {account.app} yet. Watchable apps: "
+                               f"{', '.join(sorted(DEFINITIONS))}.", usage=True)
+        try:
+            row = _hosted_watch_check(account.app, account.account, account.connection_id)
+        except (_CommandError, ToolGatewayError) as exc:
+            raise WatchRefused(str(exc)) from exc
+        warning = _NOT_SIGNED_IN_WATCH if row is None else None
+        account = _with_connection(account, row)
+    before = {a.key for a in watched_accounts()}
+    job, push = start_watching(account)
+    return WatchChange(account=account, on=True, changed=account.key not in before, job_id=str(job["id"]),
+                       warning=warning, push=push or None)
+
+
+def _print_watching(label: str, job_id: object, push: object = None) -> None:
+    from awareness.watch_jobs import WATCH_SCHEDULE
+
+    print(f"Watching {label}: Hermes checks it {WATCH_SCHEDULE} (scheduled job {job_id}), reads only, and "
+          f"wakes the agent only for what needs you (hermes awareness status). "
+          f"Stop: hermes connectors watch {label} off")
+    if push:
+        print(f"Nous Portal also pushes its changes ({push}), so they arrive within the next check.")
+
+
+def _watch(args) -> int:
+    on = args.state == "on"
+    try:
+        change = set_account_watch(args.account, on)
+    except WatchRefused as exc:
         print(str(exc), file=sys.stderr)
-        return 1
+        return 2 if exc.usage else 1
+    label = change.account.label
+    if change.warning:
+        print(change.warning, file=sys.stderr)
+    if on:
+        _print_watching(label, change.job_id, change.push)
+    else:
+        print(f"Stopped watching {label}." if change.changed else f"{label} was not watched.")
     return 0
 
 
 def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
-    """After a connect: watch only on an explicit yes (asked on a terminal, default no)."""
-    from awareness.consent import WatchAccount, main_profile_refusal
+    """After a connect: watch only on an explicit yes (asked on a terminal, default no); never offered
+    in a named profile (only main Hermes watches)."""
+    from awareness.consent import main_profile_refusal
     from awareness.watchers import DEFINITIONS
 
     if app not in DEFINITIONS or choice is False or main_profile_refusal():
@@ -220,12 +274,20 @@ def _offer_watch(app: str, alias: str | None, choice: bool | None) -> None:
         if answer not in ("y", "yes"):
             print(f"Not watching. Turn it on anytime: hermes connectors watch {app}{'/' + alias if alias else ''} on")
             return
+    from awareness.consent import WatchAccount
+    from awareness.watch_jobs import start_watching
+
     account = WatchAccount.parse(f"{app}/{alias}" if alias else app)
     try:
         row = _hosted_watch_check(app, alias)
     except _CommandError:
         row = None  # the watcher resolves its connection id on its first tick
-    _set_watch(_with_connection(account, row), True)
+    else:
+        if row is None:
+            print(_NOT_SIGNED_IN_WATCH, file=sys.stderr)
+    account = _with_connection(account, row)
+    job, push = start_watching(account)
+    _print_watching(account.label, job["id"], push)
 
 
 def _wait_for_link(start, app: str) -> dict[str, Any]:

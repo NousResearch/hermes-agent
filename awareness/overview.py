@@ -1,0 +1,101 @@
+"""One read of everything a settings page shows about watching: the ``hermes awareness status``
+numbers (:func:`awareness.status.status_report`), the ``awareness:`` settings, and per watched account
+its watcher job's last check and any broken-watcher notice still open.
+
+The Desktop's ``awareness.status`` RPC answers from here, so it shows the same counts as the CLI.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Optional
+
+__all__ = ["AccountOverview", "AwarenessOverview", "awareness_overview"]
+
+
+@dataclass(frozen=True)
+class AccountOverview:
+    key: str
+    label: str
+    app: Optional[str]
+    mcp_server: Optional[str]
+    connection_id: Optional[str]
+    seen: int
+    queued: int
+    triage_calls: int
+    wakes: int
+    cap_holds: int
+    cost_usd: float
+    last_check_at: Optional[str]
+    last_status: Optional[str]
+    paused: bool
+    broken: Optional[str]
+
+
+@dataclass(frozen=True)
+class AwarenessOverview:
+    accounts: tuple[AccountOverview, ...]
+    watchable_apps: tuple[str, ...]
+    wakes_today: int
+    max_wakes_per_day: int
+    triage_calls: int
+    total_cost_usd: float
+    waiting: int
+    in_digest: int
+    quiet_start: str
+    quiet_end: str
+    in_quiet_hours: bool
+    digest_at: str
+    next_digest_at: Optional[str]
+
+
+def _digest_job() -> Optional[dict[str, Any]]:
+    from awareness.pipeline import DIGEST_RUNNER
+    from cron.builtin_jobs import builtin_script
+    from cron.jobs import list_jobs
+
+    script = builtin_script(DIGEST_RUNNER, "")
+    return next((job for job in list_jobs(include_disabled=True) if job.get("script") == script), None)
+
+
+def _account(account, row, broken: dict[str, str]) -> AccountOverview:
+    from awareness.watch_jobs import watcher_job
+
+    job = watcher_job(account) or {}
+    return AccountOverview(
+        key=account.key, label=account.label, app=account.app, mcp_server=account.mcp_server,
+        connection_id=account.connection_id, seen=row.seen if row else 0, queued=row.queued if row else 0,
+        triage_calls=len(row.triage_calls) if row else 0, wakes=len(row.wakes) if row else 0,
+        cap_holds=row.cap_holds if row else 0, cost_usd=row.cost_usd if row else 0.0,
+        last_check_at=job.get("last_run_at"), last_status=job.get("last_status"),
+        paused=bool(job) and job.get("state") == "paused", broken=broken.get(account.key))
+
+
+def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
+    from awareness.consent import watched_accounts
+    from awareness.notices import open_watcher_incidents
+    from awareness.settings import awareness_settings
+    from awareness.status import status_report
+    from awareness.watchers import DEFINITIONS
+    from hermes_time import now as _hermes_now
+
+    now = now or _hermes_now()
+    report = status_report(now=now)
+    settings = awareness_settings()
+    rows = {row.account: row for row in report.accounts}
+    # A watcher job names its account by key; the notice text is the failed run's own error.
+    broken: dict[str, str] = {}
+    for incident in open_watcher_incidents():
+        broken.setdefault(incident.account, incident.error)
+    accounts = watched_accounts()
+    digest = _digest_job() or {}
+    return AwarenessOverview(
+        accounts=tuple(_account(a, rows.get(a.key), broken) for a in accounts),
+        watchable_apps=tuple(sorted(DEFINITIONS)),
+        wakes_today=report.wakes_today, max_wakes_per_day=settings.max_wakes_per_day,
+        triage_calls=report.triage_calls, total_cost_usd=report.total_cost_usd,
+        waiting=report.waiting, in_digest=report.in_digest,
+        quiet_start=f"{settings.quiet_start:%H:%M}", quiet_end=f"{settings.quiet_end:%H:%M}",
+        in_quiet_hours=settings.in_quiet_hours(now), digest_at=f"{settings.digest_at:%H:%M}",
+        next_digest_at=digest.get("next_run_at"))

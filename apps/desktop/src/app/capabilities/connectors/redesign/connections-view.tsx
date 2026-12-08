@@ -16,6 +16,7 @@ import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
+import { AwarenessPanel } from './awareness-panel'
 import { ConnectionsCategoryDetail } from './category-detail'
 import { ConnectionSheet } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
@@ -250,6 +251,7 @@ export function ConnectionsView({
           busyKey={busyKey}
           cards={cards}
           filter={filter}
+          footer={<AwarenessPanel profile={profile} />}
           hideHeader
           hostedFailed={hostedFailed}
           loading={loading}

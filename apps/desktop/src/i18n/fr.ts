@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { defineLocale, type TranslationOverrides } from './define-locale'
 import { frApproval } from './fr_approval'
+import { frAwareness } from './fr_awareness'
 import { frBoot } from './fr_boot'
 import { frClarify } from './fr_clarify'
 import { frCloudSignIn } from './fr_cloud_sign_in'
@@ -36,6 +37,7 @@ import { portalComposerCopy } from './portal-composer-copy'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const frOverrides = {
+  awareness: frAwareness,
   catalog: {
     searchCategories: 'Rechercher des catégories',
     noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,

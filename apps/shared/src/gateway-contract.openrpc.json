@@ -79,6 +79,42 @@
       }
     },
     {
+      "name": "awareness.status",
+      "summary": "The scoped profile's watched accounts, today's wakes against the cap, triage and cost, and settings.",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/ProfileParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwarenessStatusResult"
+        }
+      }
+    },
+    {
+      "name": "awareness.watch.set",
+      "summary": "Turn watching of one account on or off for the scoped profile (the CLI's consent path).",
+      "params": [
+        {
+          "name": "params",
+          "schema": {
+            "$ref": "#/components/schemas/AwarenessWatchSetParams"
+          }
+        }
+      ],
+      "result": {
+        "name": "result",
+        "schema": {
+          "$ref": "#/components/schemas/AwarenessWatchSetResult"
+        }
+      }
+    },
+    {
       "name": "billing.auto_reload",
       "summary": "Enable/disable auto top-up with its threshold and reload amount (billing:manage).",
       "params": [
@@ -6048,6 +6084,295 @@
         ],
         "title": "AutoReloadCardKind",
         "type": "string"
+      },
+      "AwarenessAccountStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "app": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "App"
+          },
+          "mcp_server": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Mcp Server"
+          },
+          "connection_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Connection Id"
+          },
+          "seen": {
+            "title": "Seen",
+            "type": "integer"
+          },
+          "queued": {
+            "title": "Queued",
+            "type": "integer"
+          },
+          "triage_calls": {
+            "title": "Triage Calls",
+            "type": "integer"
+          },
+          "wakes": {
+            "title": "Wakes",
+            "type": "integer"
+          },
+          "cap_holds": {
+            "title": "Cap Holds",
+            "type": "integer"
+          },
+          "cost_usd": {
+            "title": "Cost Usd",
+            "type": "number"
+          },
+          "last_check_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Check At"
+          },
+          "last_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Last Status"
+          },
+          "paused": {
+            "title": "Paused",
+            "type": "boolean"
+          },
+          "broken": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Broken"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "seen",
+          "queued",
+          "triage_calls",
+          "wakes",
+          "cap_holds",
+          "cost_usd",
+          "paused"
+        ],
+        "title": "AwarenessAccountStatus",
+        "type": "object"
+      },
+      "AwarenessStatusResult": {
+        "additionalProperties": false,
+        "description": "Counts cover the last 24 hours except ``wakes_today`` (the local day the cap applies to).",
+        "properties": {
+          "accounts": {
+            "items": {
+              "$ref": "#/components/schemas/AwarenessAccountStatus"
+            },
+            "title": "Accounts",
+            "type": "array"
+          },
+          "watchable_apps": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Watchable Apps",
+            "type": "array"
+          },
+          "wakes_today": {
+            "title": "Wakes Today",
+            "type": "integer"
+          },
+          "max_wakes_per_day": {
+            "title": "Max Wakes Per Day",
+            "type": "integer"
+          },
+          "triage_calls": {
+            "title": "Triage Calls",
+            "type": "integer"
+          },
+          "total_cost_usd": {
+            "title": "Total Cost Usd",
+            "type": "number"
+          },
+          "waiting": {
+            "title": "Waiting",
+            "type": "integer"
+          },
+          "in_digest": {
+            "title": "In Digest",
+            "type": "integer"
+          },
+          "quiet_start": {
+            "title": "Quiet Start",
+            "type": "string"
+          },
+          "quiet_end": {
+            "title": "Quiet End",
+            "type": "string"
+          },
+          "in_quiet_hours": {
+            "title": "In Quiet Hours",
+            "type": "boolean"
+          },
+          "digest_at": {
+            "title": "Digest At",
+            "type": "string"
+          },
+          "next_digest_at": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Next Digest At"
+          }
+        },
+        "required": [
+          "accounts",
+          "watchable_apps",
+          "wakes_today",
+          "max_wakes_per_day",
+          "triage_calls",
+          "total_cost_usd",
+          "waiting",
+          "in_digest",
+          "quiet_start",
+          "quiet_end",
+          "in_quiet_hours",
+          "digest_at"
+        ],
+        "title": "AwarenessStatusResult",
+        "type": "object"
+      },
+      "AwarenessWatchSetParams": {
+        "additionalProperties": false,
+        "description": "``account`` is spelled like the CLI's: ``<app>``, ``<app>/<name>``, ``<app>@<connection id>``\nor ``mcp:<server>``.",
+        "properties": {
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
+          },
+          "account": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Account",
+            "type": "string"
+          },
+          "on": {
+            "title": "On",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "account",
+          "on"
+        ],
+        "title": "AwarenessWatchSetParams",
+        "type": "object"
+      },
+      "AwarenessWatchSetResult": {
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "watching": {
+            "title": "Watching",
+            "type": "boolean"
+          },
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "warning": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Warning"
+          }
+        },
+        "required": [
+          "key",
+          "label",
+          "watching",
+          "changed"
+        ],
+        "title": "AwarenessWatchSetResult",
+        "type": "object"
       },
       "BatteryCategory": {
         "description": "``agent/battery.py::battery_category`` colour bucket.",

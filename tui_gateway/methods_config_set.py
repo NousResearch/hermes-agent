@@ -6,6 +6,7 @@ Keys match exactly except ``details_mode.<section>`` (prefix) and ``_DISPLAY_TOG
 
 import os
 
+from awareness.settings import EDITABLE_KEYS as AWARENESS_EDITABLE_KEYS
 from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
 
@@ -568,6 +569,21 @@ def _set_daybreak(rid, params, key, value, session):
     return _kv(rid, key, on)
 
 
+def _set_awareness(rid, params, key, value, session):
+    """``awareness.*`` settings the Awareness panel edits; a moved ``digest_at`` reschedules the digest
+    job now (the same sync the awareness tick runs), never a second job."""
+    from awareness.pipeline import sync_digest_schedule
+    from awareness.settings import parse_editable
+
+    parsed = parse_editable(key, value)
+    if parsed is None:
+        return _err(rid, 4002, f"invalid {key}: {value!r}")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    _write_config_key(key, parsed)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    if key == "awareness.digest_at":
+        sync_digest_schedule()
+    return _kv(rid, key, str(parsed))
+
+
 # ── dispatch
 
 _CONFIG_SETTERS = {
@@ -577,7 +593,8 @@ _CONFIG_SETTERS = {
     "density": _set_toggle, "battery": _set_toggle, "timestamps": _set_toggle, "theme": _set_word,
     "statusbar": _set_toggle, "mouse": _set_toggle, "indicator": _set_word, "voice.voice_chat_mode": _set_word,
     "cwd": _set_cwd, "terminal.cwd": _set_cwd, "workdir": _set_cwd,
-    "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin, "daybreak": _set_daybreak}
+    "prompt": _set_prompt, "personality": _set_personality, "skin": _set_skin, "daybreak": _set_daybreak,
+    **dict.fromkeys(sorted(AWARENESS_EDITABLE_KEYS), _set_awareness)}
 
 # Keys whose sessionless branch writes a different, wider scope than the session branch (config.yaml's
 # agent.* for every surface, the process env every later child inherits). A non-empty session_id this

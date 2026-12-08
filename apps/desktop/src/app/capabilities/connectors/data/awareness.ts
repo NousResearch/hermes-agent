@@ -1,0 +1,137 @@
+import type { AwarenessAccountStatus, AwarenessStatusResult } from '@hermes/shared'
+import { map } from 'nanostores'
+
+import type { ProfileScope } from '@/hermes'
+import { activeGatewayConnectionId } from '@/store/gateway'
+import { normalizeProfileKey } from '@/store/profile'
+
+import { awarenessStatus, setAwarenessConfig, setAwarenessWatch } from './rpc'
+
+/**
+ * Awareness for one profile: which accounts Hermes may watch (the switch on each app's page) and
+ * what watching did (the Awareness panel). Every value is the backend's own answer — the CLI's
+ * consent path and `hermes awareness status` — re-read after each write, never a local guess.
+ */
+export interface AwarenessState {
+  error: null | string
+  loading: boolean
+  /** Watch targets whose switch write is in flight. */
+  pending: readonly string[]
+  status: AwarenessStatusResult | null
+}
+
+export type AwarenessWrite = { ok: false; message: string } | { ok: true; warning: null | string }
+
+/** The `awareness.*` settings the panel edits through `config.set`. */
+export type AwarenessSettingKey =
+  | 'awareness.digest_at'
+  | 'awareness.max_wakes_per_day'
+  | 'awareness.quiet_hours.end'
+  | 'awareness.quiet_hours.start'
+
+const EMPTY: AwarenessState = { error: null, loading: false, pending: [], status: null }
+
+export const $awareness = map<Record<string, AwarenessState>>({})
+
+// A bare profile name rides the active connection, like every other connector read.
+export function awarenessKey(scope: ProfileScope): string {
+  if (scope instanceof Object) {
+    return `${(scope.connectionId ?? '').trim() || 'local'}::${normalizeProfileKey(scope.profile)}`
+  }
+
+  return `${activeGatewayConnectionId() ?? 'local'}::${normalizeProfileKey(scope)}`
+}
+
+export const awarenessFor = (all: Readonly<Record<string, AwarenessState>>, scope: ProfileScope): AwarenessState =>
+  all[awarenessKey(scope)] ?? EMPTY
+
+function patch(scope: ProfileScope, change: Partial<AwarenessState>): void {
+  const key = awarenessKey(scope)
+
+  $awareness.setKey(key, { ...($awareness.get()[key] ?? EMPTY), ...change })
+}
+
+const messageOf = (cause: unknown): string => (cause instanceof Error ? cause.message : String(cause))
+
+export async function refreshAwareness(scope: ProfileScope): Promise<void> {
+  patch(scope, { loading: true })
+
+  try {
+    patch(scope, { error: null, loading: false, status: await awarenessStatus(scope) })
+  } catch (cause) {
+    patch(scope, { error: messageOf(cause), loading: false })
+  }
+}
+
+/** Turns watching of `target` (an `awareness.watch.set` account spelling) on or off, then re-reads. */
+export async function setWatching(scope: ProfileScope, target: string, on: boolean): Promise<AwarenessWrite> {
+  const pending = awarenessFor($awareness.get(), scope).pending
+
+  if (pending.includes(target)) {
+    return { message: 'busy', ok: false }
+  }
+
+  patch(scope, { pending: [...pending, target] })
+
+  try {
+    const result = await setAwarenessWatch(scope, target, on)
+
+    return { ok: true, warning: result.warning ?? null }
+  } catch (cause) {
+    return { message: messageOf(cause), ok: false }
+  } finally {
+    patch(scope, { pending: awarenessFor($awareness.get(), scope).pending.filter(item => item !== target) })
+    await refreshAwareness(scope)
+  }
+}
+
+export async function saveAwarenessSetting(
+  scope: ProfileScope,
+  key: AwarenessSettingKey,
+  value: string
+): Promise<AwarenessWrite> {
+  try {
+    await setAwarenessConfig(scope, key, value)
+
+    return { ok: true, warning: null }
+  } catch (cause) {
+    return { message: messageOf(cause), ok: false }
+  } finally {
+    await refreshAwareness(scope)
+  }
+}
+
+/** One account the switch can watch: a hosted account by its connection, or a local MCP server. */
+export type WatchTarget =
+  | { alias: null | string; app: string; connectionId: string; kind: 'hosted'; name: string }
+  | { kind: 'mcp'; name: string; server: string }
+
+/** The account spelling `awareness.watch.set` takes to turn this target on. */
+export const watchOnSpelling = (target: WatchTarget): string =>
+  target.kind === 'mcp' ? `mcp:${target.server}` : `${target.app}@${target.connectionId}`
+
+/**
+ * The watched entry that covers `target`, matched the way `hermes connectors accounts` marks a
+ * row watched: an id-keyed entry by its connection only, a name-keyed one by its name (or the app
+ * alone, for an app's only account).
+ */
+export function watchedEntry(
+  status: AwarenessStatusResult | null,
+  target: WatchTarget
+): AwarenessAccountStatus | undefined {
+  const entries = status?.accounts ?? []
+
+  if (target.kind === 'mcp') {
+    return entries.find(entry => entry.key === `mcp:${target.server}`)
+  }
+
+  return (
+    entries.find(entry => entry.connection_id === target.connectionId) ??
+    entries.find(
+      entry =>
+        !entry.connection_id &&
+        entry.app === target.app &&
+        (entry.label === target.app || (target.alias !== null && entry.label === `${target.app}/${target.alias}`))
+    )
+  )
+}

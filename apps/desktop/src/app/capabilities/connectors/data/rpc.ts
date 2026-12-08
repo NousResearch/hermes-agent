@@ -178,3 +178,11 @@ export const setMcpBearerToken = (scope: ProfileScope, name: string, value: stri
 export const listMcpServers = (scope: ProfileScope) => call(scope, 'mcp.servers.list', {})
 
 export const mcpServerStatus = (scope: ProfileScope) => call(scope, 'mcp.servers.status', {})
+
+export const awarenessStatus = (scope: ProfileScope) => call(scope, 'awareness.status', {})
+
+export const setAwarenessWatch = (scope: ProfileScope, account: string, on: boolean) =>
+  call(scope, 'awareness.watch.set', { account, on }, 'foreground')
+
+export const setAwarenessConfig = (scope: ProfileScope, key: string, value: string) =>
+  call(scope, 'config.set', { key, value }, 'foreground')

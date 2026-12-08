@@ -66,6 +66,7 @@ from tools.mcp.models import (
     mcp_field,
     mcp_server_enabled,
 )
+from tools.mcp.request_budget import limits as request_budget_limits
 from tools.mcp.schema import mcp_prefixed_tool_name
 from tools.mcp.transport import (
     _MCP_CONTENT_TYPES,
@@ -117,7 +118,7 @@ def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
 
 class MCPServerTask:
     _MCP_CONTENT_TYPES = _MCP_CONTENT_TYPES
-    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
+    _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key", "request_budget")
 
     def __init__(self, name: str):
         self.name = name
@@ -640,6 +641,13 @@ class MCPServerTask:
                 "Remove 'command' to silence this warning.",
                 self.name,
             )
+        try:
+            budget = request_budget_limits(config.get("request_budget"))
+            if budget is not None and (not self._is_http() or config.get("transport") == "sse"):
+                raise ValueError("MCP request_budget requires Streamable HTTP")
+        except ValueError as exc:
+            self._publish_error(exc)
+            return False
         if not self._is_http():
             return True
         try:
@@ -647,6 +655,7 @@ class MCPServerTask:
             if (
                 config.get("transport") != "sse"
                 and not config.get("skip_preflight")
+                and budget is None
                 and liveness_for(self.name).kind != "server_json"
                 and not self._ready.is_set()
                 and self._auth_type != "oauth"
@@ -802,6 +811,13 @@ class MCPServerTask:
         self._connect_failure_seq += 1
         root = _errors._unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root)
+        budget_wait = self._http_rejection.get("budget_retry_at", 0) - time.monotonic()
+        if (self._config.get("request_budget") is not None
+                and failure_class != "permanent" and budget_wait > 0):
+            self._publish_error(exc)
+            outcome = await self._wait_for_reconnect_or_shutdown(timeout=budget_wait)
+            self._ready.clear()
+            return outcome != "shutdown"
         if self._is_recycled_stdio():
             logger.warning(
                 "MCP server '%s': lazy reconnect after stdio recycle failed, marking unavailable while retrying: %s: %s",
@@ -1170,7 +1186,7 @@ class MCPServerTask:
     def _streamable_http_transport(self, url: str, headers: dict, connect_timeout: float,
                                    ssl_verify, client_cert, oauth_auth,
                                    strict_cfg_headers: bool, configured_header_names: set,
-                                   *, read_timeout: Optional[float] = None):
+                                   *, read_timeout: Optional[float] = None, request_budget: Optional[dict] = None):
         httpx_mod = sdk_httpx()
         effective_read = _resolve_http_read_timeout(getattr(self, "_config", None)) if read_timeout is None else read_timeout
 
@@ -1188,6 +1204,7 @@ class MCPServerTask:
                 configured_header_names=configured_header_names,
                 rejection_sink=self._http_rejection,
                 server_name=self.name,
+                **_present(request_budget=request_budget),
             ) as http_client:
                 async with streamable_http_client(
                     url,
@@ -1280,6 +1297,9 @@ class MCPServerTask:
                 _release_spawned_children(self.name, new_pids)
 
     async def _run_http(self, config: dict):
+        request_budget = config.get("request_budget")
+        if request_budget is not None and config.get("transport") == "sse":
+            raise ValueError("MCP request_budget requires Streamable HTTP")
         if not _ensure_mcp_sdk():
             raise _sdk_unavailable_error(self.name)
         inputs, configured_header_names = _connect_inputs(self.name, config)
@@ -1301,10 +1321,12 @@ class MCPServerTask:
         handshake_before = self.initialize_result
         if config.get("transport") == "sse":
             return await self._serve_sse(common, float(connect_timeout), handshake_before, read_timeout=read_timeout)
-        if self._sse_fallback:
+        if self._sse_fallback and request_budget is None:
             logger.info("MCP server '%s': using latched SSE fallback transport", self.name)
             return await self._serve_sse(common, float(connect_timeout), handshake_before, read_timeout=read_timeout)
-        transport_cm = self._streamable_http_transport(*common, configured_header_names, read_timeout=read_timeout)
+        transport_cm = self._streamable_http_transport(
+            *common, configured_header_names, read_timeout=read_timeout, **_present(request_budget=request_budget),
+        )
         try:
             return await self._serve_transport(transport_cm, "HTTP", float(connect_timeout))
         except Exception as exc:
@@ -1312,7 +1334,7 @@ class MCPServerTask:
             if rejected is not None:
                 raise rejected from exc
             http_detail = _describe_http_failure(exc, self._http_rejection)
-            if self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
+            if request_budget is not None or self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
                 if http_detail != str(_unwrap_exception_group(exc)):
                     raise ConnectionError(f"MCP server '{self.name}': Streamable HTTP connect failed ({http_detail})") from exc
                 raise

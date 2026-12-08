@@ -131,8 +131,10 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    due items go to the digest, which says how many the cap held back.
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
    session, resumed every time, so its own history is its memory of what it already told you and what
-   you declined. It runs your main model with read-only tools (`session_search`, plus your memory as
-   in every session); it cannot send, post, reply, write files or create jobs. It either tells you in
+   you declined. It runs your main model with read-only tools (`session_search`; `connector_read`,
+   which reads your connected accounts through the same read-only path as `hermes connectors call`
+   and refuses anything that sends or changes; plus your memory as in every session). Only this
+   session has `connector_read`. It cannot send, post, reply, write files or create jobs. It either tells you in
    a few lines or stays silent. A job it would suggest is written as a `PROPOSE JOB:` line and listed
    in the digest for you to create yourself; it is never saved for you.
 

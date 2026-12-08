@@ -1,8 +1,9 @@
 """One wake: a turn of the awareness session on the batch the rationing let through.
 
-The session runs the user's main model with a read-only toolset (``session_search``; memory is in its
-system prompt as on every turn): it has no send, post, write, terminal, file or cronjob tool, so it
-can only stay silent or tell the user. A job it wants to suggest is written as a ``PROPOSE JOB:``
+The session runs the user's main model with a read-only toolset (``session_search``, and
+``connector_read`` for reads of the connected accounts through the same read-only path as
+``hermes connectors call``; memory is in its system prompt as on every turn): it has no send, post,
+write, terminal, file or cronjob tool, so it can only stay silent or tell the user. A job it wants to suggest is written as a ``PROPOSE JOB:``
 line; Hermes never saves it (no card can be shown to an unattended run), it goes into the digest for
 the user to create themselves.
 """
@@ -21,7 +22,8 @@ __all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake"]
 
 logger = logging.getLogger(__name__)
 
-WAKE_TOOLSETS = ["session_search"]
+# Read-only: past conversations, and reads of the connected accounts through the curated read path.
+WAKE_TOOLSETS = ["session_search", "awareness_reads"]
 _PROPOSAL = re.compile(r"^\s*PROPOSE JOB:\s*(.+)$", re.MULTILINE)
 
 _PROMPT = """[Awareness wake] Hermes's triage flagged these changes in the user's watched accounts as
@@ -36,7 +38,8 @@ Your own earlier messages in this conversation are what you already told the use
 replies are what they asked for or declined. Then do ONE of:
 - Tell the user, in a few short lines, what needs them and why (no repeats of what you already said).
 - Reply exactly [SILENT] if none of it is worth interrupting them for after all.
-You cannot send, post, reply or change anything in any account. To suggest a scheduled job, add a
+You may check a detail with connector_read (reads only). You cannot send, post, reply or change
+anything in any account. To suggest a scheduled job, add a
 line "PROPOSE JOB: <what, when>"; it is shown to the user in the digest, never created by you."""
 
 

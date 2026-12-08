@@ -1,3 +1,5 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import { getApiRequestConnection, hermesApi, sessionFileOwnerScope } from '@/api/client'
 import type {
   HermesConnection,
@@ -52,8 +54,12 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
   return connectionCacheKey(connection)
 }
 
-export function isDesktopFsRemoteMode() {
-  return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
+export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope): boolean {
+  if (!hostHas('nativeHostFiles')) {
+    return true
+  }
+  const connectionId = scope ? fsRoute(scope).owner.connectionId : undefined
+  return connectionId ? connectionId !== LOCAL_CONNECTION_ID : $connection.get()?.mode === 'remote'
 }
 
 // Active profile for FS/git REST calls. Without it the Electron api bridge
@@ -67,6 +73,13 @@ export function desktopFsProfile(): string | undefined {
 export interface DesktopFsSessionScope {
   owner?: { connectionId?: string; profile?: string }
   sessionId?: null | string
+}
+
+export function previewFileScope(
+  sessionId: string | undefined,
+  documentScope: DesktopFsSessionScope | undefined
+): DesktopFsSessionScope {
+  return { owner: documentScope?.owner, sessionId: sessionId ?? documentScope?.sessionId }
 }
 
 interface FsRoute {
@@ -94,7 +107,7 @@ export function desktopFsRequestRouteKey(options?: {
   sessionScope?: DesktopFsSessionScope
 }): string {
   const connection = $connection.get()
-  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode(options?.sessionScope) ? 'remote' : 'local')
 
   if (mode === 'local') {
     return 'local'
@@ -179,9 +192,7 @@ export async function readDesktopFileText(
   path: string,
   scope?: DesktopFsSessionScope
 ): Promise<HermesReadFileTextResult> {
-  const remoteOwner = Boolean(scope?.owner?.connectionId && scope.owner.connectionId !== 'local')
-
-  if (!isDesktopFsRemoteMode() && !remoteOwner) {
+  if (!isDesktopFsRemoteMode(scope)) {
     const result = await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
@@ -208,7 +219,7 @@ export async function writeDesktopFileText(
 ): Promise<{ path: string }> {
   const desktop = bridge()
 
-  if (!isDesktopFsRemoteMode()) {
+  if (!isDesktopFsRemoteMode(scope)) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
@@ -236,7 +247,7 @@ export async function createRemoteDir(path: string): Promise<string> {
 }
 
 export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
-  if (!isDesktopFsRemoteMode()) {
+  if (!isDesktopFsRemoteMode(scope)) {
     const result = await bridge().readFileDataUrl(path)
 
     if (isReadFileErrorResult(result)) {
@@ -284,14 +295,14 @@ export async function readDesktopFileDataUrlLocalFirst(path: string): Promise<st
   return readDesktopFileDataUrl(path)
 }
 
-export async function desktopGitRoot(path: string): Promise<string | null> {
+export async function desktopGitRoot(path: string, scope?: DesktopFsSessionScope): Promise<string | null> {
   const desktop = bridge()
 
-  if (!isDesktopFsRemoteMode()) {
+  if (!isDesktopFsRemoteMode(scope)) {
     return desktop.gitRoot ? desktop.gitRoot(path) : null
   }
 
-  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path))).root
+  return (await remoteFsApi<{ root: string | null }>(fsPath('git-root', path), undefined, fsRoute(scope).owner)).root
 }
 
 export async function desktopDefaultCwd(): Promise<{ branch: string; cwd: string } | null> {
@@ -432,10 +443,12 @@ export async function copyTextToClipboard(text: string): Promise<void> {
 
 // Working-tree-vs-HEAD diff for one file. Empty when unchanged / not a repo.
 // Remote gateway → backend git (/api/git/file-diff); local → Electron git.
-export async function desktopFileDiff(repoRoot: string, filePath: string): Promise<string> {
-  if (isDesktopFsRemoteMode()) {
+export async function desktopFileDiff(repoRoot: string, filePath: string, scope?: DesktopFsSessionScope): Promise<string> {
+  if (isDesktopFsRemoteMode(scope)) {
     const result = await remoteFsApi<{ diff: string }>(
-      `/api/git/file-diff?path=${encodeURIComponent(repoRoot)}&file=${encodeURIComponent(filePath)}`
+      `/api/git/file-diff?path=${encodeURIComponent(repoRoot)}&file=${encodeURIComponent(filePath)}`,
+      undefined,
+      fsRoute(scope).owner
     )
 
     return result.diff || ''

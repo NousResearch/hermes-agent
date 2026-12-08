@@ -489,6 +489,23 @@ describe('preview session scoping (#73890)', () => {
     expect($rightRailActiveTabId.get()).toBe(id)
   })
 
+  it('opens a document card in its own session when another session pinned the path', () => {
+    $selectedStoredSessionId.set('sess-1')
+    const target = fileTarget('/work/report.md')
+    openPreview(target, 'sess-1', null, 'default', 'local')
+    const pin = $previewTabs.get()[0]!
+    setPreviewTabPinned(pin.id, true)
+
+    $selectedStoredSessionId.set('sess-2')
+    openPreview({ ...target, documentScope: { sessionId: 'sess-2' } }, 'sess-2', null, 'default', 'local')
+
+    expect($previewTabs.get()).toHaveLength(2)
+    const opened = $previewTabs.get().find(tab => tab.sessionId === 'sess-2')!
+    expect(opened).toMatchObject({ connectionId: 'local', pinned: false })
+    expect($rightRailActiveTabId.get()).toBe(opened.id)
+    expect($previewTabs.get()[0]).toMatchObject({ id: pin.id, pinned: true, target })
+  })
+
   it('prunes a deleted session tabs but keeps its pins', () => {
     $selectedStoredSessionId.set('sess-1')
     openPreview(fileTarget('/work/a.html'))

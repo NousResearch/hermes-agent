@@ -4,7 +4,14 @@ import { type RefObject, useCallback, useEffect, useMemo, useState } from 'react
 
 import { sessionFileOwnerScope } from '@/api/client'
 import type { Translations } from '@/i18n'
-import { desktopFsCacheKey, isDesktopFsRemoteMode, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  type DesktopFsSessionScope,
+  isDesktopFsRemoteMode,
+  isReadFileErrorResult,
+  previewFileScope,
+  readDesktopFileDataUrl
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { remoteHtmlPreviewDocument, validatedRemoteHtmlDataUrl } from '@/lib/local-preview'
 import type { PreviewTarget } from '@/store/preview'
@@ -25,13 +32,15 @@ export function usePreviewFileWatch(
   reloadPreview: () => void
 ): void {
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
+  const documentScope = target.documentScope
 
   useEffect(() => {
+    const scope = previewFileScope(sessionId, documentScope)
     const serverBacked = hostHas('serverBackedPreviewWatch')
 
     if (
       target.kind !== 'file' ||
-      (!serverBacked && isDesktopFsRemoteMode()) ||
+      (!serverBacked && isDesktopFsRemoteMode(scope)) ||
       !window.hermesDesktop?.watchPreviewFile ||
       !window.hermesDesktop?.onPreviewFileChanged
     ) {
@@ -84,9 +93,10 @@ export function usePreviewFileWatch(
       }, FILE_RELOAD_DEBOUNCE_MS)
     })
 
-    const owner = serverBacked && sessionId ? sessionFileOwnerScope(sessionId) : null
+    const watchSession = scope.sessionId || undefined
+    const owner = serverBacked && (scope.owner ?? (watchSession ? sessionFileOwnerScope(watchSession) : null))
     const started = owner
-      ? window.hermesDesktop.watchPreviewFile(target.url, { ...owner, sessionId })
+      ? window.hermesDesktop.watchPreviewFile(target.url, { ...owner, sessionId: watchSession })
       : window.hermesDesktop.watchPreviewFile(target.url)
 
     void started
@@ -132,7 +142,7 @@ export function usePreviewFileWatch(
         void window.hermesDesktop?.stopPreviewFileWatch?.(watchId)
       }
     }
-  }, [appendConsoleEntry, copy, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
+  }, [appendConsoleEntry, copy, documentScope, fsScopeKey, reloadPreview, sessionId, target.kind, target.url])
 }
 
 /** Keeps an authenticated remote/browser HTML preview's sanitized `srcDoc` fresh
@@ -146,8 +156,10 @@ export function useRemoteHtmlPreviewData(
   document: null | string
   reload: () => void
 } {
+  const documentScope = target.documentScope
+  const scope = useMemo(() => previewFileScope(sessionId, documentScope), [sessionId, documentScope])
   const fsScopeKey = desktopFsCacheKey(useStore($connection))
-  const key = `${target.url}\0${target.dataUrl ?? ''}\0${sessionId ?? ''}\0${fsScopeKey}`
+  const key = `${target.url}\0${target.dataUrl ?? ''}\0${JSON.stringify(scope)}\0${fsScopeKey}`
   const [reloadState, setReloadState] = useState<{ forKey: string; seq: number }>({ forKey: '', seq: 0 })
   const [refreshed, setRefreshed] = useState<{ dataUrl: string; forKey: string } | null>(null)
 
@@ -163,7 +175,7 @@ export function useRemoteHtmlPreviewData(
     let active = true
     const filePath = target.path || fileUrlToNativePath(target.url) || target.source
 
-    void readDesktopFileDataUrl(filePath, { sessionId })
+    void readDesktopFileDataUrl(filePath, scope)
       .then(raw => {
         if (!active) {
           return
@@ -186,7 +198,7 @@ export function useRemoteHtmlPreviewData(
     return () => {
       active = false
     }
-  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, sessionId, target.dataUrl, target.path, target.source, target.url])
+  }, [isRemoteHtml, key, reloadState.forKey, reloadState.seq, scope, target.dataUrl, target.path, target.source, target.url])
 
   const dataUrl = refreshed?.forKey === key ? refreshed.dataUrl : target.dataUrl
   const document = useMemo(() => (isRemoteHtml && dataUrl ? remoteHtmlPreviewDocument(dataUrl) : null), [dataUrl, isRemoteHtml])
@@ -201,12 +213,12 @@ export function useRemoteHtmlPreviewData(
 export function useLocalFileAutoRefresh(
   autoReloadKey: number,
   filePath: string,
-  sessionId: string | undefined,
+  scope: DesktopFsSessionScope,
   editingRef: RefObject<boolean>,
   baselineRef: RefObject<string>,
   setConflict: (value: boolean) => void,
   setSelfReload: (updater: (n: number) => number) => void,
-  readText: (filePath: string, sessionId?: string) => Promise<{ binary?: boolean; text?: string }>
+  readText: (filePath: string, scope: DesktopFsSessionScope) => Promise<{ binary?: boolean; text?: string }>
 ): void {
   useEffect(() => {
     if (autoReloadKey === 0) {
@@ -221,7 +233,7 @@ export function useLocalFileAutoRefresh(
 
     let active = true
 
-    void readText(filePath, sessionId)
+    void readText(filePath, scope)
       .then(current => {
         if (active && editingRef.current && !current.binary && (current.text ?? '') !== baselineRef.current) {
           setConflict(true)
@@ -234,7 +246,7 @@ export function useLocalFileAutoRefresh(
     return () => {
       active = false
     }
-  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, sessionId, setConflict, setSelfReload])
+  }, [autoReloadKey, baselineRef, editingRef, filePath, readText, scope, setConflict, setSelfReload])
 }
 
 export async function resolveBinaryPreviewDataUrl(

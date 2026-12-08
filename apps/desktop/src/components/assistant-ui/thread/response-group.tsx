@@ -3,6 +3,8 @@ import { useStore } from '@nanostores/react'
 import { type ComponentProps, createContext, memo, type ReactNode, use, useMemo } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { documentPathKey, writtenDocumentPaths } from '@/lib/chat-messages/document-previews'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 
@@ -199,6 +201,38 @@ function useTurnWorkFold(ids: readonly string[], promptId?: string): null | Turn
   return useMemo(() => (signature ? (JSON.parse(signature) as TurnWorkFold) : null), [signature])
 }
 
+/** Keep the cards outside the work fold, where they stay available on older replies. */
+function TurnDocumentPreviews({ ids }: { ids: readonly string[] }) {
+  const signature = useAuiState(s => {
+    if (s.thread.isRunning && ids.includes(s.thread.messages.at(-1)?.id ?? '')) {
+      return ''
+    }
+
+    const paths = new Map<string, string>()
+    for (const id of ids) {
+      const message = messageById(s.thread.messages, id)
+      if (message?.status?.type === 'running') {
+        return ''
+      }
+      if (message?.role === 'assistant' && Array.isArray(message.content)) {
+        for (const path of writtenDocumentPaths(message.content)) {
+          paths.set(documentPathKey(path), path)
+        }
+      }
+    }
+    return paths.size ? JSON.stringify([...paths.values()]) : ''
+  })
+  const paths = useMemo(() => (signature ? (JSON.parse(signature) as string[]) : []), [signature])
+
+  return paths.length ? (
+    <div className="flex flex-wrap gap-2">
+      {paths.map(path => (
+        <PreviewAttachment document key={path} target={path} />
+      ))}
+    </div>
+  ) : null
+}
+
 /** A response's container, and the line its finished work folds into (`turn-work-fold.tsx`). */
 function TurnWorkSection({
   children,
@@ -248,6 +282,7 @@ function TurnWorkSection({
           />
         )}
         {children}
+        <TurnDocumentPreviews ids={ids} />
       </div>
     </TurnWorkFoldContext.Provider>
   )

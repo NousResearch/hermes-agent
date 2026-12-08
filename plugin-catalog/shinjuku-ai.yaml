@@ -27,12 +27,12 @@ category: models
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/ShinjukuStaition/hermes-shinjuku-ai#readme
 readme: true
-image: https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/2a853b630d6794a99f8764538c11fdcf22c372d5/docs/hermes-ai-card.png
+image: https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/hermes-ai-card.png
 screenshots:
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/2a853b630d6794a99f8764538c11fdcf22c372d5/docs/screenshots/1-provider-list.png
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/2a853b630d6794a99f8764538c11fdcf22c372d5/docs/screenshots/2-model-list.png
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/2a853b630d6794a99f8764538c11fdcf22c372d5/docs/screenshots/3-free-title-question.png
-  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/2a853b630d6794a99f8764538c11fdcf22c372d5/docs/screenshots/4-answer.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/1-provider-list.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/2-model-list.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/3-free-title-question.png
+  - https://raw.githubusercontent.com/ShinjukuStaition/hermes-shinjuku-ai/78d545fe641cb85f02f93aeb5fece562dca88aee/docs/screenshots/4-answer.png
 version: "1.0.2"
 platforms: [linux]
 known_issues:

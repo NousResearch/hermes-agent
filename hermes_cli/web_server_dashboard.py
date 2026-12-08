@@ -254,6 +254,9 @@ def mount_spa(application: FastAPI):
             for attr in ('href="/assets/', 'src="/assets/', 'href="/favicon.ico"', 'href="/fonts/',
                          'href="/ds-assets/', 'src="/ds-assets/'):
                 html = html.replace(attr, attr.replace('"/', f'"{prefix}/', 1))
+        # Operator branding (#137507): the product name in the browser title and the dashboard stylesheet, behind the same prefix.
+        from hermes_cli.branding import brand_page
+        html = brand_page(html, prefix)
         theme_bootstrap = _render_active_theme_bootstrap_css()
         if theme_bootstrap:
             html = html.replace("</head>", f"{theme_bootstrap}</head>", 1)

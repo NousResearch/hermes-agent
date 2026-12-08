@@ -61,4 +61,12 @@ describe('openRouteTile on an open page', () => {
     expect($layoutTree.get()).toBe(before)
     expect($routeTiles.get()).toEqual([{ dir: 'left', path: PAGE }])
   })
+
+  it('reads where the page is now: one dragged right moves back when Left is chosen', () => {
+    $layoutTree.set(split('row', [group(['workspace'], { id: 'grp-main' }), group([PAGE_PANE], { id: 'grp-page' })]))
+
+    openRouteTile(PAGE, 'left')
+
+    expect(rowOrder()).toEqual([PAGE_PANE, 'workspace'])
+  })
 })

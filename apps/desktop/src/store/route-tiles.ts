@@ -1,6 +1,6 @@
 import { atom } from 'nanostores'
 
-import { findGroupOfPane } from '@/components/pane-shell/tree/model'
+import { allPaneIds, findGroupOfPane, type LayoutNode } from '@/components/pane-shell/tree/model'
 import { $layoutTree, moveTreePane } from '@/components/pane-shell/tree/store'
 import { readJson, writeJson } from '@/lib/storage'
 
@@ -40,9 +40,35 @@ function saveTiles(tiles: RouteTile[]) {
   writeJson(TILES_KEY, tiles.length === 0 ? null : tiles)
 }
 
+/** Which side of the chat `paneId` sits on in the live tree, read at the first split that
+ *  separates them: `center` when they share a zone, null when either is not in the tree. */
+function edgeOfChat(node: LayoutNode, paneId: string): 'center' | null | SplitDir {
+  if (node.type === 'group') {
+    return node.panes.includes(paneId) && node.panes.includes('workspace') ? 'center' : null
+  }
+
+  const holding = (id: string) => node.children.findIndex(child => allPaneIds(child).includes(id))
+  const page = holding(paneId)
+  const chat = holding('workspace')
+
+  if (page < 0 || chat < 0) {
+    return null
+  }
+
+  if (page === chat) {
+    return edgeOfChat(node.children[page], paneId)
+  }
+
+  const row = node.orientation === 'row'
+
+  return page < chat ? (row ? 'left' : 'top') : row ? 'right' : 'bottom'
+}
+
 /** Open a page tile for a route, docked on `dir` (default right). An already-open
  *  tile asked for ANOTHER edge moves there, as an open session tile does: the
- *  rail's "Open in split → Right" on a page docked left used to do nothing. */
+ *  rail's "Open in split → Right" on a page docked left used to do nothing. The
+ *  edge it is on is read from the live tree, since a drag moves it without telling
+ *  the tile; the chosen edge is saved as the dock hint a layout reset re-docks by. */
 export function openRouteTile(path: string, dir: SplitDir = 'right') {
   const tiles = $routeTiles.get()
   const open = tiles.find(t => t.path === path)
@@ -53,20 +79,19 @@ export function openRouteTile(path: string, dir: SplitDir = 'right') {
     return
   }
 
-  if ((open.dir ?? 'right') === dir) {
-    return
-  }
-
+  const paneId = `${ROUTE_TILE_PREFIX}:${path}`
   const tree = $layoutTree.get()
   const workspace = tree ? findGroupOfPane(tree, 'workspace') : null
-
-  if (!workspace) {
-    return
-  }
+  const at = tree ? edgeOfChat(tree, paneId) : null
 
   // pane-mirror docks only on first adoption, so the move is the tree pane's own.
-  moveTreePane(`${ROUTE_TILE_PREFIX}:${path}`, { before: null, groupId: workspace.id, pos: dir })
-  saveTiles(tiles.map(t => (t.path === path ? { ...t, dir } : t)))
+  if (workspace && (at ?? open.dir ?? 'right') !== dir) {
+    moveTreePane(paneId, { before: null, groupId: workspace.id, pos: dir })
+  }
+
+  if ((open.dir ?? 'right') !== dir) {
+    saveTiles(tiles.map(t => (t.path === path ? { ...t, dir } : t)))
+  }
 }
 
 export function closeRouteTile(path: string) {

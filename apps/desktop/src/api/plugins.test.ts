@@ -2,10 +2,10 @@
 import { RECONNECT_STABLE_OPEN_MS } from '@hermes/shared'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
+import { setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from '@/api/client'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS } from '@/lib/with-timeout'
 
-import { activeConnection, pluginSocket } from './plugins'
+import { activeConnection, pluginRest, pluginSocket } from './plugins'
 
 // desktop.getConnection/getConnectionFor are IPC round-trips into the main
 // process with no timeout of their own (#93454). A wedged main-process
@@ -444,5 +444,140 @@ describe('pluginSocket credentials and refusals (PLG-1)', () => {
     expect(mint).toHaveBeenCalledTimes(2)
     expect(FakeSocket.all).toHaveLength(1)
     dispose()
+  })
+})
+
+describe('pluginRest sessionId owner scoping', () => {
+  const bridge = () => {
+    const api = vi.fn(async (_req: Record<string, unknown>) => ({ ok: true }))
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+
+    return api
+  }
+
+  afterEach(() => {
+    setSessionOwnerResolver(null)
+    setApiRequestConnection(null)
+    setApiRequestProfile(null)
+    Reflect.deleteProperty(window, 'hermesDesktop')
+  })
+
+  it('routes to the ambient connection and profile when sessionId is omitted', async () => {
+    const api = bridge()
+    setApiRequestConnection('byte-vps')
+    setApiRequestProfile('ops')
+
+    await pluginRest('hermes-genui', '/blocks/bfd85b67')
+
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: 'byte-vps',
+        path: '/api/plugins/hermes-genui/blocks/bfd85b67',
+        profile: 'ops'
+      })
+    )
+  })
+
+  it('pins local connection and owner profile when a local session is viewed while another machine is ambient', async () => {
+    const api = bridge()
+    setApiRequestConnection('byte-vps')
+    setApiRequestProfile('ops')
+    setSessionOwnerResolver(id =>
+      id === 'sess-omarchy' ? { connectionId: 'local', profile: 'default' } : undefined
+    )
+
+    await pluginRest('hermes-genui', '/blocks/bfd85b67', { sessionId: 'sess-omarchy' })
+
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: 'local',
+        path: '/api/plugins/hermes-genui/blocks/bfd85b67',
+        profile: 'default'
+      })
+    )
+  })
+
+  it('does not leak the ambient profile onto another machine when the session owner has only connectionId', async () => {
+    const api = bridge()
+    setApiRequestConnection('local')
+    setApiRequestProfile('work')
+    setSessionOwnerResolver(id => (id === 'sess-homelab' ? { connectionId: 'homelab' } : undefined))
+
+    await pluginRest('hermes-genui', '/blocks/bfd85b67', { sessionId: 'sess-homelab' })
+
+    const sent = api.mock.calls[0][0]
+    expect(sent.connectionId).toBe('homelab')
+    expect(sent.profile).toBeUndefined()
+  })
+
+  it('routes a secondary-profile chat on the same connection to that profile instead of the active one', async () => {
+    const api = bridge()
+    setApiRequestConnection('local')
+    setApiRequestProfile('default')
+    setSessionOwnerResolver(id =>
+      id === 'sess-bot-work' ? { connectionId: 'local', profile: 'work', targetProfile: 'work' } : undefined
+    )
+
+    await pluginRest('hermes-genui', '/blocks/bfd85b67/state', {
+      body: { state: { '0': [0] } },
+      method: 'PUT',
+      sessionId: 'sess-bot-work'
+    })
+
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        body: { state: { '0': [0] } },
+        connectionId: 'local',
+        method: 'PUT',
+        path: '/api/plugins/hermes-genui/blocks/bfd85b67/state',
+        profile: 'work'
+      })
+    )
+  })
+
+  it('honors a bare profile-string owner on the ambient connection', async () => {
+    const api = bridge()
+    setApiRequestConnection('local')
+    setApiRequestProfile('default')
+    setSessionOwnerResolver(id => (id === 'sess-bare' ? 'research' : undefined))
+
+    await pluginRest('hermes-genui', '/blocks/bfd85b67', { sessionId: 'sess-bare' })
+
+    expect(api).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connectionId: 'local',
+        path: '/api/plugins/hermes-genui/blocks/bfd85b67',
+        profile: 'research'
+      })
+    )
+  })
+
+  it('falls back to ambient scope for an unknown or whitespace sessionId', async () => {
+    const api = bridge()
+    setApiRequestConnection('byte-vps')
+    setApiRequestProfile('ops')
+    setSessionOwnerResolver(() => undefined)
+
+    await pluginRest('hermes-genui', '/blocks/bfd85b67', { sessionId: 'unknown' })
+    await pluginRest('hermes-genui', '/blocks/bfd85b67', { sessionId: '   ' })
+
+    expect(api).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({ connectionId: 'byte-vps', profile: 'ops' })
+    )
+    expect(api).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ connectionId: 'byte-vps', profile: 'ops' })
+    )
+  })
+
+  it('still rejects path traversal when sessionId is passed', async () => {
+    const api = bridge()
+    setSessionOwnerResolver(() => ({ connectionId: 'local', profile: 'default' }))
+
+    await expect(
+      pluginRest('hermes-genui', '/../other/secret', { sessionId: 'sess-omarchy' })
+    ).rejects.toThrow('illegal path traversal')
+    expect(api).not.toHaveBeenCalled()
   })
 })

@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { atom } from 'nanostores'
-import { afterEach, describe, expect, it } from 'vitest'
+import { useEffect } from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from '@/api/client'
 import { ackComposerInsert } from '@/app/chat/composer/focus'
 import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
+import { createPluginContext } from '@/contrib/plugin'
 import { registry } from '@/contrib/registry'
 import { TRANSCRIPT_DIRECTIVE_AREA, type TranscriptDirectiveContribution } from '@/lib/transcript-directives'
 import { composerHost } from '@/sdk/composer'
@@ -148,6 +151,94 @@ describe('TranscriptDirectiveLeaf', () => {
       dispose()
       setActiveSessionId(null)
       $selectedStoredSessionId.set(null)
+    }
+  })
+
+  it('routes a directive card ctx.rest({ sessionId }) call to its owning machine and profile', async () => {
+    const api = vi.fn(async (_req: Record<string, unknown>) => ({ ok: true }))
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+
+    // Window ambient scope is on byte-vps / ops, while the rendered tile belongs to local / default.
+    setApiRequestConnection('byte-vps')
+    setApiRequestProfile('ops')
+    setActiveSessionId('rt-vps')
+    $selectedStoredSessionId.set('sess-vps')
+    setSessionOwnerResolver(id => {
+      if (id === 'sess-local') {
+        return { connectionId: 'local', profile: 'default' }
+      }
+
+      if (id === 'sess-vps') {
+        return { connectionId: 'byte-vps', profile: 'ops' }
+      }
+
+      return undefined
+    })
+
+    const localTile: SessionView = {
+      ...PRIMARY_SESSION_VIEW,
+      $runtimeId: atom<null | string>('rt-local'),
+      $storedId: atom<null | string>('sess-local'),
+      kind: 'tile'
+    }
+
+    const disposers: Array<() => void> = []
+    const ctx = createPluginContext('hermes-genui', fn => disposers.push(fn))
+
+    function BoardProbe({ blockId, sessionId }: { blockId: string; sessionId: null | string }) {
+      useEffect(() => {
+        void ctx.rest(`/blocks/${blockId}`, { sessionId })
+      }, [blockId, sessionId])
+
+      return <div data-testid={`board-${blockId}`} />
+    }
+
+    ctx.register({
+      id: 'blocks-tag',
+      area: TRANSCRIPT_DIRECTIVE_AREA,
+      data: {
+        name: 'blocks',
+        render: ({ attrs, sessionId }) => <BoardProbe blockId={attrs.id} sessionId={sessionId} />
+      } satisfies TranscriptDirectiveContribution
+    })
+
+    try {
+      render(
+        <>
+          <TranscriptDirectiveLeaf text='::blocks{id="aaaa1111"}' />
+          <SessionViewProvider value={localTile}>
+            <TranscriptDirectiveLeaf text='::blocks{id="bfd85b67"}' />
+          </SessionViewProvider>
+        </>
+      )
+
+      await waitFor(() => expect(api).toHaveBeenCalledTimes(2))
+
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: 'byte-vps',
+          path: '/api/plugins/hermes-genui/blocks/aaaa1111',
+          profile: 'ops'
+        })
+      )
+      expect(api).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: 'local',
+          path: '/api/plugins/hermes-genui/blocks/bfd85b67',
+          profile: 'default'
+        })
+      )
+    } finally {
+      for (const dispose of disposers) {
+        dispose()
+      }
+
+      setSessionOwnerResolver(null)
+      setApiRequestConnection(null)
+      setApiRequestProfile(null)
+      setActiveSessionId(null)
+      $selectedStoredSessionId.set(null)
+      Reflect.deleteProperty(window, 'hermesDesktop')
     }
   })
 })

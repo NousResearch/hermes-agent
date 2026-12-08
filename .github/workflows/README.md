@@ -147,7 +147,9 @@ did not select it. In release mode a skipped required job **fails** the gate
   `preview-publish-approval` environment until someone in its required reviewers (the
   `all-of-nous` team) approves the run, and fails unless that environment has required reviewers
   and this run has an approval for it. The label asks for a publish; an employee's approval
-  allows it. The PR run's archives are data: downloaded by the name
+  allows it. Re-running failed publish jobs after an approval reuses that approval (same PR
+  head and build), because a passed `approve` keeps its result; "Re-run all jobs" asks again.
+  The PR run's archives are data: downloaded by the name
   `decide` rendered from the API and main's git, from the triggering run into `runner.temp`,
   checked against those trusted values, and the PR read again before `docker login`. Every
   pushed name must parse as a preview tag.

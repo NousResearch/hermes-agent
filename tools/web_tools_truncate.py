@@ -187,7 +187,7 @@ def _truncate_results(results: list[dict], char_limit: int, debug_call_data: dic
 
 
 def _served_by(result: dict) -> dict:
-    """``{"served_by": name}`` for a page a fallback-chain backend served (tools/web_tools_chain.py)."""
+    """``{"served_by": name}`` for a page a fallback-chain backend served (tools/web_fallback/chain.py)."""
     meta = result.get("metadata")
     return {"served_by": meta["served_by"]} if isinstance(meta, dict) and meta.get("served_by") else {}
 

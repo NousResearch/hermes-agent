@@ -9,6 +9,8 @@ rescue-served response, or the one-shot rescue becomes sticky for a whole TTL. L
 import logging
 from typing import Any
 
+from agent import web_search_registry
+
 logger = logging.getLogger("tools.web_tools")
 
 # Ring vendor -> env var holding its paid key (keyed mode ⇒ eligible for rescue).
@@ -58,8 +60,10 @@ def _managed_search_fallback(provider, original_error: str, query: str, limit: i
         return None
     logger.warning("web_search managed Perplexity failed (%s); serving this call from managed Firecrawl", (original_error or "")[:200])
     try:
-        from agent.web_search_registry import get_provider  # ty: ignore[missing-module-member]  # dynamically exported by ProviderRegistry.export(globals())
-        resp: dict[str, Any] = get_provider("firecrawl").search(query, limit)
+        fallback = web_search_registry.get_provider("firecrawl")
+        if fallback is None:
+            return None
+        resp: dict[str, Any] = fallback.search(query, limit)
     except Exception as exc:
         resp = {"success": False, "error": str(exc)}
     if not resp.get("success"):

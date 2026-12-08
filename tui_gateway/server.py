@@ -60,7 +60,7 @@ from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
 
-_hermes_home = _HERMES_HOME_AT_IMPORT = get_hermes_home()
+_hermes_home = _HERMES_HOME_AT_IMPORT = get_process_hermes_home()
 load_hermes_dotenv(hermes_home=_hermes_home, project_env=Path(project_root_str()) / ".env")
 
 

@@ -21,6 +21,7 @@ from agent.credential_pool import (
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
+from hermes_cli.auth_error_copy import DeviceCodeExpired
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
@@ -498,7 +499,7 @@ def auth_add_command(args) -> None:
     wanted_priority = getattr(args, "priority", None)
     try:
         entry = _add_credential(args, provider, pool, requested_type)
-    except auth_mod.AuthError as exc:
+    except (auth_mod.AuthError, DeviceCodeExpired) as exc:
         # A denied / mismatched / timed-out OAuth login is a user-facing outcome, not a crash.
         raise SystemExit(f"Login failed: {auth_mod.format_auth_error(exc)}") from exc
     except CredentialNotSavedError as exc:

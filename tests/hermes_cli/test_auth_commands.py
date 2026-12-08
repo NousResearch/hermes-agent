@@ -412,6 +412,30 @@ def test_auth_add_explicit_custom_provider_keeps_prefixed_pool_key(
     assert "groq" not in payload["credential_pool"]
 
 
+def test_auth_add_nous_with_an_expired_sign_in_code_exits_with_guidance_not_a_traceback(tmp_path, monkeypatch):
+    """The device code ran out unapproved: DeviceCodeExpired is a TimeoutError, not an AuthError."""
+    import types
+
+    from hermes_cli.auth_commands import auth_add_command
+    from hermes_cli.auth_error_copy import DeviceCodeExpired
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+
+    def expired(**_kwargs):
+        raise DeviceCodeExpired("Timed out waiting for device authorization.\n  Sign in to the Portal first.")
+
+    monkeypatch.setattr("hermes_cli.auth._nous_device_code_login", expired)
+    args = types.SimpleNamespace(provider="nous", auth_type="oauth", api_key=None, label=None, portal_url=None,
+                           inference_url=None, client_id=None, scope=None, no_browser=True, timeout=None,
+                           insecure=False, ca_bundle=None)
+
+    with pytest.raises(SystemExit) as exited:
+        auth_add_command(args)
+
+    assert str(exited.value.code).startswith("Login failed: Timed out waiting for device authorization.")
+
+
 def test_auth_add_nous_oauth_persists_pool_entry(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
     _write_auth_store(tmp_path, {"version": 1, "providers": {}})

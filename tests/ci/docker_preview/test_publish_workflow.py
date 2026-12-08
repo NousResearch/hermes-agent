@@ -286,6 +286,13 @@ def test_the_approve_job_waits_in_the_approval_environment_without_secrets():
     assert "secrets." not in text(job)
     checks = [step for step in steps_of(job) if "docker_preview approval" in step.get("run", "")]
     assert len(checks) == 1
+    # The check's exit code is the job's result: nothing skips it, makes it non-fatal or runs
+    # after it.
+    assert "continue-on-error" not in job
+    for step in steps_of(job):
+        assert "continue-on-error" not in step
+        assert "if" not in step
+    assert steps_of(job)[-1] is checks[0]
     assert gha.render(checks[0]["env"]["GH_TOKEN"], context()) == "ghs_token"
     assert '--run-id "$GITHUB_RUN_ID"' in checks[0]["run"]
     assert '--github-output "$GITHUB_OUTPUT"' in checks[0]["run"]

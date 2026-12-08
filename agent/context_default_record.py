@@ -79,14 +79,23 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
             _RECORDS[key] = context_length
         else:
             _RECORDS.pop(key, None)
+        pin = call.get("config_context_length")
+        if isinstance(pin, int) and pin > 0:
+            return context_length  # a config pin is this caller's own choice: it confirms nothing for the route
         if flag[0] or guess[0]:
             _CONFIRMED.pop(key, None)
         else:
-            if len(_CONFIRMED) >= _MAX_RECORDS:
-                _CONFIRMED.clear()
-            _CONFIRMED[key] = context_length
+            confirm_context_length(context_length, call.get("model"), call.get("base_url"))
         return context_length
     return wrapper
+
+
+def confirm_context_length(context_length, model, base_url="") -> None:
+    """Record *context_length* as the window a source (the resolver, or the provider's own response) reported for
+    ``model`` on ``base_url`` in this profile."""
+    if len(_CONFIRMED) >= _MAX_RECORDS:
+        _CONFIRMED.clear()
+    _CONFIRMED[_key(model, base_url)] = context_length
 
 
 def last_defaulted_context_length() -> Optional[int]:

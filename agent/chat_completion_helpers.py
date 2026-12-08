@@ -2629,7 +2629,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self.first_delta_fired = {"done": False}
         self.deltas_were_sent = {"yes": False}  # for the partial-delivery fallback
         self.provider_tool_in_flight = {"yes": False}
-        # Last REAL chunk; the monitor detects SSE-ping-only connections with it.
+        # Last model chunk or accepted ACP activity; SSE keepalive pings don't count.
         self.last_chunk_time = {"t": time.time()}
         self.prompt_progress: dict[str, Any] = {"progress": None, "t": 0.0}  # latest llama-server prompt progress
         # Shared by the socket read timeout (``_stream_timeouts``) and the stale

@@ -464,11 +464,11 @@ class ACPClient:
 
     def _create_chat_completion(
         self, *, model: str | None = None, messages: list[dict[str, Any]] | None = None, timeout: float | None = None,
-        tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
+        tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **extra: Any,
     ) -> Any:
         if stream and self.supports_streaming is True and os.name == "posix":
             return self._stream_completion(model=model, messages=messages, timeout=timeout,
-                                           tools=tools, tool_choice=tool_choice, stage=bool(tools), **_)
+                                           tools=tools, tool_choice=tool_choice, stage=bool(tools), **extra)
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
         response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
         active_stream = self._active_stream()

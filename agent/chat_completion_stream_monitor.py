@@ -8,8 +8,9 @@ for a wedged inline call) and the shared "no visible text was delivered" check
 import contextlib
 import logging
 import time
+from threading import Lock
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from agent import chat_completion_wait_notice as wn
@@ -41,6 +42,13 @@ class StreamingWaitMonitor:
     _acp_activity_shown = False
     agent: Any
     last_chunk_time: dict[str, float]
+    stream_attempt_lock: Lock
+    stream_attempt_state: dict[str, Any]
+    _request_cancelled: dict[str, bool]
+    _attempt_request_client: Any
+
+    if TYPE_CHECKING:
+        def _shutdown_stale_attempt_socket(self, response: Any) -> None: ...
 
     def _is_acp_activity(self, chunk: Any) -> bool:
         return self._attempt_acp_stream is not None and getattr(chunk, "hermes_acp_activity", None) is True

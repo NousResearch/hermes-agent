@@ -103,7 +103,7 @@ def test_an_old_backend_of_this_home_gets_one_paragraph_with_the_plan_command_an
     assert result.returncode == 0, out + result.stderr
     assert out.startswith("\nFound an old Hermes backend for this profile: `hermes serve` ("), out
     assert f"PID {backend.pid}" in out and f"port {port}" in out
-    assert "second copy of Hermes" in out
+    assert "already run in the gateway: this old backend only passes them through" in out  # the relay default
     # HERMES_HOME is a root of its own (not HOME's default), so the command pins it.
     assert out.endswith(f"would do (this changes nothing): HERMES_HOME={shlex.quote(str(home))} hermes -p default "
                         f"{PLAN}\n"), out
@@ -729,3 +729,109 @@ def test_the_notice_says_the_moved_address_serves_the_webapp_and_points_at_the_d
             "the Web Dashboard's pages are not served at that address. The dry run lists what changes. "
             "To see what moving it") in notice
     assert "no longer" not in notice and "put it back" not in notice
+
+
+_OWN_CHATS = ("Phones and browsers connected to it use a second copy of Hermes that runs its own chats, apart "
+              "from the gateway. Moving it to the gateway makes its address serve the Webapp")
+_RELAYED_CHATS = ("Chats from phones and browsers connected to it already run in the gateway: this old backend "
+                  "only passes them through, so moving it mainly changes which address serves what. Moving it to "
+                  "the gateway makes its address serve the Webapp")
+
+
+def _notice_of_home_with_config(tmp_path, monkeypatch, config_text) -> str:
+    """The notice for a backend home other than the active one, whose own config.yaml is *config_text*
+    (None: no file). The active home says the opposite, so only the backend home's value can answer."""
+    import hermes_cli.gateway_migrate_backends as backends
+    from hermes_cli.gateway_migrate_backends import BackendItem
+    from hermes_cli.update_backend_notice import old_backend_notice
+    monkeypatch.delenv("HERMES_HOSTING", raising=False)
+    active, home = tmp_path / "active", tmp_path / "backend-home"
+    active.mkdir()
+    home.mkdir()
+    opposite = "gateway" if config_text and "legacy" in config_text else "legacy"
+    (active / "config.yaml").write_text(f"dashboard:\n  sessions: {opposite}\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(active))
+    if config_text is not None:
+        (home / "config.yaml").write_text(config_text, encoding="utf-8")
+    monkeypatch.setattr(backends, "collect_backends", lambda: [
+        BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)])
+    notice = old_backend_notice(home)
+    assert notice.startswith("Found an old Hermes backend for this profile: `hermes dashboard` (") and PLAN in notice
+    return notice
+
+
+@pytest.mark.real_sessions_mode  # the suite's stub answers legacy for every home
+@pytest.mark.parametrize("config_text", [
+    "dashboard:\n  sessions: legacy\n",
+    "dashboard:\n  sessions: off\n",  # YAML false: the way a person turns the relay off
+    "dashboard:\n  sessions: something-else\n",  # the relay treats an unknown value as legacy
+    "dashboard: [unclosed\n",  # a file that does not parse: the mode is not known, today's wording stays
+    "- a\n- b\n",  # a YAML root that is not a mapping: not a config the relay could read either
+])
+def test_a_backend_whose_home_keeps_chats_in_the_dashboard_is_called_a_second_copy(
+        config_text, tmp_path, monkeypatch):
+    """`dashboard.sessions: legacy` (or a value the relay reads as legacy): the backend runs its own chats."""
+    notice = _notice_of_home_with_config(tmp_path, monkeypatch, config_text)
+    assert sorted(path.name for path in (tmp_path / "backend-home").iterdir()) == ["config.yaml"]  # only read
+    assert _OWN_CHATS in notice and "already run in the gateway" not in notice, notice
+
+
+@pytest.mark.real_sessions_mode  # the suite's stub answers legacy for every home
+@pytest.mark.parametrize("config_text", [
+    "dashboard:\n  sessions: gateway\n",
+    "model:\n  default: no-inference\n",  # unset: the relay's default
+    None,  # no config.yaml: the relay's default
+])
+def test_a_backend_whose_home_relays_chats_to_the_gateway_is_not_called_a_second_copy(
+        config_text, tmp_path, monkeypatch):
+    """`dashboard.sessions: gateway` (the default): the backend's chats already run in the gateway, so the
+    notice does not say it runs its own."""
+    notice = _notice_of_home_with_config(tmp_path, monkeypatch, config_text)
+    assert _RELAYED_CHATS in notice, notice
+    assert "second copy" not in notice and "runs its own chats" not in notice, notice
+
+
+@pytest.mark.real_sessions_mode
+def test_a_config_backend_that_is_unavailable_keeps_the_second_copy_wording_and_raises_nothing(
+        tmp_path, monkeypatch):
+    """``ConfigBackendUnavailable`` is a ``SystemExit``: it must not escape the notice (and end the update's
+    report with a traceback). The mode is not known, so today's wording stays."""
+    from hermes_cli.config_backend import BACKEND_ENV, ConfigBackendUnavailable, get_config_backend
+    monkeypatch.setenv(BACKEND_ENV, "a-backend-this-build-does-not-provide")
+    with pytest.raises(ConfigBackendUnavailable):  # the precondition: a config read raises it
+        get_config_backend()
+    notice = _notice_of_home_with_config(tmp_path, monkeypatch, "dashboard:\n  sessions: gateway\n")
+    assert _OWN_CHATS in notice and "already run in the gateway" not in notice, notice
+
+
+_ACTIVE_HOME_NOTICE = """
+import json, os, sys
+_WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC | os.O_APPEND
+_WRITES = ("os.rename", "os.replace", "os.remove", "os.rmdir", "os.mkdir", "os.truncate", "sqlite3.connect")
+watching = []
+def _hook(event, args):
+    if watching and (event in _WRITES
+                     or (event == "open" and isinstance(args[2], int) and args[2] & _WRITE_FLAGS)):
+        print("WRITE " + json.dumps([event, str(args[0])]), file=sys.stderr)
+sys.addaudithook(_hook)
+import hermes_cli.gateway_migrate_backends as backends
+from hermes_cli.gateway_migrate_backends import BackendItem
+from hermes_cli.update_backend_notice import old_backend_notice
+backends.collect_backends = lambda: [
+    BackendItem("manual", True, pid=7, argv=["hermes", "dashboard", "--port", "9119"], this_home=True)]
+watching.append(True)
+print(old_backend_notice())
+"""
+
+
+def test_reading_the_mode_of_the_active_home_writes_nothing(tmp_path):
+    """The active home is the one whose config loaders keep a last-good copy: the notice's read of
+    ``dashboard.sessions`` must not (a child process, so the suite's stub of the switch is not in it)."""
+    home, env = _home(tmp_path)
+    env.pop("HERMES_HOSTING", None)
+    result = subprocess.run([sys.executable, "-c", _ACTIVE_HOME_NOTICE], cwd=REPO_ROOT, env=env,
+                            capture_output=True, text=True, timeout=120, check=False)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "already run in the gateway: this old backend only passes them through" in result.stdout  # it was read
+    assert _audit(result, "WRITE") == []
+    assert sorted(path.name for path in home.iterdir()) == ["config.yaml"]

@@ -122,6 +122,21 @@ def test_good_backup_is_written_only_for_the_active_home(homes, tmp_path):
     assert list((home / "backups" / "config").glob("config.yaml.good.*"))
 
 
+def test_backup_false_reads_the_active_home_without_keeping_a_good_copy(homes):
+    """A caller that may only read passes ``backup=False``; the default still keeps the last-good copy."""
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, _ = homes
+    _write(home / "config.yaml", USER_YAML)
+
+    read_only = load_user_config_effective(home / "config.yaml", backup=False)
+    assert not (home / "backups").exists()
+
+    _reset_caches_keep_last_good()
+    assert load_user_config_effective(home / "config.yaml") == read_only
+    assert list((home / "backups" / "config").glob("config.yaml.good.*"))
+
+
 def _reset_caches_keep_last_good():
     import hermes_cli.config as cfg
     from hermes_cli import config_effective

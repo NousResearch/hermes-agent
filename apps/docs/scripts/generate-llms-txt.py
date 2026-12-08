@@ -204,7 +204,7 @@ H1_RE = re.compile(r"^#\s+(.+?)\s*$", re.MULTILINE)
 MDX_IMPORT_RE = re.compile(r"^(?:import|export)\s.*$\n?", re.MULTILINE)
 # Heading anchors render as part of the heading text (`[#id]` under Fumadocs,
 # `{#id}` under Docusaurus); a *title* parsed out of an H1 must drop them.
-_ANCHOR_SUFFIX_RE = re.compile(r"\s*\[#[A-Za-z0-9_-]+\]$")
+_ANCHOR_SUFFIX_RE = re.compile(r"\s*\[#[\w-]+\]$")
 _LEGACY_ANCHOR_SUFFIX_RE = re.compile(r"\s*\{#[A-Za-z0-9_-]+\}$")
 
 
@@ -642,7 +642,7 @@ def _rewrite_document_links(body: str, source_rel: str) -> str:
     return "\n".join(out)
 
 
-_HEADING_ANCHOR_RE = re.compile(r"^(#{1,6}\s.*?)\s*\[#[A-Za-z0-9_-]+\]\s*$")
+_HEADING_ANCHOR_RE = re.compile(r"^(#{1,6}\s.*?)\s*\[#[\w-]+\]\s*$")
 _MDX_COMMENT_RE = re.compile(r"\s*\{/\*.*?\*/\}")
 
 

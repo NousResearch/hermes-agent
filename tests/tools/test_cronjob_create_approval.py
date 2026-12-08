@@ -637,7 +637,10 @@ def test_a_target_with_no_destination_here_is_still_outward(cron_store, monkeypa
     assert any("posts to" in reason for reason in cronjob_consent.outward_reasons(job))
 
 
-@pytest.mark.parametrize("answer, verdict", [("APPROVE", "approve"), ("APPROVE.", "approve"),
+@pytest.mark.parametrize("answer, verdict", [('APPROVE "remind me at 9"', "approve"),
+                                             ('APPROVE. "Remind me  at 9"', "approve"),
+                                             ("APPROVE", "escalate"),  # no quote: nothing the code can check
+                                             ('APPROVE "remind me at 10"', "escalate"),  # not the user's words
                                              ("ESCALATE\n\nIt also enables toolsets.", "escalate"),
                                              ("DENY: not asked", "deny"), ("", "escalate")])
 def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
@@ -993,3 +996,20 @@ def test_a_tools_change_between_two_read_only_sets_still_asks(cron_store, monkey
         "action": "update", "job_id": job["id"], "enabled_toolsets": ["web", "session_search", "no_mcp"]}))
     assert result["declined"] is True and len(asked) == 1
     assert "tools: no_mcp, web -> no_mcp, session_search, web" in asked[0][1]
+
+
+@pytest.mark.parametrize("answer", ['APPROVE "I fly to Lisbon this Thursday at 7am"',
+                                    'APPROVE "my tax return is due Friday at 5pm"', "APPROVE"])
+def test_a_mention_is_not_a_request_even_when_the_review_passes_it(cron_store, monkeypatch, answer):
+    """Demo, Sonnet run 2: the review approved a tax reminder for "I fly to Lisbon this Thursday at 7am,
+    and my tax return is due Friday at 5pm." Nothing there asks for a job, so the code refuses the skip:
+    the review's quote must be the user's own words AND ask for something. The job goes to the card."""
+    from agent import auxiliary_client
+    reply = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=answer))])
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda **_k: reply)
+    asked = _asking(monkeypatch, "deny")
+    with _user_said("I fly to Lisbon this Thursday at 7am, and my tax return is due Friday at 5pm."):
+        result = json.loads(registry.dispatch("cronjob_manage", {
+            "action": "create", "schedule": "in 3h", "name": "Tax return: file before flight",
+            "prompt": "Remind the user to file the tax return before the flight."}))
+    assert len(asked) == 1 and result["declined"] is True and not cron_store.load_jobs()

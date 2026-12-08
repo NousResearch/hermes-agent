@@ -1,13 +1,13 @@
 name: satgate
 title: SatGate
 repo: https://github.com/SatGate-io/satgate-hermes-plugin
-sha: e2f9a5db2a265d1438dcf659436e8f3e8b8b7774
+sha: a652364b0c233b122ff224f6c03661f72ae7ab6b
 description: "Connect Hermes to SatGate at mcp.satgate.io so an agent can trade Robinhood and Kalshi inside the owner's limits. OAuth through Hermes. Network calls to mcp.satgate.io. Real broker orders within the owner's limits. No telemetry."
 maintainer: SatGate
 tier: community
 category: tools
-requires_hermes: ">=0.21.6"
-version: "0.2.2"
+requires_hermes: ">=1.0.0"
+version: "0.3.0"
 docs_url: https://satgate.io
 capabilities:
   provides_tools: []

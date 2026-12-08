@@ -47,6 +47,19 @@ KEY_SCHEMA_VERSION = "v2"
 DEFAULT_TY_IGNORE_RULES: tuple[str, ...] = ("import-not-found",)
 DEFAULT_TY_EXCLUDE_PREFIXES: tuple[str, ...] = ("tests",)
 _TY_ENV_STRIP = frozenset({"VIRTUAL_ENV", "PYTHONPATH", "CONDA_PREFIX", "PYTHONHOME"})
+# t_d7309aef: bounding the ty gate. ty check peak RSS scales with project size x
+# internal parallelism; on 2026-12-07 two simultaneous full-repo ty runs (head +
+# base) each grew to 2.1-3.3 GB RSS and filled the 8 GiB container memcg, invoking
+# the kernel OOM killer on the gateway's liveness path. Three layers keep one gate
+# invocation from doing that again, and each is env-overridable for hosts with a
+# different memory budget:
+#   1. TY_MAX_PARALLELISM caps ty's internal worker count (peak + CPU contention);
+#   2. cmd_ty_gate checks head and base sequentially -- only one ty is ever alive;
+#   3. RLIMIT_AS (HERMES_TY_RLIMIT_AS_MB, default 5120) kills ty individually
+#      (SIGABRT mid-analysis, or an alloc/thread-pool panic exit 101 when the cap
+#      bites early) before it can drag the memcg to its ceiling.
+TY_MAX_PARALLELISM_DEFAULT = "2"
+TY_RLIMIT_AS_MB_DEFAULT = 5120
 _SAFE_VERSION_RE = re.compile(r"^[0-9]+(?:\.[0-9A-Za-z_-]+)*$")
 _SAFE_OUTPUT_RE = re.compile(r"^[A-Za-z0-9._-]+$")
 
@@ -268,6 +281,36 @@ def _ty_analysis_python(ty_python: Path | None) -> Generator[Path]:
         yield env_dir
 
 
+def _ty_rlimit_as_mb() -> int | None:
+    """RLIMIT_AS cap (MiB) for a ty child; HERMES_TY_RLIMIT_AS_MB<=0 disables it."""
+    raw = os.environ.get("HERMES_TY_RLIMIT_AS_MB", "").strip()
+    if not raw:
+        return TY_RLIMIT_AS_MB_DEFAULT
+    try:
+        mb = int(raw)
+    except ValueError:
+        return TY_RLIMIT_AS_MB_DEFAULT
+    return mb if mb > 0 else None
+
+
+def _ty_mem_rlimit_preexec(limit_mb: int | None):
+    """preexec_fn applying the RLIMIT_AS cap; allocation-free, so fork-safe
+    even when called from a ThreadPoolExecutor thread (_run_pair_parallel).
+    Returns None when there is no cap to apply -- including on non-POSIX
+    platforms, where subprocess rejects preexec_fn outright and RLIMIT_AS
+    does not exist."""
+    if limit_mb is None or os.name != "posix":
+        return None
+    import resource
+
+    limit = limit_mb * 1024 * 1024
+
+    def _apply() -> None:
+        resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
+
+    return _apply
+
+
 def _run_ty(
     cwd: Path,
     files: list[str] | None,
@@ -284,10 +327,13 @@ def _run_ty(
             return "[]"
         cmd.extend(["--", *files])
     ty_env = {k: v for k, v in os.environ.items() if k not in _TY_ENV_STRIP}
+    ty_env.setdefault("TY_MAX_PARALLELISM", TY_MAX_PARALLELISM_DEFAULT)
+    rlimit_mb = _ty_rlimit_as_mb()
     proc = subprocess.run(
         cmd,
         cwd=cwd,
         env=ty_env,
+        preexec_fn=_ty_mem_rlimit_preexec(rlimit_mb),
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -297,7 +343,32 @@ def _run_ty(
         check=False,
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"ty failed (exit {proc.returncode}): {proc.stderr.strip()[:400]}")
+        _stderr = proc.stderr.strip()
+        # The cap can bite in two shapes: (a) Rust's allocation-failure handler
+        # aborts mid-analysis (SIGABRT, rc -6); (b) early in startup a thread-pool
+        # or allocator init panics (rc 101 -- e.g. ThreadPoolBuildError with
+        # EAGAIN, observed at HERMES_TY_RLIMIT_AS_MB=64 on ty 1.1.0). Both mean
+        # ty died INDIVIDUALLY at its RLIMIT_AS cap -- not a memcg-wide OOM where
+        # the kernel picks the victim (t_d7309aef: the gateway is the
+        # liveness-critical tenant).
+        _rlimit_markers = (
+            "Resource temporarily unavailable",
+            "Cannot allocate memory",
+            "memory allocation failed",
+            "ThreadPoolBuildError",
+            "not enough space",
+        )
+        if rlimit_mb is not None and (
+            proc.returncode in (-6, -9)
+            or (proc.returncode == 101 and any(m in _stderr for m in _rlimit_markers))
+        ):
+            raise RuntimeError(
+                f"ty died (rc {proc.returncode}) at its RLIMIT_AS memory cap "
+                f"({rlimit_mb} MiB) -- killed individually, no memcg-wide OOM; "
+                f"raise HERMES_TY_RLIMIT_AS_MB or narrow the scope. "
+                f"stderr: {_stderr[:300]}"
+            )
+        raise RuntimeError(f"ty failed (exit {proc.returncode}): {_stderr[:400]}")
     raw = proc.stdout.strip()
     if not raw:
         raise RuntimeError(f"ty emitted empty stdout: {proc.stderr.strip()[:400]}")
@@ -696,10 +767,11 @@ def cmd_ty_gate(args: argparse.Namespace) -> int:
     try:
         ty_cmd: str | list[str] = args.ty_bin if args.ty_bin != "ty" else resolve_ty(repo)
         with _ty_analysis_python(args.ty_python) as ty_python, _base_worktree(repo, base_sha) as wt:
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                f_head = pool.submit(_run_ty, repo, None, ty_cmd, ty_python=ty_python)
-                f_base = pool.submit(_run_ty, wt, None, ty_cmd, ty_python=ty_python)
-                head_ty, base_ty = f_head.result(), f_base.result()
+            # Sequential (t_d7309aef): two simultaneous full-repo ty runs doubled
+            # peak memory and helped fill the container memcg; one ty at a time
+            # leaves the gateway headroom. Wall time roughly doubles for the ty step.
+            head_ty = _run_ty(repo, None, ty_cmd, ty_python=ty_python)
+            base_ty = _run_ty(wt, None, ty_cmd, ty_python=ty_python)
     except RuntimeError as exc:
         print(f"ty gate failed: {exc}", file=sys.stderr)
         return 2

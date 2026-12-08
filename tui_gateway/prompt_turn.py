@@ -21,13 +21,21 @@ _registry = HandlerRegistry()
 def _rebuild_for_user_device(sid: str, session: dict) -> None:
     """Execution turned On (or another computer) since the agent was built: a fresh one for the same session."""
     # The helpers are server.py globals, bound at install (bind_module): ty cannot see them here.
+    # The new agent runs this turn's model as the old one did: a /model --once pick is not a saved
+    # override, so the rebuild alone would fall back to the pinned or configured model.
+    old = session.get("agent")
+    running = {**_snapshot_agent_model_runtime(old), "primary_runtime": None} if old else None  # ty: ignore[unresolved-reference]
     tokens = _set_session_context(sid, cwd=_session_cwd(session))  # ty: ignore[unresolved-reference]
     try:
-        _rebuild_session_agent(  # ty: ignore[unresolved-reference]
+        new = _rebuild_session_agent(  # ty: ignore[unresolved-reference]
             sid, session, session_id=session["session_key"],
             platform_override=_session_source(session))  # ty: ignore[unresolved-reference]
     finally:
         _clear_session_context(tokens)  # ty: ignore[unresolved-reference]
+    if running and new is not None and any(getattr(new, k, "") != running[k] for k in ("model", "provider", "base_url")):
+        _restore_agent_model_runtime(new, running)  # ty: ignore[unresolved-reference]
+    elif running and new is not None:
+        new.reasoning_config = running["reasoning_config"]
 
 
 def _bot_mode_delivery_text(response: Any, *, successful: bool) -> Any:

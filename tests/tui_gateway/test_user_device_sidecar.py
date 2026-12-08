@@ -194,3 +194,29 @@ def test_a_chat_shared_by_two_computers_keeps_the_one_that_attached_or_submitted
     assert device() == "computer-two"
     user_device_sidecar.note(sid, first)  # the earlier one submits again
     assert device() == "computer-one" and session_route(user_device_sidecar._OWNER, sid).transport is first
+
+
+def test_a_device_rebuild_keeps_the_turns_model_including_a_once_pick(monkeypatch):
+    """/model X --once switched the live agent without a saved override: the agent rebuilt for a device
+    change runs that same model, provider and reasoning effort this turn."""
+    from types import SimpleNamespace
+    from tui_gateway import server
+
+    class Agent(SimpleNamespace):
+        def switch_model(self, new_model, new_provider, api_key, base_url, api_mode, capabilities=None):
+            self.model, self.provider, self.api_key, self.base_url, self.api_mode = (
+                new_model, new_provider, api_key, base_url, api_mode)
+
+    once = Agent(model="once-model", provider="nous", api_key="k", base_url="https://once/v1", api_mode="chat",
+                 reasoning_config={"effort": "high"})
+    fresh = Agent(model="config-model", provider="other", api_key="c", base_url="https://cfg/v1", api_mode="chat",
+                  reasoning_config=None)
+
+    def rebuild(sid, session, **_):
+        session["agent"] = fresh
+        return fresh
+    monkeypatch.setattr(server, "_rebuild_session_agent", rebuild)
+    sid = f"sc-{uuid.uuid4().hex[:8]}"
+    server._rebuild_for_user_device(sid, {"agent": once, "session_key": sid})
+    assert (fresh.model, fresh.provider, fresh.base_url) == ("once-model", "nous", "https://once/v1")
+    assert fresh.reasoning_config == {"effort": "high"}

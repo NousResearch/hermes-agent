@@ -131,3 +131,46 @@ class TestSustainedOverloadEscalation:
             {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"}
             for i in range(n)
         ]
+
+
+class TestServerErrorSummaryAbort:
+    """#166401: HTTP 5xx server failures on all summary routes abort preserving history."""
+
+    def _compressor(self, fake_llm):
+        c = ContextCompressor(
+            model="test/main", provider="custom", base_url=fake_llm.base_url, api_key="sk-fake-test",
+            quiet_mode=True, protect_first_n=0, protect_last_n=2, abort_on_summary_failure=False,
+            config_context_length=100_000,
+        )
+        c.summary_model = "test/auxiliary"
+        return c
+
+    def _msgs(self, n=12):
+        return [{"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i}"} for i in range(n)]
+
+    def test_http_500_all_routes_aborts_and_preserves_messages(self, fake_llm):
+        c, msgs = self._compressor(fake_llm), self._msgs()
+        err = Error(500, "Internal Server Error")
+        fake_llm.push_aux(err, err)
+
+        result = c.compress(msgs, current_tokens=999999, force=True)
+        assert [r["model"] for r in fake_llm.aux_requests()] == ["test/auxiliary", "test/main"]
+        assert result == msgs
+        assert c._last_summary_server_failure is True and c._last_compress_aborted is True
+        assert c._last_summary_fallback_used is False and c._last_summary_dropped_count == 0
+        assert (c._last_compression_telemetry or {})["failure_class"] == "summary_server_failure"
+
+        # Cooldown re-entry must keep aborting without issuing another call or dropping history.
+        assert c.compress(msgs, current_tokens=999999) == msgs
+        assert c._last_compress_aborted is True and c._last_summary_fallback_used is False
+        assert len(fake_llm.aux_requests()) == 2
+
+    def test_http_500_on_aux_falls_back_to_main_and_commits(self, fake_llm):
+        c, msgs = self._compressor(fake_llm), self._msgs()
+        fake_llm.push_aux(Error(500, "Internal Server Error"), Text("main summary"))
+
+        result = c.compress(msgs, current_tokens=999999, force=True)
+        assert [r["model"] for r in fake_llm.aux_requests()] == ["test/auxiliary", "test/main"]
+        assert result != msgs
+        assert c._last_compress_aborted is False and c._last_summary_server_failure is False
+        assert c._last_summary_fallback_used is False

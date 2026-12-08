@@ -5,6 +5,12 @@ sha: "3dc6005ea055572a4dfa5204cd6ed63973df3a8a"
 description: >-
   Stores conversation history in a local SQLite database, compacts older turns
   into linked summaries, and lets Hermes search and expand the original messages.
+  LCM stores conversation text, tool results, and summaries in an unencrypted
+  local database ($HERMES_HOME/lcm.db). Capture-time redaction is off by default.
+  Compaction sends selected conversation content to the configured auxiliary
+  model. With a remote provider, optional embeddings, assertion extraction,
+  and reranking can send source text, queries, or candidate passages to that
+  provider. Voyage uses a key from the active Hermes profile.
 maintainer: stephenschoettler
 tier: community
 category: memory
@@ -13,6 +19,10 @@ version: "1.0.0-rc.2"
 image: "https://raw.githubusercontent.com/stephenschoettler/hermes-lcm/3dc6005ea055572a4dfa5204cd6ed63973df3a8a/docs/media/HXoSBeAaQAADYEA.jpg"
 readme: true
 platforms: [linux]
+known_issues:
+  - >-
+    Hermes LCM and LCM-X share lcm.db and the lcm configuration block.
+    Enable only one per Hermes profile
 capabilities:
   provides_tools:
     - lcm_grep

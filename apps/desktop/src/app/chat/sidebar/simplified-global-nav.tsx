@@ -180,8 +180,12 @@ function RailButton({
       aria-expanded={panel ? panel.shown : undefined}
       aria-label={label}
       className="portal-nav-row"
+      // Rail destinations have no right-click menu: skip the app-wide fallback
+      // menu, and keep the browser's own menu off in the Webapp too.
+      data-context-menu-skip=""
       data-nav-spot={spot === null ? undefined : (spot ?? area)}
       onClick={handleClick}
+      onContextMenu={event => event.preventDefault()}
       onFocus={() => preloadRailPage(area)}
       onPointerEnter={() => preloadRailPage(area)}
       type="button"

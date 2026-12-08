@@ -39,6 +39,7 @@ from agent.process_bootstrap import _install_safe_stdio
 from agent.subdirectory_hints import SubdirectoryHintTracker
 from agent.agent_init_memory_provider import _memory_provider_init_kwargs, resolve_memory_provider
 from agent.agent_init_session import _publish_session_id, stand_in_interface
+from awareness.session import scoped_toolsets
 from agent.think_scrubber import StreamingThinkScrubber
 from agent.tool_guardrails import (
     ToolCallGuardrailConfig, ToolCallGuardrailController
@@ -2062,6 +2063,8 @@ def init_agent(
         prefill_messages = []
         fallback_model = {}
     _install_safe_stdio()
+    # The awareness session (third-party text in its history) runs read-only from every surface that resumes it.
+    enabled_toolsets, disabled_toolsets = scoped_toolsets(persistence if persistence is not None else stand_in_interface(session_db), session_id, enabled_toolsets, disabled_toolsets)
 
     _params = locals()
     for _name in _PASSTHROUGH_PARAMS:
@@ -2069,7 +2072,6 @@ def init_agent(
     for _name in _GATEWAY_IDENTITY_PARAMS:
         setattr(agent, f"_{_name}", _params[_name])
     agent.session_cwd = cwd or None
-    # Shared iteration budget: parent creates, children inherit.
     agent.iteration_budget = iteration_budget or IterationBudget(max_iterations)
     # CLI replaces this with _cprint so raw ANSI status lines go through prompt_toolkit's
     # renderer (StdoutProxy would mangle them). None = builtins.print.
@@ -2102,14 +2104,12 @@ def init_agent(
     _resolve_api_mode(agent, api_mode, provider_name, base_url)
     _finalize_routing(agent, api_mode, credential_pool)
 
-    # Platform callbacks are stored under their parameter names verbatim.
     for _cb in _CALLBACK_PARAMS:
         setattr(agent, _cb, _params[_cb])
     agent.suppress_status_output = False
 
     _set_defaults(agent, _CONTROL_STATE)
 
-    # Early config readers must reach the file handlers on first initialization.
     _setup_logging(agent)
 
     # reasoning_content echo opt-in; switch_model / fallback / restore keep it in sync.

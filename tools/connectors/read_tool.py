@@ -8,7 +8,7 @@ change anything. It reads only the accounts the user agreed to have watched
 (``tools.connectors.watch``): another app, account or MCP server is refused before any call.
 
 Registered from ``tools/connectors/tool.py``. Its toolset, ``awareness_reads``, is in no bundle and not user-configurable: only the awareness
-session's wake (``awareness.wake.WAKE_TOOLSETS``) enables it, so every other session's tools are
+session's wake (``awareness.session.WAKE_TOOLSETS``) enables it, so every other session's tools are
 unchanged.
 """
 

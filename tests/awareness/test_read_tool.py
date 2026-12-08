@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from awareness.wake import WAKE_TOOLSETS
+from awareness.session import WAKE_TOOLSETS
 from tools import calls as tool_calls
 from tools.connectors import reads
 from tools.registry import discover_builtin_tools, registry

@@ -25,6 +25,9 @@ logger = logging.getLogger(__name__)
 AWARENESS_SESSION_ID = "awareness"
 AWARENESS_TITLE = "Awareness"
 SOURCE = "awareness"
+# The awareness session's only tools, on a wake and whenever any surface resumes it (its history holds
+# third-party text): past conversations, and reads of the watched accounts.
+WAKE_TOOLSETS = ["session_search", "awareness_reads"]
 AUX_TASK = "awareness"
 
 
@@ -122,3 +125,19 @@ def resolve_target(store: Any) -> Target:
     if _has_inbox_client(store):
         return Target()
     return Target(platform=_home_platform())
+
+
+def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[list[str]],
+                    disabled: Optional[list[str]]) -> tuple[Optional[list[str]], Optional[list[str]]]:
+    """``(enabled, disabled)`` for an agent about to run ``session_id``: ``WAKE_TOOLSETS`` when it is
+    the awareness session (its root, or any continuation, which carries its source), else as given.
+    The one seam every surface's agent construction passes (agent.agent_init), so opening the
+    Awareness item from the Inbox, the TUI or ``hermes -r`` never gets a full-tool turn over it."""
+    if not session_id or store is None:
+        return enabled, disabled
+    if session_id == AWARENESS_SESSION_ID:
+        return list(WAKE_TOOLSETS), None
+    row = store.sessions.get(session_id)
+    if row is not None and row.source == SOURCE:
+        return list(WAKE_TOOLSETS), None
+    return enabled, disabled

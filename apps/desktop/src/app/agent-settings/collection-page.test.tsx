@@ -15,7 +15,13 @@ import {
 } from '@/store/agent-plugins'
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
-import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
+import {
+  bulkDelta,
+  type CollectionItem,
+  MemoryCollection,
+  PluginsCollection,
+  SwitchCollection
+} from './collection-page'
 
 const { request } = vi.hoisted(() => ({
   request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
@@ -415,19 +421,22 @@ describe('PluginsCollection', () => {
   it.each([
     ['this machine', 'local', 1],
     ['another machine', 'homelab', 0]
-  ])('after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents', async (_where, connectionId, rescans) => {
-    await loadWorkbot([user('langfuse', 'Langfuse')])
-    render(
-      <MemoryRouter>
-        <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
-      </MemoryRouter>
-    )
+  ])(
+    'after an uninstall from an agent on %s, refreshes the app’s desktop halves only for this machine’s agents',
+    async (_where, connectionId, rescans) => {
+      await loadWorkbot([user('langfuse', 'Langfuse')])
+      render(
+        <MemoryRouter>
+          <PluginsCollection owner={{ connectionId, profile: 'workbot' }} />
+        </MemoryRouter>
+      )
 
-    await uninstall('Langfuse')
+      await uninstall('Langfuse')
 
-    await waitFor(() => expect(manageCall('list')).toBeDefined())
-    expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
-  })
+      await waitFor(() => expect(manageCall('list')).toBeDefined())
+      expect(discoverRuntimePlugins).toHaveBeenCalledTimes(rescans)
+    }
+  )
 
   it('still refreshes the desktop halves when the user opens another agent mid-uninstall, without repainting its list', async () => {
     await loadWorkbot([user('langfuse', 'Langfuse')])

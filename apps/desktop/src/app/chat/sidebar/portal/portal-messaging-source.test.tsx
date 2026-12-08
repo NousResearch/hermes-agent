@@ -679,6 +679,26 @@ describe('HADESK-611: consent-gated product analytics', () => {
     expect(filterPortalSessions([pluginRow, raftRow, localRow], [], {}, true).map(r => r.id)).toEqual(['loc-keep'])
   })
 
+  it('registers plugin platforms prefixed by another profile without marking the active profile eligible', () => {
+    $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+
+    expect(hasMessagingGatewayPlatform({ 'work:otherplugin': { state: 'connected' } })).toBe(false)
+    expect($sidebarMessagingEligible.get()).toBe(false)
+    expect(messagingSessionSource('otherplugin')).toBe('otherplugin')
+
+    const filtered = filterPortalSessions(
+      [
+        makeSessionInfo({ id: 'op-1', source: 'otherplugin' }),
+        makeSessionInfo({ id: 'loc-1', source: 'desktop' })
+      ],
+      [],
+      {},
+      true
+    )
+
+    expect(filtered.map(r => r.id)).toEqual(['loc-1'])
+  })
+
   it('drops messaging history eligibility once a disconnected platform has its last chat deleted even if cached platform totals remain stale', () => {
     const tg = makeSessionInfo({ id: 'tg-last', source: 'telegram', title: 'Last telegram chat' })
     $messagingSessions.set([tg])

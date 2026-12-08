@@ -261,6 +261,10 @@ export const frRedesign: RedesignOverlay = {
       }
     },
     connections: {
+      sshTunnel: {
+        description:
+          'Joindre cette machine via SSH. L’URL est celle de Hermes sur le loopback de l’hôte SSH (p. ex. http://127.0.0.1:9119). Hermes ne le démarre ni ne l’arrête jamais.'
+      },
       intro:
         'Gérez cet appareil et chaque machine exécutant Hermes qu’il peut atteindre par des connexions distantes, SSH ou Cloud.',
       stagedNote:

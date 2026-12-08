@@ -86,6 +86,11 @@ export interface ResolveOauthPartitionOptions {
    */
   pendingAuthMode?: unknown
   pendingKind?: unknown
+  /**
+   * The draft adds or keeps an SSH tunnel. A saved entry edited to gain one
+   * still reads tunnel-less here, so the draft's shape decides its jar.
+   */
+  pendingSshTunnel?: unknown
 }
 
 /**
@@ -267,6 +272,32 @@ export function oauthJarsToClearOnRemoval(
 }
 
 /**
+ * Non-primary entries own their jar; so does a tunnelled one even as primary,
+ * because every tunnel is 127.0.0.1 and Chromium jars ignore the port.
+ */
+function ownsJar(entry: unknown, id: string, primaryId: string): boolean {
+  return id !== primaryId || Boolean(entryField(entry, 'sshTunnel'))
+}
+
+function v1RemoteOwnsLegacyJar(own: unknown, ownBaseNorm: string, v1Norm: string | null): boolean {
+  return Boolean(v1Norm && ownBaseNorm === v1Norm && !entryField(own, 'sshTunnel'))
+}
+
+/**
+ * A cookie-auth remote draft signing in through a tunnel owns its jar once
+ * saved, even while the registry still holds its tunnel-less shape.
+ */
+function tunnelledDraftJar(wantedId: string, opts: ResolveOauthPartitionOptions): null | string {
+  const owns =
+    Boolean(wantedId) &&
+    opts.pendingSshTunnel === true &&
+    opts.pendingKind === 'remote' &&
+    opts.pendingAuthMode === 'oauth'
+
+  return owns ? `${CONNECTION_PARTITION_PREFIX}${sanitizePartitionComponent(wantedId)}` : null
+}
+
+/**
  * Decide the Electron session partition a cookie-authenticated request against
  * `requestUrl` must ride. See the module header for the rules.
  */
@@ -292,6 +323,12 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
   // unreadable by the saved connection AND able to evict a same-host primary's
   // cookie (the #92183 leak the per-connection jars exist to stop).
   const wantedId = typeof opts.connectionId === 'string' ? opts.connectionId.trim() : ''
+
+  const draftJar = tunnelledDraftJar(wantedId, opts)
+
+  if (draftJar) {
+    return draftJar
+  }
 
   if (wantedId) {
     const own = (registry.connections as unknown[]).find(c => entryField(c, 'id') === wantedId)
@@ -320,11 +357,11 @@ export function resolveOauthPartition(requestUrl: unknown, opts: ResolveOauthPar
     const ownBaseNorm = normalizeForMatch(entryField(own, 'url'))
 
     if (
-      wantedId !== primaryId &&
+      ownsJar(own, wantedId, primaryId) &&
       entryField(own, 'kind') === 'remote' &&
       entryField(own, 'authMode') === 'oauth' &&
       ownBaseNorm &&
-      !(v1Norm && ownBaseNorm === v1Norm)
+      !v1RemoteOwnsLegacyJar(own, ownBaseNorm, v1Norm)
     ) {
       return connectionOauthPartition(wantedId)
     }

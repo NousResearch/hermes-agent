@@ -333,7 +333,9 @@ export function BootFailureOverlay() {
       let shape = deriveProviderShape(null)
 
       try {
-        const probe = await desktop.probeConnectionConfig(config.remoteUrl)
+        const probe = config.sshTunnel
+          ? await desktop.probeConnectionConfig(config.remoteUrl, { sshTunnel: config.sshTunnel })
+          : await desktop.probeConnectionConfig(config.remoteUrl)
         shape = deriveProviderShape(probe?.providers)
       } catch {
         // Generic copy is fine.
@@ -461,7 +463,11 @@ export function BootFailureOverlay() {
         // Re-authenticating may land a different account on this gateway.
         clearAllSidebarSnapshots()
 
-        const result: DesktopOauthLoginResult | undefined = await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
+        const loginOptions = connectionConfig?.sshTunnel ? { sshTunnel: connectionConfig.sshTunnel } : undefined
+
+        const result: DesktopOauthLoginResult | undefined = loginOptions
+          ? await desktop?.oauthLoginConnectionConfig(remoteReauth.url, loginOptions)
+          : await desktop?.oauthLoginConnectionConfig(remoteReauth.url)
 
         // A Deny in the browser is the user's choice: quiet.
         if (result?.cancelled) {
@@ -505,7 +511,10 @@ export function BootFailureOverlay() {
   // into one plain sentence, raw output collapsed underneath (desktop-05).
   const failureCopy: LocalBootFailureCopy =
     connectionConfig?.mode === 'ssh'
-      ? { headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind), rawDetail: null }
+      ? {
+          headline: sshBootFailureHeadline(connectionConfig, boot.error, t.settings.gateway, boot.errorKind),
+          rawDetail: null
+        }
       : localBootFailureCopy(boot.error, t.boot.causes)
 
   const label = signInLabel(remoteReauth, {

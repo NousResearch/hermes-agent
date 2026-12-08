@@ -10,6 +10,7 @@ import type { CloudMachinesLoad } from './cloud-machines-state'
 import type { ConnectionKindMeta } from './connection-row'
 import type { EditorState } from './connections-registry'
 import { ListRow, Pill } from './primitives'
+import { SshTunnelFields } from './ssh-tunnel-fields'
 
 interface ConnectionEditorFieldsProps {
   editor: EditorState
@@ -152,6 +153,8 @@ function ConnectionEditorForm({
           urlOnly={editor.kind === 'cloud'}
         />
       )}
+
+      {urlForm && <SshTunnelFields disabled={saving} editor={editor} onChange={onEditorChange} />}
 
       {urlForm && editor.kind === 'cloud' && <CloudSignInRow remote={remote} saving={saving} />}
 

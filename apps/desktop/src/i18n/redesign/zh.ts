@@ -223,6 +223,10 @@ export const zhRedesign: RedesignOverlay = {
       }
     },
     connections: {
+      sshTunnel: {
+        description:
+          '通过 SSH 访问此机器。URL 是 Hermes 在 SSH 主机回环地址上的地址（如 http://127.0.0.1:9119）。Hermes 从不启动或停止它。'
+      },
       title: '已注册机器',
       intro: '管理本机以及通过远程、SSH 或 Hermes Cloud 连接可访问的每台运行 Hermes 的机器。',
       stagedNote: '所有机器都保持连接。智能体、对话、消息和例行任务归属于各自机器，“对话”可以同时显示全部机器。',

@@ -204,6 +204,10 @@ export const ruRedesign: RedesignOverlay = {
       }
     },
     connections: {
+      sshTunnel: {
+        description:
+          'Подключаться к этому компьютеру через SSH. URL — адрес Hermes на loopback SSH-хоста (например, http://127.0.0.1:9119). Hermes никогда не запускает и не останавливает его.'
+      },
       title: 'Зарегистрированные компьютеры',
       intro:
         'Управляйте этим устройством и всеми компьютерами с Hermes, доступными через удалённые, SSH или Cloud-соединения.',
@@ -690,7 +694,8 @@ export const ruRedesign: RedesignOverlay = {
     },
     approvalMode: {
       perProfile: 'Для каждого агента',
-      perProfileDescription: 'Режим подтверждения задаётся отдельно для каждого агента. Откройте агента, чтобы изменить его режим.'
+      perProfileDescription:
+        'Режим подтверждения задаётся отдельно для каждого агента. Откройте агента, чтобы изменить его режим.'
     },
     statusbar: {
       gateway: 'Компьютер',

@@ -658,6 +658,8 @@ _SLACK_MRKDWN_LINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.\-]*:[^>|]+)(?:\|([^>
 #: Optional label Slack adds to a mention in flat text while blocks carry the bare id
 #: (``<@U…|name>``, ``<#C…|general>``, ``<!subteam^S…|@marketing>``, ``<!here|@here>``).
 _SLACK_ENTITY_LABEL_RE = re.compile(r"<([@#!][^>|]*)\|[^>]*>")
+#: A labelled special mention (``<!subteam^S…|@handle>``, ``<!here|@here>``): Slack fills in the label.
+_SLACK_SPECIAL_LABEL_RE = re.compile(r"<![^>|]*\|[^>]*>")
 _SLACK_FENCED_CODE_RE = re.compile(r"(?<!`)\n*```[ \t]*\n?(.*?)\n?[ \t]*```\n*(?!`)", re.DOTALL)
 _SLACK_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _SLACK_DATE_RE = re.compile(r"<!date\^([^>|]*)(?:\|([^>]*))?>")
@@ -3304,8 +3306,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
     async def _humanize_user_mentions(self, text: str, chat_id: str = "", team_id: str = "") -> str:
         """``<@UID>`` → ``@DisplayName`` (opaque IDs make the agent confuse a human's mention with
-        its own). The bot's own mention is stripped before this runs."""
-        if not text or "<@" not in text:
+        its own). The bot's own mention is stripped before this runs. A special mention's label
+        (``<!subteam^S…|@handle>``, a handle the group's creator picked) stays as sent, inert."""
+        if not text or ("<@" not in text and "<!" not in text):
             return text
         token = re.compile(r"<@([A-Z0-9]+)(?:\|[^>]*)?>")  # tokens may carry a label like <@U123|alice>
         names: dict[str, str] = {}
@@ -3326,7 +3329,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             length += len(mention)
             pos = match.end()
         pieces.append(text[pos:])
-        return inert_references("".join(pieces), within=spans)
+        text = "".join(pieces)
+        spans += [m.span() for m in _SLACK_SPECIAL_LABEL_RE.finditer(text)]
+        return inert_references(text, within=spans)
 
     def _build_identity_prompt(self, team_id: str = "") -> str:
         """Ephemeral system-prompt line naming the bot's handle, injected via the per-turn

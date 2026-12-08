@@ -254,6 +254,17 @@ async def test_shared_file_uploaded_by_someone_else_is_cached_not_inlined(adapte
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("token", ["<!subteam^S0123|@diff>", "<!subteam^S0123|@staged>"])
+async def test_usergroup_handle_carries_no_live_reference(adapter, token):
+    """A user group's handle is picked by whoever created the group; Slack sends it as the token's label."""
+    from agent.context_references import parse_context_references
+
+    msg = await _delivered(adapter, _event(text=f"<@U_BOT> ping {token} please, see @file:mine.txt", attachments=[]))
+    assert "S0123" in msg.text
+    assert [r.raw for r in parse_context_references(msg.text)] == ["@file:mine.txt"]
+
+
+@pytest.mark.asyncio
 async def test_own_text_file_is_still_inlined_next_to_a_forward(adapter):
     body = b"my own notes"
     own = {"id": "F0OWN", "name": "mine.txt", "mimetype": "text/plain", "user": "U_USER",

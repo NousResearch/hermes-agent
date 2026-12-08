@@ -103,3 +103,48 @@ def test_soft_interrupt_hands_back_plain_and_keeps_the_transfer(tmp_path, kind):
         assert agent._interrupt_requested is False
     finally:
         db.close()
+
+
+def test_user_stop_during_finalizer_cleanup_schedules_no_new_prompt(tmp_path):
+    """The loop ended normally (its ``interrupted`` snapshot is False) and the Stop lands during
+    the finalizer's cleanup, before the leftover hand-back: it must still not become a new turn."""
+    db = SessionDB(tmp_path / "state.db")
+    try:
+        agent = _agent(db)
+
+        def call(_api_kwargs):
+            assert agent.steer("accepted steer") is True
+            assert agent.steer("accepted steer", ticket="transfer-1") is True
+            return _mock_response(content="finished")
+
+        agent._interruptible_api_call = call
+        with patch.object(agent, "_cleanup_task_resources", side_effect=lambda *a: agent.hard_interrupt()):
+            result = agent.run_conversation("first")
+        assert result.get("pending_steer") is None
+        assert agent._pending_steer is None
+        assert agent.withdraw_steer("transfer-1") is True
+        assert agent._interrupt_requested is False
+    finally:
+        db.close()
+
+
+def test_soft_interrupt_during_finalizer_cleanup_still_hands_back(tmp_path):
+    db = SessionDB(tmp_path / "state.db")
+    try:
+        agent = _agent(db)
+
+        def call(_api_kwargs):
+            assert agent.steer("accepted steer") is True
+            assert agent.steer("accepted steer", ticket="transfer-1") is True
+            return _mock_response(content="finished")
+
+        agent._interruptible_api_call = call
+        with patch.object(agent, "_cleanup_task_resources",
+                          side_effect=lambda *a: agent.interrupt("the user's next message")):
+            result = agent.run_conversation("first")
+        assert result.get("pending_steer") == "accepted steer"
+        assert agent._pending_steer == "accepted steer"
+        assert agent.withdraw_steer("transfer-1") is True
+        assert agent._pending_steer is None
+    finally:
+        db.close()

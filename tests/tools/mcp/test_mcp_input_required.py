@@ -1,8 +1,8 @@
 """SEP-2322 ``InputRequiredResult`` round-trips on MCP tool calls, over a real loopback 2026-07-28 server.
 
-Regression for Google Workspace MCP calls failing with ``Server returned InputRequiredResult; pass
-allow_input_required=True ...``: the server's approval form reaches the user through the existing
-elicitation surface and the call is re-sent with the answers and the server's ``request_state``.
+Regression for #166230: tool calls failed with ``Server returned InputRequiredResult; pass
+allow_input_required=True ...``. The server's approval form must reach the user through the existing
+elicitation surface and the call must be re-sent with the answers and the server's ``request_state``.
 Refs #88698.
 """
 

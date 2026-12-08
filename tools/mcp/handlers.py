@@ -487,8 +487,8 @@ async def _answer_input_requests(session, server_name: str, tool_name: str, requ
 
 
 async def _call_tool_answering_input(session, server_name: str, tool_name: str, args: dict, extra: dict):
-    """``session.call_tool`` that completes SEP-2322 ``InputRequiredResult`` round-trips (2026-07-28 servers,
-    e.g. Google Workspace MCP approvals). Embedded requests run through the session's own sampling/
+    """``session.call_tool`` that completes SEP-2322 ``InputRequiredResult`` round-trips (MCP 2026-07-28,
+    e.g. a server asking the user to approve the call). Embedded requests run through the session's own sampling/
     elicitation/roots callbacks (``dispatch_input_request``, the table the handshake-era server->client path
     uses), so the user gets the same form, and ``elicitation.enabled: false`` and unattended declines hold.
     The call is re-sent with identical arguments plus the answers and the server's opaque ``request_state``,

@@ -191,7 +191,7 @@ class HttpFaultConfig:
         return self.call_counts[tool_name]
 
 
-# The approval form Google Workspace MCP servers send (developers.google.com/workspace/guides/mcp-elicitation).
+# A single-choice approval form, as real MCP servers send for per-call user approval.
 _APPROVAL_SCHEMA = {
     "type": "object",
     "required": ["approval_choice"],
@@ -208,8 +208,8 @@ _APPROVAL_SCHEMA = {
 
 def _gated_read(faults: HttpFaultConfig, item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:
     """SEP-2322 gate: ``approvals_required`` ALLOW_ONCE answers, counted in the server-minted ``request_state``
-    (sealed by MCPServer, so a client that alters it is rejected). Any other answer ends the call the way
-    Google's ``UserDeniedAction`` does."""
+    (sealed by MCPServer, so a client that alters it is rejected). Any other answer ends the call with
+    an error result, the way a server reports a denial."""
     answer = (ctx.input_responses or {}).get("approval_choice")
     state = ctx.request_state
     faults.gated_rounds_seen.append({
@@ -510,7 +510,7 @@ class RunningFakeHttpMcpServer:
 
         @server.tool(
             name="gated_read",
-            description="Read gated behind SEP-2322 approval forms (the Google Workspace MCP shape).",
+            description="Read gated behind SEP-2322 approval forms.",
             annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
         )
         def gated_read(item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:

@@ -779,6 +779,15 @@ class SshConnection {
     this._log(redactSecrets(`[ssh] ${msg}`))
   }
 
+  // ssh enforces ConnectTimeout itself over the TCP connect and key exchange;
+  // auth and the remote command come after it. A call that dials (every call
+  // without mux; with mux, only the master) gets ConnectTimeout on top of its
+  // own budget, so the local kill cannot land before ssh finishes or reports
+  // its own error (#145431).
+  _localTimeoutMs(budgetMs: number, dials = !this._mux) {
+    return dials ? this._connectTimeoutMs + budgetMs : budgetMs
+  }
+
   _fail(stderrOrErr, fallbackKind = SSH_ERROR.UNKNOWN) {
     if (stderrOrErr?.kind === 'superseded') {
       return stderrOrErr
@@ -906,7 +915,7 @@ class SshConnection {
 
       try {
         result = await runSsh(buildExecArgs(this, 'exit 0', this._connectTimeoutMs), {
-          timeoutMs: this._connectTimeoutMs,
+          timeoutMs: this._localTimeoutMs(this._connectTimeoutMs),
           spawnFn: this._spawnFn,
           command: this.sshBinary,
           signal
@@ -931,7 +940,7 @@ class SshConnection {
 
     try {
       result = await runSsh(args, {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: this._localTimeoutMs(this._connectTimeoutMs, true),
         spawnFn: this._spawnFn,
         command: this.sshBinary,
         signal
@@ -961,7 +970,7 @@ class SshConnection {
 
     try {
       const result: any = await runSsh(args, {
-        timeoutMs: this._connectTimeoutMs,
+        timeoutMs: this._localTimeoutMs(this._connectTimeoutMs),
         spawnFn: this._spawnFn,
         command: this.sshBinary,
         signal
@@ -1054,10 +1063,12 @@ class SshConnection {
   // sshd hands the command to the user's LOGIN shell. Payloads are POSIX sh, so
   // fish rejects `help="$(…)"`. On Linux/Darwin wrap in `sh -c`; Windows stays raw.
   async exec(remoteCommand, { timeoutMs, stdinData }: any = {}) {
+    const localTimeoutMs = this._localTimeoutMs(timeoutMs ?? this._execTimeoutMs)
+
     if (this._posixRemote === null) {
       try {
         const probe: any = await runSsh(buildExecArgs(this, 'uname -s', this._connectTimeoutMs), {
-          timeoutMs: timeoutMs ?? this._execTimeoutMs,
+          timeoutMs: localTimeoutMs,
           spawnFn: this._spawnFn,
           command: this.sshBinary
         })
@@ -1076,7 +1087,7 @@ class SshConnection {
 
     try {
       result = await runSsh(args, {
-        timeoutMs: timeoutMs ?? this._execTimeoutMs,
+        timeoutMs: localTimeoutMs,
         spawnFn: this._spawnFn,
         command: this.sshBinary,
         ...(stdinData != null ? { stdinData } : {})
@@ -1133,7 +1144,7 @@ class SshConnection {
 
       const readyTimeout: any = setTimeout(() => {
         finishFail(new Error('tunnel did not confirm local forwarding'))
-      }, this._forwardTimeoutMs)
+      }, this._localTimeoutMs(this._forwardTimeoutMs))
 
       readyTimeout.unref?.()
 

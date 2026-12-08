@@ -389,7 +389,10 @@ class SshConnection:
             self._evict_stale_master()
         self._log(f"opening control master to {self.endpoint.target}:{self.endpoint.port}")
         try:
-            result = self._run(build_master_args(self.endpoint, self._connect_timeout_s), self._connect_timeout_s)
+            # ConnectTimeout bounds the TCP connect and key exchange; auth comes after it. The local
+            # kill waits a second ConnectTimeout so ssh finishes or reports its own error (#145431).
+            result = self._run(build_master_args(self.endpoint, self._connect_timeout_s),
+                               2 * self._connect_timeout_s)
         except _SshTimeout as exc:
             raise self._connect_failed(exc) from None
         if not result.ok:

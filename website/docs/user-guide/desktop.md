@@ -1025,7 +1025,7 @@ Use single quotes or no quotes so the backslashes stay literal. The key goes two
 
 ### SSH remote: the connection times out on a slow link
 
-The app gives SSH 15 seconds to connect and 15 seconds to set up its port forward. It passes the connect limit to `ssh` on the command line, so a `ConnectTimeout` in `~/.ssh/config` does not raise it. If your network needs longer (a VPN that takes a while to come up, a jump host, a lossy link) and boot keeps failing with `ssh timed out after 15000ms`, raise the limits in `config.yaml` and restart the app:
+The app gives SSH 15 seconds to connect and 15 seconds to set up its port forward. It passes the connect limit to `ssh` on the command line, so a `ConnectTimeout` in `~/.ssh/config` does not raise it. If your network needs longer (a VPN that takes a while to come up, a jump host, a lossy link) and boot keeps failing with `Connection timed out`, raise the limits in `config.yaml` and restart the app:
 
 ```yaml
 desktop:
@@ -1034,6 +1034,8 @@ desktop:
 ```
 
 Both take a whole number of seconds, up to 120. Anything else (`60s`, `1.5`, `0`) is ignored and the app logs `desktop.ssh_connect_timeout was ignored` at startup. The keys go two spaces under `desktop:`, like the launch keys above.
+
+The SSH client in Windows 10 and older Windows 11 builds (`ssh -V` prints `OpenSSH_for_Windows_8.1p1`) waits out the whole connect limit on every connection, even when the host answers at once, and then needs about one more second. Windows has no SSH connection sharing, so the app opens about 20 connections to bring up a remote. At the default limit that adds up to about 330 seconds (estimated, not measured), which is longer than the app waits for a boot (180 seconds) or a source switch (135 seconds), so the connection still fails. On a fast link, set `ssh_connect_timeout: 5` to bring it to about 130 seconds.
 
 ### "The host key has CHANGED since you last connected" (SSH remote)
 

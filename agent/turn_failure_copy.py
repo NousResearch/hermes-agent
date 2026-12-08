@@ -243,7 +243,6 @@ _NONRETRYABLE_COPY: dict[str, str] = {
 _NONRETRYABLE_DEFAULT_COPY = "explainer.failure.nonretryable.default"
 _AUTH_COPY: dict[str, str] = {"oauth": "explainer.failure.auth_oauth", "api_key": "explainer.failure.auth_api_key"}
 
-DATA_POLICY_FREE_MODEL_COPY = "This chat holds a result from a connected app, and Hermes only sends that to models that do not train on your data. Free models like '{model}' may train on what they receive, so no free model can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat with /new."
 
 
 def is_free_model(model: Any) -> bool:

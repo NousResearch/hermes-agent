@@ -547,6 +547,7 @@ def test_abnormal_exit_names_the_store_behind_the_agents_writer_handle(tmp_path)
         _last_persistence_error_cause="corrupt", _turn_completion_explainer_enabled=lambda: True,
         _format_turn_completion_explanation=MagicMock(return_value="EXPLAINED"),
     )
-    assert _explain_abnormal_exit(agent, "", "session_persistence_failed", False, MagicMock()) == "EXPLAINED"
+    response, explanation = _explain_abnormal_exit(agent, "", "session_persistence_failed", False, MagicMock())
+    assert response == "EXPLAINED" and explanation == ("EXPLAINED", "EXPLAINED")
     assert agent._format_turn_completion_explanation.call_args.kwargs["db_path"] == store_location(scope)
     assert agent._session_db.method_calls == []

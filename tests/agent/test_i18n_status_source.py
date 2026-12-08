@@ -49,5 +49,5 @@ def test_failure_storage_keeps_source_english_while_the_reply_uses_the_overlay(e
     fields = {"provider": "nous", "model": "free-model", "summary": "policy"}
     stored = nonretryable_copy(verdict, **fields)
     shown = nonretryable_copy(verdict, lang=None, **fields)
-    assert "Custom" not in stored and "/compress" in stored
+    assert "Custom" not in stored and "/model" in stored and "/compress" not in stored
     assert shown.startswith("Custom privacy free-model ")

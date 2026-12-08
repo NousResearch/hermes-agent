@@ -142,3 +142,31 @@ def test_a_retried_create_reuses_its_key_and_waits_for_the_dashboard(portal, mon
     assert [c["body"] for c in portal.creates] == [{"name": "vps"}, {"name": "vps"}]
     assert portal.creates[0]["key"] and portal.creates[0]["key"] == portal.creates[1]["key"]
     assert len(relisted) == 1  # saved for Desktop, and listed so its pass can be minted
+
+
+def test_the_backup_a_transfer_sends_carries_every_job_paused(tmp_path, monkeypatch):
+    """A cloud agent older than the restore's own ``--routines-paused`` restores jobs as they are,
+    so the archive itself must never carry a runnable copy; this machine keeps running its own."""
+    import zipfile
+
+    from cron import jobs as cron_jobs
+    from hermes_cli.cloud_agents import transfer
+
+    home = tmp_path / ".hermes"
+    (home / "profiles" / "work").mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    (home / "config.yaml").write_text("model: {}\n")
+    for store in (home, home / "profiles" / "work"):
+        with cron_jobs.use_cron_store(store):
+            cron_jobs.create_job("say hi", "every 1h", name=f"hourly-{store.name}")
+
+    archive, paused = transfer.back_up(lambda _line: None)
+
+    assert paused == 2
+    with zipfile.ZipFile(archive) as zf:
+        for member in ("cron/jobs.json", "profiles/work/cron/jobs.json"):
+            (job,) = json.loads(zf.read(member))["jobs"]
+            assert job["enabled"] is False and job["state"] == "paused"
+    for store in (home, home / "profiles" / "work"):
+        with cron_jobs.use_cron_store(store):
+            assert [j["state"] for j in cron_jobs.list_jobs(include_disabled=True)] == ["scheduled"]

@@ -463,7 +463,7 @@ test("rejects a missing absolute same-origin asset URL", (t) => {
   const { appDir, outDir } = buildExport(t);
   const page = path.join(outDir, "index.html");
   writeFileSync(page, readFileSync(page, "utf8").replace(
-    "/docs/_next/static/app.js", "https://hermes-agent.nousresearch.com/docs/missing.js"));
+    "/docs/_next/static/app.js", "https://hermesagent.com/docs/missing.js"));
   const result = runValidator(appDir);
   assert.notEqual(result.status, 0);
   assert.ok(result.stderr.includes("missing.js"), result.stderr);

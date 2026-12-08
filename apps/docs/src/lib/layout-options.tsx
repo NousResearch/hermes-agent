@@ -12,7 +12,7 @@ export function layoutOptions(locale: Locale): BaseLayoutProps {
       { text: 'Docs', url: localizedHref('/', locale) },
       { text: 'Skills', url: MARKETPLACE_URL.skills, external: true },
       { text: 'Plugins', url: MARKETPLACE_URL.plugins, external: true },
-      { text: 'Download', url: 'https://hermes-agent.nousresearch.com/', external: true },
+      { text: 'Download', url: 'https://hermesagent.com/', external: true },
       { text: 'Discord', url: 'https://discord.gg/NousResearch', external: true },
     ],
     themeSwitch: { enabled: true },

@@ -104,7 +104,7 @@ XAI_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 3600
 QWEN_OAUTH_CLIENT_ID = "f0304373b74a44d2b584a3fb70ca9e56"
 QWEN_OAUTH_TOKEN_URL = "https://chat.qwen.ai/api/v1/oauth2/token"
 QWEN_ACCESS_TOKEN_REFRESH_SKEW_SECONDS = 120
-# Qwen Plus subscription — the login the current Qwen Code CLI writes (#156945). Its
+# Qwen Plus/Pro subscription — the login the current Qwen Code CLI writes (#156945). Its
 # QwenSubscriptionOAuthClient speaks to auth.qwen.ai/api/oauth/* (device code + refresh),
 # and inference is served at api.qwen.ai/compatible-mode/v1 with the same Bearer token.
 QWEN_SUBSCRIPTION_AUTH_BASE_URL = "https://auth.qwen.ai"

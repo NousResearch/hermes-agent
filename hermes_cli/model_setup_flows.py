@@ -432,12 +432,12 @@ def _model_flow_qwen_oauth(_config, current_model="", *, args=None):
     the retired ``oauth_creds.json`` portal credentials.
     """
     from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
-    _say(QWEN_OAUTH_DISCONTINUED, "Using the Qwen CLI login (Qwen Plus subscription).")
+    _say(QWEN_OAUTH_DISCONTINUED, "Using the Qwen CLI login (Qwen Plus/Pro subscription).")
     return _model_flow_qwen_subscription(_config, current_model, args=args)
 
 
 def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
-    """Qwen Plus subscription provider: reuse the Qwen CLI login (or sign in), then pick model."""
+    """Qwen Plus/Pro subscription provider: reuse the Qwen CLI login (or sign in), then pick model."""
     from hermes_cli.auth import (
         AuthError, get_qwen_subscription_auth_status, resolve_qwen_subscription_runtime_credentials,
         _prompt_model_selection, _login_qwen_subscription, qwen_subscription_cached_models,
@@ -453,7 +453,7 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     try:
         creds = resolve_qwen_subscription_runtime_credentials(refresh_if_expiring=True)
     except AuthError as exc:
-        _say("Qwen Plus subscription credentials unavailable.", f"Error: {exc}")
+        _say("Qwen Plus/Pro subscription credentials unavailable.", f"Error: {exc}")
         _note_setup_failure("auth")
         return
 
@@ -470,7 +470,7 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     selected = _prompt_model_selection(models, current_model=default, confirm_provider="qwen-subscription",
                                        confirm_base_url=creds["base_url"])
     _activate_provider_model(selected, "qwen-subscription", creds["base_url"],
-                             f"Default model set to: {selected} (via Qwen Plus subscription)")
+                             f"Default model set to: {selected} (via Qwen Plus/Pro subscription)")
 
 
 def _model_flow_minimax_oauth(config, current_model="", args=None):

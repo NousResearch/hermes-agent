@@ -85,7 +85,7 @@ _OAUTH_BLOCKS = (
         ("Error:", "error", None, False))),
     ("xAI OAuth", "get_xai_oauth_auth_status", "hermes auth add xai-oauth", _FILE_REFRESH_ROWS))
 
-# No-arg getters the status snapshot calls. Qwen Plus defaults to refresh=True (fetched
+# No-arg getters the status snapshot calls. Qwen Plus/Pro defaults to refresh=True (fetched
 # explicitly with refresh=False below) and xAI is guarded separately, so neither is here.
 # The legacy Qwen getter refresh-validates (pre-existing behavior); Codex and MiniMax are
 # read-only. Name-based, not positional: inserting a block must not drop another from the snapshot.
@@ -123,7 +123,7 @@ def _render_auth_providers(ctx):
     _status._section("Auth Providers")
     from hermes_cli import auth
     try:
-        # Read-only display: the Qwen Plus block is fetched refresh-free below; the no-arg
+        # Read-only display: the Qwen Plus/Pro block is fetched refresh-free below; the no-arg
         # getters are called as-is (the legacy Qwen getter refresh-validates, pre-existing).
         nous_status = auth.get_nous_auth_status_local()
         statuses = {getter: getattr(auth, getter)() for getter in _STATUS_NOARG_GETTERS}

@@ -1008,7 +1008,7 @@ _OAUTH_RUNTIME_PROVIDERS: dict[str, _OAuthRuntimeSpec] = {
     "qwen-oauth": _OAuthRuntimeSpec(lambda: resolve_qwen_runtime_credentials(), "chat_completions", "qwen-cli",
                                     "expires_at_ms", "Qwen OAuth credentials failed"),
     "qwen-subscription": _OAuthRuntimeSpec(lambda: resolve_qwen_subscription_runtime_credentials(), "chat_completions",
-                                           "qwen-cli-subscription", "expires_at_ms", "Qwen Plus subscription credentials failed"),
+                                           "qwen-cli-subscription", "expires_at_ms", "Qwen Plus/Pro subscription credentials failed"),
 }
 
 

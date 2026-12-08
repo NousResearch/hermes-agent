@@ -150,7 +150,7 @@ def _session_row(session, entry=None) -> dict[str, Any]:
     if entry is not None:
         row.update(last_active=entry.last_active, preview=entry.preview)
         row.update({"_lineage_root_id": entry.lineage_root_id} if entry.lineage_root_id is not None else {})
-    return row
+    return row | {key: getattr(session, key) for key in ("session_key", "chat_id", "chat_type", "thread_id")}
 
 
 async def _call_verifier(verifier, *args, **kwargs):
@@ -2437,8 +2437,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _session_response(session: dict[str, Any]) -> dict[str, Any]:
         """Return a stable, client-safe session representation."""
-        safe_keys = (
-            "id", "source", "user_id", "model", "title", "started_at", "ended_at", "end_reason",
+        safe_keys = ("id", "source", "user_id", "session_key", "chat_id", "chat_type",
+            "thread_id", "model", "title", "started_at", "ended_at", "end_reason",
             "message_count", "tool_call_count", "input_tokens", "output_tokens",
             "cache_read_tokens", "cache_write_tokens", "reasoning_tokens", "estimated_cost_usd",
             "actual_cost_usd", "api_call_count", "parent_session_id", "last_active", "preview",

@@ -355,7 +355,7 @@ def _build_job_prompt(
             logger.warning("Cron job '%s': pre-run script failed: %s", job.get("id"), script_output)
             heading, intro, body = (
                 "Script Error", "The data-collection script failed. Report this to the user; its "
-                                "full output is in the Hermes log on this machine (`hermes logs`).",
+                                "full output is in the Hermes log on this machine (`hermes logs errors`).",
                 script_failure_summary(script_output))
         prompt = _prepend_context_block(prompt, heading, intro, body)
         has_injected_data = True

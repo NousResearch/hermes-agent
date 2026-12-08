@@ -1,3 +1,4 @@
+import { clipUnits } from '@hermes/shared/text-clip'
 import { atom } from 'nanostores'
 
 import { translateNow } from '@/i18n'
@@ -184,7 +185,7 @@ function withSessionLabel(namedKey: string, runtimeSessionId: string): string {
   const row = ownerLookupSessionRows().find(session => sessionMatchesStoredId(session, storedId))
   const name = row?.title?.trim() || row?.preview?.trim() || shortSessionId(storedId)
 
-  return translateNow(namedKey, name.length > 80 ? `${name.slice(0, 80).trimEnd()}…` : name)
+  return translateNow(namedKey, name.length > 80 ? `${clipUnits(name, 80).trimEnd()}…` : name)
 }
 
 export interface NativeNotificationAction {

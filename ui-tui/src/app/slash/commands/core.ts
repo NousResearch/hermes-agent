@@ -10,6 +10,7 @@ import type {
   SessionUndoResponse,
   SlashExecResponse
 } from '@hermes/shared/gateway-types'
+import { clipUnits } from '@hermes/shared/text-clip'
 
 import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.js'
 import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
@@ -560,7 +561,7 @@ export const coreCommands: SlashCommand[] = [
               )
             : t('slashCmd.core.history.empty'))
 
-        const clipped = body.length > preview ? `${body.slice(0, preview).trimEnd()}…` : body
+        const clipped = body.length > preview ? `${clipUnits(body, preview).trimEnd()}…` : body
 
         return `[${tag}]\n${clipped}`
       })

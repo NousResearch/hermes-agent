@@ -337,10 +337,29 @@ def settle_configured_client_evidence(storage: Any, client_id: str | None, adver
                 if isinstance(storage, HermesTokenStorage) and client_id else None)
     if not recorded:
         return None
-    target = urlsplit(advertised or "")
-    host_root = target.path in ("", "/") and urlsplit(recorded)[:2] == target[:2]
-    names = advertised and _metadata_names_server(SimpleNamespace(issuer=recorded), advertised)
-    return advertised if advertised and (host_root or names) else recorded
+    return advertised if advertised and _issuer_names_server(recorded, advertised) else recorded
+
+
+def _issuer_names_server(issuer: str, advertised: str) -> bool:
+    """Whether metadata issuer *issuer* belongs to the server the SDK knows as *advertised*: a shape the
+    sign-in flow accepts (``_metadata_names_server``), or *advertised* is the bare origin of the host
+    *issuer* lives on (a server without PRM may publish a path-scoped issuer; that host serves both)."""
+    target = urlsplit(advertised)
+    host_root = target.path in ("", "/") and urlsplit(issuer)[:2] == target[:2]
+    return host_root or _metadata_names_server(SimpleNamespace(issuer=issuer), advertised)
+
+
+def configured_secret_belongs_at(storage: HermesTokenStorage, client_id: str, issuer: str) -> bool:
+    """Whether the configured client may authenticate at the authorization server whose metadata names
+    *issuer*: the server it is bound to, else the one its pre-binding evidence names, else any (nothing
+    ties it to a server yet). Every token request carrying the configured secret is checked against this,
+    whatever client record or tokens it was built from."""
+    from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+    bound = storage.configured_client_issuer(client_id)
+    if bound:
+        return _issuer_names_server(issuer, bound)
+    evidence = storage.configured_client_evidence(client_id)
+    return not evidence or issuers_match(evidence, issuer) or _issuer_names_server(evidence, issuer)
 
 
 def configured_client_owner_elsewhere(storage: HermesTokenStorage, client_id: str, issuer: str) -> str | None:
@@ -508,6 +527,44 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 self._log_nonfatal("pre-flight metadata discovery", exc)
             else:
                 enforce_refresh_token_issuer(self.context)
+        self._hermes_drop_refresh_elsewhere()
+
+    def _hermes_configured_secret_target(self) -> str | None:
+        """The issuer a token request built now would present the configured secret to, or None when the
+        live record does not carry that secret. Without metadata the SDK falls back to the resource
+        origin's ``/token``."""
+        storage, client_id, secret = (self._hermes_storage(), self._hermes_configured_client_id,
+                                      self._hermes_configured_client_secret)
+        info = self.context.client_info
+        if not (storage is not None and client_id and secret and info is not None
+                and info.client_id == client_id and info.client_secret == secret):
+            return None
+        meta = self.context.oauth_metadata
+        return str(meta.issuer) if meta is not None else self.context.get_authorization_base_url(self.context.server_url)
+
+    def _hermes_presents_configured_secret_elsewhere(self) -> bool:
+        target = self._hermes_configured_secret_target()
+        storage = self._hermes_storage()
+        return bool(target and storage is not None
+                    and not configured_secret_belongs_at(storage, self._hermes_configured_client_id, target))
+
+    def _hermes_drop_refresh_elsewhere(self) -> None:
+        """Drop a loaded refresh token the configured client would redeem at a server it does not belong
+        to: the tokens and the client record on disk come from separate writes, so a build between a
+        registration elsewhere and that server's token write pairs the configured record with tokens it
+        never minted. The provider signs in again instead, where the sign-in checks hold. A refresh
+        targets the metadata loaded here, so checking at load covers it; ``_prepare_token_request``
+        refuses any other token request that would carry the secret elsewhere."""
+        tokens = self.context.current_tokens
+        if tokens is None or not tokens.refresh_token or not self._hermes_presents_configured_secret_elsewhere():
+            return
+        logger.warning("MCP OAuth '%s': stored refresh token belongs to %s, not the server the configured OAuth "
+                       "client is tied to; dropping it rather than sending the client secret there",
+                       self._hermes_server_name, self._hermes_configured_secret_target())
+        storage = self._hermes_storage()
+        if storage is not None:
+            storage.strip_refresh_token()
+        tokens.refresh_token = None
 
     def _expected_issuer(self) -> str:
         """Settle a pending configured-client binding (a sign-in from before bindings existed) against
@@ -750,6 +807,15 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         return sent
 
     def _prepare_token_request(self, request):
+        if self._hermes_presents_configured_secret_elsewhere():
+            from mcp.client.auth.exceptions import OAuthFlowError  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+            raise OAuthFlowError(
+                f"Refusing to send the configured OAuth client secret to {self._hermes_configured_secret_target()}: "
+                f"the client is tied to another authorization server. Re-authorize with: hermes mcp login "
+                f"{self._hermes_server_name}")
+        return self._hermes_stamp_token_request(request)
+
+    def _hermes_stamp_token_request(self, request):
         """Stamp a token/refresh request's User-Agent: the configured ``oauth.user_agent`` when set,
         else the shared ``Hermes-Agent/<version>`` default. These requests are built by hand — the
         SDK's ``_exchange_token_authorization_code``/``_refresh_token`` and ``tools.mcp.auth.flows``

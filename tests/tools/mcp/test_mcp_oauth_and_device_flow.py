@@ -279,6 +279,7 @@ class _MovingAuthServer:
         self.configured_secret: str | None = self.SECRET  # None: a public configured client
         self.refresh_tokens = False  # token responses carry a refresh token
         self.token_posts: list[tuple[str, str, bool]] = []
+        self.grants: list[str] = []  # grant_type of each /token POST, in order
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
                                HTTPError=httpx2.HTTPError, Request=httpx2.Request,
                                TimeoutException=httpx2.TimeoutException)
@@ -295,7 +296,7 @@ class _MovingAuthServer:
                 return response(404)
             return response(200, json={"resource": self.MCP_URL, "authorization_servers": [self.current]})
         if url.path == "/mcp":
-            if request.headers.get("authorization") == f"Bearer at-{self.current or origin}":
+            if request.headers.get("authorization") == f"Bearer at-{(self.current or origin).rstrip('/')}":
                 return response(200, json={"ok": True})
             prm = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
             return response(401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{prm}"'})
@@ -314,6 +315,7 @@ class _MovingAuthServer:
             return response(201, json={**json.loads(request.content), "client_id": self.registered_client_id or f"dcr-{url.netloc}",
                                        "token_endpoint_auth_method": "none"})
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
+        self.grants.append(form.get("grant_type", ""))
         self.token_posts.append((server, form.get("client_id", ""), self.SECRET in (
             form.get("client_secret"), *self._basic_secret(request.headers.get("authorization", "")))))
         if endpoint == "device":
@@ -663,6 +665,57 @@ def test_configured_client_device_login_after_a_move_survives_the_login_probe(he
     held._initialized = False
     srv.connect(held)
     assert srv.secret_posts_outside(as1) == []
+
+
+def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(hermes_home, monkeypatch) -> None:
+    """A refresh authenticates with whatever client record is on disk and whatever server its tokens
+    name. `hermes mcp login` at an AS2 that hands its registration the configured client_id writes that
+    registration first and AS2's tokens only after the browser sign-in; a provider built in between
+    rewrites the record as the configured client. AS2's refresh token must not then carry the configured
+    secret to AS2. Refreshes at the configured client's own server, in every issuer shape, still do."""
+    as1, as2, origin = "https://as1.example.com", "https://as2.example.com", "https://mcp.example.com"
+    for name, before_the_fix in (("race_bound", False), ("race_before_the_fix", True)):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.refresh_tokens = True
+        srv.connect()
+        if before_the_fix:
+            srv.forget_binding_as_before_the_fix()
+        srv.current, srv.registered_client_id = as2, "configured"
+        srv.login_wipe()
+        srv.connect()  # `hermes mcp login`: the echoed registration at AS2, then AS2's tokens
+        tokens = HermesTokenStorage(name)._tokens_path()
+        as2_tokens = tokens.read_text()
+        held = srv.provider()  # built between the registration write and the token write
+        tokens.write_text(as2_tokens)
+        srv.expire_tokens()
+        srv.connect(held)
+        srv.expire_tokens()
+        srv.connect()  # a later build: the login's own probe, a restart
+        assert srv.secret_posts_outside(as1) == [], name
+
+    # (name, PRM-advertised server or None, metadata issuer suffix, metadata issued by the origin, flow).
+    # A path-scoped issuer on a server without PRM is a device-flow shape: the browser flow refuses it.
+    # Each signs in bound, or as before bindings existed: evidence from the tokens' recorded issuer
+    # (stored without a trailing slash), or from the saved metadata when the tokens recorded none.
+    for name, current, issuer_path, by_origin, flow in (
+            ("refresh_plain", as1, "", False, "browser"), ("refresh_root_slash", f"{origin}/", "", False, "browser"),
+            ("refresh_no_prm", None, "", False, "browser"), ("refresh_device_no_prm_root_slash_issuer", None, "/", False, "device"),
+            ("refresh_origin_issued_tenant", f"{as1}/tenant", "", True, "browser"),
+            ("refresh_device", as1, "", False, "device"), ("refresh_device_no_prm_path_issuer", None, "/oauth", False, "device")):
+        for state in ("bound", "evidence_from_tokens", "evidence_from_metadata"):
+            srv = _MovingAuthServer(hermes_home, monkeypatch, name=f"{name}_{state}")
+            srv.refresh_tokens, srv.current, srv.issuer_path, srv.issued_by_origin = True, current, issuer_path, by_origin
+            srv.device_login() if flow == "device" else srv.connect()
+            if state == "evidence_from_tokens":
+                HermesTokenStorage(srv.name)._client_binding_path().unlink()
+            elif state == "evidence_from_metadata":
+                srv.forget_binding_as_before_the_fix()
+            if state != "bound":
+                srv.provider(flow=flow)  # a build records the evidence a later check reads
+            server = srv.token_posts[-1][0]
+            srv.expire_tokens()
+            srv.connect(srv.provider(flow=flow))
+            assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), (name, state)
 
 
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:

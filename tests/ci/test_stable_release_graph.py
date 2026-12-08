@@ -815,7 +815,11 @@ def test_cdn_purge_follows_every_r2_writer_and_never_reddens_the_release():
     assert {"CDN77_API_TOKEN", "CDN77_CDN_ID", "CLOUDFLARE_R2_ACCOUNT_ID", "CLOUDFLARE_R2_ACCESS_KEY_ID",
             "CLOUDFLARE_R2_SECRET_ACCESS_KEY", "CLOUDFLARE_R2_BUCKET", "CLOUDFLARE_R2_PUBLIC_URL",
             "GH_TOKEN"} <= set(env)
-    assert any("-m scripts.releases.cdn77 purge" in step.get("run", "") for step in purge["steps"])
+    steps = [step for step in purge["steps"] if "-m scripts.releases.cdn77 purge" in step.get("run", "")]
+    assert len(steps) == 1
+    # The job still LISTS as failed under job-level continue-on-error alone, and the waived
+    # release check and the canary red tracker read that listing.
+    assert str(steps[0].get("continue-on-error")).lower() == "true"
 
 
 def test_reconciler_purges_after_a_failed_sequencer_pass_but_not_one_that_never_ran():

@@ -1009,6 +1009,12 @@ jobs:
         with:
           cache-python: false
       - name: Purge the CDN77 cache of every R2 object this run wrote
+        # Step-level, so a failed purge leaves the JOB green: job-level continue-on-error only
+        # spares the run's conclusion, while the job still lists as `failure`, which the
+        # waived-release check (waiver.waived_green: a red job outside every test caller keeps
+        # the run red) and the canary red tracker both read. The job-level flag below still
+        # covers a setup-step failure.
+        continue-on-error: true
         # created_at is the run's, not the attempt's: a rerun of failed jobs still purges what an
         # earlier attempt published before it failed.
         run: |

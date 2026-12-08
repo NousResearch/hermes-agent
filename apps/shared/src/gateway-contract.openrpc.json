@@ -11052,6 +11052,18 @@
             "default": null,
             "title": "Yolo"
           },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Mode"
+          },
           "api_mode": {
             "anyOf": [
               {
@@ -11995,6 +12007,18 @@
             ],
             "default": null,
             "title": "Yolo"
+          },
+          "approval_mode": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Approval Mode"
           },
           "api_mode": {
             "anyOf": [

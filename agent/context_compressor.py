@@ -3818,7 +3818,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             _transient_cooldown = _next_timeout_cooldown(self, "_consecutive_truncation_failures")
         else:
             _transient_cooldown = 30 if (kind.json_decode or kind.streaming_closed or kind.empty_content) else 60
-        err_text = _short_error_text(e)
+        err_text = ("data_policy_denied: " if verdict.reason is FailoverReason.data_policy_denied else "") + _short_error_text(e)
         self._record_compression_failure_cooldown(_transient_cooldown, err_text)
         self._last_summary_error = err_text
         # Terminal network/empty-content failure after any fallback: flag so compress() ABORTS

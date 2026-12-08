@@ -1172,6 +1172,7 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
   },
   use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
   open_billing: ({ className, copy, surface }) => (
     <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
   ),

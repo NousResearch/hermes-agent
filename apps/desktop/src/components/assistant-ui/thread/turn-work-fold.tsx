@@ -23,9 +23,10 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
 /** One message of a response, as the fold needs it. */
 export interface TurnWorkRow {
   id: string
-  /** Index of the message's last reasoning or tool-call part; -1 when it holds none. */
+  /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
   lastWorkIndex: number
-  /** Tool calls that draw a row (silent tools such as `todo` render nothing). */
+  /** Tool calls the fold hides: silent tools such as `todo` draw no row, and an image or a consent
+   *  card stays outside the fold, so neither is work it can fold away. */
   tools: number
   /** A call acted on the user's computer: the folded line says so, like the row it hides. */
   userDevice: boolean
@@ -116,11 +117,15 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   const ends: number[] = []
 
   parts.forEach((part, index) => {
-    if (part.type === 'reasoning' || part.type === 'tool-call') {
+    // A silent call (a `todo` update) draws no row, so it is not where the work
+    // ends: an answer written beside it is still the answer and stays out of the fold.
+    const drawnCall = part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')
+
+    if (part.type === 'reasoning' || drawnCall) {
       lastWorkIndex = index
     }
 
-    if (part.type === 'tool-call' && !isSilentTool(part.toolName ?? '')) {
+    if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
       tools += 1
       userDevice ||= ranOnUserDevice(part.args)
     }

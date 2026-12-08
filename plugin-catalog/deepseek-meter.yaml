@@ -1,6 +1,6 @@
 name: deepseek-meter
 repo: https://github.com/samieshmil-blip/hermes-deepseek-meter
-sha: c8d02384ffadece260358efbf1990e9cb8606730
+sha: 62b1c2854c569ea750747839c9414e1a5079543e
 description: >-
   DeepSeek account meter for the Hermes status bar: the live account balance
   from the DeepSeek API, the focused chat's context-window load with a bar, and
@@ -33,6 +33,6 @@ capabilities:
   provides_middleware: []
   requires_env: [DEEPSEEK_API_KEY]
 screenshots:
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/c8d02384ffadece260358efbf1990e9cb8606730/docs/hero.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/c8d02384ffadece260358efbf1990e9cb8606730/docs/locales.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/62b1c2854c569ea750747839c9414e1a5079543e/docs/hero.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/62b1c2854c569ea750747839c9414e1a5079543e/docs/locales.png
 requires_hermes: ">=0.23.0"

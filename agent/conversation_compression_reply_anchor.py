@@ -15,14 +15,52 @@ from session_rules.turns import (
     _strip_context_summary_handoff_message,
     coalesce_tool_call_id,
     is_compaction_summary_message,
+    tool_call_id_variants,
+    tool_result_id_variants,
 )
 from agent.model_metadata import estimate_messages_tokens_rough
 
 logger = logging.getLogger(__name__)
 
 
+def _durable_row_id(message: Any) -> Optional[int]:
+    rid = message.get("_row_id") if isinstance(message, dict) else None
+    return rid if isinstance(rid, int) and not isinstance(rid, bool) else None
+
+
 def _row_ids(message: dict) -> frozenset:
     return _tool_call_ids(message) | frozenset(filter(None, (_tool_result_id(message),)))
+
+
+def _latest_reply_region(
+    original_messages: list, compressed: list, span_end: int, *, reused_ids: frozenset,
+) -> tuple[int, int]:
+    """Bounds ``[start, end)`` in ``compressed`` where surviving rows of the latest reply may sit."""
+    followers = original_messages[span_end + 1:]
+    summary_floor = 0
+    if not any(isinstance(f, dict) and is_compaction_summary_message(f) for f in followers):
+        for pos in range(len(compressed) - 1, -1, -1):
+            msg = compressed[pos]
+            if (
+                isinstance(msg, dict)
+                and is_compaction_summary_message(msg)
+                and _strip_context_summary_handoff_message(msg) is None
+            ):
+                summary_floor = pos + 1
+                break
+    tail_end = _reply_insertion_index(followers, compressed, reused_ids=reused_ids, min_pos=summary_floor)
+    region_end = len(compressed) if tail_end is None else tail_end
+    region_start = summary_floor
+    for pos in range(region_end - 1, summary_floor - 1, -1):
+        msg = compressed[pos]
+        if (
+            not isinstance(msg, dict)
+            or msg.get("role") not in ("assistant", "tool")
+            or _strip_context_summary_handoff_message(msg) is None
+        ):
+            region_start = pos + 1
+            break
+    return region_start, region_end
 
 
 def _reply_turn_start_index(
@@ -61,6 +99,9 @@ def _row_matches_original(candidate: Any, orig_row: dict, *, reused_ids: frozens
     unwrapped = _strip_context_summary_handoff_message(candidate)
     if unwrapped is None:
         return False
+    cand_rid, orig_rid = _durable_row_id(candidate), _durable_row_id(orig_row)
+    if cand_rid is not None and orig_rid is not None:
+        return cand_rid == orig_rid
     if orig_role == "assistant":
         cand_ids, orig_ids = _tool_call_ids(unwrapped), _tool_call_ids(orig_row)
         if bool(cand_ids) != bool(orig_ids):
@@ -81,23 +122,24 @@ def _is_valid_reply_slice(rows: list[dict]) -> bool:
     """True when ``rows`` starts on assistant, keeps strict assistant alternation, and closes every tool group."""
     if not rows or rows[0].get("role") != "assistant":
         return False
-    pending_ids: set[str] = set()
+    pending_calls: list[frozenset[str]] = []
     prev_role: Optional[str] = None
     for row in rows:
         role = row.get("role")
         if role == "assistant":
-            if pending_ids or prev_role == "assistant":
+            if pending_calls or prev_role == "assistant":
                 return False
-            pending_ids = set(_tool_call_ids(row))
+            pending_calls = [tool_call_id_variants(tc) for tc in (row.get("tool_calls") or ())]
         elif role == "tool":
-            tid = _tool_result_id(row)
-            if not tid or tid not in pending_ids:
+            result_ids = tool_result_id_variants(row.get("tool_call_id"))
+            match = next((i for i, call_ids in enumerate(pending_calls) if call_ids & result_ids), None)
+            if match is None:
                 return False
-            pending_ids.discard(tid)
+            pending_calls.pop(match)
         else:
             return False
         prev_role = role
-    return not pending_ids
+    return not pending_calls
 
 
 def _slot_allows_slice(compressed: list, index: int, anchors: list[dict]) -> bool:
@@ -132,13 +174,13 @@ def _log_skip_reason(reason: Optional[str], session_id: Optional[str]) -> None:
 
 def _insert_missing_reply_slice(
     original_messages: list, compressed: list, start: int, end: int, *,
-    reused_ids: frozenset, rough_in: int, session_id: Optional[str],
+    reused_ids: frozenset, rough_in: int, session_id: Optional[str], min_pos: int = 0,
 ) -> list[dict]:
     """Reinsert the earliest valid, shrink-safe suffix of ``original_messages[start:end]``."""
     from agent.context_compressor import _DB_PERSISTED_MARKER, _fresh_compaction_message_copy
     from agent.conversation_compression import _message_text
 
-    index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids)
+    index = _reply_insertion_index(original_messages[end:], compressed, reused_ids=reused_ids, min_pos=min_pos)
     if index is None:
         _log_skip_reason("reused_ids", session_id)
         return []
@@ -210,8 +252,12 @@ def _ensure_compressed_keeps_last_assistant_reply(
         original_messages, span_end, is_compaction_summary_message, is_real_user=_is_real_user_message,
     )
     reused_ids = _reused_tool_call_ids(original_messages)
+    region_start, region_end = _latest_reply_region(
+        original_messages, compressed, span_end, reused_ids=reused_ids,
+    )
+    reply_region = compressed[region_start:region_end]
     present = [
-        any(_row_matches_original(m, original_messages[i], reused_ids=reused_ids) for m in compressed)
+        any(_row_matches_original(m, original_messages[i], reused_ids=reused_ids) for m in reply_region)
         for i in range(span_start, span_end + 1)
     ]
     missing_runs: list[tuple[int, int]] = []
@@ -239,7 +285,7 @@ def _ensure_compressed_keeps_last_assistant_reply(
     for run_start, run_end in reversed(missing_runs):
         added = _insert_missing_reply_slice(
             original_messages, compressed, run_start, run_end,
-            reused_ids=reused_ids, rough_in=rough_in, session_id=session_id,
+            reused_ids=reused_ids, rough_in=rough_in, session_id=session_id, min_pos=region_start,
         )
         if added:
             reinserted = [*added, *reinserted]
@@ -334,7 +380,9 @@ def _reused_tool_call_ids(messages: list) -> frozenset:
     return frozenset(call_id for call_id, count in seen.items() if count > 1)
 
 
-def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: frozenset = frozenset()) -> Optional[int]:
+def _reply_insertion_index(
+    followers: list, compressed: list, *, reused_ids: frozenset = frozenset(), min_pos: int = 0,
+) -> Optional[int]:
     """Chronologically correct slot for the dropped reply inside ``compressed``.
 
     ``followers`` are the ORIGINAL rows after the reply (the next user turn, its
@@ -364,15 +412,29 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
     ambiguous = False
     for follower in followers:
         follower_role, follower_text = follower.get("role"), _message_text(follower).strip()
+        follower_rid = _durable_row_id(follower)
         follower_call_ids = _tool_call_ids(follower)
         if _row_ids(follower) & reused_ids:
             ambiguous = ambiguous or any(
-                isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed
+                isinstance(m, dict) and _row_ids(m) & reused_ids for m in compressed[min_pos:]
             )
             continue
-        for pos in range(len(compressed) - 1, -1, -1):
+        if follower_rid is not None:
+            for pos in range(len(compressed) - 1, min_pos - 1, -1):
+                message = compressed[pos]
+                if (
+                    isinstance(message, dict)
+                    and message.get("role") == follower_role
+                    and _durable_row_id(message) == follower_rid
+                    and (is_compaction_summary_message(follower) or _strip_context_summary_handoff_message(message) is not None)
+                ):
+                    return pos
+        for pos in range(len(compressed) - 1, min_pos - 1, -1):
             message = compressed[pos]
             if not isinstance(message, dict) or message.get("role") != follower_role:
+                continue
+            message_rid = _durable_row_id(message)
+            if follower_rid is not None and message_rid is not None and message_rid != follower_rid:
                 continue
             if not is_compaction_summary_message(follower):
                 unwrapped = _strip_context_summary_handoff_message(message)
@@ -399,7 +461,7 @@ def _reply_insertion_index(followers: list, compressed: list, *, reused_ids: fro
     if (
         followers
         and any(_is_real_user_message(f) for f in followers)
-        and compressed
+        and len(compressed) > min_pos
         and _is_real_user_message(compressed[-1])
     ):
         return len(compressed) - 1

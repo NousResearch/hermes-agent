@@ -9,7 +9,9 @@ newest-completed-first while a queue lane keeps the FIFO default.
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -113,3 +115,80 @@ def test_queue_lane_keeps_fifo_default(client):
 
     ready = _column(client, "ready")  # no parents -> both land ready (dispatch order)
     assert [t["id"] for t in ready] == [b["id"], a["id"]]
+
+
+_PRESENTATION_LAYOUT = [
+    {"label": "ToDo", "statuses": ["triage", "todo"]},
+    {"label": "DoNext", "statuses": ["scheduled", "ready"]},
+    {"label": "Doing", "statuses": ["running"]},
+    {"label": "Blocked", "statuses": ["blocked", "review"]},
+    {"label": "Done", "statuses": ["done"]},
+]
+
+
+def _write_layout(tmp_path, layout):
+    # JSON is valid YAML. Exercise the same config loader users reach.
+    config = {"dashboard": {"kanban": {"board_layouts": {"shipping": layout}}}}
+    (tmp_path / ".hermes" / "config.yaml").write_text(json.dumps(config), encoding="utf-8")
+
+
+def test_board_layout_is_additive_and_board_specific(client, tmp_path):
+    _write_layout(tmp_path, _PRESENTATION_LAYOUT)
+    kb.create_board("shipping")
+    statuses = [status for lane in _PRESENTATION_LAYOUT for status in lane["statuses"]]
+    with closing(kbc.connect(board="shipping")) as conn:
+        for status in [*statuses, "archived"]:
+            task_id = kb.create_task(conn, title=status, board="shipping")
+            conn.execute("UPDATE tasks SET status = ? WHERE id = ?", (status, task_id))
+        conn.commit()
+
+    endpoint = "/api/plugins/kanban/board"
+    assert "layout" not in client.get(endpoint).json()
+    response = client.get(endpoint, params={"board": "shipping"})
+    assert response.status_code == 200, response.text
+    board = response.json()
+    assert board["layout"] == _PRESENTATION_LAYOUT
+    assert {col["name"]: [task["status"] for task in col["tasks"]] for col in board["columns"]} == {
+        status: [status] for status in statuses
+    }
+
+    kb.set_current_board("shipping")
+    archived = client.get(endpoint, params={"include_archived": True}).json()
+    assert archived["layout"] == _PRESENTATION_LAYOUT
+    assert archived["columns"][-1]["name"] == "archived"
+    assert [task["status"] for task in archived["columns"][-1]["tasks"]] == ["archived"]
+
+
+def test_board_layout_labels_do_not_expand_environment(client, tmp_path, monkeypatch):
+    monkeypatch.setenv("KANBAN_LAYOUT_TEST_VALUE", "must-not-appear-on-wire")
+    label = "${KANBAN_LAYOUT_TEST_VALUE}"
+    _write_layout(tmp_path, [{**_PRESENTATION_LAYOUT[0], "label": label}, *_PRESENTATION_LAYOUT[1:]])
+    kb.create_board("shipping")
+
+    response = client.get("/api/plugins/kanban/board", params={"board": "shipping"})
+    assert response.status_code == 200, response.text
+    assert response.json()["layout"][0]["label"] == label
+    assert "must-not-appear-on-wire" not in response.text
+
+
+@pytest.mark.parametrize("layout", [
+    None,
+    {"ToDo": ["todo"]},
+    _PRESENTATION_LAYOUT[:-1],
+    [*_PRESENTATION_LAYOUT, {"label": "Duplicate", "statuses": ["ready"]}],
+    [*_PRESENTATION_LAYOUT, {"label": "Archived", "statuses": ["archived"]}],
+    [{"label": " ", "statuses": ["triage", "todo"]}, *_PRESENTATION_LAYOUT[1:]],
+    [{"label": "ToDo", "statuses": [{"status": "todo"}]}, *_PRESENTATION_LAYOUT[1:]],
+])
+def test_invalid_board_layout_keeps_native_board(client, tmp_path, caplog, layout):
+    _write_layout(tmp_path, layout)
+    kb.create_board("shipping")
+    endpoint = "/api/plugins/kanban"
+    card = client.post(f"{endpoint}/tasks?board=shipping", json={"title": "still visible"}).json()["task"]
+
+    response = client.get(f"{endpoint}/board?board=shipping")
+    assert response.status_code == 200, response.text
+    board = response.json()
+    assert "layout" not in board
+    assert [task["id"] for col in board["columns"] for task in col["tasks"]] == [card["id"]]
+    assert "dashboard.kanban.board_layouts.shipping" in caplog.text

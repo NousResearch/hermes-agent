@@ -52,10 +52,21 @@ def test_goal_turn_delivers_the_handed_back_steer(tmp_path, monkeypatch):
 
 
 def test_steer_is_not_run_under_an_unprovable_claim(tmp_path, monkeypatch):
-    """With the lease lapsed the steer is never run; it stays on the returned result."""
-    _path, _context, frame = _claimed_frame(tmp_path, monkeypatch, expired=True)
+    """With the lease lapsed the steer is never run; it stays on the returned result (the worker's
+    result frame carries it to the owner's receipt) and is named on the attempt's worker_result."""
+    path, context, frame = _claimed_frame(tmp_path, monkeypatch, expired=True)
     agent = _Agent([_with_steer(DONE, "late steer")])
 
     result = session_kanban.run_worker_turns(agent, frame, [])
 
     assert len(agent.calls) == 1 and result["pending_steer"] == "late steer"
+    assert session_kanban.worker_result(path, context)["pending_steer"] == "late steer"
+
+
+def test_delivered_steer_is_not_named_on_the_worker_result(tmp_path, monkeypatch):
+    path, context, frame = _claimed_frame(tmp_path, monkeypatch)
+    agent = _Agent([_with_steer(DONE, "/help"), dict(DONE, final_response="steered")])
+
+    session_kanban.run_worker_turns(agent, frame, [])
+
+    assert "pending_steer" not in session_kanban.worker_result(path, context)

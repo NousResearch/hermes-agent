@@ -230,14 +230,22 @@ class GatewayBusySessionMixin:
         """Take the ticketless steer still buffered on the session's cached agent before a failed
         turn's settlement evicts it (content-policy rewind, compression-exhausted reset), so it can
         run as the next turn instead of being dropped with the agent. Ticketed transfers stay on the
-        agent for their owner's settlement (``_drain_leftover_steer``). None when no adapter drain
-        will run the follow-up (an authority-run row nothing drains after): the buffer is left alone.
+        agent for their owner's settlement (``_drain_leftover_steer``).
+
+        An authority-run row no adapter drain follows (a relay or restart-recovered row, a local
+        viewer's or API turn) has no slot to queue into: the steer is handed back visibly instead, as
+        ``pending_steer`` on the admission's captured result, the receipt field its submitter already
+        reads (a classic CLI runs it as its next turn), and None is returned. With neither a drain
+        nor a captured result the buffer is left alone.
         """
         from gateway.session_ingress import executing_admission
+        from gateway.session_results import execution_result
         adapter = self._delivery_adapter_for(source) if source is not None else None
-        if not isinstance(getattr(adapter, "_pending_messages", None), dict):
-            return None
-        if executing_admission.get() and not getattr(event, "_adapter_drains_after", False):
+        drains = isinstance(getattr(adapter, "_pending_messages", None), dict) and (
+            not executing_admission.get() or getattr(event, "_adapter_drains_after", False))
+        captured = execution_result.get() if executing_admission.get() else None
+        result = captured.get("result") if isinstance(captured, dict) else None
+        if not drains and not isinstance(result, dict):
             return None
         from gateway.run_agent_cache import _first_agent
         lock = getattr(self, "_agent_cache_lock", None) or contextlib.nullcontext()
@@ -245,7 +253,13 @@ class GatewayBusySessionMixin:
             agent = _first_agent((getattr(self, "_agent_cache", None) or {}).get(session_key))
         drain = getattr(agent, "_drain_leftover_steer", None) or getattr(agent, "_drain_pending_steer", None)
         text = drain() if callable(drain) else None
-        return (text.strip() or None) if isinstance(text, str) else None
+        text = (text.strip() or None) if isinstance(text, str) else None
+        if text and not drains and isinstance(result, dict):
+            prior = str(result.get("pending_steer") or "").strip()
+            result["pending_steer"] = f"{prior}\n{text}" if prior else text
+            logger.info("Returned a /steer left on the evicted agent of session %s on its turn result", session_key)
+            return None
+        return text
 
     def _queue_steer_after_eviction(self, session_key: str, source: SessionSource, steer: Optional[str]) -> None:
         """Queue a steer ``_take_steer_before_eviction`` took as the session's next turn, at the FIFO

@@ -220,3 +220,77 @@ async def test_exhaustion_reset_carries_the_buffered_steer_to_the_fresh_session(
     expected = ["plan my week", "/help"] if replayed else ["/help"]
     assert [e.text for e in queued] == expected
     assert queued[-1].get_command() is None and agent._pending_steer is None
+
+
+def _receipt(authority, admission_id):
+    """The stored result ``prompt.receipt(include_result=True)`` hands the submitter."""
+    from gateway.session_results import admission_result
+    saved = admission_result(authority.persistence, admission_id)
+    return (saved or {}).get("result") or {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["content-policy", "exhaustion"])
+async def test_undrained_row_returns_the_buffered_steer_on_its_receipt(native_fifo, monkeypatch, path):
+    """A relay or restart-recovered row has no adapter task draining after it, so nothing could run a
+    steer queued in the slot. The steer the eviction would drop comes back once, on the receipt the
+    submitter reads, and is not also queued."""
+    from gateway.session_results import execution_result
+    native = native_fifo
+    runner, authority, adapter = native.runner, native.authority, native.adapter
+    _event, admission = await fifo._admit(native, "the request")  # no native waiter: nothing drains after
+    agent = SteerAgent()
+
+    async def turn(event, source, session_key, run_generation):
+        entry = runner.session_store.lookup_by_session_key(session_key)
+        agent.steer("/help")
+        runner._agent_cache[session_key] = (agent, "sig")
+        if path == "exhaustion":
+            result = {"failed": True, "compression_exhausted": True, "messages": [], "final_response": "copy"}
+            execution_result.get()["result"] = result
+            await runner._hmwa_compression_exhaustion_reset(result, "copy", entry, session_key, source, event=event)
+        else:
+            sid = entry.session_id
+            seed_messages(runner.session_store._persistence_for_session_id(sid),
+                          sid, {"role": "user", "content": "the request"})
+            result = {"failed": True, "failure_reason": "content_policy_blocked", "failure_retryable": False,
+                      "final_response": "refusal", "error": "content_policy_blocked: x", "messages": [],
+                      "history_offset": 0, "last_prompt_tokens": 0}
+            execution_result.get()["result"] = result
+            await runner._hmwa_persist_turn_transcript(
+                event=event, source=source, session_entry=entry, session_key=session_key, agent_result=result,
+                agent_messages=[], prepared=runner._PreparedTurn([], "", "the request", None, None, None, sid, "o"),
+                response="refusal", agent_failed_early=True, hidden_reasoning_incomplete=False,
+                is_context_overflow_failure=False)
+        assert session_key not in runner._agent_cache  # evicted as before
+        assert adapter._pending_messages.get(session_key) is None
+        assert not runner._session_state(session_key).conversation.queued_events
+        return "copy"
+
+    monkeypatch.setattr(runner, "_handle_message_with_agent", turn)
+    await authority._drain(admission.ref)
+    assert _receipt(authority, admission.admission_id)["pending_steer"] == "/help"
+    assert agent._pending_steer is None  # taken once: nothing left to deliver it a second time
+
+
+def test_managed_worker_result_frame_carries_the_handed_back_steer_whole():
+    """A managed worker (Bot Chat, safe mode, a kanban card past its claim) hands its turn back
+    through the result frame; a leftover steer now crosses it intact into the owner's receipt."""
+    import io
+
+    from agent.managed_worker import accept_result, encode_frame, read_frame, result_frame
+    from gateway.session_results import prepare_result
+
+    steer = "/help " + "x" * 5000  # longer than the frame's 4096-char field bound
+    raw = {"final_response": "done", "completed": True, "messages": [], "pending_steer": steer}
+    wire = read_frame(io.BytesIO(encode_frame({"type": "result", "result": result_frame(raw)})))
+    accepted, usage = accept_result(wire["result"])
+    assert accepted["pending_steer"] == steer
+    row = {"admission_id": "adm", "payload": {"text": "hi"}}
+    _outcome, stored = prepare_result(row, "done", "completed",
+                                      {"result": {**accepted, "local_viewer": True}, "usage": usage})
+    assert stored["result"]["pending_steer"] == steer
+    none, _ = accept_result(result_frame({"final_response": "done", "pending_steer": None}))
+    assert "pending_steer" not in none
+    with pytest.raises(ValueError):
+        accept_result({"final_response": "done", "pending_steer": ["not", "text"]})

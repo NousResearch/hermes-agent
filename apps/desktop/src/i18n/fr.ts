@@ -421,6 +421,8 @@ export const frOverrides = {
 
   fileMenu: {
     openWith: 'Ouvrir avec…',
+    openWithDefault: 'par défaut',
+    openWithOther: 'Autre…',
     revealFinder: 'Afficher dans le Finder',
     revealExplorer: "Afficher dans l'Explorateur de fichiers",
     revealFileManager: 'Ouvrir le dossier parent',

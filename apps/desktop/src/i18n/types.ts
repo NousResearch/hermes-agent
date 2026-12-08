@@ -419,6 +419,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
 
   fileMenu: {
     openWith: string
+    openWithDefault: string
+    openWithOther: string
     revealFinder: string
     revealExplorer: string
     revealFileManager: string

@@ -3,6 +3,8 @@ import type { TranslationOverrides } from './define-locale'
 export const zhHantChrome = {
   fileMenu: {
     openWith: '打開方式…',
+    openWithDefault: '預設',
+    openWithOther: '其他…',
     revealFinder: '在 Finder 中顯示',
     revealExplorer: '在檔案總管中顯示',
     revealFileManager: '開啟所在資料夾',

@@ -8,7 +8,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
-import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, type IpcMainInvokeEvent, shell } from 'electron'
 
 import { PLUGIN_CATALOG_NAME_RE } from '../../shared/src/desktop-plugin-files'
 
@@ -24,6 +24,7 @@ import {
 import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
+import { applicationsForFile } from './open-with-apps'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
 
 const execFileAsync = promisify(execFile)
@@ -73,11 +74,11 @@ export function registerFsIpc({
 
   ipcMain.handle('hermes:fs:gitRoot', async (_event, startPath) => gitRootForIpc(startPath))
 
-  ipcMain.handle('hermes:fs:openWith', async (event, targetPath: string, title: string) => {
-    const owner = BrowserWindow.fromWebContents(event.sender)
-
-    if (process.platform !== 'darwin' || !owner || event.senderFrame !== event.sender.mainFrame) {
-      return
+  // Open With (macOS): the apps Launch Services offers for a file, and opening it in one of them or
+  // in an app picked from a dialog. Main-frame only; the file must be a regular local file.
+  const openWithTarget = async (event: IpcMainInvokeEvent, targetPath: string) => {
+    if (process.platform !== 'darwin' || event.senderFrame !== event.sender.mainFrame) {
+      return null
     }
 
     const target = resolveRequestedPathForIpc(targetPath, { purpose: 'Open with an application' })
@@ -86,9 +87,37 @@ export function registerFsIpc({
       throw new Error('Select a regular file to open in an application.')
     }
 
+    return target
+  }
+
+  ipcMain.handle('hermes:fs:openWithApps', async (event, targetPath: string) => {
+    const target = await openWithTarget(event, targetPath)
+
+    return target ? applicationsForFile(target) : []
+  })
+
+  ipcMain.handle('hermes:fs:openWith', async (event, targetPath: string, title: string, application?: string) => {
+    const owner = BrowserWindow.fromWebContents(event.sender)
+    const target = owner && (await openWithTarget(event, targetPath))
+
+    if (!owner || !target) {
+      return
+    }
+
+    // A suggested app is only one macOS itself offers for this file.
+    if (application) {
+      if (!(await applicationsForFile(target)).some(app => app.path === application)) {
+        throw new Error('That application is not offered for this file.')
+      }
+
+      await execFileAsync('/usr/bin/open', ['-a', application, target])
+
+      return
+    }
+
     const {
       canceled,
-      filePaths: [application]
+      filePaths: [picked]
     } = await dialog.showOpenDialog(owner, {
       title,
       message: title,
@@ -97,8 +126,8 @@ export function registerFsIpc({
       properties: ['openFile']
     })
 
-    if (!canceled && application?.endsWith('.app')) {
-      await execFileAsync('/usr/bin/open', ['-a', application, target])
+    if (!canceled && picked?.endsWith('.app')) {
+      await execFileAsync('/usr/bin/open', ['-a', picked, target])
     }
   })
 

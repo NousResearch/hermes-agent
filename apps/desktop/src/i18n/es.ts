@@ -423,6 +423,8 @@ export const esOverrides = {
 
   fileMenu: {
     openWith: 'Abrir con…',
+    openWithDefault: 'predeterminada',
+    openWithOther: 'Otra…',
     revealFinder: 'Mostrar en Finder',
     revealExplorer: 'Mostrar en el Explorador de archivos',
     revealFileManager: 'Abrir carpeta contenedora',

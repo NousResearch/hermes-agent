@@ -7,6 +7,9 @@ import {
   ContextMenuContent,
   ContextMenuItem,
   ContextMenuSeparator,
+  ContextMenuSub,
+  ContextMenuSubContent,
+  ContextMenuSubTrigger,
   ContextMenuTrigger
 } from '@/components/ui/context-menu'
 import { translateNow, useI18n } from '@/i18n'
@@ -48,6 +51,56 @@ export function pickRevealLabel(finder: string, explorer: string, fileManager: s
   return IS_MAC ? finder : IS_WIN ? explorer : fileManager
 }
 
+interface OpenWithApplication {
+  isDefault: boolean
+  name: string
+  path: string
+}
+
+/** Open With as Finder shows it (macOS): the file's default app, the other apps macOS offers for it,
+ *  then Other… to pick any app. The list is asked for when the submenu first opens. */
+function OpenWithSubmenu({ path }: { path: string }) {
+  const { t } = useI18n()
+  const m = t.fileMenu
+  const [apps, setApps] = useState<null | OpenWithApplication[]>(null)
+  const preferred = apps?.filter(app => app.isDefault) ?? []
+  const others = apps?.filter(app => !app.isDefault) ?? []
+
+  const openIn = (application?: string) =>
+    void window.hermesDesktop
+      ?.openFileWithApplication?.(path, m.openWith, application)
+      .catch(error => notifyError(error, m.openWith))
+
+  const item = (app: OpenWithApplication) => (
+    <ContextMenuItem key={app.path} onSelect={() => openIn(app.path)}>
+      {app.name}
+      {app.isDefault && <span className="text-(--ui-text-tertiary)">({m.openWithDefault})</span>}
+    </ContextMenuItem>
+  )
+
+  return (
+    <ContextMenuSub
+      onOpenChange={opened => {
+        if (opened && !apps) {
+          void (window.hermesDesktop?.openWithApplications?.(path) ?? Promise.resolve([])).then(setApps, () =>
+            setApps([])
+          )
+        }
+      }}
+    >
+      <ContextMenuSubTrigger>{m.openWith.replace(/\s*…$/, '')}</ContextMenuSubTrigger>
+      <ContextMenuSubContent>
+        {apps === null && <ContextMenuItem disabled>…</ContextMenuItem>}
+        {preferred.map(item)}
+        {preferred.length > 0 && others.length > 0 && <ContextMenuSeparator />}
+        {others.map(item)}
+        {apps !== null && apps.length > 0 && <ContextMenuSeparator />}
+        <ContextMenuItem onSelect={() => openIn()}>{m.openWithOther}</ContextMenuItem>
+      </ContextMenuSubContent>
+    </ContextMenuSub>
+  )
+}
+
 interface FileEntryContextMenuProps {
   children: ReactNode
   isDirectory: boolean
@@ -84,13 +137,7 @@ export function FileEntryContextMenu({ children, isDirectory, name, path, relati
       <ContextMenuContent onCloseAutoFocus={event => event.preventDefault()}>
         {localFs && (
           <>
-            {openWith && (
-              <ContextMenuItem
-                onSelect={() => void openWith(path, m.openWith).catch(error => notifyError(error, m.openWith))}
-              >
-                {m.openWith}
-              </ContextMenuItem>
-            )}
+            {openWith && <OpenWithSubmenu path={path} />}
             <ContextMenuItem onSelect={() => void revealFile(path)}>{revealLabel}</ContextMenuItem>
             <ContextMenuSeparator />
           </>

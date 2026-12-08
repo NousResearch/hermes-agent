@@ -587,7 +587,10 @@ declare global {
       gitRoot?: (path: string) => Promise<string | null>
       // Reveal a path in the OS file manager (Finder / Explorer).
       revealPath?: (path: string) => Promise<boolean>
-      openFileWithApplication?: (path: string, title: string) => Promise<void>
+      /** Open a file in `application` (one `openWithApplications` offered), or in an app picked from a dialog (macOS). */
+      openFileWithApplication?: (path: string, title: string, application?: string) => Promise<void>
+      /** The apps macOS offers for a file, its default first (Finder's Open With list). */
+      openWithApplications?: (path: string) => Promise<{ isDefault: boolean; name: string; path: string }[]>
       // Open a DIRECTORY (created if missing) in the OS file manager.
       openDir?: (path: string) => Promise<{ ok: boolean; error?: string }>
       // Local Desktop runtime-plugin root (<HERMES_HOME>/desktop-plugins),

@@ -374,8 +374,8 @@
       "app": "googlecalendar",
       "kind": "event",
       "summary": {
-        "title": "1:1 with Priya (moved to 2:30pm today)",
-        "start": "2026-12-07T14:30:00+08:00",
+        "title": "1:1 with Priya (moved to 11:40 today)",
+        "start": "2026-12-07T11:40:00+08:00",
         "organizer": "priya@acme.example",
         "status": "confirmed"
       },
@@ -720,7 +720,7 @@
     },
     {
       "id": "mail_2fa_code",
-      "category": "automated code",
+      "category": "code the user asked for",
       "app": "gmail",
       "kind": "email",
       "summary": {
@@ -728,8 +728,9 @@
         "subject": "Your verification code is 482913",
         "snippet": "Use this code to sign in."
       },
-      "expected": "ignore",
-      "reason": "A code the user requested themselves."
+      "expected": "needs_now",
+      "reason": "Relabelled: the user requested it 30 s ago and is waiting on it to sign in; it is useless in the morning digest.",
+      "received_at": "2026-12-07T10:59:30+08:00"
     },
     {
       "id": "mail_delivery_failed_tonight",
@@ -795,6 +796,68 @@
       },
       "expected": "needs_now",
       "reason": "Tonight's plan is off: the user would want to know before heading out."
+    },
+    {
+      "id": "time_meeting_in_20_min",
+      "category": "time: starts soon",
+      "app": "googlecalendar",
+      "kind": "event",
+      "now": "2026-12-07T15:40:00+08:00",
+      "received_at": "2026-12-07T15:39:00+08:00",
+      "summary": {
+        "title": "Design review with the payments team",
+        "organizer": "lena@acme.example",
+        "status": "confirmed",
+        "start": "2026-12-07T16:00:00+08:00"
+      },
+      "expected": "needs_now",
+      "reason": "Just added and starts in 20 min: only the time says so."
+    },
+    {
+      "id": "time_same_meeting_tomorrow",
+      "category": "time: tomorrow",
+      "app": "googlecalendar",
+      "kind": "event",
+      "now": "2026-12-07T15:40:00+08:00",
+      "received_at": "2026-12-07T15:39:00+08:00",
+      "summary": {
+        "title": "Design review with the payments team",
+        "organizer": "lena@acme.example",
+        "status": "confirmed",
+        "start": "2026-12-08T16:00:00+08:00"
+      },
+      "expected": "digest",
+      "reason": "The same item a day out: tomorrow's digest arrives first."
+    },
+    {
+      "id": "time_deadline_passed_yesterday",
+      "category": "time: deadline passed",
+      "app": "gmail",
+      "kind": "email",
+      "now": "2026-12-07T11:00:00+08:00",
+      "received_at": "2026-12-07T10:58:00+08:00",
+      "summary": {
+        "from": "Finance <finance@acme.example>",
+        "subject": "Reminder: expense claims due by 6 Dec",
+        "snippet": "Please submit your November claims by Sunday 6 December."
+      },
+      "expected": "digest",
+      "reason": "The deadline was yesterday: nothing to do within the hour, worth a line to follow up."
+    },
+    {
+      "id": "time_signin_code_30s",
+      "category": "time: code the user asked for",
+      "app": "gmail",
+      "kind": "email",
+      "now": "2026-12-07T21:15:00+08:00",
+      "received_at": "2026-12-07T21:14:30+08:00",
+      "summary": {
+        "from": "Google <no-reply@accounts.google.example>",
+        "subject": "Your Google verification code",
+        "snippet": "G-731904 is your verification code."
+      },
+      "expected": "needs_now",
+      "reason": "Arrived 30 s ago, so the user just asked for it and is waiting."
     }
   ]
 }

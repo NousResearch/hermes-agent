@@ -124,7 +124,7 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
         # day's limit, so a stopped run can never buy the same batch again for free.
         _record_split("triage", batch, 0.0, ref)
         with _measured(store, session_id) as measured:
-            result = triage_batch(batch)
+            result = triage_batch(batch, now=now)
         changes = []
         for index, item in enumerate(batch):
             if result.ok:

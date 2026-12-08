@@ -19,10 +19,11 @@ LABELS = ("needs_now", "digest", "ignore")
 
 
 def load_cases(path: Path) -> list[dict[str, Any]]:
+    """The cases, each with its pinned ``now`` (its own, else the file's)."""
     doc = json.loads(path.read_text(encoding="utf-8"))
     if doc.get("schema") != 1:
         raise SystemExit(f"{path}: unsupported schema {doc.get('schema')!r}")
-    return list(doc["cases"])
+    return [{**case, "now": case.get("now") or doc["now"]} for case in doc["cases"]]
 
 
 def _language(case: dict[str, Any]) -> str:

@@ -121,7 +121,9 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
 1. **Triage, batched.** Each Awareness tick hands everything queued since the last tick to the
    auxiliary model in ONE call (never one per item), which answers `needs_now`, `digest` or
    `ignore` with a one-line reason per item. The call has no tools, and the items are passed as
-   untrusted data (anyone can write a mail subject). If the auxiliary model is unavailable or its
+   untrusted data (anyone can write a mail subject). The batch carries your local time (the
+   profile's `timezone`) and quiet hours, each item how long ago it arrived, and each event when it
+   starts ("in 20 min"), so "soon" means soon. If the auxiliary model is unavailable or its
    answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
    the agent. Pin the model with `auxiliary.awareness` like any other
    [auxiliary task](../configuration.md#auxiliary-models); a small, cheap model is enough.

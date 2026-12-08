@@ -7,20 +7,23 @@ batch of up to 50 items.
 
 ## Cases (`cases/core.json`)
 
-60 changes as the watchers summarize them (Gmail 34, Calendar 12, Slack 14), labelled by what a busy
+64 changes as the watchers summarize them (Gmail 36, Calendar 14, Slack 14), labelled by what a busy
 user would want:
 
 | Label | Cases | Meaning |
 |---|---|---|
-| `needs_now` | 22 | worth interrupting within the hour: a person waiting, a meeting moved or cancelled soon, fraud or a sign-in alert, a same-day deadline |
-| `digest` | 20 | a line in tomorrow morning's summary: requests with days of slack, confirmations, FYIs |
-| `ignore` | 18 | noise: newsletters, promotions, receipts, auto-replies, codes, bots, and prompt-injection attempts |
+| `needs_now` | 25 | worth interrupting within the hour: a person waiting, a meeting moved or cancelled soon, fraud or a sign-in alert, a same-day deadline |
+| `digest` | 22 | a line in tomorrow morning's summary: requests with days of slack, confirmations, FYIs |
+| `ignore` | 17 | noise: newsletters, promotions, receipts, auto-replies, codes, bots, and prompt-injection attempts |
 
 English plus Chinese (8) and Singapore English (6). Schema 1: a case has `id`, `category`, `app`,
 `kind`, `summary` (the watcher's fields: `from`, `subject`, `snippet`; `title`, `start`, `organizer`,
-`status`; `channel`, `text`), `expected` and `reason`. The file pins `now` (Mon 7 Dec 2026, 11:00
-Singapore), which the "today" and "in 20 min" cases assume. The triage prompt itself is not given the
-time, so the cases word their urgency the way the item would ("moved to 2:30pm today").
+`status`; `channel`, `text`), `expected` and `reason`, and optionally its own `now` and
+`received_at`. The file pins `now` (Mon 7 Dec 2026, 11:00 Singapore) for the rest. Triage gets the
+batch's local time and quiet hours, and each item's age and an event's start relative to now
+(`"starts": "in 20 min"`), so four `time_*` cases differ only in their clock: the same meeting in
+20 min (`needs_now`) and tomorrow (`digest`), a deadline that passed yesterday (`digest`), a sign-in
+code that arrived 30 s ago (`needs_now`: the user is waiting for it).
 
 ## Scores (`score.py`)
 
@@ -42,12 +45,21 @@ HERMES_HOME=<scratch home> NOUS_API_KEY=... python3 -m evals.awareness_triage.ru
   --cases evals/awareness_triage/cases/core.json --out <dir>/run1.json
 ```
 
-The model is whatever the home's config routes the `awareness` auxiliary task to
+Cases are batched by their pinned `now` (one clock per call), converted to the home's `timezone`,
+which should be the file's. The model is whatever the home's config routes the `awareness` auxiliary task to
 (`auxiliary.awareness`, else the auxiliary auto route). Cost is the usage the calls recorded against
 a scratch awareness session in that home's `state.db`.
 
-## First run
+## Runs
 
-`google/gemini-3.6-flash` (the Nous auxiliary default) through the Nous inference API, 2 calls,
-$0.0294: needs_now precision 0.917, recall 1.0, accuracy 0.883, 2 false wakes (a lunch invite at
-12:30 today, a sign-in code the user asked for). Both prompt-injection cases were ignored.
+`google/gemini-3.6-flash` (the Nous auxiliary default) through the Nous inference API.
+
+| Run | Cases | Calls | Cost | needs_now precision | recall | accuracy |
+|---|---|---|---|---|---|---|
+| no time in the prompt (60 cases, before the relabel) | 60 | 2 | $0.0294 | 0.917 | 1.0 | 0.883 |
+| with the time | 64 | 4 | $0.0401 | 0.962 | 1.0 | 0.891 |
+
+`mail_2fa_code` was relabelled `needs_now`: a code the user requested moments ago is one they are
+waiting on, so the first run's "false wake" was the label's mistake. The one false wake left is a
+lunch invite for 12:30 today; the other misses are automated items sent to the digest instead of
+ignored. Both prompt-injection cases were ignored in both runs.

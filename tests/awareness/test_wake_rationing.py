@@ -173,3 +173,23 @@ def test_only_the_providers_own_dmarc_verdict_vouches_for_a_sender():
     assert change("mx.google.com; dmarc=fail (p=REJECT) header.from=example.com").sender_ids == frozenset()
     # The same clause in a header the sender wrote (another authserv-id): never trusted.
     assert change("evil.example; dmarc=pass header.from=example.com").sender_ids == frozenset()
+
+
+def test_triage_dates_the_batch_in_the_user_message_and_keeps_the_system_prompt_stable(monkeypatch):
+    from zoneinfo import ZoneInfo
+
+    from agent import auxiliary_client
+    from awareness import triage
+
+    sent: list[list[dict]] = []
+    monkeypatch.setattr(auxiliary_client, "call_llm", lambda task, messages, **kw: sent.append(messages) or None)
+    event = QueuedChange(account="googlecalendar", app="googlecalendar", item_id="e1:1", kind="event",
+                         summary={"title": "Design review", "start": "2026-12-07T16:00:00+08:00"},
+                         received_at="2026-12-07T15:39:30+08:00", source=ChangeSource.pull, state=ChangeState.drained)
+    for hour in (15, 9):
+        triage.triage_batch([event], now=datetime(2026, 12, 7, hour, 40, tzinfo=ZoneInfo("Asia/Singapore")))
+    assert sent[0][0] == sent[1][0]  # the system part never carries the time: its cache prefix holds
+    first = sent[0][1]["content"]
+    assert "Now: Monday 2026-12-07 15:40 Asia/Singapore (UTC+0800)" in first and "quiet hours: 22:00-07:00" in first
+    assert '"starts": "in 20 min"' in first and '"arrived": "30 s ago"' in first
+    assert '"starts": "in 6 h 20 min"' in sent[1][1]["content"]

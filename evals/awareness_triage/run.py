@@ -14,18 +14,32 @@ from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from evals.awareness_triage.score import load_cases, render, score
 
 
-def _rows(cases: list[dict[str, Any]]) -> list[Any]:
+def _row(case: dict[str, Any]) -> Any:
     from awareness.queue import ChangeSource, ChangeState, QueuedChange
 
-    return [QueuedChange(account=case["app"], app=case["app"], item_id=case["id"], kind=case["kind"],
-                         summary={k: str(v) for k, v in case["summary"].items()}, received_at=case.get("now", ""),
-                         source=ChangeSource.pull, state=ChangeState.drained) for case in cases]
+    return QueuedChange(account=case["app"], app=case["app"], item_id=case["id"], kind=case["kind"],
+                        summary={k: str(v) for k, v in case["summary"].items()},
+                        received_at=case.get("received_at") or case["now"],
+                        source=ChangeSource.pull, state=ChangeState.drained)
+
+
+def _batches(cases: list[dict[str, Any]], batch: int) -> list[tuple[datetime, list[Any]]]:
+    """Production-sized batches of cases that share a pinned ``now`` (each batch has one clock)."""
+    by_now: dict[str, list[Any]] = {}
+    for case in cases:
+        by_now.setdefault(case["now"], []).append(_row(case))
+    from hermes_time import get_timezone
+
+    zone = get_timezone()  # the profile's zone (set the home's ``timezone`` to the file's)
+    return [(datetime.fromisoformat(now).astimezone(zone), rows[start:start + batch])
+            for now, rows in by_now.items() for start in range(0, len(rows), batch)]
 
 
 def _model() -> str:
@@ -42,16 +56,14 @@ def run(cases: list[dict[str, Any]], batch: int) -> dict[str, Any]:
     from awareness.session import ensure_session, open_store
     from awareness.triage import triage_batch
 
-    rows = _rows(cases)
     verdicts: dict[str, dict[str, str]] = {}
     store = open_store()
     calls = failed = 0
     try:
         session_id = ensure_session(store)
         with _measured(store, session_id) as cost:
-            for start in range(0, len(rows), batch):
-                chunk = rows[start:start + batch]
-                result = triage_batch(chunk)
+            for now, chunk in _batches(cases, batch):
+                result = triage_batch(chunk, now=now)
                 calls += 1
                 failed += 0 if result.ok else 1
                 for index, row in enumerate(chunk):

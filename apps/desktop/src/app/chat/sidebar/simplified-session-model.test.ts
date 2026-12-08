@@ -28,6 +28,31 @@ describe('ambiguousSessionIds', () => {
     expect(ambiguousSessionIds([bare, local]).has('same')).toBe(true)
   })
 
+  it('flags a local row and its same-id remote twin, however local is spelled', () => {
+    const remote = makeSessionInfo({ connection_id: 'remote-b', id: 'same', profile: 'default' })
+
+    for (const connectionId of [null, 'local']) {
+      $apiRequestScope.set({ connectionId, profile: 'default' })
+
+      expect(
+        ambiguousSessionIds([makeSessionInfo({ id: 'same', profile: 'default' }), remote]).has('same')
+      ).toBe(true)
+      expect(
+        ambiguousSessionIds([makeSessionInfo({ connection_id: 'local', id: 'same', profile: 'default' }), remote]).has(
+          'same'
+        )
+      ).toBe(true)
+    }
+  })
+
+  it('collapses a bare row and its local-tagged copy when local is spelled explicitly', () => {
+    $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+    const bare = makeSessionInfo({ id: 'same', profile: 'default' })
+    const local = makeSessionInfo({ connection_id: 'local', id: 'same', profile: 'default' })
+
+    expect(ambiguousSessionIds([bare, local]).has('same')).toBe(false)
+  })
+
   it('still flags genuine same-ID twins on different machines and in different profiles', () => {
     $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
 

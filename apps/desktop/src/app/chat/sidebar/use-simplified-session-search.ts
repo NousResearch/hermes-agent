@@ -1,14 +1,14 @@
 import { useStore } from '@nanostores/react'
 import { useEffect, useState } from 'react'
 
-import { ambientOwnerConnectionId, capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
+import { capabilityScoped, getApiRequestConnection, hermesApi } from '@/api/client'
 import type { SessionInfo, SessionSearchResponse } from '@/hermes'
 import { CANONICAL_CHAT_TITLE } from '@/plugins/hermes-bots/canonical-chat'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { $profiles } from '@/store/profile'
 
 import { searchResultToSession } from './search-result-to-session'
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { useSimplifiedOwner } from './use-simplified-agents'
 
 interface SearchScope {
@@ -33,7 +33,8 @@ export function useSimplifiedSessionSearch(query: string) {
   // scope, a roster agent's `connectionId`) must not be searched a second time: both answers would
   // be the same chats, and the duplicate rows then shared one stored id across two owner tags
   // (HADESK-608). One canonical owner per (machine, profile).
-  const ambientConnection = ambientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
+  const ambientConnection =
+    useAmbientOwnerConnectionId() ?? owner ?? roster?.primaryConnectionId ?? undefined
   const scopes = new Map<string, SearchScope>()
 
   const addScope = (connectionId: string | undefined, profile: string) => {

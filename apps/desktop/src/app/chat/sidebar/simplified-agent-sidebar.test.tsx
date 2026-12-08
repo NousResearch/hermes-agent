@@ -1327,6 +1327,65 @@ describe('Portal sidebar', () => {
     expect(screen.getAllByRole('button', { name: 'Session actions: Twin chat' })).toHaveLength(1)
   })
 
+  it('keeps an untagged remote-ambient row distinct from an explicit local hit with the same id', async () => {
+    $apiRequestScope.set({ connectionId: 'remote-a', profile: 'default' })
+    $sessions.set([makeSessionInfo({ id: 'twin-switch', profile: 'default', title: 'Cross machine chat' })])
+    $fleetRoster.set({
+      primaryConnectionId: 'remote-a',
+      sources: [
+        { connectionId: 'remote-a', kind: 'remote', label: 'Alpha', reachable: true },
+        { connectionId: 'local', kind: 'local', label: 'This device', reachable: true }
+      ],
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          profile: 'default',
+          handle: 'default'
+        }
+      ]
+    })
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => ({
+      // Only THIS machine has the chat; the remote ambient scopes see nothing.
+      results:
+        request.connectionId === 'local'
+          ? [{ profile: 'default', session_id: 'twin-switch', snippet: 'twin', session_started: 1, title: 'Cross machine chat' }]
+          : []
+    }))
+    mount()
+    searchFor('cross')
+    await waitFor(() => expect(screen.getAllByText('Cross machine chat')).toHaveLength(2))
+
+    // The loaded bare row belongs to remote-a; the hit explicitly belongs to local. Same stored id,
+    // different machines → both rows stand down, so neither can delete the other's chat.
+    expect(screen.queryAllByRole('button', { name: 'Session actions: Cross machine chat' })).toHaveLength(0)
+  })
+
+  it('re-derives the twin guard when the ambient request moves in an owner-pinned window', () => {
+    // A secondary window pins `owner` from its URL, so the session list identity does not change on
+    // a connection switch. The twin guard reads the ambient request and must recompute from it.
+    window.history.replaceState({}, '', '/?win=secondary&connectionId=local&profile=default')
+
+    try {
+      $apiRequestScope.set({ connectionId: null, profile: 'default' })
+      $sessions.set([
+        makeSessionInfo({ id: 'ambient-switch', profile: 'default', title: 'Ambient switch' }),
+        makeSessionInfo({ connection_id: 'local', id: 'ambient-switch', profile: 'default', title: 'Ambient switch' })
+      ])
+      mount()
+      // Local ambient: the bare row IS the local row, so the pair is one chat and both offer actions.
+      expect(screen.getAllByRole('button', { name: 'Session actions: Ambient switch' })).toHaveLength(2)
+
+      act(() => $apiRequestScope.set({ connectionId: 'remote-a', profile: 'default' }))
+
+      // The bare row now answers remote-a; local is a genuine twin → both stand down at once.
+      expect(screen.queryAllByRole('button', { name: 'Session actions: Ambient switch' })).toHaveLength(0)
+    } finally {
+      window.history.replaceState({}, '', '/')
+    }
+  })
+
   it('gives an older FTS-only hit its full menu and routes each verb through the serving owner', async () => {
     const branch = vi.fn()
     const archive = vi.fn()

@@ -311,8 +311,8 @@ def _expand_choice_from_dotenv(raw: dict) -> dict:
     dotenv_map = {}
     if env_path.is_file():
         try:
-            from dotenv import dotenv_values
-            dotenv_map = {k: v for k, v in dotenv_values(env_path).items() if v is not None}
+            from hermes_cli.env_loader import resolve_profile_dotenv
+            dotenv_map = resolve_profile_dotenv(env_path.parent, include_managed=True, env_path=env_path)
         except (ImportError, OSError):
             dotenv_map = {}
     expanded = re.sub(

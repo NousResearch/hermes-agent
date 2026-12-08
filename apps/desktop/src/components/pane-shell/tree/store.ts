@@ -918,7 +918,8 @@ export function rootRow(): SplitNode | null {
 
   return (
     (tree.children.find(child => child.type === 'split' && child.orientation === 'row' && hasMain(child)) as
-      SplitNode | undefined) ?? null
+      | SplitNode
+      | undefined) ?? null
   )
 }
 
@@ -1487,7 +1488,8 @@ export function adoptContributedPanes(): void {
 
   const dataOf = (paneId: string) =>
     panes.find(c => c.id === paneId)?.data as
-      { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string } | undefined
+      | { defaultCollapsed?: boolean; dock?: PaneDockHint; placement?: string }
+      | undefined
 
   const placementOf = (paneId: string) => dataOf(paneId)?.placement
   const mainId = panes.find(c => placementOf(c.id) === 'main')?.id

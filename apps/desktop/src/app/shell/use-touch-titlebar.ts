@@ -87,14 +87,8 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
       controlsEnd > 0 &&
       (connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false)
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
-    root.style.setProperty(
-      '--window-native-top',
-      customControls ? WINDOW_CONTROLS_TOP_CSS : `${chrome?.top ?? 0}px`
-    )
-    root.style.setProperty(
-      '--window-controls-right',
-      customControls ? WINDOW_CONTROLS_RESERVE_CSS : `${controlsEnd}px`
-    )
+    root.style.setProperty('--window-native-top', customControls ? WINDOW_CONTROLS_TOP_CSS : `${chrome?.top ?? 0}px`)
+    root.style.setProperty('--window-controls-right', customControls ? WINDOW_CONTROLS_RESERVE_CSS : `${controlsEnd}px`)
 
     // Windows/Linux/WSLg paint their caption cluster over the top-right corner; right-side
     // sheets and narrow overlays keep their full height and shift their × / headers below it.

@@ -48,12 +48,19 @@ function ticketsServe(command: string) {
 
       const reply = served
         ? { id: req.id, ok: true, ticket: `tk-${req.purpose}@${home}`, expires_in: 60 }
-        : { id: req.id, ok: false, error: { code: 'profile_not_served', message: 'the running gateway does not serve this profile' } }
+        : {
+            id: req.id,
+            ok: false,
+            error: { code: 'profile_not_served', message: 'the running gateway does not serve this profile' }
+          }
 
       child.stdout.write(`${JSON.stringify(reply)}\n`)
     }
   })
-  setTimeout(() => child.stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: endpointFor(own) })}\n`), 1)
+  setTimeout(
+    () => child.stdout.write(`${JSON.stringify({ type: 'hello', protocol: 1, endpoint: endpointFor(own) })}\n`),
+    1
+  )
 
   return createChildLineStream(child)
 }
@@ -69,15 +76,29 @@ const ssh = {
 const cleanup: Array<() => Promise<void> | void> = []
 
 afterEach(async () => {
-  for (const fn of cleanup.splice(0)) {await fn()}
+  for (const fn of cleanup.splice(0)) {
+    await fn()
+  }
 })
 
 // main.ts::connectSshRemote for one SSH scope: attach as `remoteProfile` and publish the descriptor.
 async function attach(remoteProfile: string) {
-  const gateway = (await connectSshGateway({ ssh, hermes: 'hermes', profile: remoteProfile, openForward: async port => port + 10_000, cancelForward: async () => undefined }))!
+  const gateway = (await connectSshGateway({
+    ssh,
+    hermes: 'hermes',
+    profile: remoteProfile,
+    openForward: async port => port + 10_000,
+    cancelForward: async () => undefined
+  }))!
   cleanup.push(registerRemoteGatewayTickets(gateway.baseUrl, gateway.endpoint, gateway.tickets), () => gateway.detach())
 
-  return sshGatewayConnectionDescriptor({ baseUrl: gateway.baseUrl, endpoint: gateway.endpoint, source: 'registry:box', hostLabel: 'me@box', ownershipId: `own-${remoteProfile || 'default'}` })
+  return sshGatewayConnectionDescriptor({
+    baseUrl: gateway.baseUrl,
+    endpoint: gateway.endpoint,
+    source: 'registry:box',
+    hostLabel: 'me@box',
+    ownershipId: `own-${remoteProfile || 'default'}`
+  })
 }
 
 // main.ts::ensureRegistryBackend for `profile` on an SSH source: the shared default backend when
@@ -98,8 +119,13 @@ describe('a named profile on an attached SSH host', () => {
     const descriptor = await ensureFor('work')
     let ticket = ''
 
-    await localGatewayDial({ ensure: async () => descriptor, forget: () => undefined, launchHome: '/local', profile: 'work',
-      prepare: (_baseUrl, minted) => (ticket = minted) })
+    await localGatewayDial({
+      ensure: async () => descriptor,
+      forget: () => undefined,
+      launchHome: '/local',
+      profile: 'work',
+      prepare: (_baseUrl, minted) => (ticket = minted)
+    })
 
     // The gateway binds a socket to the ticket's home and answers every frame without a
     // `profile` (session.active_list, session.info, setup.status) for that home.
@@ -109,7 +135,9 @@ describe('a named profile on an attached SSH host', () => {
   test("a standalone profile is served by its own gateway, not refused by the default's", async () => {
     const descriptor = await ensureFor('solo')
 
-    await expect(nativeGatewayHttpHeaders(descriptor, `${descriptor.baseUrl}/api/sessions?profile=solo`)).resolves.toMatchObject({
+    await expect(
+      nativeGatewayHttpHeaders(descriptor, `${descriptor.baseUrl}/api/sessions?profile=solo`)
+    ).resolves.toMatchObject({
       'X-Hermes-Gateway-Ticket': 'tk-native-http@solo'
     })
   })

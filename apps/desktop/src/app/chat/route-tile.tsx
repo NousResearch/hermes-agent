@@ -14,13 +14,7 @@ import { useContributions } from '@/contrib/react/use-contributions'
 import { runtimeTranslations, type Translations, useI18n } from '@/i18n'
 import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { LinkPaneContext } from '@/lib/external-link'
-import {
-  $routeTiles,
-  closeRouteTile,
-  ROUTE_TILE_PREFIX,
-  type RouteTile,
-  watchOnePagePerSide
-} from '@/store/route-tiles'
+import { $routeTiles, closeRouteTile, ROUTE_TILE_PREFIX, type RouteTile } from '@/store/route-tiles'
 import { $portalShell, usePortalShell } from '@/store/shell-variant'
 
 import { connectionsCopy } from '../capabilities/connectors/redesign/connections-copy'
@@ -193,9 +187,9 @@ const mirrorRouteTiles = paneMirror<RouteTile>({
   close: closeRouteTile
 })
 
-/** Keep pane contributions mirroring `$routeTiles`, one page per side of the chat
- *  (a drag or a restored layout included). Call once from the root. */
+/** Keep pane contributions mirroring `$routeTiles`; pages are never capped per edge,
+ *  so a drag or a restored side-by-side layout is left as the user arranged it.
+ *  Call once from the root. */
 export function watchRouteTiles() {
   mirrorRouteTiles()
-  watchOnePagePerSide()
 }

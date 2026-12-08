@@ -229,13 +229,20 @@ const catalogResults = memoArgs(
     query: string,
     isInstalled: (entry: CatalogEntry) => boolean,
     kind: CatalogKind,
-    sort: CatalogSort
+    sort: CatalogSort,
+    sources: Record<string, string> | undefined
   ) => {
     // Searching always ranks by name first (exact, prefix, contains, then metadata and prose); the
-    // chosen order (Relevance = most starred) only orders rows inside each tier.
+    // chosen order (Relevance = most starred) only orders rows inside each tier. A registered
+    // source's rows still lead a Relevance search, as they lead the unsearched feed, so a team skill
+    // is never paged behind the public feed. An explicit sort keeps its own order.
     const ordered = sortCatalog(filterCatalog(visible, facets, query, isInstalled, kind), sort, kind)
 
-    return query ? rankCatalogMatches(ordered, query, isInstalled) : ordered
+    if (!query) { return ordered }
+
+    const ranked = rankCatalogMatches(ordered, query, isInstalled)
+
+    return sort === 'relevance' ? leadWithProviders(ranked, sources) : ranked
   }
 )
 
@@ -1298,7 +1305,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded, sources)
 
-  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
+  const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort, sources)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)

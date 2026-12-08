@@ -154,6 +154,23 @@ it.each([['searched cards', true, 'example'], ['list rows', false, '']] as const
   expect(api.mock.calls.some(([request]) => request.path.includes('/preview'))).toBe(!cards)
 })
 
+// Main ranks a search by name tier. A registered source's row still leads a Relevance search even
+// when public rows match the query better by name, or the team row matches by description only.
+it.each([
+  ['cards', 'skill', true, (index: number) => `Skill pack ${index}`],
+  ['cards', 'generic', true, (index: number) => `Generic tool ${index}`],
+  ['list', 'skill', false, (index: number) => `Skill pack ${index}`],
+  ['list', 'generic', false, (index: number) => `Generic tool ${index}`]
+] as const)('leads a %s search for %s with the provider row over better-named public rows', async (_, query, cards, name) => {
+  $catalogCardView.set(cards)
+  queryClient.setQueryData(['public-catalog', 'skills'], parseCatalog('skills', Array.from({ length: 70 }, (_row, index) => ({
+    name: name(index), source: 'github', category: 'work'
+  }))))
+  const { container } = render(<QueryClientProvider client={queryClient}><SkillCatalog profile={profile} query={query} renderInstalledDetail={() => null} skills={[]} /></QueryClientProvider>)
+  await waitFor(() => expect(api.mock.calls.some(([request]) => request.path.includes('/search'))).toBe(true))
+  await waitFor(() => expect(container.querySelector('[data-entry-id]')?.getAttribute('data-entry-id')).toBe(identifier))
+})
+
 it('keeps the public snapshot footer off a provider row in the list detail', async () => {
   $catalogCardView.set(false)
   const { container } = setup()

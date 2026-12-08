@@ -412,6 +412,10 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: var(--nav-search-opacity);
 }
 
+:root[data-shell='portal'] .portal-nav-search-btn[aria-hidden='true'] {
+  pointer-events: none;
+}
+
 :root[data-shell='portal'] .portal-nav-search-btn:hover {
   background-color: var(--portal-nav-fill-hover);
   color: var(--portal-nav-ink-active);

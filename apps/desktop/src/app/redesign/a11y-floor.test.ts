@@ -155,6 +155,41 @@ describe('HADESK-322 redesign click targets', () => {
   it('names the floor once, as a token', () => {
     expect(px('var(--portal-target-min)')).toBe(MIN_TARGET_PX)
   })
+
+  it('keeps the global nav search button at 28px on touch and extends its hit area instead', () => {
+    const controls = read('app/redesign/portal-controls.css')
+    const touch = "html[data-hermes-desktop-host='browser'][data-shell='portal']"
+    const expanded = `${touch} [data-slot='global-nav'][data-expanded='true'] .portal-nav-search-btn`
+
+    // A 44px box takes the width "Hermes Agent" needs in the 200px header and outgrows the collapsed rail.
+    const minHeight = declarations(
+      controls,
+      `${touch} :is(#root, body > :not(#root)) :is( :is(button, a)[data-size][data-variant]:not([data-variant='link'], [data-variant='grip'], .portal-nav-search-btn), [data-slot='select-trigger'], [role='tab'] )`
+    )
+    const minWidth = declarations(
+      controls,
+      `${touch} :is(button, a)[data-size^='icon'][data-variant]:not([data-variant='grip'], .portal-nav-search-btn)`
+    )
+
+    expect(minHeight.get('min-height')).toBe('var(--portal-touch-target)')
+    expect(minWidth.get('min-width')).toBe('var(--portal-touch-target)')
+
+    const box = declarations(controls, expanded)
+    const hit = declarations(controls, `${expanded}::after`)
+
+    expect(box.get('position')).toBe('relative')
+    expect(box.get('overflow')).toBe('visible')
+    expect(hit.get('position')).toBe('absolute')
+    expect(hit.get('inset')).toBe('min(0px, calc((100% - var(--portal-touch-target)) / 2))')
+
+    // Collapsed or mid-drag the button is hidden and must not take taps.
+    const hidden = declarations(
+      read('app/redesign/portal-shell.css'),
+      ":root[data-shell='portal'] .portal-nav-search-btn[aria-hidden='true']"
+    )
+
+    expect(hidden.get('pointer-events')).toBe('none')
+  })
 })
 
 describe('HADESK-322 redesign label floor', () => {

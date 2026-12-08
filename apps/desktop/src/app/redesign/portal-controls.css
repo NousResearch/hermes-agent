@@ -817,7 +817,7 @@
   html[data-hermes-desktop-host='browser'][data-shell='portal']
     :is(#root, body > :not(#root))
     :is(
-      :is(button, a)[data-size][data-variant]:not([data-variant='link'], [data-variant='grip']),
+      :is(button, a)[data-size][data-variant]:not([data-variant='link'], [data-variant='grip'], .portal-nav-search-btn),
       [data-slot='select-trigger'],
       [role='tab']
     ) {
@@ -825,7 +825,7 @@
   }
 
   html[data-hermes-desktop-host='browser'][data-shell='portal']
-    :is(button, a)[data-size^='icon'][data-variant]:not([data-variant='grip']) {
+    :is(button, a)[data-size^='icon'][data-variant]:not([data-variant='grip'], .portal-nav-search-btn) {
     min-width: var(--portal-touch-target);
   }
 
@@ -882,6 +882,24 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  /* The global nav's search button keeps its 28px box: a 44px one takes the width "Hermes Agent" needs
+     in the 200px header. Only the fully expanded button extends its hit area; it clips its box for the
+     width reveal, so overflow opens while the target is live. */
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    [data-slot='global-nav'][data-expanded='true']
+    .portal-nav-search-btn {
+    position: relative;
+    overflow: visible;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal']
+    [data-slot='global-nav'][data-expanded='true']
+    .portal-nav-search-btn::after {
+    content: '';
+    position: absolute;
+    inset: min(0px, calc((100% - var(--portal-touch-target)) / 2));
   }
 
   /* iOS Safari zooms into any focused field under 16px and stays zoomed. styles.css floors classic's

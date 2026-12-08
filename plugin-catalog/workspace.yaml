@@ -17,7 +17,6 @@ screenshots:
   - https://raw.githubusercontent.com/kaosjammo/hermes-workspace/b41c93a4d954bd567ddd7a27ded62d93c3b80c59/docs/screenshots/database-demo.png
 known_issues:
   - "Development preview: public native lifecycle integration awaits catalogue review."
-  - "The validator reports SDK selector cautions for maintainer review."
   - "Provider-positive saved editing, active-provider cancellation and native Electron acceptance remain unqualified."
   - "Shared-workspace and executor primitives are retained but not a completed default UX."
   - "Workspace's own reuse licence is unselected; the bundled React DOM MIT notice is included."

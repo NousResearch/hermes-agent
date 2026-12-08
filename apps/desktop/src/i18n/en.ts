@@ -495,7 +495,7 @@ export const en: Translations = {
       liveEndedClosed: 'The live voice session was closed by the service.',
       liveError: 'Live voice',
       liveDelegationFailed: 'Could not hand the request to Hermes',
-      liveUnavailable: reason => `GPT-Live voice chat is not available: ${reason}. Using speech-to-text instead.`
+      liveUnavailable: reason => `Live voice chat is not available: ${reason}. Using speech-to-text instead.`
     },
     native: {
       approvalTitle: 'Approval needed',
@@ -3544,9 +3544,12 @@ export const en: Translations = {
     voiceEngineChained: 'Speech-to-text + Hermes voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to Hermes)',
     voiceEngineLiveNeedsKey: 'Needs an OpenAI API key',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Needs a Gemini API key',
     voiceEngineChangeFailed: 'Could not change the voice chat engine',
     voiceEngineChainedShort: 'speech-to-text',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceDictation: 'Voice dictation',
     speakReplies: 'Read replies aloud',
     stopSpeakingReplies: 'Stop reading replies aloud',

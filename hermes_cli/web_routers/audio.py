@@ -27,6 +27,7 @@ from hermes_cli.web_session_sockets import SPEAK_STREAM_SOCKET, TRANSCRIBE_STREA
 from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
 from hermes_cli.web_models import (
     AudioTranscriptionRequest,
+    GeminiLiveSessionRequest,
     STTLeaseRequest,
     TTSSpeakRequest,
     TTSLeaseRequest,
@@ -182,11 +183,12 @@ async def get_client_voice_config(request: Request, profile: Optional[str] = Non
 
 @router.get("/api/audio/voice-live/status")
 async def get_voice_live_status(profile: Optional[str] = None):
-    """Which voice chat mode the profile selected (``chained`` | ``gpt-live``) and whether GPT-Live
-    can start. Non-secret: the desktop decides which conversation engine to mount from this."""
-    from speech.voice.live import resolve_gpt_live_status
-    with http_failure("GPT-Live status resolution failed", 500, "GPT-Live status failed"):
-        result = await _run_config_scoped(profile, resolve_gpt_live_status)
+    """Which voice chat mode the profile selected (``chained`` | ``gpt-live`` | ``gemini-live``)
+    and whether each live engine can start. Non-secret: the desktop decides which conversation
+    engine to mount from this."""
+    from speech.voice.live import resolve_voice_live_status
+    with http_failure("Voice live status resolution failed", 500, "Voice live status failed"):
+        result = await _run_config_scoped(profile, resolve_voice_live_status)
     return {"ok": True, **result}
 
 
@@ -211,6 +213,67 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}
+
+
+@router.post("/api/audio/voice-live/gemini/session")
+async def create_gemini_live_session(
+    payload: Optional[GeminiLiveSessionRequest] = None,
+    profile: Optional[str] = None,
+):
+    """Mint a single-use Gemini Live ephemeral token with setup locked server-side.
+
+    The Gemini API key stays on this host; the renderer receives only the short-lived
+    constrained token and WebSocket URL.
+    """
+    from speech.voice.gemini_live import MissingGeminiApiKeyError, create_gemini_session
+
+    req = payload or GeminiLiveSessionRequest()
+    try:
+        result = await _run_config_scoped(
+            profile,
+            lambda: create_gemini_session(
+                req.history,
+                model=req.model,
+                voice=req.voice,
+                resume_handle=req.resume_handle,
+                no_search=req.no_search,
+            ),
+        )
+    except MissingGeminiApiKeyError as exc:
+        raise HTTPException(status_code=503, detail=client_error(exc))
+    except ValueError as exc:
+        status = 503 if "api key" in str(exc).lower() else 400
+        raise HTTPException(status_code=status, detail=client_error(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=client_error(exc))
+    return {"ok": True, **result}
+
+
+@router.get("/api/audio/voice-live/gemini/models")
+async def get_gemini_live_models(include_all: bool = False, profile: Optional[str] = None):
+    """Return conversational Gemini Live (``bidiGenerateContent``) models for the active profile.
+
+    Only non-secret model metadata is returned; the Gemini API key stays server-side.
+    """
+    from speech.voice.gemini_live import (
+        DEFAULT_GEMINI_LIVE_MODEL,
+        list_gemini_live_models,
+        resolve_gemini_live_api_key,
+    )
+
+    def _resolve():
+        api_key, _source = resolve_gemini_live_api_key()
+        if not api_key:
+            return {"ok": True, "available": False, "models": [], "default": DEFAULT_GEMINI_LIVE_MODEL}
+        models = list_gemini_live_models(api_key, include_all=include_all)
+        return {"ok": True, "available": True, "models": models, "default": DEFAULT_GEMINI_LIVE_MODEL}
+
+    try:
+        return await _run_config_scoped(profile, _resolve)
+    except HTTPException:
+        raise
+    except RuntimeError as exc:
+        raise HTTPException(status_code=502, detail=client_error(exc))
 
 
 def _elevenlabs_voice_label(voice: dict[str, Any]) -> str:

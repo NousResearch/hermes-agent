@@ -2,8 +2,15 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import { GeminiLiveSession } from '@/lib/gemini-live'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
-import { type LiveHistoryMessage, type LiveTranscriptFragment, VoiceLiveSession } from '@/lib/voice-live'
+import {
+  type LiveHistoryMessage,
+  type LiveTranscriptFragment,
+  type VoiceLiveHandlers,
+  VoiceLiveSession,
+  type VoiceLiveTransport
+} from '@/lib/voice-live'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -27,6 +34,7 @@ interface PendingVoiceResponse {
 interface VoiceLiveConversationOptions {
   busy: boolean
   enabled: boolean
+  mode?: 'gpt-live' | 'gemini-live'
   onFatalError?: () => void
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
@@ -105,6 +113,7 @@ export function liveEndedMessage(
 export function useVoiceLiveConversation({
   busy,
   enabled,
+  mode = 'gpt-live',
   onFatalError,
   onInterrupt,
   onStopWord,
@@ -130,7 +139,9 @@ export function useVoiceLiveConversation({
   // Mirrors delegationRef for the reply-drive effect: a new delegation must
   // restart the feed loop, and a ref write alone does not re-render.
   const [activeDelegation, setActiveDelegation] = useState<null | string>(null)
-  const sessionRef = useRef<null | VoiceLiveSession>(null)
+  const sessionRef = useRef<null | VoiceLiveTransport>(null)
+  const modeRef = useRef<'gpt-live' | 'gemini-live'>(mode)
+  modeRef.current = mode
   // The scope's session owner (a Bot's own connection + profile) picks the
   // GPT-Live backend and voice; a ref keeps the long-lived start closures
   // reading the current value.
@@ -254,98 +265,112 @@ export function useVoiceLiveConversation({
       return
     }
 
-    const session = new VoiceLiveSession(
-      {
-        // The voice model answers a bare "stop" itself (it just goes quiet) and
-        // never delegates it, so the spoken stop phrase is judged on the user
-        // transcript once the utterance settles.
-        onTranscript: fragment => {
-          if (fragment.speaker !== 'user') {
-            return
-          }
+    const handlers: VoiceLiveHandlers = {
+      // The voice model answers a bare "stop" itself (it just goes quiet) and
+      // never delegates it, so the spoken stop phrase is judged on the user
+      // transcript once the utterance settles.
+      onTranscript: fragment => {
+        if (fragment.speaker !== 'user') {
+          return
+        }
 
-          userUtteranceRef.current += fragment.text
+        userUtteranceRef.current += fragment.text
 
-          if (utteranceTimerRef.current) {
-            window.clearTimeout(utteranceTimerRef.current)
-          }
+        if (utteranceTimerRef.current) {
+          window.clearTimeout(utteranceTimerRef.current)
+        }
 
-          utteranceTimerRef.current = window.setTimeout(() => {
-            utteranceTimerRef.current = null
-            const utterance = userUtteranceRef.current
-            userUtteranceRef.current = ''
+        utteranceTimerRef.current = window.setTimeout(() => {
+          utteranceTimerRef.current = null
+          const utterance = userUtteranceRef.current
+          userUtteranceRef.current = ''
 
-            if (sessionRef.current === session && isVoiceStopCommand(utterance)) {
-              void end()
-              latest.current.onStopWord?.()
-            }
-          }, UTTERANCE_SETTLE_MS)
-        },
-        onClosed: (reason, usageSeconds) => {
-          if (sessionRef.current !== session) {
-            return
-          }
-
-          sessionRef.current = null
-          setDelegation(null)
-          setStatus('idle')
-
-          if (reason !== 'close_requested') {
-            notify({
-              kind: 'warning',
-              message: liveEndedMessage(reason, usageSeconds, voiceCopy),
-              title: voiceCopy.liveEnded
-            })
-            latest.current.onFatalError?.()
-          }
-        },
-        onDelegation: (delegationId, context) => {
-          if (sessionRef.current !== session) {
-            return
-          }
-
-          const { context: voiceContext, prompt } = delegationPrompt(context)
-
-          // A spoken stop command ends the conversation instead of becoming a turn.
-          if (prompt && isVoiceStopCommand(prompt)) {
+          if (sessionRef.current === session && isVoiceStopCommand(utterance)) {
             void end()
             latest.current.onStopWord?.()
-
-            return
           }
+        }, UTTERANCE_SETTLE_MS)
+      },
+      onClosed: (reason, usageSeconds) => {
+        if (sessionRef.current !== session) {
+          return
+        }
 
-          // A newer request supersedes an in-flight turn: stop it so the answer
-          // the voice speaks is for what the user asked last.
-          if (busyRef.current) {
-            void latest.current.onInterrupt?.()
-          }
+        sessionRef.current = null
+        setDelegation(null)
+        setStatus('idle')
 
-          setDelegation(delegationId)
+        if (reason !== 'close_requested') {
+          notify({
+            kind: 'warning',
+            message: liveEndedMessage(reason, usageSeconds, voiceCopy),
+            title: voiceCopy.liveEnded
+          })
+          latest.current.onFatalError?.()
+        }
+      },
+      onDelegation: (delegationId, context, options) => {
+        if (sessionRef.current !== session) {
+          return
+        }
+
+        if (options?.action === 'cancel') {
+          void latest.current.onInterrupt?.()
+          setDelegation(null)
           spokenResponseIdRef.current = null
           spokenLengthRef.current = 0
           lastToolLabelRef.current = null
-          turnObservedRef.current = false
-          submittedAtRef.current = Date.now()
-          latest.current.consumePendingResponse()
           refreshStatus()
-          void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
-            notifyError(error, voiceCopy.liveDelegationFailed)
-            session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
-            setDelegation(null)
-            refreshStatus()
-          })
-        },
-        onError: (message, fatal) => {
-          notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
-        },
-        onSpeakingChange: speaking => {
-          speakingRef.current = speaking
-          levelStore.set(speaking ? 0.6 : 0)
-          refreshStatus()
+
+          return
         }
+
+        const { context: voiceContext, prompt: transcriptPrompt } = delegationPrompt(context)
+        const prompt = options?.request?.trim() || transcriptPrompt
+
+        // A spoken stop command ends the conversation instead of becoming a turn.
+        if (prompt && isVoiceStopCommand(prompt)) {
+          void end()
+          latest.current.onStopWord?.()
+
+          return
+        }
+
+        // A newer request supersedes an in-flight turn: stop it so the answer
+        // the voice speaks is for what the user asked last.
+        if (busyRef.current) {
+          void latest.current.onInterrupt?.()
+        }
+
+        setDelegation(delegationId)
+        spokenResponseIdRef.current = null
+        spokenLengthRef.current = 0
+        lastToolLabelRef.current = null
+        turnObservedRef.current = false
+        submittedAtRef.current = Date.now()
+        latest.current.consumePendingResponse()
+        refreshStatus()
+        void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
+          notifyError(error, voiceCopy.liveDelegationFailed)
+          session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
+          setDelegation(null)
+          refreshStatus()
+        })
       },
-      ownerRef.current
-    )
+      onError: (message, fatal) => {
+        notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
+      },
+      onSpeakingChange: speaking => {
+        speakingRef.current = speaking
+        levelStore.set(speaking ? 0.6 : 0)
+        refreshStatus()
+      }
+    }
+
+    const session: VoiceLiveTransport =
+      modeRef.current === 'gemini-live'
+        ? new GeminiLiveSession(handlers, ownerRef.current)
+        : new VoiceLiveSession(handlers, ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false

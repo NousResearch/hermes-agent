@@ -281,6 +281,15 @@ class VoiceLiveSessionRequest(BaseModel):
     sdp: str
     history: Optional[list[dict[str, Any]]] = None
 
+class GeminiLiveSessionRequest(BaseModel):
+    """POST /api/audio/voice-live/gemini/session: optional prior text turns plus model/voice
+    overrides and session-resumption handle for minting a constrained ephemeral token."""
+    history: Optional[list[Any]] = None
+    model: Optional[str] = None
+    voice: Optional[str] = None
+    resume_handle: str = ""
+    no_search: bool = False
+
 class TTSLeaseRequest(BaseModel):
     """POST /api/audio/tts-lease: ``lease`` names the toggle/surface holding the lease
     (``desktop:read-aloud``, ``desktop:conversation``); ``active`` True acquires + warms, False releases."""

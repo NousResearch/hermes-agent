@@ -26,7 +26,7 @@ vi.mock('@/lib/voice-live', () => ({
     })
 }))
 
-const { $voiceLiveStatus, refreshVoiceLiveStatus, setVoiceChatMode } = await import('./voice-live')
+const { $voiceLiveStatus, isLiveVoiceMode, providerStatusFor, refreshVoiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } = await import('./voice-live')
 
 function status(mode: VoiceLiveStatus['mode']): VoiceLiveStatus {
   return { available: true, mode, model: 'gpt-live-1', reason: null, voice: 'alloy' }
@@ -104,5 +104,41 @@ describe('refreshVoiceLiveStatus', () => {
 
     expect(await first).toEqual(await second)
     expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+  })
+})
+
+describe('gemini-live mode helpers', () => {
+  it('supports selecting and writing gemini-live mode', async () => {
+    const pending = setVoiceChatMode('gemini-live')
+
+    await vi.waitFor(() => expect(fetches).toHaveLength(1))
+    fetches[0].resolve({
+      available: true,
+      gemini_live: { available: true, model: 'gemini-3.1-flash-live-preview', reason: null, voice: 'Aoede' },
+      gpt_live: { available: false, model: 'gpt-live-1', reason: 'Missing OPENAI_API_KEY', voice: 'marin' },
+      mode: 'gemini-live',
+      model: 'gemini-3.1-flash-live-preview',
+      reason: null,
+      voice: 'Aoede'
+    })
+    const result = await pending
+
+    expect(requestAgent).toHaveBeenCalledWith('conn-a', 'work', 'config.set', {
+      key: 'voice.voice_chat_mode',
+      profile: 'work',
+      value: 'gemini-live'
+    })
+    expect(selectedVoiceChatMode(result)).toBe('gemini-live')
+    expect(isLiveVoiceMode('gemini-live')).toBe(true)
+    expect(isLiveVoiceMode('gpt-live')).toBe(true)
+    expect(isLiveVoiceMode('chained')).toBe(false)
+    expect(providerStatusFor(result, 'gemini-live')?.available).toBe(true)
+    expect(providerStatusFor(result, 'gpt-live')?.available).toBe(false)
+  })
+
+  it('returns null for gemini-live on older backends that omit gemini_live', () => {
+    const legacy = status('gpt-live')
+    expect(providerStatusFor(legacy, 'gpt-live')?.available).toBe(true)
+    expect(providerStatusFor(legacy, 'gemini-live')).toBeNull()
   })
 })

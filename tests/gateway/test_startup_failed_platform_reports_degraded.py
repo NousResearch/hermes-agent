@@ -337,6 +337,8 @@ async def test_adapterless_platform_heals_once_its_adapter_appears(monkeypatch, 
             slack, None, PlatformConfig(enabled=True, token="***"),
         )
         monkeypatch.setattr("gateway.platform_registry.platform_registry.is_registered", lambda name: True)
+        # Its requirements are met: the None is the factory's, not an unmet probe's (#166243).
+        monkeypatch.setattr("gateway.platform_registry.platform_registry.ensure_deps", lambda name: True)
         await runner._reconnect_failed_platform(slack, time.monotonic() + 3600)
         assert slack not in runner._failed_platforms
         assert await flush_runtime_status_async()  # status writes are queued off-thread
@@ -345,3 +347,30 @@ async def test_adapterless_platform_heals_once_its_adapter_appears(monkeypatch, 
         assert "Retrying" not in status["error_message"]
     finally:
         await runner.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_requirement_unmet_on_one_reconnect_attempt_keeps_the_platform_queued(monkeypatch, tmp_path):
+    """An unmet requirements probe on a reconnect attempt (one slow ``node --version``) is the environment,
+    not the config: the platform stays queued and connects on the next attempt once the probe passes (#166243)."""
+    from gateway.platform_registry import PlatformEntry, platform_registry
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    ready, healthy = [], _HealthyAdapter()
+    platform_registry.register(PlatformEntry(
+        name="flakychat", label="Flaky Chat", adapter_factory=lambda cfg: healthy,
+        check_fn=lambda: bool(ready), source="plugin"))
+    healthy.platform = platform = Platform("flakychat")
+    runner = GatewayRunner(GatewayConfig(
+        platforms={platform: PlatformConfig(enabled=True, token="***")}, sessions_dir=tmp_path / "sessions"))
+    try:
+        runner._failed_platforms[platform] = runner._startup_retry_entry(
+            platform, None, runner.config.platforms[platform])
+        await runner._reconnect_failed_platform(platform, time.monotonic() + 3600)
+        assert platform in runner._failed_platforms  # unmet this attempt: kept queued, not dropped
+
+        ready.append(True)
+        await runner._reconnect_failed_platform(platform, time.monotonic() + 3600)
+        assert runner.adapters[platform] is healthy and platform not in runner._failed_platforms
+    finally:
+        platform_registry.unregister(platform.value)

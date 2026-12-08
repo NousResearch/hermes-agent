@@ -94,16 +94,18 @@ def cron_default_provider(cfg: dict) -> str:
     return str(cron.get("model_provider") or "").strip() if isinstance(cron, dict) else ""
 
 
-def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
+def _preflight_check_provider_key(job: dict, cfg: dict, on_error: Optional[str] = None) -> Optional[str]:
     """READ-ONLY probe: would provider resolution fail for lack of a key? Mirrors run_job's
     requested-provider computation. Skipped when the job has a fallback chain — auth-fallback may
     legitimately rescue a missing primary key. A pinned job has none (``_job_fallback_chain``), so
-    its missing key blocks even when the global chain is configured."""
+    its missing key blocks even when the global chain is configured. ``on_error`` is returned when
+    the probe itself breaks (the scheduler fails open with None; `cron doctor` passes a reason so
+    an unfinished check never reads as recovery)."""
     try:
         if _sched._job_fallback_chain(job, cfg):
             return None
     except Exception:
-        return None  # fail-open: never block on a preflight-internal error
+        return on_error  # scheduler: fail-open, never block on a preflight-internal error
 
     requested = job.get("provider") or cron_default_provider(cfg) or None
     model = job.get("model") or cron_env_setting("HERMES_MODEL") or ""
@@ -127,7 +129,7 @@ def _preflight_check_provider_key(job: dict, cfg: dict) -> Optional[str]:
             f"{job.get('id')} --provider <p>`."
         )
     except Exception:
-        return None  # non-auth errors are not a missing-credential verdict; real path reports them
+        return on_error  # non-auth errors are not a missing-credential verdict; real path reports them
     return None
 
 

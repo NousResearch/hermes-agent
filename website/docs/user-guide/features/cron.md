@@ -665,7 +665,7 @@ hermes cron doctor
 
 Checks per active job:
 
-- last run failed (`last_status` not ok, with the recorded error),
+- last run failed (`last_status` not ok, with the recorded error). A run the pre-run check blocked for a missing provider login or API key is checked again: if the credential works now, doctor says it is fixed, when the job runs next, and that `hermes cron run <id>` runs it now (skill, delivery and MCP blocks keep the recorded error),
 - last delivery failed (the output was produced but never reached you),
 - last dispatch was late or caught up after a missed schedule (`last_dispatch`); this warning clears at the next on-time fire,
 - a scheduled fire could not reach the runner (`last_fire_error`), with the recorded timestamp and a shortened reason; this warning clears after a successful run,

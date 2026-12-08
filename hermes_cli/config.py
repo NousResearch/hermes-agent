@@ -43,14 +43,14 @@ from hermes_constants import (
     apply_secure_dir_policy, get_managed_system)
 # Re-export from hermes_constants — canonical definition lives there.
 from hermes_constants import LAUNCH_ONLY_ENV_KEYS, get_hermes_home, is_launch_only_env_key, get_process_hermes_home
-from utils import atomic_replace, fast_safe_load, file_cache_version, file_signature, mkstemp_beside
+from utils import atomic_replace, fast_safe_load, file_signature, mkstemp_beside
 from hermes_cli.config_set_scalars import _SCALAR_WORDS, _coerce_float, _coerce_int, _quoted_bool
 from hermes_cli.config_issues import ConfigIssue, _issue
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
+    ConfigWriteError, config_cache_version, config_destination, config_exists, config_version, copy_config_tree,
     get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
@@ -1662,7 +1662,7 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         cache_key = config_cache_version(config_path)
         hit = _raw_config_cache_hit(str(config_path), cache_key)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
     except Exception:
         pass
 
@@ -1678,7 +1678,7 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         path_key = str(config_path)
         hit = _raw_config_cache_hit(path_key, cache_key)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
 
         try:
             data = read_config_doc(config_path) or {}
@@ -1983,11 +1983,7 @@ def _load_config_cache_sig(config_path: Path, *, ignore_user: bool = False) -> t
         user_sig: Optional[tuple[Any, ...]] = None if ignore_user else config_cache_version(config_path)
     except FileNotFoundError:
         user_sig = None
-    managed_dir = managed_scope.get_managed_dir()
-    try:
-        managed_sig = file_cache_version(managed_dir / "config.yaml") if managed_dir else (0, 0, 0, 0, "")  # config-reader: ok — managed overlay
-    except OSError:
-        managed_sig = (0, 0, 0, 0, "")
+    managed_sig = managed_scope.managed_file_signature("config.yaml")  # config-reader: ok — managed overlay
     if ignore_user:
         return None, (0, 0, 0, 0, "", *managed_sig)
     if user_sig is None and managed_sig == (0, 0, 0, 0, ""):
@@ -2096,7 +2092,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
             _, fast_sig = _load_config_cache_sig(config_path, ignore_user=ignored)
             hit = _load_config_cache_hit(path_key, fast_sig)
             if hit is not None:
-                return copy.deepcopy(hit) if want_deepcopy else hit
+                return copy_config_tree(hit) if want_deepcopy else hit
     except Exception:
         # Any surprise here falls through to the locked path, which is the
         # original fully-defensive implementation.
@@ -2111,7 +2107,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
 
         hit = _load_config_cache_hit(path_key, cache_sig)
         if hit is not None:
-            return copy.deepcopy(hit) if want_deepcopy else hit
+            return copy_config_tree(hit) if want_deepcopy else hit
 
         config = copy.deepcopy(DEFAULT_CONFIG)
 

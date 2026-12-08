@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import copy
 import importlib
 import os
 import re
@@ -210,6 +211,14 @@ def drop_other_access(path: Path) -> None:
         pass
 
 
+class _StatVersion(tuple):
+    """A file backend ``version``: the file's own stat signature, marked so ``cache_version`` can
+    take its racy decision from it instead of stat-ing the file a second time. Compares and hashes
+    as the plain signature tuple."""
+
+    __slots__ = ()
+
+
 class FileBackend:
     """The user layer is ``<home>/config.yaml`` on local disk."""
 
@@ -221,7 +230,7 @@ class FileBackend:
     def version_path(path: Path) -> tuple[int, int, int, int]:
         st = path.stat()  # before the import: a missing file must not need the utils stack (PM runtime)
         from utils import file_signature
-        return file_signature(st)
+        return _StatVersion(file_signature(st))
 
     @staticmethod
     def read_path(path: Path) -> Any:
@@ -259,13 +268,15 @@ class FileBackend:
 
     def cache_version(self, home: Path, version: tuple[Any, ...]) -> tuple[Any, ...]:
         # utils.file_cache_version's rule. ``version`` is config_version's opaque token, so the
-        # racy test takes the file's own signature. A worker whose config is a frozen snapshot
-        # never opens its profile's config.yaml, so its key stays stat-only.
+        # racy test takes the file's own signature: the token itself when this backend just took
+        # it (one stat per cache check), else a fresh one. A worker whose config is a frozen
+        # snapshot never opens its profile's config.yaml, so its key stays stat-only.
         from agent.safe_worker_policy import worker_config_snapshot
         from utils import racy_content_digest
         if worker_config_snapshot() is not None:
             return (*version, "")
-        return (*version, racy_content_digest(self.config_path(home), self.version(home)))
+        signature = version if isinstance(version, _StatVersion) else self.version(home)
+        return (*version, racy_content_digest(self.config_path(home), signature))
 
     def exists(self, home: Path) -> bool:
         return self.config_path(home).exists()
@@ -458,6 +469,40 @@ def read_config_doc_readonly(config_path: PathLike) -> Any:
     """Signature-cached :func:`read_config_doc`; the result is shared — never mutate it."""
     backend, home = _route(config_path)
     return backend.read_user_doc_readonly(home)
+
+
+def read_config_doc_readonly_or_none(config_path: PathLike) -> Any:
+    """:func:`read_config_doc_readonly`, or None when :func:`config_exists` says there is no config
+    (an empty document is None too). For callers that asked ``config_exists`` before every read:
+    a present config costs one signature check instead of two; any other error is the read's."""
+    try:
+        return read_config_doc_readonly(config_path)
+    except OSError:
+        if not config_exists(config_path):
+            return None
+        raise
+
+
+# Leaf types a parsed config tree shares between copies: immutable, so a copy may alias them.
+_IMMUTABLE_CONFIG_LEAVES = frozenset({str, int, float, bool, type(None), bytes})
+
+
+def copy_config_tree(value: Any) -> Any:
+    """A caller-owned copy of a cached config tree, for the mutable ``load_config()`` /
+    ``read_raw_config()`` hand-outs. Parsed config is plain dicts, lists and scalars, which this
+    copies several times faster than ``copy.deepcopy`` (it skips the memo and the per-leaf
+    dispatch), a cost every mutable cache hit pays, dozens per gateway turn. Any other type
+    (``FailedConfigRead``, a YAML timestamp, a set) goes through ``copy.deepcopy``. Unlike
+    ``copy.deepcopy`` a YAML alias yields independent copies, so editing one place in the copy never
+    edits another."""
+    kind = type(value)
+    if kind is dict:
+        return {k: v if type(v) in _IMMUTABLE_CONFIG_LEAVES else copy_config_tree(v) for k, v in value.items()}
+    if kind is list:
+        return [v if type(v) in _IMMUTABLE_CONFIG_LEAVES else copy_config_tree(v) for v in value]
+    if kind in _IMMUTABLE_CONFIG_LEAVES:
+        return value
+    return copy.deepcopy(value)
 
 
 def config_version(config_path: PathLike) -> tuple[Any, ...]:

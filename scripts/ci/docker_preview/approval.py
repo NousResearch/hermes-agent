@@ -14,6 +14,7 @@ APPROVAL_ENVIRONMENT = "preview-publish-approval"
 
 
 def require_approval(github: Fetch, repository: str, run_id: int) -> list[str]:
+    get(github, f"/repos/{repository}/environments/{APPROVAL_ENVIRONMENT}")
     reviews = get(github, f"/repos/{repository}/actions/runs/{run_id}/approvals")
     approvers = [review["user"]["login"] for review in reviews
                  if review["state"] == "approved" and APPROVAL_ENVIRONMENT in [env["name"] for env in review["environments"]]]

@@ -882,7 +882,7 @@ def _extract_pricing(payload: dict[str, Any]) -> dict[str, Any]:
         "cache_read": ("cache_read", "cached_prompt", "input_cache_read", "cache_read_cost_per_token"),
         "cache_write": ("cache_write", "cache_creation", "input_cache_write", "cache_write_cost_per_token"),
         "cache_write_1h": ("cache_write_1h", "input_cache_write_1h"),}
-    for mapping in _iter_nested_dicts(payload):
+    for mapping in _iter_nested_dicts({k: v for k, v in payload.items() if k != "limit"}):  # ``limit``: token caps
         normalized = {str(key).lower(): value for key, value in mapping.items()}
         pricing: dict[str, Any] = {}
         for target, aliases in alias_map.items():

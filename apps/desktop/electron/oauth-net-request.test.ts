@@ -21,7 +21,7 @@ test('serializeJsonBody JSON-encodes request bodies', () => {
 })
 
 test('setJsonRequestHeaders does not set Electron-restricted Content-Length', () => {
-  const headers = []
+  const headers: Array<[string, string]> = []
 
   const request = {
     setHeader(name, value) {

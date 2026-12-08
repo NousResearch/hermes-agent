@@ -971,7 +971,7 @@ def register(ctx):
 
 记忆提供商是单选的——同一时间只有一个处于活跃状态，通过 `config.yaml` 中的 `memory.provider` 选择。
 
-**完整指南：** [记忆提供商插件](../memory-provider-plugin.md)——完整的 `MemoryProvider` ABC、线程约定、配置文件隔离、通过 `cli.py` 注册 CLI 命令。
+**完整指南：** [记忆提供商插件](../memory-provider-plugin.md)——完整的 `MemoryProvider` ABC、线程约定、智能体隔离、通过 `cli.py` 注册 CLI 命令。
 
 ### 上下文引擎插件——替换上下文压缩器
 

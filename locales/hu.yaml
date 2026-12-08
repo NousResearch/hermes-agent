@@ -290,7 +290,7 @@ gateway:
     level_disabled: "none (kikapcsolva)"
     scope_session: "munkamenet-felülbírálás"
     scope_global: "globális konfiguráció"
-    status: "🧠 **Gondolkodási beállítások**\n\n**Erőfeszítés:** `{level}`\n**Hatókör:** {scope}\n**Megjelenítés:** {display}\n\n_Használat:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Gondolkodási beállítások**\n\n**Erőfeszítés:** `{level}`\n**Hatókör:** {scope}\n**Megjelenítés:** {display}\n\n_Használat:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "be ✓"
     display_off: "ki"
     display_set_on: "🧠 ✓ Gondolkodás megjelenítése: **BE**\nA modell gondolatai minden válasz előtt megjelennek itt: **{platform}**."
@@ -630,6 +630,8 @@ gateway:
   yolo:
     disabled: "⚠️ YOLO mód **KI** ebben a munkamenetben — a veszélyes parancsok jóváhagyást igényelnek."
     enabled: "⚡ YOLO mód **BE** ebben a munkamenetben — minden parancs automatikusan jóváhagyva. Óvatosan használd."
+    admin_only: "A YOLO módot csak a gateway adminisztrátorai kapcsolhatják be."
+    shared_refused: "A YOLO mód nem kapcsolható be megosztott csevegésben vagy szálban — a többi tag is örökölné. Használj közvetlen üzenetet."
   shared:
     fallback_model_suffix: " — tartalék ehhez: `{primary}`"
     session_db_unavailable: "A munkamenet-adatbázis nem érhető el."
@@ -741,6 +743,7 @@ gateway:
     no_credentials: "⚠️ Nem tudtam kapcsolódni az AI-modellszolgáltatáshoz, ezért ez az üzenet nem lett feldolgozva. Jelentkezz be újra a /login paranccsal, vagy válassz másik modellt a /model paranccsal. Ha továbbra is hibázik, futtasd a `hermes doctor` parancsot a gépen."
     cron_session_read_only: "⚠️ Ez a csevegés egy ütemezett feladathoz tartozik, és csak azt futtatja, ezért az üzeneted nem futott le. Indíts új csevegést az elküldéséhez."
     workspace_unavailable: "⚠️ Ennek a csevegésnek a munkamappája már nem létezik ({path}), ezért az üzeneted nem futott le. Hozd létre újra a mappát, vagy helyezd át a csevegést egy másikba (`/worktree new` a CLI-ben, „Move to project” az asztali alkalmazásban), majd küldd el újra az üzenetet."
+    workspace_recreated: "⚠️ Ennek a csevegésnek a worktree-je eltűnt, ezért a Hermes újat hozott létre itt: {path}. A régi nem commitolt módosításai nincsenek benne."
     launch_credentials_unavailable: "⚠️ Ez a csevegés már nem tudja használni azt az API-kulcsot, amellyel elindult{detail}, ezért semmi sem futhat benne. Egy nyitott csevegés soha nem vált magától másik kulcsra, így a /retry ugyanígy hibázik. A /new paranccsal indíts új csevegést a jelenlegi kulcsoddal."
   skills:
     disabled: "A(z) **{name}** skill telepítve van, de ki van kapcsolva.\nBekapcsolás: `hermes skills config`"
@@ -2726,10 +2729,10 @@ cli:
       full_state_clamped: "10 sorra vágva"
       effort_line: "Gondolkodási erőfeszítés:  {level}"
       display_line: "Gondolkodás megjelenítése: {display} ({full})"
-      usage: "Használat: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Használat: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Gondolkodás megjelenítése: {headline} (mentve)"
       display_off_note: "Megjegyzés: a gondolkodás megjelenítése KI van kapcsolva — a /reasoning show paranccsal láthatod."
-      valid_levels: "Érvényes szintek: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Érvényes szintek: {levels}"
       valid_display: "Megjelenítés: show, hide"
       valid_scope: "Hatókör:      alapból munkamenet-szintű, a --global kapcsolóval tartós"
       effort_set: "✓ Gondolkodási erőfeszítés beállítva: '{effort}' {scope}"
@@ -3752,9 +3755,9 @@ tips:
   t181: "A Camofox (észlelésgátló Firefox) mostantól bővítmény: hermes plugins install camofox."
   t182: "A browser_exec több böngészőlépést futtat egyetlen Python-hívásban — navigálás, kinyerés és kattintás együtt."
   t183: "A browser.dialog_policy határozza meg, hogyan kezelődnek az oldal natív párbeszédablakai: must_respond (az ügynök a browser_dialog eszközzel válaszol), auto_dismiss vagy auto_accept."
-  t184: "A hermes mcp interaktív választót nyit a Nous által jóváhagyott MCP-kből, amelyeket egy billentyűnyomással telepíthetsz."
-  t185: "A hermes mcp catalog kilistázza a repóval szállított, Nous által jóváhagyott MCP-szervereket."
-  t186: "A hermes mcp install <name> telepít egy katalógusbejegyzést, bekéri a hitelesítő adatokat, és kiválaszthatod, mely eszközeit engedélyezed."
+  t184: "A hermes mcp add <name> --url <url> --auth oauth csatlakoztat egy távoli MCP-szervert, és OAuth-tal bejelentkeztet."
+  t185: "A hermes mcp configure <name> egy jelölőlistát nyit, ahol kiválaszthatod, a szerver mely eszközeit látja az ügynök."
+  t186: "A hermes mcp test <name> csatlakozik egy beállított MCP-szerverhez, és kilistázza az eszközeit – gyors ellenőrzés hozzáadás után."
   t187: "Az MCP-szerverek a config.yaml fájlban konfigurálhatók – a stdio és a HTTP transport is támogatott."
   t188: "Szerverenkénti eszközszűrés: a tools.include engedélyezi, a tools.exclude kizárja a megadott eszközöket."
   t189: "Az MCP-szerverek futás közben automatikusan eszközkészleteket generálnak – a hermes tools platformonként kapcsolhatja őket."
@@ -3975,6 +3978,9 @@ plan_usage:
   then_wait: "addig csak ingyenes modellek"
   then_wait_large: "a nagy modellek addig szünetelnek"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "A(z) '{profile}' profilhoz nincs modellszolgáltató beállítva. A szolgáltatót profilonként kell kiválasztani: futtasd a `hermes -p {profile} model` parancsot, vagy állítsd be a model.provider értékét itt: {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ A visszavont körökben módosított fájlok: {files}. Futtasd a /rollback parancsot az ellenőrzőpontok listázásához és egy visszaállításához."

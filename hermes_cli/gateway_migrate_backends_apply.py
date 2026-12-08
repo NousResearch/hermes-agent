@@ -26,14 +26,17 @@ import os
 import shlex
 import stat
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli.config import atomic_config_replace
+from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
     _forceable, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
-    provider_names,
+    idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
     clear_refusal, detach, read_refusal, record_refusal, refusal_status,
@@ -131,6 +134,8 @@ class Run:
 
     def __init__(self, host, data: dict):
         self.host, self.data = host, data
+        #: config.yaml's bytes as this run wrote them (in memory only), for :func:`note_gateway_config_write`.
+        self.config_as_written: Optional[bytes] = None
 
     def save(self) -> None:
         write_manifest(self.host.home, self.data)
@@ -372,6 +377,8 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
         print(f"  ✓ .env: {', '.join(sorted(writes))} (mode 600; values not shown)")
     written["config.yaml"] = _written(run, host.set_config, plan.config_writes(), "config", "config.yaml",
                                       nothing_yet=not writes)
+    run.config_as_written = _bytes_if(Path(host.home) / "config.yaml", written["config.yaml"])
+    run.save()
     print(f"  ✓ config.yaml: {', '.join(plan.config_writes())}")
     run.step("write_config", "done")
     run.step("gateway_service")
@@ -384,7 +391,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     if (changed := _changed_since_check(host, rec)) is not None:
         raise StepFailed(f"the old backend changed since the check ({changed}), so the stop would reach a process "
                          f"the checks never saw. The old backend has not been stopped; run this command again.")
-    if not force_interrupt and (late := _late_activity(host, rec)) is not None:
+    if not force_interrupt and (late := _late_activity(host, rec, plan.stray_gateway)) is not None:
         raise StepFailed(f"{late} The old backend has not been stopped.")
     m["old_backend_stopped"] = None
     m["old_backend_disabled"] = False
@@ -411,8 +418,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
     print("  ✓ old backend stopped" + (" and disabled (unit file kept)" if rec["supervisor"] != "manual" else ""))
     if dropin is not None:
         print(f"  ✓ started by hand it exits once and stays down: {dropin}")
-    if force_interrupt:
-        _stop_stray_gateway(run)
+    _stop_stray_gateway(run, consent=force_interrupt)
     run.step("stop_old_backend", "done")
     run.step("start_gateway")
     was_active = m["gateway"]["active"]
@@ -430,6 +436,7 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
 
     if not _wait(host, VERIFY_SECONDS, ok):
         raise StepFailed(f"verification failed after {VERIFY_SECONDS:.0f}s: {why[0]}")
+    _note_gateway_write(run)
     run.step("verify", "done")
     return stopped_at
 
@@ -466,24 +473,47 @@ def _turns_now(host, rec: dict) -> Optional[str]:
     return now.blockers[0] if now.blockers else None
 
 
-def _late_activity(host, rec: dict) -> Optional[str]:
-    """What started since the preflight that only consent may stop: a turn on the old backend, or a gateway of
-    this home outside its service (a chat window opened meanwhile), else None."""
+def _late_activity(host, rec: dict, seen: Optional[dict] = None) -> Optional[str]:
+    """What started since the preflight that only consent may stop: a turn on the old backend, a chat on the idle
+    gateway the plan saw (*seen*), or another gateway of this home outside its service that is not idle (a chat
+    window with a turn, one started by hand), else None."""
     if rec.get("pid") and (late := _turns_now(host, rec)) is not None:
         return late
     gs = host.gateway_state()
-    if gs["running_pid"] and not gs["active"]:
-        return (f"A gateway for this home started outside its service after the check (pid {gs['running_pid']}); "
-                f"re-run with --force-interrupt to let the move stop it.")
-    return None
+    if not gs["running_pid"] or gs["active"]:
+        return None
+    stray = host.stray_gateway(gs["running_pid"])
+    if idle_gateway(stray):
+        return None
+    if seen and seen["pid"] == stray["pid"]:
+        return (f"{_chats_started(stray)} on this home's gateway after the check (pid {stray['pid']}); wait for it "
+                f"to finish, or re-run with --force-interrupt.")
+    return (f"A gateway for this home started outside its service after the check (pid {gs['running_pid']}); "
+            f"re-run with --force-interrupt to let the move stop it.")
 
 
-def _stop_stray_gateway(run: Run) -> None:
-    """With consent: stop this home's gateway running outside its service, once the old backend (whose chat
-    may have started it) is down, so the gateway service can take its place. Nothing to put back: a chat
-    window starts one again when needed; one started by hand is named by --restore."""
+def _chats_started(stray: dict) -> str:
+    return "A chat whose state cannot be read started" if stray["chats"] is None else f"{running_on(stray)} started"
+
+
+def _stop_stray_gateway(run: Run, *, consent: bool) -> None:
+    """Stop this home's gateway running outside its service, once the old backend (whose chat may have started
+    it) is down, so the gateway service can take its place: with *consent* whatever it is doing, without it only
+    while it is still idle. Its work is read again here, because the old backend's stop and the wait for its
+    port take time: a turn that began meanwhile keeps its gateway and the move is rolled back. Nothing to put
+    back: a relaying backend or a chat window starts one again when needed; one started by hand is named by
+    --restore."""
     host, m = run.host, run.data
-    m["stopped_gateway"] = {"pid": host.gateway_state()["running_pid"]}
+    gs = host.gateway_state()
+    if not consent:
+        if not gs["running_pid"] or gs["active"]:
+            return
+        stray = host.stray_gateway(gs["running_pid"])
+        if not idle_gateway(stray):
+            what = (f"{_chats_started(stray)} on this home's gateway outside its service (pid {stray['pid']})"
+                    if stray["idle_exit"] else f"A gateway for this home started outside its service (pid {stray['pid']})")
+            raise StepFailed(f"{what} while the old backend was being stopped, so that gateway was not stopped.")
+    m["stopped_gateway"] = {"pid": gs["running_pid"]}
     run.save()
     if (pid := host.stop_stray_gateway()) is not None:
         print(f"  ✓ stopped the gateway running outside its service (pid {pid})")
@@ -571,6 +601,8 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
         logger.warning("backend migration step %s failed; rolling back", failed, exc_info=True)
         run.step(failed, "failed", f"{failed} failed: {exc}")
         print(f"  ✗ {failed} failed: {exc}")
+        if _entered(run.data, "start_gateway"):
+            _note_gateway_write(run)  # this run started the gateway: its first-start write is part of the move
         print("  ↩ Rolling back...")
         code = rollback(host, run, reason=f"{failed} failed: {exc}")
         if isinstance(exc, ChangedDuringRun) and exc.nothing_written and code == EXIT_ROLLED_BACK:
@@ -661,15 +693,78 @@ def _put_back_checked(home: Path, m: dict, key: str, name: str) -> None:
     if now != "unreadable" and now == _backup_digest(m, key):
         return  # already as before the migration (an earlier, interrupted rollback put it back)
     recorded = m.get("files_after_apply")
-    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key):
-        return  # the migration never wrote it (its record still holds the backup's digest): nothing to undo
+    if isinstance(recorded, dict) and recorded.get(name, False) == _backup_digest(m, key) and \
+            now not in _accepted_digests(m, name) - {recorded.get(name)}:
+        # The migration never changed it (its record still holds the backup's digest), and neither did the
+        # gateway it started: nothing to undo.
+        return
     if isinstance(recorded, dict) and recorded.get(name) == "writing":
         raise StepFailed(f"the migration stopped while writing {target}, so it may hold the migration's changes; "
                          f"it was not written back")
-    if now == "unreadable" or not isinstance(recorded, dict) or name not in recorded or now != recorded[name]:
+    if now == "unreadable" or not isinstance(recorded, dict) or name not in recorded or \
+            (now != recorded[name] and now not in _accepted_digests(m, name)):
         raise StepFailed(f"{target} changed since the migration wrote it, so it was not written back and your "
                          f"edits were kept; merge them with {backup or 'nothing (it did not exist before)'} by hand")
     _restore_file(home, name, backup, backups.get(f"{key}_mode"))
+
+
+def _accepted_digests(m: dict, name: str) -> set:
+    """The digests of *name* a rollback or ``--restore`` may write the backup over: as the move wrote it,
+    and for config.yaml also as the gateway the move started rewrote it (recorded by the move's own run,
+    :func:`note_gateway_config_write`). Nothing is replayed here: a later change is the user's."""
+    accepted = {(m.get("files_after_apply") or {}).get(name)}
+    if name == "config.yaml" and isinstance(gateway := m.get("gateway_config_write"), str):
+        accepted.add(gateway)
+    return accepted - {None, "writing", "unreadable"}
+
+
+def _bytes_if(path: Path, digest: Optional[str]) -> Optional[bytes]:
+    """*path*'s bytes when they still hash to *digest* (nobody else wrote it since), else None."""
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return None
+    return data if hashlib.sha256(data).hexdigest() == digest else None
+
+
+def _replayed_multiplex_write(data: bytes) -> Optional[str]:
+    """sha256 of *data* after the gateway's ``gateway.multiplex_profiles: true`` write, else None.
+
+    The gateway's own writer (``gateway_migrate.set_multiplex_flag``) on a copy in a fresh temporary
+    directory, published with ``atomic_config_replace`` instead of ``_write_user_config`` (no Hermes-home
+    skeleton or metrics side effects): nothing is created in any Hermes home. A copy that cannot be read,
+    parsed or written proves nothing (None)."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="hermes-multiplex-replay-") as scratch:
+            copy = Path(scratch) / "config.yaml"
+            copy.write_bytes(data)
+            set_multiplex_flag(copy, True, atomic_config_replace)
+            return hashlib.sha256(copy.read_bytes()).hexdigest()  # config-reader: ok — a private scratch copy, no Hermes home's config
+    except (OSError, RuntimeError, ValueError, TypeError):  # a refused read or write, an unwritable copy
+        logger.debug("could not replay the gateway's multiplex write", exc_info=True)
+        return None
+
+
+def note_gateway_config_write(home: Path, m: dict, as_written: Optional[bytes]) -> bool:
+    """Record the gateway's own first-start write of config.yaml as part of this move. Called only by the
+    move's own run, right after the gateway it started: with a second profile that gateway settles
+    ``gateway.multiplex_profiles`` and writes ``true`` (``persist_resolved_default``) after the move recorded
+    the file. The change is the gateway's only when replaying that write on *as_written* (the file as this
+    run wrote it) gives the current bytes exactly; then the new digest is recorded beside the move's own
+    (``gateway_config_write``). True when recorded (the caller saves the manifest)."""
+    recorded = (m.get("files_after_apply") or {}).get("config.yaml")
+    if as_written is None or not isinstance(recorded, str) or hashlib.sha256(as_written).hexdigest() != recorded:
+        return False
+    now = _file_digest(Path(home) / "config.yaml")
+    if now in (None, "unreadable", recorded) or _replayed_multiplex_write(as_written) != now:
+        return False
+    m["gateway_config_write"] = now
+    return True
+
+
+def _note_gateway_write(run: Run) -> None:
+    if note_gateway_config_write(run.host.home, run.data, run.config_as_written):
+        run.save()
 
 
 def _restore_files_problem(home: Path, m: dict) -> Optional[str]:
@@ -688,7 +783,8 @@ def _restore_files_problem(home: Path, m: dict) -> Optional[str]:
         return ("this migration did not record config.yaml and .env as it left them, so a restore cannot "
                 "tell whether they were edited since")
     now = _file_digests(home)
-    changed = [name for _k, name in _RESTORED_FILES if now[name] != recorded[name] or now[name] == "unreadable"]
+    changed = [name for _k, name in _RESTORED_FILES
+               if now[name] == "unreadable" or (now[name] != recorded[name] and now[name] not in _accepted_digests(m, name))]
     if changed:
         return f"{' and '.join(str(Path(home) / n) for n in changed)} changed since the migration"
     return None
@@ -1162,6 +1258,10 @@ def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
             else "once those steps are done")
     if m.get("state") == "done":
         return f"# {when}, move {record} aside to close the migration record"
+    if not _old_never_stopped(m) and rec.get("was_active", True):
+        # The steps above start the old backend again, and `--restore` would first finish this rollback,
+        # which never starts the old backend beside a listener it cannot identify: it would refuse.
+        return f"# {when}, move {record} aside to close the failed migration record"
     return (f"# {when}, run `{hermes} gateway migrate --backends --restore` to verify recovery and close the "
             f"failed migration record (or move {record} aside)")
 

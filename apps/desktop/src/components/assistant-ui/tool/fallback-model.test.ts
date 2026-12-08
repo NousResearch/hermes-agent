@@ -33,6 +33,10 @@ describe('buildToolView image handling', () => {
   it('keeps local image paths for the activity renderer to resolve', () => {
     expect(buildToolView(part({ args: { path: '/Users/me/shot.png' } }), '').imageUrl).toBe('/Users/me/shot.png')
     expect(buildToolView(part({ result: { image_path: '/tmp/out.jpg' } }), '').imageUrl).toBe('/tmp/out.jpg')
+    expect(
+      buildToolView(part({ result: { screenshot_path: '/tmp/browser-shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('/tmp/browser-shot.png')
   })
 
   it('keeps fetchable data URLs', () => {
@@ -45,6 +49,20 @@ describe('buildToolView image handling', () => {
     const url = 'https://example.com/pic.webp'
 
     expect(buildToolView(part({ result: { url } }), '').imageUrl).toBe(url)
+  })
+
+  it('refuses UNC and remote-host file:// image paths in tool results', () => {
+    expect(
+      buildToolView(part({ result: { screenshot_path: '\\\\attacker.example\\share\\shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { screenshot_path: 'file://attacker.example/share/shot.png' }, toolName: 'browser_exec' }), '')
+        .imageUrl
+    ).toBe('')
+    expect(
+      buildToolView(part({ result: { image_path: '/\\attacker.example\\share\\shot.png' } }), '').imageUrl
+    ).toBe('')
   })
 })
 

@@ -160,10 +160,11 @@ def _profile_proxy(base: type, plugin_dir: str, module_name: str, entry: dict[st
 
             async def call(*args: Any, _sync: Callable[..., Any] = sync_call, **kwargs: Any) -> Any:
                 return await asyncio.to_thread(_sync, *args, **kwargs)
+        fn_obj: Any = call
         signature = signature_from(meta.get("sig"))
         if signature is not None:
-            call.__signature__ = signature  # type: ignore[attr-defined]
-        call.__name__ = call.__qualname__ = attr
+            fn_obj.__signature__ = signature
+        fn_obj.__name__ = fn_obj.__qualname__ = attr
         if meta.get("field"):
             fields[attr] = call
         else:
@@ -186,6 +187,7 @@ def _as_method(call: Callable[..., Any]) -> Callable[..., Any]:
     signature = getattr(call, "__signature__", None)
     if signature is not None:  # callers introspect accepted kwargs; bound access drops ``self`` again
         self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        method.__signature__ = signature.replace(  # type: ignore[attr-defined]
+        method_obj: Any = method
+        method_obj.__signature__ = signature.replace(
             parameters=[self_param, *signature.parameters.values()])
     return method

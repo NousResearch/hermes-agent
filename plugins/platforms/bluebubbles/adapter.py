@@ -9,7 +9,7 @@ import re
 import uuid
 from collections import OrderedDict
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from urllib.parse import parse_qs, quote
@@ -106,7 +106,7 @@ def _closed_ext(mime: str, overrides: dict[str, str], fallback: str) -> str:
 
 
 def _temp_guid() -> str:
-    return f"temp-{datetime.utcnow().timestamp()}"
+    return f"temp-{datetime.now(UTC).timestamp()}"
 
 
 def _ok():

@@ -42,6 +42,7 @@ import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
+import { type CloudMachineLink, normalizeDisconnectedCloudMachines } from './cloud-machines-types'
 import { normalizeRemoteBaseUrl } from './connection-config'
 import {
   connectionIdForLabel,
@@ -401,13 +402,19 @@ export function mergeRegistries(store: ConnectionRegistry, incoming: ConnectionR
   const primary = store.primary === LOCAL_CONNECTION_ID ? mapId(incoming.primary) : store.primary
   const lastUsed = store.lastUsed === store.primary ? mapId(incoming.lastUsed) : store.lastUsed
 
+  const disconnectedCloudMachines = normalizeDisconnectedCloudMachines([
+    ...(store.disconnectedCloudMachines || []),
+    ...(incoming.disconnectedCloudMachines || [])
+  ])
+
   return normalizeRegistry({
     ...store,
     connections,
     primary,
     launchMode: store.launchMode === 'primary' ? incoming.launchMode : store.launchMode,
     lastUsed,
-    ...(quarantined.length ? { quarantined } : {})
+    ...(quarantined.length ? { quarantined } : {}),
+    ...(disconnectedCloudMachines.length ? { disconnectedCloudMachines } : {})
   })
 }
 
@@ -443,6 +450,21 @@ function rebaseOwnerTokens(
   return Object.keys(ownerTokens).length > 0 ? { ...rest, ownerTokens } : rest
 }
 
+const disconnectedKey = (item: CloudMachineLink) => `${item.accountId}\0${item.machineId}`
+
+function rebaseDisconnectedCloudMachines(
+  base: CloudMachineLink[] | undefined,
+  next: CloudMachineLink[] | undefined,
+  disk: CloudMachineLink[] | undefined
+): CloudMachineLink[] {
+  const baseKeys = new Set((base || []).map(disconnectedKey))
+  const nextKeys = new Set((next || []).map(disconnectedKey))
+  const kept = (disk || []).filter(item => !(baseKeys.has(disconnectedKey(item)) && !nextKeys.has(disconnectedKey(item))))
+  const added = (next || []).filter(item => !baseKeys.has(disconnectedKey(item)))
+
+  return normalizeDisconnectedCloudMachines([...kept, ...added])
+}
+
 /**
  * Re-apply what a caller changed (`base` → `next`) on top of a store another
  * writer moved meanwhile (`disk`): changed/added entries upsert, entries the
@@ -474,13 +496,20 @@ export function rebaseRegistry(
   const pick = <K extends 'lastUsed' | 'launchMode' | 'primary' | 'quarantined'>(key: K) =>
     sameJson(base[key], next[key]) ? disk[key] : next[key]
 
+  const disconnectedCloudMachines = rebaseDisconnectedCloudMachines(
+    base.disconnectedCloudMachines,
+    next.disconnectedCloudMachines,
+    disk.disconnectedCloudMachines
+  )
+
   return normalizeRegistry({
     ...disk,
     connections,
     primary: pick('primary'),
     launchMode: pick('launchMode'),
     lastUsed: pick('lastUsed'),
-    quarantined: pick('quarantined')
+    quarantined: pick('quarantined'),
+    ...(disconnectedCloudMachines.length ? { disconnectedCloudMachines } : { disconnectedCloudMachines: undefined })
   })
 }
 

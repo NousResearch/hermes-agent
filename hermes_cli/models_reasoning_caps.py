@@ -20,6 +20,7 @@ import logging
 import os
 import threading
 import time
+import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
@@ -304,6 +305,68 @@ def openrouter_model_reasoning_capabilities(
     """Live-catalog reasoning capabilities for an OpenRouter model (tri-state, see module doc).
     CACHE-ONLY by default — safe on per-request hot paths (never blocks on HTTP)."""
     return _model_caps(_OPENROUTER_CAPS, model_id, timeout=timeout, allow_fetch=allow_fetch)
+
+
+# ── Flex tier endpoints (``service_tier: "flex"``) ─────────────────────
+#
+# OpenRouter lists each tier as its own endpoint of a model; ``/api/v1/models/<id>/endpoints`` carries
+# ``endpoints[].service_tier`` (``"flex"`` / ``"priority"`` / null). Per-model, so a separate small
+# disk mirror from the full-catalog caps above. Tri-state like the caps: None = unknown (unreachable).
+_FLEX_DISK_TTL_SECONDS = 24 * 3600
+_FLEX_FAILURE_TTL_SECONDS = 60
+_flex_memo: dict[str, bool] = {}
+_flex_failed_at: dict[str, float] = {}
+
+
+def _flex_disk_path() -> Path:
+    from hermes_constants import get_hermes_home
+    return get_hermes_home() / "cache" / "openrouter_flex_endpoints.json"
+
+
+def openrouter_model_has_flex(model_id: Optional[str], *, timeout: float = 4.0) -> Optional[bool]:
+    """Whether OpenRouter lists a flex endpoint for *model_id* (a ``:variant`` suffix is ignored).
+
+    Memory, then the 24h disk mirror, then one GET of the public endpoints document (no key). None
+    when it cannot be told (unreachable, malformed); failures are not retried for 60s."""
+    model = str(model_id or "").strip().split(":")[0]
+    if not model:
+        return None
+    if model in _flex_memo:
+        return _flex_memo[model]
+    m = _origin()
+    entry = (m._read_json_cache(_flex_disk_path()) or {}).get(model)
+    if isinstance(entry, dict) and isinstance(entry.get("flex"), bool):
+        try:
+            fresh = time.time() - float(entry.get("ts") or 0) < _FLEX_DISK_TTL_SECONDS
+        except (TypeError, ValueError):
+            fresh = False
+        if fresh:
+            _flex_memo[model] = entry["flex"]
+            return entry["flex"]
+    failed_at = _flex_failed_at.get(model)
+    if failed_at is not None and time.monotonic() - failed_at < _FLEX_FAILURE_TTL_SECONDS:
+        return None
+    try:
+        from hermes_cli.version_info import hermes_user_agent
+        url = f"{_OPENROUTER_CATALOG_URL}/{urllib.parse.quote(model, safe='/')}/endpoints"
+        req = urllib.request.Request(url, headers={"Accept": "application/json", "User-Agent": hermes_user_agent()})
+        with m._urlopen_model_catalog_request(req, timeout=timeout) as resp:
+            endpoints = json.loads(resp.read().decode())["data"]["endpoints"]
+        if not isinstance(endpoints, list):
+            raise ValueError("endpoints is not a list")
+        flex = any(isinstance(e, dict) and e.get("service_tier") == "flex" for e in endpoints)
+    except Exception as exc:
+        logger.debug("OpenRouter endpoints lookup for %s failed: %s", model, exc)
+        _flex_failed_at[model] = time.monotonic()
+        return None
+    _flex_memo[model] = flex
+    try:
+        data = m._read_json_cache(_flex_disk_path()) or {}
+        data[model] = {"ts": time.time(), "flex": flex}
+        m._write_json_cache(_flex_disk_path(), data, indent=0, separators=(",", ":"))
+    except Exception as exc:
+        logger.debug("Failed to save flex-endpoints disk cache: %s", exc)
+    return flex
 
 
 def nous_model_reasoning_capabilities(

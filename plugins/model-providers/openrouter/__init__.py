@@ -123,6 +123,22 @@ class OpenRouterProfile(ProviderProfile):
             _CACHE = result
         return result
 
+    def get_usage_cost(self, model: str, usage: Any) -> Any | None:
+        """OpenRouter's own ``usage.cost`` for a request served on the flex tier: billing follows the
+        endpoint that served it, and no flex price is hard-coded (the models API lists standard prices)."""
+        raw = getattr(usage, "raw_usage", None)
+        if not isinstance(raw, dict) or raw.get("service_tier") != "flex":
+            return None
+        cost = raw.get("cost")
+        if isinstance(cost, bool) or not isinstance(cost, (int, float)):
+            return None
+        from decimal import Decimal
+        from agent.usage_pricing import CostResult, format_cost_label
+        amount = Decimal(str(cost))
+        return CostResult(amount_usd=amount, status="actual", source="provider_generation_api",
+                          label=format_cost_label(amount), pricing_version="openrouter-usage-cost",
+                          notes=("OpenRouter-reported cost of the flex tier that served the request.",))
+
     def build_extra_body(self, *, session_id: str | None = None, **context: Any) -> dict[str, Any]:
         body: dict[str, Any] = {}
         # Top-level session_id is OpenRouter's sticky routing key (used directly,

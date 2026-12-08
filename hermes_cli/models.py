@@ -1271,12 +1271,37 @@ def model_supports_ultrafast(model_id: Optional[str]) -> bool:
     return base in _OPENAI_ULTRAFAST_MODELS
 
 
+_flex_unknown_logged: set[str] = set()
+
+
+def _openrouter_flex_overrides(model_id: Optional[str], provider: Optional[str], base_url: Optional[str]) -> dict[str, Any] | None:
+    """``service_tier: "flex"`` for an explicit OpenRouter route only; None elsewhere (first-party
+    OpenAI flex is not wired). A model OpenRouter lists no flex endpoint for is not sent it; when
+    the endpoints document is unreachable flex is sent anyway (OpenRouter routes at standard price
+    if the model has none) and that is logged once per model."""
+    from urllib.parse import urlparse
+
+    host = (urlparse(str(base_url or "")).hostname or "").lower()
+    if not provider or normalize_provider(provider) != "openrouter" or host not in ("", "openrouter.ai"):
+        return None
+    from hermes_cli.models_reasoning_caps import openrouter_model_has_flex
+    has_flex = openrouter_model_has_flex(model_id)
+    if has_flex is False:
+        return None
+    if has_flex is None and model_id not in _flex_unknown_logged:
+        _flex_unknown_logged.add(str(model_id))
+        logger.info("OpenRouter flex endpoints for %s unknown (offline?); sending service_tier=flex anyway", model_id)
+    return {"service_tier": "flex"}
+
+
 def resolve_fast_mode_overrides(
     model_id: Optional[str], *, provider: Optional[str] = None, base_url: Optional[str] = None,
     tier: Optional[str] = None,
 ) -> dict[str, Any] | None:
     """Route/model-gated fast overrides for /fast and bounded windows; None if unsupported.
     Ultrafast never silently downgrades to Priority. Bedrock has its own capability matrix."""
+    if tier == "flex":
+        return _openrouter_flex_overrides(model_id, provider, base_url)
     if normalize_provider(provider) == "bedrock":
         return bedrock_fast_mode_overrides(model_id, base_url, tier)
     if not model_supports_fast_mode(model_id):

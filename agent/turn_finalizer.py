@@ -867,8 +867,9 @@ def finalize_turn(
         **{key: getattr(agent, f"session_{key}") for key in _SESSION_COST_KEYS},
         # Requested service tier, for billing audits (`hermes -z --usage-file`).
         "service_tier": (
-            (getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}
-        ).get("service_tier"),
+            ((getattr(agent, "request_overrides", {}) or {}).get("extra_body") or {}).get("service_tier")
+            or (getattr(agent, "request_overrides", {}) or {}).get("service_tier")  # top-level, as flex is sent
+        ),
         "session_id": agent.session_id,
     }
     if agent._tool_guardrail_halt_decision is not None:

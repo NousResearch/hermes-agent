@@ -594,6 +594,41 @@ def test_required_workflow_with_no_run_at_the_head_is_named_and_refused(github):
 
 
 @pytest.mark.platforms("posix")
+def test_an_unchanged_base_paths_filter_that_matches_nothing_is_still_missing(github):
+    """The reported real-world case: ``infra.yml`` declares ``on.pull_request.paths`` on the
+    base commit, the pull request does not touch that filter's files, so no run exists at
+    the head — and the requirement stays ``missing`` rather than becoming "provably
+    inapplicable".
+
+    A ``paths:`` filter is never evaluated here, in either direction: the only diff it could
+    be evaluated against is the one the pull request author chose, so "the diff misses the
+    filter" and "the author kept the diff off an infrastructure workflow" are the same read.
+    Honouring the filter would let any PR shed a required workflow by touching application
+    files only — the same hole as deleting the file or rewriting its ``on:`` block. A
+    repository that wants a narrower required set says so in branch protection or a ruleset,
+    where the requirement is written down by someone other than the PR author.
+    """
+    github["base_workflows"] = [".github/workflows/ci.yml", ".github/workflows/infra.yml"]
+    github["workflow_yaml"] = {
+        ".github/workflows/infra.yml":
+            "on:\n  pull_request:\n    paths:\n      - 'infra/**'\n"}
+    github["runs"] = [
+        _run(414479994, "CI", "pull_request", "success", 1, "2026-12-05T08:12:01Z"),
+    ]
+    with connect() as conn:
+        done, receipt, surfaced = _complete_with_error(conn)
+    assert not done
+    assert receipt["ok"] is False
+    assert receipt["classification"] == "missing"
+    # The head blob is the base blob: this is a filtered-out run, not a head-content edit.
+    assert "modified_workflows" not in receipt
+    assert {"name": ".github/workflows/infra.yml", "classification": "missing",
+            "head_sha": SHA, "reason": "no_run"} in receipt["checks"]
+    assert ".github/workflows/infra.yml" in receipt["detail"]
+    assert ".github/workflows/infra.yml" in surfaced
+
+
+@pytest.mark.platforms("posix")
 def test_no_gating_run_refusal_names_the_required_workflow(github):
     """Nothing ran at the head while the base commit required ``ci.yml``: the refusal
     has to name that workflow, not just the endpoints — silence is not evidence."""

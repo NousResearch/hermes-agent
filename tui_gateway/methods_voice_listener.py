@@ -41,7 +41,8 @@ def _fd_owner_from_context() -> dict:
     session = _current_runtime_session_record.get()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     # takes _sessions_lock, never under ours; a close unregistering the record mid-scan has stamped _sid
     sid = (_lifecycle_own_sid(session) or str(session.get("_sid") or "")) if session is not None else ""  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
-    return {"sid": sid, "session": session, "transport": current_transport(),  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    turn = session.get(stream_segments.SESSION_KEY) if session is not None else None  # ty: ignore[unresolved-reference]  # server globals
+    return {"sid": sid, "session": session, "turn": turn, "transport": current_transport(),  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             "ctx": contextvars.copy_context()}
 
 
@@ -73,7 +74,7 @@ def _arm_full_duplex_listener(claim: bool = True) -> None:
             return
         if _fd_listener_active:
             if (claim and owner["session"] is not None and _fd_owner is not None
-                    and _fd_owner["session"] is not owner["session"]):
+                    and (_fd_owner["session"] is not owner["session"] or _fd_owner["turn"] is not owner["turn"])):
                 _fd_gen += 1  # the live listener hands the mic over when it next checks
                 _fd_owner = owner
             return

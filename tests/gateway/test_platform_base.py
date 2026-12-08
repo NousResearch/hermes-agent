@@ -690,7 +690,8 @@ class TestMediaDeliveryDefaultMode:
         assert BasePlatformAdapter.validate_media_delivery_path(str(secret)) is None
 
 
-    def test_denylist_blocks_google_token_default_mode(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("relative", ["google_token.json", "google_tokens/fixture@example.com.json"])
+    def test_denylist_blocks_google_token_default_mode(self, tmp_path, monkeypatch, relative):
         """Integration credentials at the HERMES_HOME root (google_token.json)
         must never be deliverable, even though they aren't the historically
         enumerated .env/auth.json/config.yaml files. Regression for a
@@ -702,7 +703,8 @@ class TestMediaDeliveryDefaultMode:
         fake_home = tmp_path / "home"
         hermes_dir = fake_home / ".hermes"
         hermes_dir.mkdir(parents=True)
-        token = hermes_dir / "google_token.json"
+        token = hermes_dir / relative
+        token.parent.mkdir(parents=True, exist_ok=True)
         token.write_text('{"access_token": "***", "refresh_token": "***"}')
         monkeypatch.setenv("HOME", str(fake_home))
         monkeypatch.setattr("gateway.platforms.base._HERMES_HOME", hermes_dir)

@@ -251,6 +251,16 @@ def test_google_workspace_live_stores_blocked(fake_home, name):
     assert "credential store" in err
 
 
+@pytest.mark.parametrize("name", ["fixture@example.com.json", "fixture@example.com.pending.json", "gws/fixture/cache.json"])
+def test_named_google_workspace_stores_are_read_and_write_denied(fake_home, name):
+    from agent.file_safety import get_read_block_error, is_write_denied
+
+    p = _create(fake_home, Path("google_tokens") / name)
+
+    assert "credential store" in (get_read_block_error(str(p)) or "")
+    assert is_write_denied(str(p))
+
+
 @pytest.mark.parametrize("name", ["google_token.json", "google_client_secret.json", "google_oauth_pending.json"])
 def test_profile_mode_blocks_root_google_workspace_stores(tmp_path, monkeypatch, name):
     """Root-level live Google Workspace stores stay blocked while a profile

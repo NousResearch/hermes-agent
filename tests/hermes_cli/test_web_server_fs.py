@@ -599,7 +599,7 @@ def test_fs_media_posix_paths_are_not_interpreted_as_windows_drives():
 
 
 @pytest.mark.parametrize("endpoint", ["/api/fs/read-text", "/api/fs/read-data-url", "/api/fs/download"])
-@pytest.mark.parametrize("relative", [".env", "auth.json", "mcp-tokens/github.json"])
+@pytest.mark.parametrize("relative", [".env", "auth.json", "mcp-tokens/github.json", "google_tokens/fixture@example.com.json"])
 def test_fs_readers_reject_sensitive_paths(client, tmp_path, endpoint, relative):
     target = tmp_path / relative
     target.parent.mkdir(parents=True, exist_ok=True)

@@ -18,6 +18,7 @@ Usage:
   python google_api.py sheets update SHEET_ID RANGE --values '[[...]]'
   python google_api.py sheets append SHEET_ID RANGE --values '[[...]]'
   python google_api.py docs get DOC_ID
+  python google_api.py --account work@example.com gmail search "is:unread"
 """
 
 import argparse
@@ -38,10 +39,13 @@ if _SCRIPTS_DIR not in sys.path:
 
 from _hermes_home import get_hermes_home
 from _secure_storage import write_private_json
+import _google_account
 
 HERMES_HOME = get_hermes_home()
-TOKEN_PATH = HERMES_HOME / "google_token.json"
+TOKEN_PATH = _google_account.token_path()
 CLIENT_SECRET_PATH = HERMES_HOME / "google_client_secret.json"
+# Named account selected with --account; None means the profile default token.
+ACCOUNT: str | None = None
 
 SCOPES = [
     "https://www.googleapis.com/auth/gmail.readonly",
@@ -64,8 +68,9 @@ def _normalize_authorized_user_payload(payload: dict) -> dict:
 
 def _ensure_authenticated():
     if not TOKEN_PATH.exists():
+        account_arg = f" --account {ACCOUNT}" if ACCOUNT else ""
         print("Not authenticated. Run the setup script first:", file=sys.stderr)
-        print(f"  python {Path(__file__).parent / 'setup.py'}", file=sys.stderr)
+        print(f"  python {Path(__file__).parent / 'setup.py'}{account_arg}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -90,6 +95,10 @@ def _gws_binary() -> str | None:
 def _gws_env() -> dict[str, str]:
     env = os.environ.copy()
     env["GOOGLE_WORKSPACE_CLI_CREDENTIALS_FILE"] = str(TOKEN_PATH)
+    if ACCOUNT:
+        # gws prefers a raw access token over the credentials file.
+        env.pop("GOOGLE_WORKSPACE_CLI_TOKEN", None)
+        env["GOOGLE_WORKSPACE_CLI_CONFIG_DIR"] = str(_google_account.ensure_gws_config_dir(ACCOUNT))
     return env
 
 
@@ -1145,7 +1154,9 @@ def _docs_insert_text(doc_id: str, text: str, index: int, tab_id: str | None = N
 
 
 def main():
+    global ACCOUNT, TOKEN_PATH
     parser = argparse.ArgumentParser(description="Google Workspace API for Hermes Agent")
+    _google_account.add_account_argument(parser)
     sub = parser.add_subparsers(dest="service", required=True)
 
     # --- Gmail ---
@@ -1313,6 +1324,9 @@ def main():
     p.set_defaults(func=docs_append)
 
     args = parser.parse_args()
+    if args.account:
+        ACCOUNT = args.account
+        TOKEN_PATH = _google_account.token_path(ACCOUNT)
     args.func(args)
 
 

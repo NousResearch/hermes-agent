@@ -72,6 +72,8 @@ def test_a_per_model_only_pin_is_shown_and_an_unrelated_save_keeps_its_scope():
 
     # The panel omits an unedited Context: a rename must not widen the pin to the endpoint.
     _write_custom_endpoint(cfg, _body(name="Renamed"))
+    entry = cfg["providers"]["nasty"]
+    assert entry["name"] == "Renamed"
     assert "context_length" not in entry
     assert entry["models"][_MODEL]["context_length"] == 65536
     assert "context_length" not in entry["models"]["other:7b"]

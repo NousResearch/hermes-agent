@@ -1,9 +1,10 @@
-"""Value checks for single config sections (voice, timezone, quoted containers), run by
+"""Value checks for single config sections (voice, timezone, plugin isolation, quoted containers), run by
 ``hermes_cli.config.validate_config_structure`` for doctor and the startup warnings."""
 
 from typing import Any
 
 from hermes_cli.config_issues import ConfigIssue, _issue
+from hermes_cli.plugin_isolation import ISOLATION_HOST, ISOLATION_IN_PROCESS, parse_isolation
 
 
 def _validate_voice(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
@@ -56,6 +57,20 @@ def _validate_timezone(config: dict[str, Any], issues: list[ConfigIssue]) -> Non
         zoneinfo.ZoneInfo(name)
     except Exception:
         _issue(issues, "error", f"timezone {name!r} is not a valid IANA zone name", hint)
+
+
+def _validate_plugin_isolation(config: dict[str, Any], issues: list[ConfigIssue]) -> None:
+    """``plugins.isolation`` must name a mode. An unknown value runs third-party plugins in the plugin
+    host (``isolation_mode`` fails closed), which can refuse plugins the user meant to run in-process,
+    so say which value is wrong here, where doctor and the startup check both look."""
+    plugins = config.get("plugins")
+    if not isinstance(plugins, dict) or parse_isolation(plugins.get("isolation")) is not None:
+        return
+    _issue(issues, "error",
+           f"plugins.isolation must be '{ISOLATION_IN_PROCESS}' or '{ISOLATION_HOST}', got "
+           f"{plugins.get('isolation')!r} — third-party plugins run in the plugin host until it is fixed",
+           f"Set plugins.isolation to {ISOLATION_HOST} (plugin code in a separate process per profile) or "
+           f"{ISOLATION_IN_PROCESS} (plugin code inside the Hermes process, the default)")
 
 
 def _container_slots() -> dict[str, str]:

@@ -12,7 +12,7 @@ from pathlib import Path
 from persistence.core.io_guard import MemoryLock
 from datetime import datetime, timedelta
 from dataclasses import dataclass, field, fields
-from typing import Dict, List, Optional, Any
+from typing import TYPE_CHECKING, Dict, List, Optional, Any
 
 from .config import Platform, GatewayConfig, HomeChannel
 from .whatsapp_identity import canonical_whatsapp_identifier
@@ -25,6 +25,9 @@ from gateway.session_lifecycle import SessionLifecycleMixin, _iso, _new_session_
 from gateway.session_transcript import SessionTranscriptMixin
 # Inverse of _session_key_namespace, defined in the neutral session_keys module (storage must not import gateway).
 from session_keys import profile_from_session_key_namespace
+
+if TYPE_CHECKING:
+    from persistence.conversation.messages import NewMessage
 
 logger = logging.getLogger(__name__)
 
@@ -1303,17 +1306,21 @@ class SessionStore(
             entry = self._entry_locked(session_key)
             return dict(entry.model_override) if entry and entry.model_override else None
 
-    def reset_session(self, session_key: str, display_name: Optional[str] = None) -> Optional[SessionEntry]:
+    def reset_session(self, session_key: str, display_name: Optional[str] = None, *,
+                      exhausted_parent: Optional[str] = None,
+                      carryover: Optional["NewMessage"] = None) -> Optional[SessionEntry]:
         """Force reset a session, creating a new session ID."""
         with self._lock:
             old_entry = self._entry_locked(session_key)
             if old_entry is None:
                 return None
+            if exhausted_parent is not None and old_entry.session_id != exhausted_parent:
+                return None  # already rotated, or superseded by an explicit reset
             now = _now()
             session_id = _new_session_id(now)
             if old_entry.origin and old_entry.origin.platform == Platform.LOCAL:
                 from gateway.session_local_recovery import reset_local_session
-                return reset_local_session(self, old_entry, session_id, now, display_name)
+                return reset_local_session(self, old_entry, session_id, now, display_name, carryover=carryover)
             db_create_kwargs = self._session_create_kwargs(
                 session_id=session_id, session_key=session_key, origin=old_entry.origin,
                 source_value=old_entry.platform.value if old_entry.platform else "unknown",

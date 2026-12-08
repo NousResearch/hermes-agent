@@ -478,7 +478,7 @@ def reopen_local_session(authority, ref):
         store.sessions.reopen(target)
 
 
-def reset_local_session(store, old_entry, session_id, now, display_name):
+def reset_local_session(store, old_entry, session_id, now, display_name, *, carryover=None):
     entry = SessionEntry(old_entry.session_key, session_id, now, now,
         origin=old_entry.origin, platform=old_entry.platform, chat_type=old_entry.chat_type,
         display_name=display_name if display_name is not None else old_entry.display_name,
@@ -487,7 +487,8 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
     epochs = getattr(store, '_local_authority_epochs', None) or {}
     epoch = (epochs.get(handle.scope.hermes_home_key, store._local_authority_epoch) if handle is not None
              else store._local_authority_epoch)
-    handle.bindings.reset_target(epoch=epoch, parent_session_id=old_entry.session_id, entry=entry.to_dict())
+    handle.bindings.reset_target(epoch=epoch, parent_session_id=old_entry.session_id,
+                                 entry=entry.to_dict(), carryover=carryover)
     store._entries[old_entry.session_key] = entry
     return entry
 

@@ -540,12 +540,14 @@ def latest_message_row_id(holder: StoreHolder, session_id: str, *, role: str = "
 
 
 def latest_conversation_role(holder: StoreHolder, session_id: str) -> Optional[str]:
-    """Role of the newest active user/assistant/tool row, or ``None``. ``session_meta`` /
-    ``system`` rows are transcript bookkeeping stripped before the model sees history, so
-    they must not hide an open user tail from the failed-turn boundary check."""
+    """Role of the newest active turn row, or ``None``. Skip bookkeeping and the synthetic
+    auto-reset carryover so the failed-turn boundary check sees any real open user tail."""
     row = holder._read_one(
         "SELECT role FROM messages WHERE session_id = ? AND active = 1 "
-        "AND role NOT IN ('session_meta', 'system') ORDER BY id DESC LIMIT 1", (session_id,))
+        "AND role NOT IN ('session_meta', 'system') "
+        "AND NOT (role = 'user' AND _compressed_summary = 1 "
+        "AND COALESCE(message_uid, '') GLOB 'auto-reset:*') "
+        "ORDER BY id DESC LIMIT 1", (session_id,))
     return row[0] if row else None
 
 

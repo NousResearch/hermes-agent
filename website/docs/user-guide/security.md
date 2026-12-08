@@ -372,6 +372,12 @@ approvals:
 
 This opt-in applies to **dangerous-command approvals**, not slash confirmations, clarify questions or host UI approvals. For those exec requests, only explicitly listed chat user ids and scoped admins can **approve** (once, session, or always); the requester is not trusted solely for asking. A listed requester can still approve, so omit bot ids from the list. Any admitted chat member can **deny** via a reaction or reply. With `approvers_only: true`, the default wildcard `approvers: ["*"]` grants **no** approval authority by itself (explicit admins still qualify). Matrix allows a separately listed approver to react even with `MATRIX_APPROVAL_REQUIRE_SENDER` enabled, and silently ignores unauthorized exec-approval reactions to avoid bot loops. Typed slash commands still honor the chat's command access policy.
 
+#### Approvals nobody can answer
+
+If a chat has no way to show the prompt to anyone allowed to answer it, Hermes doesn't wait for the timeout. The command is denied at once, and the agent is told why, so it can tell you instead of stalling. Saved session approvals and smart-approval verdicts don't apply there either. Which chats this covers is decided per platform.
+
+With admin-only approval buttons (`require_admin_for_exec_approval` under a platform's `extra`), this includes a non-admin's own DM: only they can see the prompt, and they aren't allowed to answer it. In group chats the prompt is still shown, since an admin may be there to answer it.
+
 ### Permanent Allowlist
 
 Commands approved with "always" are saved to `~/.hermes/config.yaml`:

@@ -93,6 +93,13 @@
   touch-action: none;
 }
 
+/* A render contribution that draws nothing this time (the kanban count with no running or ready
+   task) still gets its box: the box must take no slot, or the row's gap shows twice, and must not
+   stay a keyboard stop the user cannot see. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip']:empty {
+  display: none;
+}
+
 /* Inset: the strip clips on x (`overflow-x: clip` above), so an outset ring would lose its sides. */
 :root[data-shell='portal'] [data-slot='portal-status-bar-chip']:focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);

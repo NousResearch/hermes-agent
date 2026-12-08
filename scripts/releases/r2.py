@@ -577,7 +577,7 @@ def _download_url(
                 expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
             ):
                 return
-        except (TimeoutError, _RangedPartTruncated, http.client.IncompleteRead) as error:
+        except (TimeoutError, _RangedPartTruncated) as error:
             if _is_cancelled():
                 raise _DownloadCancelled() from error
             if _budget_exhausted():

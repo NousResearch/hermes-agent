@@ -9,6 +9,7 @@ import { $awareness, formatCostToday, watchedEntry } from '../data/awareness'
 import type { ConnectorCardModel } from '../types'
 
 import { AwarenessPanel } from './awareness-panel'
+import { LocalServerCard } from './connection-sheet-parts'
 import { WatchCard } from './watch-card'
 
 const SCOPE = 'default'
@@ -340,6 +341,20 @@ describe('Awareness panel', () => {
     renderWith(<AwarenessPanel cards={[]} profile={SCOPE} />)
 
     expect((await screen.findByText(/not watching any account/)).textContent).toContain('Let Hermes watch this')
+  })
+})
+
+describe('a watched local server', () => {
+  it('says it is in use for watching instead of "On, unused"', () => {
+    const local = { serverEnabled: true, serverName: 'mailfeed', state: 'connected', unused: true } as never
+
+    renderWith(<LocalServerCard card={MAILFEED} local={local} onAuthenticate={() => undefined} watching />)
+    expect(screen.getByText('In use for watching')).toBeTruthy()
+    expect(screen.queryByText('On, unused')).toBeNull()
+    cleanup()
+
+    renderWith(<LocalServerCard card={MAILFEED} local={local} onAuthenticate={() => undefined} />)
+    expect(screen.getByText('On, unused')).toBeTruthy()
   })
 })
 

@@ -16,7 +16,8 @@ export const enAwareness: AwarenessCopy = {
     paused: 'paused',
     broken: (name: string) =>
       `Hermes couldn’t check ${name}. It will try again; if this keeps happening, reconnect it.`,
-    details: 'Details'
+    details: 'Details',
+    inUseForWatching: 'In use for watching'
   },
   panel: {
     title: 'Awareness',

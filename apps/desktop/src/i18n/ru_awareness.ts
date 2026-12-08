@@ -16,7 +16,8 @@ export const ruAwareness: AwarenessCopy = {
     paused: 'приостановлено',
     broken: (name: string) =>
       `Hermes не смог проверить ${name}. Он попробует снова; если это повторяется, подключите заново.`,
-    details: 'Подробности'
+    details: 'Подробности',
+    inUseForWatching: 'Используется для слежения'
   },
   panel: {
     title: 'Осведомлённость',

@@ -581,6 +581,7 @@
     "awareness.watch.couldntCheck",
     "awareness.watch.details",
     "awareness.watch.failed",
+    "awareness.watch.inUseForWatching",
     "awareness.watch.lastChecked",
     "awareness.watch.lastWorked",
     "awareness.watch.learnMore",

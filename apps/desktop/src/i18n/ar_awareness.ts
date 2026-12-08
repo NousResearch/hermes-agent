@@ -15,7 +15,8 @@ export const arAwareness: AwarenessCopy = {
     notCheckedYet: 'لم يُفحص بعد',
     paused: 'متوقف مؤقتًا',
     broken: (name: string) => `تعذّر على Hermes فحص ${name}. سيحاول مجددًا؛ إن تكرر ذلك فأعد ربطه.`,
-    details: 'التفاصيل'
+    details: 'التفاصيل',
+    inUseForWatching: 'قيد الاستخدام للمتابعة'
   },
   panel: {
     title: 'الانتباه',

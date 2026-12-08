@@ -16,7 +16,8 @@ export const jaAwareness: AwarenessCopy = {
     paused: '一時停止中',
     broken: (name: string) =>
       `Hermes は ${name} を確認できませんでした。もう一度試します。続くようなら再接続してください。`,
-    details: '詳細'
+    details: '詳細',
+    inUseForWatching: '見守りに使用中'
   },
   panel: {
     title: 'アウェアネス',

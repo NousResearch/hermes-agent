@@ -15,6 +15,8 @@ export interface AwarenessCopy {
     paused: string
     broken: (name: string) => string
     details: string
+    /** A watched local server's state, instead of "On, unused": watching reads it. */
+    inUseForWatching: string
   }
   panel: {
     title: string

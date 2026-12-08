@@ -16,7 +16,8 @@ export const deAwareness: AwarenessCopy = {
     paused: 'pausiert',
     broken: (name: string) =>
       `Hermes konnte ${name} nicht prüfen. Es versucht es erneut; wenn das öfter passiert, verbinde es neu.`,
-    details: 'Details'
+    details: 'Details',
+    inUseForWatching: 'Für das Beobachten in Gebrauch'
   },
   panel: {
     title: 'Aufmerksamkeit',

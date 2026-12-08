@@ -15,7 +15,8 @@ export const zhAwareness: AwarenessCopy = {
     notCheckedYet: '尚未检查',
     paused: '已暂停',
     broken: (name: string) => `Hermes 无法检查 ${name}。它会再试一次；如果一直这样，请重新连接。`,
-    details: '详情'
+    details: '详情',
+    inUseForWatching: '正在用于留意'
   },
   panel: {
     title: '感知',

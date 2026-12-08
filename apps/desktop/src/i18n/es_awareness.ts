@@ -16,7 +16,8 @@ export const esAwareness: AwarenessCopy = {
     paused: 'en pausa',
     broken: (name: string) =>
       `Hermes no pudo revisar ${name}. Lo volverá a intentar; si sigue pasando, vuelve a conectarlo.`,
-    details: 'Detalles'
+    details: 'Detalles',
+    inUseForWatching: 'En uso para la vigilancia'
   },
   panel: {
     title: 'Atención',

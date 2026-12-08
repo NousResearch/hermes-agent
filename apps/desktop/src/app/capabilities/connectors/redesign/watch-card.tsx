@@ -23,6 +23,14 @@ import type { AccountRow, ConnectorCardModel } from '../types'
 
 import { BrokenWatchNotice } from './broken-watch-notice'
 
+/** Whether Awareness watches this app's installed local MCP server (false when none is installed). */
+export function useWatchingLocalServer(card: ConnectorCardModel, profile: ProfileScope, installed: boolean): boolean {
+  const status = awarenessFor(useStore($awareness), profile).status
+  const server: WatchTarget = { kind: 'mcp', name: card.name, server: localServerName(card) }
+
+  return installed && watchedEntry(status, server) !== undefined
+}
+
 /**
  * What the app's page can offer to watch: each connected hosted account of an app Hermes has a
  * watcher for, or the profile's own MCP server (`mcp:<server>`, which the CLI watches too). A

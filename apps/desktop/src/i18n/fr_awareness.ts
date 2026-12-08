@@ -15,7 +15,8 @@ export const frAwareness: AwarenessCopy = {
     notCheckedYet: 'pas encore vérifié',
     paused: 'en pause',
     broken: (name: string) => `Hermes n’a pas pu vérifier ${name}. Il réessaiera ; si cela se répète, reconnectez-le.`,
-    details: 'Détails'
+    details: 'Détails',
+    inUseForWatching: 'Utilisé pour la surveillance'
   },
   panel: {
     title: 'Vigilance',

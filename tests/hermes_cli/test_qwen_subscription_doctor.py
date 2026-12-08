@@ -98,3 +98,33 @@ def test_doctor_qwen_plus_near_expiry_issues_zero_refresh_http(sub_env, monkeypa
     assert "Qwen Plus (Qwen CLI login)" in out
     assert "(logged in)" in _qwen_line(out)
     assert post.call_count == 0  # doctor must never redeem the rotating grant
+
+
+def test_doctor_config_credential_probe_is_refresh_free(monkeypatch):
+    """``hermes doctor``'s credential-present probe reads the stored login too.
+
+    It reaches the provider through ``auth.get_auth_status``, whose bespoke builder is looked up by
+    name and called with no arguments — i.e. ``refresh=True`` — so without a read-only branch a plain
+    doctor run redeems the single-use rotating grant and signs the Qwen CLI out everywhere else.
+    """
+    from hermes_cli import auth as _auth
+    from hermes_cli.doctor_config import _provider_credential_present
+
+    calls = []
+
+    def spy(*, refresh: bool = True):
+        calls.append(refresh)
+        return {"logged_in": True}
+
+    monkeypatch.setattr(_auth, "get_qwen_subscription_auth_status", spy)
+    assert _provider_credential_present("qwen-subscription") is True
+    assert calls == [False]  # never a no-arg refresh=True call
+
+
+def test_doctor_config_credential_probe_signed_out(monkeypatch):
+    from hermes_cli import auth as _auth
+    from hermes_cli.doctor_config import _provider_credential_present
+
+    monkeypatch.setattr(
+        _auth, "get_qwen_subscription_auth_status", lambda **kw: {"logged_in": False})
+    assert _provider_credential_present("qwen-subscription") is False

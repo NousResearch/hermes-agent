@@ -55,7 +55,12 @@ import { PendingApprovalStack } from '../tool/approval'
 import { BranchForkMarker, spliceBranchForkMarker, useThreadBranchFork } from './fork-marker'
 import { threadJumpAnimation } from './jump-scroll'
 import { responseMessageRole, ResponseMessages } from './response-group'
-import { transcriptIdentitySignature, TranscriptRowKeys, TranscriptRowKeysContext } from './row-keys'
+import {
+  TranscriptGroupKeys,
+  transcriptIdentitySignature,
+  TranscriptRowKeys,
+  TranscriptRowKeysContext
+} from './row-keys'
 import { holdSessionSwitching } from './session-switching'
 import { resolveShowEarlierAction, useTranscriptWindow } from './transcript-window'
 import { useMessagesBelow } from './use-messages-below'
@@ -436,9 +441,11 @@ export function liveTailStart(
   return Math.min(floor, Math.max(ceiling, start))
 }
 
-/** A group's React key: its first message's row key, as the rows render it. */
-function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
-  return rowKeys[group.kind === 'turn' ? group.indices[0] : group.index] ?? group.id
+/** A group's messages as row keys, first message first (TranscriptGroupKeys input). */
+function groupMemberKeys(group: MessageGroup, rowKeys: readonly string[]): string[] {
+  const indices = group.kind === 'turn' ? group.indices : [group.index]
+
+  return indices.map((index, position) => rowKeys[index] ?? (position === 0 ? group.id : `${group.id}:${position}`))
 }
 
 interface TurnRowProps {
@@ -925,6 +932,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   const groups = useMemo(() => buildGroups(structuralSignature), [structuralSignature])
   const identitySignature = useAuiState(s => transcriptIdentitySignature(s.thread.messages))
   const [rowKeyLedger] = useState(() => new TranscriptRowKeys())
+  const [groupKeyLedger] = useState(() => new TranscriptGroupKeys())
   const renderEmpty = groups.length === 0 && Boolean(emptyPlaceholder)
 
   const { olderAvailable, expandWindow, expandNewerWindow, isHistorical, newerAvailable, returnToLatest } =
@@ -1075,7 +1083,15 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
 
   const rowKeys = useMemo(() => rowKeyLedger.resolve(identitySignature), [identitySignature, rowKeyLedger])
 
-  const groupKeys = useMemo(() => groups.map(group => groupRowKey(group, rowKeys)), [groups, rowKeys])
+  // A turn row's React key, kept while the turn's messages carry over (TranscriptGroupKeys).
+  const groupKeys = useMemo(
+    () => groupKeyLedger.resolve(groups.map(group => groupMemberKeys(group, rowKeys))),
+    [groupKeyLedger, groups, rowKeys]
+  )
+  const groupKeyById = useMemo(
+    () => new Map(groups.map((group, index) => [group.id, groupKeys[index]!])),
+    [groupKeys, groups]
+  )
   const budgetCut = firstVisibleGroupIndex(weightedGroups, renderBudget, fullPage ? MIN_VISIBLE_GROUPS : 0, fullPage)
 
   const { growBudget, hiddenCount, pinFirstMountedRow } = useNewerPagePin({
@@ -1845,7 +1861,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     const keys: string[] = []
 
     const rendered = visibleGroups.map((group, indexInVisible) => {
-      const key = groupRowKey(group, rowKeys)
+      const key = groupKeyById.get(group.id) ?? group.id
       keys.push(key)
       const measuringPrepend = prependBaselineKeys !== null && !prependBaselineKeys.has(key)
 
@@ -1863,7 +1879,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     visibleRowKeysRef.current = keys
 
     return spliceBranchForkMarker(rendered, branch.fork, branch.visibleIndex)
-  }, [branch.fork, branch.visibleIndex, components, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
+  }, [branch.fork, branch.visibleIndex, components, groupKeyById, prependBaselineKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
   const followingBottom = isAtBottom && !isHistorical
   const promptEdgeRef = useRef<HTMLDivElement>(null)
   const wheelShieldRef = useRef<HTMLDivElement>(null)

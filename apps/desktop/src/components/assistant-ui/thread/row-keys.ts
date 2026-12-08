@@ -103,5 +103,61 @@ export class TranscriptRowKeys {
   }
 }
 
+/**
+ * React identity for transcript turns (list rows) that outlives a change of the
+ * turn's first message.
+ *
+ * A turn row is keyed by its first message, but that message can change while
+ * the turn's work does not: when a turn longer than one page settles, the
+ * stored page re-reads it and the window starts at a later prompt (the
+ * iteration-limit notice), so the same 90 step bubbles sat under a new first
+ * message. Keyed by that message alone, the whole row remounted: every bubble,
+ * every markdown surface, re-rendered and re-measured in one commit. A turn
+ * keeps the key of the previous turn its messages belonged to; a turn whose
+ * own first message keyed a previous turn keeps that key first.
+ */
+export class TranscriptGroupKeys {
+  private groupByMember = new Map<string, string>()
+
+  /** Keys for turns given as their messages' row keys (first message first), indexed like `groups`. */
+  resolve(groups: readonly (readonly string[])[]): string[] {
+    const previousKeys = new Set(this.groupByMember.values())
+    const used = new Set<string>()
+    const keys: (string | undefined)[] = groups.map(members => {
+      const own = members[0]
+
+      if (own !== undefined && previousKeys.has(own) && !used.has(own)) {
+        used.add(own)
+
+        return own
+      }
+
+      return undefined
+    })
+
+    const resolved = groups.map((members, index) => {
+      const exact = keys[index]
+
+      if (exact !== undefined) {
+        return exact
+      }
+
+      const carried = members
+        .map(member => this.groupByMember.get(member))
+        .find(key => key !== undefined && !used.has(key))
+      const own = members[0] ?? `group:${index}`
+      const key = carried ?? (used.has(own) ? `${own}#${index}` : own)
+
+      used.add(key)
+
+      return key
+    })
+
+    this.groupByMember = new Map(groups.flatMap((members, index) => members.map(member => [member, resolved[index]!])))
+
+    return resolved
+  }
+}
+
 /** The list's key ledger, for rows rendered inside a turn. A stable object: reading it never re-renders. */
 export const TranscriptRowKeysContext = createContext<Pick<TranscriptRowKeys, 'keyFor'>>({ keyFor: id => id })

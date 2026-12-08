@@ -33,14 +33,23 @@ class _Agent:
     _fallback_index = 0
     _credential_pool = None
 
-    def __init__(self, *, pending: bool = True):
+    def __init__(self, *, pending: bool = True, check_defer: bool = False):
         self.activated: list[dict] = []
         self._pending = pending
+        self._check_defer = check_defer
+        # Real attribute, not the __getattr__ lambda: switch_deferred_by_reset
+        # defaults this to False and would read the lambda as already-activated.
+        self._fallback_activated = False
 
     def _has_pending_fallback(self):
         return self._pending
 
     def _try_activate_fallback(self, **kwargs):
+        if self._check_defer:
+            # Real veto from the fallback walk, without binding a new route.
+            from agent.fallback_cooldown import switch_deferred_by_reset
+            if switch_deferred_by_reset(self, kwargs.get("reason"), kwargs.get("reset_at")):
+                return False
         self.activated.append(kwargs)
         return True
 
@@ -48,11 +57,11 @@ class _Agent:
         return lambda *args, **kwargs: None
 
 
-def _settle(*, reset_delay_s: float | None, declines: bool = False, pending: bool = True, param_reset: bool = True):
+def _settle(*, reset_delay_s: float | None, declines: bool = False, pending: bool = True, param_reset: bool = True, check_defer: bool = False):
     from agent.route_verdicts import route_visit
     from agent.turn_api_error import settle_unrecovered_error
 
-    agent = _Agent(pending=pending)
+    agent = _Agent(pending=pending, check_defer=check_defer)
     err = _FakeApiError(429, "The usage limit has been reached")
     reset_at = time.time() + reset_delay_s if reset_delay_s is not None else None
     classified = ClassifiedError(
@@ -150,3 +159,22 @@ def test_quota_wall_failfast_threshold_from_config(configured, delay_s, expected
         return_value={"fallback": {"quota_wall_failfast_seconds": configured}},
     ):
         assert quota_wall_failfast_due(FailoverReason.rate_limit, reset_at) is expected
+
+
+@pytest.mark.parametrize(
+    ("delay_s", "expected_action"),
+    [
+        (3600, "fallthrough"),  # >600 fail-fast, but <7200 min-switch defer vetoes the walk
+        (7300, "break"),  # past the defer too: fail-fast activates on the first failure
+    ],
+)
+def test_min_switch_reset_seconds_vetoes_quota_wall_failfast(delay_s, expected_action):
+    # The defer lives inside try_activate_fallback, so the settle-level fake runs the
+    # real switch_deferred_by_reset gate (check_defer) instead of always-True.
+    with patch(
+        "hermes_cli.config.load_config",
+        return_value={"fallback": {"min_switch_reset_seconds": 7200}},
+    ):
+        agent, verdict = _settle(reset_delay_s=delay_s, check_defer=True)
+    assert verdict.action == expected_action
+    assert bool(agent.activated) is (expected_action == "break")

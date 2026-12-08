@@ -79,6 +79,128 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
 # Canonical set of per-platform overrideable keys (for validation).
 OVERRIDEABLE_KEYS = frozenset(_GLOBAL_DEFAULTS.keys())
 
+# Per-source overrides an adapter may return from ``display_settings_for_source``. Every key here
+# is read from the turn's config snapshot. The busy-ack keys are left out on purpose: they are
+# resolved when a message arrives mid-turn, outside the turn snapshot, so an override would be
+# accepted and then silently ignored.
+_ADAPTER_OVERRIDE_BOOLS = frozenset({
+    "show_reasoning", "thinking_progress", "streaming", "interim_assistant_messages",
+    "suppress_warning_notifications", "cleanup_progress",
+})
+_ADAPTER_OVERRIDE_CHOICES: dict[str, frozenset[str]] = {
+    "tool_progress": frozenset({"off", "names", "new", "all", "verbose", "log"}),
+    "tool_progress_grouping": frozenset({"accumulate", "separate"}),
+    "reasoning_style": frozenset({"code", "blockquote", "subtext"}),
+    "live_status": frozenset({"full", "verb", "off"}),
+}
+ADAPTER_OVERRIDE_KEYS = frozenset(
+    _ADAPTER_OVERRIDE_BOOLS | set(_ADAPTER_OVERRIDE_CHOICES)
+    | {"long_running_notifications", "tool_preview_length"}
+)
+
+
+def normalise_adapter_display_override(setting: str, value: Any) -> Any:
+    """Validate one adapter-provided per-source display value; raise ``ValueError`` if invalid.
+
+    Profile YAML keeps its permissive normalisation. An adapter hook is a plugin boundary, so a
+    malformed value is rejected outright instead of being coerced, possibly into a more verbose mode.
+    """
+    if setting not in ADAPTER_OVERRIDE_KEYS:
+        raise ValueError("unsupported display override")
+    if setting in _ADAPTER_OVERRIDE_BOOLS:
+        if type(value) is not bool:
+            raise ValueError("display override must be boolean")
+        return value
+    if setting == "long_running_notifications":
+        if type(value) is bool:
+            return value
+        if type(value) is str and value.strip().lower() == "generic":
+            return "generic"
+        raise ValueError("invalid long-running notification mode")
+    if setting == "tool_preview_length":
+        if type(value) is not int or value < 0:
+            raise ValueError("tool preview length must be a non-negative integer")
+        return value
+    if type(value) is str and value.strip().lower() in _ADAPTER_OVERRIDE_CHOICES[setting]:
+        return value.strip().lower()
+    raise ValueError("invalid display override value")
+
+
+def adapter_display_overrides(adapter: Any, source: Any, platform_key: str) -> dict[str, Any]:
+    """The validated overrides ``adapter.display_settings_for_source(source)`` returns (``{}`` if none).
+
+    The hook lets one adapter front surfaces with different delivery semantics (an editable channel
+    and a permanent direct-message transcript); it must be synchronous and side-effect free, and may
+    be called more than once per turn. Fails closed: a hook that raises or returns a non-dict
+    contributes nothing, and an unknown key or malformed value is dropped (never coerced), so the
+    configured platform setting stays in force.
+    """
+    hook = getattr(type(adapter), "display_settings_for_source", None) if adapter is not None else None
+    if not callable(hook):
+        return {}
+    try:
+        raw = hook(adapter, source)
+    except Exception:  # health: allow BLE001 -- plugin hook boundary: any failure falls back to the profile, traceback logged
+        _warn_override_once(platform_key, "hook raised; using configured platform settings", exc_info=True)
+        return {}
+    if raw is None:
+        return {}
+    if type(raw) is not dict:
+        _warn_override_once(platform_key, "hook returned a non-dict; ignoring it")
+        return {}
+    accepted: dict[str, Any] = {}
+    rejected: list[str] = []
+    for key, value in raw.items():
+        try:
+            if type(key) is not str:
+                raise ValueError("display override key must be a string")
+            accepted[key] = normalise_adapter_display_override(key, value)
+        except (TypeError, ValueError):
+            rejected.append(key if type(key) is str else "<non-string key>")
+    if rejected:
+        _warn_override_once(platform_key, f"ignoring unsupported setting(s): {', '.join(sorted(rejected))}")
+    return accepted
+
+
+def apply_display_overrides(user_config: Any, platform_key: str, overrides: dict[str, Any]) -> Any:
+    """A copy of *user_config* with *overrides* layered onto ``display.platforms.<platform_key>``.
+
+    The loaded profile config is never mutated (it is shared across turns); without overrides the
+    original object is returned unchanged.
+    """
+    if not overrides:
+        return user_config
+    config = dict(user_config) if isinstance(user_config, dict) else {}
+    display = dict(config["display"]) if isinstance(config.get("display"), dict) else {}
+    platforms = dict(display["platforms"]) if isinstance(display.get("platforms"), dict) else {}
+    platform = dict(platforms[platform_key]) if isinstance(platforms.get(platform_key), dict) else {}
+    platform.update(overrides)
+    platforms[platform_key] = platform
+    display["platforms"] = platforms
+    config["display"] = display
+    return config
+
+
+def source_display_config(runner: Any, source: Any, user_config: Any, platform_key: str) -> Any:
+    """*user_config* with the per-source overrides of the adapter delivering to *source* applied."""
+    try:
+        adapter = runner._delivery_adapter_for(source)
+    except Exception:
+        logger.debug("No delivery adapter for per-source display settings", exc_info=True)
+        return user_config
+    return apply_display_overrides(user_config, platform_key, adapter_display_overrides(adapter, source, platform_key))
+
+
+_OVERRIDE_WARNED: set[tuple[str, str]] = set()
+
+
+def _warn_override_once(platform_key: str, detail: str, *, exc_info: bool = False) -> None:
+    """Log a rejected per-source override once per (platform, problem): it is resolved per turn."""
+    if (platform_key, detail) in _OVERRIDE_WARNED:
+        return
+    _OVERRIDE_WARNED.add((platform_key, detail))
+    logger.warning("[%s] Per-source display settings: %s", platform_key, detail, exc_info=exc_info)
+
 
 def resolve_display_setting(user_config: dict, platform_key: str, setting: str, fallback: Any = None) -> Any:
     """Resolve a display setting with per-platform override support (see module docstring for order).
@@ -198,7 +320,7 @@ def _norm_int(value: Any) -> int:
 
 
 _NORMALISERS: dict[str, Any] = {
-    "tool_progress": _norm_tristate("all", "off", {"off", "new", "all", "verbose", "log"}),
+    "tool_progress": _norm_tristate("all", "off", {"off", "names", "new", "all", "verbose", "log"}),
     "show_reasoning": _norm_bool,
     "streaming": _norm_bool,
     "interim_assistant_messages": _norm_bool,

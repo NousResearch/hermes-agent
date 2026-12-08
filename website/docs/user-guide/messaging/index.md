@@ -575,7 +575,7 @@ Control how much tool activity is displayed in `~/.hermes/config.yaml`:
 
 ```yaml
 display:
-  tool_progress: all    # off | new | all | verbose | log
+  tool_progress: all    # off | names | new | all | verbose | log
   tool_progress_command: false  # set to true to enable /verbose in messaging
   # How progress is grouped on platforms that support message editing:
   #   accumulate (default) — edit one bubble in place as tools run
@@ -583,6 +583,15 @@ display:
   # Only applies where tool_progress is already enabled.
   tool_progress_grouping: accumulate   # accumulate | separate
 ```
+
+Use `names` for permanent or privacy-sensitive transcripts: it shows one line per tool action
+(the tool's name or friendly verb) and never includes arguments or previews, in progress messages,
+live status text and native task cards alike. `new` and `all` include short argument-derived
+previews, and `verbose` can include full arguments.
+
+On a platform that cannot edit messages, or with `tool_progress_grouping: separate`, every tool line is
+delivered even when several tools start within the edit throttle window: `separate` sends one message
+per line, and an adapter that refuses edits gets the buffered lines in one message.
 
 An unrecognised `tool_progress` value — a typo, or a mode copied from another tool — is not read as a
 request for more output: the gateway logs it once and keeps the platform's own default, so a Telegram

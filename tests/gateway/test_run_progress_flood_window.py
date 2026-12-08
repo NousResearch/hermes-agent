@@ -256,7 +256,6 @@ async def test_a_closed_bubble_refused_again_stays_owed():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("held", [
     {"flood_pending": False},  # nothing was held back
-    {"can_edit": False},  # one message per tool: nothing to edit
     {"progress_msg_id": None},  # the bubble never landed
 ])
 async def test_content_reset_owes_nothing_without_a_held_editable_bubble(held):
@@ -268,3 +267,17 @@ async def test_content_reset_owes_nothing_without_a_held_editable_bubble(held):
 
     assert await loop._deliver_flood_pending_progress(st) is False
     st.adapter.edit_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_content_reset_without_editing_still_sends_the_held_lines():
+    """One message per tool: a held line is not yet sent, so a content reset must not drop it."""
+    loop, st = _held_progress([SendResult(success=True, message_id="m1")])
+    st.can_edit = False
+
+    loop._reset_progress_bubble(st)
+
+    assert await loop._deliver_flood_pending_progress(st)
+    st.adapter.edit_message.assert_not_awaited()
+    assert [c.kwargs["content"] for c in st.adapter.send.await_args_list] == ["search 0\nlong build"]
+    assert await loop._deliver_flood_pending_progress(st) is False  # delivered: nothing left owed

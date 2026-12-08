@@ -563,13 +563,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from gateway.run_config_loaders import streaming_config_for_source
         _scfg = streaming_config_for_source(self, source)
         # #60671 — streaming TTS consumer is created on the outer event-loop thread before run_sync
-        # launches.  run_sync only reads it via ``streaming_tts_consumer_holder[0]`` for delta callback
-        # wiring.
+        # launches. run_sync only reads it via ``streaming_tts_consumer_holder[0]`` for delta callback wiring.
         # Global master switch first: skips the config.yaml re-read on the default (off) path.
         if not _scfg.globally_enabled:
             return None
-        from gateway.display_config import resolve_display_setting
-        _plat_streaming = resolve_display_setting(_load_gateway_config(), _platform_config_key(source.platform), "streaming")
+        from gateway.display_config import resolve_display_setting, source_display_config
+        _pkey = _platform_config_key(source.platform)  # the adapter's per-source overrides apply here too
+        _plat_streaming = resolve_display_setting(source_display_config(self, source, _load_gateway_config(), _pkey), _pkey, "streaming")
         if not _scfg.enabled_for(_plat_streaming):
             return None
         try:
@@ -778,13 +778,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             _platform_config_key,
         )
         from agent.secret_scope import get_secret
-        from gateway.display_config import resolve_display_setting, resolve_tool_progress
+        from gateway.display_config import resolve_display_setting, resolve_tool_progress, source_display_config
         from gateway.status_phrases import choose_status_phrase, resolve_status_phrase_catalog
         from gateway.session_policy import policy_for_source, policy_turn_toolsets
         policy = policy_for_source(self, source)
         from gateway.session_authorities import active_authority
-        user_config = policy.config(active_authority(self), secrets=False) if policy else _load_gateway_config()
         platform_key = policy.platform if policy else _platform_config_key(source.platform)
+        user_config = source_display_config(self, source, policy.config(active_authority(self), secrets=False) if policy else _load_gateway_config(), platform_key)
         enabled_toolsets, disabled_toolsets = self._resolve_turn_toolsets(user_config, source, platform_key)
         if policy:
             enabled_toolsets = policy_turn_toolsets(active_authority(self), policy, user_config, source.chat_id)

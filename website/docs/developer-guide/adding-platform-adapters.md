@@ -272,6 +272,30 @@ def register(ctx):
 Feature-detect these fields with `dataclasses.fields(PlatformEntry)` as above so the plugin stays loadable on
 older Hermes cores that predate them.
 
+### Per-source display settings: `display_settings_for_source`
+
+`display_tier` and `display.platforms.<name>` apply to every chat on a platform. An adapter that fronts
+surfaces with different delivery semantics (for example an editable group channel and a permanent
+direct-message transcript) can override display settings for one conversation by implementing
+`BasePlatformAdapter.display_settings_for_source(source)`. It returns a dict for the turn's source; the
+default returns `{}`.
+
+```python
+def display_settings_for_source(self, source):
+    if source.chat_type == "dm":
+        return {"tool_progress": "names", "tool_progress_grouping": "separate"}
+    return {}
+```
+
+The values are layered over `display.platforms.<name>` for that turn only, on a copy of the profile
+config. Accepted keys are `gateway.display_config.ADAPTER_OVERRIDE_KEYS`: `tool_progress`,
+`tool_progress_grouping`, `show_reasoning`, `thinking_progress`, `reasoning_style`, `streaming`,
+`interim_assistant_messages`, `live_status`, `tool_preview_length`, `long_running_notifications`,
+`suppress_warning_notifications` and `cleanup_progress`. Validation is strict and fails closed: booleans
+must be real `bool`s, modes must be one of their canonical strings, and an unknown key, a malformed
+value, a non-dict return or an exception is logged once and ignored, so the configured setting applies.
+The hook must be synchronous and side-effect free; it may be called more than once per turn.
+
 ## Authorization fields for chat platforms
 
 Two more optional `PlatformEntry` fields carry gateway authorization behaviour that core used to

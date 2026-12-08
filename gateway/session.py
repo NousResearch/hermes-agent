@@ -877,6 +877,7 @@ class SessionStore(
         self._routing_fallback_baseline: Optional[dict[str, Any]] = None
         self._lock = MemoryLock('session_store', threading.Lock())  # guards _entries / _loaded only
         self._load_lock = threading.Lock()  # initial load / fallback reconcile (acquired before _lock, never inside _lock)
+        self._entry_write_lock = threading.Lock()  # durable-before-publish entry writes (acquired before _lock, never inside _lock)
         self._save_lock = threading.Lock()  # whole-index persistence, never held with _lock
         # Fast (single-entry) and full saves share one generation counter so they are totally
         # ordered; _fast_persisted_entries: key -> (revision, entry_json) since the last rewrite.
@@ -1032,8 +1033,8 @@ class SessionStore(
             self._adopt_legacy_slack_entry(source, session_key)
 
         # Phase 1 (lock): snapshot the entry for stale/reset checks.
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             observed = self._entries.get(session_key)
         # Phase 1b (no lock): compression tip + stale check + explicit suspension.
         checks = None
@@ -1099,8 +1100,8 @@ class SessionStore(
         """Apply stale/reset decisions to ``_entries`` under ``_lock``. If another thread replaced
         the entry during the lock-free window the snapshot no longer applies: route is healthy."""
         decision = _RouteDecision()
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             if force_new:
                 return decision
             entry = self._entries.get(session_key)
@@ -1238,8 +1239,9 @@ class SessionStore(
         """Update lightweight session metadata after an interaction; internal turns pass
         ``touch_activity=False`` so the reset-policy clock does not advance. ``expected_session_id``:
         only while the route still names that session (a compaction finishing after a /resume)."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             if entry is None or expected_session_id not in (None, entry.session_id):
                 return
             if touch_activity:

@@ -403,6 +403,7 @@ def test_doctor_does_not_count_a_home_outside_the_profile_tree_as_the_default_pr
     assert "Vercel auth refused" not in out
 
 
+@pytest.mark.platforms("any")  # skips itself on case-sensitive filesystems; the macOS/Windows lanes run it
 def test_doctor_reads_the_default_home_under_any_spelling_the_same_way(monkeypatch):
     """A context-bound path to the default home that differs only by case (case-insensitive volume) is the
     default profile in all three places the verdict compares homes: the live record, the roster fallback and

@@ -523,7 +523,8 @@ class ACPClient:
             # Hide the console the CLI child would otherwise flash on Windows (#56747). Hide-only — stdio
             # pipes stay intact for the ACP wire.
             spawn = partial(spawn_owned, purpose="acp-stream") if private_group else subprocess.Popen
-            proc = cast(subprocess.Popen[str], spawn(
+            # Provider plugins may wrap Popen with a callable for subprocess env policy.
+            proc = cast("subprocess.Popen[str]", spawn(
                 [self._acp_command] + self._acp_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=_build_subprocess_env(),
                 creationflags=windows_hide_flags(),

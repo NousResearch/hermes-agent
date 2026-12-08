@@ -178,6 +178,47 @@ describe('remote HTML previews', () => {
     ).not.toContain('<style')
   })
 
+  it('ignores clobbered form.parentNode when walking style ancestors', () => {
+    const protoParentNode = Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode')?.get
+    expect(protoParentNode).toBeTypeOf('function')
+
+    let clobberedReads = 0
+    Object.defineProperty(HTMLFormElement.prototype, 'parentNode', {
+      configurable: true,
+      get(this: HTMLFormElement) {
+        const named = this.elements.namedItem('parentNode')
+
+        if (named) {
+          clobberedReads += 1
+
+          if (clobberedReads > 20) {
+            throw new Error('clobbered form.parentNode loop')
+          }
+
+          return named
+        }
+
+        return protoParentNode?.call(this) ?? null
+      }
+    })
+
+    try {
+      const benignInForm =
+        '<!doctype html><html><body><form><style>body { color: red; }</style><input name="parentNode"></form></body></html>'
+      const benignSanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(benignInForm)}`)
+
+      expect(benignSanitized).toContain('<style>body { color: red; }</style>')
+
+      const mathFormBypass =
+        '<!doctype html><html><body><math><mtext><form><style>/* <div> */ body { color: red; }</style><input name="parentNode"><input name="parentNode"></form></mtext></math></body></html>'
+      const mathSanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(mathFormBypass)}`)
+
+      expect(mathSanitized).not.toContain('<style')
+    } finally {
+      Reflect.deleteProperty(HTMLFormElement.prototype, 'parentNode')
+    }
+  })
+
   it.each([
     [
       'raw HTML tag in style',

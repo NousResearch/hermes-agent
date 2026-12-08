@@ -130,7 +130,12 @@ describe('the provisional new-chat row', () => {
   })
 
   it('selects an open provisional draft tab that owns focus', () => {
-    const provisional = makeSessionInfo({ id: 'draft-1', profile: 'research', provisional: true, title: 'Untitled chat' })
+    const provisional = makeSessionInfo({
+      id: 'draft-1',
+      profile: 'research',
+      provisional: true,
+      title: 'Untitled chat'
+    })
     const { container } = mount([provisional], vi.fn(), { activeSessionId: 'draft-1' })
 
     expect(container.querySelector('[data-provisional="true"]')?.getAttribute('aria-current')).toBe('page')
@@ -237,7 +242,13 @@ describe('the provisional new-chat row', () => {
 
   it('never lets a draft enter the persisted arrange order', () => {
     const first = makeSessionInfo({ id: 'real-1', last_active: 2, profile: 'research', title: 'First', started_at: 1 })
-    const second = makeSessionInfo({ id: 'real-2', last_active: 1, profile: 'research', title: 'Second', started_at: 1 })
+    const second = makeSessionInfo({
+      id: 'real-2',
+      last_active: 1,
+      profile: 'research',
+      title: 'Second',
+      started_at: 1
+    })
     const provisional = makeSessionInfo({
       id: NEW_SESSION_DRAFT_ID,
       profile: 'research',
@@ -268,8 +279,6 @@ describe('the provisional row reads as muted, not brighter than a chat', () => {
     expect(block).toContain('color: var(--portal-sidebar-chat-ink)')
     expect(block).toContain('font-style: italic')
     expect(block).not.toContain('--ui-text-tertiary')
-    expect(css).toContain(
-      ".portal-agent-sessions .portal-session-row[data-provisional='true'][aria-current='page']"
-    )
+    expect(css).toContain(".portal-agent-sessions .portal-session-row[data-provisional='true'][aria-current='page']")
   })
 })

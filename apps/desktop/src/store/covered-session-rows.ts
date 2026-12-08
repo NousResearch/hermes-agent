@@ -27,7 +27,10 @@ export function latestCoveredRows(
 
   for (const id of new Set([...known.keys(), ...onScreen.map(ownerOf), ...incoming.map(ownerOf)])) {
     if (id && !unread.has(id)) {
-      known.set(id, incoming.filter(row => ownerOf(row) === id))
+      known.set(
+        id,
+        incoming.filter(row => ownerOf(row) === id)
+      )
     }
   }
 

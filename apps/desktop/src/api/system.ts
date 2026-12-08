@@ -191,9 +191,10 @@ export function getUpdateActiveWork(owner?: ResolvedOwner): Promise<UpdateActive
     : hermesApi<UpdateActiveWorkResponse>({ ...profileScoped(), ...request })
 }
 
-export function cancelHermesUpdate(
-  options?: { owner?: ResolvedOwner; actionId?: string }
-): Promise<CancelUpdateResponse> {
+export function cancelHermesUpdate(options?: {
+  owner?: ResolvedOwner
+  actionId?: string
+}): Promise<CancelUpdateResponse> {
   const owner = options?.owner
   const actionId = options?.actionId
   const request = {

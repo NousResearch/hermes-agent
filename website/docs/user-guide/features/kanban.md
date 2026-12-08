@@ -60,8 +60,11 @@ The shared `complete_task` boundary covers worker tools, CLI, review approval an
 dashboard completion. It reads classic branch protection and active ruleset
 required contexts, paginates exact-head check runs and legacy statuses, then
 re-reads the PR head/base. Optional failed/skipped telemetry does not veto accepted
-required checks. Missing, pending, failed, cancelled, timed-out, stale, skipped or
-neutral **required** evidence cannot complete the card. Neither can zero-run
+required checks. Missing, pending, failed, cancelled, timed-out or stale **required**
+evidence cannot complete the card. A required check that concluded skipped or neutral
+counts as passing only when its own check suite (workflow run) passed, the way GitHub
+merges a path-filtered job that skipped by design; a job skipped because a job it
+`needs` failed sits in a failing suite and still blocks. Neither can zero-run
 acceptance, unreadable policy or GitHub API failures. A repository without required
 checks needs a local-only contract. `gh` must be authenticated with read access to
 the repository's checks and rules; no remote writes are performed by this gate.

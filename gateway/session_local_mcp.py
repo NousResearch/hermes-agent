@@ -138,9 +138,40 @@ def _configs(servers, names, cwd):
             if spec['type'] == 'sse':
                 config['transport'] = 'sse'
         # One bounded eager discovery; no lazy or late schema refresh.
-        config.update(connect_timeout=5, timeout=30, lazy=False)
+        config.update(connect_timeout=_editor_connect_timeout(), timeout=30, lazy=False)
         configs[name] = config
     return configs
+
+
+_EDITOR_CONNECT_TIMEOUT = 15.0  # seconds per editor server handshake (mcp.editor_connect_timeout)
+
+
+def _editor_connect_timeout():
+    """``mcp.editor_connect_timeout`` (seconds, > 0), else the default. Editor servers that proxy a
+    remote service (a connector relay) routinely take 4-7 s to answer ``initialize`` under load; a
+    fixed 5 s cancelled them."""
+    try:
+        from hermes_cli.config import load_config
+        raw = (load_config().get('mcp') or {}).get('editor_connect_timeout', _EDITOR_CONNECT_TIMEOUT)
+    except Exception:  # health: allow BLE001 -- a config read failure keeps the default bound
+        return _EDITOR_CONNECT_TIMEOUT
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)) or raw <= 0:
+        logger.warning('mcp.editor_connect_timeout=%r is not a positive number; using %s', raw,
+                       _EDITOR_CONNECT_TIMEOUT)
+        return _EDITOR_CONNECT_TIMEOUT
+    return float(raw)
+
+
+def _tool_prefix(name):
+    from tools.mcp.schema import sanitize_mcp_name_component
+    return f'mcp__{sanitize_mcp_name_component(name)}__'
+
+
+def _without_servers(schemas, names):
+    """*schemas* (a frozen manifest's) minus the tools of the servers named in *names*. The ``__``
+    after each server name keeps one server's prefix from matching another's."""
+    prefixes = tuple(_tool_prefix(name) for name in names)
+    return {tool: schema for tool, schema in schemas.items() if not tool.startswith(prefixes)} if prefixes else schemas
 
 
 class _Held:
@@ -180,9 +211,11 @@ def _disconnect(held, scope):
 
 @contextmanager
 def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
-    """Yield ``(schemas, connected indexes)`` inside the session's tool scope. Only ``partial`` (a
-    selection being frozen) may leave a server out; an execution needs every server its manifest
-    was frozen with. A held connection is reused; the last borrower closes it unless a viewer remains."""
+    """Yield ``(schemas, connected indexes)`` inside the session's tool scope. A server that does not
+    connect is left out with a warning: ``partial`` (a selection being frozen) drops it from the
+    selection, an execution runs this turn without its tools (``editor_mcp_scope``) and a later turn
+    tries it again once its connect cooldown lapsed. A held connection is reused; the last borrower
+    closes it unless a viewer remains."""
     from tools.registry import registry, session_tool_scope
     from tools.mcp.manager import register_mcp_servers
     held = _held(authority, scope)
@@ -204,7 +237,11 @@ def _borrowed(authority, scope, servers, names, cwd, *, partial=False):
             held.users += 1
         try:
             if len(connected) != len(names) and not partial:
-                raise AuthorityRefusal('acp_mcp_discovery_failed')
+                # One unreachable editor server (a connector relay that is slow or down) must not
+                # refuse the whole turn: the turn runs without that server's tools.
+                for i in sorted(set(names) - set(connected)):
+                    logger.warning("Editor MCP server %r (%s) failed discovery; this turn runs without its tools",
+                                   servers[i].get('name'), names[i])
             toolsets = {f'mcp-{names[i]}' for i in connected}
             tools = [n for n in registry.get_all_tool_names() if registry.get_toolset_for_tool(n) in toolsets]
             yield {n: registry.get_schema(n) for n in sorted(tools)}, connected
@@ -499,8 +536,11 @@ def editor_mcp_scope(authority, policy):
     servers = getattr(authority, '_local_editor_mcp', {}).get(data['scope'])
     if servers is None:
         raise AuthorityRefusal('launch_credentials_unavailable')
-    with _borrowed(authority, data['scope'], servers, _frozen_names(data, servers), policy.cwd) as (schemas, _):
-        if schemas != data['schemas']:
+    names = _frozen_names(data, servers)
+    with _borrowed(authority, data['scope'], servers, names, policy.cwd) as (schemas, connected):
+        # A server missing this turn is compared out, not reported as drift: the frozen manifest stays.
+        missing = [names[i] for i in sorted(set(names) - set(connected))]
+        if schemas != _without_servers(data['schemas'], missing):
             # Drift is re-frozen by the drain before a claim; inside an execution the manifest never changes.
             raise AuthorityRefusal('acp_mcp_schema_changed')
         yield

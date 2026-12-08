@@ -398,7 +398,8 @@ export const arChrome = {
       localSetup: {
         title: 'تشغيل محلي · مجاني وخاص',
         text: (model: string, size: string) => `${model} يناسب هذا الجهاز · تنزيل ${size}`,
-        action: 'إعداد'
+        action: 'إعداد',
+        dismiss: 'تجاهل'
       },
       limited: 'محدود',
       limitedUntil: (time: string) => `محدود حتى ${time}`,

@@ -358,13 +358,40 @@ def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
     profile keeps its own single-profile resolution, and a broken default config is reported.
     ``profile_cfg`` None runs as the default profile, else as named profile ``work``; ``env`` is the
     process env doctor sees (shell exports plus the profile's loaded ``.env``)."""
+    out = _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env)
+    for text in expect:
+        assert text in out
+    for text in absent:
+        assert text not in out
+
+
+@pytest.mark.parametrize("leave_out", ["parked", "run-elsewhere"])
+def test_doctor_keeps_the_session_verdict_for_a_profile_the_multi_profile_gateway_leaves_out(monkeypatch, leave_out):
+    """A parked profile, or one a plugin runs elsewhere, is not served by the multiplexer
+    (``profiles_to_serve``), so its OIDC session verdict stands instead of a gateway refusal."""
+    def mark(root, home):
+        from hermes_cli.profiles import parked_marker_path
+        from hermes_cli.profiles_run_elsewhere import mark_profile_run_elsewhere
+        if leave_out == "parked":
+            parked_marker_path(home).write_text("", encoding="utf-8")
+        else:
+            mark_profile_run_elsewhere("work", "elsewhere-plugin", root=root)
+
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"}, mark=mark)
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in out
+    assert "Vercel auth refused" not in out
+
+
+def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
+    """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
+    profile is written."""
     monkeypatch.setenv("TERMINAL_ENV", "vercel_sandbox")
     for name in ("VERCEL_OIDC_TOKEN", *_VERCEL_TRIPLE, "GATEWAY_MULTIPLEX_PROFILES"):
         monkeypatch.delenv(name, raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: object() if name == "vercel" else None)
-    monkeypatch.setitem(sys.modules, "model_tools", types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], [])))
+    monkeypatch.setitem(sys.modules, "tools.schemas", types.SimpleNamespace(check_tool_availability=lambda *a, **kw: ([], [])))
     root = hermes_constants.get_default_hermes_root()
     (root / "config.yaml").write_text(default_cfg, encoding="utf-8")
     home = root
@@ -374,15 +401,13 @@ def test_doctor_flags_an_oidc_only_profile_the_multi_profile_gateway_refuses(
         (home / "config.yaml").write_text(profile_cfg, encoding="utf-8")
         monkeypatch.setenv("HERMES_HOME", str(home))
     (home / ".env").write_text(dotenv, encoding="utf-8")
+    if mark is not None:
+        mark(root, home)
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
         doctor_mod.run_doctor(Namespace(fix=False))
-    out = buf.getvalue()
-    for text in expect:
-        assert text in out
-    for text in absent:
-        assert text not in out
+    return buf.getvalue()
 
 
 # ── Memory provider section (doctor should only check the *active* provider) ──

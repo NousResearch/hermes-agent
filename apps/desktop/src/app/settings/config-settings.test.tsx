@@ -471,8 +471,7 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
   })
 })
 
-const voiceProviderRow = () =>
-  globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
+const voiceProviderRow = () => globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
 
 it('adopts an externally saved voice config into a clean draft', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -543,9 +542,7 @@ it('cancels an in-flight config refetch before mirroring an autosave', async () 
     toggle.click()
     await vi.advanceTimersByTimeAsync(700)
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() =>
-      expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true })
-    )
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true }))
 
     // The stale response lands after the save; it must not undo the edit.
     stale.resolve({ tts: { provider: 'edge' }, stt: { enabled: true } })
@@ -881,7 +878,11 @@ describe('Advanced sub-view tabs', () => {
     const advanced = renderConfigSettings('advanced')
 
     expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
-    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    expect(
+      within(advanced.container)
+        .getAllByRole('tab')
+        .map(tab => tab.textContent)
+    ).toContain('Agent limits')
     advanced.unmount()
 
     getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })

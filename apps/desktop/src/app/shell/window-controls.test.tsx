@@ -113,14 +113,15 @@ describe('WindowControls', () => {
     expect(cluster.className).toContain('[-webkit-app-region:no-drag]')
   })
 
-
   // The utility class above is the first line; this is the cascade contract. Windows/Linux
   // hit-test drag regions before the page, so the cluster and each button must declare
   // no-drag in plain CSS too — a future utility change must not reopen the dead - □ × bug.
   it('declares the cluster and its buttons as no-drag in global CSS', () => {
     const css = readFileSync(resolve(process.cwd(), 'src', 'styles.css'), 'utf8')
 
-    expect(css).toMatch(/\[data-window-controls\],\s*\[data-window-controls\] button\s*\{\s*-webkit-app-region: no-drag;/)
+    expect(css).toMatch(
+      /\[data-window-controls\],\s*\[data-window-controls\] button\s*\{\s*-webkit-app-region: no-drag;/
+    )
   })
 
   it('returns nothing where the desktop bridge is absent (browser/webapp host)', () => {

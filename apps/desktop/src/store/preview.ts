@@ -403,7 +403,9 @@ export function migratePreviewTabsForProfile(oldProfile: string, newProfile: str
 
   // P2-7 (#150283): move the imported sign-ins record + per-profile cookie jar (Electron main,
   // userData) old→new so the rename does not strand or orphan the cookies.
-  void window.hermesDesktop?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })?.catch(() => undefined)
+  void window.hermesDesktop
+    ?.migratePreviewSigninsForProfile?.({ oldProfile: from, newProfile: to })
+    ?.catch(() => undefined)
 }
 
 if (typeof window !== 'undefined') {
@@ -1338,7 +1340,10 @@ function retargetSinglePreviewTab(
 
   return {
     nextTab: { ...tab, target: nextTarget },
-    pendingHtml: deferRemoteHtml && !keepSourceWhileEditing ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget } : undefined
+    pendingHtml:
+      deferRemoteHtml && !keepSourceWhileEditing
+        ? { id: tab.id, sessionId: tab.sessionId, target: nextTarget }
+        : undefined
   }
 }
 
@@ -1500,32 +1505,31 @@ export function openPreview(
   // side panel: restore that column BEFORE the mirror docks the new pane, so
   // dismissed side panes are back in place to receive it. Background owners
   // (a tile's tab, a hidden session) never open someone else's side.
-  if (
-    (Boolean(existing?.pinned) || owner === focusedOwner) &&
-    $portalShell.get() &&
-    !$narrowViewport.get()
-  ) {
+  if ((Boolean(existing?.pinned) || owner === focusedOwner) && $portalShell.get() && !$narrowViewport.get()) {
     setTreeSideCollapsed(fileBrowserSide(), false)
   }
 
   // One open for opener tracking: the tab write re-shows the rail's current
   // selection before `id` is selected (a stale one while a non-preview tab is in
   // front), and that pass must not become the new tab's opener.
-  holdTabOpeners(() => {
-    $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
+  holdTabOpeners(
+    () => {
+      $previewTabs.set(existing ? current.map(item => (item === existing ? tab : item)) : [...current, tab])
 
-    setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
+      setPendingRuntime(id, tab.sessionId == null && !tab.pinned ? runtimeId : null)
 
-    if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
-      rememberActiveTab(owner, id)
+      if (!$visiblePreviewTabs.get().some(item => item.id === id)) {
+        rememberActiveTab(owner, id)
 
-      return
-    }
+        return
+      }
 
-    noteExplicitPreviewOpen(id)
-    selectRightRailTab(id)
-    $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
-  }, () => $layoutTree.get())
+      noteExplicitPreviewOpen(id)
+      selectRightRailTab(id)
+      $previewReveal.set({ id, seq: ($previewReveal.get()?.seq ?? 0) + 1 })
+    },
+    () => $layoutTree.get()
+  )
 }
 
 /** Signaled by every explicit `openPreview` so `preview-tile.tsx` can surface

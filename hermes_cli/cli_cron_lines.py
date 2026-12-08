@@ -175,8 +175,19 @@ def _edit_lines(subcommand: str, opts: dict) -> list[str]:
 
 
 def _wants_all(subcommand: str, opts: dict) -> bool:
-    """``pause all`` / ``resume all`` (or ``--all``): the whole profile's jobs, not one id."""
-    return subcommand in {"pause", "resume"} and (opts["all"] or opts["positionals"][:1] == ["all"])
+    """``pause all`` / ``resume all`` (or ``--all``): the whole profile's jobs, not one id. A job whose
+    id or name is ``all`` wins over the bare word; ``--all`` always means every job."""
+    if subcommand not in {"pause", "resume"}:
+        return False
+    if opts["all"]:
+        return True
+    if opts["positionals"][:1] != ["all"]:
+        return False
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    try:
+        return resolve_job_ref("all") is None
+    except AmbiguousJobReference:  # several jobs named "all": the one-job path reports the ambiguity
+        return False
 
 
 def pause_all_lines() -> list[str]:

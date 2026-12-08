@@ -76,7 +76,7 @@ def _rank_slash_completions(items: list[dict], usage, origin_of, *, browsing: bo
     return ranked_commands + skills[:_SLASH_COMPLETION_LIMIT]
 
 
-_DETAILS_SECTIONS = ("thinking", "tools", "subagents", "activity")
+_DETAILS_SECTIONS = ("thinking", "tools", "subagents", "activity", "diffs")
 _DETAILS_MODES = ("hidden", "collapsed", "expanded")
 
 

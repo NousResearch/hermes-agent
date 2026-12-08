@@ -168,7 +168,7 @@ _WS_ORPHAN_INTERRUPT_REAP_POLL_S = 1.0
 # pre-existing stuck-`running` safety net's role of breaking the deadlock.
 _WS_ORPHAN_INTERRUPT_REAP_MAX_POLLS = 60
 _TURN_SETTLE_BEFORE_CLOSE_SECONDS = 5.0
-_DETAIL_SECTION_NAMES = ("thinking", "tools", "subagents", "activity")
+_DETAIL_SECTION_NAMES = ("thinking", "tools", "subagents", "activity", "diffs")
 _DETAIL_MODES = frozenset({"hidden", "collapsed", "expanded"})
 
 # ── Async RPC dispatch: slow handlers (seconds to minutes) would leave approval.respond and

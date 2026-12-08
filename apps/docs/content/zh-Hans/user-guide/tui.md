@@ -192,6 +192,7 @@ display:
     thinking: expanded       # 始终展开
     tools: expanded          # 始终展开
     activity: collapsed      # 重新启用 activity 面板（默认隐藏）
+    diffs: collapsed         # 将内联补丁折叠为每个文件一行 `path +N −M`
   mouse_tracking: all        # off | wheel | buttons | all（或 true/false 以向后兼容）
                              #   wheel   — 1000+1006（滚轮+点击；无拖拽，无悬停——
                              #             在 tmux 内推荐使用，可消除悬停事件导致的
@@ -205,7 +206,7 @@ display:
 
 - `/verbose details [hidden|collapsed|expanded|cycle]` — 设置全局模式
 - `/verbose details <section> [hidden|collapsed|expanded|reset]` — 覆盖单个区块
-  （区块：`thinking`、`tools`、`subagents`、`activity`）
+  （区块：`thinking`、`tools`、`subagents`、`activity`、`diffs`）
 
 **默认可见性**
 
@@ -214,6 +215,7 @@ TUI 附带有主见的按区块默认值，将轮次以实时转录形式流式�
 - `thinking` — **展开**。推理过程随模型输出内联流式显示。
 - `tools` — **展开**。工具调用及其结果以展开状态渲染。
 - `subagents` — 沿用全局 `details_mode`（默认折叠在箭头下——在实际发生委托之前保持安静）。
+- `diffs` — **展开**。文件编辑的内联补丁在发生位置展开渲染。`collapsed` 会按文件折叠为一行 `▸ path +N −M`，点击打开该文件的补丁；`hidden`（以及此前的 `display.inline_diffs: false`）只隐藏补丁，保留该次编辑的工具行。
 - `activity` — **隐藏**。环境元信息（gateway 提示、终端一致性提醒、后台通知）对日常使用来说是噪音。工具失败仍会在失败的工具行内联渲染；当所有面板均隐藏时，环境错误/警告通过浮动警告兜底显示。
 
 按区块覆盖优先于区块默认值和全局 `details_mode`。调整布局的方式：
@@ -221,9 +223,14 @@ TUI 附带有主见的按区块默认值，将轮次以实时转录形式流式�
 - `display.sections.thinking: collapsed` — 将 thinking 折叠到箭头下
 - `display.sections.tools: collapsed` — 将工具调用折叠到箭头下
 - `display.sections.activity: collapsed` — 重新启用 activity 面板
+- `display.sections.diffs: collapsed` — 保持内联补丁折叠；点击文件行打开其 diff
 - 运行时使用 `/verbose details <section> <mode>`
 
 在 `display.sections` 中显式设置的内容优先于默认值，因此现有配置保持不变。
+
+`diffs` 有自己的默认值，所以仅设置 `display.details_mode`（在 `config.yaml` 中）不会折叠或隐藏补丁；请设置 `display.sections.diffs` 或运行 `/verbose details diffs <mode>`。在会话内运行 `/verbose details <mode>` 会应用到所有区块（包括 `diffs`）并持久化。折叠需要可用的鼠标点击：在 inline/native 渲染或 `mouse_tracking: off` 时会回退为展开渲染。此键仅用于 TUI；桌面应用有自己的“Hide code diffs”偏好。
+
+补丁只存在于实时轮次：恢复会话会显示已存储的工具行，但不会重新渲染过去的补丁。当内联预览被截断时，折叠列表末尾会显示一行暗色的“省略 N 行 diff”提示，避免截断的补丁看起来完整。
 
 ## 会话
 

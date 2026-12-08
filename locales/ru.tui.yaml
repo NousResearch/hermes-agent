@@ -912,7 +912,7 @@ slashCmd.core.focus.usage: "использование: /verbose focus [on|off|s
 slashCmd.core.fortune.usage: "использование: /fortune [random|daily]"
 slashCmd.core.help.connectors: "управление аккаунтами коннекторов (переименовать, добавить ещё, переподключить, удалить)"
 slashCmd.core.help.detailsGlobal: "задать общий режим показа подробностей агента"
-slashCmd.core.help.detailsSection: "переопределить один раздел (thinking/tools/subagents/activity)"
+slashCmd.core.help.detailsSection: "переопределить один раздел (thinking/tools/subagents/activity/diffs)"
 slashCmd.core.help.dialogTest: "открыть пример диалоговой панели с имитацией фона"
 slashCmd.core.help.fortune: "показать случайное или ежедневное локальное предсказание"
 slashCmd.core.help.gridTest: "открыть интерактивное демо сетки виджетов"

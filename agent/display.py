@@ -758,12 +758,44 @@ def _emit_inline_diff(diff_text: str, print_fn) -> bool:
 # Unified-diff line prefix -> diff color key (checked in order; "--- "/"+++ " handled first).
 _DIFF_LINE_COLORS = (("@@", "hunk"), ("-", "minus"), ("+", "plus"), (" ", "dim"))
 
+# `@@ -a,b +c,d @@` carries the remaining lines per side; b/d default to 1.
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+
+
+def _hunk_counts(line: str) -> tuple[int, int] | None:
+    match = _HUNK_HEADER_RE.match(line)
+    if match is None:
+        return None
+    return (int(match.group(2) if match.group(2) is not None else 1),
+            int(match.group(4) if match.group(4) is not None else 1))
+
+
+def _tick_hunk(line: str, old_left: int, new_left: int) -> tuple[int, int]:
+    """Consume one hunk body line. A removed line whose content starts ``-- `` renders as
+    ``--- …``; the counts are what keep it from being read as the next file's header."""
+    if line.startswith("\\"):
+        return old_left, new_left
+    if line.startswith("-"):
+        return old_left - 1, new_left
+    if line.startswith("+"):
+        return old_left, new_left - 1
+    return old_left - 1, new_left - 1
+
 
 def _render_inline_unified_diff(diff: str) -> list[str]:
     """Render unified diff lines in Hermes' inline transcript style."""
     rendered: list[str] = []
     from_file = to_file = None
+    old_left = new_left = 0
     for raw_line in diff.splitlines():
+        if old_left > 0 or new_left > 0:
+            old_left, new_left = _tick_hunk(raw_line, old_left, new_left)
+            color = next((c for prefix, c in _DIFF_LINE_COLORS if raw_line.startswith(prefix)), None)
+            if color:
+                rendered.append(f"{_diff_ansi()[color]}{raw_line}{_ANSI_RESET}")
+            elif raw_line:
+                rendered.append(raw_line)
+            continue
         if raw_line.startswith("--- "):
             from_file = raw_line[4:].strip()
             continue
@@ -771,6 +803,11 @@ def _render_inline_unified_diff(diff: str) -> list[str]:
             to_file = raw_line[4:].strip()
             if from_file or to_file:
                 rendered.append(f"{_diff_ansi()['file']}{from_file or 'a/?'} → {to_file or 'b/?'}{_ANSI_RESET}")
+            continue
+        counts = _hunk_counts(raw_line)
+        if counts is not None:
+            old_left, new_left = counts
+            rendered.append(f"{_diff_ansi()['hunk']}{raw_line}{_ANSI_RESET}")
             continue
         color = next((c for prefix, c in _DIFF_LINE_COLORS if raw_line.startswith(prefix)), None)
         if color:
@@ -781,11 +818,25 @@ def _render_inline_unified_diff(diff: str) -> list[str]:
 
 
 def _split_unified_diff_sections(diff: str) -> list[str]:
-    """Split a unified diff into per-file sections."""
+    """Split a unified diff into per-file sections.
+
+    Hunk-aware: a removed line whose content starts ``-- `` renders as ``--- …`` and must
+    stay inside its hunk instead of opening (and being dropped as) a new file header."""
     sections: list[list[str]] = [[]]
+    header_closed = False
+    old_left = new_left = 0
     for line in diff.splitlines():
-        if line.startswith("--- ") and sections[-1]:
+        if old_left > 0 or new_left > 0:
+            old_left, new_left = _tick_hunk(line, old_left, new_left)
+        elif line.startswith("--- ") and header_closed:
             sections.append([])
+            header_closed = False
+        elif line.startswith("+++ "):
+            header_closed = True
+        else:
+            counts = _hunk_counts(line)
+            if counts is not None:
+                old_left, new_left = counts
         sections[-1].append(line)
     return ["\n".join(section) for section in sections if section]
 

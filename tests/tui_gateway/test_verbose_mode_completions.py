@@ -19,6 +19,16 @@ def test_verbose_details_completes_its_sections_and_modes():
         assert merged["replace_from"] == (len("/verbose details") if not suffix else len("/verbose details" + suffix) - len(suffix.split()[-1]))
 
 
+def test_verbose_details_offers_the_diffs_section_and_its_modes():
+    roots = [i["text"] for i in _complete("/verbose details")["items"]]
+    assert " diffs" in roots
+    assert [i["text"] for i in _complete("/verbose details d")["items"]] == ["diffs"]
+
+    modes = [i["text"] for i in _complete("/verbose details diffs ")["items"]]
+    assert {"hidden", "collapsed", "expanded", "reset"} <= set(modes)
+    assert [i["text"] for i in _complete("/verbose details diffs c")["items"]] == ["collapsed"]
+
+
 def test_bare_details_is_no_longer_a_completion_root():
     """`/details` folded into `/verbose details`: its section words complete only there."""
     for suffix in ("", " t", " thinking e"):

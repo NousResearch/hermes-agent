@@ -21,7 +21,7 @@ What you see in the conversation flow while the agent works.
 | `●` | A tool call. The bullet precedes the tool name and its arguments. |
 | `┊` | Tool-activity rail shown with tool lines. *Themeable* (`tool_prefix`). |
 | `✓` / `✗` | Tool result: succeeded / failed. Appended to the end of a completed tool line. |
-| `▸` / `▾` | Collapsed / expanded section chevron (thinking, tools, subagents, banner sections). Click to toggle. |
+| `▸` / `▾` | Collapsed / expanded section chevron (thinking, tools, subagents, activity, diffs, banner sections). Click to toggle. |
 | `▍` | Streaming cursor — blinks while the model is still emitting text. |
 | `│` `├─` `└─` | Tree rails — connect a parent (a delegation, a journey) to its child entries; `└─` marks the last child. |
 | `◈` | Display-only timeline event (session notices rendered inline, not user messages). |

@@ -1,8 +1,9 @@
 import { TERMUX_TUI_MODE } from '../config/env.js'
 import { INLINE_IMAGE_MAX_ROWS } from '../config/limits.js'
-import type { Msg } from '../types.js'
+import { summarizeDiff } from '../domain/diffSummary.js'
+import type { DetailsMode, Msg } from '../types.js'
 
-import { transcriptBodyWidth } from './inputMetrics.js'
+import { composerPromptWidth, transcriptBodyWidth } from './inputMetrics.js'
 
 const hashText = (text: string) => {
   let h = 5381
@@ -41,6 +42,24 @@ export const messageHeightKey = (msg: Msg) => {
 // 800 covers any realistic assistant message (the prior history-clip
 // ceiling was 16 lines, then full text — this is the sane middle).
 const MAX_ESTIMATE_LINES = 800
+
+// One bucket per layout that changes row heights (width, prompt, compact, inline
+// images, details, click capability for folded diffs).
+export function heightCacheBucket(
+  ui: {
+    compact?: boolean
+    inlineImages?: boolean
+    mouseTracking?: string
+    sid?: null | string
+    theme: { brand: { prompt: string } }
+  },
+  cols: number,
+  detailsLayoutKey: string
+): string {
+  const flags = `${ui.compact ? '1' : '0'}:${ui.inlineImages ? '1' : '0'}:${ui.mouseTracking === 'off' ? '0' : '1'}`
+
+  return `${ui.sid ?? 'draft'}:${cols}:${composerPromptWidth(ui.theme.brand.prompt)}:${flags}:${detailsLayoutKey}`
+}
 
 export const wrappedLines = (text: string, width: number, maxLines: number = MAX_ESTIMATE_LINES) => {
   const w = Math.max(1, width)
@@ -101,6 +120,8 @@ export const estimatedMsgHeight = (
   {
     compact,
     details,
+    diffsFoldable = true,
+    diffsMode = 'expanded',
     inlineImages = true,
     leadGap = false,
     thinkingVisible = details,
@@ -111,6 +132,8 @@ export const estimatedMsgHeight = (
   }: {
     compact: boolean
     details: boolean
+    diffsFoldable?: boolean
+    diffsMode?: DetailsMode
     inlineImages?: boolean
     leadGap?: boolean
     thinkingExpanded?: boolean
@@ -124,6 +147,26 @@ export const estimatedMsgHeight = (
 
   if (fixed !== null) {
     return fixed
+  }
+
+  // A folded patch paints one row per file (plus the tool panel/separator when the
+  // edit's row shows); a hidden one paints only that tool row. A payload that cannot
+  // be folded, or a host where clicks do not dispatch, falls through to the full
+  // open render below so the estimate matches what `DiffBlock` actually paints.
+  if (msg.kind === 'diff' && diffsMode !== 'expanded') {
+    const trailRows = details && toolsVisible ? (msg.tools?.length ?? 0) : 0
+    const hasTrail = trailRows > 0
+
+    if (diffsMode === 'hidden') {
+      return hasTrail ? trailRows + 3 : 0
+    }
+
+    const summary = summarizeDiff(msg.text)
+
+    if (diffsFoldable && summary.parseable) {
+      // margins (2) + [panel header + rows + wrapper margin + Response separator]
+      return summary.files.length + 2 + (hasTrail ? trailRows + 4 : 0)
+    }
   }
 
   const bodyWidth = transcriptBodyWidth(cols, msg.role, userPrompt, TERMUX_TUI_MODE)

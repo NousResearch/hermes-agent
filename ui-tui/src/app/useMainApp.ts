@@ -28,7 +28,7 @@ import { DASHBOARD_TUI_MODE, NATIVE_MODE, STARTUP_RESUME_ID } from '../config/en
 import { WHEEL_SCROLL_STEP } from '../config/limits.js'
 import { RESIZE_COALESCE_MS } from '../config/timing.js'
 import { hasLeadGap, prevRenderedMsg } from '../domain/blockLayout.js'
-import { SECTION_NAMES, sectionMode } from '../domain/details.js'
+import { sectionMode, TRAIL_SECTION_NAMES } from '../domain/details.js'
 import { hasPasteChip } from '../domain/pasteExpand.js'
 import { composeTabTitle, fmtProjectCwdBranch, shortCwd } from '../domain/paths.js'
 import { type GatewayClient } from '../gatewayClient.js'
@@ -36,7 +36,6 @@ import { useGitBranch } from '../hooks/useGitBranch.js'
 import { pruneVirtualHeightCache, useVirtualHistory } from '../hooks/useVirtualHistory.js'
 import { t } from '../i18n/runtime.js'
 import { useT } from '../i18n/useT.js'
-import { composerPromptWidth } from '../lib/inputMetrics.js'
 import { appendTranscriptMessage, capTranscriptHistory } from '../lib/messages.js'
 import { DEFAULT_VOICE_RECORD_KEY, isMac, type ParsedVoiceRecordKey } from '../lib/platform.js'
 import { markProgramResumeUserQuit } from '../lib/programResume.js'
@@ -44,7 +43,7 @@ import { createResizeCoalescer } from '../lib/resizeCoalescer.js'
 import { asRpcResult, rpcErrorMessage } from '../lib/rpc.js'
 import { terminalParityHints } from '../lib/terminalParity.js'
 import { formatAbandonedClarify, sameToolTrailGroup, toolTrailLabel } from '../lib/text.js'
-import { estimatedMsgHeight, messageHeightKey } from '../lib/virtualHeights.js'
+import { estimatedMsgHeight, heightCacheBucket, messageHeightKey } from '../lib/virtualHeights.js'
 import { onUserWidgets } from '../sdk/userWidgets.js'
 import type { Msg, PanelSection } from '../types.js'
 
@@ -69,7 +68,7 @@ import { setSlashCatalog, useSlashCatalog } from './slashCatalog.js'
 import { captureDestination, isCurrentDestination, type SubmissionDestination } from './submissionDestination.js'
 import { turnController } from './turnController.js'
 import { patchTurnState, useTurnSelector } from './turnStore.js'
-import { $uiState, getUiState, patchUiState } from './uiStore.js'
+import { $uiDiffsFoldable, $uiState, getUiState, patchUiState } from './uiStore.js'
 import { useApprovalAnswers } from './useApprovalAnswers.js'
 import { useBatteryPoll } from './useBatteryPoll.js'
 import { useComposerState } from './useComposerState.js'
@@ -157,7 +156,7 @@ const statusColorOf = (status: string, t: { error: string; muted: string; ok: st
 
 type SubmitLiteral = (value: string, attachments?: Array<{ path: string; mime: string }>) => void
 
-/** Which transcript detail sections render, derived from the `thinking:tools` layout key. */
+/** Which transcript detail sections render, derived from the `thinking:tools:diffs` layout key. */
 const detailsVisibility = (detailsLayoutKey: string, ui: Pick<UiState, 'detailsModeCommandOverride' | 'sections'>) => {
   const [thinkingDetailsMode, toolsDetailsMode] = detailsLayoutKey.split(':')
   const thinkingDetailsVisible = thinkingDetailsMode !== 'hidden'
@@ -265,16 +264,8 @@ export async function startPromptLiveSession({
   return sid
 }
 
-// One bucket per layout that changes row heights (width, prompt, compact, inline images, details).
-function heightCacheBucket(
-  ui: { compact?: boolean; inlineImages?: boolean; sid?: null | string; theme: { brand: { prompt: string } } },
-  cols: number,
-  detailsLayoutKey: string
-): string {
-  const flags = `${ui.compact ? '1' : '0'}:${ui.inlineImages ? '1' : '0'}`
-
-  return `${ui.sid ?? 'draft'}:${cols}:${composerPromptWidth(ui.theme.brand.prompt)}:${flags}:${detailsLayoutKey}`
-}
+// One bucket per layout that changes row heights (width, prompt, compact, inline
+// images, details, click capability for folded diffs) lives in lib/virtualHeights.
 
 // 0 is a real measurement (a row that draws nothing), never a miss.
 function copyMeasuredHeights(
@@ -500,12 +491,25 @@ export function useMainApp(gw: GatewayClient) {
     [cols, historyItems, messageId]
   )
 
-  const detailsLayoutKey = useMemo(() => {
-    const thinking = sectionMode('thinking', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride)
-    const tools = sectionMode('tools', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride)
+  const detailsModes = useMemo(
+    () => ({
+      diffs: sectionMode('diffs', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride),
+      thinking: sectionMode('thinking', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride),
+      tools: sectionMode('tools', ui.detailsMode, ui.sections, ui.detailsModeCommandOverride)
+    }),
+    [ui.detailsMode, ui.detailsModeCommandOverride, ui.sections]
+  )
 
-    return `${thinking}:${tools}`
-  }, [ui.detailsMode, ui.detailsModeCommandOverride, ui.sections])
+  // The diffs mode changes row heights by an order of magnitude, so it must
+  // invalidate the measured-height bucket like thinking/tools do.
+  const detailsLayoutKey = useMemo(
+    () => `${detailsModes.thinking}:${detailsModes.tools}:${detailsModes.diffs}`,
+    [detailsModes]
+  )
+
+  // Same predicate `DiffBlock` uses: a fold that cannot be clicked renders open,
+  // and the estimator must charge the open height.
+  const diffsFoldable = $uiDiffsFoldable.get()
 
   const { detailsVisible, historyThinkingExpanded, thinkingDetailsVisible, toolsDetailsVisible } = detailsVisibility(
     detailsLayoutKey,
@@ -539,6 +543,8 @@ export function useMainApp(gw: GatewayClient) {
       estimatedMsgHeight(virtualRows[index]!.msg, cols, {
         compact: ui.compact,
         details: detailsVisible,
+        diffsFoldable,
+        diffsMode: detailsModes.diffs,
         inlineImages: ui.inlineImages,
         leadGap: hasLeadGap(
           prevRenderedMsg(i => virtualRows[i]?.msg, index, {
@@ -556,7 +562,9 @@ export function useMainApp(gw: GatewayClient) {
       }),
     [
       cols,
+      detailsModes,
       detailsVisible,
+      diffsFoldable,
       firstUserIdx,
       historyThinkingExpanded,
       thinkingDetailsVisible,
@@ -1439,7 +1447,7 @@ export function useMainApp(gw: GatewayClient) {
   // resolved to hidden, the only thing ToolTrail will surface is the
   // floating-alert backstop (errors/warnings).  Mirror that so we don't
   // render an empty wrapper Box above the streaming area in quiet mode.
-  const anyPanelVisible = SECTION_NAMES.some(
+  const anyPanelVisible = TRAIL_SECTION_NAMES.some(
     s => sectionMode(s, ui.detailsMode, ui.sections, ui.detailsModeCommandOverride) !== 'hidden'
   )
 

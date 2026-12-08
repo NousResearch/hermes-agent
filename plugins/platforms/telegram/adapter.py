@@ -20,6 +20,7 @@ from hermes_cli import setup_platforms
 
 logger = logging.getLogger(__name__)
 
+from agent.context_references import inert_references
 from agent.deadline import run_bounded_async
 from agent.ssl_verify import platform_ssl_context
 from gateway.platforms._shared import (
@@ -5935,13 +5936,13 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         if not self._gate_or_observe(msg, update, MessageType.LOCATION):
             return
         parts = ["[The user shared a location pin.]"]
-        if venue:
+        if venue:  # a places provider's (or whoever first sent it) title and address: shown, never expanded
             title = getattr(venue, "title", None)
             address = getattr(venue, "address", None)
             if title:
-                parts.append(f"Venue: {title}")
+                parts.append(inert_references(f"Venue: {title}"))
             if address:
-                parts.append(f"Address: {address}")
+                parts.append(inert_references(f"Address: {address}"))
         parts += [
             f"latitude: {lat}", f"longitude: {lon}", f"Map: https://www.google.com/maps/search/?api=1&query={lat},{lon}",
             "Ask what they'd like to find nearby (restaurants, cafes, etc.) and any preferences."]

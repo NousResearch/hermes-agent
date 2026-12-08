@@ -277,6 +277,25 @@ class TestBridgeEventMetadata:
         assert event.media_text_inlined == [inlined]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("media_type, body", [
+        ("contact", "[Contact: x @file:notes.txt +1]"),
+        ("contacts", "[Contacts: @diff, Bob]"),
+        ("location", "[Location: Cafe @file:notes.txt 1,2]"),
+        ("live_location", "[Live location: @git:3 1,2]"),
+    ])
+    async def test_contact_and_location_names_carry_no_live_reference(self, media_type, body):
+        """A shared contact's name and a place's name are not the sender's words."""
+        from agent.context_references import parse_context_references
+
+        event = await _make_adapter()._build_message_event({
+            "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
+            "senderName": "Ananya", "isGroup": False, "body": body, "hasMedia": False, "mediaType": media_type,
+        })
+        assert event is not None
+        assert parse_context_references(event.text) == []
+        assert event.text.replace("\uff20", "@") == body
+
+    @pytest.mark.asyncio
     async def test_quoted_document_text_is_not_inlined(self, tmp_path, monkeypatch):
         """Only the sender's own document is pasted into the message; the quoted message's file
         keeps its path note (flag False), so its text is never taken for the sender's."""

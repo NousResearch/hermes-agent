@@ -400,6 +400,37 @@ export function useTerminalSession({
     const hostHidden = () =>
       host.clientWidth <= 0 || host.clientHeight <= 0 || host.closest('[aria-hidden="true"]') !== null
 
+    // A keep-alive pane revealed at the same size fires no resize and moves
+    // neither takeover nor `active`: only its aria-hidden flips. Watch the
+    // element hiding the host while an attach waits on it.
+    let revealObserver: MutationObserver | null = null
+
+    const stopRevealWatch = () => {
+      revealObserver?.disconnect()
+      revealObserver = null
+    }
+
+    const watchReveal = () => {
+      const hider = host.closest('[aria-hidden="true"]')
+
+      if (!hider || revealObserver) {
+        return
+      }
+
+      revealObserver = new MutationObserver(() => {
+        if (hider.getAttribute('aria-hidden') === 'true') {
+          return
+        }
+
+        stopRevealWatch()
+
+        if (webglPending && webglFrame === null) {
+          scheduleWebgl()
+        }
+      })
+      revealObserver.observe(hider, { attributeFilter: ['aria-hidden'] })
+    }
+
     const attachWebgl = () => {
       webglFrame = null
 
@@ -414,12 +445,14 @@ export function useTerminalSession({
       if (!activeRef.current || hostHidden()) {
         webglPending = true
         webglPendingRef.current = true
+        watchReveal()
 
         return
       }
 
       webglPending = false
       webglPendingRef.current = false
+      stopRevealWatch()
 
       // WebGL matches the dashboard terminal. The DOM renderer paints SGR with
       // CSS classes that mute against our skins, so it is only the first frame.
@@ -691,6 +724,7 @@ export function useTerminalSession({
       webglPendingRef.current = false
       cancelMountWatch()
       cancelWebglFrame()
+      stopRevealWatch()
       session.release()
       cleanup.forEach(run => run())
       fitRef.current = null

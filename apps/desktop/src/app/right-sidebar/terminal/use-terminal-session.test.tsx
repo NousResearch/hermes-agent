@@ -862,3 +862,43 @@ it('does not compile WebGL while the closed overlay keeps its box, then attaches
     $terminalTakeover.set(false)
   }
 })
+
+it('attaches WebGL when a same-size keep-alive pane is revealed with nothing else changing', async () => {
+  const { flush } = installManualFrames()
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  // Takeover already open and the tab already active: only the pane's aria-hidden will change.
+  act(() => {
+    $terminalTakeover.set(true)
+  })
+  const view = render(<Harness active hidden id={id} />)
+
+  try {
+    await waitFor(() => {
+      act(() => {
+        flush()
+      })
+      expect(start).toHaveBeenCalledTimes(1)
+    })
+    act(() => {
+      for (let frame = 0; frame < 6; frame += 1) {
+        flush()
+      }
+    })
+    expect(emulator.webgl).toBe(0)
+
+    view.rerender(<Harness active id={id} />)
+    // MutationObserver records are delivered on a microtask.
+    await act(async () => {})
+    act(() => {
+      for (let frame = 0; frame < 6 && emulator.webgl === 0; frame += 1) {
+        flush()
+      }
+    })
+
+    expect(emulator.webgl).toBe(1)
+  } finally {
+    $terminalTakeover.set(false)
+  }
+})

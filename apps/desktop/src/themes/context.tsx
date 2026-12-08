@@ -352,6 +352,16 @@ function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 
   requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
 }
 
+// The attribute-style switches (exact palette marker, custom-skin marker) share
+// one set-or-clear shape; `dataset` typing forces the literal key names.
+const setDatasetFlag = (root: HTMLElement, key: 'hermesPalette' | 'customSkin', on: boolean, value = '') => {
+  if (on) {
+    root.dataset[key] = value
+  } else {
+    delete root.dataset[key]
+  }
+}
+
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
   if (typeof document === 'undefined') {
     return
@@ -378,22 +388,14 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   }
   previousPaletteProperties = []
 
-  if (exactPalette) {
-    root.dataset.hermesPalette = 'one-dark'
-  } else {
-    delete root.dataset.hermesPalette
-  }
+  setDatasetFlag(root, 'hermesPalette', exactPalette, 'one-dark')
 
   holdTransitionsThroughModeSwitch(root, rendered)
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
 
-  if (customSkin) {
-    root.dataset.customSkin = ''
-  } else {
-    delete root.dataset.customSkin
-  }
+  setDatasetFlag(root, 'customSkin', customSkin)
 
   root.classList.toggle('dark', isDark)
 
@@ -502,12 +504,15 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     INJECTED_FONT_URLS.add(typo.fontUrl)
   }
 
-  // Inject / clear customCSS from the skin (mirrors web/src/themes/context.tsx).
-  // A theme carries the optional customCSS field; we inject/remove a single
-  // <style> tag to keep the DOM clean and avoid stale rules on switch.
+  setThemeCustomCSS(theme.customCSS?.trim())
+}
+
+// Inject / clear customCSS from the skin (mirrors web/src/themes/context.tsx).
+// A theme carries the optional customCSS field; we inject/remove a single
+// <style> tag to keep the DOM clean and avoid stale rules on switch.
+const setThemeCustomCSS = (customCSS: string | undefined) => {
   const cssId = 'hermes-desktop-custom-css'
   let cssEl = document.getElementById(cssId) as HTMLStyleElement | null
-  const customCSS = theme.customCSS?.trim()
 
   if (!customCSS) {
     if (cssEl) {

@@ -78,7 +78,7 @@ describe('ThemeProvider ← backend skin sync', () => {
     expect(cssVar('--ui-warning')).toBe('#d19a66')
     expect(window.localStorage.getItem('hermes-boot-background')).toBe('#282c34')
     expect(JSON.parse(window.localStorage.getItem('hermes-boot-palette')!).background).toBe('#282c34')
-    expect(document.documentElement.dataset.hermesPalette).toBe('one-dark')
+    expect(window.document.documentElement.dataset.hermesPalette).toBe('one-dark')
 
     act(() => ctx!.setTheme('everforest'))
     expect(cssVar('--ui-bg-chrome')).toBe('')
@@ -87,7 +87,7 @@ describe('ThemeProvider ← backend skin sync', () => {
     // Removing previous overrides AFTER writing defaults would erase this.
     expect(cssVar('--ui-success')).toMatch(/^#[0-9a-f]{6}$/i)
     expect(cssVar('--ui-success')).not.toBe('#98c379')
-    expect(document.documentElement.dataset.hermesPalette).toBeUndefined()
+    expect(window.document.documentElement.dataset.hermesPalette).toBeUndefined()
   })
 
   it('repaints an in-place edit of the ACTIVE skin (same name, new palette)', () => {

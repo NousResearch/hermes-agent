@@ -54,7 +54,7 @@ describe('persistAccent', () => {
     act(() => persistAccent('#2ea043'))
     expect(theme.theme.colors).toEqual(preview)
     expect(theme.themeName).toBe('one-dark-accent-2ea043')
-    const root = document.documentElement.style
+    const root = window.document.documentElement.style
     expect(root.getPropertyValue('--theme-midground')).toBe(preview.midground)
     expect(root.getPropertyValue('--theme-accent-soft')).toBe(preview.accent)
     expect(root.getPropertyValue('--theme-primary')).toBe('#404754')

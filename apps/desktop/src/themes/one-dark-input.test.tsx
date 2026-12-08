@@ -11,16 +11,16 @@ import { ONE_DARK_CSS } from './one-dark'
 let style: HTMLStyleElement
 
 beforeEach(() => {
-  style = document.createElement('style')
+  style = window.document.createElement('style')
   style.textContent = ONE_DARK_CSS
-  document.head.appendChild(style)
-  document.documentElement.dataset.hermesPalette = 'one-dark'
+  window.document.head.appendChild(style)
+  window.document.documentElement.dataset.hermesPalette = 'one-dark'
 })
 
 afterEach(() => {
   cleanup()
   style.remove()
-  delete document.documentElement.dataset.hermesPalette
+  delete window.document.documentElement.dataset.hermesPalette
 })
 
 describe('One Dark field surfaces (CSSOM)', () => {
@@ -62,7 +62,7 @@ describe('One Dark field surfaces (CSSOM)', () => {
         .trim()
     ).toBe('#1d1f23')
 
-    delete document.documentElement.dataset.hermesPalette
+    delete window.document.documentElement.dataset.hermesPalette
     expect(getComputedStyle(container.querySelector('[data-slot="input-group"]')!).backgroundColor).not.toBe(
       'rgb(29, 31, 35)'
     )
@@ -77,7 +77,7 @@ describe('One Dark field surfaces (CSSOM)', () => {
   it('keeps floating lists opaque rather than applying their usual translucent fill', () => {
     const { container } = render(<div data-slot="popover-content" />)
     expect(getComputedStyle(container.firstElementChild!).backgroundColor).toBe('rgb(33, 37, 43)')
-    delete document.documentElement.dataset.hermesPalette
+    delete window.document.documentElement.dataset.hermesPalette
     expect(getComputedStyle(container.firstElementChild!).backgroundColor).not.toBe('rgb(33, 37, 43)')
   })
 })

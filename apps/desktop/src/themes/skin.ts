@@ -46,6 +46,61 @@ const titleCase = (name: string): string => name.charAt(0).toUpperCase() + name.
 const ONE_DARK_LABEL = 'One Dark Pro'
 const ONE_DARK_DESCRIPTION = 'The classic Atom dark'
 
+const oneDarkPresentation = (name: string) => ({
+  label: name === 'one-dark' ? ONE_DARK_LABEL : titleCase(name),
+  description: name === 'one-dark' ? ONE_DARK_DESCRIPTION : 'Hermes skin'
+})
+
+/** Derive every glass/shadcn surface from the seed colors by mixing toward bg/fg. */
+const skinPalette = ({
+  colors,
+  background,
+  foreground,
+  dark,
+  accent,
+  border,
+  mutedForeground,
+  destructive,
+  sidebar
+}: {
+  colors: SkinColors
+  background: string
+  foreground: string
+  dark: boolean
+  accent: string
+  border: string
+  mutedForeground: string
+  destructive: string
+  sidebar: string
+}): DesktopThemeColors => ({
+  background,
+  foreground,
+  card: mix(background, foreground, dark ? 0.04 : 0.025),
+  cardForeground: foreground,
+  muted: mix(background, foreground, dark ? 0.06 : 0.04),
+  mutedForeground,
+  popover: mix(background, foreground, dark ? 0.08 : 0.05),
+  popoverForeground: foreground,
+  primary: accent,
+  primaryForeground: readableInk(accent),
+  secondary: mix(accent, background, dark ? 0.72 : 0.86),
+  secondaryForeground: foreground,
+  accent: mix(accent, background, dark ? 0.82 : 0.88),
+  accentForeground: foreground,
+  border,
+  input: pick(colors, ['completion_menu_bg'], background) ?? mix(background, foreground, dark ? 0.1 : 0.06),
+  ring: accent,
+  midground: accent,
+  midgroundForeground: readableInk(accent),
+  composerRing: accent,
+  destructive,
+  destructiveForeground: readableInk(destructive),
+  sidebarBackground: sidebar,
+  sidebarBorder: border,
+  userBubble: mix(background, accent, dark ? 0.18 : 0.12),
+  userBubbleBorder: border
+})
+
 /**
  * Convert a resolved skin into a `DesktopTheme`, or null when it carries no
  * usable colors (so a broken/empty skin never registers junk).
@@ -83,39 +138,21 @@ export function skinToDesktopTheme(skin: HermesSkin): DesktopTheme | null {
 
   const destructive = pick(colors, ['ui_error'], background) ?? '#e25563'
 
-  const palette: DesktopThemeColors = {
+  const palette = skinPalette({
+    colors,
     background,
     foreground,
-    card: mix(background, foreground, dark ? 0.04 : 0.025),
-    cardForeground: foreground,
-    muted: mix(background, foreground, dark ? 0.06 : 0.04),
-    mutedForeground,
-    popover: mix(background, foreground, dark ? 0.08 : 0.05),
-    popoverForeground: foreground,
-    primary: accent,
-    primaryForeground: readableInk(accent),
-    secondary: mix(accent, background, dark ? 0.72 : 0.86),
-    secondaryForeground: foreground,
-    accent: mix(accent, background, dark ? 0.82 : 0.88),
-    accentForeground: foreground,
+    dark,
+    accent,
     border,
-    input: pick(colors, ['completion_menu_bg'], background) ?? mix(background, foreground, dark ? 0.1 : 0.06),
-    ring: accent,
-    midground: accent,
-    midgroundForeground: readableInk(accent),
-    composerRing: accent,
+    mutedForeground,
     destructive,
-    destructiveForeground: readableInk(destructive),
-    sidebarBackground: sidebar,
-    sidebarBorder: border,
-    userBubble: mix(background, accent, dark ? 0.18 : 0.12),
-    userBubbleBorder: border
-  }
+    sidebar
+  })
 
   const theme: DesktopTheme = {
     name,
-    label: name === 'one-dark' ? ONE_DARK_LABEL : titleCase(name),
-    description: name === 'one-dark' ? ONE_DARK_DESCRIPTION : 'Hermes skin',
+    ...oneDarkPresentation(name),
     // Single palette in both slots: a skin is one-mode, so the light/dark toggle
     // shouldn't invert it. renderedModeFor still paints `.dark` from luminance.
     colors: palette,

@@ -40,7 +40,7 @@ import { notifyError } from '@/store/notifications'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
 import { machineOrderKey } from '@/store/portal-agent-order'
 import { openPreview } from '@/store/preview'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
 import { $activeSessionId, $gatewayState } from '@/store/session'
 import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
@@ -313,15 +313,19 @@ const NO_SESSIONS: SessionInfo[] = []
 
 /** The name and orb the sidebar row shows for this chat's agent (Bot Mode title, display name, the
  *  machine its artwork is stored under), never a hard-coded default. A draft with no pinned machine
- *  belongs to the one in front, as the conversation header reads it. */
+ *  belongs to the one in front, as the conversation header reads it. The profile list describes the
+ *  machine in front only: another machine's agent reads neutrally until its own roster arrives,
+ *  never as a same-named local profile. */
 function useOverviewAgent(connectionId: string | undefined, sessionId: null | string, profile: null | string) {
   const agentLabel = useAgentLabel()
   const { agents, owner } = useSimplifiedAgents(NO_SESSIONS)
   const name = profile || 'default'
   const machine = machineOrderKey(connectionId ?? (sessionId ? undefined : owner))
   const agent = agents.find(item => item.profile === name && machineOrderKey(item.connectionId) === machine)
+  const inFront = !connectionId || machine === machineOrderKey(owner)
+  const fallback = inFront ? agentLabel(name) : defaultAgentDisplayName(name)
 
-  return { name: agent?.label ?? agentLabel(name), orbConnectionId: agent?.connectionId ?? connectionId }
+  return { name: agent?.label ?? fallback, orbConnectionId: agent?.connectionId ?? connectionId }
 }
 
 function OverviewPaneContent() {

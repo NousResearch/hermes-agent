@@ -458,6 +458,17 @@ describe('OverviewPane', () => {
     expect(screen.getByRole('heading', { name: 'Atlas' })).toBeTruthy()
   })
 
+  it('names a remote chat’s agent neutrally while its roster loads, never with a same-named local profile', async () => {
+    $profiles.set([{ display_name: 'Local Atlas', is_default: true, name: 'default' } as ProfileInfo])
+    setSessions([{ ...row('far', 'Remote plan'), connection_id: 'remote' }])
+    setSelectedStoredSessionId('far')
+
+    renderPane()
+
+    expect(await screen.findByRole('heading', { name: 'Hermes' })).toBeTruthy()
+    expect(screen.queryByRole('heading', { name: 'Local Atlas' })).toBeNull()
+  })
+
   it('offers no routine creation when this bot belongs to another machine', async () => {
     setSessions([{ ...row('remote-chat', 'Remote plan', 'ops'), connection_id: 'remote' }])
     setSelectedStoredSessionId('remote-chat')

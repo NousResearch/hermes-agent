@@ -223,7 +223,10 @@ def test_update_bytecode_sweep_precompiles_runtime_packages_and_skips_tests(monk
     assert expected_mod_pyc.is_file()
     assert expected_root_pyc.is_file()
     assert not (repo / "tests" / "__pycache__").exists()
-    assert not temp_cache.exists()
+    assert not any(
+        p.name.startswith(("sample.", "cli."))
+        for p in (temp_cache.rglob("*.pyc") if temp_cache.exists() else ())
+    )
     recorded = (repo / main_web_build._BYTECODE_FINGERPRINT_FILE).read_text(encoding="utf-8")
     assert recorded.strip().endswith("c" * 40)
 

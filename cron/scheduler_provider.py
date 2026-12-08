@@ -474,10 +474,7 @@ def scheduler_for_profile_mode(
     stores: fail closed to the built-in multiplex ticker until the API carries profile identity."""
     if not multiplex_profiles or isinstance(provider, InProcessCronScheduler):
         return provider
-    logger.warning(
-        "cron.provider '%s' does not support multiplex_profiles; using built-in ticker",
-        provider.name,
-    )
+    # No log here: every job mutation and cron status asks this; gateway start logs the fallback once.
     return InProcessCronScheduler()
 
 

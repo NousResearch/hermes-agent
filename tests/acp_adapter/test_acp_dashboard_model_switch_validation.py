@@ -101,26 +101,42 @@ def test_acp_set_session_model_runs_switch_model_off_the_event_loop(monkeypatch)
     assert seen["thread"] is not loop_thread
 
 
-def test_acp_set_session_model_rejected_while_turn_running(monkeypatch):
-    """The picker swaps state.agent wholesale; mid-turn that strands the running agent and
-    makes _finish_turn emit a spurious compression-rotation update."""
-    import acp
+def test_acp_set_session_model_defers_while_turn_running(monkeypatch):
+    """Mid-turn set_model must not rebuild the agent (that strands the turn). Instead stash
+    pending_model_switch and apply it when the session goes idle — TUI/gateway deferred-pick
+    parity so work does not stop on a model change."""
     import asyncio
 
     called = {}
-    monkeypatch.setattr(
-        "hermes_cli.model_switch.switch_model",
-        lambda **kw: called.setdefault("hit", kw))
+
+    def _switch(**kw):
+        called["hit"] = kw
+        return ModelSwitchResult(success=True, target_provider="anthropic", new_model="claude-sonnet-5")
+
+    monkeypatch.setattr("hermes_cli.model_switch.switch_model", _switch)
     agent, made = _acp_agent()
     state = _state()
     state.is_running = True
+    state.pending_model_switch = None
     agent.session_manager.get_session = lambda sid: state
 
-    with pytest.raises(acp.RequestError):
-        asyncio.run(agent.set_session_model("anthropic:claude-sonnet-5", "s1"))
+    class _Conn:
+        async def session_update(self, *_a, **_k):
+            pass
 
-    assert called == {} and made == {}  # no resolution, no rebuild
+    agent._conn = _Conn()
+    resp = asyncio.run(agent.set_session_model("anthropic:claude-sonnet-5", "s1"))
+    assert resp is not None
+    assert state.pending_model_switch == "anthropic:claude-sonnet-5"
+    assert called == {} and made == {}  # no resolution, no rebuild while busy
     assert state.model == "claude-sonnet-5"
+    assert state.command_op is False
+
+    # Idle apply rebuilds once.
+    state.is_running = False
+    asyncio.run(agent._apply_pending_model_switch(state, "s1"))
+    assert state.pending_model_switch is None
+    assert "hit" in called
     assert state.command_op is False
 
 

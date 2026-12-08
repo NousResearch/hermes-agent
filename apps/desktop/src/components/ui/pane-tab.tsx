@@ -240,6 +240,64 @@ interface PaneTabLabelProps extends React.ComponentProps<'button'> {
   as?: 'button' | 'span'
 }
 
+/** Same 2px slack `OverflowTip` uses: sub-pixel rounding can report a 1px
+ *  "overflow" on a label that fully fits. */
+const LABEL_OVERFLOW_EPSILON = 2
+
+/** True while the label's text is clipped on either axis — the same test
+ *  `OverflowTip` makes. A strip reads the `data-truncated` attribute it drives
+ *  to fade a clipped title's trailing edge; a title that fits stays opaque.
+ *
+ *  Returns the text span's ref rather than taking one: `OverflowTip` renders the
+ *  span bare until it has a label, then swaps it inside its tooltip, so the node
+ *  to measure changes identity — a plain `useRef` would keep observing the
+ *  detached one. The effects rebind on the node. They also watch the owning
+ *  tab's `data-active`: the active tab sets a heavier label weight, which
+ *  changes the text's width while its box stays clamped, so no resize fires.
+ *  And they re-measure once webfonts settle. */
+function useLabelTruncated(): { setLabel: (node: HTMLSpanElement | null) => void; truncated: boolean } {
+  const [label, setLabel] = React.useState<HTMLSpanElement | null>(null)
+  const [truncated, setTruncated] = React.useState(false)
+
+  React.useLayoutEffect(() => {
+    if (!label) {
+      return
+    }
+
+    const measure = () => {
+      const next =
+        label.scrollWidth - label.clientWidth > LABEL_OVERFLOW_EPSILON ||
+        label.scrollHeight - label.clientHeight > LABEL_OVERFLOW_EPSILON
+      setTruncated(current => (current === next ? current : next))
+    }
+
+    measure()
+
+    // The tab resizes on a sash drag, a window resize or a split that narrows
+    // the strip; a rename swaps the text under a same-size box.
+    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure)
+    resize?.observe(label)
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(measure)
+    mutations?.observe(label, { characterData: true, childList: true, subtree: true })
+    const tab = label.closest("[role='tab']")
+    if (tab) {
+      mutations?.observe(tab, { attributes: true, attributeFilter: ['data-active'] })
+    }
+
+    let live = true
+    const fonts = typeof document === 'undefined' ? undefined : document.fonts
+    void fonts?.ready.then(() => live && measure())
+
+    return () => {
+      live = false
+      resize?.disconnect()
+      mutations?.disconnect()
+    }
+  }, [label])
+
+  return { setLabel, truncated }
+}
+
 /** Truncating label inside a `PaneTab`. `className` merges into the text span
  *  (e.g. `normal-case tracking-normal` for filenames). On a closeable tab the
  *  text clips instead of ellipsizing, so the hover mask can fade its right edge. */
@@ -248,6 +306,7 @@ export const PaneTabLabel = React.forwardRef<HTMLElement, PaneTabLabelProps>(fun
   ref
 ) {
   const Comp = as as React.ElementType
+  const { setLabel, truncated } = useLabelTruncated()
 
   return (
     <Comp
@@ -262,6 +321,8 @@ export const PaneTabLabel = React.forwardRef<HTMLElement, PaneTabLabelProps>(fun
             'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
             className
           )}
+          data-truncated={truncated ? 'true' : undefined}
+          ref={setLabel}
         >
           {children}
         </span>

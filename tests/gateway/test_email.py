@@ -1044,6 +1044,125 @@ class TestReconnectSeenUidsRestore(unittest.TestCase):
         asyncio.run(adapter.disconnect())
 
 
+class TestSeenUidsSurviveProcessRestart(unittest.TestCase):
+    """A restarted gateway must still deliver mail that arrived while it was down.
+
+    The baseline lives in the process, so a fresh process with nothing to resume from takes the
+    whole mailbox for history. It is persisted per account (UIDVALIDITY-scoped) so the next process
+    resumes where the last one stopped, and the boundary comes from the mailbox's own UIDNEXT rather
+    than a ``UID SEARCH ALL`` enumeration — an enumeration is capped at ``_seen_uids_max``, which is
+    what let a large inbox re-read its trimmed-away lower half as new mail (#60637).
+    """
+
+    def _make_adapter(self):
+        from gateway.config import PlatformConfig
+        with patch.dict(os.environ, {
+            "EMAIL_ADDRESS": "hermes@test.com",
+            "EMAIL_PASSWORD": "secret",
+            "EMAIL_IMAP_HOST": "imap.test.com",
+            "EMAIL_SMTP_HOST": "smtp.test.com",
+        }):
+            from plugins.platforms.email.adapter import EmailAdapter
+            adapter = EmailAdapter(PlatformConfig(enabled=True))
+        return adapter
+
+    def setUp(self):
+        from plugins.platforms.email.adapter import EmailAdapter
+        EmailAdapter._seen_uids_snapshot.clear()
+
+    tearDown = setUp
+
+    @staticmethod
+    def _select_fields(uidvalidity=b"42", uidnext=0, exists=0):
+        return {"UIDVALIDITY": ("UIDVALIDITY", [uidvalidity]),
+                "UIDNEXT": ("UIDNEXT", [str(uidnext).encode()]),
+                "EXISTS": ("EXISTS", [str(exists).encode()])}
+
+    def _connect(self, adapter, *, uidvalidity=b"42", uidnext=0, exists=0, mailbox_uids=None, is_reconnect=False):
+        import asyncio
+
+        fields = self._select_fields(uidvalidity, uidnext, exists)
+        mock_imap = MagicMock()
+        mock_imap.response.side_effect = lambda code: fields[code]
+        if mailbox_uids is not None:  # what UID SEARCH ALL enumerates (the pre-UIDNEXT baseline)
+            mock_imap.uid.side_effect = lambda command, *args: ("OK", [mailbox_uids]) if args[-1:] == ("ALL",) else ("NO", [])
+        with patch("imaplib.IMAP4_SSL", return_value=mock_imap), patch.object(
+            adapter, "_connect_smtp", return_value=MagicMock()
+        ):
+            connected = asyncio.run(adapter.connect(is_reconnect=is_reconnect))
+        return connected, mock_imap
+
+    def _restart(self, adapter):
+        """What a new process sees: the in-process snapshot is gone, the state file is not."""
+        import asyncio
+        from plugins.platforms.email.adapter import EmailAdapter
+        asyncio.run(adapter.disconnect())
+        EmailAdapter._seen_uids_snapshot.clear()
+
+    @staticmethod
+    def _message(uid, subject, sender="user@test.com"):
+        mail = MIMEText("body", "plain", "utf-8")
+        mail["From"] = sender
+        mail["Subject"] = subject
+        mail["Message-ID"] = f"<{uid}@test.com>"
+        return mail
+
+    @staticmethod
+    def _poll(adapter, unseen, payloads, *, uidvalidity=b"42", uidnext=0):
+        mock_imap = MagicMock()
+        fields = {"UIDVALIDITY": ("UIDVALIDITY", [uidvalidity]), "UIDNEXT": ("UIDNEXT", [str(uidnext).encode()])}
+        mock_imap.response.side_effect = lambda code: fields.get(code, (code, [b"0"]))
+
+        def uid_handler(command, *args):
+            if command == "search":
+                return ("OK", [unseen])
+            uid = args[0]
+            if uid in payloads:
+                return ("OK", [(uid, payloads[uid])])
+            return ("NO", [])
+
+        mock_imap.uid.side_effect = uid_handler
+        with patch("imaplib.IMAP4_SSL", return_value=mock_imap):
+            return adapter._fetch_new_messages(lambda _candidate: True), mock_imap
+
+    def test_restart_delivers_mail_that_arrived_while_the_gateway_was_down(self):
+        first = self._make_adapter()
+        self.assertTrue(self._connect(first, uidnext=3, exists=2, mailbox_uids=b"1 2")[0])
+        self._restart(first)
+
+        second = self._make_adapter()
+        self.assertTrue(self._connect(second, uidnext=4, exists=3, mailbox_uids=b"1 2 3")[0])
+
+        outage_mail = self._message(3, "Outage mail")  # UID 2 is history, UID 3 arrived during the outage
+        results, _ = self._poll(second, b"2 3", {b"2": self._message(2, "History").as_bytes(),
+                                                  b"3": outage_mail.as_bytes()})
+        self.assertEqual([message["subject"] for message in results], ["Outage mail"])
+        self._restart(second)
+
+    def test_renumbered_mailbox_neither_skips_new_mail_nor_replays_history(self):
+        first = self._make_adapter()
+        self.assertTrue(self._connect(first, uidvalidity=b"42", uidnext=11, exists=10, mailbox_uids=b"1 2 3 4 5 6 7 8 9 10")[0])
+        self._restart(first)
+
+        # Restart into a renumbered mailbox: the stored boundary (10) is discarded, not trusted.
+        second = self._make_adapter()
+        self.assertTrue(self._connect(second, uidvalidity=b"43", uidnext=4, exists=3, mailbox_uids=b"1 2 3")[0])
+        results, _ = self._poll(second, b"3 4", {b"3": self._message(3, "History").as_bytes(),
+                                                  b"4": self._message(4, "After restart").as_bytes()},
+                                uidvalidity=b"43", uidnext=5)
+        self.assertEqual([message["subject"] for message in results], ["After restart"])
+
+        # Renumbered again while running: UIDs now present are history, the next arrival is new.
+        results, _ = self._poll(second, b"1 2", {b"1": self._message(1, "Old").as_bytes()},
+                                uidvalidity=b"44", uidnext=3)
+        self.assertEqual(results, [])
+        results, _ = self._poll(second, b"1 3", {b"1": self._message(1, "Old").as_bytes(),
+                                                  b"3": self._message(3, "New").as_bytes()},
+                                uidvalidity=b"44", uidnext=4)
+        self.assertEqual([message["subject"] for message in results], ["New"])
+        self._restart(second)
+
+
 class TestSendEmailStandalone(unittest.TestCase):
     """Test the standalone _send_email function in send_message_tool."""
 

@@ -9,12 +9,13 @@
  * allows a card. The Webapp has no bridge, so it never declares.
  */
 
-import type {
-  DeviceAuthorizeResult,
-  DeviceGrantScope,
-  UserDeviceDeclaration,
-  UserDeviceMode,
-  UserDeviceState
+import {
+  type DeviceAuthorizeResult,
+  type DeviceGrantScope,
+  type UserDeviceDeclaration,
+  userDeviceDeclaration,
+  type UserDeviceMode,
+  type UserDeviceState
 } from '@hermes/shared'
 import { atom } from 'nanostores'
 
@@ -98,14 +99,15 @@ export async function setUserDeviceMode(mode: UserDeviceMode): Promise<void> {
 }
 
 /**
- * What a connection to another machine declares: the descriptor with the setting, Off included, so
- * a backend that (re)connects while Off reports "turned off" rather than "not connected". Main still
- * refuses every request while Off. Null only when there is no bridge to declare.
+ * What a connection to another machine declares: the descriptor while the setting is on; while Off
+ * only the install id and `off`, so a backend that (re)connects reports "turned off" rather than "not
+ * connected" and learns nothing about the computer. Main still refuses every request while Off. Null
+ * only when there is no bridge to declare.
  */
 export async function deviceDeclaration(): Promise<null | UserDeviceDeclaration> {
   const state = await loadUserDevice()
 
-  return state ? { ...state.descriptor, mode: state.mode } : null
+  return state ? userDeviceDeclaration(state) : null
 }
 
 /** A connection that declares; a setting change re-declares on every live one. */

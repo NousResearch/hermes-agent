@@ -146,7 +146,7 @@ def test_turning_execution_on_in_an_existing_sidecar_chat_rebuilds_its_agent_onc
     user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
     user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
     assert rebuilt == [sid] and session["agent"].user_device["device_id"] == "testdevice01"
-    apply_client_capabilities(desktop, {"device": {**_descriptor(tmp_path, tmp_path), "mode": "off"}})
+    apply_client_capabilities(desktop, {"device": {"device_id": "testdevice01", "mode": "off"}})
     user_device_sidecar.sync_agent(sid, session, lambda: server._rebuild_for_user_device(sid, session))
     assert rebuilt == [sid]  # Off withdraws the same device: the agent and its prompt cache stay
 

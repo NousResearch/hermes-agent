@@ -12902,10 +12902,14 @@
                 "$ref": "#/components/schemas/UserDeviceDescriptor"
               },
               {
+                "$ref": "#/components/schemas/UserDeviceOff"
+              },
+              {
                 "type": "null"
               }
             ],
-            "default": null
+            "default": null,
+            "title": "Device"
           }
         },
         "title": "ClientCapabilitiesParams",
@@ -50607,8 +50611,7 @@
           "mode": {
             "enum": [
               "ask",
-              "always",
-              "off"
+              "always"
             ],
             "title": "Mode",
             "type": "string"
@@ -50693,6 +50696,30 @@
           "temp_dir"
         ],
         "title": "UserDeviceDescriptor",
+        "type": "object"
+      },
+      "UserDeviceOff": {
+        "additionalProperties": false,
+        "description": "The Desktop's \"Execution on this computer\" setting is Off: only the install id, never the machine's\nfacts (hostname, user, home, OS), so a backend learns \"turned off\" and nothing about the computer. It\nwithdraws the device from a session that already had it (its calls get the turned-off error, its tools\nand prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a\nconnection that declared before.",
+        "properties": {
+          "device_id": {
+            "maxLength": 64,
+            "minLength": 8,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "title": "Device Id",
+            "type": "string"
+          },
+          "mode": {
+            "const": "off",
+            "title": "Mode",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "mode"
+        ],
+        "title": "UserDeviceOff",
         "type": "object"
       },
       "ValueResult": {

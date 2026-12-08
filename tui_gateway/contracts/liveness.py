@@ -51,11 +51,8 @@ class UserDeviceDescriptor(Params):
     #: another install declines them).
     device_id: Annotated[str, Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
     #: ``ask``: every device action waits for the user's Allow on a consent card; ``always``: granted
-    #: without a card (the backend's own command approvals still apply); ``off``: the setting is Off. An
-    #: ``off`` declaration withdraws the device from a session that already had it (its calls get the
-    #: turned-off error, its tools and prompt stay) and never gives it to one that did not.
-    #: ``device: null`` still means Off for a connection that declared before.
-    mode: Literal["ask", "always", "off"]
+    #: without a card (the backend's own command approvals still apply). Off is ``UserDeviceOff``.
+    mode: Literal["ask", "always"]
     os: Literal["windows", "macos", "linux"]
     #: Human-readable OS name and version ("Windows 11 Pro 23H2 (10.0.22631)", "macOS 15.2").
     os_version: _DeviceText
@@ -79,6 +76,17 @@ class UserDeviceDescriptor(Params):
     app_version: Annotated[str, Field(max_length=64)] = ""
 
 
+class UserDeviceOff(Params):
+    """The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's
+    facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It
+    withdraws the device from a session that already had it (its calls get the turned-off error, its tools
+    and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a
+    connection that declared before."""
+
+    device_id: Annotated[str, Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")]
+    mode: Literal["off"]
+
+
 class ClientCapabilitiesParams(Params):
     #: The client answers server→client requests (clarify, approval, sudo, …) — with a result or a -32601
     #: error for methods it has no handler for. A WebSocket client that never says so is treated as a
@@ -98,7 +106,7 @@ class ClientCapabilitiesParams(Params):
     #: The user's own computer this connection can act on (``UserDeviceDescriptor``); ``null`` withdraws
     #: it (the setting went Off). Sent as its own call, and only to a backend whose answer said
     #: ``device_bridge``: an older one refuses the unknown key.
-    device: UserDeviceDescriptor | None = None
+    device: UserDeviceDescriptor | UserDeviceOff | None = None
 
 
 class ClientCapabilitiesResult(Result):

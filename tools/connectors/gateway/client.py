@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -54,6 +55,8 @@ _EXECUTE_ROUTE = "connectors.execute"
 _CONNECT_FAILED = "CONNECT_FAILED"
 # A vendor's failure text is kept to one readable line in the log.
 _MAX_LOGGED_REASON_CHARS = 300
+# A vendor may paste its sign-in link (state, codes) into the reason; the log keeps only that one was there.
+_LOGGED_REASON_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 
 
 @dataclass(frozen=True)
@@ -484,6 +487,7 @@ def _log_connect_failure(
     """One WARNING per app whose sign-in could not start, with what a backend trace needs: the
     operation id, the gateway's request id and the vendor's reason. Never the link or a token."""
     reason = " ".join(str(result.status_reason or result.instruction or "").split())
+    reason = _LOGGED_REASON_URL.sub("[redacted-url]", reason)
     reason = redact_sensitive_text(reason, force=True, redact_url_credentials=True)[:_MAX_LOGGED_REASON_CHARS]
     logger.warning(
         "connector %s: sign-in could not start op=%s request_id=%s reason=%s",

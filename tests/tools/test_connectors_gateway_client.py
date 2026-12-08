@@ -269,6 +269,24 @@ def test_a_refused_connect_falls_back_to_the_instruction_and_names_no_op_off_des
                              "reason=This connector is not allowed by your organization's policy.") in _connect_lines(caplog)
 
 
+@pytest.mark.parametrize("field", ["statusReason", "instruction"])
+def test_a_sign_in_link_inside_the_reason_never_reaches_the_log(caplog, field):
+    caplog.set_level(logging.DEBUG)
+    response = FakeResponse(200, {
+        "results": [{"connector": "shopify", "status": "failed",
+                     field: "Could not open https://vendor.test/oauth?state=secret-state-value&code=abc, try again"}],
+    })
+    response.headers = {"X-Request-Id": "req_shop_2"}
+    out = make_client(FakeTransport(response)).connections(["shopify"], op="op_url")
+
+    assert out["results"][0]["status"] == "failed"
+    lines = _connect_lines(caplog)
+    assert (logging.WARNING, "connector connectors.connections 200 CONNECT_FAILED request_id=req_shop_2 dispatch=-") in lines
+    assert (logging.WARNING, "connector shopify: sign-in could not start op=op_url request_id=req_shop_2 "
+                             "reason=Could not open [redacted-url] try again") in lines
+    assert "secret-state-value" not in caplog.text and "vendor.test" not in caplog.text
+
+
 def test_a_connect_that_started_every_app_is_a_debug_success_line(caplog):
     caplog.set_level(logging.DEBUG)
     transport = FakeTransport(FakeResponse(200, {

@@ -441,6 +441,30 @@ describe('Portal sidebar', () => {
     fireEvent.click(screen.getByText('Regular chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'default' }))
   })
+  // HADESK-486: one gateway saved under a direct address and an SSH connection lists every chat
+  // through both, so each pinned chat showed twice in Pinned.
+  it('lists a pinned chat once when two connections reach the same gateway', () => {
+    const source = (connectionId: string, installId: string) =>
+      ({ connectionId, installId, kind: 'remote', label: connectionId, reachable: true }) as const
+    $fleetRoster.set({
+      sources: [source('lan-direct', 'gw-lan'), source('lan-ssh', 'gw-lan'), source('studio', 'gw-studio')],
+      agents: []
+    })
+    const pinnedRow = (connection_id: string, title: string) =>
+      makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title })
+    $sessions.set([
+      pinnedRow('lan-direct', 'Release plan'),
+      pinnedRow('lan-ssh', 'Release plan'),
+      // The same stored id on another gateway is another chat.
+      pinnedRow('studio', 'Studio plan')
+    ])
+    mount()
+
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pinned.getAllByText('Release plan')).toHaveLength(1)
+    expect(pinned.getAllByText('Studio plan')).toHaveLength(1)
+  })
+
   it('hides only the chosen machine’s agent, preserves its chats in search, and restores it after remount', async () => {
     vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
     $sessions.set([

@@ -8,6 +8,7 @@ import { sessionMatchesSearch } from '@/lib/session-search'
 import { MESSAGING_SESSION_SOURCE_IDS, normalizeSessionSource } from '@/lib/session-source'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
   $sidebarOrdering,
@@ -47,7 +48,7 @@ import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
-import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
+import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
@@ -125,6 +126,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const expanded = useStore($sidebarAgentExpanded)
   const hiddenAgents = useStore($hiddenSidebarAgents)
   const connectionsRegistry = useStore($connectionsRegistry)
+  const fleetRoster = useStore($fleetRoster)
 
   const setExpanded = (value: SetStateAction<Record<string, boolean>>) => {
     $sidebarAgentExpanded.set(typeof value === 'function' ? value($sidebarAgentExpanded.get()) : value)
@@ -412,12 +414,32 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [agents, expanded, hiddenAgents, messagingPages, showArchived, truncated]
   )
 
+  // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
+  // the registry recorded. Two connections to one gateway share it.
+  const installIdOf = useMemo(() => {
+    const ids = new Map<string, string>()
+
+    for (const connection of connectionsRegistry?.connections ?? []) {
+      if (connection.installId) {
+        ids.set(connection.id, connection.installId)
+      }
+    }
+
+    for (const source of fleetRoster?.sources ?? []) {
+      if (source.installId) {
+        ids.set(source.connectionId, source.installId)
+      }
+    }
+
+    return (connectionId: string) => ids.get(connectionId)
+  }, [connectionsRegistry, fleetRoster])
+
   const pinned = useMemo(
     () =>
-      pinnedBase
+      onePinnedRowPerChat(pinnedBase, installIdOf, owner)
         .filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner))))
         .map(row => (isSearching ? withReportedActivity(row, search.reportedActivity) : row)),
-    [hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
+    [hiddenAgents, installIdOf, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
   )
 
   return {

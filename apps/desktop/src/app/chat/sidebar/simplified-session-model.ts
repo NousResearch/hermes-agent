@@ -64,3 +64,31 @@ export function simplifiedPins(
         (rankById.get(sessionPinId(a)) ?? pinIds.length) - (rankById.get(sessionPinId(b)) ?? pinIds.length)
     )
 }
+
+/**
+ * One row per chat for Pinned, a flat list across machines. One gateway can be saved twice (a direct
+ * address and an SSH connection), and each connection lists its chats, so every pinned chat showed
+ * twice (HADESK-486). Rows whose connections report the same install id are one chat: the row on
+ * `owner` (the window's own connection) wins, else the first. A connection with no known install id
+ * stands for itself. A bare row belongs to `owner`, as everywhere in the sidebar.
+ */
+export function onePinnedRowPerChat(
+  rows: readonly SessionInfo[],
+  installIdOf: (connectionId: string) => string | undefined,
+  owner: string | null
+): SessionInfo[] {
+  const kept = new Map<string, SessionInfo>()
+
+  for (const row of rows) {
+    const connection = row.connection_id || owner || ''
+    const gateway = installIdOf(connection) ?? `connection:${connection}`
+    const key = JSON.stringify([gateway, row.profile?.trim() || 'default', sessionPinId(row)])
+    const held = kept.get(key)
+
+    if (!held || ((held.connection_id || owner) !== owner && connection === owner)) {
+      kept.set(key, row)
+    }
+  }
+
+  return [...kept.values()]
+}

@@ -160,7 +160,7 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "boolean",
                             "true: start from this conversation (omit 'context' already said here; on your model it "
                             "reuses your prompt cache). For continuing your own work; false (default) for independent "
-                            "tasks and unbiased reviewers.",
+                            "tasks and unbiased reviewers. Past 128K tokens it runs blank.",
                         ),
                         "output_schema": _p(
                             "object",

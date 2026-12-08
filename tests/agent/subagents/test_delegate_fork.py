@@ -235,6 +235,24 @@ def test_a_fork_outside_a_model_turn_falls_back_to_a_blank_child():
     assert state.history is None
 
 
+@pytest.mark.parametrize(("parent_tokens", "trigger", "fork_ran"), [
+    (100_000, 400_000, True),  # under both limits
+    (130_000, 400_000, False),  # over the absolute 128K cap
+    (60_000, 100_000, False),  # over half the child's compaction trigger
+])
+def test_a_large_parent_prefix_runs_the_child_blank(parent_tokens, trigger, fork_ran):
+    from agent.subagents.fork import plan_fork
+
+    parent = _forkable_parent()
+    parent.context_compressor.last_prompt_tokens = parent_tokens
+    child = MagicMock()
+    child.context_compressor.threshold_tokens = trigger
+    state = plan_fork(child, parent, "INSTRUCTIONS", leaf=True)
+    assert (state.fallback is None) is fork_ran
+    if not fork_ran:
+        assert state.report() == {"forked": False, "fork_fallback": "prefix_too_large"} and state.history is None
+
+
 def _forkable_parent():
     parent = _make_mock_parent()
     parent._cached_system_prompt, parent._cached_system_prompt_static = "PARENT SYSTEM", "PARENT"

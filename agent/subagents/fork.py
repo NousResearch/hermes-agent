@@ -203,14 +203,32 @@ def _unpin_task_turn(child: Any) -> None:
         cc.pin_task_turn = False
 
 
+# A forked child re-reads the whole inherited prefix on every call (cached, but billed), and a prefix near its
+# compaction trigger is summarised (cache lost) within a turn or two: past this size a blank child is cheaper.
+_MAX_PREFIX_TOKENS = 128_000
+
+
+def _prefix_too_large(child: Any, parent_agent: Any) -> bool:
+    """The parent's last prompt is over 128K tokens or over half the child's compaction trigger."""
+    size = getattr(getattr(parent_agent, "context_compressor", None), "last_prompt_tokens", 0)
+    try:
+        trigger = int(getattr(child.context_compressor, "threshold_tokens"))
+    except Exception:  # an unresolvable window: the absolute cap alone
+        trigger = 0
+    limit = min(_MAX_PREFIX_TOKENS, trigger // 2) if trigger > 0 else _MAX_PREFIX_TOKENS
+    return isinstance(size, int) and size > limit
+
+
 def plan_fork(child: Any, parent_agent: Any, child_prompt: str, *, leaf: bool) -> ForkState:
     """Fork ``child`` from ``parent_agent`` (snapshot NOW, on the dispatching thread) and attach the state. A
     disabled switch or a parent outside a delegate_task round leaves a blank child with the reason."""
     from agent.subagents.config import _get_allow_fork
 
     allowed = _get_allow_fork()
-    snap = parent_snapshot(parent_agent) if allowed else None
-    state = ForkState(fallback="disabled" if not allowed else "no_parent_turn" if snap is None else None, leaf=leaf)
+    too_large = allowed and _prefix_too_large(child, parent_agent)
+    snap = parent_snapshot(parent_agent) if allowed and not too_large else None
+    fallback = "disabled" if not allowed else "prefix_too_large" if too_large else "no_parent_turn" if snap is None else None
+    state = ForkState(fallback=fallback, leaf=leaf)
     if snap is not None:
         state.history = snap.messages
         state.prefix = _prefix_refusal(child, parent_agent, snap) or "shared"

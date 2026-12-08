@@ -268,7 +268,7 @@ Key implementation patterns:
 | **PNG** | `saveCanvas('output', 'png')` in `keyPressed()` | Press 's' to save |
 | **High-res PNG** | Puppeteer headless capture | `node scripts/export-frames.js sketch.html --width 3840 --height 2160 --frames 1` |
 | **GIF** | `saveGif('output', 5)` — captures N seconds | Press 'g' to save |
-| **Frame sequence** | `saveFrames('frame', 'png', 10, 30)` — 10s at 30fps | Then `ffmpeg -i frame-%04d.png -c:v libx264 output.mp4` |
+| **Frame sequence** | `saveFrames('frame', 'png', 10, 22)` — 10s at 22fps (p5 caps it at 22fps / 15s); writes `frame0.png`, `frame1.png`, ... | Then `ffmpeg -framerate 22 -start_number 0 -i frame%d.png -c:v libx264 -pix_fmt yuv420p output.mp4` |
 | **MP4** | Puppeteer frame capture + ffmpeg | `bash scripts/render.sh sketch.html output.mp4 --duration 30 --fps 30` |
 | **SVG** | `createCanvas(w, h, SVG)` with p5.js-svg | `save('output.svg')` |
 

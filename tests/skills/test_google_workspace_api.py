@@ -322,3 +322,56 @@ def test_sheets_row_and_column_edits_target_the_named_tab(api_module, monkeypatc
         api_module.sheets_delete_tab(types.SimpleNamespace(sheet_id="s", tab="Sheet1"))
     assert [t["title"] for t in json.loads(capsys.readouterr().err)["tabs"]] == ["Budget", "Raw data"]
     assert len(sent) == 2
+
+
+def _fake_sheets_gws(calls, grid_data=None):
+    def run(parts, params=None, body=None):
+        calls.append((parts, params, body))
+        if parts[-1] == "batchUpdate":
+            return {"replies": [{}]}
+        if params.get("fields") == "sheets.properties":
+            return {"sheets": [{"properties": {"sheetId": 7, "title": "Q4", "index": 0}}]}
+        return grid_data or {}
+    return run
+
+
+def test_sheets_format_masks_only_the_given_properties(api_module, monkeypatch, capsys):
+    """repeatCell with a bare userEnteredFormat mask resets every other property of
+    the range, so the mask names exactly the options passed, on the tab's GridRange."""
+    calls = []
+    monkeypatch.setattr(api_module, "_run_gws", _fake_sheets_gws(calls))
+    monkeypatch.setattr(sys, "argv", [
+        "google_api.py", "sheets", "format", "s1", "q4", "B2:C3", "--bold", "--bg-color", "#FF0000",
+        "--number-format", "0%", "--number-type", "PERCENT", "--borders", "SOLID"])
+    api_module.main()
+    repeat, borders = calls[-1][2]["requests"]
+    assert repeat["repeatCell"]["range"] == {"sheetId": 7, "startColumnIndex": 1, "endColumnIndex": 3,
+                                             "startRowIndex": 1, "endRowIndex": 3}
+    assert repeat["repeatCell"]["fields"].split(",") == [
+        "userEnteredFormat.textFormat.bold", "userEnteredFormat.backgroundColorStyle",
+        "userEnteredFormat.numberFormat"]
+    assert repeat["repeatCell"]["cell"]["userEnteredFormat"]["backgroundColorStyle"]["rgbColor"]["red"] == 1
+    assert borders["updateBorders"]["innerVertical"] == {"style": "SOLID"}
+    assert api_module._grid_range(7, "C:C") == {"sheetId": 7, "startColumnIndex": 2, "endColumnIndex": 3}
+    for bad in ("A1:C", "Q4!A1", ""):
+        with pytest.raises(SystemExit):
+            api_module._grid_range(7, bad)
+
+
+def test_sheets_formats_reads_cells_with_a1_labels(api_module, monkeypatch, capsys):
+    grid = {"sheets": [{"data": [{"startRow": 1, "startColumn": 25, "rowData": [{"values": [
+        {"formattedValue": "12%", "userEnteredFormat": {
+            "textFormat": {"bold": True, "foregroundColorStyle": {"rgbColor": {"red": 1}}},
+            "numberFormat": {"type": "PERCENT", "pattern": "0%"}}},
+        {},
+        {"formattedValue": "x"},
+    ]}]}]}]}
+    calls = []
+    monkeypatch.setattr(api_module, "_run_gws", _fake_sheets_gws(calls, grid))
+    monkeypatch.setattr(sys, "argv", ["google_api.py", "sheets", "formats", "s1", "Q4", "Z2:AB2"])
+    api_module.main()
+    assert calls[-1][1]["ranges"] == ["'Q4'!Z2:AB2"]
+    cells = json.loads(capsys.readouterr().out)["cells"]
+    assert [c["cell"] for c in cells] == ["Z2", "AB2"]
+    assert cells[0]["format"] == {"bold": True, "color": "#FF0000",
+                                  "numberFormat": {"type": "PERCENT", "pattern": "0%"}}

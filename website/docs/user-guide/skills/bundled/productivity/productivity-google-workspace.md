@@ -299,6 +299,12 @@ $GAPI sheets delete-tab SHEET_ID "Old tab"
 # Insert / delete rows and columns (--at is a 1-based row number or a column letter; inserts go before it)
 $GAPI sheets insert-rows SHEET_ID "Q4 2026" --at 5 --count 2
 $GAPI sheets delete-columns SHEET_ID "Q4 2026" --at C
+
+# Format a range (only the options you pass change; RANGE is A1 inside the tab: B2, A1:C9, C:C, 3:4)
+$GAPI sheets format SHEET_ID "Q4 2026" A1:F1 --bold --bg-color "#FFF2CC" --align CENTER --borders SOLID
+$GAPI sheets format SHEET_ID "Q4 2026" C:C --number-format '#,##0.00' --number-type CURRENCY
+# Read formats back: [{cell, value, format: {bold, color, bgColor, numberFormat, align, ...}}]
+$GAPI sheets formats SHEET_ID "Q4 2026" A1:F3
 ```
 
 ### Docs

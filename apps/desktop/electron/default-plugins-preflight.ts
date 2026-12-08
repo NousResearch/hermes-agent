@@ -556,8 +556,9 @@ function throwIfPreflightAborted(signal: AbortSignal | undefined, aborted = fals
 }
 
 /** Exit codes after which nothing a start waits for is left: 0 (settled, installed, or only platform
- * defaults still installing in the background) and 4 (skipped by policy). */
-const SETTLED_PREFLIGHT_EXIT_CODES = new Set([0, 4])
+ * defaults still installing in the background). Not 4 (skipped by policy): that answers "denied right
+ * now", and a start after installs are enabled must run the preflight (it costs no catalog read). */
+const SETTLED_PREFLIGHT_EXIT_CODES = new Set([0])
 
 /**
  * Bind Desktop's shared local-gateway spawn environment, preflight runner, and

@@ -818,3 +818,32 @@ test('a settled preflight is not paid again by later starts in the same app run 
     'before', 'preflight:0', 'after', 'ensure'
   ])
 })
+
+test('a preflight skipped by policy is run again by the next start, once installs may be enabled', async () => {
+  const ran: number[] = []
+  const exitCodes = [4, 0]
+
+  const runner = createPreflightGatewayRunner({
+    hermesHome: tmpDir,
+    resolveCwd: () => tmpDir,
+    buildSpawnEnv: env => env,
+    buildParentEnv: () => ({}),
+    runEnsure: async () => 'ok',
+    log: () => undefined,
+    getSignal: () => new AbortController().signal,
+    runPreflight: async () => {
+      const exitCode = exitCodes.shift() ?? 0
+      ran.push(exitCode)
+
+      return { skipped: false, exitCode, timedOut: false, aborted: false, elapsedMs: 1, payload: null, error: null, logLine: null }
+    }
+  })
+
+  const backend = { kind: 'python', command: process.execPath, env: {}, shell: false }
+
+  await runner.run(backend, 'default', {}) // lazy installs disabled: exit 4
+  await runner.run(backend, 'default', {}) // enabled since: this start installs the defaults
+  await runner.run(backend, 'default', {}) // settled: skipped
+
+  expect(ran).toEqual([4, 0])
+})

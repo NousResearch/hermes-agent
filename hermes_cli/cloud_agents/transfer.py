@@ -20,6 +20,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import contextvars
+import dataclasses
 import io
 import time
 import uuid
@@ -221,9 +222,12 @@ def check_receivable(status: dict[str, Any], name: str) -> None:
 
 # --- backup, copy, restore -------------------------------------------------------------------------
 
-def back_up(progress: Progress) -> Path:
-    """A full ``hermes backup`` of this Hermes home into its ``backups/`` folder."""
+def back_up(progress: Progress) -> tuple[Path, int]:
+    """A full ``hermes backup --routines-paused`` of this Hermes home into its ``backups/`` folder,
+    and how many scheduled jobs it carries paused. Pausing them in the archive, not only in the
+    receiver's restore, keeps a cloud agent older than ``--routines-paused`` from running them."""
     from hermes_cli.backup import run_backup
+    from hermes_cli.backup_keep_host import ROUTINES_PAUSED_LINE
     from hermes_constants import get_default_hermes_root
 
     out = get_default_hermes_root() / "backups" / f"hermes-transfer-{datetime.now():%Y-%m-%d-%H%M%S}.zip"
@@ -231,14 +235,15 @@ def back_up(progress: Progress) -> Path:
     printed = io.StringIO()
     try:
         with contextlib.redirect_stdout(printed):
-            complete = run_backup(Namespace(output=str(out), quick=False, label=None, keep=0))
+            complete = run_backup(Namespace(output=str(out), quick=False, label=None, keep=0, routines_paused=True))
     except SystemExit:
         complete = False
+    lines = [line for line in printed.getvalue().splitlines() if line.strip()]
     if not complete:
         out.unlink(missing_ok=True)
-        tail = "\n".join(line for line in printed.getvalue().splitlines() if line.strip())[-600:]
-        raise TransferError(f"The backup did not complete, so nothing was sent.\n{tail}")
-    return out
+        raise TransferError("The backup did not complete, so nothing was sent.\n" + "\n".join(lines)[-600:])
+    paused = next((line[len(ROUTINES_PAUSED_LINE):] for line in lines if line.startswith(ROUTINES_PAUSED_LINE)), "0")
+    return out, int(paused) if paused.isdigit() else 0
 
 
 def _offset_gap(exc: TransferError) -> Optional[int]:
@@ -344,14 +349,16 @@ def transfer(dashboard: AgentDashboard, name: str, progress: Progress,
     *source*, the caller's context from before :func:`accounts.default_scope`: that scope is the
     Nous sign-in's home, not necessarily the Hermes home this command was run for."""
     check_receivable(wait_reachable(dashboard, progress, sleep=sleep), name)
-    archive = source.run(back_up, progress)
+    archive, paused = source.run(back_up, progress)
     try:
         progress(f"Copying {archive.stat().st_size / 1e6:.1f} MB to {name} ...")
         size, upload_id = copy_archive(dashboard, archive, on_fraction, sleep=sleep)
     finally:
         archive.unlink(missing_ok=True)  # it holds every key and login; the cloud agent has it now
     progress(f"Restoring on {name} ...")
-    return restore(dashboard, size, upload_id, progress, sleep=sleep)
+    result = restore(dashboard, size, upload_id, progress, sleep=sleep)
+    # The jobs arrive paused from the archive, so the receiver's own pass finds none to pause.
+    return dataclasses.replace(result, routines_paused=max(result.routines_paused, paused))
 
 
 def undo(dashboard: AgentDashboard, undo_archive: str, progress: Progress, *,

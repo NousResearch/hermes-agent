@@ -71,6 +71,21 @@ export async function probeIsGitRepo(cwd: string): Promise<boolean | null> {
   }
 }
 
+/** The turn's files with each relative tool path resolved once against `baseCwd`. */
+export function resolveTurnFilePaths(files: readonly ChangedFile[], baseCwd: null | string): ChangedFile[] {
+  return files.map(file => ({ ...file, path: resolvePathAgainstBase(file.path, baseCwd) }))
+}
+
+/** Git roots found for a turn's edited files. A path whose lookup failed is in
+ *  `failed` and absent from `rootByPath`: unknown, not a confirmed non-repo. */
+export interface TurnRepoDiscovery {
+  failed: string[]
+  repos: string[]
+  rootByPath: Record<string, string | null>
+}
+
+const LOOKUP_FAILED = Symbol('lookup-failed')
+
 /**
  * Resolve git roots for a turn's edited files in parallel, deduplicating probes
  * by resolved path and preserving first-seen repo order.
@@ -78,20 +93,21 @@ export async function probeIsGitRepo(cwd: string): Promise<boolean | null> {
 export async function resolveTurnFileRepos(
   files: readonly ChangedFile[],
   baseCwd: null | string
-): Promise<{ repos: string[]; rootByPath: Record<string, string | null> }> {
+): Promise<TurnRepoDiscovery> {
   if (!canProbeGitRoot() || files.length === 0) {
-    return { repos: [], rootByPath: {} }
+    return { failed: [], repos: [], rootByPath: {} }
   }
 
-  const probeCache = new Map<string, Promise<string | null>>()
+  const probeCache = new Map<string, Promise<null | string | typeof LOOKUP_FAILED>>()
 
-  const probe = (probePath: string): Promise<string | null> => {
+  const probe = (probePath: string): Promise<null | string | typeof LOOKUP_FAILED> => {
     let pending = probeCache.get(probePath)
 
     if (!pending) {
-      pending = desktopGitRoot(probePath)
-        .then(root => root?.trim() || null)
-        .catch(() => null)
+      pending = desktopGitRoot(probePath).then(
+        root => root?.trim() || null,
+        () => LOOKUP_FAILED
+      )
       probeCache.set(probePath, pending)
     }
 
@@ -108,10 +124,17 @@ export async function resolveTurnFileRepos(
   )
 
   const rootByPath: Record<string, string | null> = {}
+  const failed: string[] = []
   const seenRepos = new Set<string>()
   const repos: string[] = []
 
   for (const [filePath, root] of entries) {
+    if (root === LOOKUP_FAILED) {
+      failed.push(filePath)
+
+      continue
+    }
+
     rootByPath[filePath] = root
 
     if (root) {
@@ -124,7 +147,7 @@ export async function resolveTurnFileRepos(
     }
   }
 
-  return { repos, rootByPath }
+  return { failed, repos, rootByPath }
 }
 
 /** Convert `ChangedFile[]` from `deriveChangedFiles` into stored turn-diff entries. */
@@ -157,6 +180,27 @@ export function relativeToRepoRoot(filePath: string, repoRoot: null | string): s
   return cleanedPath
 }
 
+/** Drop `.` segments and fold `name/..` pairs, so `/repo/src/./a.ts` compares as `/repo/src/a.ts`. */
+export function withoutDotSegments(path: string): string {
+  const out: string[] = []
+
+  for (const part of path.split('/')) {
+    if (part === '.') {
+      continue
+    }
+
+    const last = out.at(-1)
+
+    if (part === '..' && last !== undefined && last !== '' && last !== '..') {
+      out.pop()
+    } else {
+      out.push(part)
+    }
+  }
+
+  return out.join('/')
+}
+
 /** The changed file matching a tool-reported path (absolute or repo-relative). */
 export function matchReviewFile(
   files: readonly HermesReviewFile[],
@@ -170,12 +214,25 @@ export function matchReviewFile(
   }
 
   if (repoRoot) {
-    const rel = relativeToRepoRoot(path, repoRoot)
+    const normalized = withoutDotSegments(cleanPath(path))
+    const rel = relativeToRepoRoot(normalized, repoRoot)
     const relKey = comparisonPath(rel)
-    const exact = files.find(file => comparisonPath(normalizeSlashes(file.path)) === relKey)
+    // The tool's own spelling first (captured rows keep it, `src/./a.ts`), then the
+    // dot-normalized one, which is how git lists the file.
+    const spelledKey = comparisonPath(relativeToRepoRoot(path, repoRoot))
+    const exact =
+      files.find(file => comparisonPath(normalizeSlashes(file.path)) === spelledKey) ??
+      files.find(file => comparisonPath(withoutDotSegments(normalizeSlashes(file.path))) === relKey)
 
     if (exact) {
       return exact
+    }
+
+    // A path under the known root names one repo-relative file. A tail match
+    // would take a same-named file elsewhere (`a.ts` for `src/a.ts`) and stop
+    // the scope probe before the scope that lists the real one.
+    if (rel !== normalized) {
+      return undefined
     }
   }
 

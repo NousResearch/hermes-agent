@@ -20,6 +20,7 @@ import {
   matchTurnFile,
   probeIsGitRepo,
   resolvePathAgainstBase,
+  resolveTurnFilePaths,
   resolveTurnFileRepos,
   type ReviewScopeSource,
   type ReviewTurnFile,
@@ -27,9 +28,10 @@ import {
   sameRepoPath,
   toReviewTurnFiles,
   turnFilesForRepo,
-  turnFilesToReviewFiles
+  turnFilesToReviewFiles,
+  type TurnRepoDiscovery
 } from './review-helpers'
-import { $activeSessionId, $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
+import { $busy, $connection, $currentCwd, $selectedStoredSessionId, $sessions } from './session'
 import { $sessionStates } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
@@ -98,8 +100,23 @@ export const $reviewScope = persistentAtom<HermesReviewScope>(SCOPE_KEY, 'uncomm
 // repo — the baseRef for the 'lastTurn' scope. Keyed by cwd so a pinned tile
 // worktree or a background session gets its own baseline instead of inheriting
 // the foreground cwd's. Empty until a turn has been observed for a given cwd.
+//
+// Normalization contract: keys are written from `state.cwd.trim()` at capture
+// and read through `repoCwd()` (which trims too). Both sides ultimately carry
+// the same gateway-reported absolute path for a given repo, so they match
+// byte-for-byte; any other divergence (trailing slash, symlink, case) would
+// silently miss and degrade lastTurn to empty rather than mislead.
+//
+// Capture is best-effort and inherently racy: HEAD is resolved asynchronously
+// after `busy` flips, so a turn that commits immediately can beat the reply
+// and bake its own commits into the baseline (lastTurn then shows slightly
+// less than the turn changed). Accepted — the alternative is blocking turn
+// start on a git probe.
 export const $reviewTurnBase = atom<Record<string, string>>({})
 
+// Cap on tracked baselines. Bounded by repos-worked-in in practice, but a
+// long-lived session shouldn't hoard stale entries for abandoned worktrees:
+// beyond the cap, the least-recently-captured cwd is evicted.
 const MAX_TURN_BASES = 8
 
 function recordTurnBase(cwd: string, sha: string): void {
@@ -109,6 +126,8 @@ function recordTurnBase(cwd: string, sha: string): void {
     return
   }
 
+  // Re-insert the cwd so object key order tracks recency (oldest first),
+  // then evict from the front beyond the cap.
   const rest = Object.entries(prev).filter(([key]) => key !== cwd)
 
   while (rest.length >= MAX_TURN_BASES) {
@@ -178,6 +197,10 @@ let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 let suppressScopeMove = false
 let suppressOpenRefresh = false
+// The scope the user chose before the automatic fallback replaced it. $reviewScope
+// is persisted, so closeReview puts the choice back: reviewing one committed turn
+// must not leave every later ⌘G on Last turn or Branch.
+let scopeBeforeAuto: HermesReviewScope | null = null
 
 function setReviewOpenSilently(open: boolean): void {
   suppressOpenRefresh = true
@@ -196,13 +219,24 @@ function cancelPendingRefresh(): void {
   }
 }
 
+// Re-home without the subscription's debounced refresh (the caller reads the new
+// repo itself). The old rows and open diff still belong to the previous repo, so
+// drop them now: nothing may stage, revert or show them against the new cwd while
+// its read is in flight.
 function setScopeCwdSilently(next: null | string): void {
+  const prevRepo = repoCwd()
+
   suppressScopeMove = true
 
   try {
     $reviewScopeCwd.set(next)
   } finally {
     suppressScopeMove = false
+  }
+
+  if (repoCwd() !== prevRepo && !sameRepoPath(repoCwd(), prevRepo)) {
+    clearReviewSelection()
+    $reviewFiles.set([])
   }
 }
 
@@ -229,7 +263,34 @@ function canMutateReview(): boolean {
   return $reviewScope.get() === 'uncommitted' && !$reviewFallbackMode.get() && $reviewIsRepo.get()
 }
 
-function selectTurnDiffEntry(file: HermesReviewFile, turnFiles: readonly ReviewTurnFile[], repoRoot: null | string): void {
+// The captured turn files of the repo the pane reads, so a same-named file that
+// another repo's edit captured never answers this repo's row. Mirrors the open
+// path: when no capture is attributed to this repo, the whole turn is the source.
+function turnFilesForActiveRepo(repo: null | string): ReviewTurnFile[] {
+  const turnFiles = $reviewTurnFiles.get()
+  const scoped = repo ? turnFilesForRepo(turnFiles, $reviewTurnRoots.get(), repo) : []
+
+  return scoped.length > 0 ? scoped : [...turnFiles]
+}
+
+// Leave the read-only fallback. A captured diff on screen is not the live diff
+// of the same path, so drop it (keeping the path) and let the live read fetch it.
+function leaveFallbackMode(): void {
+  if ($reviewFallbackMode.get() || $reviewDiffFromTurn.get()) {
+    reviewSelectionSeq += 1
+    $reviewDiff.set(null)
+    $reviewDiffFromTurn.set(false)
+    $reviewDiffLoading.set(false)
+  }
+
+  $reviewFallbackMode.set(false)
+}
+
+function selectTurnDiffEntry(
+  file: HermesReviewFile,
+  turnFiles: readonly ReviewTurnFile[],
+  repoRoot: null | string
+): void {
   const matched = matchTurnFile(turnFiles, file.path, repoRoot)
 
   reviewSelectionSeq += 1
@@ -288,13 +349,21 @@ function tryLastTurnFallback(cwd: string, isRepo: boolean): boolean {
     return false
   }
 
-  const scoped = isRepo ? turnFilesForRepo(turnFiles, $reviewTurnRoots.get(), cwd) : turnFiles
+  let source: readonly ReviewTurnFile[] = turnFiles
 
-  if (scoped.length === 0) {
+  if (isRepo) {
+    // A repo-backed fallback may show the whole turn (no capture attributed to
+    // this repo); a refresh must keep showing what the open showed.
+    source = $reviewFallbackMode.get()
+      ? turnFilesForActiveRepo(cwd)
+      : turnFilesForRepo(turnFiles, $reviewTurnRoots.get(), cwd)
+  }
+
+  if (source.length === 0) {
     return false
   }
 
-  activateTurnFallback(scoped, isRepo ? cwd : null, isRepo, $reviewSelectedPath.get())
+  activateTurnFallback(source, isRepo ? cwd : null, isRepo, $reviewSelectedPath.get())
 
   return true
 }
@@ -325,6 +394,28 @@ function handleMissingReviewCtx(): void {
 
 // ── Reads ────────────────────────────────────────────────────────────────────
 
+// Settle a repo list read. A clean repo keeps the captured fallback it already
+// shows (focus and workspace ticks refresh repo-backed fallbacks too); live
+// files replace it, dropping the captured diff so the live one loads.
+function applyRefreshedFiles(
+  cwd: string,
+  scope: HermesReviewScope,
+  files: HermesReviewFile[],
+  selectionSeq: number
+): void {
+  const keepCaptured = scope === 'lastTurn' || $reviewFallbackMode.get()
+
+  if (files.length === 0 && keepCaptured && tryLastTurnFallback(cwd, true)) {
+    return
+  }
+
+  const ownsSelection = selectionSeq === reviewSelectionSeq
+
+  leaveFallbackMode()
+  $reviewFiles.set(files)
+  reconcileSelection(files, ownsSelection ? reviewSelectionSeq : selectionSeq)
+}
+
 export async function refreshReview(): Promise<boolean> {
   cancelPendingRefresh()
 
@@ -338,6 +429,10 @@ export async function refreshReview(): Promise<boolean> {
     if (ownsList()) {
       $reviewFiles.set([])
       $reviewIsRepo.set(Boolean(ctx))
+
+      // Critical: clear loading on the no-cwd / not-a-repo path too. It's set
+      // true (optimistically) before a refresh is scheduled, so skipping it here
+      // strands the pane on a forever-skeleton for a fresh, detached chat.
       $reviewLoading.set(false)
     }
 
@@ -367,6 +462,7 @@ export async function refreshReview(): Promise<boolean> {
   try {
     const [probedIsRepo, result] = await Promise.all([repoProbe, review.list(cwd, scope, baseRef)])
 
+    // Ignore a result that resolved after the cwd moved on.
     if (!ownsList()) {
       return false
     }
@@ -381,21 +477,19 @@ export async function refreshReview(): Promise<boolean> {
 
     $reviewIsRepo.set(true)
 
-    const files = result.files.filter(file => !isExcludedPath(file.path))
-
-    if (scope === 'lastTurn' && files.length === 0 && tryLastTurnFallback(cwd, true)) {
-      return true
-    }
-
-    $reviewFallbackMode.set(false)
-    $reviewFiles.set(files)
-    reconcileSelection(files, selectionSeq)
+    applyRefreshedFiles(
+      cwd,
+      scope,
+      result.files.filter(file => !isExcludedPath(file.path)),
+      selectionSeq
+    )
 
     return true
   } catch {
     const probedIsRepo = await repoProbe
 
-    if (ownsList()) {
+    // A failed read keeps the captured fallback on screen rather than blanking it.
+    if (ownsList() && !($reviewFallbackMode.get() && tryLastTurnFallback(cwd, probedIsRepo !== false))) {
       $reviewIsRepo.set(probedIsRepo !== false)
       $reviewFiles.set([])
     }
@@ -423,6 +517,9 @@ function scheduleReviewRefresh(): void {
 }
 
 export function selectReviewScope(scope: HermesReviewScope): void {
+  // A newer choice: a card open still probing must not overwrite it.
+  reviewOpenSeq += 1
+  scopeBeforeAuto = null
   $reviewFallbackMode.set(false)
   $reviewDiffFromTurn.set(false)
   $reviewScope.set(scope)
@@ -432,7 +529,9 @@ export function selectReviewScope(scope: HermesReviewScope): void {
 
 export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
   if ($reviewFallbackMode.get()) {
-    selectTurnDiffEntry(file, $reviewTurnFiles.get(), $reviewIsRepo.get() ? repoCwd() : null)
+    const repo = $reviewIsRepo.get() ? repoCwd() : null
+
+    selectTurnDiffEntry(file, turnFilesForActiveRepo(repo), repo)
 
     return
   }
@@ -469,7 +568,11 @@ export async function selectReviewFile(file: HermesReviewFile): Promise<void> {
       $reviewDiff.set(diff)
       $reviewDiffFromTurn.set(false)
     } else {
-      const turnMatch = matchTurnFile($reviewTurnFiles.get(), file.path, ctx.cwd)
+      const turnMatch = matchTurnFile(
+        turnFilesForRepo($reviewTurnFiles.get(), $reviewTurnRoots.get(), ctx.cwd),
+        file.path,
+        ctx.cwd
+      )
 
       if (turnMatch?.diff) {
         $reviewDiff.set(turnMatch.diff)
@@ -564,9 +667,9 @@ export function openReview(scopeCwd: null | string = null, scopeTarget = 'main')
   // switches — keep `'session'` tracking whenever it already matches `$currentCwd`.
   const isTilePin = Boolean(trimmed) && (target !== 'main' || !sameRepoPath(trimmed, $currentCwd.get()))
 
+  reviewOpenSeq += 1
   $reviewScopeSource.set(isTilePin ? 'tile' : 'session')
-  $reviewFallbackMode.set(false)
-  $reviewDiffFromTurn.set(false)
+  leaveFallbackMode()
   setScopeCwdSilently(isTilePin ? trimmed : null)
   $reviewScopeTarget.set(target)
   setReviewOpenSilently(true)
@@ -582,11 +685,20 @@ export function closeReview(): void {
   $reviewScopeSource.set('session')
   $reviewScopeCwd.set(null)
   $reviewScopeTarget.set('main')
+
+  if (scopeBeforeAuto) {
+    $reviewScope.set(scopeBeforeAuto)
+    scopeBeforeAuto = null
+  }
+
   resetTurnContext()
   clearReviewSelection()
 }
 
 export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main'): void {
+  // Narrow width: the pane is a collapsed overlay (like the sidebar under ⌘B).
+  // Make sure its data is loaded, then slide it in/out via the forced-reveal pin
+  // — never the docked open state, which a 0px track would render invisibly.
   if (isNarrowViewport()) {
     const target = scopeTarget.trim() || 'main'
 
@@ -602,11 +714,29 @@ export function toggleReview(scopeCwd: null | string = null, scopeTarget = 'main
     return
   }
 
+  // Ask the TREE, not `$reviewOpen`. The store stays true while the pane sits
+  // behind a sibling tab in the right column or inside a minimized zone, so a
+  // boolean flip spent the press re-asserting a value it already held and ⌘G
+  // read as a dead key. `revealReview` fronts and un-minimizes; only close when
+  // the diff is genuinely the thing on screen.
   if (isPaneVisible(REVIEW_PANE_ID)) {
     closeReview()
   } else {
     revealReview(scopeCwd, scopeTarget)
   }
+}
+
+function setAutoScope(scope: HermesReviewScope): void {
+  const current = $reviewScope.get()
+
+  if (scope === current) {
+    return
+  }
+
+  scopeBeforeAuto ??= current
+  // A diff fetched under the previous scope is not this scope's diff.
+  clearReviewSelection()
+  $reviewScope.set(scope)
 }
 
 interface ScopeCandidate {
@@ -652,111 +782,124 @@ function findMatchedFile(
   return files[0]
 }
 
+// One scope's changed files, or null when the read failed: a failed read moves
+// on to the next scope and then to the captured turn diff instead of ending
+// the open on an empty list.
+async function listScopeFiles(
+  review: ReviewBridge,
+  cwd: string,
+  candidate: ScopeCandidate
+): Promise<HermesReviewFile[] | null> {
+  try {
+    const result = await review.list(cwd, candidate.scope, candidate.baseRef)
+
+    return result.files.filter(file => !isExcludedPath(file.path))
+  } catch {
+    return null
+  }
+}
+
 async function resolveAndOpenRepoScope(params: {
   cwd: string
+  /** The card open this read belongs to; a newer review action supersedes it. */
+  openSeq?: number
   selectPath: null | string
   targetPaths: readonly string[]
   turnFiles: readonly ReviewTurnFile[]
   turnRoots: Record<string, string | null>
 }): Promise<boolean> {
-  const { cwd, selectPath, targetPaths, turnFiles, turnRoots } = params
+  const { cwd, openSeq, selectPath, targetPaths, turnFiles, turnRoots } = params
 
   cancelPendingRefresh()
 
   const ctx = reviewCtx()
   const seq = (reviewRefreshSeq += 1)
-  const ownsList = () => seq === reviewRefreshSeq && repoCwd() === cwd
+
+  const ownsList = () =>
+    seq === reviewRefreshSeq && repoCwd() === cwd && (openSeq === undefined || openSeq === reviewOpenSeq)
 
   if (!$reviewOpen.get() || !ctx || ctx.cwd !== cwd) {
     return false
   }
 
   $reviewIsRepo.set(true)
-  $reviewFallbackMode.set(false)
+  leaveFallbackMode()
   $reviewLoading.set(true)
 
-  const candidates = buildScopeCandidates(cwd)
   let uncommittedFiles: HermesReviewFile[] = []
 
-  try {
-    for (const candidate of candidates) {
-      const result = await ctx.review.list(cwd, candidate.scope, candidate.baseRef)
-
-      if (!ownsList()) {
-        return false
-      }
-
-      const files = result.files.filter(file => !isExcludedPath(file.path))
-
-      if (candidate.scope === 'uncommitted') {
-        uncommittedFiles = files
-      }
-
-      const matched = findMatchedFile(files, selectPath, targetPaths, cwd)
-
-      if (matched) {
-        $reviewScope.set(candidate.scope)
-        $reviewFallbackMode.set(false)
-        $reviewDiffFromTurn.set(false)
-        $reviewFiles.set(files)
-        $reviewLoading.set(false)
-
-        if (selectPath) {
-          await selectReviewFile(matched)
-        } else {
-          reconcileSelection(files, reviewSelectionSeq)
-        }
-
-        return true
-      }
-    }
+  for (const candidate of buildScopeCandidates(cwd)) {
+    const files = await listScopeFiles(ctx.review, cwd, candidate)
 
     if (!ownsList()) {
       return false
     }
 
-    const repoTurnFiles = turnFilesForRepo(turnFiles, turnRoots, cwd)
-    const fallbackFiles = repoTurnFiles.length > 0 ? repoTurnFiles : turnFiles
-    const hasTurnMatch = selectPath
-      ? Boolean(matchTurnFile(fallbackFiles, selectPath, cwd)?.diff)
-      : fallbackFiles.some(file => Boolean(file.diff))
+    if (!files) {
+      continue
+    }
 
-    if (hasTurnMatch) {
-      activateTurnFallback(fallbackFiles, cwd, true, selectPath)
+    if (candidate.scope === 'uncommitted') {
+      uncommittedFiles = files
+    }
+
+    const matched = findMatchedFile(files, selectPath, targetPaths, cwd)
+
+    if (matched) {
+      setAutoScope(candidate.scope)
+      $reviewFiles.set(files)
+      $reviewLoading.set(false)
+
+      if (selectPath) {
+        await selectReviewFile(matched)
+      } else {
+        reconcileSelection(files, reviewSelectionSeq)
+      }
 
       return true
     }
+  }
 
-    $reviewScope.set('uncommitted')
-    $reviewFiles.set(uncommittedFiles)
-    $reviewLoading.set(false)
+  const repoTurnFiles = turnFilesForRepo(turnFiles, turnRoots, cwd)
+  const fallbackFiles = repoTurnFiles.length > 0 ? repoTurnFiles : turnFiles
+
+  const hasTurnMatch = selectPath
+    ? Boolean(matchTurnFile(fallbackFiles, selectPath, cwd)?.diff)
+    : fallbackFiles.some(file => Boolean(file.diff))
+
+  if (hasTurnMatch) {
+    activateTurnFallback(fallbackFiles, cwd, true, selectPath)
 
     return true
-  } catch {
-    if (ownsList()) {
-      $reviewFiles.set([])
-      $reviewLoading.set(false)
-    }
-
-    return false
   }
+
+  setAutoScope('uncommitted')
+  $reviewFiles.set(uncommittedFiles)
+  $reviewLoading.set(false)
+
+  return true
 }
 
 function pickTargetRepo(params: {
+  baseCwd: null | string
   clickedPath: null | string
+  failed: readonly string[]
   probeAvailable: boolean
   repos: readonly string[]
   rootByPath: Record<string, string | null>
   scopeCwd: null | string
 }): null | string {
-  const { clickedPath, probeAvailable, repos, rootByPath, scopeCwd } = params
+  const { baseCwd, clickedPath, failed, probeAvailable, repos, rootByPath, scopeCwd } = params
+  // A failed root lookup is unknown, not a confirmed non-repo: read the chat (or
+  // tile) folder and let its list read decide, which keeps refresh and retry.
+  const unknownRootTarget = scopeCwd?.trim() || baseCwd || null
 
   if (!probeAvailable) {
     return scopeCwd?.trim() || $currentCwd.get()?.trim() || null
   }
 
   if (clickedPath) {
-    return rootByPath[clickedPath] ?? null
+    return failed.includes(clickedPath) ? unknownRootTarget : (rootByPath[clickedPath] ?? null)
   }
 
   if (scopeCwd?.trim()) {
@@ -767,42 +910,45 @@ function pickTargetRepo(params: {
     }
   }
 
-  return repos[0] ?? null
+  return repos[0] ?? (failed.length > 0 ? unknownRootTarget : null)
 }
 
 async function discoverTurnRepos(params: {
-  baseCwd: null | string
   clickedPath: null | string
   probeAvailable: boolean
   rawTurnFiles: NonNullable<ReviewTurnOpenOptions['turnFiles']>
-}): Promise<{ repos: string[]; rootByPath: Record<string, string | null> }> {
-  const { baseCwd, clickedPath, probeAvailable, rawTurnFiles } = params
+}): Promise<TurnRepoDiscovery> {
+  const { clickedPath, probeAvailable, rawTurnFiles } = params
 
   if (!probeAvailable) {
-    return { repos: [], rootByPath: {} }
+    return { failed: [], repos: [], rootByPath: {} }
   }
 
   if (rawTurnFiles.length > 0) {
-    return resolveTurnFileRepos(rawTurnFiles, baseCwd)
+    return resolveTurnFileRepos(rawTurnFiles, null)
   }
 
   if (!clickedPath) {
-    return { repos: [], rootByPath: {} }
+    return { failed: [], repos: [], rootByPath: {} }
   }
 
-  const probeTarget = resolvePathAgainstBase(clickedPath, baseCwd)
-  const root = probeTarget ? await desktopGitRoot(probeTarget).catch(() => null) : null
-  const trimmedRoot = root?.trim() || null
+  try {
+    const trimmedRoot = (await desktopGitRoot(clickedPath))?.trim() || null
 
-  return {
-    repos: trimmedRoot ? [trimmedRoot] : [],
-    rootByPath: { [clickedPath]: trimmedRoot }
+    return { failed: [], repos: trimmedRoot ? [trimmedRoot] : [], rootByPath: { [clickedPath]: trimmedRoot } }
+  } catch {
+    return { failed: [clickedPath], repos: [], rootByPath: {} }
   }
 }
 
-function applyNonRepoTurnOpen(turnFiles: readonly ReviewTurnFile[], clickedPath: null | string): void {
-  $reviewScopeSource.set('session')
-  setScopeCwdSilently(null)
+function applyNonRepoTurnOpen(
+  turnFiles: readonly ReviewTurnFile[],
+  clickedPath: null | string,
+  tile: { cwd: null | string; isTile: boolean }
+): void {
+  // A tile-owned fallback stays the tile's: a primary chat switch must not drop it.
+  $reviewScopeSource.set(tile.isTile ? 'tile' : 'session')
+  setScopeCwdSilently(tile.isTile ? tile.cwd : null)
 
   if (turnFiles.length > 0) {
     activateTurnFallback(turnFiles, null, false, clickedPath)
@@ -819,14 +965,34 @@ function applyNonRepoTurnOpen(turnFiles: readonly ReviewTurnFile[], clickedPath:
   $reviewLoading.set(false)
 }
 
-async function openReviewFromTurn(params: {
+interface TurnOpenParams {
   clickedPath: null | string
   options?: ReviewTurnOpenOptions
   scopeCwd: null | string
   scopeTarget: string
-}): Promise<void> {
-  const { clickedPath, options, scopeCwd, scopeTarget } = params
+}
+
+// The current card open while it still discovers repos or probes scopes. A chat
+// switch must cancel it and re-read, since it carries the previous chat's turn
+// files; a superseded open or an ordinary refresh in flight is not such a read.
+let pendingTurnOpenSeq: null | number = null
+
+async function openReviewFromTurn(params: TurnOpenParams): Promise<void> {
   const openSeq = (reviewOpenSeq += 1)
+
+  pendingTurnOpenSeq = openSeq
+
+  try {
+    await runTurnOpen(params, openSeq)
+  } finally {
+    if (pendingTurnOpenSeq === openSeq) {
+      pendingTurnOpenSeq = null
+    }
+  }
+}
+
+async function runTurnOpen(params: TurnOpenParams, openSeq: number): Promise<void> {
+  const { options, scopeCwd, scopeTarget } = params
   const wasOpen = $reviewOpen.get()
   const target = scopeTarget.trim() || 'main'
 
@@ -840,11 +1006,14 @@ async function openReviewFromTurn(params: {
   $reviewLoading.set(true)
   revealPaneSurface(wasOpen)
 
-  const rawTurnFiles = options?.turnFiles ?? []
-  const turnFiles = toReviewTurnFiles(rawTurnFiles)
   const baseCwd = options?.baseCwd?.trim() || scopeCwd?.trim() || $currentCwd.get()?.trim() || null
+  // Resolve relative tool paths once, so discovery, matching and fallback rows
+  // all name the file the tool edited (`src/a.ts` in `/repo/pkg`).
+  const rawTurnFiles = resolveTurnFilePaths(options?.turnFiles ?? [], baseCwd)
+  const clickedPath = params.clickedPath ? resolvePathAgainstBase(params.clickedPath, baseCwd) : null
+  const turnFiles = toReviewTurnFiles(rawTurnFiles)
   const probeAvailable = canProbeGitRoot()
-  const { repos, rootByPath } = await discoverTurnRepos({ baseCwd, clickedPath, probeAvailable, rawTurnFiles })
+  const { failed, repos, rootByPath } = await discoverTurnRepos({ clickedPath, probeAvailable, rawTurnFiles })
 
   if (openSeq !== reviewOpenSeq || !$reviewOpen.get()) {
     return
@@ -854,16 +1023,16 @@ async function openReviewFromTurn(params: {
   $reviewTurnRoots.set(rootByPath)
   $reviewDetectedRepos.set(repos)
 
-  const targetRepo = pickTargetRepo({ clickedPath, probeAvailable, repos, rootByPath, scopeCwd })
+  const targetRepo = pickTargetRepo({ baseCwd, clickedPath, failed, probeAvailable, repos, rootByPath, scopeCwd })
+  const isTile = Boolean(scopeCwd?.trim()) || target !== 'main'
 
   if (!targetRepo) {
-    applyNonRepoTurnOpen(turnFiles, clickedPath)
+    applyNonRepoTurnOpen(turnFiles, clickedPath, { cwd: scopeCwd?.trim() || null, isTile })
 
     return
   }
 
   const prevRepo = repoCwd()
-  const isTile = Boolean(scopeCwd?.trim()) || target !== 'main'
   const matchesSession = sameRepoPath(targetRepo, $currentCwd.get())
   const nextSource: ReviewScopeSource = isTile ? 'tile' : matchesSession ? 'session' : 'turn'
 
@@ -881,6 +1050,7 @@ async function openReviewFromTurn(params: {
 
   await resolveAndOpenRepoScope({
     cwd: targetRepo,
+    openSeq,
     selectPath: clickedPath,
     targetPaths: clickedPath ? [clickedPath] : fallbackPaths,
     turnFiles,
@@ -911,8 +1081,9 @@ export function revealReview(
   if (!wasOpen) {
     openReview(trimmed, target)
   } else if (($reviewScopeCwd.get() ?? null) !== trimmed || $reviewScopeTarget.get() !== target) {
+    reviewOpenSeq += 1
     $reviewScopeSource.set(trimmed ? 'tile' : 'session')
-    $reviewFallbackMode.set(false)
+    leaveFallbackMode()
     $reviewScopeCwd.set(trimmed)
     $reviewScopeTarget.set(target)
   }
@@ -939,6 +1110,7 @@ export async function openReviewForPath(
     const wasOpen = $reviewOpen.get()
     const target = scopeTarget.trim() || 'main'
 
+    reviewOpenSeq += 1
     $reviewScopeSource.set('tile')
     $reviewScopeTarget.set(target)
     setScopeCwdSilently(trimmedScope)
@@ -977,6 +1149,8 @@ export async function switchReviewRepo(targetRepo: string): Promise<void> {
   const keepTile = $reviewScopeSource.get() === 'tile'
   const nextSource: ReviewScopeSource = keepTile ? 'tile' : matchesSession ? 'session' : 'turn'
 
+  // The user's repo choice supersedes a card open still discovering repos.
+  reviewOpenSeq += 1
   $reviewScopeSource.set(nextSource)
   setScopeCwdSilently(nextSource === 'session' ? null : trimmed)
   clearReviewSelection()
@@ -995,15 +1169,19 @@ export async function switchReviewRepo(targetRepo: string): Promise<void> {
       turnRoots
     })
   } else {
-    $reviewFallbackMode.set(false)
+    leaveFallbackMode()
     await refreshReview()
   }
 }
 
 /** Unpin a turn/tile-scoped Review pane and return to the active session's cwd. */
 export function resetReviewScopeToSession(): void {
+  reviewOpenSeq += 1
   $reviewScopeSource.set('session')
-  $reviewFallbackMode.set(false)
+  // The chat folder belongs to the main composer: a tile target here would send
+  // "Ask Hermes to open PR" for the main repo to the tile's chat.
+  $reviewScopeTarget.set('main')
+  leaveFallbackMode()
   clearReviewSelection()
   setScopeCwdSilently(null)
 
@@ -1015,6 +1193,8 @@ export function resetReviewScopeToSession(): void {
 
 // ── Mutations ────────────────────────────────────────────────────────────────
 
+// Run a git mutation then re-sync both the review list and the rail's +/- (the
+// working tree changed). A failure is swallowed by the caller's notify wrapper.
 async function afterMutation(): Promise<void> {
   await refreshReview()
   void refreshRepoStatus(repoCwd())
@@ -1022,6 +1202,7 @@ async function afterMutation(): Promise<void> {
   const selected = $reviewSelectedPath.get()
   const file = selected ? $reviewFiles.get().find(f => f.path === selected) : null
 
+  // Re-fetch the open diff (staging flips which diff — cached vs worktree).
   if (file) {
     void selectReviewFile(file)
   }
@@ -1054,6 +1235,10 @@ export async function revertReviewFile(path: null | string): Promise<void> {
   await afterMutation()
 }
 
+// Revert is destructive (discards working-tree edits with no undo), so it always
+// routes through a confirm dialog. The target is `{ path }` where `path === null`
+// means "revert all"; `undefined` means no confirm is open. We wrap the path in
+// an object so the `null` ("all") case is distinguishable from "closed".
 export const $reviewRevertTarget = atom<{ path: null | string } | undefined>(undefined)
 
 /** Open the revert confirm for a single file, or `null` for all changes. */
@@ -1082,6 +1267,7 @@ export async function confirmRevert(): Promise<void> {
 
 // ── Ship flow (commit / push / PR) ───────────────────────────────────────────
 
+// Serialize ship actions behind one busy flag so the bar can't double-fire.
 async function runShip<T>(action: () => Promise<T>): Promise<T> {
   $reviewShipBusy.set(true)
 
@@ -1107,6 +1293,9 @@ export async function commitChanges(message: string, opts: { push?: boolean } = 
   })
 }
 
+// Monotonic token: each generation captures one; Stop (or a newer press) bumps
+// it, so a stale resolve is ignored. The model call can't be aborted
+// server-side — we just drop its result and free the UI immediately.
 let commitGenSeq = 0
 
 /** Abandon any in-flight commit-message generation and re-enable the input. */
@@ -1115,6 +1304,10 @@ export function cancelCommitMessage(): void {
   $reviewCommitMsgBusy.set(false)
 }
 
+// Draft a commit message from the working-tree diff via a one-off LLM request
+// (outside the conversation — no history, no cache break). `previous` is the
+// current box text: handing it back as "don't repeat this" makes a re-press a
+// real regen even on greedy / temperature-pinned models. Throws so the UI toasts.
 export async function generateCommitMessage(previous = ''): Promise<string> {
   const ctx = reviewCtx()
 
@@ -1161,6 +1354,8 @@ export async function pushChanges(): Promise<void> {
   })
 }
 
+// PR button: open the existing PR in the browser, or create one (pushing first)
+// then open it. Caller gates this on shipInfo.ghReady.
 export async function createOrOpenPr(): Promise<void> {
   const ctx = reviewCtx()
 
@@ -1183,6 +1378,10 @@ export async function createOrOpenPr(): Promise<void> {
       void window.hermesDesktop?.openExternal?.(url)
     }
 
+    // The session recorded its branch when it started; the checkout may have
+    // moved since, so bind the conversation to the branch the PR actually came
+    // from — otherwise a session that began on trunk badges whatever else lives
+    // on trunk, or nothing.
     const session = $sessions.get().find(s => s.id === $selectedStoredSessionId.get())
     const branch = repoStatusForCwd(ctx.cwd).get()?.branch
 
@@ -1211,6 +1410,8 @@ $workspaceChangeTick.subscribe(() => {
   }
 })
 
+// Turn settled: final list refresh + the slower gh/PR re-check. `$busy` is the
+// ACTIVE session's flag, so this settle edge only fires for the foreground turn.
 let prevBusy = $busy.get()
 
 $busy.subscribe(busy => {
@@ -1222,6 +1423,47 @@ $busy.subscribe(busy => {
   prevBusy = busy
 })
 
+// Turn-start order of each capture: a slow root lookup must not overwrite the
+// baseline a newer turn already wrote for that root.
+let turnBaseCaptureSeq = 0
+const turnBaseWrittenSeq = new Map<string, number>()
+
+function recordTurnBaseInOrder(key: string, sha: string, seq: number): void {
+  if ((turnBaseWrittenSeq.get(key) ?? 0) > seq) {
+    return
+  }
+
+  turnBaseWrittenSeq.set(key, seq)
+  recordTurnBase(key, sha)
+}
+
+// HEAD at turn start, keyed by the turn's cwd and, when that cwd sits below its
+// repo root, by the root too: an open from the changed-files card pins the pane
+// to the edited file's git root and reads the lastTurn baseline there. The cwd
+// entry is published as soon as HEAD resolves, before the root lookup.
+async function captureTurnBase(cwd: string): Promise<void> {
+  const seq = (turnBaseCaptureSeq += 1)
+  const sha = await desktopGit()?.review?.revParse(cwd, 'HEAD')
+
+  if (!sha) {
+    return
+  }
+
+  recordTurnBaseInOrder(cwd, sha, seq)
+
+  const root = canProbeGitRoot() ? (await desktopGitRoot(cwd).catch(() => null))?.trim() : null
+
+  if (root && root !== cwd) {
+    recordTurnBaseInOrder(root, sha, seq)
+  }
+}
+
+// Last-turn baseline capture: HEAD per repo cwd at the moment a turn started in
+// that repo. Driven off $sessionStates (every session — tiles and background
+// sessions included) rather than $busy, which only mirrors the foreground: a
+// pinned tile worktree or a background turn would otherwise inherit the wrong
+// (or no) baseline. Best-effort — a non-repo / remote backend resolves null and
+// lastTurn simply shows empty for that cwd.
 let prevBusyByRuntime: Record<string, boolean> = Object.fromEntries(
   Object.entries($sessionStates.get()).map(([runtimeId, state]) => [runtimeId, state.busy])
 )
@@ -1237,13 +1479,7 @@ $sessionStates.subscribe(states => {
       const cwd = state.cwd?.trim()
 
       if (cwd) {
-        void desktopGit()
-          ?.review?.revParse(cwd, 'HEAD')
-          .then(sha => {
-            if (sha) {
-              recordTurnBase(cwd, sha)
-            }
-          })
+        void captureTurnBase(cwd)
       }
     }
   }
@@ -1251,6 +1487,13 @@ $sessionStates.subscribe(states => {
   prevBusyByRuntime = nextBusy
 })
 
+// The pane's repo moved under it. For the classic (unscoped) pane that's the
+// active session's cwd changing; for a scoped pane it's a re-home to another
+// tile's worktree — and a main-pane cwd change is deliberately IGNORED while
+// scoped, so switching sessions in main can't yank the diff you're reviewing.
+// Either way: clear the stale file list + selection up front so the pane drops
+// straight to its loading skeleton instead of blipping the previous repo's
+// diff into the new one.
 function onReviewRepoMoved(): void {
   if ($reviewOpen.get()) {
     clearReviewSelection()
@@ -1269,6 +1512,12 @@ function handlePrimarySessionChanged(): void {
     return
   }
 
+  // The git list and the open diff of the same repo stay valid across chats, and a
+  // cwd change re-homes the pane through $currentCwd. Re-read only when the pane
+  // shows the previous chat's captured turn diff, or the current card open is
+  // still running with that chat's turn files.
+  const needsReread = $reviewFallbackMode.get() || $reviewDiffFromTurn.get() || pendingTurnOpenSeq === reviewOpenSeq
+
   reviewOpenSeq += 1
   resetTurnContext()
 
@@ -1279,25 +1528,18 @@ function handlePrimarySessionChanged(): void {
     return
   }
 
-  if ($reviewOpen.get()) {
+  if (needsReread && $reviewOpen.get()) {
     onReviewRepoMoved()
   }
 }
 
+// Keyed on the stored chat, not the runtime id: a resumed or recovered runtime
+// rebinds $activeSessionId for the same chat, which is not a chat switch.
 let prevStoredSessionId = $selectedStoredSessionId.get()
 
 $selectedStoredSessionId.subscribe(next => {
   if (next !== prevStoredSessionId) {
     prevStoredSessionId = next
-    handlePrimarySessionChanged()
-  }
-})
-
-let prevActiveSessionId = $activeSessionId.get()
-
-$activeSessionId.subscribe(next => {
-  if (next !== prevActiveSessionId) {
-    prevActiveSessionId = next
     handlePrimarySessionChanged()
   }
 })

@@ -48,7 +48,7 @@ def _load(args: dict[str, Any]) -> Any:
     if isinstance(args.get("document"), str) and args["document"].strip():
         return json.loads(args["document"])
     if isinstance(args.get("path"), str) and args["path"].strip():
-        return json.loads(Path(args["path"]).read_text(encoding="utf-8"))
+        return json.loads(Path(args["path"]).read_text(encoding="utf-8-sig"))
     raise ValueError("pass document (JSON text) or path (a file)")
 
 

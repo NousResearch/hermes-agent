@@ -30,8 +30,8 @@ class Grammar:
                 entry["enum"] = enum
 
     @classmethod
-    def load(cls, path: str) -> "Grammar":
-        with open(path, encoding="utf-8") as handle:
+    def load(cls, path: str) -> Grammar:
+        with open(path, encoding="utf-8-sig") as handle:
             return cls(handle.read())
 
     def check(self, value: Any, root: str = "") -> list[dict[str, str]]:
@@ -39,7 +39,7 @@ class Grammar:
         warnings: list[dict[str, str]] = []
         try:
             self._walk(value, root, root, warnings)
-        except Exception as error:  # a grammar or document the walker cannot read is a warning
+        except Exception as error:  # health: allow BLE001 -- a grammar or document the walker cannot read is a warning, never an exception (lenient-oracle contract)
             warnings.append({"path": root or "(document)", "message": f"validation stopped early: {error}"})
         return warnings
 
@@ -94,7 +94,7 @@ class Grammar:
                         f"quota wall: {name} exhausted (scope {window.get('scope') or 'unknown'}) "
                         f"until {window.get('resets_at')}; same-route retries cannot succeed before then"),
                 })
-        except Exception as error:  # a capture the checker cannot read is a finding, not a failure
+        except Exception as error:  # health: allow BLE001 -- a capture the checker cannot read is a finding, not a failure (lenient-oracle contract)
             findings.append({"path": "(capture)", "message": f"capture check stopped early: {error}"})
         return findings
 
@@ -160,8 +160,8 @@ def _parse_instant(value: Any):
     try:
         if "T" not in text:
             parsed = datetime.date.fromisoformat(text)
-            return datetime.datetime(parsed.year, parsed.month, parsed.day, tzinfo=datetime.timezone.utc)
-        parsed_dt = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
-        return parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=datetime.timezone.utc)
-    except Exception:
+            return datetime.datetime(parsed.year, parsed.month, parsed.day, tzinfo=datetime.UTC)
+        parsed_dt = datetime.datetime.fromisoformat(text)
+        return parsed_dt if parsed_dt.tzinfo else parsed_dt.replace(tzinfo=datetime.UTC)
+    except Exception:  # health: allow BLE001 -- an unparseable instant is None by contract, never a raise
         return None

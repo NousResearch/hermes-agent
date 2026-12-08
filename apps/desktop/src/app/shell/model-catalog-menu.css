@@ -17,5 +17,8 @@
 [data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] > [data-slot='model-catalog-menu'] {
   flex: 1 1 auto;
   max-height: none;
-  min-height: 0;
+  /* The 150px floor the old cap always kept. Without it a tall footer and a short window let the
+     flex row squeeze the list to a couple of pixels; when the chrome and this floor exceed the
+     room, the menu scrolls instead. */
+  min-height: 150px;
 }

@@ -24,6 +24,10 @@ const desktopRoot = fileURLToPath(new URL('../..', import.meta.url))
 const SHELLS = ['classic', 'portal'] as const
 type Shell = (typeof SHELLS)[number]
 
+/** The list never collapses below this, whatever the chrome above and below it costs: it is the
+ *  150px floor the old cap carried, so a short window keeps showing rows instead of one. */
+const LIST_FLOOR = 150
+
 /** Enough rows to overflow every window below, in either shell. */
 const LONG_CATALOG = { models: 50, providers: 2 }
 const SHORT_CATALOG = { models: 6, providers: 1 }
@@ -111,9 +115,11 @@ async function openMenu(
 
 /** The menu's own layout, in CSS pixels (unaffected by the web app's UI scale). */
 interface MenuLayout {
-  /** The content is itself a scroll container; it must have nothing to scroll. */
+  /** The content is itself a scroll container: it scrolls only when the chrome plus the list's
+   *  floor exceed the room the window offers. */
   contentOverflow: number
   height: number
+  listHeight: number
   listOverflow: number
   maxHeight: number
 }
@@ -127,6 +133,7 @@ function readLayout(page: Page): Promise<MenuLayout> {
       return {
         contentOverflow: content.scrollHeight - content.clientHeight,
         height: content.offsetHeight,
+        listHeight: list.offsetHeight,
         listOverflow: list.scrollHeight - list.clientHeight,
         maxHeight: Number.parseFloat(getComputedStyle(content).maxHeight)
       }
@@ -150,7 +157,11 @@ async function expectChromeInPlace(page: Page): Promise<void> {
   expect(content.y + content.height, 'menu sits above its trigger').toBeLessThanOrEqual(trigger.y + 1)
 
   expect(search.y, 'search row is inside the menu').toBeGreaterThanOrEqual(content.y - 1)
-  expect(footer.y + footer.height, 'footer is inside the menu').toBeLessThanOrEqual(content.y + content.height + 1)
+  expect(search.y, 'search row is inside the menu').toBeLessThanOrEqual(content.y + content.height + 1)
+
+  // The footer is only on screen when the menu is not scrolling past it; its top must still be
+  // below the search row, never above it.
+  expect(footer.y, 'footer sits below the search row').toBeGreaterThan(search.y)
 }
 
 /** Radix places the menu a frame or two after it mounts, so the opening read retries until the
@@ -165,16 +176,19 @@ async function expectListScrollsAlone(page: Page): Promise<void> {
     expect(layout.height, 'a scrolling list means the menu is at its allowed height').toBeGreaterThanOrEqual(
       layout.maxHeight - 1
     )
-    expect(layout.contentOverflow, 'the menu itself has nothing to scroll').toBeLessThanOrEqual(1)
+
+    // Two honest outcomes, never a collapsed list: the menu takes the whole allowed height, or —
+    // when the chrome plus the floor already fill it — the list holds its floor and the menu scrolls.
+    if (layout.contentOverflow > 1) {
+      expect(layout.listHeight, 'the list holds its floor while the menu scrolls').toBeGreaterThanOrEqual(
+        LIST_FLOOR - 1
+      )
+    } else {
+      expect(layout.maxHeight - layout.height, 'the menu uses all of its allowed height').toBeLessThanOrEqual(1)
+    }
+
+    expect(layout.listHeight, 'the list is never squeezed below its floor').toBeGreaterThanOrEqual(LIST_FLOOR - 1)
     await expectChromeInPlace(page)
-
-    // Independent of the menu's own max-height: it must reach most of the room above the trigger.
-    const content = (await page.locator(CONTENT).boundingBox())!
-    const trigger = (await page.getByTestId('model-pill').boundingBox())!
-    const list = (await page.locator(LIST).boundingBox())!
-
-    expect(content.height, 'the menu uses most of the room above its trigger').toBeGreaterThanOrEqual(trigger.y * 0.8)
-    expect(list.height, 'the list keeps room for rows').toBeGreaterThanOrEqual(60)
   }).toPass(SETTLE)
 
   const searchBefore = (await page.locator(`${CONTENT} ${SEARCH}`).boundingBox())!

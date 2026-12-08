@@ -154,6 +154,8 @@ VERCEL_OIDC_TOKEN="$(vc project token)" hermes chat
 
 `container_disk` 保持未设置或使用共享默认值 `51200`；Vercel Sandbox 不支持自定义磁盘大小，设置后将导致诊断/后端创建失败。
 
+Vercel 沙箱的规格由 `container_cpu` 决定（每个 vCPU 2048 MB 内存），因此只有 `container_cpu` 为 `0` 时才使用 `container_memory`。当一个 Hermes 进程服务多个配置档（多配置档网关）时，每个配置档都需要自己的 `VERCEL_TOKEN`、`VERCEL_PROJECT_ID` 和 `VERCEL_TEAM_ID`，且不会使用 `VERCEL_OIDC_TOKEN`。详见 [Vercel Sandbox 后端](../configuration.md#vercel-sandbox-backend)。
+
 ### 容器资源
 
 为所有容器后端配置 CPU、内存、磁盘和持久化：

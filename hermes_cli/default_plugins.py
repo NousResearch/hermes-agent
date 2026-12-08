@@ -675,14 +675,19 @@ def spawn_install(home: Optional[Path] = None) -> bool:
     root = Path(dependency_home_root())
     if home is not None and fetch_policy(home) == "denied":
         return False
-    _state(root, "settled").unlink(missing_ok=True)  # unsettled until a pass installs it, so every boot re-checks
+    in_flight = _pass_in_flight(root)
+    if not in_flight:
+        # Unsettled until a pass installs it, so every boot re-checks. A running pass re-marks (or
+        # unsettles) the revision itself when it finishes; unlinking under it (a stale-cache refresh,
+        # :func:`refresh_in_background`) only made every start meanwhile wait on its lock.
+        _state(root, "settled").unlink(missing_ok=True)
     if _failed_recently(root, _BACKOFF):
         return False
     if home is not None:
         rerun = _state(root, "rerun")
         rerun.parent.mkdir(parents=True, exist_ok=True)
         rerun.touch()
-    if _pass_in_flight(root):
+    if in_flight:
         return False
     proc = _popen_detached(_child_argv())
     if reap is not None:

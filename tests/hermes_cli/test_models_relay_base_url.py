@@ -156,3 +156,27 @@ def test_a_failed_relay_probe_never_falls_back_to_the_vendor_host(monkeypatch, p
 
     # Degrades locally to the curated list, with no vendor egress at all.
     assert models.provider_model_ids("deepseek") == ["curated-local"]
+
+
+@pytest.mark.parametrize("relay_aware", [True, False])
+def test_a_profile_opts_its_catalog_source_into_a_configured_base_url(monkeypatch, relay_aware):
+    """``ProviderProfile.relay_aware_catalog`` is the public opt-in a provider plugin sets (a plan host such
+    as ``api.<plan>.<vendor>`` in ``model.base_url``): its own catalog source runs instead of core's relay
+    probe. Without it the URL stays a relay, and a non-api-key profile gets its curated list."""
+    import providers
+    from hermes_cli.config import atomic_config_write
+    from hermes_constants import get_hermes_home
+    from providers.base import ProviderProfile
+
+    calls = []
+    providers.list_providers()  # discovery first, so the registration below is not shadowed
+    monkeypatch.setitem(providers._REGISTRY, "zz-plan-host", ProviderProfile(
+        name="zz-plan-host", base_url="https://api.zz-plan.test", auth_type="oauth_external",
+        picker_catalog=lambda force: calls.append(force) or ["live-plan-model"],
+        static_models=("curated-model",), relay_aware_catalog=relay_aware))
+    atomic_config_write(get_hermes_home() / "config.yaml", {
+        "model": {"provider": "zz-plan-host", "base_url": "https://api.individual.zz-plan.test"}})
+
+    catalog = models.provider_model_ids("zz-plan-host", force_refresh=True)
+
+    assert (catalog, calls) == ((["live-plan-model"], [True]) if relay_aware else (["curated-model"], []))

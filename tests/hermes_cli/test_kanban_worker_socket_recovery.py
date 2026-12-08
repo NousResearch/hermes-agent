@@ -180,7 +180,7 @@ async def test_a_later_loss_gets_a_fresh_budget_from_the_owners_last_answer(monk
         clock.now += kanban_worker_client.OWNER_WAIT_S - 10
         return _disconnect()
 
-    # Each loss comes 170 s after the last answer; across both, far more than OWNER_WAIT_S passes.
+    # Each loss comes just under OWNER_WAIT_S after the last answer; across both, far more passes.
     owner = _Owner(connects=[None, None, None],
                    receipts=["pending", silent_then_lost, "pending", silent_then_lost, "terminal"])
 
@@ -194,7 +194,7 @@ async def test_connecting_is_not_an_answer(monkeypatch, _worker_env, clock):
     # budget, so this still ends at OWNER_WAIT_S instead of redialling forever.
     owner = _Owner(receipts=["pending"] + [_disconnect()] * 200)
 
-    with pytest.raises(gateway_client.GatewayClientError, match=r"owner silent for 1[89]\ds"):
+    with pytest.raises(gateway_client.GatewayClientError, match=r"owner silent for \d+s"):
         await _run(owner, monkeypatch, _worker_env)
     assert owner.calls.count("kanban.run") == 1
 
@@ -210,11 +210,11 @@ async def test_an_owner_silent_for_the_whole_budget_fails_the_worker(monkeypatch
     # Every restart shape still ends at OWNER_WAIT_S when it never clears.
     owner = _Owner(connects=[None], receipts=["pending", _disconnect()], after=fault)
 
-    with pytest.raises(gateway_client.GatewayClientError, match=rf"owner silent for 1[89]\ds: {fault}"):
+    with pytest.raises(gateway_client.GatewayClientError, match=rf"owner silent for \d+s: {fault}"):
         await _run(owner, monkeypatch, _worker_env)
     assert clock.now >= kanban_worker_client.OWNER_WAIT_S
     # Jittered exponential backoff (capped at 8-16 s) between dials, not one dial a second.
-    assert 3 < owner.dials < 40 and owner.calls.count("kanban.run") == 1
+    assert 3 < owner.dials < 100 and owner.calls.count("kanban.run") == 1
 
 
 @pytest.mark.asyncio

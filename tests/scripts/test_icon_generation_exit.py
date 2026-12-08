@@ -197,3 +197,31 @@ def test_rewrite_keeps_committed_bytes_when_only_the_encoding_differs(tmp_path, 
     with pytest.raises(SystemExit):
         module.main()
     assert (tmp_path / rel).read_bytes() == changed
+
+
+@pytest.mark.parametrize("fmt", ["ICO", "ICNS"])
+def test_rewrite_replaces_a_container_whose_smaller_frame_changed(tmp_path, monkeypatch, fmt):
+    monkeypatch.setitem(sys.modules, "resvg_py", ModuleType("resvg_py"))
+    script = Path(__file__).resolve().parents[2] / "scripts" / "generate_icons.py"
+    spec = importlib.util.spec_from_file_location("icon_frames_under_test", script)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    def encode(small_color):
+        large = Image.new("RGBA", (64, 64), (200, 10, 10, 255))
+        buf = io.BytesIO()
+        if fmt == "ICO":
+            small = Image.new("RGBA", (16, 16), small_color)
+            large.save(buf, "ICO", sizes=[(16, 16), (64, 64)], append_images=[small])
+        else:
+            # ICNS takes an appended image for the entry of the same pixel size (16@2x).
+            large.save(buf, "ICNS", append_images=[Image.new("RGBA", (32, 32), small_color)])
+        return buf.getvalue()
+
+    committed, changed = encode((200, 10, 10, 255)), encode((10, 200, 10, 255))
+    assert module.decoded_frames(committed)[-1] == module.decoded_frames(changed)[-1]
+    assert committed != changed
+    path = tmp_path / f"icon.{fmt.lower()}"
+    path.write_bytes(committed)
+    module.write_target(path, fmt.lower(), changed)
+    assert path.read_bytes() == changed

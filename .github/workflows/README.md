@@ -126,7 +126,8 @@ did not select it. In release mode a skipped required job **fails** the gate
   it is empty (a job-level `if:` cannot read `secrets`). This applies to
   `archive-inputs`, the `canary-release` R2 prune, and
   `termux-verify` → `r2-provisioned`. An unprovisioned fork or environment
-  stays green and does not go red.
+  stays green and does not go red. `purge-cdn` (CDN77, `CDN77_API_TOKEN` /
+  `CDN77_CDN_ID`) warns and exits 0 when unprovisioned, and cannot redden a run.
 - `ci-review-comment.yml` skips PRs from forks (it needs a write token).
 
 ### Events created by `GITHUB_TOKEN` do not start workflows

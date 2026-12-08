@@ -151,6 +151,10 @@ class EmptyConfigRead(dict):
     def copy(self) -> EmptyConfigRead:
         return EmptyConfigRead(super().copy(), empty=self._empty)
 
+    @classmethod
+    def carry(cls, source: Any, data: dict[str, Any]) -> dict[str, Any]:
+        return cls(data) if isinstance(source, cls) and source._empty else data
+
 
 def _lost_on_disk_paths(
     existing: dict[str, Any], proposed: dict[str, Any], prefix: tuple[str, ...] = (),

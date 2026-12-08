@@ -7,7 +7,7 @@ pymupdf stays the default for text PDFs; marker-pdf handles equations and
 scans liteparse misreads.
 
 Install into a side environment (never Hermes's own interpreter):
-    LP="$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.19.0')"
+    LP="$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.21.0')"
     "$LP" extract_liteparse.py document.pdf
 
 Usage:
@@ -15,6 +15,12 @@ Usage:
     "$LP" extract_liteparse.py document.pdf --pages 1-3
     "$LP" extract_liteparse.py document.pdf --max-pages 5
     "$LP" extract_liteparse.py document.pdf --ocr       # enable OCR (slower)
+    "$LP" extract_liteparse.py document.pdf --ocr --ocr-backend ocria-nano
+                                       # opt-in model, see references/ocr-extraction.md
+
+The OCR backend is always passed explicitly: once `lit models pull ocria-nano`
+has run, liteparse's own default silently switches to that separately
+licensed model, so the helper stays on Tesseract unless asked.
 """
 
 from __future__ import annotations
@@ -58,6 +64,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Enable liteparse OCR. Default is disabled so text PDFs stay fast.",
     )
     parser.add_argument(
+        "--ocr-backend",
+        choices=("tesseract", "ocria-nano"),
+        default="tesseract",
+        help=(
+            "OCR engine for --ocr. ocria-nano needs `lit models pull ocria-nano` "
+            "and is licensed separately (see references/ocr-extraction.md)."
+        ),
+    )
+    parser.add_argument(
         "--verbose",
         action="store_true",
         help="Show liteparse timing output on stderr.",
@@ -77,7 +92,7 @@ def main(argv: list[str] | None = None) -> int:
     except ImportError:
         print(
             "liteparse is not installed in this interpreter. Run the helper with: "
-            "LP=\"$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.19.0')\" "
+            "LP=\"$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.21.0')\" "
             "&& \"$LP\" extract_liteparse.py ...",
             file=sys.stderr,
         )
@@ -86,6 +101,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         parser = LiteParse(
             ocr_enabled=args.ocr,
+            ocr_backend=args.ocr_backend,
             target_pages=args.pages,
             max_pages=args.max_pages,
             output_format="markdown",

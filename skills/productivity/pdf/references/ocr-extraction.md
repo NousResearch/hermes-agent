@@ -8,7 +8,7 @@ For PPTX: see the `microsoft-office` skill (full create/read/edit support).
 For PDF manipulation (merge, split, forms, watermarks, creation): see the `pdf` skill.
 This skill covers **text extraction from PDFs and scanned documents**.
 
-> **Coming from a `read_file` EXTRACTION COVERAGE WARNING?** `read_file` auto-converts local PDFs but reads the text layer only; the warning footer lists the pages that yielded no text (scanned images). For a handful of pages, render + vision is fastest: `pdftoppm -jpeg -r 150 -f N -l N file.pdf $TMPDIR/page` then `vision_analyze` each image. For bulk OCR of many pages, use liteparse `--ocr` below (~31 MB, CPU), and marker-pdf only for equations or scans liteparse misreads.
+> **Coming from a `read_file` EXTRACTION COVERAGE WARNING?** `read_file` auto-converts local PDFs but reads the text layer only; the warning footer lists the pages that yielded no text (scanned images). For a handful of pages, render + vision is fastest: `pdftoppm -jpeg -r 150 -f N -l N file.pdf $TMPDIR/page` then `vision_analyze` each image. For bulk OCR of many pages, use liteparse `--ocr` below (~34 MB, CPU), and marker-pdf only for equations or scans liteparse misreads.
 
 ## Step 1: Remote URL Available?
 
@@ -25,7 +25,7 @@ Only use local extraction when: the file is local, web_extract fails, or you nee
 
 ## Step 2: Choose Local Extractor
 
-| Feature | pymupdf (~25MB) | liteparse (~31MB) | marker-pdf (~3-5GB) |
+| Feature | pymupdf (~25MB) | liteparse (~34MB) | marker-pdf (~3-5GB) |
 |---------|-----------------|----------------------|---------------------|
 | **Text-based PDF** | ✅ | ✅ | ✅ |
 | **Scanned PDF (OCR)** | ❌ | ✅ `--ocr` (built-in Tesseract, CPU) | ✅ (90+ languages) |
@@ -39,7 +39,7 @@ Only use local extraction when: the file is local, web_extract fails, or you nee
 | **Images → text (OCR)** | ❌ | ✅ optional OCR | ✅ |
 | **EPUB** | ✅ | ❌ | ✅ |
 | **Markdown output** | ✅ (via pymupdf4llm) | ✅ headings, tables, lists, images, and links; quality varies | ✅ (native, higher quality) |
-| **Install size** | ~25MB | ~31MB native wheel | ~3-5GB (PyTorch + models) |
+| **Install size** | ~25MB | ~34MB native wheel | ~3-5GB (PyTorch + models) |
 | **Speed** | Instant | ~0.03s/page text, ~1-4s/page OCR (CPU) | ~1-14s/page (CPU), ~0.2s/page (GPU) |
 
 **Decision**: Use pymupdf/pymupdf4llm as the safe default for text PDFs. Use `liteparse --ocr` for scanned PDFs (OCR without a 5 GB ML stack) or when pymupdf's tables/reading order come out scrambled. Prefer marker-pdf when equations, code blocks, difficult OCR, or complex layout fidelity matter most.
@@ -102,9 +102,9 @@ for page in doc:
 
 ---
 
-## liteparse (light OCR + Markdown, ~31 MB)
+## liteparse (light OCR + Markdown, ~34 MB)
 
-LiteParse 2.19.0 is a native wheel (pdfium + Tesseract built in, no system
+LiteParse 2.21.0 is a native wheel (pdfium + Tesseract built in, no system
 `tesseract` binary, no PyTorch). With `output_format="markdown"` it rebuilds
 headings, tables and lists; with `--ocr` it reads scanned/image-only pages on
 CPU (1-4 s per page; ~92% word match on a 150-dpi grayscale scan of a
@@ -117,7 +117,7 @@ Side environment (never `pip install` into Hermes's own interpreter):
 
 ```bash
 if command -v hermes >/dev/null 2>&1; then
-  LP="$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.19.0')"
+  LP="$(hermes pm environment pdf-liteparse --requirement 'liteparse==2.21.0')"
 else
   LP="$HOME/.cache/hermes-pdf-liteparse-venv/bin/python"
   "$LP" -c "import liteparse" 2>/dev/null || (
@@ -125,7 +125,7 @@ else
     mkdir -p "$HOME/.cache" && cd "$HOME/.cache" &&
       stage="$(mktemp -d hermes-pdf-liteparse-venv.XXXXXX)" &&
       python3 -m venv "$stage" &&
-      "$stage/bin/python" -m pip install -q --disable-pip-version-check 'liteparse==2.19.0' &&
+      "$stage/bin/python" -m pip install -q --disable-pip-version-check 'liteparse==2.21.0' &&
       "$stage/bin/python" -c "import liteparse" &&
       rm -rf hermes-pdf-liteparse-venv && mv "$stage" hermes-pdf-liteparse-venv ||
       rm -rf "$stage"
@@ -147,6 +147,34 @@ Keep `--ocr` off for text PDFs (it only adds time). Without `--ocr`, a scan
 makes the helper exit 1 with `liteparse returned no text (image-only pages?
 rerun with --ocr)`: rerun with `--ocr`. If `liteparse` is missing the helper
 exits 1 and prints the install line above.
+
+### Opt-in: OCRia-nano-1 backend (better scans, separate license)
+
+LiteParse 2.21+ can run OCRia-nano-1, LlamaIndex's 8.1M-parameter CPU OCR +
+table/layout model (ONNX, ~58 MB with ONNX Runtime). On a blurred, slightly
+rotated 250-dpi scan with a paragraph and a 4-row table it returned the
+paragraph in reading order and an exact Markdown table in 0.6 s, where
+Tesseract interleaved the lines and merged table cells (3.9 s).
+
+**License: ask the user before pulling it.** The weights are not Apache like
+LiteParse: free for research, personal use, and commercial use by
+organizations under $2M annual revenue; above that (or inside a
+document-parsing/OCR product) a commercial license from LlamaIndex is needed
+(model card: https://huggingface.co/llamaindex/OCRia-nano-1). Never pull it on
+your own initiative.
+
+```bash
+LIT="$(dirname "$LP")/lit"
+"$LIT" models pull ocria-nano      # once; sha256-verified, LITEPARSE_MODEL_DIR moves it
+"$LP" scripts/extract_liteparse.py scan.pdf --ocr --ocr-backend ocria-nano
+"$LIT" models rm ocria-nano        # uninstall
+```
+
+The helper passes `--ocr-backend tesseract` unless told otherwise, because a
+pulled model otherwise becomes liteparse's default for every caller. Without
+the models, `--ocr-backend ocria-nano` exits 1 with `ocria-nano models not
+found ... lit models pull ocria-nano`. `--ocr-language` does not apply to
+OCRia (it routes each line to a Latin/CJK/RTL/world-script recognizer itself).
 
 ---
 
@@ -251,7 +279,7 @@ No extra dependencies needed — pymupdf covers split, merge, search, and text e
 
 - `web_extract` is always first choice for URLs
 - pymupdf/pymupdf4llm is the safe default — instant, no models, works everywhere, and gives better markdown for text PDFs
-- LiteParse 2.19.0 is the light OCR path (~31 MB, CPU, no system Tesseract); keep `--ocr` off for text PDFs
+- LiteParse 2.21.0 is the light OCR path (~34 MB, CPU, no system Tesseract); keep `--ocr` off for text PDFs
 - marker-pdf is for OCR, scanned docs, equations, complex layouts — install only when needed
 - Helper scripts accept `--help` for full usage
 - marker-pdf downloads ~2.5GB of models to `~/.cache/huggingface/` on first use

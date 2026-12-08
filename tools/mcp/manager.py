@@ -786,8 +786,9 @@ def is_mcp_tool_parallel_safe(tool_name: str) -> bool:
 
 def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runtime: bool = True) -> list[dict]:
     """Per-server status dicts for banner/TUI: name, transport, tools, connected, disabled,
-    status (connected / disabled / connecting / failed / lazy / configured) and error for failed.
-    Reads cached runtime state only; never connects.
+    status (connected / disabled / connecting / failed / lazy / configured) and error for failed,
+    or for configured when the MCP SDK could not be imported. Reads cached runtime state only;
+    never connects.
 
     ``lazy`` is a registered-but-not-spawned server (``lazy: true``, tools from the schema
     cache): its tools are callable and the process starts on first use. Reporting it as
@@ -811,6 +812,9 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
                       if include_runtime and _key_visible_in_scope(k, current_scope)
                       and k in _store.lazy_configs}
 
+    # A server discovery never tried to connect is "configured"; when the SDK failed to import that
+    # is the whole story, so it rides along as the error instead of reading as "not started yet".
+    sdk_missing = _conn.mcp_sdk_unavailable_reason() if include_runtime else None
     result: list[dict] = []
     for name, cfg in configured.items():
         enabled = mcp_server_enabled(cfg)
@@ -832,6 +836,8 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
             entry["error"] = connect_errors[name]
         elif status == "lazy":
             entry["tools"] = lazy_tools[name]
+        elif status == "configured" and sdk_missing:
+            entry["error"] = sdk_missing
         entry["needs_auth"] = bool(server is not None and not live and server._auth_park is not None)
         result.append(entry)
     return result

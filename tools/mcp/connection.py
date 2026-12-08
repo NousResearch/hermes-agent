@@ -9,6 +9,7 @@ import importlib.util
 import json
 import logging
 import os
+import sys
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -1488,7 +1489,13 @@ def _ensure_mcp_sdk() -> bool:
             session_mod = _import_with_deadlock_retry("mcp.client.session")
             types_mod = _import_with_deadlock_retry("mcp.types")
         except ModuleNotFoundError as exc:
-            _MCP_SDK_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+            message = f"{type(exc).__name__}: {exc}"
+            if message != _MCP_SDK_IMPORT_ERROR:
+                # Without this line a broken SDK install leaves every configured server "configured"
+                # with nothing in the logs: discovery returns before any connect is attempted.
+                logger.warning("MCP SDK import failed (%s) in %s -- no MCP server can connect", message,
+                               sys.executable)
+            _MCP_SDK_IMPORT_ERROR = message
             if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
                 _MCP_AVAILABLE = False
                 _MCP_SDK_IMPORT_ATTEMPTED = True
@@ -1519,6 +1526,15 @@ def _ensure_mcp_sdk() -> bool:
         _MCP_SDK_IMPORT_ERROR = None
         _MCP_SDK_IMPORT_ATTEMPTED = True
         return True
+
+
+def mcp_sdk_unavailable_reason() -> Optional[str]:
+    """Why no MCP server can connect in this Python, from what an import attempt already learned
+    (never imports); None when the SDK loaded or nothing has failed yet."""
+    if _MCP_AVAILABLE and _MCP_SDK_IMPORT_ERROR is None:
+        return None
+    detail = _MCP_SDK_IMPORT_ERROR or "the mcp package is not installed"
+    return f"the MCP SDK cannot be imported by {sys.executable}: {detail}"
 
 
 def sdk_httpx():

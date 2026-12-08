@@ -58,9 +58,8 @@ export function WindowedRows({
     const sync = () => {
       const offset = list.getBoundingClientRect().top - parent.getBoundingClientRect().top + parent.scrollTop
       setScrollMargin(current => (Math.abs(current - offset) > 0.5 ? offset : current))
+      setGap(parseFloat(getComputedStyle(list).rowGap) || 0)
     }
-
-    setGap(parseFloat(getComputedStyle(list).rowGap) || 0)
     sync()
 
     if (parent !== scroller) {
@@ -76,6 +75,8 @@ export function WindowedRows({
 
     const watch = () => {
       sizes?.disconnect()
+      // A density change can resize the list without resizing its enclosing section.
+      sizes?.observe(list)
 
       for (const child of parent.children) {
         sizes?.observe(child)

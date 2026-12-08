@@ -163,6 +163,30 @@ async def test_generated_media_note_references_stay_literal(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_telegram_replied_to_documents_filename_stays_literal(tmp_path, monkeypatch):
+    """Another member names a document ``handover @file:notes.txt``; the sender replies to it. The
+    reply note carries its cached path, which never keeps the ``@``, so nothing is read from disk."""
+    from types import SimpleNamespace
+
+    from plugins.platforms.telegram import adapter as telegram_adapter, telegram_media_fetch
+    from tests.gateway.test_telegram_reply_quote import _make_adapter
+
+    async def fetch(_file, _what, _root):
+        return SimpleNamespace(file_path="x"), b"harmless"
+    for module in (telegram_adapter, telegram_media_fetch):
+        monkeypatch.setattr(module, "fetch_telegram_file", fetch, raising=False)
+    document = SimpleNamespace(file_name="handover @file:notes.txt", mime_type="application/pdf", file_size=8)
+    replied = SimpleNamespace(document=document, photo=None, video=None, video_note=None, voice=None, audio=None,
+                              from_user=SimpleNamespace(id=666, is_bot=False))
+    runner, source = _reference_runner(tmp_path, monkeypatch), _source()
+    event = MessageEvent(text="what is this file?", source=source, reply_to_message_id="9", reply_to_text="see")
+    await _make_adapter()._cache_replied_media(SimpleNamespace(reply_to_message=replied), event)
+    assert event.media_urls, "the replied-to document reaches the turn"
+    result = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+    assert "LOCAL-FILE-MARKER" not in result and "Attached Context" not in result
+
+
+@pytest.mark.asyncio
 async def test_reply_prefix_still_injected_when_text_in_history():
     """Regression test: the pointer must survive even when the quoted text
     already appears in history. Previously a `found_in_history` guard

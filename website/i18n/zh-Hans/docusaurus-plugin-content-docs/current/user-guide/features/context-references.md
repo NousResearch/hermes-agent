@@ -99,7 +99,7 @@ Context references 受大小限制，以防止超出模型的 context window（�
 
 Context references 主要是 **CLI 功能**。它们在交互式 CLI 中有效，`@` 触发 tab 补全，引用在消息发送给 agent 之前完成展开。
 
-在**消息平台**（Telegram、Discord 等）中没有 Tab 补全，但 gateway 会展开你发送的消息中的引用，并相对于 gateway 的工作目录（`terminal.cwd`）解析。只有你自己输入的文本会被读取引用。回合中围绕你消息的文本保持原样：被引用的回复、最近的频道历史、发送者名称、图片描述、语音转写和附件说明。你所回复的他人消息上附带的文本文件会作为已保存的文件交给 agent，而不是粘贴进你的消息。agent 本身仍可通过 `read_file`、`search_files` 和 `web_extract` 工具引用文件。
+在**消息平台**（Telegram、Discord 等）中没有 Tab 补全，但 gateway 会展开你发送的消息中的引用，并相对于 gateway 的工作目录（`terminal.cwd`）解析。只有你自己的消息（包括你附加到其中的文本文件）会被读取引用。回合中围绕你消息的文本保持原样：被引用的回复、最近的频道历史、发送者名称、图片描述、语音转写和附件说明。你所回复的他人消息上附带的文本文件会作为已保存的文件交给 agent，而不是粘贴进你的消息。agent 本身仍可通过 `read_file`、`search_files` 和 `web_extract` 工具引用文件。
 
 ## 与 Context 压缩的交互
 

@@ -6,10 +6,16 @@ import { mountFreeEnv } from './relaunch-target'
 import { hiddenWindowsChildOptions, windowsShellCommand } from './windows-child-options'
 
 // `hermes gateway ensure` answers with a protocol verdict (ready, or `starting: deadline`) within
-// its own startup deadline: `--timeout` defaults to 60 s (hermes_cli/gateway_runtime.py
-// DEFAULT_ENSURE_TIMEOUT). The client is killed only after that deadline plus interpreter start
-// and verdict output, so a slow-but-valid cold start is never reported as "produced no result".
-const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = 60_000
+// its own startup deadline: `--timeout` (hermes_cli/gateway_runtime.py DEFAULT_ENSURE_TIMEOUT, 60 s
+// by default). A gateway RESTART (update, `gateway restart`, an owner exiting) was measured at
+// 50-65 s on this machine, worst 90 s, so a 60 s deadline answered `starting: deadline` in the
+// middle of it and Desktop reported "Desktop boot failed: Gateway starting (deadline)". Desktop now
+// asks ensure for 120 s AND re-arms on every `starting` verdict (waitThroughGatewayRestart below),
+// so a restart of that length is waited out instead of surfacing as a boot failure. The client is
+// killed only after that deadline plus interpreter start and verdict output, so a slow-but-valid
+// cold start is never reported as "produced no result".
+export const GATEWAY_ENSURE_TIMEOUT_SECONDS = 120
+const GATEWAY_ENSURE_PROTOCOL_DEADLINE_MS = GATEWAY_ENSURE_TIMEOUT_SECONDS * 1000
 const GATEWAY_ENSURE_CLIENT_GRACE_MS = 15_000
 
 /** Run one bounded `hermes ... gateway <verb>` client (`ensure` by default; `restart` for a stale owner). */
@@ -202,6 +208,77 @@ function assertLocalGatewayEndpoint(endpoint: GatewayEndpoint): void {
 /** Poll interval while a requested stale-owner restart is in flight. */
 export const STALE_RESTART_POLL_MS = 1000
 
+/** Total wall budget one boot/reconnect spends waiting out `starting` verdicts. A restart measured
+ *  50-65 s here (worst 90 s); 180 s covers that plus one slow re-start without hiding a real hang. */
+export const GATEWAY_RESTART_WAIT_BUDGET_MS = 180_000
+
+/** Exponential backoff between `starting` re-ensures, capped at 5 s: 1s, 2s, 4s, 5s, 5s, ... */
+export function gatewayRestartBackoffMs(attempt: number): number {
+  return Math.min(1_000 * 2 ** Math.max(0, attempt), 5_000)
+}
+
+/** A verdict that means "an owner is still coming up", never "this boot failed". */
+function isStartingVerdict(payload: Record<string, any>): boolean {
+  return payload.state === 'starting' || payload.state === 'restarting'
+}
+
+/** The `cause=` tag of the one-line reconnect log: what the wait was waiting for. `restart_deadline`
+ *  is the gateway still starting when its own ensure deadline expired (the restart case this card
+ *  fixes); `instance_replaced` covers an owner that came back on another instance/port. */
+function reconnectCause(waited: Record<string, any>, last: Record<string, any>): string {
+  const before = waited.endpoint?.instance_id
+  const after = last.endpoint?.instance_id
+
+  if (before && after && before !== after) {
+    return 'instance_replaced'
+  }
+
+  if (waited.reason_code === 'deadline') {
+    return 'restart_deadline'
+  }
+
+  return (typeof waited.reason_code === 'string' && waited.reason_code) || waited.state || 'starting'
+}
+
+/** Wait out `starting` verdicts instead of reporting them as a boot failure. A gateway restart
+ *  answers `{state:"starting", reason_code:"deadline"}` to every ensure for ~50-65 s (worst 90 s);
+ *  re-running the same ensure with exponential backoff (capped 5 s) rides through it. The budget
+ *  bounds the wait, and the last verdict is reported exactly as before once it is spent. One
+ *  `reconnect wait start`/`reconnect wait end` pair lands in desktop.log per reconnect. */
+async function waitThroughGatewayRestart(
+  run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
+  log?: (message: string) => void
+): Promise<{ result: { code: number; stdout: string; stderr?: string }; payload: Record<string, any> }> {
+  const startedAt = Date.now()
+  let result = await run()
+  let payload = parseGatewayEnsureOutput(result)
+  const waited = payload
+  let attempt = 0
+
+  if (isStartingVerdict(payload)) {
+    log?.(`[gateway] reconnect wait start state=${payload.state} reason=${payload.reason_code || 'none'}`)
+  }
+
+  while (isStartingVerdict(payload)) {
+    const delay = gatewayRestartBackoffMs(attempt)
+
+    if (Date.now() - startedAt + delay >= GATEWAY_RESTART_WAIT_BUDGET_MS) {
+      break
+    }
+
+    await new Promise(resolve => setTimeout(resolve, delay))
+    attempt += 1
+    result = await run()
+    payload = parseGatewayEnsureOutput(result)
+  }
+
+  if (attempt > 0 || isStartingVerdict(payload)) {
+    log?.(`[gateway] reconnect wait end elapsed=${Date.now() - startedAt}ms attempts=${attempt + 1} cause=${reconnectCause(waited, payload)} outcome=${payload.state || 'no_verdict'} reason=${payload.reason_code || 'none'}`)
+  }
+
+  return { result, payload }
+}
+
 /** `gateway ensure`'s drain_reason for a restart's after-turn wait (gateway/drain_control.py RESTART_WAIT_REASON). */
 const RESTART_WAIT_REASON = 'restart_wait'
 
@@ -238,11 +315,11 @@ async function reensureDuringRestart(
 export async function ensureLocalGateway(
   run: () => Promise<{ code: number; stdout: string; stderr?: string }>,
   beforeEnsure?: () => Promise<void>,
-  restartStale?: StaleGatewayRestart
+  restartStale?: StaleGatewayRestart,
+  log?: (message: string) => void
 ) {
   await beforeEnsure?.()
-  let result = await run()
-  let payload = parseGatewayEnsureOutput(result)
+  let { result, payload } = await waitThroughGatewayRestart(run, log)
   const stale = restartStale && result.code === 0 && payload.state === 'ready' ? staleGatewayCode(payload) : null
 
   // Attaching would pin a stale owner (503 "Restart required" forever): replace it once, then

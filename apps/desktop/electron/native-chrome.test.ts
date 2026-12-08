@@ -46,7 +46,7 @@ describe('nativeChromeGeometry (HADESK-303)', () => {
 
   it('reports the DOM cluster in CSS px on Windows, Linux and WSLg at every zoom', () => {
     for (const platform of ['windows', 'linux', 'wslg'] as const) {
-      // The renderer paints the same 138 × 34 cluster at all zooms; no physical conversion.
+      // The renderer paints the same 138px cluster inside its 6px inset at all zooms; no physical conversion.
       for (const zoomFactor of [0.8, 1, 1.25]) {
         expect(nativeChromeGeometry({ platform, zoomFactor })).toEqual({
           end: OVERLAY_FALLBACK_WIDTH,

@@ -1,7 +1,8 @@
 import type { BrowserWindow } from 'electron'
 
-/** Self-drawn caption cluster width in CSS px: 3 × 46px (`WindowControls`). */
-export const OVERLAY_FALLBACK_WIDTH = 138
+/** Trailing reservation in CSS px: the 138px self-drawn cluster (`WindowControls`) plus the
+ *  portal card's 6px inset it sits inside. */
+export const OVERLAY_FALLBACK_WIDTH = 144
 
 export function isHexColor(value: unknown): value is string {
   return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value)

@@ -37,6 +37,18 @@ describe('full-height right sheets under the window-controls bar', () => {
     )
   })
 
+  it('desktop: pads to the 54px cluster bottom (6px card inset + 48px chat bar)', () => {
+    expect(floating).toMatch(
+      /@media \(min-width: 640px\)[\s\S]*?\[data-sheet-side='right'\]:not\(\.agent-sheet\)\s*\{\s*padding-block-start:\s*calc\(var\(--portal-workspace-inset-top\) \+ var\(--portal-chat-bar-height\)\);/
+    )
+  })
+
+  it('desktop: drops the direct-child × to 54px + 14px = 68px', () => {
+    expect(floating).toMatch(
+      /@media \(min-width: 640px\)[\s\S]*?\[data-sheet-side='right'\]:not\(\.agent-sheet\)\s*>\s*:is\(\.sheet-close-button,\s*\[data-slot='sheet-close'\]\)\s*\{\s*top:\s*calc\(var\(--portal-workspace-inset-top\) \+ var\(--portal-chat-bar-height\) \+ 0\.875rem\);/
+    )
+  })
+
   it('keeps the Radix right panels full height in both content paths', () => {
     const sheet = read('components/ui/sheet.tsx')
 
@@ -65,6 +77,12 @@ describe('agent sheet math', () => {
       /@media \(max-width: 639\.98px\)[\s\S]*?\[data-window-controls-end\]\s+\.agent-sheet\s*\{\s*padding-block-start:\s*calc\(2\.125rem \+ 1rem\);/
     )
   })
+
+  it('desktop: 5px inset + 65px padding puts the × at 70px, 16px below the 54px cluster', () => {
+    expect(css).toMatch(
+      /@media \(min-width: 640px\)[\s\S]*?\[data-window-controls-end\]\s+\.agent-sheet\s*\{\s*padding-block-start:\s*calc\(var\(--portal-workspace-inset-top\) \+ var\(--portal-chat-bar-height\) \+ 0\.6875rem\);/
+    )
+  })
 })
 
 describe('right narrow sheet', () => {
@@ -74,10 +92,33 @@ describe('right narrow sheet', () => {
     )
   })
 
+  it('desktop: pads the right pane sheet to the 54px cluster bottom', () => {
+    expect(stripComments(read('app/redesign/portal-shell.css'))).toMatch(
+      /@media \(min-width: 640px\)[\s\S]*?\[data-window-controls-end\]\s+\[data-narrow-overlay-side='right'\]\s*\{\s*padding-block-start:\s*calc\(var\(--portal-workspace-inset-top\) \+ var\(--portal-chat-bar-height\)\);/
+    )
+  })
+
   it('keeps the overlay full height in the renderer markup', () => {
     const component = read('components/pane-shell/tree/renderer/narrow-overlays.tsx')
 
     expect(component).toContain("'absolute inset-y-0 z-40 flex flex-col overflow-hidden")
+  })
+})
+
+describe('portal desktop caption symmetry', () => {
+  const shell = stripComments(read('app/redesign/portal-shell.css'))
+
+  it('seats the cluster inside the card top/end insets at the 48px header row', () => {
+    const rule = shell.match(
+      /:root\[data-shell='portal'\]\[data-window-controls-end\]\s+\[data-window-controls\]\s*\{([^}]*)\}/
+    )?.[1]
+
+    expect(rule).toBeDefined()
+    expect(rule).toContain('top: var(--portal-workspace-inset-top);')
+    expect(rule).toContain('right: var(--portal-workspace-inset-end);')
+    expect(rule).toContain('height: var(--portal-chat-bar-height);')
+    // 6px + 48 / 2 = 30px, the same centreline as [sidebar icon] [v].
+    expect(rule).toContain('border-start-end-radius: calc(var(--portal-radius-frame) - 1px);')
   })
 })
 

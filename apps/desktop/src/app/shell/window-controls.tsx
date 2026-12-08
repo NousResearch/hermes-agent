@@ -54,7 +54,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
         onPointerDown={stopTitlebarDrag}
         type="button"
       >
-        <Codicon name="chrome-minimize" size={10} />
+        <Codicon name="chrome-minimize" size={12} />
       </button>
       <button
         aria-label={isMaximized ? 'Restore window' : 'Maximize window'}
@@ -63,7 +63,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
         onPointerDown={stopTitlebarDrag}
         type="button"
       >
-        <Codicon name={isMaximized ? 'chrome-restore' : 'chrome-maximize'} size={10} />
+        <Codicon name={isMaximized ? 'chrome-restore' : 'chrome-maximize'} size={12} />
       </button>
       <button
         aria-label="Close window"
@@ -75,7 +75,7 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
         onPointerDown={stopTitlebarDrag}
         type="button"
       >
-        <Codicon name="chrome-close" size={10} />
+        <Codicon name="chrome-close" size={12} />
       </button>
     </div>
   )

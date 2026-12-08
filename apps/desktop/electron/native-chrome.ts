@@ -6,8 +6,9 @@
  * renderer consumes these CSS px guards via root CSS variables (`--window-native-start`,
  * `--window-native-top`, `--window-controls-right`).
  *
- * Windows, Linux and WSLg paint their caption cluster inside the renderer DOM, so its geometry is
- * already CSS px and scales with zoom like every other surface: 138 × 34 (3 × 46px buttons).
+ * Windows, Linux and WSLg paint their 138px caption cluster (3 × 46px) inside the renderer DOM,
+ * so its geometry is already CSS px and scales with zoom like every other surface. The trailing
+ * reservation adds the portal card's 6px inset (144px total).
  */
 
 import { OVERLAY_FALLBACK_WIDTH } from './titlebar-overlay-width'
@@ -36,7 +37,7 @@ export interface NativeChromeInput {
   buttonPosition?: { x: number; y: number } | null
   /** Active Chromium webContents zoom factor (1.0 = 100%). */
   zoomFactor?: number
-  /** Caption cluster width in CSS px when the live WCO rect is unavailable. */
+  /** Trailing caption reservation in CSS px when the live WCO rect is unavailable. */
   overlayFallbackWidth?: number
 }
 

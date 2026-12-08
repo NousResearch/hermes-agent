@@ -101,7 +101,7 @@ export function titlebarControlsYNudge({
 
 /** Whether the band's trailing cluster runs to the window's end: no caption buttons hold that
  *  corner (macOS keeps its lights at the start; the browser has none; Windows/Linux/WSLg reserve
- *  the renderer-drawn cluster's 138px). */
+ *  the renderer-drawn cluster's 144px reservation). */
 export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeOverlayWidth <= 0
 
 /** Right-cluster inset — WCO width when present; macOS fullscreen matches left edge inset. */

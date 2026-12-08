@@ -14,6 +14,26 @@ serving what it has.
 
 Then ask for it in chat ("check this /models item against the grammar") or call the tool directly.
 
+## Easy Hermes integration and future-forward model-generation updates
+
+This is a drop-in Hermes plugin for validating OpenAI-compatible `/models` metadata: copy the
+directory, enable it, and the `models_metadata` tool appears — no core patch, no provider SDK,
+and no change to how Hermes fetches or resolves models. It works on any listing item or facts
+document handed to it, checks only the `describedby` extension (a vendor's native `id`,
+`object` and `owned_by` members stay the vendor's own), and returns warnings instead of
+raising, so validation can sit in front of model selection, pricing or routing without ever
+blocking a request.
+
+New model generations are a data update, not a code change. A new generation arrives as facts
+documents at the model, provider and account layers, reached through the same Arazzo workflows;
+while those facts use paths the shipped grammar already knows, this plugin validates them as
+they are. When the upstream schemas or Arazzo sources add paths, regenerate
+`grammar.v0.paths.tsv` with `scripts/grammar.sh` in the models-metadata repository and copy the
+refreshed plugin files over — the oracle walks the generated table, so generation updates never
+need oracle rewrites. The `describedby` descriptor's sha256 digest and size pin which exact
+Arazzo document a listing points at, so each generation update is explicit and verifiable
+rather than ambient drift.
+
 ## What it checks
 
 - `action=validate_facts`: one facts document (JSON or a path to it), every section it carries.

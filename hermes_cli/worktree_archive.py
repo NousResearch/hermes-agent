@@ -29,7 +29,9 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
+
+from hermes_cli.update_custody import file_backed_input
 
 logger = logging.getLogger(__name__)
 
@@ -99,8 +101,10 @@ def _raw_attrs(args, cwd, env, empty_tree: str, **kw) -> str:
 
 
 def _run_bytes(args, cwd, env, data: bytes, timeout: float = 300) -> bytes:
-    result = subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True, input=data,
-                            timeout=timeout, check=False)
+    stdin_kwargs: dict[str, Any] = {"input": data}
+    with file_backed_input(stdin_kwargs):
+        result = subprocess.run(["git", *args], cwd=str(cwd), env=env, capture_output=True,
+                                stdin=stdin_kwargs["stdin"], timeout=timeout, check=False)
     if result.returncode != 0:
         raise ArchiveError(f"git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()[-300:]}")
     return result.stdout

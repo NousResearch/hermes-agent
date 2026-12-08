@@ -46,6 +46,7 @@ import logging
 import os
 import subprocess
 import sys
+import tempfile
 from collections.abc import Sequence
 import itertools
 
@@ -328,6 +329,37 @@ _GIT_LOCATION_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FI
                      "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE")
 
 
+@contextlib.contextmanager
+def file_backed_input(kwargs: dict):
+    """Replace a complete ``subprocess.run(input=...)`` body with seekable file-backed stdin.
+
+    A child that answers before consuming all input can fill its stdout pipe while the parent fills
+    stdin. CPython's macOS ``communicate`` may then block in ``write(2)`` before it can drain stdout,
+    so even its timeout never runs. A regular file has no bounded producer pipe and keeps the same
+    completed-input contract for the child. The file is closed (and removed) immediately afterward.
+    """
+    missing = object()
+    data = kwargs.pop("input", missing)
+    if data is missing or data is None:
+        yield
+        return
+    if kwargs.get("stdin") is not None:
+        raise ValueError("stdin and input arguments may not both be used.")
+    text_mode = bool(kwargs.get("text") or kwargs.get("universal_newlines") or
+                     kwargs.get("encoding") is not None or kwargs.get("errors") is not None)
+    if text_mode:
+        if not isinstance(data, str):
+            raise TypeError("write() argument must be str, not bytes")
+        data = data.encode(kwargs.get("encoding") or "utf-8", kwargs.get("errors") or "strict")
+    elif isinstance(data, str):
+        raise TypeError("memoryview: a bytes-like object is required, not 'str'")
+    with tempfile.TemporaryFile() as stream:
+        stream.write(data)
+        stream.seek(0)
+        kwargs["stdin"] = stream
+        yield
+
+
 def run_git(git_cmd: Sequence[str], args: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
     """THE updater git runner: custody config in argv, the lock fd only into local mutators,
     Windows job binding inside an update. ``kwargs`` are ``subprocess.run``'s."""
@@ -341,12 +373,13 @@ def run_git(git_cmd: Sequence[str], args: Sequence[str], **kwargs) -> subprocess
     mutator = is_local_mutator(argv[1:])
     if mutator:
         _prefetch_for_move(list(git_cmd), list(args), kwargs)
-    if sys.platform != "win32" and _held() is not None and "preexec_fn" not in kwargs \
-            and _death_signal_preexec() is None:
-        # No parent-death signal (macOS): the tree runner owns git AND the helpers it starts. A
-        # local mutator holds the lock fd and finishes its write if the owner dies, as on Linux.
-        return _run_owner_watched(argv, _custody_kwargs(mutator, kwargs), watch_owner=not mutator)
-    return run(argv, inherit_lock=mutator, **kwargs)
+    with file_backed_input(kwargs):
+        if sys.platform != "win32" and _held() is not None and "preexec_fn" not in kwargs \
+                and _death_signal_preexec() is None:
+            # No parent-death signal (macOS): the tree runner owns git AND the helpers it starts. A
+            # local mutator holds the lock fd and finishes its write if the owner dies, as on Linux.
+            return _run_owner_watched(argv, _custody_kwargs(mutator, kwargs), watch_owner=not mutator)
+        return run(argv, inherit_lock=mutator, **kwargs)
 
 
 # git without the lock fd (a fetch's network half must not hold it, m3) dies with its owner: on

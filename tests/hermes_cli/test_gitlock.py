@@ -60,6 +60,23 @@ def _touch(path: Path, age_seconds: float) -> None:
     os.utime(path, (old, old))
 
 
+@pytest.mark.platforms("macos")
+def test_parent_batch_probe_does_not_deadlock_when_both_pipes_fill(repo: Path, tmp_path: Path) -> None:
+    """A large candidate batch and an early large commit must never fill both stdio pipes."""
+    from hermes_cli import gitlock
+
+    message = tmp_path / "message.txt"
+    message.write_bytes(b"large commit body\n" + b"x" * (256 * 1024))
+    subprocess.run(
+        ["git", "-c", "maintenance.auto=false", "-c", "gc.auto=0", "commit", "--amend", "-q",
+         "-F", str(message)], cwd=repo, check=True,
+    )
+    commit = subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True,
+                            text=True, encoding="utf-8").stdout.strip()
+
+    assert gitlock._batch_missing_parents(repo, [commit] * 401) == set()
+
+
 @pytest.fixture
 def no_git_running(monkeypatch: pytest.MonkeyPatch) -> None:
     """Pin the process guard: pretend no git process is running.

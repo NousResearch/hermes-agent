@@ -9,7 +9,10 @@ import { $setupReadyTick } from '@/store/live-sync'
 import { dismissNotification, notify } from '@/store/notifications'
 import { $desktopOnboarding, isLocalRuntimeUnavailable, settleLocalRuntimeNotice } from '@/store/onboarding'
 import { $currentModel } from '@/store/session'
-import { setMessagingGatewayPlatformsEnabled } from '@/store/sidebar-messaging'
+import {
+  hasMessagingGatewayPlatform,
+  setMessagingGatewayPlatformsEnabled
+} from '@/store/sidebar-messaging'
 import type { StatusResponse } from '@/types/hermes'
 
 // Statusbar health is ambient chrome, not live data — nothing the user acts on
@@ -183,7 +186,7 @@ export function useStatusSnapshot(
           // usually-unchanged snapshot, and a fresh object for the same content
           // re-renders every consumer for nothing.
           setStatusSnapshot(previous => (JSON.stringify(previous) === JSON.stringify(next) ? previous : next))
-          setMessagingGatewayPlatformsEnabled(Object.keys(next.gateway_platforms ?? {}).length > 0)
+          setMessagingGatewayPlatformsEnabled(hasMessagingGatewayPlatform(next.gateway_platforms))
           const warning: boolean = Boolean(statusResult.value.shared_profile_warning)
 
           // Keep dismissal until the conflict clears. A new overlap can warn again.

@@ -35,6 +35,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { AlertTriangle, ExternalLink, RefreshCw, Save } from '@/lib/icons'
 import { platformStatusTone } from '@/lib/platform-status'
+import { messagingSessionSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import { cn } from '@/lib/utils'
 import { confirmInScope } from '@/store/confirm'
@@ -346,7 +347,9 @@ export function MessagingView({ embedded = false, setStatusbarItemGroup: _setSta
         if (scopeRef.current === scopeProfile) {
           setPlatforms(result.platforms)
           setAvailable(result.available ?? [])
-          setMessagingConfiguredPlatformsEnabled(result.platforms.some(platform => platform.enabled))
+          setMessagingConfiguredPlatformsEnabled(
+            result.platforms.some(platform => platform.enabled && messagingSessionSource(platform.id) !== null)
+          )
         }
       } catch (err) {
         if (!silent) {

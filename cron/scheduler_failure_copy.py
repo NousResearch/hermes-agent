@@ -244,6 +244,27 @@ _FIXED_DIAGNOSTIC = re.compile(
     r"destination \(intranet monitors need security\.allow_private_urls: true\)")
 
 
+def _vetted_detail(text: str) -> str:
+    """The part of a runner failure known to carry no captured output, or ``""``."""
+    path = _PATH_DIAGNOSTIC.match(text)
+    if path and len(path.group(2)) <= 200:
+        return f"{path.group(1)}: {path.group(2)}"
+    return text if _FIXED_DIAGNOSTIC.fullmatch(text) else ""
+
+
+# Leading runner shapes whose text up to here is fixed; anything after is captured output or a path.
+_RUNNER_HEAD = re.compile(r"^(Script exited with code -?\d+|Script timed out after \d+s|Script cancelled)")
+
+
+def script_failure_summary(text: str) -> str:
+    """One line describing a script failure that may leave this host (the model, and through its
+    reply the chat): the vetted diagnostic, else the runner's fixed head, never captured output."""
+    if detail := _vetted_detail(text):
+        return detail
+    head = _RUNNER_HEAD.match(text.strip())
+    return head.group(1) if head else "The script did not finish successfully."
+
+
 def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str]:
     """Notice for a script/monitor runner failure, or None when ``text`` is not one."""
     lower = text.lower()
@@ -251,12 +272,7 @@ def source_failure_notice(job_name: str, job_id: str, text: str) -> Optional[str
         return script_timeout_notice(job_name, job_id)
     if not lower.startswith(_SOURCE_FAILURE_PREFIXES):
         return None
-    path = _PATH_DIAGNOSTIC.match(text)
-    if path and len(path.group(2)) <= 200:
-        detail = f"{path.group(1)}: {path.group(2)}"
-    else:
-        detail = text if _FIXED_DIAGNOSTIC.fullmatch(text) else ""
-    return script_failed_notice(job_name, job_id, detail)
+    return script_failed_notice(job_name, job_id, _vetted_detail(text))
 
 
 def blocked_config_notice(job_name: str, reason: str) -> str:

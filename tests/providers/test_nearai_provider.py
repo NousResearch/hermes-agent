@@ -8,9 +8,10 @@ products (image generator, ASR, embedding, reranker, PII filter) out of the
 
 Claims that can only be settled against the live catalog — is the curated list
 still spelled correctly, is the aux model still multimodal — are asserted in the
-``integration``-marked tests at the bottom. Those are excluded from the default
-run by ``addopts = -m 'not integration'``; pin them with
-``pytest -m integration tests/providers/test_nearai_provider.py``.
+``live``-marked tests at the bottom. ``live`` is what opens the test network
+fence (tests/conftest.py); the default ``addopts`` excludes it. The catalog is
+public, so no key is needed and nothing is billed:
+``pytest -m live tests/providers/test_nearai_provider.py``.
 
 NB: a hand-installed copy of this plugin under ``~/.hermes/plugins`` shadows the
 repo one in the live registry, so the filter tests import the profile straight
@@ -145,10 +146,10 @@ def test_curated_models_lead_the_picker():
     assert _profile().fallback_models[0] == "anthropic/claude-sonnet-5"
 
 
-# ── Live catalog (integration) ───────────────────────────────────────────
+# ── Live catalog ─────────────────────────────────────────────────────────
 
 
-@pytest.mark.integration
+@pytest.mark.live
 def test_curated_ids_still_exist_upstream():
     """Every curated id must be live and spelled exactly — ids are
     case-sensitive and a retired one would sit dead at the top of the picker.
@@ -159,7 +160,7 @@ def test_curated_ids_still_exist_upstream():
     assert not [m for m in p.fallback_models if m not in live]
 
 
-@pytest.mark.integration
+@pytest.mark.live
 def test_aux_model_is_live_and_multimodal():
     """``resolve_provider_client`` fills an unset model from ``default_aux_model``
     on the vision path, so a text-only pick ships images to a blind model.
@@ -178,7 +179,7 @@ def test_aux_model_is_live_and_multimodal():
     assert catalog[aux]["context_length"] >= 1_000_000
 
 
-@pytest.mark.integration
+@pytest.mark.live
 def test_fetch_models_excludes_non_chat_products():
     live = _repo_module().nearai.fetch_models()
     assert live

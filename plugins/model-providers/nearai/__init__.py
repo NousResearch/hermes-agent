@@ -18,7 +18,7 @@ import logging
 import urllib.request
 
 from providers import register_provider
-from providers.base import ProviderProfile, _profile_user_agent
+from providers.base import ProviderProfile
 
 logger = logging.getLogger(__name__)
 
@@ -66,10 +66,11 @@ def _fetch_chat_models(timeout: float = 8.0) -> list[str] | None:
     """Fetch the public catalog and keep only the chat models."""
     try:
         from hermes_cli.urllib_security import open_credentialed_url
+        from hermes_cli.version_info import hermes_user_agent
 
         req = urllib.request.Request(_MODELS_URL)
         req.add_header("Accept", "application/json")
-        req.add_header("User-Agent", _profile_user_agent())
+        req.add_header("User-Agent", hermes_user_agent())
         with open_credentialed_url(req, timeout=timeout) as resp:
             data = json.loads(resp.read().decode())
         items = data.get("data", []) if isinstance(data, dict) else data
@@ -79,7 +80,8 @@ def _fetch_chat_models(timeout: float = 8.0) -> list[str] | None:
             if isinstance(m, dict) and "id" in m and _is_chat_model(m)
         ]
     except Exception as exc:
-        logger.debug("fetch_models(nearai): %s", exc)
+        # Fail soft: None sends the picker to the curated list.
+        logger.debug("fetch_models(nearai): %s", exc, exc_info=True)
         return None
 
 

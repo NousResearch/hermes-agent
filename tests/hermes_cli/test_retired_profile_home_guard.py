@@ -338,6 +338,37 @@ def test_a_create_racing_the_rename_after_its_move_keeps_the_new_profile(root, m
     assert profiles.profile_exists("worker") and not named_profile_is_deleted(home)
 
 
+def test_a_delete_racing_the_rename_after_its_move_keeps_its_unfinished_record(root, monkeypatch):
+    """A same-name create and then a delete of it land between the move and the rename settling the old
+    name's record, and the delete stops part-way: the settle leaves that delete's unfinished record, so
+    create still names it instead of replacing what the delete left."""
+    from hermes_cli import profiles_initialization
+    from hermes_constants import mark_named_profile_deleted
+    real = profiles_initialization.publish_staging
+    seen = {}
+
+    def move_create_half_delete(src, dst, exists_error):
+        real(src, dst, exists_error)
+        if dst.name == "worker-renamed":
+            again = profiles.create_profile("worker", no_alias=True, no_skills=True)
+            mark_named_profile_deleted(again, incomplete=True)  # the racing delete's first step
+            for marker in ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db"):
+                (again / marker).unlink(missing_ok=True)
+            (again / "memories").mkdir(exist_ok=True)
+            (again / "memories" / "MEMORY.md").write_text("keep\n", encoding="utf-8")
+            seen["home"] = again
+
+    with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
+         patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        profiles.create_profile("worker", no_alias=True, no_skills=True)
+        monkeypatch.setattr(profiles_initialization, "publish_staging", move_create_half_delete)
+        profiles.rename_profile("worker", "worker-renamed")
+        monkeypatch.setattr(profiles_initialization, "publish_staging", real)
+        with pytest.raises(FileExistsError, match="did not finish"):
+            profiles.create_profile("worker", no_alias=True, no_skills=True)
+    assert (seen["home"] / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "keep\n"
+
+
 def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, monkeypatch):
     """A backup taken after a rename or delete carries the old name's record; restoring it after that name
     was created again here keeps the new profile live. A record for a name not live here still restores,

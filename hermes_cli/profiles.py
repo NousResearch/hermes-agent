@@ -2260,7 +2260,7 @@ def rename_profile(old_name: str, new_name: str) -> Path:
                 moved = os.path.samestat(new_dir.lstat(), old_identity)
         if moved:
             clear_named_profile_deleted(new_dir)
-            if not unfinished_delete:  # the move landed: settle, never re-create a record a create cleared
+            if not unfinished_delete and not os.path.lexists(old_dir):  # settle only while no new home took the name
                 record_delete_finished(old_dir)
         elif not unfinished_delete and old_dir.is_dir():  # an unfinished delete, or a home a racing delete took
             clear_named_profile_deleted(old_dir)

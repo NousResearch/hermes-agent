@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} 秒前活跃"
   approve:
     no_pending: "没有待批准的命令。"
+    kept_jobs: "已保留全部 {count} 项任务：{names}。"
     once_singular: "✅ 命令已批准。代理正在恢复…"
     once_plural: "✅ 命令已批准（{count} 条命令）。代理正在恢复…"
     session_singular: "✅ 命令已批准（本次会话内允许该模式）。代理正在恢复…"

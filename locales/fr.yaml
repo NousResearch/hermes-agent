@@ -103,6 +103,7 @@ gateway:
     active_ago: " · actif il y a {seconds}s"
   approve:
     no_pending: "Aucune commande en attente d'approbation."
+    kept_jobs: "Les {count} tâches sont conservées : {names}."
     once_singular: "✅ Commande approuvée. L'agent reprend..."
     once_plural: "✅ Commandes approuvées ({count} commandes). L'agent reprend..."
     session_singular: "✅ Commande approuvée (modèle approuvé pour cette session). L'agent reprend..."

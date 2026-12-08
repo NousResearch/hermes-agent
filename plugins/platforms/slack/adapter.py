@@ -39,7 +39,6 @@ if str(_checkout_root) not in sys.path:
 
 from agent.compression_marker import ELISION_MARKER_MAX_LEN, elide
 from agent.i18n import t
-from gateway.platforms.base import approval_expired_text, approval_kind_scope, ea_t
 from agent.retry_utils import parse_retry_after_seconds
 from agent.secret_scope import get_secret
 from gateway.config import Platform, PlatformConfig
@@ -55,7 +54,7 @@ from gateway.platforms.helpers import (
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
-    gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt,
+    gateway_trust_env, BasePlatformAdapter, ExecApprovalPrompt, approval_expired_text, approval_kind_scope, ea_t,
     SendResult, SUPPORTED_DOCUMENT_TYPES, SUPPORTED_VIDEO_TYPES, _TEXT_INJECT_EXTENSIONS,
     is_host_excluded_by_no_proxy, resolve_proxy_url, safe_proxy_url_for_log, ssrf_redirect_guard, describe_proxy_error,
     cache_document_from_bytes_async, cache_video_from_bytes_async,
@@ -1068,7 +1067,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Bounded: never-clicked prompts would otherwise leak forever.
         self._approval_resolved: dict[Any, bool] = {}
         self._approval_request_ids: dict[Any, str] = {}  # same key → approval.gate request id
-        self._approval_kinds: dict[Any, str] = {}  # same key → card kind, when not a command
+        self._approval_kinds: dict[Any, str] = {}  # same key → the card's kind
         self._clarify_resolved: dict[Any, bool] = {}
         # clarify_id → (channel_id, message_ts, rendered_question) so the gateway can retire a
         # card whose clarify ended without a click (timeout, reset, superseding prose).
@@ -5086,14 +5085,12 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         result = await self._send_interactive_prompt(
             prompt.chat_id, prompt.metadata, _build, "send_exec_approval",
             resolved=self._approval_resolved, resolved_max=self._APPROVAL_RESOLVED_MAX)
-        if not result.success:
-            return result
-        key = self._workspace_message_marker(self._metadata_team_id(prompt.metadata), result.message_id)
-        for store, value in ((self._approval_request_ids, prompt.request_id),  # keyed like the double-click guard
-                             (self._approval_kinds, prompt.kind if prompt.kind != "command" else None)):
-            if value:
-                store[key] = value
-                self._trim_oldest_dict_entries(store, self._APPROVAL_RESOLVED_MAX)
+        if result.success:  # keyed like the double-click guard
+            key = self._workspace_message_marker(self._metadata_team_id(prompt.metadata), result.message_id)
+            for store, value in ((self._approval_request_ids, prompt.request_id), (self._approval_kinds, prompt.kind)):
+                if value:
+                    store[key] = value
+                    self._trim_oldest_dict_entries(store, self._APPROVAL_RESOLVED_MAX)
         return result
 
     async def send_slash_confirm(
@@ -5751,23 +5748,19 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if self._approval_resolved.pop(approval_key, True):  # double-click guard (atomic pop)
             return
         request_id = self._approval_request_ids.pop(approval_key, None)
-        kind = self._approval_kinds.pop(approval_key, "command")
-        # Resolve FIRST (unblocks the agent); render after so a click past the
-        # timeout (count == 0) shows "expired", not "approved".
+        # Resolve FIRST (unblocks the agent); render after so a click past the timeout (count == 0) shows "expired".
         try:
             from approval.gate import resolve_gateway_approval_card
-            count = resolve_gateway_approval_card(session_key, choice, request_id, actor_id=user_id,
-                                                  extra=self.config.extra)
-            logger.info(
-                "Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count,
-                session_key, choice, user_id)
+            count = resolve_gateway_approval_card(session_key, choice, request_id, actor_id=user_id, extra=self.config.extra)
+            logger.info("Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count,
+                        session_key, choice, user_id)
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Slack button: %s", exc)
             count = 0
-        with approval_kind_scope(kind):  # the click runs outside the send's binding: rebuild as the card was sent
-            decision_text = t(self._APPROVAL_DECISION_KEYS[choice], user=user_name)
-            if not count:
-                decision_text = approval_expired_text("platform.shared.approval_expired")
+        # The click runs outside the send's binding: rebuild the card as it was sent.
+        with approval_kind_scope(self._approval_kinds.pop(approval_key, "command")):
+            decision_text = (t(self._APPROVAL_DECISION_KEYS[choice], user=user_name) if count
+                             else approval_expired_text("platform.shared.approval_expired"))
             body = self._section_text(message).replace(self._ea_deadline_line(), "")
         await self._finalize_interactive_message(
             channel_id, msg_ts, body, decision_text, "Command approval request", "approval", team_id or None)

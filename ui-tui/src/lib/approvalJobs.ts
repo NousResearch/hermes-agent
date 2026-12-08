@@ -23,7 +23,8 @@ export function approvalJobs(raw: unknown): ApprovalJob[] | undefined {
 
 /**
  * The `include` an answer carries: the kept job indices on an allow of a batched card, else nothing.
- * An allow that keeps no job must be sent as Deny by the caller (the backend reads an empty list as "all").
+ * An allow that keeps no job is sent as Deny by the caller: an empty list would save nothing yet answer
+ * "allowed", while an absent one keeps every job.
  */
 export function approvalInclude(
   jobs: ApprovalJob[] | undefined,

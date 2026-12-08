@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} mp-e volt aktív"
   approve:
     no_pending: "Nincs jóváhagyásra váró parancs."
+    kept_jobs: "Mind a(z) {count} feladat megmaradt: {names}."
     once_singular: "✅ Parancs jóváhagyva. Az ügynök folytatja..."
     once_plural: "✅ Parancsok jóváhagyva ({count} parancs). Az ügynök folytatja..."
     session_singular: "✅ Parancs jóváhagyva (minta jóváhagyva ehhez a munkamenethez). Az ügynök folytatja..."

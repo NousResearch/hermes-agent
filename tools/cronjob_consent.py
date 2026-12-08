@@ -386,7 +386,12 @@ def _key(args: dict[str, Any]) -> str:
 
 @contextlib.contextmanager
 def job_proposal_round(calls: list):
-    """Bind one assistant message's tool calls, so its proposed jobs share one card."""
+    """Bind one assistant message's tool calls, so its proposed jobs share one card. Inside a bound round
+    (the dispatcher binds the whole message before splitting it into segments) a segment's own bind is a
+    no-op: it would split the message's jobs into one card per segment."""
+    if _round.get() is not None:
+        yield
+        return
     token = _round.set(_ProposalRound(_creates_in(calls)) if len(_creates_in(calls)) > 1 else None)
     try:
         yield

@@ -584,8 +584,7 @@ def _format_exec_approval_fallback(
     answer a command the user could read in full (#62359)."""
     from gateway.platforms.base_exec_approval import (
         approval_timeout_seconds, ea_fenced_t, ea_header_text, ea_reason_label_text, ea_t, format_approval_deadline_line)
-    heading = (t("gateway.exec_approval.smart_deny_heading") if smart_denied
-               else f"⚠️ **{ea_header_text()}**")
+    heading = t("gateway.exec_approval.smart_deny_heading") if smart_denied else f"⚠️ **{ea_header_text()}**"
 
     choices = [ea_t("gateway.exec_approval.text_choice_once", prefix=command_prefix)]
     if not smart_denied and allow_session:

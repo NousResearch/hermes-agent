@@ -1390,7 +1390,7 @@ def _(rid, params: dict) -> dict:
         lambda a: a.resolve_gateway_approval(
             session["session_key"], params.get("choice", "deny"),
             resolve_all=params.get("all", False), request_id=params.get("request_id"),
-            **_approval_answer(params)))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            **_approval_contract.approval_answer(params)))  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
 
 
 # ── attachments ─────────────────────────────────────────────────────────────

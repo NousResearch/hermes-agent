@@ -98,6 +98,7 @@ gateway:
     active_ago: " · gníomhach {seconds}s ó shin"
   approve:
     no_pending: "Níl aon ordú ag fanacht le ceadú."
+    kept_jobs: "Coinníodh na {count} jab ar fad: {names}."
     once_singular: "✅ Ordú ceadaithe. Tá an gníomhaire ag atosú..."
     once_plural: "✅ Orduithe ceadaithe ({count} ordú). Tá an gníomhaire ag atosú..."
     session_singular: "✅ Ordú ceadaithe (patrún ceadaithe don seisiún seo). Tá an gníomhaire ag atosú..."

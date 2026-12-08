@@ -98,6 +98,7 @@ gateway:
     active_ago: " · ativo há {seconds}s"
   approve:
     no_pending: "Não há nenhum comando pendente para aprovar."
+    kept_jobs: "Mantidas todas as {count} tarefas: {names}."
     once_singular: "✅ Comando aprovado. O agente está a retomar..."
     once_plural: "✅ Comandos aprovados ({count} comandos). O agente está a retomar..."
     session_singular: "✅ Comando aprovado (padrão aprovado para esta sessão). O agente está a retomar..."

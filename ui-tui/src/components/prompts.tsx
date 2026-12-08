@@ -231,7 +231,8 @@ export function ApprovalPrompt({ cols = 80, onChoice, onTell, req, t }: Approval
   const choose = (choice: ApprovalChoice) => {
     const include = approvalInclude(req.jobs, kept, choice)
 
-    // An allow that keeps no job answers Deny: the backend reads an empty `include` as every job.
+    // An allow that keeps no job answers Deny, so the agent hears a refusal rather than an allow that saved
+    // nothing (the backend keeps none for an empty `include`, every job for an absent one).
     if (include?.length === 0) {
       return onChoice('deny')
     }

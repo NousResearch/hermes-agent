@@ -322,6 +322,15 @@ def get_pending_gateway_approval(session_key: str) -> dict | None:
         return dict(queue[0].data)
 
 
+def pending_gateway_approval_job_names(session_key: str, request_ids) -> list[str]:
+    """The job names the batched schedule cards among ``request_ids`` list, in card order: what a typed
+    ``/approve`` (no ticks) keeps, so its reply can name them."""
+    with _lock:
+        entries = [_entry_for_request(session_key, rid) for rid in request_ids or ()]
+    return [str(job.get("name") or "") for e in entries if e is not None for job in e.data.get("jobs") or ()
+            if isinstance(job, dict)]
+
+
 def approve_session(session_key: str, pattern_key: str):
     """Approve a pattern for this session and the profile executing it."""
     with _lock:

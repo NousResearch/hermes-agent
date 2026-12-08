@@ -98,6 +98,7 @@ gateway:
     active_ago: " · attivo {seconds}s fa"
   approve:
     no_pending: "Nessun comando in attesa di approvazione."
+    kept_jobs: "Mantenute tutte le {count} attività: {names}."
     once_singular: "✅ Comando approvato. L'agente sta riprendendo..."
     once_plural: "✅ Comandi approvati ({count} comandi). L'agente sta riprendendo..."
     session_singular: "✅ Comando approvato (modello approvato per questa sessione). L'agente sta riprendendo..."

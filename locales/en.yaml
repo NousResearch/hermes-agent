@@ -101,6 +101,7 @@ gateway:
     active_ago: " · active {seconds}s ago"
   approve:
     no_pending: "No pending command to approve."
+    kept_jobs: "Kept all {count} jobs: {names}."
     once_singular: "✅ Command approved. The agent is resuming..."
     once_plural: "✅ Commands approved ({count} commands). The agent is resuming..."
     session_singular: "✅ Command approved (pattern approved for this session). The agent is resuming..."

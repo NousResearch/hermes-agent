@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds}초 전 활동"
   approve:
     no_pending: "승인 대기 중인 명령이 없습니다."
+    kept_jobs: "작업 {count}개를 모두 유지했습니다: {names}."
     once_singular: "✅ 명령이 승인되었습니다. 에이전트가 재개됩니다..."
     once_plural: "✅ 명령이 승인되었습니다 ({count}개). 에이전트가 재개됩니다..."
     session_singular: "✅ 명령이 승인되었습니다 (이 세션 동안 패턴 승인됨). 에이전트가 재개됩니다..."

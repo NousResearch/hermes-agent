@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} 秒前活動"
   approve:
     no_pending: "沒有待批准的指令。"
+    kept_jobs: "已保留全部 {count} 項工作：{names}。"
     once_singular: "✅ 指令已批准。代理正在恢復…"
     once_plural: "✅ 指令已批准（{count} 條指令）。代理正在恢復…"
     session_singular: "✅ 指令已批准（本次工作階段內允許該模式）。代理正在恢復…"

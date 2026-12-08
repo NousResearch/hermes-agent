@@ -45,6 +45,7 @@ from agent.compaction_display import project_compaction_message_for_display
 from session_rules.turns import describe_skill_invocation
 from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
 from tui_gateway import git_probe, stream_segments, user_device_sidecar  # user_device_sidecar: for the method modules
+from tui_gateway.contracts import approval_answer as _approval_contract  # also read by methods_prompt
 from tui_gateway.checkpoints import (_load_checkpoints_enabled, _resolve_checkpoint_hash,
                                      resolve_checkpoints_enabled as _resolve_checkpoints_enabled)
 from tui_gateway._env import env_float, env_int
@@ -649,12 +650,7 @@ def _approval_request_payload(data: dict | None) -> dict:
             if payload.get("allow_permanent") is not False:
                 choices.append("always")
         payload["choices"] = choices + ["deny"]
-    from gateway.run import _redact_approval_command  # description too: consent prompts carry MCP/vault text
-    payload.update({k: _redact_approval_command(payload[k]) for k in ("command", "description", "path", "host", "label", "risk") if k in payload})
-    if isinstance(payload.get("jobs"), list):
-        payload["jobs"] = [{**job, **{k: _redact_approval_command(str(job.get(k) or "")) for k in ("name", "summary")}}
-                           for job in payload["jobs"] if isinstance(job, dict)]
-    return payload
+    return _approval_contract.redacted(payload)
 
 
 def _open_requests(sid: str) -> list[dict]:
@@ -695,22 +691,6 @@ def _pending_approval_request_payload(session_key: str) -> dict | None:
     return _approval_request_payload(approval) if approval else None
 
 
-def _deny_reason(answer: dict) -> dict:
-    """``{"reason": ...}`` when the answer carries the user's typed deny reason (a Desktop folder/site card), else
-    nothing: ``resolve_gateway_approval`` relays it to the agent in the BLOCKED message."""
-    reason = answer.get("reason")
-    return {"reason": reason} if isinstance(reason, str) and reason.strip() else {}
-
-
-def _approval_answer(answer: dict) -> dict:
-    """The optional answer fields ``resolve_gateway_approval`` takes: the deny ``reason`` and, on a batched
-    schedule card, ``include`` (the 1-based jobs to keep; absent = all)."""
-    include = answer.get("include")
-    kept = ({"include": [i for i in include if isinstance(i, int) and not isinstance(i, bool)]}
-            if isinstance(include, list) else {})
-    return {**_deny_reason(answer), **kept}
-
-
 def _emit_approval_request(sid: str, data: dict | None) -> None:
     """Send an ``approval`` server request with the command redacted: a credential-shaped value
     would otherwise echo verbatim to the TUI (third egress alongside chat platforms and the SSE/API stream).
@@ -738,7 +718,7 @@ def _emit_approval_request(sid: str, data: dict | None) -> None:
             return
         choice = str(result.get("choice") or "deny")
         _approval.resolve_gateway_approval(session_key, choice, resolve_all=bool(result.get("all")),
-                                           request_id=request_id or None, **_approval_answer(result))
+                                           request_id=request_id or None, **_approval_contract.approval_answer(result))
 
     settle = server_requests.send_async("approval", sid, payload, on_result)
     # The wait can end between the frame going out and the hook attaching (the client answered by RPC, another

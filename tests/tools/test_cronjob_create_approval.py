@@ -646,6 +646,21 @@ def test_the_job_review_reads_the_first_word_only(monkeypatch, answer, verdict):
     assert smart.smart_job_review("remind me at 9", "job") == verdict
 
 
+def test_a_failing_job_review_asks_on_a_card_and_saves_nothing(cron_store, monkeypatch):
+    """The guardian's model call raising (no aux model, timeout, provider error) escalates: the
+    user-asked job is shown on a card, and a denied card saves nothing."""
+    from agent import auxiliary_client
+
+    def unreachable(**_k):
+        raise TimeoutError("aux model timed out")
+
+    monkeypatch.setattr(auxiliary_client, "call_llm", unreachable)
+    asked = _asking(monkeypatch, "deny")
+    with _user_said("remind me at 9 to call the bank"):
+        result = json.loads(registry.dispatch("cronjob_manage", dict(_CREATE)))
+    assert len(asked) == 1 and result["declined"] is True and not cron_store.load_jobs()
+
+
 def _round_of(*creates):
     return [SimpleNamespace(function=SimpleNamespace(name="tool_call", arguments=json.dumps(
         {"calls": [{"name": "cronjob_manage", "arguments": c} for c in creates]})))]

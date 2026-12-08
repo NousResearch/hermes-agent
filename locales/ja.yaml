@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} 秒前に活動"
   approve:
     no_pending: "承認待ちのコマンドはありません。"
+    kept_jobs: "{count} 件のジョブをすべて保持しました: {names}。"
     once_singular: "✅ コマンドを承認しました。エージェントを再開しています..."
     once_plural: "✅ コマンドを承認しました ({count} 件)。エージェントを再開しています..."
     session_singular: "✅ コマンドを承認しました (このセッション中はパターンを許可)。エージェントを再開しています..."

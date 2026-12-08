@@ -98,6 +98,7 @@ gateway:
     active_ago: " · vor {seconds}s aktiv"
   approve:
     no_pending: "Kein ausstehender Befehl zum Genehmigen."
+    kept_jobs: "Alle {count} Aufgaben behalten: {names}."
     once_singular: "✅ Befehl genehmigt. Der Agent wird fortgesetzt..."
     once_plural: "✅ Befehle genehmigt ({count} Befehle). Der Agent wird fortgesetzt..."
     session_singular: "✅ Befehl genehmigt (Muster für diese Sitzung genehmigt). Der Agent wird fortgesetzt..."

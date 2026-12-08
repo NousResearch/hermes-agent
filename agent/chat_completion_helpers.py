@@ -35,7 +35,7 @@ from agent.errors import EmptyStreamError
 from agent.chat_completion_local import _streams_llamacpp, stale_giveup
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
-from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
+from agent.transports.chat_completions import _attr_or_model_extra, is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
 from agent.reasoning_effort import clamp_config_to_levels
 from agent.turn_context import substitute_api_content
@@ -52,8 +52,10 @@ from agent.message_sanitization import (
 from agent.reasoning_summaries import (append_streamed_reasoning_detail, redact_reasoning_fields,
     separate_glued_reasoning_blocks, streamed_reasoning_detail_text)
 from agent.local_prompt_progress import prompt_progress, with_prompt_progress
+from agent.circling_guard import ReasoningStreamWatch
 from agent.repetition_guard import RunawayStreamWatch, is_repetition_dominated
 from agent.stream_single_writer import claim_stream_writer, stream_writer_is_current
+from agent.think_scrubber import StreamingThinkScrubber
 from terminal_backends.lifecycle import is_persistent_env
 from utils import base_url_host_matches, base_url_hostname, env_float, env_int
 from session_rules.turns import _IMAGE_PART_TYPES
@@ -2963,10 +2965,9 @@ class _StreamingCall(StreamingWaitMonitor):
         relay_response = RelayChatAccumulator()
         # The raw channels, not the callback-delivered text: cron, subagents and callback-less
         # gateway turns register no stream callback, so nothing else sees a loop mid-stream.
-        content_watch, reasoning_watch = RunawayStreamWatch(), RunawayStreamWatch()
-        # Own watch: the display takes one reasoning representation per chunk, but the plain
-        # field is persisted either way and need not mirror the details.
-        detail_watch = RunawayStreamWatch()
+        content_watch, reasoning_watch = RunawayStreamWatch(), ReasoningStreamWatch(self.agent)
+        inline_reasoning = StreamingThinkScrubber()
+        inline_watch = None
         runaway = None
 
         llamacpp = _streams_llamacpp(self.agent)
@@ -3047,37 +3048,30 @@ class _StreamingCall(StreamingWaitMonitor):
             # non-streaming path already keeps them, so dropping them here lost
             # reasoning continuity on nearly every turn. Pydantic parks unknown fields
             # in ``model_extra``.
-            rd_delta = getattr(delta, "reasoning_details", None)
-            if rd_delta is None and isinstance(getattr(delta, "model_extra", None), dict):
-                rd_delta = delta.model_extra.get("reasoning_details")
+            rd_delta = _attr_or_model_extra(delta, "reasoning_details")
             detail_text_parts = []
             for rd in rd_delta if isinstance(rd_delta, (list, tuple)) else ():
                 detail_text_parts.append(streamed_reasoning_detail_text(rd))
                 append_streamed_reasoning_detail(reasoning_details, rd)
-            # Details may carry the full text while ordinary reasoning is only
-            # a sparse fragment or a mirror. Deliver one representation per
-            # chunk, without rewriting either persisted/replayed field.
-            # Summary-part boundaries need the same repair the plain path applies:
-            # de-glue against the detail display's own accumulator (not
-            # ``reasoning_parts`` — with mirrored fields that would insert a
-            # spurious break on the first chunk), so the live box and the
-            # persisted ``reasoning_content`` agree.
+            # Details may carry the full reasoning where the plain field carries a fragment or mirror.
+            # Repair summary-part boundaries against the detail display's own accumulator: comparing
+            # against the mirrored plain field would insert a spurious break on the first chunk.
             detail_text = "".join(detail_text_parts)
             if detail_text:
                 detail_text = separate_glued_reasoning_blocks(
                     detail_display_parts[-1] if detail_display_parts else "", detail_text)
                 detail_display_parts.append(detail_text)
             display_reasoning = detail_text or reasoning_text
+            # A frame carrying a finish_reason or refusal completed the reply: never cut it for a recovery.
+            terminal = bool(finish_reason or refusal_parts or _attr_or_model_extra(delta, "refusal"))
             if display_reasoning:
                 self._emit_reasoning(display_reasoning)
-                if reasoning_watch.feed(reasoning_text) or detail_watch.feed(detail_text):
+                if not terminal and reasoning_watch.feed(reasoning_text, detail_text):
                     runaway = "reasoning"
                     break
             # Not routed to the live display: the transport promotes a sole-payload
             # refusal to content + ``content_filter`` and the loop surfaces it terminally.
-            delta_refusal = getattr(delta, "refusal", None)
-            if delta_refusal is None and isinstance(getattr(delta, "model_extra", None), dict):
-                delta_refusal = delta.model_extra.get("refusal")
+            delta_refusal = _attr_or_model_extra(delta, "refusal")
             if isinstance(delta_refusal, str) and delta_refusal:
                 refusal_parts.append(delta_refusal)
 
@@ -3085,8 +3079,15 @@ class _StreamingCall(StreamingWaitMonitor):
             # buffered until it can be judged.
             delta_content = flatten_message_text(getattr(delta, "content", None), sep="")
             if delta_content:
+                visible_content = inline_reasoning.feed(delta_content)
+                if inline_reasoning.last_hidden:
+                    inline_watch = inline_watch or ReasoningStreamWatch(self.agent)
+                    if not terminal and inline_watch.feed(inline_reasoning.last_hidden):
+                        reasoning_parts.append(inline_reasoning.last_hidden)
+                        reasoning_watch, runaway = inline_watch, "reasoning"
+                        break
                 content_parts.append(delta_content)
-                if content_watch.feed(delta_content):
+                if finish_reason != "content_filter" and not refusal_parts and content_watch.feed(visible_content):
                     runaway = "content"
                     break
                 if tool_calls_acc:
@@ -3116,7 +3117,7 @@ class _StreamingCall(StreamingWaitMonitor):
 
         if runaway:
             _close_half_read_stream("runaway_stream_close_failed")
-            self._log_runaway_cut(runaway)
+            self._log_runaway_cut(runaway, reasoning_watch)
         tool_calls.materialize()
         self._close_managed_stream()
         if self._stream_attempt_was_cancelled(stream_attempt_id):
@@ -3129,15 +3130,14 @@ class _StreamingCall(StreamingWaitMonitor):
             refusal_parts=refusal_parts)
         carriers.apply(response)
         if runaway:
-            # Cut, not finished: the length path ends the turn on this mark instead of continuing.
-            response._runaway_repetition = True
+            reasoning_watch.mark_cut(response, runaway)
         return response
 
-    def _log_runaway_cut(self, channel: str) -> None:
+    def _log_runaway_cut(self, channel: str, watch: ReasoningStreamWatch) -> None:
         logger.warning(
-            "%sStream cut: the %s turned into a runaway repetition loop (model=%s, provider=%s).",
+            "%sStream cut: the %s turned into a runaway repetition loop (model=%s, provider=%s, %s).",
             getattr(self.agent, "log_prefix", ""), channel, self.api_kwargs.get("model", "unknown"),
-            getattr(self.agent, "provider", "") or "unknown")
+            getattr(self.agent, "provider", "") or "unknown", watch.cut(channel).describe())
 
     def _adopt_final_response(self, final_response):
         """Adapter returned a completed response for ``stream=True``: switch this
@@ -3262,7 +3262,7 @@ class _StreamingCall(StreamingWaitMonitor):
         # The provider's id when the chunks carried one (chatcmpl-/gen-...): it is what a provider needs to
         # look a request up. Fabricated only when the stream never sent one.
         response = SimpleNamespace(id=response_id or ("stream-" + str(uuid.uuid4())), model=model_name, usage=usage_obj,
-            provider=upstream_provider,
+            provider=upstream_provider, _streamed_chat_refusal=finish_reason == "content_filter" or bool(refusal_parts),
             choices=[SimpleNamespace(index=0, message=message, finish_reason=effective_finish_reason)])
         # A held router timeout shim (#68396) is rejected by validate_response and retried;
         # releasing its text here would show the provider failure as assistant output.
@@ -3305,7 +3305,7 @@ class _StreamingCall(StreamingWaitMonitor):
         self._attempt_request_client = request_client
         _stream_context = {"manager": None, "stream": None}
         base_final_message = None
-        text_watch, thinking_watch = RunawayStreamWatch(), RunawayStreamWatch()
+        text_watch, thinking_watch = RunawayStreamWatch(), ReasoningStreamWatch(self.agent)
         runaway = None
 
         from agent import relay_llm
@@ -3393,11 +3393,11 @@ class _StreamingCall(StreamingWaitMonitor):
         if self.agent._interrupt_requested:
             return None
         if runaway:
-            self._log_runaway_cut(runaway)
+            self._log_runaway_cut(runaway, thinking_watch)
             # No message_stop, so no final message: the SDK's snapshot is what streamed so far.
             message = accumulator.response(_stream_context["stream"].current_message_snapshot)
             message.stop_reason = "max_tokens"
-            message._runaway_repetition = True  # same hand-off as the chat_completions wire
+            thinking_watch.mark_cut(message, runaway)  # same hand-off as the chat_completions wire
             return message
         if base_final_message is not None:
             self._check_anthropic_message(base_final_message, tool_drop=False)

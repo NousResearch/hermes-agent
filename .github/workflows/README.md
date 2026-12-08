@@ -47,6 +47,9 @@ PR with preview-image    → docker-preview.yml → docker.yml (release-phase te
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
                                                  └─ track-canary-red job → one `install-e2e-red` tracker issue
 
+schedule daily 05:29 UTC → docker-preview-cleanup.yml (report only: preview image tags 14+ days after
+                            their PR closed; red while any are due, deleted by hand on Docker Hub)
+
 release.py release       → stable-release.yml ─┬─ ci.yaml (release: true, strict gate)
  (pushes rc.N-vX.Y.Z,                          ├─ docker.yml (release-phase test → publish)
   dispatches on main)                          ├─ nix.yml, pm-bundle.yml, termux-verify.yml
@@ -383,6 +386,7 @@ branch protection.
 | Workflow | Schedule (UTC) | Other triggers | What it does |
 |---|---|---|---|
 | `canary-release.yml` | daily 06:41 | dispatch | See [Canary](#canary-releases) |
+| `docker-preview-cleanup.yml` | daily 05:29 | dispatch | Upstream only. Lists in the job summary every preview image tag of `nousresearch/hermes-agent` (`v<base>-pr<N>-<sha7>` and its `-desktop` and single-arch variants) whose PR closed 14 or more days ago, merged or not (a reopened PR keeps its tags; a number that is not a PR counts from its newest tag push), and fails while any is listed. **Report only:** the `container-publish` Docker Hub token cannot delete tags, so a maintainer deletes the listed tags by hand on Docker Hub; the run turns green once they are gone. No environment and no secret: Docker Hub is read anonymously, the job token only reads PRs. |
 | `skills-index.yml` | 06:00, 18:00 | push, dispatch | See above |
 | `skills-index-freshness.yml` | every 4 h | dispatch | Upstream only. Opens an issue if `/docs/api/skills-index.json` is more than 26 h stale, missing, or a source collapsed. Also checks CORS on `/docs/api/plugins.json`. |
 | `docs-search-monitor.yml` | every 6 h at :17 | `workflow_run` after every **Deploy Site**; dispatch | Upstream only. Live Algolia and headless-browser probe of docs search. A red run is the alert. |
@@ -606,6 +610,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
+| `docker-preview-cleanup.yml` | Docker preview cleanup report | cron daily 05:29, dispatch | none |
 | `docker-preview.yml` | Docker preview image | PR (incl. labeled, unlabeled) | none |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable, docker-preview |
 | `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |

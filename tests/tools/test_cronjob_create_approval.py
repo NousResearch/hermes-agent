@@ -854,3 +854,39 @@ def test_a_batched_cards_job_rows_are_redacted_before_they_leave_the_gate(cron_s
         gate.unregister_gateway_notify(key)
     assert prompts and prompts[0]["jobs"] and not cron_store.load_jobs()
     assert secret not in json.dumps(prompts[0]["jobs"])
+
+
+def _edit_answered_after(cron_store, monkeypatch, wait, *, ran=False):
+    """Edit a job to every 2h with the clock frozen at T0; the card is answered *wait* later."""
+    job = _existing_job(cron_store)
+    t0 = cron_store._hermes_now().replace(microsecond=0)
+    monkeypatch.setattr(cron_store, "_hermes_now", lambda: t0)
+    monkeypatch.setenv("HERMES_INTERACTIVE", "1")
+
+    def answer(*_a, **_k):
+        if ran:  # the scheduler finished a run while the card waited
+            cron_store.update_job(job["id"], {"last_run_at": (t0 + timedelta(minutes=5)).isoformat(),
+                                              "repeat": {"times": 3, "completed": 1}})
+        monkeypatch.setattr(cron_store, "_hermes_now", lambda: t0 + wait)
+        return "once"
+    terminal_tool.set_approval_callback(answer)
+    result = json.loads(registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"],
+                                                             "schedule": "every 2h"}))
+    assert result["success"] is True, result
+    return t0, cron_store._parse_aware(cron_store.get_job(job["id"])["next_run_at"])
+
+
+def test_an_allowed_edit_keeps_the_first_run_its_card_previewed(cron_store, monkeypatch):
+    """Greptile: the save recomputed, so "every 2h" moved by the minutes the card waited."""
+    t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(minutes=7))
+    assert saved == t0 + timedelta(hours=2)
+
+
+def test_an_edit_whose_previewed_run_passed_while_waiting_recomputes(cron_store, monkeypatch):
+    t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(hours=3))
+    assert saved == t0 + timedelta(hours=5)
+
+
+def test_an_edit_with_a_run_finished_while_waiting_recomputes(cron_store, monkeypatch):
+    t0, saved = _edit_answered_after(cron_store, monkeypatch, timedelta(minutes=7), ran=True)
+    assert saved != t0 + timedelta(hours=2) and saved > t0 + timedelta(hours=2)

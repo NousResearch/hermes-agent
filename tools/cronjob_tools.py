@@ -1048,13 +1048,14 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
                                           _pick(updates, job, "deliver"), _pick(updates, job, "failure_deliver"))
     if inbox_error:
         return tool_error(inbox_error, success=False)
+    shown_next_run = None
     if a["approve"]:
         try:
-            consent.approve_job_edit(job, consent.merged_edit(job, updates), updates)
+            shown_next_run = consent.approve_job_edit(job, consent.merged_edit(job, updates), updates)
         except consent.ScheduleDeclined as declined:
             return declined.args[0]
     with cron_jobs._jobs_lock():  # the job checked is the job saved: no pause or delete slips in between
-        updated, refused = consent.save_edit(job, updates, asked=a["approve"])
+        updated, refused = consent.save_edit(job, updates, asked=a["approve"], shown_next_run=shown_next_run)
     if refused:
         return tool_error(refused, success=False)
     _notify_provider_jobs_changed_safe()
@@ -1089,11 +1090,11 @@ def _action_resume(job: dict[str, Any], a: dict[str, Any]) -> str:
     after = {**job, "enabled": True, "state": "scheduled", "paused_at": None}
     after["next_run_at"] = job.get("next_run_at") or cron_jobs.compute_next_run(job.get("schedule") or {}, timezone=job)
     try:
-        consent.approve_job_edit(job, after, {"state": "scheduled"})
+        shown_next_run = consent.approve_job_edit(job, after, {"state": "scheduled"})
     except consent.ScheduleDeclined as declined:
         return declined.args[0]
     with cron_jobs._jobs_lock():
-        updated, refused = consent.save_edit(job, {}, asked=True, apply=resume_job)
+        updated, refused = consent.save_edit(job, {}, asked=True, apply=resume_job, shown_next_run=shown_next_run)
     return tool_error(refused, success=False) if refused else _job_state_result_or_missing(job["id"], updated)
 
 

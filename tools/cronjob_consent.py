@@ -554,22 +554,38 @@ def _edit_fingerprint(job: dict[str, Any]) -> tuple:
             bool(job.get("enabled", True)))
 
 
-def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, apply=None):
+def _ran_since(job: dict[str, Any], current: dict[str, Any]) -> bool:
+    return (current.get("last_run_at") != job.get("last_run_at")
+            or (current.get("repeat") or {}).get("completed") != (job.get("repeat") or {}).get("completed"))
+
+
+def save_edit(job: dict[str, Any], updates: dict[str, Any], *, asked: bool, apply=None,
+              shown_next_run: Optional[str] = None):
     """Save an edit unless the job is gone or (``asked``) changed since it was read: ``(saved job, None)``
     or ``(None, why nothing was saved)``. ``apply(job_id)`` replaces ``update_job`` (resume). Caller
-    holds the jobs lock."""
+    holds the jobs lock.
+
+    ``shown_next_run`` is the first run the card previewed: the save keeps it, so the job does what the
+    user approved, unless that time has passed while the card waited or a run finished meanwhile; then
+    the save's own recomputation stands (it is what keeps a mid-wait run's bookkeeping)."""
     current = cron_jobs.get_job(job["id"])
     if current is None:
         return None, "That job was removed before this change was saved; nothing was saved."
     if asked and _edit_fingerprint(current) != _edit_fingerprint(job):
         return None, ("That job was changed while this card waited (paused, resumed or edited elsewhere); "
                       "nothing was saved. Look at the job again before offering the change.")
-    return (apply(job["id"]) if apply else cron_jobs.update_job(job["id"], updates)), None
+    saved = apply(job["id"]) if apply else cron_jobs.update_job(job["id"], updates)
+    if (saved is not None and shown_next_run and saved.get("next_run_at") != shown_next_run
+            and not _passed_while_waiting(shown_next_run) and not _ran_since(job, current)
+            and cron_jobs.effective_job_state(saved) != "paused"):
+        saved = cron_jobs.update_job(job["id"], {"next_run_at": shown_next_run})
+    return saved, None
 
 
-def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any]) -> None:
+def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
     """Show a model-initiated update (or resume) on a "Change this job?" card before it is saved: each
-    changed field as old -> new, from the merged record that would be stored. Raises
+    changed field as old -> new, from the merged record that would be stored. Returns the next run the
+    card previewed (None when no card showed one), for ``save_edit`` to keep. Raises
     ``ScheduleDeclined`` when the user does not approve, or when a one-shot's new time passed while the
     card waited (a decline, never an error after consent)."""
     changes = [f"{label}: {show(job) or '(none)'} -> {show(after) or '(none)'}"
@@ -578,9 +594,10 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     if "repeat" in updates and done:  # "runs: 5 -> 2" with 3 done leaves none: say so
         changes.append(f"{done} runs already done")
     if not changes:
-        return  # only fields the card does not list (name, response wrapper): nothing new to consent to
-    if after.get("next_run_at") and cron_jobs.effective_job_state(after) != "paused":
-        changes.append(f"next run {_local(after['next_run_at'])}")
+        return None  # only fields the card does not list (name, response wrapper): nothing new to consent to
+    previewed = after.get("next_run_at") if cron_jobs.effective_job_state(after) != "paused" else None
+    if previewed:
+        changes.append(f"next run {_local(previewed)}")
     name = job.get("name") or job["id"]
     # Its own key, never persisted (once_only): an "Always allow new jobs" grant does not cover an edit.
     shown = ask_card(action="update", name=name, kind="schedule_edit", once_only=True, pattern_key=_EDIT_KEY,
@@ -591,6 +608,7 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
             and _passed_while_waiting(after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")
+    return previewed if shown is not None else None
 
 
 def merged_edit(job: dict[str, Any], updates: dict[str, Any]) -> dict[str, Any]:

@@ -281,6 +281,8 @@ export const jaOverrides = {
   },
 
   titlebar: {
+    resizePrompt: 'プロンプト欄の高さ',
+    resizePromptHelp: 'ドラッグでプロンプト欄が伸びる上限の高さを設定。矢印キーで1行ずつ、Enter またはダブルクリックでリセット',
     hideSidebar: 'サイドバーを非表示',
     showSidebar: 'サイドバーを表示',
     search: '検索',

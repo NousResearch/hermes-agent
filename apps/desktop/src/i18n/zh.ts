@@ -388,6 +388,8 @@ export const zhOverrides = {
     exitHud: '退出 HUD 模式',
     resetHudLayout: '重置 HUD 大小和位置',
     layoutEditor: '布局编辑器',
+    resizePrompt: '提示框高度',
+    resizePromptHelp: '拖动以设置提示框最多能长多高。方向键每次一行；按 Enter 或双击重置',
     layoutEditorTitle: mod => `布局编辑器 — ${mod} 点击重置布局`
   },
 

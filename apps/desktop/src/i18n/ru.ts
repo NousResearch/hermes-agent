@@ -259,6 +259,8 @@ export const ruOverrides = {
     enterHud: 'Режим HUD',
     exitHud: 'Выйти из режима HUD',
     layoutEditor: 'Редактор раскладки',
+    resizePrompt: 'Высота поля запроса',
+    resizePromptHelp: 'Перетащите, чтобы задать, до какой высоты растёт поле запроса. Стрелки — на строку; Enter или двойной щелчок — сброс',
     layoutEditorTitle: mod => `Редактор раскладки — ${mod}-клик сбрасывает раскладку`
   },
   keybinds: {

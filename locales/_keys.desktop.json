@@ -5798,6 +5798,8 @@
     "titlebar.openSettings",
     "titlebar.openStarmap",
     "titlebar.resetHudLayout",
+    "titlebar.resizePrompt",
+    "titlebar.resizePromptHelp",
     "titlebar.search",
     "titlebar.searchTitle",
     "titlebar.showRightSidebar",

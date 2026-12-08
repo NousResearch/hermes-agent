@@ -5,6 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { en } from '@/i18n/en'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $notifications } from '@/store/notifications'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -700,6 +701,52 @@ describe('GatewaySettings', () => {
       expect(window.hermesDesktop!.cloud!.agentSignIn).toHaveBeenCalledWith(saved.url)
       registry.value = null
     })
+
+    it('disconnects an active saved Cloud machine, switches back to local, and never calls cloud.logout', async () => {
+      const cloudLogout = vi.fn()
+      const remove = vi.fn().mockResolvedValue({
+        ok: true,
+        registry: {
+          connections: [{ id: 'local', kind: 'local', label: 'This device', tokenPreview: null, tokenSet: false }],
+          primary: 'local',
+          secureTokenStorage: true,
+          version: 2
+        }
+      })
+
+      getConnectionConfig.mockResolvedValue({ ...localConnection, mode: 'cloud', remoteUrl: saved.url })
+      activeId.value = saved.id
+      registry.value = {
+        connections: [{ id: 'local', kind: 'local', label: 'This device' }, saved]
+      }
+      Object.assign(window.hermesDesktop, {
+        cloud: {
+          logout: cloudLogout,
+          status: vi.fn().mockResolvedValue({ signedIn: true })
+        },
+        connections: {
+          list: vi.fn().mockResolvedValue(registry.value),
+          remove
+        }
+      })
+
+      try {
+        render(<GatewaySettings embedded />)
+        const row = (await screen.findByText('Research')).closest('[data-slot]') as HTMLElement
+        expect(within(row).getByText(cloudCopy.page.active)).toBeTruthy()
+        fireEvent.click(within(row).getByRole('button', { name: 'Disconnect' }))
+
+        const dialog = await screen.findByRole('dialog')
+        fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+
+        await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith(saved.id))
+        await waitFor(() => expect(selectConnection).toHaveBeenCalledWith('local', { preserveRoute: true }))
+        expect(cloudLogout).not.toHaveBeenCalled()
+      } finally {
+        registry.value = null
+        activeId.value = 'saved-b'
+      }
+    })
   })
 
   it('shows the remote cause for an unclassified SSH test failure, not the generic copy', async () => {
@@ -800,5 +847,32 @@ describe('GatewaySettings', () => {
     fireEvent.blur(input)
     expect(await within(hostRow).findByRole('combobox')).toBeTruthy()
     expect(within(hostRow).queryByRole('textbox')).toBeNull()
+  })
+
+  it('keeps the Classic startup toggle visible on a local connection even with envOverride (parity with Settings search)', async () => {
+    const prevConnection = $connection.get()
+    onTestFinished(() => $connection.set(prevConnection))
+    $shellChoice.set(false)
+    $connection.set({ mode: 'local', url: 'http://127.0.0.1:8642' } as any)
+    getConnectionConfig.mockResolvedValue({ ...localConnection, envOverride: true })
+    Object.assign(window.hermesDesktop, {
+      gatewayService: {
+        get: vi.fn().mockResolvedValue({
+          available: true,
+          backend: 'systemd',
+          choice: 'install',
+          enabled: true,
+          installed: true,
+          managed: false,
+          reason: null
+        }),
+        onChanged: vi.fn(() => () => {}),
+        set: vi.fn()
+      }
+    })
+
+    render(<GatewaySettings />)
+
+    expect(await screen.findByRole('switch', { name: en.gatewayAutostart.title })).toBeTruthy()
   })
 })

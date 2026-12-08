@@ -450,6 +450,34 @@ not in the per-arch calls: assembly starts as soon as both arches are built
 instead of waiting for the slower arch's smoke, and the bundle call (so
 `candidate-manifest`) still fails when either smoke fails.
 
+## CDN cache purge
+
+The public download origin is CDN77 in front of the R2 bucket, so an object a
+release overwrites (feeds, channel heads and aliases, downloads pages, APT
+indexes) stays stale at the edge until it is purged. `purge-cdn` in
+`stable-release.yml` runs last on stable and canary runs, after `complete`, the
+publish jobs and the Linux feed and evidence jobs. It runs
+`python -m scripts.releases.cdn77 purge --since <run created_at>`, which lists
+`releases/` in R2 and purges the URL path of every object modified since the
+run was created, except objects `r2.cache_control_for` marks immutable or
+private. R2's own `LastModified` decides what changed, so the purge needs no
+per-job bookkeeping, covers copies and sequencer writes, and a rerun of failed
+jobs still purges what an earlier attempt wrote (`created_at` belongs to the
+run, not the attempt). A run that published nothing purges nothing. The
+reconciler (`stable-release-publication.yml`) runs the same purge after its
+own sequencer pass.
+
+Configuration: secret `CDN77_API_TOKEN` (in the `release-signing` environment)
+and repository variable `CDN77_CDN_ID` (the CDN Resource id). With either unset
+the command logs a warning and exits 0. The job and the reconciler step are
+`continue-on-error`: the sequencer reads a Stable Release run's conclusion, and
+the bytes in R2 are already correct, so a CDN77 outage must not turn a
+published release red. The purge step is `continue-on-error` as well, because
+the waived-release check and the canary red tracker read each job's conclusion:
+a failed purge shows as a failed step inside a green job.
+Purges are batched at CDN77's 2000 paths per request (20 requests per 5
+minutes per account).
+
 ## Tag namespaces and receipts
 
 Before relying on attempt refs as locks, apply a repository ruleset for

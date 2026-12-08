@@ -4,7 +4,6 @@ import { renderHook } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { useAgentSettingsCopy } from '@/app/agent-settings/copy'
-import { useHistoryCopy } from '@/app/agent-settings/history-copy'
 import { useOverviewActionsCopy } from '@/app/agent-settings/overview-actions-copy'
 import { useAgentSettingsEditorCopy } from '@/app/agent-settings/settings-copy'
 import { useAgentSettingsLayoutCopy } from '@/app/agent-settings/settings-layout-copy'
@@ -197,7 +196,6 @@ function redesignCopyModules(): Record<string, unknown> {
     discovery: discoveryCopy('en'),
     firstTime: firstTimeCopy('en'),
     hiddenAgent: hook(useHiddenAgentCopy),
-    history: hook(useHistoryCopy),
     newSession: hook(useNewSessionCopy),
     overviewActions: hook(useOverviewActionsCopy),
     pageFrame: hook(usePageFrameCopy),
@@ -274,7 +272,9 @@ const CLASSIC_KEEPS: Record<string, string> = {
     'a Hermes Cloud machine, the product noun',
     'settings.connections.kindCloudDesc',
     'settings.connections.cloudAddHint'
-  )
+  ),
+  // The login-service line is product-wide: the CLI installer and Hermes-Setup print the same words.
+  'gatewayAutostart.tooltip': 'the shared "run in the background" copy, worded the same in every installer'
 }
 
 describe('redesign terminology', () => {

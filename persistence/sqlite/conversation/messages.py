@@ -775,31 +775,30 @@ class SQLiteMessageRepository:
             return CooldownSnapshot(present=False)
         return CooldownSnapshot(present=True, until=row["cooldown_until"], error=row["error"])
 
-    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[str]:
+    def terminal_tool_call_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str]]:
         holder = self._store.holder()
         with _refusals(holder):
             with holder._read_ctx() as conn:
                 cur = conn.execute(
-                    "SELECT tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL "
+                    "SELECT session_id, tool_calls FROM messages WHERE role='assistant' AND tool_calls IS NOT NULL "
                     "AND tool_calls LIKE '%terminal%' AND timestamp >= ?",
                     (since_ts,),
                 )
                 while rows := cur.fetchmany(2000):
-                    for (raw,) in rows:
-                        yield raw
+                    yield from ((session_id, raw) for session_id, raw in rows)
 
-    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, Optional[str]]]:
+    def blocked_tool_result_payloads(self, *, since_ts: float) -> Iterator[tuple[str, str, Optional[str], Optional[str]]]:
         holder = self._store.holder()
         with _refusals(holder):
             with holder._read_ctx() as conn:
                 cur = conn.execute(
-                    "SELECT tool_call_id, content FROM messages "
+                    "SELECT session_id, tool_call_id, tool_name, content FROM messages "
                     "WHERE role='tool' AND tool_call_id IS NOT NULL AND timestamp >= ? "
                     "AND (content LIKE '%BLOCKED%' OR content LIKE '%approval%')",
                     (since_ts,),
                 )
                 while rows := cur.fetchmany(2000):
-                    yield from ((tool_call_id, content) for tool_call_id, content in rows)
+                    yield from (tuple(row) for row in rows)
 
     def has_any_message(self) -> bool:
         holder = self._store.holder()

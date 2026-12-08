@@ -114,3 +114,35 @@ it('a newcomer’s first-time splash and finished tasks carry to their other bro
   expect(second.renameSplash.$renameSplash.get()).toBeNull()
   expect(second.starterIdeas.$starterIdeas.get()).toBe('retired')
 })
+
+it('rebases a post-boot guidance write onto a peer’s unseen renameSplash dismissal instead of wiping it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-ui-guidance-'))
+  dirs.push(dir)
+  const file = path.join(dir, 'ui-preferences.json')
+
+  // Client A boots, connects, and is past any initial stale-snapshot state.
+  const clientA = await load(file)
+  await tick()
+
+  // Client B (another window, process, or Webapp tab) records both splash marks
+  // in ui-preferences.json before Client A's watcher poll notices.
+  await writeUiPreferences(file, {
+    values: {
+      'hermes.desktop.guidance.v1': JSON.stringify({
+        firstTimeSplash: 'not_applicable',
+        renameSplash: 'seen'
+      })
+    }
+  })
+
+  // Client A independently marks only firstTimeSplash: 'not_applicable' and flushes.
+  clientA.firstTimeSplash.considerFirstTimeSplash('existing')
+  await tick()
+  clientA.stop()
+
+  const persisted = JSON.parse(readUiPreferences(file).values['hermes.desktop.guidance.v1'] ?? '{}')
+  expect(persisted).toEqual({
+    firstTimeSplash: 'not_applicable',
+    renameSplash: 'seen'
+  })
+})

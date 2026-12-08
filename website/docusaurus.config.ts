@@ -1,7 +1,40 @@
 import {themes as prismThemes} from 'prism-react-renderer';
-import type {Config} from '@docusaurus/types';
+import type {Config, PluginModule} from '@docusaurus/types';
 import type * as Preset from '@docusaurus/preset-classic';
 import relativeDocLinks from './src/remark/relativeDocLinks';
+
+// The public host 308s category-index URLs with a trailing slash
+// (/docs/, /docs/integrations/, ...) to the slashless form, and the sitemap
+// options below strip that slash from sitemap URLs. Keep the pages' own
+// <link rel="canonical"> consistent with those URLs: only hrefs that already
+// end in a slash are rewritten (exactly the category index pages), so no
+// other page's canonical, and no link or output path, changes.
+const slashlessCategoryCanonical: PluginModule = () => ({
+  name: 'slashless-category-canonical',
+  async postBuild({outDir}) {
+    const {readdir, readFile, writeFile} = await import('node:fs/promises');
+    const {join} = await import('node:path');
+    const slashedCanonical = /(<link[^>]*rel="canonical"[^>]*href="[^"]*?)\/(?=")/g;
+    const walk = async (dir: string): Promise<string[]> => {
+      const entries = await readdir(dir, {withFileTypes: true});
+      const nested = await Promise.all(
+        entries.map(async (entry) => {
+          const full = join(dir, entry.name);
+          return entry.isDirectory() ? walk(full) : [full];
+        }),
+      );
+      return nested.flat();
+    };
+    const htmlFiles = (await walk(outDir)).filter((f) => f.endsWith('.html'));
+    for (const file of htmlFiles) {
+      const html = await readFile(file, 'utf8');
+      const fixed = html.replace(slashedCanonical, '$1');
+      if (fixed !== html) {
+        await writeFile(file, fixed);
+      }
+    }
+  },
+});
 
 const config: Config = {
   title: 'Hermes Agent',
@@ -42,6 +75,9 @@ const config: Config = {
   ],
 
   plugins: [
+    // See slashlessCategoryCanonical above: run it after the sitemap plugin
+    // so category index pages advertise the same slashless canonical URLs.
+    slashlessCategoryCanonical,
     [
       '@docusaurus/plugin-client-redirects',
       {
@@ -131,10 +167,29 @@ const config: Config = {
         },
         blog: false,
         sitemap: {
-          // The public host 308s /docs/plugins/* to /marketplace/* and
-          // robots.txt disallows /docs/search, so neither belongs in the
-          // sitemap; /docs/skills is a redirect to /docs/user-guide/skills.
-          ignorePatterns: ['/docs/plugins/**', '/docs/search', '/docs/skills*'],
+          // The public host 308s /docs/plugins/* to /marketplace/*, robots.txt
+          // disallows /docs/search and /docs/zh-Hans/search, and /docs/skills
+          // is a redirect to /docs/user-guide/skills, so none of them belong
+          // in the sitemap.
+          ignorePatterns: [
+            '/docs/plugins/**',
+            '/docs/search',
+            '/docs/zh-Hans/search',
+            '/docs/skills*',
+          ],
+          // The host 308s category-index URLs with a trailing slash
+          // (/docs/, /docs/integrations/, ...) to the slashless form, so the
+          // sitemap must emit them without it. Do not use the global
+          // trailingSlash option for this: it would also rewrite canonical
+          // tags, internal links and the output file layout, which the
+          // serving proxy's path-to-index.html mapping depends on.
+          createSitemapItems: async ({defaultCreateSitemapItems, ...params}) => {
+            const items = await defaultCreateSitemapItems(params);
+            return items.map((item) => ({
+              ...item,
+              url: item.url.replace(/\/$/, ''),
+            }));
+          },
         },
         theme: {
           customCss: './src/css/custom.css',

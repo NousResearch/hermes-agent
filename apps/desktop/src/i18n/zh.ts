@@ -10,8 +10,8 @@ import { zhCatalog, zhSkillDeepLink } from './zh_catalog'
 import { zhClarify } from './zh_clarify'
 import { zhConnectorCard } from './zh_connector_card'
 import { zhCronControl } from './zh_cron_control'
+import { zhErrorCard } from './zh_error_card'
 import { zhErrorCodes } from './zh_error_codes'
-import { zhErrorLayers } from './zh_error_layers'
 import { zhFirstRun } from './zh_first_run'
 import { zhGatewayHost } from './zh_gateway_host'
 import { zhInbox } from './zh_inbox'
@@ -276,6 +276,10 @@ export const zhOverrides = {
       disable: '禁用',
       disabledMessage: name => `已禁用 ${name} MCP。可随时在「能力 → MCP」中重新启用。`,
       disableFailed: name => `无法禁用 ${name} MCP。`
+    },
+    configIssues: {
+      title: 'config.yaml 存在问题',
+      message: (count: number) => `Hermes 在 config.yaml 中发现 ${count} 个问题。修复前这些设置可能会被忽略。`
     },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
@@ -596,6 +600,7 @@ export const zhOverrides = {
       keybinds: '键盘快捷键',
       keysTools: '工具',
       keysSettings: '设置',
+      keysCustom: '自定义',
       mcp: 'MCP',
       archivedChats: '已归档会话',
       sessions: '会话',
@@ -652,6 +657,14 @@ export const zhOverrides = {
       optional: '（可选）',
       createdOn: date => `添加于 ${date}`,
       deleteAction: '移除已保存项',
+      editAction: '编辑已保存项',
+      editTitle: '编辑已保存项',
+      editDescription: '已保存的密钥不会再次显示。将密钥字段留空即可保留已保存的值。',
+      editConfirm: '保存更改',
+      saving: '正在保存…',
+      updated: '已更新保存项',
+      keepSecretPlaceholder: '留空则保持不变',
+      editUnsupported: '此版本的 Hermes 尚不能编辑已保存项。请更新 Hermes，或删除此项后重新添加。',
       otpField: '验证器密钥',
       otpPlaceholder: 'Base32 密钥或 otpauth:// 链接',
       otpHint: '启用两步验证时网站显示的“设置密钥”。保存后 Hermes 会自动生成验证码。',
@@ -1598,7 +1611,16 @@ export const zhOverrides = {
     keys: {
       loading: '正在加载 API 密钥和凭据...',
       failedLoad: 'API 密钥加载失败',
-      empty: '此类别暂时没有配置项。'
+      empty: '此类别暂时没有配置项。',
+      customTitle: '自定义密钥',
+      customHint:
+        '.env 中、Hermes 本身未定义的环境变量。可用于技能、脚本、MCP 服务器或你自己的工具。',
+      addCustomKey: '添加自定义密钥',
+      customKeyName: '变量名',
+      customKeyNamePlaceholder: '例如 MY_SERVICE_API_KEY',
+      customKeyExists: '已存在同名的变量。',
+      invalidKeyName: '只能使用字母、数字和下划线（必须以字母或下划线开头）。',
+      add: '添加'
     },
     search: {
       placeholder: '搜索所有设置...',
@@ -3217,6 +3239,9 @@ export const zhOverrides = {
       profile: '配置档案',
       project: '项目',
       archived: '已归档',
+      source: '来源',
+      hideMessagingChats: '隐藏消息应用对话',
+      messagingChatsHidden: '已隐藏消息应用对话',
       resetToDefaults: '重置为默认',
       expandAll: '全部展开',
       collapseAll: '全部折叠',
@@ -3301,6 +3326,7 @@ export const zhOverrides = {
       copyId: '复制 ID',
       export: '导出',
       branchFrom: '分支',
+      branchTag: branch => `分支 ${branch}`,
       rename: '重命名…',
       archive: '归档',
       unarchive: '取消归档',
@@ -3309,6 +3335,8 @@ export const zhOverrides = {
       hideTabBar: '隐藏标签栏',
       openInNewTab: '在新标签页中打开',
       openInSplit: '在分屏中打开',
+      alreadyOpen: '已打开',
+      openInNewTabAlreadyOpen: '在新标签页中打开，不可用，已打开',
       copyIdFailed: '无法复制会话 ID',
 
       sessionActions: '会话操作',
@@ -3613,6 +3641,7 @@ export const zhOverrides = {
     todos: (done, total) => `任务 ${done}/${total}`,
     previousTodos: (done, total) => `以往任务 ${done}/${total}`,
     running: '运行中',
+    tasksRunning: count => `${count} 个任务运行中`,
     stop: '停止',
     dismiss: '关闭',
     exit: code => `退出码 ${code}`,
@@ -4426,6 +4455,12 @@ export const zhOverrides = {
     advanced: {
       label: '高级',
       description: '面向开发者。终端、文件、差异、状态栏和布局，按你的设置显示。'
+    },
+    actions: {
+      switchToAdvanced: '切换到高级模式',
+      switchToSimple: '切换到简洁模式',
+      currentlySimple: '当前为简洁模式',
+      currentlyAdvanced: '当前为高级模式'
     }
   },
 
@@ -4518,6 +4553,8 @@ export const zhOverrides = {
       thought: '已思考',
       thoughtBriefly: '思考了片刻',
       thoughtFor: duration => `思考了 ${duration}`,
+      worked: '已工作',
+      workedFor: duration => `工作了 ${duration}`,
       turnDuration: duration => `本轮耗时 ${duration}`,
       today: time => `今天，${time}`,
       yesterday: time => `昨天，${time}`,
@@ -4528,7 +4565,7 @@ export const zhOverrides = {
       react: '回应',
       dismissError: '关闭错误',
       errorGenericProvider: 'AI 服务',
-      ...zhErrorLayers,
+      ...zhErrorCard,
       errorCodes: {
         ...zhErrorCodes,
         provider_policy_blocked: {
@@ -4615,6 +4652,7 @@ export const zhOverrides = {
       errorRetryScheduledCancel: '取消',
       errorStartNewSession: '开始新会话',
       errorSwitchProvider: '切换服务商',
+      errorConnectProvider: '使用其他服务商',
       errorSignInAgain: provider => `重新登录 ${provider}`,
       errorOauthExpired: provider => `你的 ${provider} 登录已过期或被撤销。请重新登录以继续聊天。`,
       errorOpenLogs: '打开日志',
@@ -4630,6 +4668,11 @@ export const zhOverrides = {
       copyFullResponse: '复制完整回复',
       readAloudFullResponseHint: '按住 Shift 点击：朗读完整回复',
       contentRefusedNotice: '该消息被模型的安全过滤器拒绝 — 请换一个问题重试。',
+      failedTurnRetry: {
+        before: '你的请求未被处理。',
+        action: '再次发送',
+        after: '，如果你仍希望我执行它。'
+      },
       editMessage: '编辑消息',
       expandMessage: '展开消息',
       pinPrompts: '固定提示',
@@ -4910,6 +4953,8 @@ export const zhOverrides = {
     openImage: '打开图片',
     downloadImage: '下载图片',
     savingImage: '正在保存图片',
+    previousImage: '上一张图片',
+    nextImage: '下一张图片',
     zoomIn: '放大',
     zoomOut: '缩小',
     resetZoom: '重置缩放',

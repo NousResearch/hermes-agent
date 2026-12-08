@@ -9,6 +9,7 @@ import sys
 
 from agent.i18n import t
 from agent.credits_tracker import AgentNotice
+from agent.manual_compression_feedback import summary_blocked_by_data_policy
 from agent.notice_clear import deliver_notice_clear
 from agent.session_activity import ActivityProvenance
 
@@ -178,6 +179,9 @@ class StatusOutputMixin:
         # cooldown + anti-thrash (ineffective) are both "compression blocked".
         if _warn_kind in ("cooldown", "ineffective"):
             self._touch_activity(f"compression blocked ({reason})", provenance=ActivityProvenance.AGENT_COMPRESSION_COOLDOWN)
+        # The refusal's own warning already named the compression-model setting; "/compress to retry" is refused again.
+        if summary_blocked_by_data_policy(getattr(getattr(self, "context_compressor", None), "_last_summary_error", None)):
+            return
         self._emit_warning(CONTEXT_OVERFLOW_BLOCKED_WARNING_TEMPLATE.format(
             tokens=preflight_tokens, threshold=threshold_tokens, reason=reason,
         ))

@@ -11,6 +11,7 @@ import { $shellChoice } from '@/store/shell-variant'
 import type { CloudAccountSnapshot, CloudMachine, CloudMachinesSnapshot } from '../../../electron/cloud-machines-types'
 
 import { cloudMachinesCopy } from './cloud-machines-copy'
+import { actionErrorMessage } from './cloud-machines-state'
 import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
 
@@ -42,6 +43,7 @@ function machine(overrides: Partial<CloudMachine> & Pick<CloudMachine, 'id' | 'n
     connectionId: null,
     dashboardGatewayState: 'active',
     dashboardUrl: null,
+    disconnected: false,
     health: 'HEALTHY',
     isSleeping: null,
     missing: false,
@@ -78,12 +80,14 @@ function account(
 
 const snap = (accounts: CloudAccountSnapshot[], selfId: null | string = null): CloudMachinesSnapshot => ({
   accounts,
+  canDisconnect: true,
   portalBaseUrl: 'https://portal',
   self: { machineId: selfId }
 })
 
 /** The gateway's `/api/cloud/*` routes, faked behind `window.hermesDesktop.api`. */
 const gateway = {
+  connect: vi.fn(),
   refresh: vi.fn(),
   snapshot: vi.fn(),
   start: vi.fn()
@@ -92,7 +96,8 @@ const gateway = {
 const ROUTES: [string, RegExp, keyof typeof gateway][] = [
   ['GET', /^\/api\/cloud\/machines$/, 'snapshot'],
   ['POST', /^\/api\/cloud\/machines\/refresh$/, 'refresh'],
-  ['POST', /^\/api\/cloud\/agents\/[^/]+\/start$/, 'start']
+  ['POST', /^\/api\/cloud\/agents\/[^/]+\/start$/, 'start'],
+  ['POST', /^\/api\/cloud\/agents\/[^/]+\/connect$/, 'connect']
 ]
 
 const api = vi.fn(async (request: HermesApiRequest) => {
@@ -345,6 +350,227 @@ describe('Hermes Cloud on the Machines page', () => {
     expect(screen.getByText(copy.status.starting)).toBeTruthy()
     expect(screen.queryByLabelText(copy.loading)).toBeNull()
   })
+
+  it('disconnects a single connected Cloud machine after confirmation without signing out of Hermes Cloud', async () => {
+    const betaRow: DesktopRegistryConnection = {
+      ...alphaRow,
+      cloudMachineId: 'm2',
+      id: 'conn-beta',
+      label: 'Beta',
+      url: 'https://beta.example'
+    }
+    const cloudLogout = vi.fn()
+    const remove = vi.fn().mockResolvedValue({
+      ok: true,
+      registry: { ...registry, connections: [registry.connections[0], betaRow] }
+    })
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' }),
+          machine({ connectionId: 'conn-beta', dashboardUrl: 'https://beta.example', id: 'm2', name: 'Hermes 2' })
+        ])
+      ])
+    )
+    Object.assign(window.hermesDesktop, {
+      cloud: { logout: cloudLogout },
+      connections: { ...window.hermesDesktop.connections, remove }
+    })
+
+    const { container } = renderPanel([alphaRow, betaRow])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    fireEvent.click(within(row1).getByRole('button', { name: 'Disconnect' }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Disconnect' }))
+
+    await waitFor(() => expect(remove).toHaveBeenCalledExactlyOnceWith('conn-alpha'))
+    expect(cloudLogout).not.toHaveBeenCalled()
+  })
+
+  it('hides persistent Disconnect on gateway-discovered machines when an older runtime omits canDisconnect', async () => {
+    install({
+      accounts: [
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+        ])
+      ],
+      portalBaseUrl: 'https://portal',
+      self: { machineId: null }
+    })
+
+    const { container } = renderPanel([alphaRow])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    expect(within(row1).getByRole('button', { name: copy.page.useMachine })).toBeTruthy()
+    expect(within(row1).queryByRole('button', { name: 'Disconnect' })).toBeNull()
+  })
+
+  it('requires canDisconnect for linked rows in Saved Cloud machines while keeping unlinked rows removable', async () => {
+    const unlinkedRow: DesktopRegistryConnection = {
+      authMode: 'oauth',
+      id: 'conn-hand',
+      kind: 'cloud',
+      label: 'Hand saved',
+      tokenPreview: null,
+      tokenSet: false,
+      url: 'https://hand.example'
+    }
+    install(snap([]))
+    // Keep snapshot pending so snapshot is null and handSavedCloudRows includes both rows.
+    gateway.snapshot.mockReturnValue(new Promise(() => undefined))
+
+    renderPanel([alphaRow, unlinkedRow])
+
+    const linkedCard = (await screen.findByText('Alpha')).closest('[data-slot="saved-cloud-gateway"]') as HTMLElement
+    const handCard = (await screen.findByText('Hand saved')).closest('[data-slot="saved-cloud-gateway"]') as HTMLElement
+    expect(within(linkedCard).queryByRole('button', { name: 'Disconnect' })).toBeNull()
+    expect(within(handCard).getByRole('button', { name: 'Disconnect' })).toBeTruthy()
+  })
+
+  it('still offers Disconnect on a saved Cloud machine whose latest listing has no dashboard URL', async () => {
+    install(
+      snap([
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: null, id: 'm1', name: 'Hermes 1', status: 'STARTING' })
+        ])
+      ])
+    )
+
+    const { container } = renderPanel([alphaRow])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    expect(within(row1).queryByRole('button', { name: copy.page.useMachine })).toBeNull()
+    expect(within(row1).getByRole('button', { name: 'Disconnect' })).toBeTruthy()
+  })
+
+  it('does not overwrite a newer snapshot when an earlier reconnect finishes refreshing the registry late', async () => {
+    const initialSnap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({ connectionId: null, dashboardUrl: 'https://alpha.example', disconnected: true, id: 'm1', name: 'Hermes 1' }),
+        machine({ connectionId: null, dashboardUrl: 'https://beta.example', disconnected: true, id: 'm2', name: 'Hermes 2' })
+      ])
+    ])
+    const afterM1Snap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', disconnected: false, id: 'm1', name: 'Hermes 1' }),
+        machine({ connectionId: null, dashboardUrl: 'https://beta.example', disconnected: true, id: 'm2', name: 'Hermes 2' })
+      ])
+    ])
+    const afterBothSnap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', disconnected: false, id: 'm1', name: 'Hermes 1' }),
+        machine({ connectionId: 'conn-beta', dashboardUrl: 'https://beta.example', disconnected: false, id: 'm2', name: 'Hermes 2' })
+      ])
+    ])
+    let releaseFirstList!: () => void
+    let listCalls = 0
+    install(initialSnap)
+    Object.assign(window.hermesDesktop, {
+      connections: {
+        ...window.hermesDesktop.connections,
+        list: vi.fn().mockImplementation(
+          () =>
+            new Promise(resolve => {
+              listCalls += 1
+              if (listCalls === 1) {
+                releaseFirstList = () => resolve(registry)
+              } else {
+                resolve(registry)
+              }
+            })
+        )
+      }
+    })
+    gateway.connect.mockResolvedValueOnce(afterM1Snap).mockResolvedValueOnce(afterBothSnap)
+
+    const { container } = renderPanel([])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+    const row2 = container.querySelector('[data-machine="m2"]') as HTMLElement
+
+    fireEvent.click(within(row1).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() => expect(listCalls).toBe(1))
+
+    fireEvent.click(within(row2).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() => expect(within(row2).queryByRole('button', { name: 'Reconnect' })).toBeNull())
+
+    releaseFirstList()
+    await waitFor(() => expect(listCalls).toBe(2))
+    // Flush microtasks so the late publish(afterM1Snap) would have fired if still present.
+    await act(() => Promise.resolve())
+    expect(within(row2).queryByRole('button', { name: 'Reconnect' })).toBeNull()
+    expect(within(row2).queryByText('Disconnected')).toBeNull()
+  })
+
+  it('maps reconnect refusal codes agent_not_found and not_connectable to actionable copy', () => {
+    expect(actionErrorMessage({ code: 'agent_not_found' }, copy)).toBe(copy.errors.agent_not_found)
+    expect(actionErrorMessage({ code: 'not_connectable' }, copy)).toBe(copy.errors.not_connectable)
+    expect(copy.errors.not_connectable).not.toBe(copy.errors.unknown)
+  })
+
+  it('renders Reconnect for a disconnected Cloud machine and reconnects it on click', async () => {
+    const disconnectedSnap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({
+          connectionId: null,
+          dashboardUrl: 'https://alpha.example',
+          disconnected: true,
+          id: 'm1',
+          name: 'Hermes 1'
+        })
+      ])
+    ])
+    const reconnectedSnap = snap([
+      account('u1:org-a', 'Alpha', [
+        machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+      ])
+    ])
+    install(disconnectedSnap)
+    gateway.connect.mockResolvedValue(reconnectedSnap)
+
+    const { container } = renderPanel([])
+    const row1 = await waitFor(() => {
+      const node = container.querySelector('[data-machine="m1"]')
+      expect(node).toBeTruthy()
+
+      return node as HTMLElement
+    })
+
+    expect(within(row1).getByText('Disconnected')).toBeTruthy()
+    expect(within(row1).queryByRole('button', { name: copy.page.useMachine })).toBeNull()
+    expect(within(row1).queryByRole('button', { name: 'Disconnect' })).toBeNull()
+
+    fireEvent.click(within(row1).getByRole('button', { name: 'Reconnect' }))
+    await waitFor(() =>
+      expect(gateway.connect).toHaveBeenCalledWith(
+        expect.objectContaining({
+          connectionId: 'local',
+          method: 'POST',
+          path: '/api/cloud/agents/m1/connect?account=u1%3Aorg-a'
+        })
+      )
+    )
+  })
 })
 
 describe('Hermes Cloud in Saved connections', () => {
@@ -391,6 +617,24 @@ describe('Hermes Cloud in Saved connections', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
 
     expect(await screen.findByText(copy.removeAutoDesc('Alpha', 'Alpha'))).toBeTruthy()
+  })
+
+  it('shows the legacy re-add warning in Saved connections when an older runtime lacks canDisconnect', async () => {
+    install({
+      accounts: [
+        account('u1:org-a', 'Alpha', [
+          machine({ connectionId: 'conn-alpha', dashboardUrl: 'https://alpha.example', id: 'm1', name: 'Hermes 1' })
+        ])
+      ],
+      portalBaseUrl: 'https://portal',
+      self: { machineId: null }
+    })
+    renderRegistry()
+
+    fireEvent.pointerDown(await screen.findByRole('button', { name: 'Manage: Alpha' }), { button: 0, ctrlKey: false })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+
+    expect(await screen.findByText(/adds it back the next time it lists Alpha/i)).toBeTruthy()
   })
 
   it('keeps the address and sign-in fields of a hand-saved connection the sync adopted', async () => {

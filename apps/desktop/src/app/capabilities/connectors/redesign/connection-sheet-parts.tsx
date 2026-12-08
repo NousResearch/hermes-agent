@@ -27,7 +27,7 @@ import { readableError } from '@/store/notifications'
 import { StatusLabel } from '../../../redesign/status-label'
 import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { type AccountOperation, syncAccountOperation } from '../data/account-operations'
+import { type AccountOperation, retryable, syncAccountOperation } from '../data/account-operations'
 import { aliasProblem, type AliasProblem } from '../data/alias'
 import { accountName, type ConnectorPolicyView, connectorToolRows, memberRevision } from '../data/join'
 import { useConnectorToolsSave, type WriteOutcome } from '../data/mutations'
@@ -861,9 +861,12 @@ export function WaitingCard({
       <div>
         <h3 className={CARD_TITLE}>{copy.sheet.finishSignIn}</h3>
         <p className={CARD_BODY}>{copy.sheet.finishSignInBody(appName)}</p>
-        <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
-          {copy.sheet.reopenSignIn}
-        </Button>
+        {/* A tracked sign-in reopens only its own link; with none yet there is nothing to reopen. */}
+        {operation === null || link !== null ? (
+          <Button className="mt-1 h-auto px-0" onClick={reopen} size="inline" variant="textStrong">
+            {copy.sheet.reopenSignIn}
+          </Button>
+        ) : null}
       </div>
       <div className="conn-sheet-actions">
         <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled>
@@ -874,6 +877,52 @@ export function WaitingCard({
             {copy.sheet.cancelConnection}
           </Button>
         ) : null}
+      </div>
+    </section>
+  )
+}
+
+/** The vendor's own reason a sign-in could not start or ran out, from the first failed or expired app that gave one. */
+export function signInFailure(operation: AccountOperation): null | string {
+  return (
+    operation.targets
+      .find(target => (target.state === 'failed' || target.state === 'expired') && target.detail.trim())
+      ?.detail.trim() ?? null
+  )
+}
+
+/** A sign-in that could not start (or whose link expired): no browser is waiting, so the card says why. */
+export function SignInFailedCard({
+  appName,
+  busy,
+  onCancel,
+  onRetry,
+  operation
+}: {
+  appName: string
+  busy: boolean
+  onCancel: () => void
+  onRetry?: () => void
+  operation: AccountOperation
+}) {
+  const copy = useConnectionsCopy()
+  const { t } = useI18n()
+
+  return (
+    <section className={cn(CARD, 'conn-card-failed grid gap-3')} role="alert">
+      <div>
+        <h3 className={CARD_TITLE}>{copy.errors.connectTitle(appName)}</h3>
+        <p className={CARD_BODY}>{signInFailure(operation) ?? t.connectorsPage.dialog.connectEnded}</p>
+      </div>
+      <div className="conn-sheet-actions">
+        {onRetry ? (
+          <Button className={cn(PRIMARY_BUTTON, 'w-auto')} disabled={busy} loading={busy} onClick={onRetry}>
+            {copy.errors.tryAgain}
+          </Button>
+        ) : null}
+        <Button onClick={onCancel} size="inline" variant="text">
+          {copy.sheet.cancelConnection}
+        </Button>
       </div>
     </section>
   )
@@ -938,9 +987,13 @@ export interface AccountSectionProps {
   onRemove: (account: AccountRow) => void
   onRename: (connectionId: string, alias: string) => Promise<WriteOutcome>
   onRenamed: (alias: string) => void
+  /** Sends a failed sign-in's own request again; absent hides Try again. */
+  onRetry?: (operation: AccountOperation) => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   operation: AccountOperation | null
   renameAccountId: null | string
+  /** A sign-in request for this app is in flight, so Try again must not send a second one. */
+  retrying?: boolean
   waiting: boolean
 }
 
@@ -959,9 +1012,11 @@ export function AccountSection({
   onRemove,
   onRename,
   onRenamed,
+  onRetry,
   onStopWaiting,
   operation,
   renameAccountId,
+  retrying = false,
   waiting
 }: AccountSectionProps) {
   const copy = useConnectionsCopy()
@@ -977,23 +1032,64 @@ export function AccountSection({
       />
     ) : null
 
+  const failedCard = retryable(operation) ? (
+    <SignInFailedCard
+      appName={appName}
+      busy={busy || retrying}
+      onCancel={() => onGiveUp(operation.opId)}
+      onRetry={onRetry ? () => onRetry(operation) : undefined}
+      operation={operation}
+    />
+  ) : null
+
   if (hostedConnected) {
+    // A started sign-in lists its pending account at once, so a failed or expired first sign-in still marks the
+    // app connected. When that provisional row is all the app has, the failure replaces the account list; a failed
+    // reconnect repairs an account the user already has, so the failure sits above the list and its controls.
+    const hasActiveAccount =
+      accounts.length > 0
+        ? accounts.some(account => account.status === 'active')
+        : card.ways.hosted?.state === 'connected' || card.ways.hosted?.state === 'off'
+
+    const firstSignIn = !hasActiveAccount && accounts.length <= 1 && operation?.request.reconnect !== true
+
+    if (failedCard && firstSignIn) {
+      return (
+        <>
+          {localCard}
+          {failedCard}
+        </>
+      )
+    }
+
     return (
-      <HostedAccountsCard
-        accounts={accounts}
-        appName={appName}
-        busy={busy}
-        onAdd={onAdd}
-        onRemove={onRemove}
-        onRename={onRename}
-        onRenamed={onRenamed}
-        renameAccountId={renameAccountId}
-      />
+      <>
+        {failedCard}
+        <HostedAccountsCard
+          accounts={accounts}
+          appName={appName}
+          busy={busy}
+          onAdd={onAdd}
+          onRemove={onRemove}
+          onRename={onRename}
+          onRenamed={onRenamed}
+          renameAccountId={renameAccountId}
+        />
+      </>
     )
   }
 
   if (card.ways.hosted === null) {
     return localCard
+  }
+
+  if (failedCard) {
+    return (
+      <>
+        {localCard}
+        {failedCard}
+      </>
+    )
   }
 
   return (

@@ -112,7 +112,7 @@ export function AgentOverviewActions({ owner, profile }: AgentOverviewActionsPro
               }
             >
               <Codicon name="empty-window" />
-              <span>{t.sidebar.row.newWindow}</span>
+              <span>{c.openInNewWindow}</span>
             </DropdownMenuItem>
           )}
           <DropdownMenuItem

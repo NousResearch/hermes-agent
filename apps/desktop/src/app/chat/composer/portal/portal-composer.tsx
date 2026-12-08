@@ -11,6 +11,7 @@ import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
 import { ModelPill } from '../model-pill'
 import { ReasoningPill } from '../reasoning-pill'
+import { type ComposerScope, useComposerScope } from '../scope'
 
 import { PortalPrimaryActions } from './portal-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
@@ -42,6 +43,11 @@ function composerView(state: {
     showPlaceholder: state.empty && !state.dictating && !state.composing,
     showQueued: state.queued && !state.dictating
   }
+}
+
+/** The chat's actual owner: a Bot chat's scope names it even while the active profile differs. */
+function composerOwner(scope: ComposerScope, profile?: null | string) {
+  return { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
 }
 
 /**
@@ -89,12 +95,14 @@ export function PortalComposer(props: PortalComposerProps) {
   const { t } = useI18n()
   const c = t.composer
   const advanced = useStore($interfaceMode) === 'advanced'
+  const scope = useComposerScope()
+  const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerOwner(scope, profile)
   const text = useAuiState(selector => selector.composer.text)
   // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
   // then undid) must not keep the dictation card in its two-row shape.
   const empty = text.trim().length === 0
   const grown = usePortalComposerGrown(editorRef, attachments.length)
-  const agent = useAgentName(profile)
+  const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
   const dictating = dictation.status !== 'idle'
   const { announce, region } = props
@@ -127,6 +135,7 @@ export function PortalComposer(props: PortalComposerProps) {
   const queued = queuedPrompts[0]
   const view = composerView({ attachments: attachments.length, composing, dictating, empty, queued: Boolean(queued) })
   const placeholder = useCyclingPlaceholder({
+    agent,
     scopeKey,
     stopped: touched || !empty || attachments.length > 0 || dictating || conversation.active || busy
   })
@@ -134,7 +143,12 @@ export function PortalComposer(props: PortalComposerProps) {
   if (conversation.active) {
     return (
       <div className="portal-composer-body" data-slot="portal-composer-body" data-voice-active>
-        <PortalVoiceStrip conversation={conversation} disabled={disabled} profile={profile} />
+        <PortalVoiceStrip
+          connectionId={effectiveConnectionId}
+          conversation={conversation}
+          disabled={disabled}
+          profile={effectiveProfile}
+        />
         {region}
       </div>
     )
@@ -191,41 +205,45 @@ export function PortalComposer(props: PortalComposerProps) {
               <ReasoningPill disabled={disabled} model={model} />
             </div>
           )}
-          <div className="portal-composer-voice" data-slot="portal-composer-voice">
-            <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
-            <PortalVoiceOptionsMenu
-              autoSpeak={autoSpeak}
-              disabled={disabled}
-              onToggleAutoSpeak={onToggleAutoSpeak}
-              profile={profile}
-            />
-          </div>
-          <div className="portal-composer-more-slot">
-            <PortalMoreMenu
-              autoSpeak={autoSpeak}
-              disabled={disabled}
-              model={model}
-              onToggleAutoSpeak={onToggleAutoSpeak}
-              profile={profile}
-            />
-          </div>
-          <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
-            <ContribSlot area={COMPOSER_AREAS.actions} />
-            <PortalPrimaryActions
-              busy={busy}
-              canSteer={canSteer}
-              canSubmit={canSubmit}
-              cardWaiting={cardWaiting}
-              disabled={disabled}
-              hasComposerPayload={hasComposerPayload}
-              onQueue={onQueue}
-              onStartConversation={() => {
-                setTouched(true)
-                onStartConversation()
-              }}
-              onSteer={onSteer}
-              onStop={onStop}
-            />
+          {/* Mic · `…` · primary move as one unit: when the lane wraps, the model pill keeps a line
+              of its own instead of stranding Send under it. */}
+          <div className="portal-composer-actions">
+            <div className="portal-composer-voice" data-slot="portal-composer-voice">
+              <PortalMicButton disabled={disabled} onDictate={() => { setTouched(true); onDictate() }} status={dictation.status} />
+              <PortalVoiceOptionsMenu
+                autoSpeak={autoSpeak}
+                disabled={disabled}
+                onToggleAutoSpeak={onToggleAutoSpeak}
+                profile={profile}
+              />
+            </div>
+            <div className="portal-composer-more-slot">
+              <PortalMoreMenu
+                autoSpeak={autoSpeak}
+                disabled={disabled}
+                model={model}
+                onToggleAutoSpeak={onToggleAutoSpeak}
+                profile={profile}
+              />
+            </div>
+            <div className="portal-composer-trail flex items-center" data-slot="composer-trailing-actions">
+              <ContribSlot area={COMPOSER_AREAS.actions} />
+              <PortalPrimaryActions
+                busy={busy}
+                canSteer={canSteer}
+                canSubmit={canSubmit}
+                cardWaiting={cardWaiting}
+                disabled={disabled}
+                hasComposerPayload={hasComposerPayload}
+                onQueue={onQueue}
+                onStartConversation={() => {
+                  setTouched(true)
+                  onStartConversation()
+                }}
+                onSteer={onSteer}
+                onStop={onStop}
+              />
+            </div>
           </div>
         </div>
       )}

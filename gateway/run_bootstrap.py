@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import sys
 import threading
 import time
@@ -481,24 +482,12 @@ async def _start_gateway_start_control_socket(runner):
     return _control_server
 
 
-def _cron_registry_profile_count(ticked: list) -> int:
-    """How many profiles one external provider's registry would hold: the *ticked* ones, plus the profiles
-    a plugin runs elsewhere, which are not ticked here but whose backend may arm its jobs in that registry.
-    By name, as a union: a standalone launch profile is ticked but not listed, a marked default the reverse."""
-    from hermes_cli.profiles import profiles_to_serve
-    try:
-        listed = profiles_to_serve(multiplex=True, include_run_elsewhere=True)
-    except OSError:
-        listed = []
-    return len({name for name, _home in [*ticked, *listed]})
-
-
 def _start_gateway_start_cron_and_housekeeping(runner):
     """Start the cron scheduler thread + gateway housekeeping thread; returns
     ``(cron_stop, cron_provider, cron_thread, housekeeping_thread)``."""
     from gateway.run import (Platform, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, threading)
     # The event loop is passed so cron delivery can use live adapters (E2EE support).
-    from cron.scheduler_provider import resolve_cron_scheduler, scheduler_for_profile_mode
+    from cron.scheduler_provider import disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler
     cron_stop = threading.Event()
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
@@ -510,8 +499,8 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         logger.warning("Could not resolve profile homes for cron: %s", exc)
         cron_profile_homes = []
     # External providers own one unscoped remote registry, so they can only serve a single home.
-    cron_provider = scheduler_for_profile_mode(
-        resolve_cron_scheduler(), multiplex_profiles=_cron_registry_profile_count(cron_profile_homes) > 1)
+    configured = resolve_cron_scheduler()
+    cron_provider = effective_cron_scheduler(configured, ticked=cron_profile_homes)
     # The control socket's ``cron-fire`` verb admits fires for THIS scheduler, never a re-resolved one.
     runner._cron_provider = cron_provider
     from gateway.run_sessions_only import runner_sessions_only
@@ -519,6 +508,12 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     # catches up misfires or respawns a ticker in a gateway the dashboard started for its sessions.
     cron_thread = None if runner_sessions_only(runner) else _start_cron_ticker(
         runner, cron_provider, cron_stop, cron_profile_homes)
+    if cron_thread is not None and cron_provider is not configured:
+        logger.warning("cron.provider '%s' does not support multiplex_profiles; using built-in ticker",
+                       configured.name)
+        # The ticker runs these jobs now; cancel their external triggers (network calls, so off the loop).
+        threading.Thread(target=disarm_external_schedules, args=(configured, cron_profile_homes),
+                         daemon=True, name="cron-disarm-external").start()
 
     # Gateway-only housekeeping runs independently of the cron provider; shares cron_stop for shutdown.
     housekeeping_thread = threading.Thread(
@@ -904,6 +899,19 @@ def _start_gateway_early_environment_probe() -> None:
         logger.debug("early environment probe did not start", exc_info=True)
 
 
+def _start_gateway_own_process_env() -> None:
+    """Settle process-wide env owned by the gateway before config, listener, or dashboard load.
+
+    Set here (not at import) so incidental ``gateway.run`` imports from CLI code do not poison
+    the caller. The gateway is never the headless ``hermes serve`` backend: dropping an inherited
+    ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
+    on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
+    """
+    os.environ["HERMES_EXEC_ASK"] = "1"
+    for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+        os.environ.pop(key, None)
+
+
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
                         verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
                         sessions_only: bool = False) -> bool:
@@ -938,8 +946,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         threading,
     )
     _refuse_profile_run_elsewhere()
-    # Set here (not at import) so incidental gateway.run imports from CLI code don't poison it.
-    os.environ["HERMES_EXEC_ASK"] = "1"
+    _start_gateway_own_process_env()
     from hermes_cli.update_proxy_env import restore_user_proxy_env
     restore_user_proxy_env()  # a gateway an update restarted keeps the user's proxy env, not the update's
     _start_gateway_resolve_terminal_cwd()

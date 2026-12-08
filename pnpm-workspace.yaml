@@ -6,6 +6,7 @@ packages:
   - tests-js
 
 engineStrict: true
+enableGlobalVirtualStore: false
 
 # The pnpm pin lives in pm/lock.json. The root preinstall and scripts/build/node-deps.mjs refuse
 # any other pnpm; root engines.pnpm (^12) makes pnpm <= 11 refuse even without scripts. A re-pin
@@ -38,6 +39,7 @@ minimumReleaseAgeExclude:
   - cross-spawn@7.1.2  # GHSA-ghv9-86vm-4v8m (critical) + GHSA-m6qr-m48x-3xhh fixed in 7.1.0, GHSA-w3gc-668g-rf8f in 7.1.1; 7.1.2 fixes 7.1.0's Windows batch-file regression
   - dompurify@3.5.0  # GHSA-hrxw-jjj6-2g2j (high, SAFE_FOR_TEMPLATES bypass); no 3.4.x fix will ship
   - tar@7.5.24  # GHSA-ph3c-p786-j4rp (high, non-finite PAX size); the other tar advisories need 8.x
+  - '@nous-research/ui@0.19.2'  # 0.19.1 without the licensed font files (Collapse, Rules, Mondwest, Neuebit); same code
 
 overrides:
   '@electron/osx-sign>isbinaryfile': 5.0.7

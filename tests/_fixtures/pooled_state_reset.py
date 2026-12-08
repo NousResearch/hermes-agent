@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import queue
 import ssl
 import sys
 import types
@@ -400,6 +401,19 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
+def _reset_completion_queue() -> None:
+    """Start the next file on an empty ``process_registry.completion_queue``, as a solo process does.
+
+    Background delegations, cron ``run`` dispatches and watched processes push their completion
+    events onto this process-wide queue; most tests that dispatch one never drain it, so the next
+    file's ``completion_queue.empty()`` assertions read another file's events.
+    """
+    pr = sys.modules.get("terminal_backends.process_registry")
+    registry = getattr(pr, "process_registry", None) if pr is not None else None
+    if registry is not None:
+        registry.completion_queue = queue.Queue()
+
+
 def _reset_update_attempt() -> None:
     """End the ``hermes update`` attempt a test left armed past its commit point.
 
@@ -486,5 +500,6 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
+        _reset_completion_queue()
         _reset_contextvars()
         _reset_truststore_injection()

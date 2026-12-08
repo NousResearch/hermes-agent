@@ -151,6 +151,14 @@ def build_gateway_parser(
                                 help="Start deadline in seconds for --start/--recover (default: 60)")
     gateway_attach.set_defaults(func=cmd_gateway_attach)
 
+    from hermes_cli.gateway_runtime_cli import cmd_gateway_service_status
+    gateway_service_status = gateway_subparsers.add_parser(
+        "service-status", help="Report the login gateway service as one JSON line (read-only)",
+        description="Print whether this host can run the gateway as a login service, whether it is "
+                    "installed, and the saved install choice. Never starts or installs anything.")
+    _flag(gateway_service_status, "--json", help="Emit one JSON result (default)")
+    gateway_service_status.set_defaults(func=cmd_gateway_service_status)
+
     from hermes_cli.gateway_runtime_tickets import cmd_gateway_tickets
     gateway_tickets = gateway_subparsers.add_parser(
         "tickets",
@@ -226,9 +234,18 @@ def build_gateway_parser(
     _flag(gateway_install, "--force-unit-path", dest="force_unit_path",
         help="Repoint a service definition that pins another HERMES_HOME at this one")
     _flag(gateway_install, "--elevated-handoff", dest="elevated_handoff", help=argparse.SUPPRESS)
+    _flag(gateway_install, "--decline",
+        help="Record that you do not want the gateway service; installs nothing")
 
     gateway_uninstall = gateway_subparsers.add_parser("uninstall", help="Uninstall gateway service")
     _add_system_flag(gateway_uninstall)
+    _flag(gateway_uninstall, "--decline",
+        help="After uninstalling, record that you do not want the gateway service")
+    _flag(gateway_uninstall, "--keep-running", dest="keep_running",
+        help="Only turn off start at login; leave a running gateway running")
+    from hermes_cli.gateway_setup_service import with_service_choice
+    for service_parser in (gateway_install, gateway_uninstall):
+        service_parser.set_defaults(func=with_service_choice(cmd_gateway))
 
     gateway_subparsers.add_parser("list", help="List all profiles and their gateway status")
 

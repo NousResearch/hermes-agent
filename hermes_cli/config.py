@@ -1136,8 +1136,8 @@ def warn_deprecated_cwd_env_vars() -> None:
 def _persist_migration(config: dict[str, Any]) -> None:
     """Persist a migrated config under THE migration write invariant: a migration may only
     persist values that DIFFER from the schema default, plus explicit removals/renames of user
-    data. Every migration step MUST write through here (``save_config`` with default-stripping
-    ON, no ``merge_existing``) so the invariant cannot regress one migration at a time. A migration
+    data. A migration pass's write, when its document changed (``commit_migration``), goes through here
+    (``save_config`` with default-stripping ON, no ``merge_existing``). A migration
     is Hermes' own write, never a user turning a feature off. A backend without file tooling
     migrates in memory on read and never writes back (D12)."""
     from hermes_cli.observability.shared_metrics_disabled import hermes_applied_write
@@ -1170,7 +1170,7 @@ def _ask_yes_no(prompt: str) -> bool:
 
 def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, Any]:
     """Migrate config to latest version, prompting for new required fields."""
-    results = {"env_added": [], "config_added": [], "warnings": []}
+    results: dict[str, Any] = {"env_added": [], "config_added": [], "warnings": []}
     if user_config_ignored():
         results["warnings"].append("config.yaml is ignored (--ignore-user-config): not migrated")
         return results
@@ -1187,39 +1187,44 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
     except Exception:
         pass  # best-effort; never block migration on sanitize failure
 
-    # Auto-migration support floor (v12): an EXPLICIT on-disk ``_config_version`` below the
-    # floor is NOT migrated and NOT rewritten — surface a message and leave the file untouched
-    # (deep-merge supplies defaults at read time). A config with NO version key is not an
-    # ancient install: it gets only the legacy-key steps and a version stamp.
-    # Missing/unparseable files never trip the floor gate.
-    # Imported lazily because the steps call back into this module.
+    # Auto-migration support floor (v12): an EXPLICIT on-disk ``_config_version`` below the floor is
+    # left untouched (deep-merge supplies defaults). Unversioned configs get legacy-key steps + stamp.
     from hermes_cli.config_migrations import (
-        SUPPORT_FLOOR_VERSION, disable_suspicious_mcp_servers, run_migrations, support_floor_message)
+        MIGRATIONS, SUPPORT_FLOOR_VERSION, commit_migration, disable_suspicious_mcp_servers,
+        finish_migration_effects, run_migrations, support_floor_message)
 
     has_explicit_version = stamp is not None
-    floor_refused = (
-        has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver)
-    # A newer build's stamp: its steps' trigger keys may mean something this build does not know.
-    newer = has_explicit_version and current_ver > latest_ver
-    failed = None
-    if floor_refused or newer:
-        msg = newer_stamp_message(current_ver) if newer else support_floor_message()
-        results["warnings"].append(msg)
-        # stderr so it is visible even on quiet startup paths.
-        sys.stderr.write(f"⚠ hermes config: {msg}\n")
-        if not quiet:
-            print(f"  ⚠ {msg}")
-    else:
-        failed = run_migrations(current_ver, results, quiet, unversioned=not has_explicit_version)
-    # Stamp the last step that succeeded. An unversioned file that failed stays unversioned: it
-    # gets only the legacy-key steps, and a number would hand it the whole ladder next time.
-    stamp_to = latest_ver if failed is None else (max(current_ver, failed - 1) if has_explicit_version else None)
-
-    if not newer:
-        disable_suspicious_mcp_servers(results, quiet)
-    _warn_invalid_platform_toolsets(results, quiet)
-
-    if stamp_to is not None and current_ver < stamp_to and not quiet and not floor_refused:
+    floor_refused = has_explicit_version and current_ver < SUPPORT_FLOOR_VERSION and current_ver < latest_ver
+    newer = has_explicit_version and current_ver > latest_ver  # newer build's stamp: leave untouched
+    effects = []
+    # Serialize the non-interactive read -> ladder -> effects -> write pass under _CONFIG_LOCK so
+    # in-process saves cannot land in the gap (_CONFIG_LOCK -> _env_write_lock is one-directional).
+    with _CONFIG_LOCK:
+        original = read_raw_config()
+        unreadable = isinstance(original, FailedConfigRead)  # fallback doc: migrating it would wipe the file
+        config = copy.deepcopy(original)
+        if floor_refused or newer or unreadable:
+            msg = (f"config.yaml could not be read, so it was not migrated: {original.read_error}" if unreadable
+                   else newer_stamp_message(current_ver) if newer else support_floor_message())
+            results["warnings"].append(msg)
+            if unreadable:
+                results["failed_step"] = next((ver for ver, _ in MIGRATIONS if ver > current_ver), latest_ver)
+                results["failed_warning"] = msg
+            sys.stderr.write(f"⚠ hermes config: {msg}\n")
+            if not quiet:
+                print(f"  ⚠ {msg}")
+        else:
+            config = run_migrations(current_ver, results, quiet, config=config, effects=effects,
+                                    unversioned=not has_explicit_version)
+        failed = results.get("failed_step")
+        stamp_to = latest_ver if failed is None else (max(current_ver, failed - 1) if has_explicit_version else None)
+        if not (newer or unreadable):
+            disable_suspicious_mcp_servers(config, results, quiet, effects=effects)
+        finish_migration_effects(effects, results)
+        refused = floor_refused or unreadable  # below the floor: no stamp, but the MCP check's disables land
+        written = commit_migration(config, original, None if floor_refused else stamp_to, current_ver, unreadable)
+    _warn_invalid_platform_toolsets(config, results, quiet)
+    if written and stamp_to is not None and current_ver < stamp_to and not quiet and not refused:
         print(f"Config version: {current_ver} → {stamp_to}")
 
     missing_env = get_missing_env_vars(required_only=True)
@@ -1243,11 +1248,6 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
     # read time); this list only feeds the "N new config option(s)" display.
     results["config_added"].extend(field["key"] for field in get_missing_config_fields())
 
-    if stamp_to is not None and current_ver < stamp_to and not floor_refused:
-        config = read_raw_config()
-        config["_config_version"] = stamp_to
-        _persist_migration(config)
-
     missing_skill_config = get_missing_skill_config_vars()
     if missing_skill_config and interactive and not quiet and not newer:
         _offer_skill_config_vars(missing_skill_config, results)
@@ -1255,13 +1255,11 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> dict[str, A
     return results
 
 
-def _warn_invalid_platform_toolsets(results: dict[str, Any], quiet: bool) -> None:
-    """Surface invalid toolset names in platform_toolsets: ``resolve_toolset()`` returns [] for an
-    unknown name, silently disabling the affected tools. Best-effort; never blocks migration."""
+def _warn_invalid_platform_toolsets(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    """Warn about unknown toolset names in platform_toolsets (they silently disable tools). Best-effort."""
     try:
         from hermes_cli.toolset_validation import saved_toolset_resolver, validate_platform_toolsets
 
-        config = read_raw_config()
         for w in validate_platform_toolsets(config.get("platform_toolsets"), saved_toolset_resolver(config)):
             results["warnings"].append(w)
             if not quiet:
@@ -1794,43 +1792,39 @@ def _omitted_config_paths(
 
 def _write_config_state(
     config_path: Path, data: dict[str, Any], *, allow_omissions: bool,
-    extra_content_on_create: Optional[str] = None,
+    extra_content_on_create: Optional[str] = None, create_only: bool = False,
 ) -> None:
     """Shared comment-preserving config writer; omission policy is selected by the public wrapper."""
     _refuse_failed_read(config_path, data)
-    from hermes_cli.config_backend import keeping_read_base
+    from hermes_cli.config_backend import create_config_if_absent, keeping_read_base
     refuse_redacted_config_credentials(data, lambda: keeping_read_base(lambda: read_user_config_raw(config_path)))
+    if create_only:
+        if extra_content_on_create is not None:
+            raise ValueError("extra_content_on_create is not supported with create_only=True")
+        if not create_config_if_absent(config_path, data):
+            raise FileExistsError(config_path)
+        return
     if not allow_omissions:
         # A guard read, not the caller's read: *data* came from the caller's own earlier read, so a
         # Remote Config save must still be diffed against THAT read, not a poll that landed since.
         existing = keeping_read_base(lambda: require_readable_config_before_write(config_path))
         omitted = _omitted_config_paths(existing, data)
         if omitted:
-            shown = ", ".join(omitted[:12])
-            if len(omitted) > 12:
-                shown += f", +{len(omitted) - 12} more"
+            shown = ", ".join(omitted[:12]) + (f", +{len(omitted) - 12} more" if len(omitted) > 12 else "")
             exc = ValueError(f"omitted config paths: {shown}")
             raise _refuse_overwrite(
-                config_path,
-                "would lose settings omitted by this write",
-                exc,
-                "Pass the complete current config, or use atomic_config_replace() only when "
-                "deletion by omission is deliberate.",
+                config_path, "would lose settings omitted by this write", exc,
+                "Pass the complete current config, or use atomic_config_replace() only when deletion by omission is deliberate.",
             ) from exc
     write_config_document(config_path, data, extra_content_on_create=extra_content_on_create)
 
 
 def atomic_config_write(
-    config_path: Path, data: dict[str, Any], *, extra_content_on_create: Optional[str] = None,
+    config_path: Path, data: dict[str, Any], *, extra_content_on_create: Optional[str] = None, create_only: bool = False,
 ) -> None:
-    """Persist config without allowing an incomplete mapping to delete existing settings.
-
-    Values explicitly present in *data* may change, but every existing mapping path must remain.
-    Use ``atomic_config_replace`` for a deliberate full-state replacement where omitted keys are
-    meant to be deleted. Both paths retain the unreadable-file guard and ruamel comment preservation.
-    """
+    """Persist config without allowing an incomplete mapping to delete existing settings; ``create_only`` fails with ``FileExistsError`` if already present."""
     _write_config_state(
-        config_path, data, allow_omissions=False, extra_content_on_create=extra_content_on_create)
+        config_path, data, allow_omissions=False, extra_content_on_create=extra_content_on_create, create_only=create_only)
 
 
 def atomic_config_replace(
@@ -2006,7 +2000,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
     # See #31188.
     lkg = _LAST_EXPANDED_CONFIG_BY_PATH.get(path_key)
     fallback = "last-known-good"
-    if lkg is None:
+    if path_key not in _LAST_EXPANDED_CONFIG_BY_PATH:  # an empty load's tombstone falls to defaults, not backups
         # Fresh process (CLI restart, `hermes config get`): nothing loaded yet in this process, so
         # fall back to the newest byte-exact copy the last successful parse left in backups/config/.
         # It holds the raw file (``${VAR}`` templates intact), so it goes through the same
@@ -2014,7 +2008,7 @@ def _last_known_good_fallback(config_path: Path, path_key: str, cache_sig, exc: 
         from hermes_cli.config_backups import load_newest_good_backup
         from hermes_cli.moa_config import apply_user_moa_presets
         raw_good = load_newest_good_backup(config_path)
-        if raw_good is not None:
+        if raw_good:  # a good copy that held no settings (``{}``) held no rules either (#165098)
             merged_good = _deep_merge(copy.deepcopy(DEFAULT_CONFIG), raw_good)
             apply_user_moa_presets(merged_good, raw_good)
             normalized = _canonicalize_config(merged_good)
@@ -2139,17 +2133,17 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
                 lkg_copy = _last_known_good_fallback(config_path, path_key, cache_sig, e)
                 if lkg_copy is not None:
                     return copy.deepcopy(lkg_copy) if want_deepcopy else lkg_copy
-                # Defaults stand in for the unreadable file: never the next last-known-good,
-                # never saveable, and cached like the LKG path.
+                # Defaults stand in for the unreadable file: never the next last-known-good, never saveable, cached like LKG.
                 fallback = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e)
+                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fallback, {})
                 return copy.deepcopy(fallback) if want_deepcopy else fallback
 
         normalized = _canonicalize_config(config)
         expanded, managed_config = _merge_managed_overlay(_expand_env_vars(normalized))
-        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded)
+        # An absent or empty file held no settings: its tombstone replaces any older last-known-good (#165098).
+        _LAST_EXPANDED_CONFIG_BY_PATH[path_key] = copy.deepcopy(expanded) if user_sig is not None and user_config else None
         _note_policy("note_config_policy", (expanded.get("security") or {}).get("redact_secrets"))
         if cache_sig is not None:
             # The cache stores its own deepcopy so load_config() callers can mutate freely while

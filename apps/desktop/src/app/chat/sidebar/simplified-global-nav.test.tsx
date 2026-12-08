@@ -20,8 +20,16 @@ import {
   globalNavRubberWidth,
   setGlobalNavWidth
 } from '@/store/global-nav'
+import { $inboxAvailable, $inboxUnreadCount } from '@/store/inbox'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { $selectedStoredSessionId } from '@/store/session'
+import {
+  $updateApply,
+  $updateOverlayOpen,
+  $updateOverlayTarget,
+  $updateStatus,
+  resetUpdateApplyState
+} from '@/store/updates'
 
 import { usePageSidebarOpen } from '../../overlays/page-sidebar'
 import { $widthClass } from '../../redesign/breakpoints'
@@ -41,7 +49,12 @@ afterEach(() => {
   $globalNavCollapsed.set(false)
   $globalNavWidth.set(GLOBAL_NAV_DEFAULT_WIDTH)
   $cronJobs.set([])
+  $inboxAvailable.set(false)
+  $inboxUnreadCount.set(0)
   selectRoutine(null)
+  $updateStatus.set(null)
+  resetUpdateApplyState()
+  $updateOverlayOpen.set(false)
 })
 
 /** A page that owns a sidebar panel (Agents, Schedules, Settings) is on screen. */
@@ -87,7 +100,29 @@ it('lands Routines on its list, even when a routine is open on Routines already'
   expect($routineSelection.get()).toBeNull()
 })
 
-it('keeps the six redesign destinations in order, each with its own glyph', () => {
+it('opens the available Inbox and reflects its unread count', () => {
+  const navigate = mount('/inbox')
+  const inbox = { name: en.sidebar.nav.inbox }
+  expect(screen.queryByRole('button', inbox)).toBeNull()
+
+  act(() => {
+    $inboxAvailable.set(true)
+    $inboxUnreadCount.set(3)
+  })
+  const row = screen.getByRole('button', { ...inbox, current: 'page' })
+  expect(within(row).getByText('3')).toBeTruthy()
+  expect(row.getAttribute('aria-description')).toBe(en.inbox.unreadCount(3))
+  fireEvent.click(row)
+  expect(navigate).toHaveBeenCalledWith(expect.objectContaining({ route: '/inbox' }))
+
+  act(() => $inboxUnreadCount.set(0))
+  expect(within(row).queryByText('3')).toBeNull()
+  expect(row.hasAttribute('aria-description')).toBe(false)
+  act(() => $inboxAvailable.set(false))
+  expect(screen.queryByRole('button', inbox)).toBeNull()
+})
+
+it('keeps the default destinations in order when Inbox is unavailable', () => {
   mount('/')
 
   const core = screen.getByRole('navigation').querySelector('[data-slot="rail-core"]') as HTMLElement
@@ -811,5 +846,40 @@ describe('the resize splitter and its one render tree (HADESK-326)', () => {
     expect(nav.querySelector('[data-slot="global-nav-drag-pill"]')).toBeNull()
     expect(nav.style.getPropertyValue('--nav-drag-pill-y')).toBe('')
     fireEvent.pointerUp(window)
+  })
+})
+
+describe('the rail signals a waiting update (HADESK-329)', () => {
+  const updateRow = () => screen.getByRole('navigation').querySelector('[data-slot="global-nav-update"]')
+
+  it('adds no update row while the install is current', () => {
+    $updateStatus.set({ behind: 0, supported: true, updateAvailable: false })
+    mount('/')
+
+    expect(updateRow()).toBeNull()
+  })
+
+  it('shows "Update available" in the rail foot and opens the Updates window from it', () => {
+    $updateStatus.set({ behind: 3, supported: true, targetSha: 'abc123' })
+    mount('/')
+
+    const foot = screen.getByRole('navigation').querySelector('.portal-rail-foot') as HTMLElement
+    const row = within(foot).getByRole('button', { name: 'Update available' })
+    expect(row.querySelector('[data-slot="rail-alert"]')).toBeTruthy()
+
+    fireEvent.click(row)
+
+    expect($updateOverlayOpen.get()).toBe(true)
+    expect($updateOverlayTarget.get()).toBe('client')
+  })
+
+  it('names a staged update "Restart to update" and an install in progress by its stage', () => {
+    $updateStatus.set({ behind: 1, prestageStatus: 'ready', supported: true })
+    mount('/')
+    expect(screen.getByRole('button', { name: en.updates.restartToUpdate })).toBeTruthy()
+
+    act(() => $updateApply.set({ ...$updateApply.get(), applying: true, stage: 'fetch' }))
+    expect(screen.getByRole('button', { name: en.updates.stages.fetch })).toBeTruthy()
+    expect(updateRow()?.getAttribute('data-phase')).toBe('installing')
   })
 })

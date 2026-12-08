@@ -492,7 +492,7 @@ def _listing_filters(*, source=None, sources=None, exclude_sources=None, cwd_pre
         include_archived=include_archived, archived_only=archived_only, include_subagents=include_subagents)
 
 
-def _session_rows(store, *, limit: int, offset: int = 0, order_by_last_active: bool = False,
+def _session_rows(store, *, limit: Optional[int], offset: int = 0, order_by_last_active: bool = False,
                   compact_rows: bool = False, include_pinned: bool = False, **filters) -> list:
     """The listing's row dicts on the storage handle ``store`` for :func:`_listing_filters`' ``filters``."""
     from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow

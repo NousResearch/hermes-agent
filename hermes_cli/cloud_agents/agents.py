@@ -32,6 +32,13 @@ def start_agent(agent_id: str, account: Optional[str] = None,
     return started
 
 
+def connect_agent(agent_id: str, account: Optional[str] = None,
+                  is_self: Optional[SelfIdentity] = None) -> dict[str, Any]:
+    """Reconnect a previously disconnected machine: clear suppression and re-save its connection."""
+    owner, session = accounts.session_for(account)
+    return machines.reconnect(owner, session, agent_id, is_self or own_identity())
+
+
 def mint_agent_token(agent_id: str, account: Optional[str] = None, rejected: str = "") -> dict[str, Any]:
     """The machine pass through the relay's cache (:func:`passes.machine_pass`): repeat calls reuse
     one pass until ~60 s before it expires; *rejected* (a pass the machine refused) is re-minted."""

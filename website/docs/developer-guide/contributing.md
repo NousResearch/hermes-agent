@@ -50,7 +50,7 @@ edges, conservative at the waist.
 - **E2E validation, not just green unit mocks.** Anything touching resolution chains, config
   propagation, security boundaries, remote backends, or file/network I/O must exercise the
   real path with real imports against a temp `HERMES_HOME` — two of them (A→B→A) when the
-  change touches profile scope. Mocks hide integration bugs.
+  change touches agent scope. Mocks hide integration bugs.
 - **Cache-, alternation-, and invariant-safe.** Preserve prompt caching, strict role
   alternation (never two same-role messages in a row; never a synthetic user message injected
   mid-loop), and a system prompt byte-stable for the life of a conversation.
@@ -92,9 +92,9 @@ The most common reason a well-written PR is closed is a **wrong premise** or tre
 **intentional design as a gap**. These patterns tell a reviewer what to scrutinize and tell
 the sweeper when a PR is NOT safe to close (when in doubt, leave it open for a human):
 
-- **"Intentional design, not a gap."** Ask whether the isolation IS the design. Profiles are
+- **"Intentional design, not a gap."** Ask whether the isolation IS the design. Agents are
   independent islands on purpose: a PR adding live config inheritance from the default
-  profile was closed because coupling profiles is exactly what the design prevents (`--clone`
+  agent was closed because coupling agents is exactly what the design prevents (`--clone`
   already covers "start from my default"). Read `git log -p -S "<symbol>"` before assuming
   something is unfinished.
 - **"The premise doesn't hold against how X actually works."** Trace the real runtime before
@@ -346,7 +346,7 @@ See [Package management](../reference/package-management.md) for PM commands and
 - **Comments**: Only when explaining non-obvious intent, trade-offs, or API quirks
 - **Error handling**: Catch specific exceptions. Use `logger.warning()`/`logger.error()` with `exc_info=True` for unexpected errors
 - **Cross-platform**: Never assume Unix (see below)
-- **Profile-safe paths**: Never hardcode `~/.hermes` — use `get_hermes_home()` from `hermes_constants` for code paths and `display_hermes_home()` for user-facing messages. See [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support) for full rules.
+- **Agent-safe paths**: Never hardcode `~/.hermes` — use `get_hermes_home()` from `hermes_constants` for code paths and `display_hermes_home()` for user-facing messages. See [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support) for full rules.
 
 ## Cross-Platform Compatibility
 

@@ -127,11 +127,13 @@ class FailedConfigRead(dict):
     or parsed (``{}``, defaults or last-known-good). Readers use it like any dict; ``save_config`` /
     ``atomic_config_write`` refuse to persist it. The writer merges by deletion, so saving a fallback
     after one transient EMFILE/EIO replaced the whole file with the fallback plus the caller's edit.
-    A dict subclass so the refusal survives the load→mutate→save round trip at every call site."""
+    A dict subclass so the refusal survives the load→mutate→save round trip at every call site.
+    ``fallback`` is ``"defaults"`` when nothing of the user's file survived (no last-known-good)."""
 
-    def __init__(self, data: Any = (), *, error: BaseException):
+    def __init__(self, data: Any = (), *, error: BaseException, fallback: str | None = None):
         super().__init__(data)
         self.read_error = error
+        self.fallback = fallback
 
 
 def _read_error_fix(exc: OSError) -> str:

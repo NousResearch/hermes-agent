@@ -1,7 +1,9 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 
+import { CLOUD_WAKE_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
+
 import { readJsonErrorBody, readStatusCode } from './api-transport'
-import { isCloudRateLimited } from './cloud-auth-errors'
+import { isCloudRateLimited, isCloudSignInRequired } from './cloud-auth-errors'
 import { isGatewayAuthRejection, withTransientRetries } from './connection-config'
 import { type NativeAccessTokenOptions, NativeAuthChangedError } from './native-access-token'
 import { shouldRotateNativeTokenAfterRejection } from './native-auth-decisions'
@@ -13,8 +15,9 @@ export interface OauthRestRequestDeps<T> {
 }
 
 async function cookieFallback<T>(request: () => Promise<T>, nativeError: unknown): Promise<T> {
-  // An old request must not cross into a newly selected identity's cookie jar.
-  if (nativeError instanceof NativeAuthChangedError) {
+  // An old request must not cross into a newly selected identity's cookie jar, and a Cloud
+  // machine's refused Nous login has no cookie session to fall back to.
+  if (nativeError instanceof NativeAuthChangedError || isCloudSignInRequired(nativeError)) {
     throw nativeError
   }
 
@@ -63,6 +66,20 @@ export interface MintGatewayWsTicketDeps {
 // Roster polling reads saved gateways in the background. Its auth failures
 // belong on the source row, not in a login window over the active workspace.
 const interactiveLoginAllowed = new AsyncLocalStorage<boolean>()
+
+// The user's own open of a Hermes Cloud machine (a dial carrying `wake`): every ticket mint inside it
+// waits out the machine's cold start, the descriptor's verifying mint as much as the socket's.
+const userWake = new AsyncLocalStorage<boolean>()
+
+/** Whether the running request is the user's own open of a Cloud machine (`asUserWake`). */
+export function isUserWake(): boolean {
+  return userWake.getStore() === true
+}
+
+/** Run *fn* as the user's own open when *wake* (see `mintGatewayWsTicketWithRetries`). */
+export function asUserWake<T>(wake: boolean, fn: () => Promise<T>): Promise<T> {
+  return wake ? userWake.run(true, fn) : fn()
+}
 
 export function withoutInteractiveOauthLogin<T>(work: () => Promise<T>): Promise<T> {
   return interactiveLoginAllowed.run(false, work)
@@ -148,11 +165,12 @@ export function shouldReplayAfterCookie401(
 export async function mintGatewayWsTicket(
   baseUrl: string,
   deps: MintGatewayWsTicketDeps,
-  headers: Record<string, string> = {}
+  headers: Record<string, string> = {},
+  timeoutMs = 8_000
 ): Promise<string> {
   const url = `${baseUrl}/api/auth/ws-ticket`
   // replayOn401: a ticket that was never issued has no effect to double.
-  const options = { method: 'POST', timeoutMs: 8_000, headers, replayOn401: true }
+  const options = { method: 'POST', timeoutMs, headers, replayOn401: true }
 
   const ticketFrom = async (request: Promise<any>): Promise<string> => {
     const body = await request
@@ -216,11 +234,21 @@ export function mintGatewayWsTicketWithRetries(
   baseUrl: string,
   deps: MintGatewayWsTicketDeps,
   headers: Record<string, string> = {},
-  retry: { sleep?: (ms: number) => Promise<unknown> } = {}
+  retry: { sleep?: (ms: number) => Promise<unknown> } = {},
+  wake = false
 ): Promise<string> {
+  // The user's own open of a scale-to-zero Cloud machine: one mint that waits out the cold start
+  // inside the budget both shells share, not three short attempts that give up mid-boot.
+  if (wake || isUserWake()) {
+    return mintGatewayWsTicket(baseUrl, deps, headers, CLOUD_WAKE_TIMEOUT_MS)
+  }
+
   return withTransientRetries(() => mintGatewayWsTicket(baseUrl, deps, headers), {
     ...retry,
     isRetryable: (error: unknown) =>
-      !(error instanceof NativeAuthChangedError) && !isGatewayAuthRejection(error) && !isCloudRateLimited(error)
+      !(error instanceof NativeAuthChangedError) &&
+      !isGatewayAuthRejection(error) &&
+      !isCloudRateLimited(error) &&
+      !isCloudSignInRequired(error)
   })
 }

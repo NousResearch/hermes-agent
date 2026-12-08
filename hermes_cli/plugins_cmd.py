@@ -668,16 +668,26 @@ def _selection_lock() -> threading.Lock:
         return _SELECTION_LOCKS.setdefault(hermes_home_key(), threading.Lock())
 
 
+_INSTALLER_PASS_WAIT = 120.0  # seconds a selection write waits for another process's default-plugins pass
+
+
 def _set_plugin_enabled(name: str, *, enable: bool, aliases=(), console=None, unless_disabled: bool = False) -> bool:
     """Submit the command's delta with the version of the selection it read. Enabling a non-bundled plugin
     on the kill list raises :class:`PluginOperationError`; the `hermes plugins` picker checks it itself.
     *unless_disabled* (an unattended install) writes nothing and returns False when ``plugins.disabled``
     names *name* in the selection this write is versioned against: a disable another writer lands after
-    that read races the write, so the retry reads it. True once written."""
+    that read races the write, so the retry reads it. True once written.
+
+    An unattended installer pass another process runs (the default-plugins child a fresh home starts) is
+    waited out first, bounded: its enables would otherwise land between this read and the write. Another
+    user command is never waited on, so the stale one of two concurrent commands is still refused."""
+    from hermes_cli.default_plugins import wait_out_other_pass
     from pm.plugins_state import read_home_selection
 
     if enable:
         _refuse_recalled_entry(_find_plugin_entry(name))
+    wait_out_other_pass(_INSTALLER_PASS_WAIT, on_wait=lambda: console is None or console.print(
+        "[dim]Waiting for the default plugin install to finish…[/dim]"))
     with _selection_lock():
         expected_config = _plugin_selection_version()
         config = read_home_selection(get_hermes_home()) or {}
@@ -999,7 +1009,7 @@ def _get_plugin_toolset_key(name: str) -> Optional[str]:
     def _from_loaded_plugin() -> Optional[str]:
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         discover_plugins()  # idempotent — ensures plugins are loaded
-        for _key, loaded in get_plugin_manager()._plugins.items():
+        for _key, loaded in list(get_plugin_manager()._plugins.items()):
             if loaded.manifest.name == name or _key == name:
                 return _first_toolset(loaded.tools_registered)
         return None

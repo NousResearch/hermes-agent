@@ -43,6 +43,23 @@ afterEach(() => {
   $unreadFinishedMarkers.set({})
 })
 
+describe('the chats header is the window-drag band', () => {
+  it('marks the full header as a drag container and carves its action cluster out', () => {
+    render(
+      <RootTooltipProvider>
+        <SearchHarness />
+      </RootTooltipProvider>
+    )
+
+    const head = globalThis.document.querySelector<HTMLElement>('.portal-sidebar-head')!
+    expect(head.getAttribute('data-window-drag')).toBe('')
+
+    const actions = head.querySelector<HTMLElement>('[data-slot="portal-sidebar-head-actions"]')!
+    expect(actions.className).toContain('[-webkit-app-region:no-drag]')
+    expect(actions.querySelectorAll('button').length).toBeGreaterThan(0)
+  })
+})
+
 describe('the sidebar search field', () => {
   it('clears and collapses from ×, returning focus to the search button', () => {
     const { input, toggle } = mountSearch()

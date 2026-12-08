@@ -1742,3 +1742,76 @@
   [data-slot='composer-surface'] {
   --composer-input-max-height: var(--composer-input-max-height-tight);
 }
+
+/* ── Centered landing (empty / new chat): the older, taller two-row card ──────
+   While the Portal composer floats in the middle of the empty stage it is the
+   roomy writing card: a full-width multi-line editor over one action row that
+   carries every control (`+`, model, effort, mic split, Voice/Send). Once the
+   first turn docks it, the card collapses to the compact single-row pill below.
+   Every rule needs both the landing marker and the same 34rem stage height the
+   landing itself needs (stage.css): a short viewport that docks the card early
+   keeps the compact row instead of painting a tall card at the bottom edge. */
+@container chat-stage (min-height: 34rem) {
+  :root[data-shell='portal']
+    [data-portal-composer]:has(.portal-composer-body[data-landing])
+    [data-slot='composer-surface'] {
+    --composer-surface-pad-x: 1rem;
+    --composer-surface-pad-y: 1rem;
+    --composer-input-max-height: min(15rem, 40dvh);
+    padding: 0;
+  }
+
+  /* The field's own `min-height` would be the whole row; here the editor sets it. The
+   * `:not(...)` states are dictation/Talk, whose own flex bodies own the card. */
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-body[data-landing]:not([data-dictating], [data-voice-active]) {
+    --composer-input-min-height: calc(3 * 1lh + 1rem);
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas:
+      'q q q'
+      'chips chips chips'
+      'field field field'
+      'add . tools';
+    align-items: center;
+    column-gap: 4px;
+    /* Empty `q`/`chips` tracks must not open a gap: spacing above the editor comes from
+       the rows themselves (below), so an empty card starts flush under its 16px pad. */
+    row-gap: 0;
+  }
+
+  /* The writing area sits over the action row, with one gap between them. */
+  :root[data-shell='portal'] [data-portal-composer] .portal-composer-body[data-landing] .portal-composer-field {
+    align-items: stretch;
+    min-height: 0;
+    margin-block: 0 var(--portal-space-tight);
+    padding: 0;
+  }
+
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-body[data-landing]
+    [data-slot='composer-attachments'] {
+    margin-block-end: var(--portal-space-tight);
+  }
+
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-body[data-landing]:not([data-dictating])
+    [data-slot='composer-rich-input'] {
+    min-height: var(--composer-input-min-height);
+    padding: 0.5rem 0.25rem;
+    overflow-y: auto;
+  }
+
+  /* The resting prompt is the writing area's first line, not the middle of the taller box. */
+  :root[data-shell='portal']
+    [data-portal-composer]
+    .portal-composer-body[data-landing]
+    .portal-composer-placeholder {
+    top: 0.5rem;
+    right: 4px;
+    left: 4px;
+    margin-top: 0;
+  }
+}

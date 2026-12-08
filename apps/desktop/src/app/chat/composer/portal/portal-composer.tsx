@@ -45,6 +45,11 @@ function composerView(state: {
   }
 }
 
+/** An attribute present (empty value) only when `on`; keeps the body's branch count flat. */
+function dataFlag(on: boolean) {
+  return on ? '' : undefined
+}
+
 /** The chat's actual owner: a Bot chat's scope names it even while the active profile differs. */
 function composerOwner(scope: ComposerScope, profile?: null | string) {
   return { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
@@ -73,6 +78,7 @@ export function PortalComposer(props: PortalComposerProps) {
     hasComposerPayload,
     hideModelPill = false,
     input,
+    landing = false,
     model,
     onDictate,
     onInsertText,
@@ -157,9 +163,10 @@ export function PortalComposer(props: PortalComposerProps) {
   return (
     <div
       className="portal-composer-body"
-      data-dictating={dictating ? '' : undefined}
-      data-empty={empty ? '' : undefined}
-      data-expanded={grown || dictating ? '' : undefined}
+      data-dictating={dataFlag(dictating)}
+      data-empty={dataFlag(empty)}
+      data-expanded={dataFlag(grown || dictating)}
+      data-landing={dataFlag(landing)}
       data-slot="portal-composer-body"
     >
       {view.showQueued && !queuedOverlapsDrawer && (

@@ -38,6 +38,8 @@ interface PortalComposerHostProps {
   guidedChat: boolean
   hasComposerPayload: boolean
   input: ReactNode
+  /** True while the composer floats in the empty stage, before the chat's first turn. */
+  landing?: boolean
   model: ChatBarState['model']
   onEndConversation: () => void
   onInsertText: (text: string) => void
@@ -95,6 +97,7 @@ export function PortalComposerHost(props: PortalComposerHostProps) {
       hasComposerPayload={props.hasComposerPayload}
       hideModelPill={props.guidedChat}
       input={props.input}
+      landing={props.landing}
       model={props.model}
       onDictate={props.dictate}
       onInsertText={props.onInsertText}

@@ -100,3 +100,23 @@ test('a missing input .msix is refused before any tool runs', () => {
     fs.rmSync(releaseDir, { recursive: true, force: true })
   }
 })
+
+test('canary bundle plans use underscore per-arch filenames and native quad universal filename', () => {
+  const releaseDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stage-msixbundle-canary-'))
+  try {
+    const fileVersion = '0.23.6_canary.20261208T031250Z'
+    const plan = buildBundlePlan({ releaseDir, name: 'HermesBundled', version: '26.1208.3.1250', fileVersion })
+    expect(plan.map(spec => path.basename(spec.out))).toEqual([
+      'HermesBundled-26.1208.3.1250-win.msixbundle',
+      `HermesBundled-${fileVersion}-win-x64.msixbundle`,
+      `HermesBundled-${fileVersion}-win-arm64.msixbundle`
+    ])
+    expect(plan.every(spec => !path.basename(spec.out).includes('+'))).toBe(true)
+    expect(plan[0].inputs.map(file => path.basename(file))).toEqual([
+      `HermesBundled-${fileVersion}-win-x64.msix`,
+      `HermesBundled-${fileVersion}-win-arm64.msix`
+    ])
+  } finally {
+    fs.rmSync(releaseDir, { recursive: true, force: true })
+  }
+})

@@ -4,6 +4,7 @@
 
 import atexit
 import concurrent.futures
+import contextlib
 import threading
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -127,25 +128,39 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"repos": repos, "accepted": accepted, "discovery_policy": policy})
 
 
+@contextlib.contextmanager
 def _project_tree_reader(db):
-    from contextlib import nullcontext
+    """A read-only handle on a writable store's file, so a long tree read stays off its writer connection when
+    its pooled readers are busy; ``db`` itself when it is already a reader, has no file, or the handle can't open."""
+    import sqlite3
 
+    from persistence.core.errors import PersistenceError
     from persistence_assembly import Persistence, open_persistence_reader, store_location
 
-    # A large sidebar read must not borrow the launch store's writer connection
-    # when all shared readers are busy. Foreign-profile calls already hold a reader.
     path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
-    return open_persistence_reader(path) if path is not None and path.is_file() else nullcontext(db)
+    if path is None or not path.is_file():
+        yield db
+        return
+    # check_drift: a failed open is reported to this caller only, not recorded as the store's init error.
+    with open_persistence_reader(path, check_drift=True) as reader:
+        try:
+            reader.ready()
+        except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
+            logger.debug("projects reader for %s unavailable, reading the shared store: %s", path, exc)  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            yield db
+        else:
+            yield reader
 
 
 def _stamped_project_tree(db, params, **kwargs):
     """``_build_project_tree`` + profile stamping shared by the two tree RPCs; identical
-    concurrent requests share one build (``_coalesced_tree_build``)."""
+    concurrent requests share one build (``_coalesced_tree_build``), and only that build opens a reader."""
     from hermes_constants import get_hermes_home
     from tui_gateway.project_tree import stamp_profile
 
     def build():
-        tree, active_id = _build_project_tree(db, **kwargs)
+        with _project_tree_reader(db) as reader:
+            tree, active_id = _build_project_tree(reader, **kwargs)
         stamp_profile(tree["projects"], _response_profile_name(params.get("profile")))
         return tree, active_id
     key = (str(get_hermes_home()), str(params.get("profile") or ""), tuple(sorted(kwargs.items())))
@@ -157,12 +172,13 @@ def _(rid, params: dict) -> dict:
     """Project -> repo -> lane overview with counts + a few preview sessions per project, plus the
     flat set of session ids claimed by any project (excluded from flat Recents). Lanes carry no
     session rows; drill-in uses ``projects.project_sessions``."""
-    with _profile_db(params) as store, _project_tree_reader(store) as db:
+    with _profile_db(params) as db:
         if db is None:
             return _ok(rid, {"projects": [], "active_id": None, "scoped_session_ids": []})
         if params.get("per_project_limit") is not None:
             from tui_gateway.project_tree_paging import handle_projects_tree_paged
-            return handle_projects_tree_paged(rid, params, db)
+            with _project_tree_reader(db) as reader:
+                return handle_projects_tree_paged(rid, params, reader)
         tree, active_id = _stamped_project_tree(
             db, params, preview_limit=int(params.get("preview_limit") or 3), hydrate=False,
             session_limit=int(params.get("session_limit") or 2000), include_discovered=True)
@@ -176,12 +192,13 @@ def _(rid, params: dict) -> dict:
     project_id = str(params.get("project_id") or "")
     if not project_id:
         return _err(rid, 5063, "project_id required")
-    with _profile_db(params) as store, _project_tree_reader(store) as db:
+    with _profile_db(params) as db:
         if db is None:
             return _ok(rid, {"project": None})
         if params.get("limit") is not None or params.get("cursor") is not None:
             from tui_gateway.project_tree_paging import handle_project_sessions_paged
-            return handle_project_sessions_paged(rid, params, db, project_id)
+            with _project_tree_reader(db) as reader:
+                return handle_project_sessions_paged(rid, params, reader, project_id)
         # Drill-in only needs the entered project: skip the zero-session discovery tier.
         tree, _active = _stamped_project_tree(
             db, params, preview_limit=0, hydrate=True,

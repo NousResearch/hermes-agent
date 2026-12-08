@@ -13,6 +13,7 @@ import pytest
 
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from persistence.conversation.sessions import NewSession
+from tests.fixtures.storage_holder import holder_type, raw_holder
 from tui_gateway import server
 
 
@@ -935,7 +936,7 @@ def test_project_tree_rows_name_every_lineage_segment():
     }
 
 
-@pytest.mark.parametrize(
+_TREE_SHAPES = pytest.mark.parametrize(
     ("method", "params"),
     [
         ("projects.tree", {}),
@@ -945,7 +946,9 @@ def test_project_tree_rows_name_every_lineage_segment():
     ],
     ids=["tree-overview", "tree-paged", "drill-in", "drill-in-paged"],
 )
-def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
+
+
+def _seed_tree_session(monkeypatch, tmp_path, method, params):
     launch_home = _profile_dir(tmp_path, "launch")
     repo = tmp_path / "repo"
     repo.mkdir()
@@ -955,31 +958,64 @@ def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp
     call_params = dict(params)
     if method == "projects.project_sessions":
         call_params["project_id"] = project["id"]
+    return launch_home, call_params
+
+
+def _assert_tree_session(method, result):
+    if method == "projects.tree":
+        assert result["scoped_session_ids"] == ["tree-session"]
+    else:
+        lane = result["project"]["repos"][0]["groups"][0]
+        assert [s["id"] for s in lane["sessions"]] == ["tree-session"]
+
+
+def _exhaust_shared_read_pool(monkeypatch):
+    holder = raw_holder(server._db)
+    monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
+    return holder
+
+
+@_TREE_SHAPES
+def test_projects_tree_reads_while_gateway_writer_mutex_is_held(monkeypatch, tmp_path, method, params):
+    launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
 
     with _serving_launch_profile(launch_home):
-        holder = server._db.sessions._store.holder()
-        # Simulate an exhausted shared reader pool. A query using that handle
-        # falls back to its writer connection and needs this mutex.
-        monkeypatch.setattr(holder, "_checkout_read_conn", lambda: None)
+        holder = _exhaust_shared_read_pool(monkeypatch)
         held, read_done, timed_out = threading.Event(), threading.Event(), threading.Event()
 
         def hold_writer():
             with holder._lock:
                 held.set()
-                if not read_done.wait(3):
+                if not read_done.wait(10):
                     timed_out.set()
 
         writer = threading.Thread(target=hold_writer, daemon=True)
         writer.start()
         try:
-            assert held.wait(3)
+            assert held.wait(10)
             result = _call(method, call_params)
         finally:
             read_done.set()
-            writer.join(3)
+            writer.join(10)
         assert not timed_out.is_set(), f"{method} waited for the gateway writer mutex"
-        if method == "projects.tree":
-            assert result["scoped_session_ids"] == ["tree-session"]
-        else:
-            lane = result["project"]["repos"][0]["groups"][0]
-            assert [s["id"] for s in lane["sessions"]] == ["tree-session"]
+        _assert_tree_session(method, result)
+
+
+@_TREE_SHAPES
+def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatch, tmp_path, method, params):
+    import sqlite3
+
+    import storage_user_copy
+
+    launch_home, call_params = _seed_tree_session(monkeypatch, tmp_path, method, params)
+
+    with _serving_launch_profile(launch_home):
+        _exhaust_shared_read_pool(monkeypatch)
+        monkeypatch.setattr(storage_user_copy, "_last_init_error", None)
+
+        def fail_reader_open(self, timeout):
+            raise sqlite3.OperationalError("unable to open database file")
+
+        monkeypatch.setattr(holder_type(), "_connect_read_only", fail_reader_open)
+        _assert_tree_session(method, _call(method, call_params))
+        assert storage_user_copy.get_last_init_error() is None

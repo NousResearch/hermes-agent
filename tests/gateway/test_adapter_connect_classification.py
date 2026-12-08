@@ -237,7 +237,7 @@ class TestEmailConnectClassification:
     @pytest.mark.asyncio
     async def test_smtp_auth_failure_is_retryable_before_the_streak_limit(self, monkeypatch):
         """A single 535 stays retryable: providers emit it for transient throttling too, and the
-        IMAP leg already authenticated the same credentials (#161791)."""
+        IMAP leg already authenticated the same credentials (#161791). A success resets the count."""
         import smtplib
 
         adapter = self._make_adapter(monkeypatch)
@@ -258,6 +258,11 @@ class TestEmailConnectClassification:
         assert adapter.fatal_error_code == "email_auth_error"
         assert adapter.fatal_error_retryable is True
         assert email_adapter.EmailAdapter._smtp_auth_streak[adapter._address] == 1
+        # The next successful login clears the streak, so only CONSECUTIVE rejections add up.
+        monkeypatch.setattr(adapter, "_connect_smtp", lambda: MagicMock())
+        assert await adapter.connect() is True
+        assert adapter._address not in email_adapter.EmailAdapter._smtp_auth_streak
+        await adapter.disconnect()
 
     @pytest.mark.asyncio
     async def test_smtp_auth_failure_is_terminal_after_the_streak_limit(self, monkeypatch):
@@ -282,23 +287,6 @@ class TestEmailConnectClassification:
         assert ok is False
         assert adapter.fatal_error_code == "email_auth_error"
         assert adapter.fatal_error_retryable is False
-
-    @pytest.mark.asyncio
-    async def test_successful_smtp_login_clears_the_streak(self, monkeypatch):
-        adapter = self._make_adapter(monkeypatch)
-        from plugins.platforms.email import adapter as email_adapter
-
-        monkeypatch.setattr(email_adapter.EmailAdapter, "_smtp_auth_streak",
-                            {adapter._address: 3}, raising=False)
-        imap = MagicMock()
-        imap.uid.return_value = ("OK", [b""])
-        monkeypatch.setattr(email_adapter.imaplib, "IMAP4_SSL", lambda *a, **k: imap)
-        smtp = MagicMock()
-        monkeypatch.setattr(adapter, "_connect_smtp", lambda: smtp)
-
-        assert await adapter.connect() is True
-        assert adapter._address not in email_adapter.EmailAdapter._smtp_auth_streak
-        await adapter.disconnect()
 
     @pytest.mark.asyncio
     async def test_smtp_transient_failure_stays_retryable(self, monkeypatch):

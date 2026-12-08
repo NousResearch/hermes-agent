@@ -623,11 +623,10 @@ class EmailAdapter(BasePlatformAdapter):
             streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + 1
             EmailAdapter._smtp_auth_streak[self._address] = streak
             retryable = streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            # The hint stays while retrying: a genuinely wrong password is just as likely meanwhile.
             detail = (f"SMTP authentication failed for {self._address}: {e} "
-                      f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT}).")
-            if not retryable:
-                detail += (" Check EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, "
-                           "not the account password).")
+                      f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT}). Check "
+                      "EMAIL_PASSWORD (for Gmail/Outlook this must be an app password, not the account password).")
             return self._fail("[Email] SMTP authentication failed: %s", e, "email_auth_error",
                               detail, retryable=retryable)
         except Exception as e:

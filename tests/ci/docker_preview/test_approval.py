@@ -92,3 +92,10 @@ def test_an_environment_without_required_reviewers_stops_the_publish(rules):
     # gate: GitHub must have paused the job for a reviewer.
     with pytest.raises(PublishRefused, match="required reviewers"):
         approve(api(env={"id": 55, "name": APPROVAL_ENVIRONMENT, "protection_rules": rules}))
+
+
+def test_a_required_reviewers_rule_naming_nobody_stops_the_publish():
+    rule = {"id": 1, "type": "required_reviewers", "prevent_self_review": False, "reviewers": []}
+
+    with pytest.raises(PublishRefused, match="required reviewers"):
+        approve(api(env=environment(rule)))

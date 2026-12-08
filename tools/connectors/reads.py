@@ -124,7 +124,9 @@ def _mcp_read(request: ReadRequest, *, connect: bool, identity: Mapping[str, Any
     if server.get("needs_auth"):
         raise_failure(Failure.not_signed_in, f"MCP server {request.app!r} needs sign-in: hermes mcp login {request.app}")
     name = request.grant_key
-    if registry.get_entry(name) is None:
+    # A parked server's tools leave the registry; the normal call path revives them after hooks
+    # (tools.calls -> try_revive_parked_tool), so a known parked tool goes to dispatch like any call.
+    if registry.get_entry(name) is None and mcp_manager.lookup_parked_mcp_tool(name) is None:
         if server.get("status") in ("connected", "lazy"):
             raise_failure(Failure.refused, f"MCP server {request.app!r} has no tool called {request.tool!r}.")
         reason = server.get("error") or server.get("status") or "not connected"

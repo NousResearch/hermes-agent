@@ -216,3 +216,17 @@ def test_untrusted_server_is_refused_before_its_trust_gate_asks(monkeypatch):
         refused = json.loads(handlers._make_tool_handler("inbox", "list_messages", 5.0)({}))
     assert refused.get(policy.READ_ONLY_REFUSED) is True
     assert asked == []
+
+
+def test_parked_mcp_tool_goes_to_dispatch_where_the_call_path_revives_it(monkeypatch):
+    """Parking drops the tool from the registry; the read must still reach tools.calls, whose parked-tool
+    revival (after hooks) is the one recovery path, instead of failing as not connected."""
+    dispatched: list[str] = []
+    monkeypatch.setattr(reads.mcp_manager, "get_mcp_status", lambda: [{"name": "inbox", "status": "failed"}])
+    monkeypatch.setattr(reads.mcp_manager, "lookup_parked_mcp_tool",
+                        lambda name: "inbox" if name == "mcp__inbox__list_messages" else None)
+    monkeypatch.setattr(reads, "registry", SimpleNamespace(get_entry=lambda _name: None))
+    monkeypatch.setattr(tool_calls, "handle_function_call",
+                        lambda name, *_a, **_k: dispatched.append(name) or json.dumps({"result": "[]"}))
+    assert connector_read(ReadRequest(app="inbox", tool="list_messages", mcp=True)) == {"response": []}
+    assert dispatched == ["mcp__inbox__list_messages"]

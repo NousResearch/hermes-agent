@@ -1121,6 +1121,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             ok, asm = await handle_auth_metadata_response(resp)
             if not ok:
                 return True, None
+            if asm and not self._hermes_prefetched_metadata_names_server(asm, resp):
+                logger.warning("MCP OAuth '%s': ignoring authorization-server metadata from %s: its issuer %s is not "
+                               "the server it was fetched for", self._hermes_server_name, resp.url, asm.issuer)
+                return True, None
             return (True, asm) if asm else (False, None)
 
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -1144,6 +1148,20 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                     self._hermes_server_name,
                     asm.token_endpoint,
                 )
+
+    def _hermes_prefetched_metadata_names_server(self, metadata: Any, response: Any) -> bool:
+        """The issuer check the sign-in flow applies to discovered metadata (RFC 8414 §3.3), for a document
+        fetched before any request: its endpoints are used for a refresh, which carries the client's
+        credentials. With PRM the issuer must name the advertised server in a shape the sign-in accepts (the
+        server itself, either root slash, its origin from its own well-known URL, the Entra template).
+        Without PRM it must live on the resource's host, as the device flow accepts there."""
+        from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
+        advertised, issuer = self.context.auth_server_url, str(metadata.issuer)
+        if advertised:
+            return (issuers_match(issuer, str(advertised)) or metadata_issued_by_origin(metadata, advertised, response)
+                    or entra_issuer_template_matches(metadata, advertised))
+        origin = urlsplit(super()._expected_issuer())
+        return urlsplit(issuer)[:2] == origin[:2]
 
     def _persist_oauth_metadata_if_changed(self) -> None:
         meta = self.context.oauth_metadata

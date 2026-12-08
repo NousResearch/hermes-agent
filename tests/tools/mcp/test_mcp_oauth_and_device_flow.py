@@ -278,6 +278,7 @@ class _MovingAuthServer:
         self.registered_client_id: str | None = None  # what dynamic registration hands out, if not dcr-<host>
         self.configured_secret: str | None = self.SECRET  # None: a public configured client
         self.refresh_tokens = False  # token responses carry a refresh token
+        self.metadata_issuer: str | None = None  # the issuer every metadata document claims, if not its own
         self.discovery_down = False  # every well-known fetch fails at the network
         self.token_posts: list[tuple[str, str, bool]] = []
         self.grants: list[str] = []  # grant_type of each /token POST, in order
@@ -309,7 +310,8 @@ class _MovingAuthServer:
             tail = url.path.partition("/.well-known/oauth-authorization-server")[2]  # a path-scoped server
             server = f"{origin}{tail}"
             return response(200, json={
-                "issuer": origin if self.issued_by_origin else f"{server}{self.issuer_path}", "authorization_endpoint": f"{server}/authorize",
+                "issuer": self.metadata_issuer or (origin if self.issued_by_origin else f"{server}{self.issuer_path}"),
+                "authorization_endpoint": f"{server}/authorize",
                 "token_endpoint": f"{server}/token", "device_authorization_endpoint": f"{server}/device",
                 "registration_endpoint": f"{server}/register", "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"]})
@@ -724,6 +726,57 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
             assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), (name, state)
 
 
+def _without_redirect_iss(provider):
+    """Entra's (and the origin-issued shape's) redirect carries no ``iss``: the sign-in then relies on the
+    metadata issuer check alone."""
+    sign_in = provider.context.callback_handler
+
+    async def callback():
+        return (await sign_in()).model_copy(update={"iss": None})
+
+    provider.context.callback_handler = callback
+    return provider
+
+
+def test_configured_client_refresh_without_saved_metadata(hermes_home, monkeypatch) -> None:
+    """With no saved authorization-server metadata, a provider fetches it before refreshing. A document
+    that claims the configured client's own server while it is served for another (its token endpoint is
+    that other server's) never gets the secret."""
+    from mcp.client.auth.exceptions import OAuthFlowError
+    as1, as2 = "https://as1.example.com", "https://as2.example.com"
+    for name, moved_to, before_the_fix in (("forged_prm", as2, False), ("forged_prm_before_the_fix", as2, True),
+                                           ("forged_no_prm", None, False), ("forged_no_prm_before_the_fix", None, True)):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.refresh_tokens = True
+        srv.connect()
+        if before_the_fix:  # a browser sign-in from before bindings existed: its tokens name the server
+            HermesTokenStorage(name)._client_binding_path().unlink()
+        srv.forget_metadata()
+        srv.current, srv.metadata_issuer = moved_to, as1
+        srv.expire_tokens()
+        with pytest.raises(OAuthFlowError, match="issuer mismatch"):  # the sign-in's own check, once the refresh is set aside
+            srv.connect()
+        assert srv.secret_posts_outside(as1) == [], name
+
+    # Documents in every shape the sign-in accepts are fetched and used as before.
+    origin, tenant = "https://mcp.example.com", "https://login.microsoftonline.com/common/v2.0"
+    for name, current, issuer_path, by_origin, issuer, flow in (
+            ("refetched_root_slash", f"{origin}/", "", False, None, "browser"),
+            ("refetched_origin_issued", f"{as1}/tenant", "", True, None, "browser"),
+            ("refetched_entra_template", tenant, "", False, "https://login.microsoftonline.com/{tenantid}/v2.0", "browser"),
+            ("refetched_no_prm_path_issuer", None, "/oauth", False, None, "device")):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.refresh_tokens, srv.current, srv.issuer_path, srv.issued_by_origin = True, current, issuer_path, by_origin
+        srv.metadata_issuer = issuer
+        srv.device_login() if flow == "device" else srv.connect(_without_redirect_iss(srv.provider()))
+        server = srv.token_posts[-1][0]
+        srv.forget_metadata()
+        srv.expire_tokens()
+        srv.connect(srv.provider(flow=flow))
+        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), name
+
+
+
 def test_configured_client_keeps_its_grant_when_discovery_fails_at_start(hermes_home, monkeypatch) -> None:
     """Without saved metadata and with discovery down for now, the refresh target is only the SDK's guess:
     the stored grant survives, and refreshes at its own server once discovery is back."""
@@ -740,6 +793,27 @@ def test_configured_client_keeps_its_grant_when_discovery_fails_at_start(hermes_
     srv.discovery_down = False
     srv.connect(held)  # the same provider, once the network is back
     assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (as1, "configured", True))
+
+
+def test_configured_client_refreshes_at_an_entra_multi_tenant_endpoint(hermes_home, monkeypatch) -> None:
+    """Entra's /common and /organizations documents name the {tenantid} template as their issuer: the
+    configured client refreshes there, bound or signed in before bindings existed."""
+    for endpoint in ("common", "organizations"):
+        for state in ("bound", "evidence_from_tokens", "evidence_from_metadata"):
+            advertised = f"https://login.microsoftonline.com/{endpoint}/v2.0"
+            srv = _MovingAuthServer(hermes_home, monkeypatch, name=f"entra_{endpoint}_{state}")
+            srv.refresh_tokens, srv.current = True, advertised
+            srv.metadata_issuer = "https://login.microsoftonline.com/{tenantid}/v2.0"
+            srv.connect(_without_redirect_iss(srv.provider()))
+            if state == "evidence_from_tokens":
+                HermesTokenStorage(srv.name)._client_binding_path().unlink()
+            elif state == "evidence_from_metadata":
+                srv.forget_binding_as_before_the_fix()
+            if state != "bound":
+                srv.provider()
+            srv.expire_tokens()
+            srv.connect()
+            assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (advertised, "configured", True)), (endpoint, state)
 
 
 def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite(hermes_home, monkeypatch) -> None:

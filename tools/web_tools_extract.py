@@ -17,6 +17,7 @@ from agent.redaction.url import url_carries_secret
 from tools.tool_backend_helpers import selection_error, selection_exists
 from utils.url_safety import normalize_url_for_request
 from tools.web_tools_rescue import _rescue_eligible, _rescue_extract
+from tools.web_fallback.chain import FallbackContext, call_extract, extract_via_chain, fallback_chain, is_chain_served
 
 logger = logging.getLogger("tools.web_tools")
 
@@ -152,38 +153,36 @@ def _backend_failed_whole_batch(results: list[dict]) -> bool:
     return bool(errors) and all(errors) and not any(is_origin_http_error(e) for e in errors)
 
 
-async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[str]) -> tuple[list[dict], bool]:
-    """Call ``provider.extract`` (async or sync-in-thread), with one-shot keyless rescue.
+async def _fetch_with_rescue(provider, fetch_urls: list[str], format: Optional[str],
+                             fallbacks: Optional[FallbackContext] = None) -> tuple[list[dict], bool]:
+    """Call ``provider.extract`` (async or sync-in-thread), then the opt-in fallback chain for the URLs
+    it failed (tools/web_fallback/chain.py), then the one-shot keyless rescue.
 
     Rescue fires on a raised exception — including a dispatch timeout — or when the WHOLE batch
     failed (backend outage, not per-page problems): an origin HTTP 4xx/5xx is the page's own answer,
     so a batch with one never triggers it. Returns ``(results, rescued)``.
     """
-    import inspect
     timeout = _extract_timeout_seconds()
+    raised = False
     try:
-        if inspect.iscoroutinefunction(provider.extract):
-            coro = provider.extract(fetch_urls, format=format)
-        else:  # sync extract() runs in a thread so network I/O never blocks the loop
-            coro = asyncio.to_thread(provider.extract, fetch_urls, format=format)
-        if timeout > 0:
-            results = await asyncio.wait_for(coro, timeout=timeout)
-        else:
-            results = await coro
+        results = await call_extract(provider, fetch_urls, format, timeout)
     except TimeoutError:  # hanging backend — bounded, never a stalled tool call
         logger.warning("web_extract provider '%s' timed out after %.0fs for %d URL(s)",
                        provider.name, timeout, len(fetch_urls))
-        failed = [_result_entry(u, f"Extract timed out after {timeout:.0f}s via {provider.name}")
-                  for u in fetch_urls]
-        if not _rescue_eligible(provider):
-            return failed, False
-        return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
+        results = [_result_entry(u, f"Extract timed out after {timeout:.0f}s via {provider.name}")
+                   for u in fetch_urls]
+        raised = True
     except Exception as exc:
-        if not _rescue_eligible(provider):
+        if not _rescue_eligible(provider) and not (fallbacks and fallback_chain("extract", provider.name, fallbacks)):
             raise
-        failed = [_result_entry(u, str(exc)) for u in fetch_urls]
-        return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, failed), True
-    if _backend_failed_whole_batch(results) and _rescue_eligible(provider):
+        results, raised = [_result_entry(u, str(exc)) for u in fetch_urls], True
+    chain_served = False
+    if fallbacks is not None:
+        results, chain_served = await extract_via_chain(
+            provider.name, fetch_urls, results, format, timeout, fallbacks,
+            can_retry=lambda entry: _backend_failed_whole_batch([entry]),
+            missing_result=lambda url: _result_entry(url, _NO_RESULT_ERROR))
+    if ((raised and not chain_served) or _backend_failed_whole_batch(results)) and _rescue_eligible(provider):
         return await asyncio.to_thread(_rescue_extract, provider.name, fetch_urls, results), True
     return results, False
 
@@ -225,11 +224,12 @@ async def _gate_final_urls(results: list[dict], requested: set[str]) -> list[dic
     return gated
 
 
-async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[str]) -> list[dict]:
+async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[str],
+                            fallbacks: Optional[FallbackContext] = None) -> list[dict]:
     """Fetch *fetch_urls* (with keyless rescue), re-gate redirect targets, then cache the passes.
     Rescued batches are never cached."""
     from tools.web_result_cache import extract_cache_put, extract_cache_record_final_url
-    results, rescued = await _fetch_with_rescue(provider, fetch_urls, format)
+    results, rescued = await _fetch_with_rescue(provider, fetch_urls, format, fallbacks)
     requested = set(fetch_urls)
     results = await _gate_final_urls(results, requested)
     if rescued:
@@ -240,7 +240,10 @@ async def _dispatch_extract(provider, fetch_urls: list[str], format: Optional[st
     # write filed one page's text under another URL's key for the whole TTL. ``metadata.sourceURL``
     # counts because Keenable/Firecrawl put the requested URL there when ``url`` is the redirect target.
     # An entry naming no requested URL is served but not cached (a miss re-fetches; a mis-key poisons).
+    # A fallback-chain entry is served but not cached under the primary's key (never sticky).
     for fetched in results:
+        if is_chain_served(fetched):
+            continue
         meta = fetched.get("metadata")
         source = meta.get("sourceURL") if isinstance(meta, dict) else None
         url = next((u for u in (fetched.get("url"), source) if u in requested), None)
@@ -269,7 +272,8 @@ async def _cached_final_url_allowed(hit: dict, requested: str) -> bool:
     return await async_is_safe_url(final_url)
 
 
-async def _extract_safe_urls(provider, safe_urls: list[str], format: Optional[str]) -> list[dict]:
+async def _extract_safe_urls(provider, safe_urls: list[str], format: Optional[str],
+                             fallbacks: Optional[FallbackContext] = None) -> list[dict]:
     """Serve cache hits, fetch the rest, and merge back in ``safe_urls`` order.
 
     The disk cache (tools/web_result_cache.py) sits AFTER the secret-URL gate, SSRF gate, and provider
@@ -302,7 +306,7 @@ async def _extract_safe_urls(provider, safe_urls: list[str], format: Optional[st
     if not fetch_urls:
         return [cached_results[i] for i in range(len(safe_urls))]
     logger.info("Web extract via %s: %d URL(s)", provider.name, len(fetch_urls))
-    results = await _dispatch_extract(provider, fetch_urls, format)
+    results = await _dispatch_extract(provider, fetch_urls, format, fallbacks)
     if not cached_results:
         return results
     return _merge_in_order(len(safe_urls), cached_results, fetch_positions, fetch_urls, results)

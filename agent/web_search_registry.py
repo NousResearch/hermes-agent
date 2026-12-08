@@ -19,6 +19,7 @@ provider configured as ``web.extract_backend`` falls through):
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from typing import Optional
 
 from agent.provider_registry import ProviderRegistry, is_available_safe
@@ -31,6 +32,8 @@ _registry: ProviderRegistry[WebSearchProvider] = ProviderRegistry(
     label="Web", provider_cls=WebSearchProvider, logger=logger,
 )
 _registry.export(globals())
+# The registry installs this public binding dynamically; declare its provider contract for callers.
+get_provider: Callable[[str], Optional[WebSearchProvider]]
 
 def _read_config_key(*path: str) -> Optional[str]:
     """Resolve a dotted config key from ``config.yaml``. Returns None on miss."""

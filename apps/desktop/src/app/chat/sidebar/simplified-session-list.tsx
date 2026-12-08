@@ -56,6 +56,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { $hoveredSessionRow } from '@/store/sidebar-archive'
 import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
@@ -782,6 +783,7 @@ function StoredSessionRow({
       }
       onMouseEnter={event => {
         noteSubagentPopoverPointer(event.currentTarget)
+        $hoveredSessionRow.set(carryable ? { archive: actions.onArchive, el: event.currentTarget } : null)
 
         if (popoverEligible) {
           scheduleSubagentPopoverOpen({ anchorEl: event.currentTarget, popoverId, sessionId: row.id }, false)
@@ -789,6 +791,7 @@ function StoredSessionRow({
       }}
       onMouseLeave={event => {
         noteSubagentPopoverPointer(null)
+        $hoveredSessionRow.set(null)
 
         if (popoverEligible) {
           scheduleSubagentPopoverHide()

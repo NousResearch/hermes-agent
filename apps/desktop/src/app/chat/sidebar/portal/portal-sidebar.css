@@ -403,7 +403,9 @@
   flex-direction: column;
 }
 
-.portal-sidebar [data-slot='pinned-section'][data-open='true'] {
+.portal-sidebar [data-slot='pinned-section'][data-open='true'],
+.portal-sidebar [data-slot='active-section'][data-open='true'],
+.portal-sidebar [data-slot='working-section'][data-open='true'] {
   flex: 0 1 auto;
   max-height: 45%;
 }

@@ -7,7 +7,7 @@ import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
 import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
 import { useStoreSelector } from '@/lib/use-session-slice'
-import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $portalAttentionSections, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -41,7 +41,7 @@ import {
   sessionOwnerRouteFromRow,
   sessionPinId
 } from '@/store/session'
-import { $sessionDotStateById } from '@/store/session-dot-state'
+import { $sessionDotStateById, showsRunningArc } from '@/store/session-dot-state'
 import { $unconfirmedPinWrites } from '@/store/session-pin-sync'
 import { $removedSessionIds } from '@/store/session-removal'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
@@ -508,6 +508,33 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
   )
 
+  const attentionSections = useStore($portalAttentionSections)
+  const attention = useMemo(() => {
+    if (!attentionSections || isSearching || showArchived) {
+      return { active: [], working: [], listedAbove: pinnedIds }
+    }
+
+    // Desktop and CLI chats are also stored as `local` or `gui` by the shared gateway.
+    const mine = rows.filter(
+      row =>
+        !row.provisional &&
+        !pinnedIds.has(sessionRowKey(row)) &&
+        ['acp', 'cli', 'desktop', 'gui', 'local', 'tui'].includes(normalizeSessionSource(row.source) ?? '') &&
+        !hiddenAgents.includes(sessionAgentKey(row, owner))
+    )
+    // Exclude every route from the agents, even when the section only shows one copy.
+    const listedAbove = new Set([...pinnedIds, ...mine.map(row => sessionRowKey(row))])
+    const active: SessionInfo[] = []
+    const working: SessionInfo[] = []
+
+    for (const row of onePinnedRowPerChat(mine, gateway, owner)) {
+      const section = showsRunningArc(dotStates[row.id] ?? 'idle') ? working : active
+      section.push(row)
+    }
+
+    return { active, working, listedAbove }
+  }, [attentionSections, dotStates, gateway, hiddenAgents, isSearching, owner, pinnedIds, rows, showArchived])
+
   return {
     t,
     all,
@@ -534,6 +561,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     filtering,
     statusOrArchivedFiltering,
     pinned,
+    attention,
     agentHasMore
   }
 }

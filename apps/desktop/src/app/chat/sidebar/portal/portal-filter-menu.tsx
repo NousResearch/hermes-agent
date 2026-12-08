@@ -18,6 +18,7 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { $portalAttentionSections } from '@/store/agent-sidebar-preferences'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
 import {
   $sidebarOrdering,
@@ -36,6 +37,7 @@ import {
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
 
+import { usePortalAttentionCopy } from './portal-attention-copy'
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
@@ -88,6 +90,8 @@ export function PortalFilterMenu() {
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
   const hasCost = useStore($sessionsHaveCost)
   const customized = usePortalFilterCustomized()
+  const attentionSections = useStore($portalAttentionSections)
+  const attentionCopy = usePortalAttentionCopy()
 
   const orderings: FilterOption<SidebarOrdering>[] = [
     { icon: 'clock', id: 'updated', label: f.updated },
@@ -169,6 +173,16 @@ export function PortalFilterMenu() {
           >
             <Codicon aria-hidden className="text-muted-foreground" name="archive" size="0.8125rem" />
             {f.archived}
+          </DropdownMenuCheckboxItem>
+          <DropdownMenuCheckboxItem
+            checked={attentionSections}
+            onSelect={event => {
+              keepOpen(event)
+              $portalAttentionSections.set(!attentionSections)
+            }}
+          >
+            <Codicon aria-hidden className="text-muted-foreground" name="inbox" size="0.8125rem" />
+            {attentionCopy.toggle}
           </DropdownMenuCheckboxItem>
         </DropdownMenuGroup>
 

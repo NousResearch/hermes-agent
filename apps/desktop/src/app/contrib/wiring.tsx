@@ -79,7 +79,7 @@ import {
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
-import { $archivedSessions } from '@/store/sidebar-archive'
+import { $archivedSessions, $hoveredSessionRow } from '@/store/sidebar-archive'
 import { isAuxiliaryWindow, isBrowserWindow, isHudWindow } from '@/store/windows'
 import { useSkinCommand } from '@/themes/use-skin-command'
 import type { SessionInfo } from '@/types/hermes'
@@ -1065,8 +1065,16 @@ export function ContribWiring({ children }: { children: ReactNode }) {
   // The tab-strip "+" and ⌘T share one action (see `openNewSessionTab`).
   const openNewSessionTab = useCallback(() => openNewSessionTabAction(openNewSessionTile), [openNewSessionTile])
 
-  // Archive the selected session (rebindable `session.archive` hotkey).
+  // Archive the hovered sidebar row, else the selected session (rebindable `session.archive` hotkey).
   const archiveSelectedSession = useCallback(() => {
+    const hovered = $hoveredSessionRow.get()
+
+    if (hovered?.el.isConnected) {
+      hovered.archive()
+
+      return
+    }
+
     const sessionId = $selectedStoredSessionId.get()
 
     if (!sessionId) {

@@ -48,6 +48,26 @@ export const $portalPinnedSectionOpen = persistentAtom(
   Codecs.bool
 )
 
+/** The attention-first sidebar (off by default): your own unpinned chats leave their agents for
+ *  Active, or for Working while a turn runs, so the chats that wait on you stand apart. */
+export const $portalAttentionSections = persistentAtom(
+  'hermes.desktop.portalSidebar.attentionSections.global.v1',
+  false,
+  Codecs.bool
+)
+
+export const $portalActiveSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.activeOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
+export const $portalWorkingSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.workingOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
 /** Redesign-only Group chats section disclosure. Global like the other portal sections: the Bots
  *  plugin's own roster keeps its section state separately. */
 export const $portalGroupChatsSectionOpen = persistentAtom(

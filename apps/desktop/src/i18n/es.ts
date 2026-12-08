@@ -679,7 +679,7 @@ export const esOverrides = {
       'session.slot.9': 'Cambiar a la sesión reciente 9',
       'session.focusSearch': 'Buscar sesiones',
       'session.togglePin': 'Fijar / desfijar sesión actual',
-      'session.archive': 'Archivar la sesión actual',
+      'session.archive': 'Archivar la sesión señalada o la actual',
       'workspace.newWorktree': 'Nuevo worktree',
       'workspace.openFolder': 'Abrir carpeta como proyecto',
       'composer.focus': 'Enfocar compositor',

@@ -135,6 +135,9 @@ export async function listEveryArchivedSession(): Promise<SessionInfo[]> {
 export const $archivedSessions = atom<SessionInfo[]>([])
 export const $archivedSessionsLoading = atom(false)
 
+/** The sidebar row under the pointer, so the Archive shortcut can archive it without opening it. */
+export const $hoveredSessionRow = atom<{ archive: () => void; el: HTMLElement } | null>(null)
+
 // Each load takes a generation; only the newest may publish or clear the
 // flag. The scope key pins it to the connection/profile it was issued on, so
 // a switch mid-load starts a fresh fetch and strands the previous one.

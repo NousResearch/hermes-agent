@@ -31,12 +31,19 @@ import {
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
-import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
+import {
+  composerFocusKeysAllowed,
+  composerFocusSoftTypeChar,
+  isComposerFocusSoftCombo,
+  typeToFocusChar
+} from '@/lib/keybinds/composer-focus-keys'
 import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
+import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
   $findInPage,
@@ -61,6 +68,7 @@ import { notifyError } from '@/store/notifications'
 import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
+  $activeGatewayProfile,
   $newChatProfile,
   cycleProfile,
   requestProfileCreate,
@@ -73,6 +81,8 @@ import { openFolderAsProject } from '@/store/projects'
 import { toggleReview } from '@/store/review'
 import {
   $activeSessionId,
+  $currentModel,
+  $currentProvider,
   $currentReasoningEffort,
   $defaultReasoningEffort,
   $selectedStoredSessionId,
@@ -110,7 +120,7 @@ import {
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
 import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
-import { openSession } from '../open-session'
+import { openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -297,7 +307,13 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // back to the persistent profile config and would rewrite the default.
     const rollback = $currentReasoningEffort.get()
     const fallback = $defaultReasoningEffort.get() || undefined
-    const next = stepReasoningEffort(rollback, direction, fallback)
+    // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
+    const levels = cachedDeclaredEffortLevels(
+      { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
+      $currentProvider.get(),
+      $currentModel.get()
+    )
+    const next = stepReasoningEffort(rollback, direction, fallback, levels)
 
     if (next === rollback.trim().toLowerCase()) {
       return
@@ -440,7 +456,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // macOS the menu accelerator owns ⌘W and routes through the same
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
-    'view.closeTab': () => void closeActiveTab(id => navigate(sessionRoute(id))),
+    'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
     'view.reopenTab': reopenLastClosedTile,
     'view.findInPage': () => {
       const view = appViewForPath(location.pathname)
@@ -662,8 +678,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
             return
           }
 
+          const typeChar = composerFocusSoftTypeChar(event, combo)
           event.preventDefault()
-          requestComposerFocus('active', { typeChar: combo === '/' ? '/' : undefined })
+          requestComposerFocus('active', { typeChar })
 
           return
         }

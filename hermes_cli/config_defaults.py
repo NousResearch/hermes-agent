@@ -995,8 +995,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # IPs / bounded CIDRs of reverse proxies trusted to supply X-Forwarded-Proto/-For. Loopback
         # always trusted; wildcards and /0 rejected (spoofing guard).
         "trusted_proxies": [],
-        # WebSocket keepalive (seconds), NON-loopback binds only: loopback always disables the
-        # protocol ping so an event-loop stall never kills a healthy local connection.
+        # WS keepalive (s), NON-loopback binds only (loopback never pings); fail after TWO missed pongs
+        # under the ~100 s tunnel cap (web_server_keepalive). Remote: 60/40. null or 0 = pings off.
         "ws_ping_interval": 20.0,
         "ws_ping_timeout": 20.0,
         # Grace (seconds) before a WS-orphaned gateway session is interrupted/reaped after its
@@ -1304,8 +1304,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "compression_threshold_tokens": 0,
         # Narrowed child toolsets keep the parent's MCP toolsets (toolsets=["web"] keeps MCP); false = strict
         "inherit_mcp_toolsets": True,
-        # Per-subagent iteration cap (own budget, independent of the parent's).
-        "max_iterations": 250,
+        # Per-child iteration cap, parsed like agent.max_turns: None = unlimited (250 truncated work), int caps.
+        "max_iterations": None,
         # Hard per-summary char ceiling on subagent results, layered on the dynamic budget (each
         # summary is sized to the parent's remaining context headroom; trimmed text spills to
         # ~/.hermes/cache/delegation/ with a head+tail window + read_file offset footer, nothing
@@ -2660,7 +2660,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Extra ports detection probes for an external llama-server (besides 8080).
         "detect_ports": [],
     },
-    "_config_version": 56,  # Config schema version - bump this when adding new required fields
+    "_config_version": 57,  # Config schema version - bump this when adding new required fields
 }
 
 

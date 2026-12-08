@@ -86,6 +86,8 @@ class _Turn:
         # Parts, joined on read: ``+=`` on an attribute copies the whole segment per delta (quadratic).
         self._shown, self._spoken = [], []
         self.seen, self.answered, self.gapped = set(), set(), False
+        # Reasoning shown since the last boundary: the terminal's reasoning box is still open.
+        self.reasoned = False
 
     @property
     def shown(self):
@@ -98,6 +100,7 @@ class _Turn:
     def close_segment(self):
         self.seen |= {self.shown.strip(), self.spoken.strip()}
         self._shown, self._spoken = [], []
+        self.reasoned = False
 
 
 class GatewayAgent:
@@ -1031,18 +1034,27 @@ class GatewayAgent:
     def _close_segment(self, starts, separator=False):
         """A segment boundary: the ``text: None`` separator, or a later boundary when it fell in a gap."""
         turn = self._turn
-        if self.stream_delta_callback is not None and (separator or any(turn._shown)):
+        if turn is None:
+            return
+        if self.stream_delta_callback is not None and (separator or any(turn._shown) or turn.reasoned):
             self.stream_delta_callback(None)
         turn.close_segment()
 
     def _on_interim(self, payload, stream_callback, starts):
-        text = payload.get("text")
+        text, turn = payload.get("text"), self._turn
+        if turn is None:
+            return  # no turn to seal (the same guard as ``_close_segment``)
+        stripped = str(text or "").strip()
+        # ``already_streamed`` names the server's stream; after a replay gap this viewer dropped the
+        # live deltas, so the seal is the only copy it gets unless its own segment already holds it.
+        received = bool(payload.get("already_streamed")) and (
+            not turn.gapped or stripped in (turn.shown.strip(), turn.spoken.strip()))
         self._close_segment(starts)
-        self._turn.seen.add(str(text or "").strip())
         if self.interim_assistant_callback is not None:
-            self.interim_assistant_callback(text, already_streamed=bool(payload.get("already_streamed")))
-        elif text and str(text).strip():
+            self.interim_assistant_callback(text, already_streamed=received)
+        elif not received and stripped:
             self._emit_print(text)
+        turn.seen.add(stripped)  # shown: by its deltas, the callback, or the print above
 
     def _on_tool_generating(self, payload, stream_callback, starts):
         if self.tool_gen_callback is not None:
@@ -1130,6 +1142,8 @@ class GatewayAgent:
 
     def _on_reasoning(self, payload, stream_callback, starts):
         if self.reasoning_callback is not None:
+            if self._turn is not None:
+                self._turn.reasoned = True
             self.reasoning_callback(payload.get("text") or "")
 
     def _on_reasoning_available(self, payload, stream_callback, starts):

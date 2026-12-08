@@ -1401,6 +1401,8 @@
   "userMessages.turn.code.contentPolicyBlocked.title",
   "userMessages.turn.code.contextOverflow.hint",
   "userMessages.turn.code.contextOverflow.title",
+  "userMessages.turn.code.dataPolicyDenied.hint",
+  "userMessages.turn.code.dataPolicyDenied.title",
   "userMessages.turn.code.formatError.hint",
   "userMessages.turn.code.formatError.hintNoRetry",
   "userMessages.turn.code.formatError.title",

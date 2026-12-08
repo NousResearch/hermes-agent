@@ -119,6 +119,15 @@ describe('shell-aware icons', () => {
     expect(filled.dataset.pixelIcon).toBe('star-filled')
     expect(outline.dataset.pixelIcon).toBe('star')
     expect(filled.innerHTML).not.toBe(outline.innerHTML)
+
+    // The solid twin fills the outline star's silhouette: the top tip (a 2×2
+    // cap at x11–13) and the full-width arms (x1–23 at y7–11) are present, so
+    // the glyph reads as a balanced star rather than the old rect blob
+    // (#HADESK-579).
+    const solid = filled.querySelector('path')?.getAttribute('d') ?? ''
+
+    expect(solid).toContain('M11 1h2v2h-2Z')
+    expect(solid).toContain('M1 7h22v4H1Z')
   })
 
   it('gives bookmark and zap their own filled pixel glyphs, leaving the base aliases hollow', () => {

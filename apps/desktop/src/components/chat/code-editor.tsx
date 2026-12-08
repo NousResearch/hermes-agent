@@ -33,6 +33,7 @@ function applyFormatJson(view: EditorView, onError?: (error: string) => void): F
 /** Imperative surface for callers that drive selection from outside (e.g. a
  *  config list focusing its block in the document). */
 export interface CodeEditorApi {
+  focus: () => void
   formatJson: () => FormatOutcome
   setCursor: (pos: number) => void
 }
@@ -290,6 +291,7 @@ export function CodeEditor({
 
     if (apiRef) {
       apiRef.current = {
+        focus: () => viewRef.current?.focus(),
         formatJson: () => {
           const view = viewRef.current
 

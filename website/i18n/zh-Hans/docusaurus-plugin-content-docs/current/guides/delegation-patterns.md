@@ -219,7 +219,7 @@ delegation:
 
 - **独立终端** — 每个子代理拥有独立的终端会话，具有独立的工作目录和状态
 - **无对话历史** — 子代理只能看到父代理调用 `delegate_task` 时传入的 `goal` 和 `context`
-- **默认 50 次迭代** — 对简单任务设置较低的 `max_iterations` 以节省成本
+- **默认不限迭代次数** — 在 `config.yaml` 中将 `delegation.max_iterations` 设为正整数即可为每个子智能体设上限（例如为大量简单任务节省成本）
 - **非持久性** — 顶层委派会在后台运行并稍后发送结果，但仍依赖所属会话和 Hermes 进程。会话关闭、`/stop`、`/new` 或进程重启都可能取消或遗留正在执行的工作。对于必须跨越这些边界继续运行的任务，请使用 `cronjob` 或 `terminal(background=True, notify_on_complete=True)`。
 
 ---

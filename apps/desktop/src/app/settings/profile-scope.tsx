@@ -134,6 +134,20 @@ export function SettingsProfileScope({ className }: { className?: string }) {
   )
 }
 
+/** The "Applies to" row a destructive confirm carries, naming the profile the action lands in with
+ *  its chip label: an agent page's owner, else the Settings scope. */
+export function useScopeConfirmDetails(): { label: string; value: string }[] {
+  const { t } = useI18n()
+  const owner = useSettingsOwner()
+  const selected = useStore($settingsScopeProfile)
+  const profiles = useStore($profiles)
+  const key = owner ? normalizeProfileKey(owner.profile) : selected
+  // $profiles is this window's roster; an agent page's owner may live on another machine.
+  const profile = owner ? undefined : profiles.find(candidate => normalizeProfileKey(candidate.name) === key)
+
+  return [{ label: t.settings.profileScope.appliesTo, value: profile ? settingsScopeLabel(profile) : key }]
+}
+
 /** Read-only note for Providers pages whose requests carry no settings-scope
  *  override and so always edit the app's ACTIVE profile (Local Models — the
  *  managed llama.cpp runtime is machine-scoped). Same string as the selector's

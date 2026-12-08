@@ -244,32 +244,13 @@ def _call_cron_for_profile(target_profile: Optional[str], func_name: str, *args,
 
 
 def _notify_cron_provider_for_profile(target_profile: Optional[str]) -> None:
-    """Best-effort provider reconcile against one profile's job store.
-
-    Fail-closed for external providers on a multi-profile dashboard: an external ``reconcile``
-    converges its REMOTE (non-profile-scoped) registry toward one profile's jobs.json and cancels
-    every remote entry absent from it, so reconciling profile B would disarm profile A's one-shots.
-    Until the provider contract carries a profile identity, skip unscoped external reconciles; the
-    affected profile re-arms on its next fire/start (idempotent via dedup_key). The built-in
-    provider re-reads jobs.json each tick and stays a no-op here.
-    """
+    """Best-effort provider reconcile against one profile's job store; a no-op on a multi-profile
+    host, whose effective scheduler is the built-in ticker (the external registry is unscoped)."""
     try:
         _profile_name, home = _cron_profile_home(target_profile)
-        from cron.scheduler_provider import InProcessCronScheduler, resolve_cron_scheduler
+        from cron.scheduler_provider import effective_cron_scheduler
         with _cron_store_scope(home):
-            provider = resolve_cron_scheduler()
-            external = not isinstance(provider, InProcessCronScheduler)
-            # Every installed profile counts: a marked one's jobs can sit in the same remote registry.
-            if external and sum(1 for p in _cron_profile_dicts(include_run_elsewhere=True) if p.get("name")) > 1:
-                _log.warning(
-                    "Skipping cron provider reconcile for profile %s: "
-                    "external provider '%s' reconcile is not "
-                    "profile-scoped and would disarm other profiles' "
-                    "armed one-shots. The mutated profile re-arms "
-                    "idempotently on its next fire/start.", target_profile, provider.name,
-                )
-                return
-            provider.on_jobs_changed()
+            effective_cron_scheduler().on_jobs_changed()
     except Exception:
         _log.debug("Cron provider reconciliation failed for profile %s", target_profile, exc_info=True)
 
@@ -379,9 +360,9 @@ def _fire_cron_job_for_profile(profile: str, job_id: str, *, force: bool = False
     and external callers on the web_deps late-binding seam; do not add new uses.
     """
     _profile_name, home = _cron_profile_home(profile)
-    from cron.scheduler_provider import provider_fire_due_accepts, provider_supports_force_fire, resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler, provider_fire_due_accepts, provider_supports_force_fire
     with _cron_store_scope(home):
-        provider = resolve_cron_scheduler()
+        provider = effective_cron_scheduler()
         if force:
             if not provider_supports_force_fire(provider):
                 raise HTTPException(

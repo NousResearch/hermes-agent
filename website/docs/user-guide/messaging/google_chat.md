@@ -166,14 +166,14 @@ GOOGLE_CHAT_MAX_BYTES=16777216                  # 16 MiB — cap on in-flight me
 The project ID also falls back to `GOOGLE_CLOUD_PROJECT`, and the SA path falls
 back to `GOOGLE_APPLICATION_CREDENTIALS` — use whichever convention you prefer.
 
-Under a [multi-profile gateway](../multi-profile-gateways.md), every
-`GOOGLE_CHAT_*` setting is read from the routed profile's own `.env`; a
-secondary profile never inherits the default profile's project, subscription,
-or service account. If a profile has no SA configured while the process
-environment carries one for another profile, the adapter refuses to fall back
+Under a [multi-agent gateway](../multi-profile-gateways.md), every
+`GOOGLE_CHAT_*` setting is read from the routed agent's own `.env`; a
+secondary agent never inherits the default agent's project, subscription,
+or service account. If an agent has no SA configured while the process
+environment carries one for another agent, the adapter refuses to fall back
 to Application Default Credentials (which would authenticate as that other
-profile) and logs an explicit error instead — put
-`GOOGLE_CHAT_SERVICE_ACCOUNT_JSON` in that profile's `.env`.
+agent) and logs an explicit error instead — put
+`GOOGLE_CHAT_SERVICE_ACCOUNT_JSON` in that agent's `.env`.
 
 Install the Google Chat adapter dependencies through its maintained installer.
 It applies the same pinned security floors used by the runtime checks:
@@ -275,12 +275,12 @@ There's no IAM role or scope that fixes this. The endpoint only accepts user
 credentials. So the bot has to act *as a user* whenever it uploads a file —
 specifically, as the user who asked for the file.
 
-### One-time setup (per profile)
+### One-time setup (per agent) {#one-time-setup-per-profile}
 
 1. Go to **APIs & Services → Credentials** in the same GCP project.
 2. **Create credentials → OAuth client ID → Desktop app**.
 3. Download the JSON. Move it onto the host that runs Hermes.
-4. Register the client with Hermes (run under the profile you want it scoped to):
+4. Register the client with Hermes (run under the agent you want it scoped to):
 
 ```bash
 # Default profile:
@@ -292,12 +292,12 @@ hermes -p <profile> python -m plugins.platforms.google_chat.oauth \
     --client-secret /path/to/client_secret.json
 ```
 
-That writes the client secret into the active profile's Hermes home (e.g.
-`~/.hermes/google_chat_user_client_secret.json` for the default profile). The
-client secret is **profile-scoped, not shared across profiles** — each profile
-registers its own. This is deliberate: profiles are isolated auth boundaries, so
-two profiles can point at different Google OAuth apps / accounts. Register it
-once per profile that needs Google Chat attachment delivery.
+That writes the client secret into the active agent's Hermes home (e.g.
+`~/.hermes/google_chat_user_client_secret.json` for the default agent). The
+client secret is **agent-scoped, not shared across agents** — each agent
+registers its own. This is deliberate: agents are isolated auth boundaries, so
+two agents can point at different Google OAuth apps / accounts. Register it
+once per agent that needs Google Chat attachment delivery.
 
 ### Per-user authorization (in chat)
 
@@ -380,9 +380,9 @@ the next file request uploads natively without a gateway restart.
 
 **`/setup-files start` says "No client credentials stored."**
 
-The one-time setup wasn't done *for this profile* (the client secret is
-profile-scoped, so a registration under one profile won't be seen by another).
-From a terminal, run it under the profile the gateway uses:
+The one-time setup wasn't done *for this agent* (the client secret is
+agent-scoped, so a registration under one agent won't be seen by another).
+From a terminal, run it under the agent the gateway uses:
 
 ```bash
 # Default profile:

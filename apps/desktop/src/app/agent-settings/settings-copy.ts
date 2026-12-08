@@ -3,7 +3,7 @@ import type { BundledLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
 
-interface EditorCopy {
+export interface EditorCopy {
   general: string
   access: string
   runtime: string

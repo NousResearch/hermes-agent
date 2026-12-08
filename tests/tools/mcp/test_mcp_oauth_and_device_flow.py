@@ -110,6 +110,52 @@ def test_oauth_token_storage_roundtrip_corrupt_recovery_issuer_binding_and_fence
     assert asyncio.run(HermesTokenStorage("billing", hermes_home=hermes_home.path).get_tokens()) is None
 
 
+def test_unreadable_oauth_state_raises_instead_of_reading_as_signed_out(hermes_home) -> None:
+    # Reading an existing-but-unreadable file as "absent" made the SDK register a new client over
+    # the stored one and ask for a fresh sign-in although the saved grant was fine.
+    storage = HermesTokenStorage("billing", hermes_home=hermes_home.path)
+    for path, load in ((storage._client_info_path(), storage.get_client_info),
+                       (storage._tokens_path(), storage.get_tokens)):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.mkdir()  # exists, but any read fails with an OSError on every OS
+        with pytest.raises(OSError):
+            asyncio.run(load())
+        path.rmdir()
+        assert asyncio.run(load()) is None  # a genuinely absent file still reads as absent
+
+
+def test_unreadable_discovery_cache_falls_back_to_discovery_for_a_valid_grant(hermes_home, monkeypatch) -> None:
+    # Only the token and client files fail closed when unreadable. The .meta.json discovery cache is
+    # replaceable: a provider loading a valid stored grant re-discovers instead of raising.
+    import tools.mcp.auth.storage as storage_mod
+    from mcp.shared.auth import OAuthMetadata
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager
+
+    storage = HermesTokenStorage("billing", hermes_home=hermes_home.path)
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="at-1", token_type="Bearer", expires_in=3600)))
+    storage.save_oauth_metadata(OAuthMetadata.model_validate({
+        "issuer": "https://as.example", "authorization_endpoint": "https://as.example/authorize",
+        "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]}))
+    meta_path, real_read = storage._meta_path(), storage_mod.read_store_text
+
+    def _read(path):
+        if path == meta_path:
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(storage_mod, "read_store_text", _read)
+    rediscovered: list[bool] = []
+
+    async def _prefetch(self) -> None:
+        rediscovered.append(True)
+
+    monkeypatch.setattr(HermesMCPOAuthProvider, "_prefetch_oauth_metadata", _prefetch)
+    provider = get_manager().get_or_build_provider("billing", "https://mcp.example/mcp", {})
+    asyncio.run(provider._initialize())
+    assert provider.context.current_tokens.access_token == "at-1"
+    assert rediscovered == [True]
+
+
 def test_oauth_callback_server_and_query_parsing() -> None:
     parsed = _parse_redirect_query("code=c1&state=s1&iss=https%3A%2F%2Fas.example")
     assert parsed["code"] == "c1"

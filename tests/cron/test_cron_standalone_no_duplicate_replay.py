@@ -56,8 +56,12 @@ def _target(lp, platform=Platform.TELEGRAM, name="telegram", extra=None, token="
 
 def _queued_rows(t, content):
     te, de = [], []
-    assert not sd._deliver_via_live_adapter(t, content, [], target_errors=te, delivery_errors=de, unverified_targets=[])
-    sd._deliver_standalone(t, content, [], te, de)
+    delivered, fallback_media = sd._deliver_via_live_adapter(
+        t, content, [], target_errors=te, delivery_errors=de, unverified_targets=[])
+    # Text-only job: a rejected live send retries that text and no attachments.
+    assert delivered is False
+    assert fallback_media == []
+    sd._deliver_standalone(t, content, fallback_media, te, de)
     return dl.sweep_failed_for_runtime(t.platform_name, now=time.time() + 600, profile="primary")
 
 

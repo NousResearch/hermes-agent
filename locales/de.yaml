@@ -98,6 +98,7 @@ gateway:
     active_ago: " · vor {seconds}s aktiv"
   approve:
     no_pending: "Kein ausstehender Befehl zum Genehmigen."
+    job_allowed: "✅ Erlaubt. Der Agent macht weiter..."
     kept_jobs: "Alle {count} Aufgaben behalten: {names}."
     once_singular: "✅ Befehl genehmigt. Der Agent wird fortgesetzt..."
     once_plural: "✅ Befehle genehmigt ({count} Befehle). Der Agent wird fortgesetzt..."
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "Es wurde nichts hochgeladen. Private Nous-Uploads sind hier nicht verfügbar: Führen Sie `hermes debug share --nous` in einem Terminal aus oder nutzen Sie Send diagnostics in der Desktop-App. `/debug upload` lädt den Kurzbericht stattdessen in einen öffentlichen Paste hoch."
   deny:
     stale: "❌ Befehl abgelehnt (Genehmigung war veraltet)."
+    job_declined: "❌ Abgelehnt: nichts wurde gespeichert."
+    job_declined_reason: "❌ Abgelehnt: nichts wurde gespeichert. Grund an den Agenten weitergegeben: \"{reason}\""
     no_pending: "Kein ausstehender Befehl zum Ablehnen."
     denied_singular: "❌ Befehl abgelehnt."
     denied_plural: "❌ Befehle abgelehnt ({count} Befehle)."

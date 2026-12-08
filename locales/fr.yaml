@@ -103,6 +103,7 @@ gateway:
     active_ago: " · actif il y a {seconds}s"
   approve:
     no_pending: "Aucune commande en attente d'approbation."
+    job_allowed: "✅ Autorisé. L'agent reprend..."
     kept_jobs: "Les {count} tâches sont conservées : {names}."
     once_singular: "✅ Commande approuvée. L'agent reprend..."
     once_plural: "✅ Commandes approuvées ({count} commandes). L'agent reprend..."
@@ -202,6 +203,8 @@ gateway:
     nous_refused: "Rien n'a été téléversé. Les envois privés vers Nous ne sont pas disponibles ici : lancez `hermes debug share --nous` dans un terminal, ou utilisez Send diagnostics dans l'application de bureau. `/debug upload` téléverse plutôt la synthèse vers un paste public."
   deny:
     stale: "❌ Commande refusée (l'approbation était périmée)."
+    job_declined: "❌ Refusé : rien n'a été enregistré."
+    job_declined_reason: "❌ Refusé : rien n'a été enregistré. Raison transmise à l'agent : \"{reason}\""
     no_pending: "Aucune commande en attente de refus."
     denied_singular: "❌ Commande refusée."
     denied_plural: "❌ Commandes refusées ({count} commandes)."

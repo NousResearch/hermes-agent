@@ -214,3 +214,18 @@ def test_a_timed_out_schedule_card_keeps_the_job_inside_a_fence():
     with approval_kind_scope("schedule"):
         body = _timed_out_card_body(_Plain(), "c1", "timed out", plan)
     assert f"```\n{plan}\n```" in body, body
+
+
+def test_a_schedule_card_drops_the_command_fences_language_tag(monkeypatch):
+    """Discord fences a command as ```bash; a job is prose, so its card must not be highlighted as shell
+    (shoaibyazdani). The command card keeps its tag."""
+    monkeypatch.setattr("gateway.platforms.base_exec_approval.approval_timeout_seconds", lambda: 300)
+
+    class _Bash(_Buttons):
+        _EA_CODE_OPEN = "```bash\n"
+
+    schedule, command = _Bash(), _Bash()
+    _notify(dict(_SCHEDULE), schedule)
+    _notify({"command": "rm -rf /tmp/x", "description": "recursive delete", "request_id": "r1"}, command)
+    assert "```bash" not in schedule.prompts[0].text and f"```\n{_SCHEDULE['description']}\n```" in schedule.prompts[0].text
+    assert "```bash\nrm -rf /tmp/x" in command.prompts[0].text

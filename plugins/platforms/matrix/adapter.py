@@ -47,7 +47,7 @@ from pathlib import Path
 from typing import Any, Dict, Optional, Set
 
 from agent.i18n import t
-from gateway.platforms.base import ea_t
+from gateway.platforms.base import approval_expired_text, approval_kind_scope, ea_t
 from agent.secret_scope import get_secret
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, extra_or_secret as _extra_or_secret,
@@ -261,6 +261,7 @@ class _MatrixApprovalPrompt:
     expires_at: float | None = None
     request_id: str | None = None  # the approval.gate request this prompt answers
     offered: tuple[str, ...] = ()  # choices the card seeded; a Deny-only card offers only "deny"
+    kind: str = "command"  # the card's kind: its expiry notice is rebuilt outside the send's binding
     bot_reaction_events: dict[str, str] = field(default_factory=dict, init=False)  # emoji -> event_id
 
 
@@ -1531,7 +1532,7 @@ class MatrixAdapter(BasePlatformAdapter):
             self._approval_prompt_by_session[session_key] = message_id
             return _MatrixApprovalPrompt(
                 session_key=session_key, chat_id=chat_id, message_id=message_id, requester_user_id=requester,
-                expires_at=expires_at, request_id=prompt.request_id, offered=tuple(choices))
+                expires_at=expires_at, request_id=prompt.request_id, offered=tuple(choices), kind=prompt.kind)
         return await self._send_reaction_prompt(
             chat_id, text, prompt.metadata, _make, self._approval_prompts_by_event, reactions, "approval")
 
@@ -2501,9 +2502,9 @@ class MatrixAdapter(BasePlatformAdapter):
         self._approval_prompts_by_event.pop(target_event_id, None)
         self._approval_prompt_by_session.pop(prompt.session_key, None)
         await self._redact_bot_approval_reactions(room_id, prompt)
-        await self._send_invalid_reaction_feedback(
-            room_id, target_event_id,
-            t("platform.matrix.approval.expired"))
+        with approval_kind_scope(getattr(prompt, "kind", "command")):
+            expired = approval_expired_text("platform.matrix.approval.expired")
+        await self._send_invalid_reaction_feedback(room_id, target_event_id, expired)
 
     async def _expire_matrix_model_picker_prompt(self, room_id: str, target_event_id: str, prompt: Any) -> None:
         prompt.resolved = True

@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} 秒前活跃"
   approve:
     no_pending: "没有待批准的命令。"
+    job_allowed: "✅ 已允许。代理正在继续..."
     kept_jobs: "已保留全部 {count} 项任务：{names}。"
     once_singular: "✅ 命令已批准。代理正在恢复…"
     once_plural: "✅ 命令已批准（{count} 条命令）。代理正在恢复…"
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "未上传任何内容。此处无法使用 Nous 私有上传：请在终端运行 `hermes debug share --nous`，或使用桌面应用中的 Send diagnostics。`/debug upload` 则会将摘要上传到公开的粘贴服务。"
   deny:
     stale: "❌ 命令已拒绝（批准已过期）。"
+    job_declined: "❌ 已拒绝：未保存任何内容。"
+    job_declined_reason: "❌ 已拒绝：未保存任何内容。已将原因转告代理：\"{reason}\""
     no_pending: "没有待拒绝的命令。"
     denied_singular: "❌ 命令已拒绝。"
     denied_plural: "❌ 命令已拒绝（{count} 条命令）。"

@@ -43,3 +43,14 @@ async def test_deny_and_a_stray_job_number_send_no_include():
     assert "include" not in view.client.calls[-1][1]
     with pytest.raises(GatewayClientError):
         await view.command("/approve p1 once 4")
+
+
+@pytest.mark.parametrize(("kind", "printed"), [("schedule", False), ("schedule_edit", False), (None, True)])
+def test_a_schedule_card_never_prints_the_gates_synthetic_command(capsys, kind, printed):
+    from hermes_cli.gateway_chat_view import GatewayChatView
+    view = GatewayChatView(Peer(), {"stored_session_id": "s"})
+    view.show_prompt({"prompt_id": "p1", "kind": "approval", "command": '<cronjob_manage> (schedule "Pack")',
+                      "description": 'Schedule "Pack" (once): pack', "choices": ["once", "deny"],
+                      **({"approval_kind": kind} if kind else {})})
+    err = capsys.readouterr().err
+    assert ('<cronjob_manage>' in err) is printed and 'Schedule "Pack"' in err

@@ -313,6 +313,8 @@ def _render_schedule_approval(adapter: Any, body: str, smart_denied: bool,
     shown, fence = fit_fenced(body, fit)
     truncated = shown != body
     code_open, code_close = (part.replace("```", fence, 1) for part in (adapter._EA_CODE_OPEN, adapter._EA_CODE_CLOSE))
+    # A job is prose, not shell: drop a language tag the adapter's command fence carries (Discord's ```bash).
+    code_open = re.sub(r"(`{3,})[^\s`]+", r"\1", code_open, count=1)
     # No reason line follows the fence here, so its trailing break would double the deadline's own gap.
     text = (f"{adapter._EA_HEADER}{code_open}{adapter._ea_escape(shown)}{code_close.rstrip(chr(10))}"
             f"{cut_notice if truncated else ''}{adapter._ea_deadline_line()}")

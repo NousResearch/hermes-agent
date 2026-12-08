@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds}초 전 활동"
   approve:
     no_pending: "승인 대기 중인 명령이 없습니다."
+    job_allowed: "✅ 허용했습니다. 에이전트가 계속합니다..."
     kept_jobs: "작업 {count}개를 모두 유지했습니다: {names}."
     once_singular: "✅ 명령이 승인되었습니다. 에이전트가 재개됩니다..."
     once_plural: "✅ 명령이 승인되었습니다 ({count}개). 에이전트가 재개됩니다..."
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "아무것도 업로드되지 않았습니다. 여기에서는 Nous 비공개 업로드를 사용할 수 없습니다. 터미널에서 `hermes debug share --nous`를 실행하거나 데스크톱 앱의 Send diagnostics를 사용하세요. `/debug upload`는 대신 요약을 공개 paste에 업로드합니다."
   deny:
     stale: "❌ 명령이 거부되었습니다 (승인이 만료됨)."
+    job_declined: "❌ 거부했습니다: 아무것도 저장되지 않았습니다."
+    job_declined_reason: "❌ 거부했습니다: 아무것도 저장되지 않았습니다. 에이전트에 전달한 이유: \"{reason}\""
     no_pending: "거부 대기 중인 명령이 없습니다."
     denied_singular: "❌ 명령이 거부되었습니다."
     denied_plural: "❌ 명령이 거부되었습니다 ({count}개)."

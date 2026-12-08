@@ -322,13 +322,12 @@ def get_pending_gateway_approval(session_key: str) -> dict | None:
         return dict(queue[0].data)
 
 
-def pending_gateway_approval_job_names(session_key: str, request_ids) -> list[str]:
-    """The job names the batched schedule cards among ``request_ids`` list, in card order: what a typed
-    ``/approve`` (no ticks) keeps, so its reply can name them."""
+def pending_gateway_approvals(session_key: str, request_ids) -> list[dict]:
+    """Copies of the pending approvals among ``request_ids``, in order: what a typed ``/approve`` or
+    ``/deny`` is about to answer, so its reply can say what it answered (a job card is not a command)."""
     with _lock:
         entries = [_entry_for_request(session_key, rid) for rid in request_ids or ()]
-    return [str(job.get("name") or "") for e in entries if e is not None for job in e.data.get("jobs") or ()
-            if isinstance(job, dict)]
+    return [dict(e.data) for e in entries if e is not None]
 
 
 def approve_session(session_key: str, pattern_key: str):
@@ -1332,6 +1331,18 @@ def schedule_card_skip_reason(*, platform: str | None = None, session_key: str |
     if live and not _card_answerable():
         return "nobody can answer an approval here"
     return None
+
+
+def ask_schedule_card(*, display_target: str, description: str, pattern_key: str, kind: str, once_only: bool,
+                      jobs: list | None) -> dict:
+    """Put one "Schedule this job?" / "Change this job?" card in front of the person and return the gate's
+    result. Not ``_run_approval_gate``: yolo and ``approvals.mode: off`` waive command prompts, not consent
+    to a job that acts later, unwatched; the caller has already checked ``schedule_card_skip_reason``."""
+    approval_callback, is_cli, is_gateway, is_ask = _presence()
+    return _human_decision(
+        _ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
+        pattern_keys=[pattern_key], session_key=get_current_session_key(), approval_callback=approval_callback,
+        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind=kind, once_only=once_only, jobs=jobs)
 
 
 def _card_answerable() -> bool:

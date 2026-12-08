@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} sn önce aktifti"
   approve:
     no_pending: "Onaylanacak bekleyen komut yok."
+    job_allowed: "✅ İzin verildi. Ajan devam ediyor..."
     kept_jobs: "{count} işin tümü tutuldu: {names}."
     once_singular: "✅ Komut onaylandı. Ajan devam ediyor..."
     once_plural: "✅ Komutlar onaylandı ({count} komut). Ajan devam ediyor..."
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "Hiçbir şey yüklenmedi. Özel Nous yüklemeleri buradan kullanılamaz: bir terminalde `hermes debug share --nous` çalıştırın veya masaüstü uygulamasındaki Send diagnostics seçeneğini kullanın. `/debug upload` bunun yerine özeti herkese açık bir paste'e yükler."
   deny:
     stale: "❌ Komut reddedildi (onay geçersizdi)."
+    job_declined: "❌ Reddedildi: hiçbir şey kaydedilmedi."
+    job_declined_reason: "❌ Reddedildi: hiçbir şey kaydedilmedi. Neden ajana iletildi: \"{reason}\""
     no_pending: "Reddedilecek bekleyen komut yok."
     denied_singular: "❌ Komut reddedildi."
     denied_plural: "❌ Komutlar reddedildi ({count} komut)."

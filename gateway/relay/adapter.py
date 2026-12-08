@@ -1884,7 +1884,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         options = [{"id": choice, "label": label, **({"style": style} if style else {})}
                    for label, choice, style in prompt.actions]
         result = await self._mint_and_send_prompt(
-            "exec_approval", {"session_key": prompt.session_key, "request_id": prompt.request_id},
+            "exec_approval", {"session_key": prompt.session_key, "request_id": prompt.request_id, "approval_kind": prompt.kind},
             prompt.chat_id, prompt_kind="approval",
             text=prompt.text, options=options, metadata=prompt.metadata,
         )

@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} mp-e volt aktív"
   approve:
     no_pending: "Nincs jóváhagyásra váró parancs."
+    job_allowed: "✅ Engedélyezve. Az ágens folytatja..."
     kept_jobs: "Mind a(z) {count} feladat megmaradt: {names}."
     once_singular: "✅ Parancs jóváhagyva. Az ügynök folytatja..."
     once_plural: "✅ Parancsok jóváhagyva ({count} parancs). Az ügynök folytatja..."
@@ -179,6 +180,8 @@ gateway:
     nous_refused: "Semmi sem lett feltöltve. A privát Nous-feltöltés innen nem érhető el: futtasd a `hermes debug share --nous` parancsot egy terminálban, vagy használd a Send diagnostics funkciót az asztali alkalmazásban. A `/debug upload` ehelyett nyilvános paste-be tölti fel az összefoglalót."
   deny:
     stale: "❌ Parancs elutasítva (a jóváhagyás elavult)."
+    job_declined: "❌ Elutasítva: semmi sem lett mentve."
+    job_declined_reason: "❌ Elutasítva: semmi sem lett mentve. Az ok továbbítva az ágensnek: \"{reason}\""
     no_pending: "Nincs elutasítható függőben lévő parancs."
     denied_singular: "❌ Parancs elutasítva."
     denied_plural: "❌ Parancsok elutasítva ({count} parancs)."

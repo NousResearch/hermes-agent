@@ -98,6 +98,7 @@ gateway:
     active_ago: " · كان نشطًا قبل {seconds} ث"
   approve:
     no_pending: "لا يوجد أمر معلّق للموافقة عليه."
+    job_allowed: "✅ تم السماح. يستأنف الوكيل العمل..."
     kept_jobs: "تم الإبقاء على كل المهام ({count}): {names}."
     once_singular: "✅ تمت الموافقة على الأمر. الوكيل يستأنف..."
     once_plural: "✅ تمت الموافقة على الأوامر ({count} أوامر). الوكيل يستأنف..."
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "لم يُرفع أي شيء. الرفع الخاص إلى Nous غير متاح من هنا: شغّل `hermes debug share --nous` في الطرفية، أو استخدم Send diagnostics في تطبيق سطح المكتب. يرفع `/debug upload` الملخص إلى موقع لصق عام بدلًا من ذلك."
   deny:
     stale: "❌ رُفض الأمر (الموافقة كانت قديمة)."
+    job_declined: "❌ تم الرفض: لم يُحفظ شيء."
+    job_declined_reason: "❌ تم الرفض: لم يُحفظ شيء. أُبلغ الوكيل بالسبب: \"{reason}\""
     no_pending: "لا يوجد أمر معلّق لرفضه."
     denied_singular: "❌ رُفض الأمر."
     denied_plural: "❌ رُفضت الأوامر ({count} أوامر)."

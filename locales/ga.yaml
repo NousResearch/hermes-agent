@@ -98,6 +98,7 @@ gateway:
     active_ago: " · gníomhach {seconds}s ó shin"
   approve:
     no_pending: "Níl aon ordú ag fanacht le ceadú."
+    job_allowed: "✅ Ceadaithe. Tá an gníomhaire ag leanúint ar aghaidh..."
     kept_jobs: "Coinníodh na {count} jab ar fad: {names}."
     once_singular: "✅ Ordú ceadaithe. Tá an gníomhaire ag atosú..."
     once_plural: "✅ Orduithe ceadaithe ({count} ordú). Tá an gníomhaire ag atosú..."
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "Níor uaslódáladh aon rud. Níl uaslódálacha príobháideacha Nous ar fáil as seo: rith `hermes debug share --nous` i dteirminéal, nó úsáid Send diagnostics san aip deisce. Uaslódálann `/debug upload` an achoimre chuig greamán poiblí ina ionad sin."
   deny:
     stale: "❌ Ordú diúltaithe (bhí an cead imithe i léig)."
+    job_declined: "❌ Diúltaithe: níor sábháladh aon rud."
+    job_declined_reason: "❌ Diúltaithe: níor sábháladh aon rud. Cúis curtha chuig an ngníomhaire: \"{reason}\""
     no_pending: "Níl aon ordú ag fanacht le diúltú."
     denied_singular: "❌ Ordú diúltaithe."
     denied_plural: "❌ Orduithe diúltaithe ({count} ordú)."

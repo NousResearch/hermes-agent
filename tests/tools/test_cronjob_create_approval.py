@@ -196,6 +196,8 @@ def test_where_no_card_is_shown_the_job_saves_and_no_line_urges_one(cron_store, 
     with caplog.at_level(logging.INFO, logger="tools.cronjob_tools"):
         assert json.loads(registry.dispatch("cronjob_manage", dict(_CREATE)))["success"] is True
     assert len(cron_store.load_jobs()) == 1
+    # The skip is visible in agent.log, with its reason (kshitijk4poor).
+    assert "saved without a card: nobody can answer an approval here" in caplog.text, caplog.text
     if how == "no_ui":  # a library embed: live presence is bound per turn, after the prompt is built
         return
     agent = SimpleNamespace(platform="api_server" if how == "api_server" else "cli",
@@ -921,3 +923,20 @@ def test_an_edit_keeps_a_run_now_queued_while_its_card_waited(cron_store, monkey
                                                              "prompt": "Drink a cup of tea."}))
     assert result["success"] is True and queued.get("next_run_at")
     assert cron_store.get_job(job["id"])["next_run_at"] == queued["next_run_at"]
+
+
+@pytest.mark.parametrize("schedule, warned", [("every 2m", True), ("in 1m", True), ("every day at 8am", False)])
+def test_a_card_whose_first_run_comes_before_its_deadline_says_when_to_answer(cron_store, monkeypatch, schedule, warned):
+    """The deadline line names the approval window, but an answer after the first run the card shows
+    saves nothing: a run due sooner than the window is named on the card (GottZ r2 2.6)."""
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", {**_CREATE, "schedule": schedule, "repeat": None})
+    assert ("Answer before " in asked[0][1]) is warned, asked[0][1]
+
+
+@pytest.mark.parametrize("schedule, warned", [("in 1m", True), ("every 2m", False)])
+def test_an_edit_card_says_when_to_answer_only_when_a_late_answer_declines(cron_store, monkeypatch, schedule, warned):
+    job = _existing_job(cron_store)
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "schedule": schedule})
+    assert ("Answer before " in asked[0][1]) is warned, asked[0][1]

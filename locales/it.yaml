@@ -98,6 +98,7 @@ gateway:
     active_ago: " · attivo {seconds}s fa"
   approve:
     no_pending: "Nessun comando in attesa di approvazione."
+    job_allowed: "✅ Consentito. L'agente riprende..."
     kept_jobs: "Mantenute tutte le {count} attività: {names}."
     once_singular: "✅ Comando approvato. L'agente sta riprendendo..."
     once_plural: "✅ Comandi approvati ({count} comandi). L'agente sta riprendendo..."
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "Non è stato caricato nulla. I caricamenti privati su Nous non sono disponibili da qui: esegui `hermes debug share --nous` in un terminale, oppure usa Send diagnostics nell'app desktop. `/debug upload` carica invece il riepilogo su un paste pubblico."
   deny:
     stale: "❌ Comando negato (l'approvazione era obsoleta)."
+    job_declined: "❌ Rifiutato: non è stato salvato nulla."
+    job_declined_reason: "❌ Rifiutato: non è stato salvato nulla. Motivo inoltrato all'agente: \"{reason}\""
     no_pending: "Nessun comando in attesa da negare."
     denied_singular: "❌ Comando negato."
     denied_plural: "❌ Comandi negati ({count} comandi)."

@@ -30,7 +30,7 @@ from typing import Any, Optional
 from pathlib import Path
 
 from agent.subagent_lifecycle import get_active_subagent_parent
-from approval import gate, smart
+from approval import context as approval_context, gate, smart
 from cron import jobs as cron_jobs
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
@@ -298,14 +298,9 @@ def ask_card(*, action: str, name: str, description: str, display_target: str, k
     if reason:
         logger.info("cronjob %s %r applied without a card: %s", action, name, reason)
         return None
-    approval_callback, is_cli, is_gateway, is_ask = gate._presence()
-    # Not ``_run_approval_gate``: yolo and ``approvals.mode: off`` skip command prompts, not this
-    # question. A job is the agent acting later, unwatched; cards follow ``cron.proactive`` and
-    # whether anyone can answer.
-    result = gate._human_decision(
-        gate._ACTION_GATE, command=display_target, description=description, pattern_key=pattern_key,
-        pattern_keys=[pattern_key], session_key=gate.get_current_session_key(), approval_callback=approval_callback,
-        is_cli=is_cli, is_gateway=is_gateway, is_ask=is_ask, kind=kind, once_only=once_only, jobs=jobs)
+    # Cards follow ``cron.proactive`` and whether anyone can answer, never ``approvals.mode`` or yolo.
+    result = gate.ask_schedule_card(display_target=display_target, description=description, pattern_key=pattern_key,
+                                    kind=kind, once_only=once_only, jobs=jobs)
     if result.get("approved"):
         return result
     message = {
@@ -325,6 +320,16 @@ def _passed_while_waiting(when: Optional[str]) -> bool:
     (a one-shot already inside create's 120 s grace window when the card appeared)."""
     first = cron_jobs._parse_aware(when) if when else None
     return first is not None and first <= cron_jobs._hermes_now()
+
+
+def _answer_by(*whens: Optional[str]) -> str:
+    """``\nAnswer before <time> ...`` when a run the card shows comes before the approval window ends: the
+    card's deadline line names the window, but an answer after that first run saves nothing (GottZ r2 2.6)."""
+    times = [t for t in (cron_jobs._parse_aware(w) for w in whens if w) if t is not None]
+    first = min(times, default=None)
+    if first is None or (first - cron_jobs._hermes_now()).total_seconds() >= approval_context._get_approval_timeout():
+        return ""
+    return f"\nAnswer before {_local(first.isoformat())}: after that first run this card saves nothing"
 
 
 def _stale() -> ScheduleDeclined:
@@ -452,7 +457,8 @@ class NewJobConsent:
 
     def _own_card(self, job: dict[str, Any], request: Optional[str], outward: list[str]) -> None:
         shown = ask_card(action="create", name=job["name"], once_only=True, pattern_key=_OUTWARD_KEY,
-                         description=f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}",
+                         description=f"Schedule {_summary(job)}\n{_why(request)}\nAsks every time: {'; '.join(outward)}"
+                                     f"{_answer_by(job.get('next_run_at'))}",
                          display_target=f"<cronjob_manage> (schedule \"{job['name']}\")")
         if shown is not None and _passed_while_waiting(job.get("next_run_at")):
             raise _stale()
@@ -465,7 +471,8 @@ class NewJobConsent:
                 raise _declined("The user left this job out on the schedule card; nothing was saved. Do not retry it.")
             if shown == _fingerprint(job) and not _passed_while_waiting(job.get("next_run_at")):
                 return
-        if _skip_reason(CREATE_KEY):  # granted, or nobody can answer: saves as before
+        if reason := _skip_reason(CREATE_KEY):  # granted, or nobody can answer: saves as before
+            logger.info("cronjob create %r saved without a card: %s", job["name"], reason)
             if gate.is_approved(gate.get_current_session_key(), CREATE_KEY):
                 self.notice = undo_line(job)
             return
@@ -482,6 +489,7 @@ class NewJobConsent:
         else:
             description = "\n".join([f"Schedule these {len(group)} jobs:",
                                      *(f"{i}. {_summary(j)}" for i, (_k, j) in enumerate(group, 1)), _why(request)])
+        description += _answer_by(*(j.get("next_run_at") for _k, j in group))
         try:
             result = ask_card(action="create", name=job["name"], description=description,
                               display_target=f"<cronjob_manage> (schedule \"{job['name']}\")",
@@ -606,13 +614,13 @@ def approve_job_edit(job: dict[str, Any], after: dict[str, Any], updates: dict[s
     if previewed:
         changes.append(f"next run {_local(previewed)}")
     name = job.get("name") or job["id"]
+    moved_once = bool({"schedule", "state", "enabled"} & set(updates)) and (after.get("schedule") or {}).get("kind") == "once"
     # Its own key, never persisted (once_only): an "Always allow new jobs" grant does not cover an edit.
     shown = ask_card(action="update", name=name, kind="schedule_edit", once_only=True, pattern_key=_EDIT_KEY,
-                     description=f"Change \"{name}\": " + "; ".join(changes) + f"\n{_why(turn_user_request())}",
+                     description=f"Change \"{name}\": " + "; ".join(changes) + f"\n{_why(turn_user_request())}"
+                                 + (_answer_by(after.get("next_run_at")) if moved_once else ""),
                      display_target=f"<cronjob_manage> (change \"{name}\")")
-    moved = "schedule" in updates or "state" in updates or "enabled" in updates
-    if shown is not None and moved and (after.get("schedule") or {}).get("kind") == "once" \
-            and _passed_while_waiting(after.get("next_run_at")):
+    if shown is not None and moved_once and _passed_while_waiting(after.get("next_run_at")):
         raise _declined("The change card was answered after the new run time it showed had passed; nothing "
                         "was saved. Offer the change again with a later time if it is still wanted.")
     return previewed if shown is not None else None

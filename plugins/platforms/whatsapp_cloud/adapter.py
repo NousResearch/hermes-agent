@@ -44,7 +44,7 @@ from gateway.platforms._shared import config_connected_extra
 from gateway.platforms._shared import secrets_match
 from agent.i18n import t
 from gateway.platforms.base import BasePlatformAdapter, ExecApprovalPrompt, SendResult, transcode_to_ogg_opus
-from gateway.platforms.base_exec_approval import ea_header_text
+from gateway.platforms.base_exec_approval import approval_expired_text, approval_kind_scope, ea_header_text
 from gateway.platforms.helpers import bounded_put, caption_is_command
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, _get_wsecret
@@ -516,6 +516,10 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
     _EA_CODE_CLOSE = "\n```\n\n"
     _EA_CARD_CAP = 1024  # interactive.body.text cap; past it _truncate_body would cut the deadline line
 
+    def _approval_kinds(self) -> OrderedDict[str, str]:
+        """approval_id → the card's kind when it is not a command (a job card's expiry is no command's)."""
+        return self.__dict__.setdefault("_exec_approval_kinds", OrderedDict())
+
     def _approval_request_ids(self) -> OrderedDict[str, str]:
         """approval_id → ``approval.gate`` request id; created on first use, like Telegram's
         ``_approval_counter``, so adapters assembled without ``__init__`` still resolve."""
@@ -532,6 +536,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             prompt.chat_id, interactive, prompt.metadata, self._exec_approval_state, approval_id, prompt.session_key)
         if result.success and prompt.request_id:
             bounded_put(self._approval_request_ids(), approval_id, prompt.request_id, INTERACTIVE_STATE_CACHE_SIZE)
+        if result.success and prompt.kind != "command":  # the tap runs outside the send's kind binding
+            bounded_put(self._approval_kinds(), approval_id, prompt.kind, INTERACTIVE_STATE_CACHE_SIZE)
         return result
 
     async def send_slash_confirm(
@@ -963,6 +969,7 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if not session_key:
             return False
         request_id = self._approval_request_ids().pop(approval_id, None)
+        kind = self._approval_kinds().pop(approval_id, "command")
         approval = _optional_module("approval.gate", "[whatsapp_cloud] approval resolver unavailable")
         if approval is None:
             return False
@@ -974,7 +981,8 @@ class WhatsAppCloudAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             confirm_text = t("platform.whatsapp.approved" if choice == "approve" else "platform.whatsapp.denied")
         else:
             logger.info("[whatsapp_cloud] approval resolver reported no waiter (session_key=%s) — likely already resolved", session_key)
-            confirm_text = t("platform.whatsapp.approval_expired")
+            with approval_kind_scope(kind):
+                confirm_text = approval_expired_text("platform.whatsapp.approval_expired")
         await self._reply_best_effort(to, confirm_text, "[whatsapp_cloud] approval confirm failed")
         return True
 

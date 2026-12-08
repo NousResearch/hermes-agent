@@ -98,6 +98,7 @@ gateway:
     active_ago: " · {seconds} 秒前活動"
   approve:
     no_pending: "沒有待批准的指令。"
+    job_allowed: "✅ 已允許。代理正在繼續..."
     kept_jobs: "已保留全部 {count} 項工作：{names}。"
     once_singular: "✅ 指令已批准。代理正在恢復…"
     once_plural: "✅ 指令已批准（{count} 條指令）。代理正在恢復…"
@@ -176,6 +177,8 @@ gateway:
     nous_refused: "未上傳任何內容。此處無法使用 Nous 私人上傳：請在終端機執行 `hermes debug share --nous`，或使用桌面應用程式中的 Send diagnostics。`/debug upload` 則會將摘要上傳到公開的貼上服務。"
   deny:
     stale: "❌ 指令已拒絕（批准已過期）。"
+    job_declined: "❌ 已拒絕：未儲存任何內容。"
+    job_declined_reason: "❌ 已拒絕：未儲存任何內容。已將原因轉告代理：\"{reason}\""
     no_pending: "沒有待拒絕的指令。"
     denied_singular: "❌ 指令已拒絕。"
     denied_plural: "❌ 指令已拒絕（{count} 條指令）。"

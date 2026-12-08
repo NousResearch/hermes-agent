@@ -369,6 +369,32 @@ describe('PendingApprovalStack', () => {
     expect((draft as HTMLInputElement).value).toBe('keep this')
   })
 
+  it('a held Enter that drained a command card does not approve the job card behind it', async () => {
+    const rpc = mockGateway()
+    $activeSessionId.set('sess-1')
+    setApprovalRequest({ command: 'ls', description: 'ls', requestId: 'cmd', sessionId: 'sess-1' })
+    setApprovalRequest({
+      command: '<cronjob_manage> (schedule "Pack")',
+      description: 'Schedule "Pack" (once): pack',
+      requestId: 'job',
+      sessionId: 'sess-1',
+      ...approvalKindFields({ kind: 'schedule' })
+    })
+    const { container } = render(<PendingApprovalStack />)
+
+    act(() => {
+      handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true }))
+    })
+    await waitFor(() => expect(container.querySelector('[data-approval-kind="schedule"]')).toBeTruthy())
+    act(() => {
+      handleApprovalKey(new KeyboardEvent('keydown', { key: 'Enter', repeat: true, cancelable: true }))
+    })
+    releaseApprovalKey()
+
+    const answered = rpc.mock.calls.filter(([method]) => method === 'approval.respond').map(([, p]) => p.request_id)
+    expect(answered).toEqual(['cmd'])
+  })
+
   it('answers only the front live server request on each held Enter event', async () => {
     const rpc = mockGateway()
     const responses = ['a', 'b', 'c'].map(id => ({ id, respond: liveApproval(`srq-${id}`) }))

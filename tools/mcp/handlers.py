@@ -36,7 +36,8 @@ from tools.mcp.schema import (
     _render_mcp_dropped_block_notice, _render_mcp_resource_block, _strip_reserved_meta_keys,
     _truncate_mcp_text_result)
 from tools.mcp.errors import (
-    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _mcp_call_failed_message)
+    _TOOL_CALL_STATUSES, _auth_error_detail, _is_auth_error, _is_session_expired_error, _is_ts_session_gate_error,
+    _mcp_call_failed_message)
 from tools.mcp.errors import liveness_for
 from tools.mcp.policy import (
     RetrySafety,
@@ -240,9 +241,13 @@ def _handle_session_expired_and_retry(server_name: str, exc: BaseException, retr
         getattr(getattr(exc, "error", None), "code", None) in (404, -32601, -32603)
         and swallowed_404()
     )
-    if not _is_session_expired_error(exc) and not http_404:
+    expired = http_404 or _is_session_expired_error(exc)
+    session_gate = not expired and _is_ts_session_gate_error(exc)
+    if not (expired or session_gate):
         return None
     srv = _lookup_reconnectable_server(server_name, require_loop=True)
+    if session_gate and not (srv is not None and srv._is_http()):
+        return None
     if call_may_have_side_effects:
         reconnected = srv is not None and _loop._signal_reconnect_and_wait(
             server_name,

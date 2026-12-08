@@ -4,7 +4,7 @@
  * default profile only) and has a second, REMOTE connection registered in
  * connections.json — a real `hermes serve` the test spawns under a different
  * HOME/HERMES_HOME (./remote-helpers.ts) that hosts the bot profile. The user
- * opens that bot from the Bots roster, so the chat is owned by the remote
+ * opens that bot from the Portal Agents list, so the chat is owned by the remote
  * secondary while the window's primary stays local. Only the LLM is faked.
  *
  * Attaching an image that exists only on the client must reach the remote
@@ -193,15 +193,12 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
       )
     })
 
-    await test.step('open the remote bot from the Bots roster', async () => {
-      await page
-        .getByRole('button', { name: 'Bots', exact: true })
-        .or(page.getByRole('tab', { name: 'Bots', exact: true }))
-        .first()
-        .click()
-      const row = page.locator(`[data-slot="bots-roster"] [data-roster-key="${REMOTE_ID}::${BOT}"]`)
-      await expect(row, 'the remote connection enumerated its bot').toBeVisible({ timeout: 60_000 })
-      await row.click()
+    await test.step('open the remote bot from the Agents list', async () => {
+      // The Portal shell replaced the classic Bots roster with its Agents list; a bot is one of
+      // its agent cards. Clicking the card opens the bot's canonical chat on its owner.
+      const agent = page.locator(`[data-slot="agent-group"][aria-label^="${BOT} · "]`)
+      await expect(agent, 'the remote connection enumerated its agent').toBeVisible({ timeout: 60_000 })
+      await agent.getByRole('button', { name: BOT, exact: true }).click()
       // The bot's canonical chat is resumed on a socket to the REMOTE backend, scoped to the bot profile.
       await expect
         .poll(
@@ -230,7 +227,7 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
         .filter({ visible: true })
         .first()
         .click()
-      await page.getByRole('menuitem', { name: /image/i }).first().click()
+      await page.getByRole('menuitem', { name: /^files and photos$/i }).first().click()
       const chip = page.locator('[data-slot="composer-root"]').getByText(`shot-${nonce}.png`).first()
       await expect(chip).toBeVisible()
       provider.script(U1, [{ text: [`${A1} `, 'saw ', 'it'] }])
@@ -238,12 +235,14 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
       await box.click()
       await box.fill(`${U1} what is in this picture`)
       await expect(box).toContainText(U1)
+      const submitForU1 = () =>
+        ws.sent.find(f => f.method === 'prompt.submit' && String(f.params?.text ?? '').includes(U1))
       // Enter until the submit is taken (the composer keeps the draft while a
-      // gateway is still waking); stop at the first attach so it never repeats.
+      // gateway is still waking); stop at the first attach or submit so it never repeats.
       await expect
         .poll(
           async () => {
-            if (attaches.length > 0) {
+            if (attaches.length > 0 || submitForU1()) {
               return 'submitted'
             }
 
@@ -275,19 +274,46 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
     })
 
     await test.step('the image crossed as bytes to the remote owner', async () => {
-      // Exactly one byte upload, never a path-based attach naming the client file.
       expect(
-        attaches.map(c => c.method),
-        `one byte upload, no path attach; attach replies ${attachReplyText(attaches)}`
-      ).toEqual(['image.attach_bytes'])
-      const [call] = attaches
-      expect(port(call!.socketUrl), 'the bytes went to the remote backend').toBe(String(remote.port))
-      expect(new URL(call!.socketUrl).searchParams.get('profile'), 'on the bot profile socket').toBe(BOT)
-      expect(Buffer.from(String(call!.params.content_base64), 'base64').equals(png), 'uploaded bytes == file').toBe(
-        true
-      )
-      expect(call!.reply?.error, 'attach_bytes succeeded').toBeUndefined()
-      expect(call!.reply?.result?.attached, 'attach_bytes attached').toBe(true)
+        ws.sent.filter(f => f.method === 'file.attach'),
+        'picked photo was attached as an image, never @file:'
+      ).toEqual([])
+      expect(
+        attaches.filter(c => c.method === 'image.attach'),
+        `never a path-based image.attach; attach replies ${attachReplyText(attaches)}`
+      ).toEqual([])
+
+      if (attaches.length > 0) {
+        // Legacy wire: exactly one byte upload, never a path-based attach naming the client file.
+        expect(
+          attaches.map(c => c.method),
+          `one byte upload, no path attach; attach replies ${attachReplyText(attaches)}`
+        ).toEqual(['image.attach_bytes'])
+        const [call] = attaches
+        expect(port(call!.socketUrl), 'the bytes went to the remote backend').toBe(String(remote.port))
+        expect(new URL(call!.socketUrl).searchParams.get('profile'), 'on the bot profile socket').toBe(BOT)
+        expect(Buffer.from(String(call!.params.content_base64), 'base64').equals(png), 'uploaded bytes == file').toBe(
+          true
+        )
+        expect(call!.reply?.error, 'attach_bytes succeeded').toBeUndefined()
+        expect(call!.reply?.result?.attached, 'attach_bytes attached').toBe(true)
+      } else {
+        // Canonical wire: bytes uploaded over HTTP /api/chat/image-upload to the remote owner,
+        // and the remote-staged path rode prompt.submit's attachments array.
+        const submit = ws.sent.find(f => f.method === 'prompt.submit' && String(f.params?.text ?? '').includes(U1))
+        expect(submit, 'prompt.submit was sent').toBeTruthy()
+        const submitUrl = new URL(ws.sockets[submit!.socket]!.url)
+        expect(submitUrl.port, 'the submit went to the remote backend').toBe(String(remote.port))
+        expect(submitUrl.searchParams.get('profile'), 'on the bot profile socket').toBe(BOT)
+        const submittedAttachments: Array<{ path?: string; mime?: string }> = Array.isArray(submit?.params?.attachments)
+          ? submit!.params.attachments
+          : []
+        expect(submittedAttachments, 'canonical prompt.submit carries the remote-staged image').toHaveLength(1)
+        const stagedUpload = String(submittedAttachments[0]?.path ?? '')
+        expect(stagedUpload.startsWith(botHome), `staged under remote bot home: ${stagedUpload}`).toBe(true)
+        expect(submittedAttachments[0]?.mime).toBe('image/png')
+        expect(fs.readFileSync(stagedUpload).equals(png), 'uploaded bytes == file').toBe(true)
+      }
     })
 
     await test.step('the remote backend ran the turn and the model saw the image', async () => {
@@ -310,7 +336,10 @@ test('bot on a remote secondary connection: a client-only image reaches it as by
       const user = lastUser(turn.body)
       const userText = typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content ?? '')
       const at = userText.indexOf(remoteBox.hermesHome)
-      const staged = at >= 0 ? /^\S+?\.png/.exec(userText.slice(at))?.[0] : undefined
+      const submittedPath = Array.isArray(submit?.params?.attachments)
+        ? String(submit!.params.attachments[0]?.path ?? '')
+        : ''
+      const staged = (at >= 0 ? /^\S+?\.png/.exec(userText.slice(at))?.[0] : undefined) ?? (submittedPath || undefined)
       expect(staged, `the turn references a remote-side image path: ${userText.slice(0, 400)}`).toBeTruthy()
       expect(fs.readFileSync(staged!).equals(png), 'remote-staged image is byte-identical').toBe(true)
       const seen = provider.completions.flatMap(c => imageParts(c.body)).map(dataUrlBytes)

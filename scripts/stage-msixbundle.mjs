@@ -10,11 +10,27 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { appIdentity, CANARY_TAG_RE, channelBuildRequest, msixBundleName } from './msix-shared.mjs'
+import {
+  appIdentity,
+  CANARY_TAG_RE,
+  channelBuildRequest,
+  COMMIT_TAG_RE,
+  msixBundleName,
+  requireReleaseVersion,
+} from './msix-shared.mjs'
 import { ensureWindowsBundleTools } from '../apps/desktop/scripts/windows-bundle-tools.mjs'
 
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+
+function resolveInputMsix(releaseDir, name, arch, fileVersion, legacyFileVersion) {
+  const canonical = path.join(releaseDir, `${name}-${fileVersion}-win-${arch}.msix`)
+  if (fs.existsSync(canonical) || !legacyFileVersion || legacyFileVersion === fileVersion) {
+    return canonical
+  }
+  const legacy = path.join(releaseDir, `${name}-${legacyFileVersion}-win-${arch}.msix`)
+  return fs.existsSync(legacy) ? legacy : canonical
+}
 
 /**
  * Plan the universal + per-architecture out-of-store MSIX bundle outputs.
@@ -25,11 +41,17 @@ const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
  * download naming. All three share the same 4-part `/bv` version, package
  * family, and publisher so in-place `.msixbundle -> .msixbundle` upgrades work.
  *
- * @param {{ releaseDir: string, name: string, version: string, fileVersion: string }} params
+ * Controller-side commit claims (`commit.<stamp>-vX.Y.Z`) may assemble per-arch
+ * `.msix` packages produced by pre-`_` commits that still carry `+commit.`, so
+ * `tag` unlocks a `+` input fallback strictly for commit claims while keeping
+ * canary/stable inputs strict and all newly emitted `.msixbundle` outputs on `_`.
+ *
+ * @param {{ releaseDir: string, name: string, version: string, fileVersion: string, tag?: string }} params
  */
-export function buildBundlePlan({ releaseDir, name, version, fileVersion }) {
-  const x64 = path.join(releaseDir, `${name}-${fileVersion}-win-x64.msix`)
-  const arm64 = path.join(releaseDir, `${name}-${fileVersion}-win-arm64.msix`)
+export function buildBundlePlan({ releaseDir, name, version, fileVersion, tag = '' }) {
+  const legacyFileVersion = COMMIT_TAG_RE.test(String(tag || '')) ? requireReleaseVersion(String(tag)) : null
+  const x64 = resolveInputMsix(releaseDir, name, 'x64', fileVersion, legacyFileVersion)
+  const arm64 = resolveInputMsix(releaseDir, name, 'arm64', fileVersion, legacyFileVersion)
   return [
     {
       out: path.join(releaseDir, msixBundleName(name, version)),
@@ -207,7 +229,7 @@ async function main() {
   const signing = Boolean(process.env.AZURE_SIGN_ENDPOINT && process.env.AZURE_SIGN_ACCOUNT && process.env.AZURE_SIGN_PROFILE)
   const { makeappx, signtool, dlib, dotnetRoot } = await ensureWindowsBundleTools({ signing })
 
-  const plan = buildBundlePlan({ releaseDir, name, version, fileVersion })
+  const plan = buildBundlePlan({ releaseDir, name, version, fileVersion, tag })
   const metaPath = path.join(releaseDir, 'msixbundle-sign.json')
   const signEnv = { ...process.env }
   if (signing) {

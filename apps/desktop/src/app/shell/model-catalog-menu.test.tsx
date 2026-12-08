@@ -1094,6 +1094,22 @@ describe('large-context (-900k) siblings', () => {
     expect(select).toHaveBeenCalledWith('gpt-6-sol', 'openai-codex')
   })
 
+  it("offers the active sibling's own declared effort levels, not the base model's", async () => {
+    const declared = {
+      ...codex,
+      capabilities: {
+        'gpt-6-sol': { ...codex.capabilities['gpt-6-sol'], reasoning_efforts: ['none', 'low', 'high'] },
+        'gpt-6-sol-900k': { ...codex.capabilities['gpt-6-sol-900k'], reasoning_efforts: ['none', 'high'] }
+      }
+    }
+
+    getGlobalModelOptions.mockResolvedValue({ providers: [declared] })
+    renderMenu({ model: 'gpt-6-sol-900k', provider: 'openai-codex' })
+    await openOptions()
+
+    expect(screen.getAllByRole('menuitemradio').map(row => row.textContent)).toEqual(['High'])
+  })
+
   it('keeps a family shown when only its -900k row was kept visible before the fold', async () => {
     setVisibleModels(new Set([modelVisibilityKey('openai-codex', 'gpt-6-sol-900k')]))
     getGlobalModelOptions.mockResolvedValue({ providers: [codex] })

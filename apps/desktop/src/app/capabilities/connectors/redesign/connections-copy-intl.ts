@@ -122,6 +122,7 @@ export const ja: ConnectionsCopy = {
     connected: '接続済み',
     other: 'その他のアプリ',
     seeAll: count => `すべて表示（${count}）`,
+    shownAbove: '上に表示済み',
     suggested: 'おすすめ'
   },
   sheet: {
@@ -367,6 +368,7 @@ export const zh: ConnectionsCopy = {
     connected: '已连接',
     other: '其他应用',
     seeAll: count => `查看全部 ${count} 个`,
+    shownAbove: '已在上方列出',
     suggested: '为你推荐'
   },
   sheet: {
@@ -610,6 +612,7 @@ export const zhHant: ConnectionsCopy = {
     connected: '已連線',
     other: '其他應用程式',
     seeAll: count => `查看全部 ${count} 個`,
+    shownAbove: '已在上方列出',
     suggested: '為你推薦'
   },
   sheet: {
@@ -872,6 +875,7 @@ export const ru: ConnectionsCopy = {
     connected: 'Подключено',
     other: 'Другие приложения',
     seeAll: count => `Показать все (${count})`,
+    shownAbove: 'Уже показаны выше',
     suggested: 'Рекомендуем вам'
   },
   sheet: {
@@ -1117,6 +1121,7 @@ export const ar: ConnectionsCopy = {
     connected: 'متصل',
     other: 'تطبيقات أخرى',
     seeAll: count => `عرض الكل (${count})`,
+    shownAbove: 'معروضة بالفعل أعلاه',
     suggested: 'مقترح لك'
   },
   sheet: {

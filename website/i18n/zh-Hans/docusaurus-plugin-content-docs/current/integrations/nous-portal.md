@@ -118,9 +118,9 @@ hermes model
 
 OAuth 需要浏览器，但回调的 loopback 运行在 Hermes 所在的机器上。对于远程主机，请参阅 [OAuth over SSH / 远程主机](../guides/oauth-over-ssh.md)——与其他基于 OAuth 的提供商相同的方式同样适用于 Portal（`ssh -L` 端口转发）。
 
-### Profile 配置 {#profile-setup}
+### 智能体配置 {#profile-setup}
 
-如果你使用 [Hermes profiles（配置文件）](../user-guide/profiles.md)，Portal 的 refresh token 会通过共享令牌存储自动在所有 profile 间共享。在任意 profile 上登录一次，其余 profile 自动获取——无需为每个 profile 重复 OAuth 流程。
+如果你使用 [Hermes 智能体](../user-guide/profiles.md)，Portal 的 refresh token 会通过共享令牌存储自动在所有智能体间共享。在任意智能体上登录一次，其余智能体自动获取——无需为每个智能体重复 OAuth 流程。
 
 ## 日常使用 Portal
 
@@ -269,4 +269,4 @@ Portal 会为每个模型选择合适的后端——部分模型通过 OpenRoute
 - **[语音模式](../user-guide/features/voice-mode.md)** —— 使用 Portal 的 OpenAI TTS 进行语音对话
 - **[AI 提供商](./providers.md)** —— 完整提供商目录，供对比参考
 - **[OAuth over SSH](../guides/oauth-over-ssh.md)** —— 从远程主机或纯浏览器环境登录
-- **[Profiles](../user-guide/profiles.md)** —— 多个 Hermes 配置共享一个 Portal 登录
+- **[智能体](../user-guide/profiles.md)** —— 多个 Hermes 智能体共享一个 Portal 登录

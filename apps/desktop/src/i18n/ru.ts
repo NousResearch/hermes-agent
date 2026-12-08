@@ -9,7 +9,7 @@ import { ruCatalog, ruSkillDeepLink } from './ru_catalog'
 import { ruClarify } from './ru_clarify'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
-import { ruErrorCodes } from './ru_error_codes'
+import { ruErrorCard } from './ru_error_codes'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayHost } from './ru_gateway_host'
 import { ruInbox } from './ru_inbox'
@@ -33,6 +33,29 @@ import { ruUpdateWait } from './ru_update_wait'
 import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const ruOverrides = {
+  githubPrLink: {
+    stateMerged: 'Слит',
+    stateOpen: 'Открыт',
+    stateDraft: 'Черновик',
+    stateClosed: 'Закрыт',
+    branch: 'Ветка',
+    privateRepo: 'Приватный репозиторий'
+  },
+  linearIssueLink: {
+    stateTriage: 'Сортировка',
+    stateBacklog: 'Бэклог',
+    stateUnstarted: 'К выполнению',
+    stateStarted: 'В работе',
+    stateCompleted: 'Готово',
+    stateCanceled: 'Отменено',
+    priorityUrgent: 'Срочно',
+    priorityHigh: 'Высокий',
+    priorityMedium: 'Средний',
+    priorityLow: 'Низкий',
+    priority: 'Приоритет',
+    assignee: 'Исполнитель',
+    labels: 'Метки'
+  },
   simplifiedAgents: simplifiedAgentsCopy['ru'],
   gatewayGroupOpen: {
     opening: 'Открываем групповой чат…',
@@ -149,6 +172,10 @@ export const ruOverrides = {
       disable: 'Отключить',
       disabledMessage: name => `${name} MCP отключён. Включить снова можно в любой момент в разделе Возможности → MCP.`,
       disableFailed: name => `Не удалось отключить ${name} MCP.`
+    },
+    configIssues: {
+      title: 'Проблемы в config.yaml',
+      message: (count: number) => `Hermes нашёл в config.yaml проблем: ${count}. Эти настройки могут игнорироваться, пока их не исправят.`
     },
     errors: {
       elevenLabsNeedsKey: 'Для STT ElevenLabs нужен ELEVENLABS_API_KEY.',
@@ -470,6 +497,7 @@ export const ruOverrides = {
       keybinds: 'Горячие клавиши',
       keysTools: 'Инструменты',
       keysSettings: 'Настройки',
+      keysCustom: 'Пользовательские',
       mcp: 'MCP',
       archivedChats: 'Архив чатов',
       sessions: 'Сеансы',
@@ -1098,7 +1126,7 @@ export const ruOverrides = {
       kindSsh: 'SSH',
       kindLocalDesc: 'Рантайм Hermes, которым управляет это приложение.',
       kindRemoteDesc: 'Шлюз Hermes, доступный по HTTP(S) — LAN, Tailscale или интернет.',
-      kindCloudDesc: 'Хостинговая инстанция, обнаруженная через ваш аккаунт Hermes Cloud.',
+      kindCloudDesc: 'Машина Hermes Cloud, которая сохраняется автоматически после входа.',
       kindSshDesc: 'Установка Hermes, доступная по SSH.',
       labelTitle: 'Имя',
       labelDesc:
@@ -1119,7 +1147,7 @@ export const ruOverrides = {
       sameBackendHint: label => `Тот же бэкенд, что и «${label}»`,
       localAddHint: 'Локальное недоступно: управляемое локальное соединение уже существует (их всегда только одно).',
       cloudAddHint:
-        'Подсказка: вход в Hermes Cloud выше автоматически обнаруживает ваших агентов — эту форму используйте только для ручной регистрации известного URL инстанса.',
+        'Подсказка: вход в Hermes Cloud выше автоматически добавляет ваши машины — эту форму используйте только для ручной регистрации известного URL машины.',
       save: 'Сохранить соединение',
       saving: 'Сохранение…',
       cancel: 'Отмена',
@@ -1144,40 +1172,8 @@ export const ruOverrides = {
         'Хостинговые шлюзы используют OAuth или логин/пароль; самохостинговые могут использовать токен сессии.',
       cloudTitle: 'Hermes Cloud',
       cloudDesc: 'Войдите в Hermes Cloud один раз и выбирайте агентов из своего аккаунта — без вставки URL.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Войти в Hermes Cloud',
-      cloudSignedIn: 'Вы вошли в Hermes Cloud',
-      cloudNeedsSignIn: 'Войдите в Hermes Cloud, чтобы обнаружить агентов в вашем аккаунте.',
-      cloudSignedInDesc: 'Вы вошли. Выберите агента ниже; сессия обновляется автоматически.',
-      cloudAgentsTitle: 'Ваши агенты',
-      cloudOrgPickerTitle: 'Выберите организацию',
-      cloudOrgSelect: 'Выбрать',
-      cloudOrgChange: 'Сменить организацию',
-      cloudOrgRole: role => `Роль: ${role}`,
-      cloudLoadingAgents: 'Загрузка ваших агентов…',
-      cloudNoAgents: {
-        before: 'Агенты на этом аккаунте не найдены. Создайте агента в',
-        linkText: 'портале Nous',
-        after: ', затем обновите страницу.'
-      },
-      cloudRefresh: 'Обновить',
-      cloudConnect: 'Подключиться',
-      cloudSavedTitle: 'Сохранённые облачные шлюзы',
-      cloudSavedDesc:
-        'Используйте сохранённый шлюз без изменения шлюза по умолчанию. Войдите ниже, чтобы добавить экземпляры. Имена и вход — в списке сохранённых подключений.',
-      cloudUseSaved: 'Использовать шлюз',
-      cloudActive: 'Активен в этом окне',
-      cloudConnecting: 'Подключение…',
-      cloudDiscoverFailed: 'Не удалось загрузить агентов Hermes Cloud',
       cloudConnectFailed: 'Не удалось подключиться к этому агенту',
       cloudSignInFailed: 'Не удалось войти в Hermes Cloud',
-      cloudSignedOutTitle: 'Выход из Hermes Cloud',
-      cloudSignedOutMessage: 'Сессия Hermes Cloud сброшена.',
-      cloudConnectedTitle: 'Подключено',
-      cloudConnectedPill: 'Подключено',
-      cloudConnectedTo: name => `Подключено к ${name}.`,
-      cloudAgentProvisioning: 'Развёртывание…',
-      cloudStatusLabel: status => `Статус: ${status}`,
       remoteUrlTitle: 'Удалённый URL',
       remoteUrlDesc: 'Базовый URL удалённого бэкенда дашборда. Поддерживаются префиксы пути, например /hermes.',
       probing: 'Проверяем, как аутентифицируется этот шлюз…',
@@ -1273,10 +1269,32 @@ export const ruOverrides = {
         'Tailscale SSH требует интерактивной проверки в браузере. Выполните `ssh <host> true` в терминале, завершите проверку и повторите попытку — Hermes запускает SSH неинтерактивно.',
       sshErrUnknown: 'SSH-соединение не удалось.'
     },
+    // Edit saved item. Other vault strings: overlay-gaps.json.
+    vault: {
+      editAction: 'Изменить сохранённый элемент',
+      editTitle: 'Изменить сохранённый элемент',
+      editDescription:
+        'Сохранённые секреты больше никогда не показываются. Оставьте секретное поле пустым, чтобы сохранить текущее значение.',
+      editConfirm: 'Сохранить изменения',
+      saving: 'Сохранение…',
+      updated: 'Сохранённый элемент обновлён',
+      keepSecretPlaceholder: 'Оставьте пустым, чтобы не менять',
+      editUnsupported:
+        'Эта версия Hermes пока не умеет изменять сохранённые элементы. Обновите Hermes или удалите элемент и добавьте его заново.'
+    },
     keys: {
       loading: 'Загрузка API-ключей и учётных данных…',
       failedLoad: 'Не удалось загрузить API-ключи',
-      empty: 'В этой категории пока ничего не настроено.'
+      empty: 'В этой категории пока ничего не настроено.',
+      customTitle: 'Пользовательские ключи',
+      customHint:
+        'Переменные окружения в .env, которые Hermes не определяет сам. Используйте их для навыков, скриптов, серверов MCP или собственных инструментов.',
+      addCustomKey: 'Добавить пользовательский ключ',
+      customKeyName: 'Имя переменной',
+      customKeyNamePlaceholder: 'напр. MY_SERVICE_API_KEY',
+      customKeyExists: 'Переменная с таким именем уже существует.',
+      invalidKeyName: 'Используйте только буквы, цифры и подчёркивания (имя должно начинаться с буквы или подчёркивания).',
+      add: 'Добавить'
     },
     search: {
       placeholder: 'Поиск по всем настройкам…',
@@ -2562,6 +2580,9 @@ export const ruOverrides = {
       profile: 'Профиль',
       project: 'Проект',
       archived: 'Архивные',
+      source: 'Источник',
+      hideMessagingChats: 'Скрыть чаты из мессенджеров',
+      messagingChatsHidden: 'Чаты из мессенджеров скрыты',
       expandAll: 'Развернуть все',
       collapseAll: 'Свернуть все',
       updated: 'Обновление',
@@ -2646,6 +2667,7 @@ export const ruOverrides = {
       copyId: 'Копировать ID',
       export: 'Экспорт',
       branchFrom: 'Ветка',
+      branchTag: branch => `ветка ${branch}`,
       rename: 'Переименовать',
       archive: 'В архив',
       unarchive: 'Восстановить',
@@ -2654,6 +2676,8 @@ export const ruOverrides = {
       hideTabBar: 'Скрыть панель вкладок',
       openInNewTab: 'Открыть в новой вкладке',
       openInSplit: 'Открыть в сплит-виде',
+      alreadyOpen: 'Уже открыто',
+      openInNewTabAlreadyOpen: 'Открыть в новой вкладке, недоступно, уже открыто',
       copyIdFailed: 'Не удалось скопировать ID сеанса',
       sessionActions: 'Действия с сеансом',
       sessionRunning: 'Сеанс выполняется',
@@ -2948,6 +2972,7 @@ export const ruOverrides = {
     todos: (done, total) => `Задачи ${done}/${total}`,
     previousTodos: (done, total) => `Прошлые задачи ${done}/${total}`,
     running: 'Выполняется',
+    tasksRunning: count => `${count} ${RU_PLURAL(count, 'задача выполняется', 'задачи выполняются', 'задач выполняются')}`,
     stop: 'Стоп',
     dismiss: 'Скрыть',
     exit: code => `exit ${code}`,
@@ -3672,6 +3697,12 @@ export const ruOverrides = {
     advanced: {
       label: 'Расширенный',
       description: 'Для разработчиков. Терминал, файлы, diff, строка состояния и раскладки — как вы их настроили.'
+    },
+    actions: {
+      switchToAdvanced: 'Переключиться в расширенный режим',
+      switchToSimple: 'Переключиться в простой режим',
+      currentlySimple: 'Сейчас простой режим',
+      currentlyAdvanced: 'Сейчас расширенный режим'
     }
   },
   zones: {
@@ -3782,6 +3813,8 @@ export const ruOverrides = {
       thought: 'Помыслил',
       thoughtBriefly: 'Кратко подумал',
       thoughtFor: duration => `Думал ${duration}`,
+      worked: 'Работал',
+      workedFor: duration => `Работал ${duration}`,
       turnDuration: duration => `Этот ход занял ${duration}`,
       today: time => `Сегодня, ${time}`,
       yesterday: time => `Вчера, ${time}`,
@@ -3791,7 +3824,7 @@ export const ruOverrides = {
       branchNewChat: 'Ветка в новый чат',
       react: 'Реакция',
       dismissError: 'Скрыть ошибку',
-      errorCodes: ruErrorCodes,
+      ...ruErrorCard,
       filesChanged: count => `${count} ${RU_PLURAL(count, 'файл изменён', 'файла изменено', 'файлов изменено')}`,
       reviewChanges: 'Проверить',
       readAloudFailed: 'Не удалось зачитать вслух',
@@ -3801,6 +3834,11 @@ export const ruOverrides = {
       copyFullResponse: 'Копировать весь ответ',
       readAloudFullResponseHint: 'Shift+клик: прочитать весь ответ',
       contentRefusedNotice: 'Это сообщение отклонено фильтром безопасности модели — попробуйте другой запрос.',
+      failedTurnRetry: {
+        before: 'Ваш запрос не был обработан. ',
+        action: 'Отправьте его снова',
+        after: ', если всё ещё хотите, чтобы я его выполнил.'
+      },
       editMessage: 'Изменить сообщение',
       expandMessage: 'Развернуть сообщение',
       pinPrompts: 'Закреплять запросы',
@@ -4077,6 +4115,8 @@ export const ruOverrides = {
     openImage: 'Открыть изображение',
     downloadImage: 'Скачать изображение',
     savingImage: 'Сохранение изображения',
+    previousImage: 'Предыдущее изображение',
+    nextImage: 'Следующее изображение',
     imagePreviewFailed: 'Предпросмотр изображения не удался',
     imageAttach: 'Прикрепление изображения',
     imageWriteFailed: 'Не удалось записать изображение на диск.',

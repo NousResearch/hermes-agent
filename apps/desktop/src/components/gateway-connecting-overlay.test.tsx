@@ -184,6 +184,83 @@ describe('connecting overlay vs recovery surface', () => {
   })
 })
 
+// A pop-out the user opened onto a Cloud machine that is cold-starting stays behind this screen
+// until its socket opens, where no toast can show: the screen itself says the machine is waking.
+it('says "Waking <name>…" while a machine the window waits on is waking', async () => {
+  const { notify, dismissNotification } = await import('@/store/notifications')
+  const { cloudMachinesCopy } = await import('@/app/settings/cloud-machines-copy')
+  const waking = cloudMachinesCopy('en').waking('Night owl')
+
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+  notify({ id: 'cloud-waking:night-owl', kind: 'info', message: waking })
+
+  await act(async () => {
+    render(<GatewayConnectingOverlay />)
+  })
+
+  expect(isConnectingShown()).toBe(true)
+  expect(screen.getByRole('status').textContent).toBe(waking)
+  dismissNotification('cloud-waking:night-owl')
+})
+
+// A Cloud machine as the primary, asleep or cold-starting at app start, is available: the start
+// renders the shell at once (its row Connected) instead of covering it while the dial waits.
+it('never covers the shell while the app start dials a Cloud primary', async () => {
+  const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+  $connectionsRegistry.set({
+    connections: [{ cloudAccountId: 'a', cloudMachineId: 'm', id: 'night-owl', kind: 'remote', label: 'Night owl' }],
+    primary: 'night-owl'
+  } as never)
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  await act(async () => {
+    render(<GatewayConnectingOverlay />)
+  })
+
+  expect(isConnectingShown()).toBe(false)
+  $connectionsRegistry.set(null)
+})
+
+// The saved rows land a moment after the window renders (the registry IPC), while the app start's
+// first dial of an asleep or cold-starting Cloud primary is still out. The screen shown in that first
+// moment must leave once the rows name a Cloud primary, without waiting on the dial.
+it('leaves when the saved rows name a Cloud primary while its first dial is still out', async () => {
+  vi.useFakeTimers()
+  const { $connectionsRegistry } = await import('@/store/connection-registry-state')
+  $connectionsRegistry.set(null)
+  markOnboardingDecided()
+  $desktopBoot.set({ ...$desktopBoot.get(), phase: 'renderer.boot', progress: 4, running: true, visible: true })
+  setGatewayState('connecting')
+
+  try {
+    await act(async () => {
+      render(<GatewayConnectingOverlay />)
+    })
+    expect(isConnectingShown()).toBe(true)
+
+    await act(async () => {
+      $connectionsRegistry.set({
+        connections: [
+          { cloudAccountId: 'a', cloudMachineId: 'm', id: 'night-owl', kind: 'remote', label: 'Night owl' }
+        ],
+        primary: 'night-owl'
+      } as never)
+    })
+    // The exit choreography: text out, then the overlay fades.
+    for (let step = 0; step < 3; step += 1) {
+      await act(async () => vi.advanceTimersByTime(1_000))
+    }
+
+    expect(isConnectingShown()).toBe(false)
+    expect($desktopBoot.get().running).toBe(true)
+  } finally {
+    $connectionsRegistry.set(null)
+    vi.useRealTimers()
+  }
+})
+
 describe('first-run starting screen', () => {
   afterEach(() => {
     $introView.set('off')

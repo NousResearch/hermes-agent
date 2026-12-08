@@ -22,10 +22,18 @@ import {
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
-import { $paneStates, type PaneStateSnapshot, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+import {
+  $paneStates,
+  clearPaneHeightOverride,
+  clearPaneWidthOverride,
+  type PaneStateSnapshot,
+  setPaneHeightOverride,
+  setPaneWidthOverride
+} from '@/store/panes'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -210,7 +218,11 @@ export function TreeSplit({
   // cap it. Stacks aggregate clamps (largest-tenant semantics, mirroring the
   // max() track basis) — the active tab's caps must never resize the zone.
   const sizingFor = (child: LayoutNode, track: string | null): PaneSizing | null => {
-    if (child.type !== 'group' || child.panes.length === 0) {
+    if (child.type === 'split') {
+      return sectionFloor(child)
+    }
+
+    if (child.panes.length === 0) {
       return null
     }
 
@@ -241,6 +253,34 @@ export function TreeSplit({
     }
   }
 
+  // A nested SECTION (a page split above or below the chat) has no panes of its
+  // own, so without this it had no floor along this split's axis and a sibling
+  // squeezed everything in it, the chat included, to nothing. Its floor is what
+  // its visible children need: the largest across its orientation, the sum along it.
+  // A minimized zone is only its 28px strip along the section and asks nothing across.
+  const sectionFloor = (section: SplitNode): PaneSizing => {
+    const row = section.orientation === 'row'
+
+    const kids = section.children
+      .filter(kid => !isCollapsed(kid))
+      .map(kid =>
+        kid.type === 'group' && kid.minimized
+          ? { minWidth: row ? MINIMIZED_TRACK : undefined, minHeight: row ? undefined : MINIMIZED_TRACK }
+          : sizingFor(kid, null)
+      )
+
+    const floor = (pick: (s: PaneSizing) => string | undefined, along: boolean) => {
+      const mins = kids.map(s => (s ? pick(s) : undefined)).filter((v): v is string => Boolean(v))
+
+      return along && mins.length > 1 ? `calc(${mins.join(' + ')})` : cssMax(mins)
+    }
+
+    return {
+      minWidth: floor(s => s.minWidth, row),
+      minHeight: floor(s => s.minHeight, !row)
+    }
+  }
+
   // Sashes pair each visible child with its nearest visible PREVIOUS sibling
   // (`aIndex`/`bIndex`), not blindly `i-1`/`i` — a collapsed zone in between
   // (e.g. the closed preview pane parked between main and the right rail)
@@ -256,7 +296,8 @@ export function TreeSplit({
     }
 
     const rect = container.getBoundingClientRect()
-    const totalPx = horizontal ? rect.width : rect.height
+    const scale = browserUiScale(container, rect)
+    const totalPx = (horizontal ? rect.width : rect.height) / scale
     const totalWeight = node.weights.reduce((a, b) => a + b, 0) || 1
     const pxPerWeight = totalPx / totalWeight
 
@@ -267,7 +308,7 @@ export function TreeSplit({
     const sizeOf = (el: HTMLElement) => {
       const r = el.getBoundingClientRect()
 
-      return horizontal ? r.width : r.height
+      return (horizontal ? r.width : r.height) / scale
     }
 
     const sideFor = (child: LayoutNode, wrapper: HTMLElement, edge: 'start' | 'end') => {
@@ -464,7 +505,7 @@ export function TreeSplit({
       }
     }
 
-    return { foldFor, foldPlan, foldSides, planFor, sashTracks, settlePlan }
+    return { foldFor, foldPlan, foldSides, planFor, sashTracks, scale, settlePlan }
   }
 
   const startSash = useCallback(
@@ -481,7 +522,7 @@ export function TreeSplit({
         return
       }
 
-      const { foldFor, foldPlan, foldSides, planFor, sashTracks, settlePlan } = model
+      const { foldFor, foldPlan, foldSides, planFor, sashTracks, scale, settlePlan } = model
       const handle = e.currentTarget
       const { pointerId } = e
       const start = horizontal ? e.clientX : e.clientY
@@ -595,7 +636,7 @@ export function TreeSplit({
       let done = false
 
       const onMove = (ev: PointerEvent) => {
-        const shift = (horizontal ? ev.clientX : ev.clientY) - start
+        const shift = ((horizontal ? ev.clientX : ev.clientY) - start) / scale
         const direction = Math.sign(shift) as -1 | 0 | 1
 
         lastFold = foldFor(shift)
@@ -751,7 +792,7 @@ export function TreeSplit({
         return
       }
 
-      const setOverride = horizontal ? setPaneWidthOverride : setPaneHeightOverride
+      const resetOverride = horizontal ? clearPaneWidthOverride : clearPaneHeightOverride
 
       for (const [child, edge] of [
         [node.children[aIndex], 'end'],
@@ -760,7 +801,7 @@ export function TreeSplit({
         const zone = edgeFixedZone(child, edge, axis, trackCtx)
 
         for (const paneId of zone ? shownPaneIds(zone, trackCtx) : []) {
-          setOverride(paneId, undefined)
+          resetOverride(paneId)
         }
       }
 
@@ -768,7 +809,7 @@ export function TreeSplit({
       const weights = preset ?? [...node.weights]
 
       const rect = container.getBoundingClientRect()
-      const totalPx = horizontal ? rect.width : rect.height
+      const totalPx = (horizontal ? rect.width : rect.height) / browserUiScale(container, rect)
       let pinned = false
 
       for (const i of [aIndex, bIndex]) {

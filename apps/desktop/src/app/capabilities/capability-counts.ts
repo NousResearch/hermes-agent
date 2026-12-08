@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { $pluginRecords } from '@/contrib/plugins-store'
 import { getMessagingPlatforms, type ProfileScope, profileScopeKey } from '@/hermes'
 import { getServers, serverEnabled } from '@/lib/mcp-servers'
 import {
@@ -15,6 +16,7 @@ import { $platformsChangeTick } from '@/store/live-sync'
 import { $gatewayState } from '@/store/session'
 
 import { useHermesConfigRecord } from '../hooks/use-config-record'
+import { useSettingsOwner } from '../settings/profile-scope'
 import { useSettingsGatewayRequest } from '../settings/settings-owner-request'
 
 import { joinLocalServers } from './connectors/data/join'
@@ -135,16 +137,20 @@ export function useMessagingCount(scope: ProfileScope, enabled = true): Capabili
 const profileName = (scope: ProfileScope): null | string =>
   !scope ? null : typeof scope === 'string' ? scope : (scope.profile ?? null)
 
-/** Plugins turned on for this agent, counted over the rows its Plugins page lists (bundled
- *  providers, platforms and the like are enabled by default and listed nowhere, so they never
- *  count). The plugin list is one owner-scoped store the Plugins page also loads; concurrent loads
- *  for the same owner share one request. `reachable` is false where this window's request does not
- *  reach the scope's backend (another machine, outside that agent's own settings): there is no
- *  count to read, so nothing is loaded. */
+/** Plugins turned on for this agent, counted over the rows its Plugins page lists: the
+ *  installed agent plugins (bundled providers, platforms and the like are enabled by
+ *  default and listed nowhere, so they never count) plus, on the agent's own page, every
+ *  app-wide desktop plugin that page lists in its "Runs in the app" section. The plugin
+ *  list is one owner-scoped store the Plugins page also loads; concurrent loads for the
+ *  same owner share one request. `reachable` is false where this window's request does not
+ *  reach the scope's backend (another machine, outside that agent's own settings): there
+ *  is no count to read, so nothing is loaded. */
 export function usePluginsCount(scope: ProfileScope, reachable = true): CapabilityCount {
   const request = useSettingsGatewayRequest()
+  const owner = useSettingsOwner()
   const gatewayState = useStore($gatewayState)
   const rows = useStore($agentPlugins)
+  const desktopRecords = useStore($pluginRecords)
   const ownerKey = useStore($agentPluginsOwnerKey)
   const loadedProfile = useStore($agentPluginsProfile)
   const status = useStore($agentPluginsStatus)
@@ -172,8 +178,16 @@ export function usePluginsCount(scope: ProfileScope, reachable = true): Capabili
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [attempt, gatewayState, owned, reachable])
 
+  // Only an agent's own page lists the app-wide desktop rows; the inventory
+  // badge keeps counting the agent rows alone, as it always has.
+  const desktopPluginsOn = owner
+    ? Object.values(desktopRecords).filter(record => record.status !== 'disabled').length
+    : 0
+
   return {
-    value: owned ? rows.filter(row => isDesktopRelevantPlugin(row) && row.status === 'enabled').length : undefined,
+    value: owned
+      ? rows.filter(row => isDesktopRelevantPlugin(row) && row.status === 'enabled').length + desktopPluginsOn
+      : undefined,
     failed,
     retry: load
   }

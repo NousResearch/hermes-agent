@@ -18,7 +18,7 @@ import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
 import { readDesktopFileText, writeDesktopFileText } from './desktop-fs'
 import { normalizeOrLocalPreviewTarget } from './local-preview'
-import { resolveMediaPlaybackSrc } from './media'
+import { resolveMediaDisplaySrc, resolveMediaPlaybackSrc } from './media'
 
 // The pane's consent dialog needs a QueryClientProvider; these tests read files, not consent.
 vi.mock('@/app/chat/right-rail/real-profile-consent-dialog', () => ({ RealProfileConsentDialog: () => null }))
@@ -30,6 +30,9 @@ vi.mock('@/components/chat/shiki-highlighter', () => ({
 // the session it belongs to. The gateway half is tests/hermes_cli/test_web_server_fs_session_workspace.py.
 const OWNER = { connectionId: LOCAL_CONNECTION_ID, profile: 'default' }
 const CLIP = '/workspace/clip.mp4'
+const SHOT = '/workspace/screenshot.png'
+const SHOT_DATA_URL =
+  'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 const win = window
 let requests: { body: Record<string, unknown>; method: string; url: URL }[] = []
 
@@ -66,6 +69,7 @@ beforeEach(() => {
 
       const answers: Record<string, unknown> = {
         '/api/files/ticket': { ticket: 'stream-ticket' },
+        '/api/fs/read-data-url': { dataUrl: SHOT_DATA_URL },
         '/api/fs/read-text': { path: '/workspace/note.txt', text: 'session note' },
         '/api/fs/write-text': { ok: true, path: '/workspace/note.txt' }
       }
@@ -125,6 +129,30 @@ describe('media in a session sandbox', () => {
 
     await waitFor(() => expect(container.querySelector('video')?.getAttribute('src')).toContain('ticket='))
     expect(requests[0].body).toMatchObject({ path: CLIP, route: 'stream', session_id: 'stored-1' })
+  })
+
+  it('reads a transcript image from the transcript session workspace', async () => {
+    const view = { $runtimeId: atom<null | string>('runtime-1'), $storedId: atom<null | string>('stored-1') }
+
+    const { container } = render(
+      <SessionViewProvider value={view as never}>
+        <MarkdownImage alt="shot" src={SHOT} />
+      </SessionViewProvider>
+    )
+
+    await waitFor(() => expect(container.querySelector('img')?.getAttribute('src')).toBe(SHOT_DATA_URL))
+    const [read] = readsOf('/api/fs/read-data-url')
+
+    expect(read.url.searchParams.get('path')).toBe(SHOT)
+    expect([profileOf(read), sessionOf(read)]).toEqual(['default', 'stored-1'])
+  })
+
+  it('reads a foreign-profile session image with the profile that owns that session', async () => {
+    expect(await resolveMediaDisplaySrc(SHOT, OWNER, 'ops-session')).toBe(SHOT_DATA_URL)
+    const [read] = readsOf('/api/fs/read-data-url')
+
+    expect(read.url.searchParams.get('path')).toBe(SHOT)
+    expect([profileOf(read), sessionOf(read)]).toEqual(['ops', 'ops-session'])
   })
 })
 
@@ -258,11 +286,13 @@ describe('a session owned by another profile than the window', () => {
     await readDesktopFileText(NOTE, { sessionId: 'unknown-session' })
     await writeDesktopFileText(NOTE, 'edited', { sessionId: 'unknown-session' })
     await resolveMediaPlaybackSrc(CLIP, OWNER, 'unknown-session')
+    await resolveMediaDisplaySrc(SHOT, OWNER, 'unknown-session')
 
     expect(requests.map(request => [request.url.pathname, profileOf(request), sessionOf(request)])).toEqual([
       ['/api/fs/read-text', 'default', null],
       ['/api/fs/write-text', 'default', null],
-      ['/api/files/ticket', 'default', null]
+      ['/api/files/ticket', 'default', null],
+      ['/api/fs/read-data-url', 'default', null]
     ])
   })
 })
@@ -290,5 +320,31 @@ describe('native Desktop reads', () => {
 
     expect(readFileText).toHaveBeenCalledWith(NOTE)
     expect(requests).toEqual([])
+  })
+
+  it('keeps local Electron image reads on the native reader when the session belongs to the local connection', async () => {
+    globalThis.document.documentElement.removeAttribute('data-hermes-desktop-host')
+    const readFileDataUrl = vi.fn(async () => SHOT_DATA_URL)
+    const api = vi.fn(async () => ({ dataUrl: 'data:image/png;base64,R0FURVdBWQ==' }))
+    Object.defineProperty(win, 'hermesDesktop', { configurable: true, value: { api, readFileDataUrl } })
+    $connection.set({ connectionId: LOCAL_CONNECTION_ID, mode: 'local', profile: 'default' } as never)
+    setSessionOwnerHint('remote-sess', { connectionId: 'mini', profile: 'ops' })
+
+    // Local main chat (owner omitted) and explicit local tile both stay on the native reader.
+    await expect(resolveMediaDisplaySrc(SHOT, undefined, 'stored-1')).resolves.toBe(SHOT_DATA_URL)
+    await expect(resolveMediaDisplaySrc(SHOT, OWNER, 'stored-1')).resolves.toBe(SHOT_DATA_URL)
+    expect(readFileDataUrl).toHaveBeenCalledTimes(2)
+    expect(api).not.toHaveBeenCalled()
+
+    // A remote-owned session in the same local Electron window still reads from its gateway with session_id.
+    await expect(resolveMediaDisplaySrc(SHOT, undefined, 'remote-sess')).resolves.toBe(
+      'data:image/png;base64,R0FURVdBWQ=='
+    )
+    expect(readFileDataUrl).toHaveBeenCalledTimes(2)
+    expect(api).toHaveBeenCalledWith({
+      connectionId: 'mini',
+      path: `/api/fs/read-data-url?path=${encodeURIComponent(SHOT)}&session_id=remote-sess`,
+      profile: 'ops'
+    })
   })
 })

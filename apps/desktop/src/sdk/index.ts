@@ -23,6 +23,7 @@ import { capabilityScoped, getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { openSession, type OpenSessionIntent } from '@/app/open-session'
+import { $activeOverviewKey, $overviewPaneVisible, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
 import { syncWorkspaceRoute } from '@/app/routes'
 import type { ClientSessionState } from '@/app/types'
 import {
@@ -61,6 +62,7 @@ import {
   $profiles,
   ensureGatewayAgent,
   ensureGatewayProfile,
+  freshSessionServed,
   newSessionInAgent,
   newSessionInProfile,
   normalizeProfileKey,
@@ -97,6 +99,7 @@ import {
   sessionTileDelegate
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
+import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -596,7 +599,10 @@ export const host = {
     gateway: readonlyAtom<string>($gatewayState),
     /** Current main model slug. */
     model: readonlyAtom<string>($currentModel),
-    /** Profile the live gateway is routed to. */
+    /** Key of the contribution currently displayed in the open Portal Overview pane, else null. */
+    activeOverviewKey: readonlyAtom<null | string>($activeOverviewKey),
+    /** True while the Portal Overview side-panel tab is open and visible. */
+    overviewOpen: readonlyAtom<boolean>($overviewPaneVisible),
     profile: readonlyAtom<string>($activeGatewayProfile),
     /** Window geometry ({ width, height, narrow }). */
     viewport: readonlyAtom<ViewportRect>($viewport)
@@ -792,6 +798,11 @@ export const host = {
    *  against older behavior unchanged. */
   ensureAgent: async (connectionId: null | string | undefined, profile: string): Promise<void> =>
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
+
+  /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
+  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
+    redialWindowMachineForUserOpen(connectionId),
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -1160,6 +1171,11 @@ export const host = {
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
+  /** Toggle the Portal Overview side-panel tab (fronts Overview if closed, behind another tab, or
+   *  switching from another split pane; hides the panel only when Overview is already active for
+   *  `targetPaneId`). */
+  toggleOverviewPane: (targetPaneId?: string): boolean => toggleOverviewPane(targetPaneId),
+
   /** Name a workspace owner on its tabs (a bot's display name). A canonical
    *  chat's STORED title is an identity the backend resolves by name; this is
    *  the caption shown for it. Feature-detect on older desktops. */
@@ -1174,8 +1190,9 @@ export const host = {
 
   /** Start a fresh chat draft, optionally pointed at another profile (its
    *  backend spins up in the background — same door the sidebar's per-profile
-   *  "+" uses). */
-  newChat: (profile?: null | string | PluginProfileRoute, options: PluginNewChatOptions = {}): void => {
+   *  "+" uses). Resolves once the draft is on screen: opening it clears
+   *  ordinary notices, so a confirmation shown after that stays up. */
+  newChat: async (profile?: null | string | PluginProfileRoute, options: PluginNewChatOptions = {}): Promise<void> => {
     if (options.workspaceMode === 'bots') {
       if (!profile || typeof profile === 'string' || !options.workspaceOwnerKey) {
         notify({ kind: 'error', message: 'Select a Bot before starting another chat.' })
@@ -1205,6 +1222,7 @@ export const host = {
     }
 
     window.location.hash = '#/'
+    await freshSessionServed()
   },
 
   /** Front the tab a Bot Mode owner already has open — the tile that owner's
@@ -1391,6 +1409,7 @@ export const host = {
 
     return hermesApi<PaginatedSessions>({
       ...(route ? { connectionId: route.connectionId } : {}),
+      ...(route?.mode === 'remote' ? { passive: true } : {}),
       path: `/api/profiles/sessions?${query.toString()}`,
       timeoutMs: 60_000
     })
@@ -1520,6 +1539,7 @@ export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-cl
  *  unread / draft / idle) and the project color. Never hand-roll a status
  *  circle beside it — a plugin's own dot inverts core's color vocabulary the
  *  moment either side moves. */
+export { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
 export { SessionStatusDot, type SessionStatusDotProps } from '@/app/chat/session-status-dot'
 /** The sidebar row's leading cell — the fixed box a dot, icon or handle sits in.
  *  Reserve it and your label starts on the same left edge as every session row
@@ -1563,6 +1583,7 @@ export {
   PanelRowMenu,
   PanelSectionLabel
 } from '@/app/overlays/panel'
+export { OVERVIEW_STATUS_LABELS, type OverviewStatus } from '@/app/redesign/overview-status'
 export {
   type ProfileGroupHeaderContribution,
   type ProfileGroupRoute,
@@ -1688,6 +1709,7 @@ export { Kbd, KbdGroup } from '@/components/ui/kbd'
  *  page loads) — the same one every core page uses. */
 export { Loader, type LoaderType } from '@/components/ui/loader'
 export { LogView } from '@/components/ui/log-view'
+export { PixelIcon } from '@/components/ui/pixel-icon'
 export { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 /** Full-row / region click target. Imposes NO styling — the caller keeps its own
  *  layout classes — it just bakes in `type="button"` and a stable `data-slot`.
@@ -1750,6 +1772,8 @@ export {
   useI18n,
   usePluginI18n
 } from '@/i18n'
+/** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
+export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):
  *  fps budget + hidden/minimized/unfocused pause + idle dormancy + teardown.
  *  Plugins must route animation clocks through this instead of raw rAF loops
@@ -1773,6 +1797,7 @@ export { writeClipboardText } from '@/lib/clipboard'
 /** One short sentence for a request a proxy answered with an HTML error page, else null: show
  *  it instead of the page's markup wherever an error's text is shown inline. */
 export { errorPageText } from '@/lib/error-page-text'
+export { openExternalLink } from '@/lib/external-link'
 /** THE confirm flow for guarded model switches — when a gateway model-switch
  *  RPC answers `confirm_required` (data-policy / expensive-model guard),
  *  route it through this shared applier instead of forking a per-surface
@@ -1803,6 +1828,7 @@ export { captureGatewayFileDownload } from '@/lib/media'
 /** True when a saved provider id names this `model.options` row: its slug,
  *  display name, or a custom-provider alias (`custom:<key>` vs the bare key). */
 export { catalogProviderMatches } from '@/lib/model-options'
+export type { PixelIconName } from '@/lib/pixel-icon-registry'
 /** The app's deterministic identity color for a name (profiles, assignees,
  *  authors), its translucent tag fill, and the curated picker swatches — so
  *  plugin-rendered identities read the same hue as everywhere else. The
@@ -1845,10 +1871,21 @@ export {
   type TranscriptDirectiveProps
 } from '@/lib/transcript-directives'
 export { cn } from '@/lib/utils'
+export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {
-  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
+  type OverviewContribution,
+  publishOverviewContribution,
+  unpublishOverviewContribution
+} from '@/store/overview-contributions'
+export {
+  defaultAvatarIndexFor,
+  formatOrbShape,
+  parseOrbShape,
+  type PortalAgentAvatarConfig,
+  setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
+export { openPreview } from '@/store/preview'
 export { setProfileColor } from '@/store/profile'
 /** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
  *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface

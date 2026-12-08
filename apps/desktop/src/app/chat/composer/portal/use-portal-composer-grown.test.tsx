@@ -152,4 +152,47 @@ describe('usePortalComposerGrown', () => {
     act(() => typeInto(editor, '', 36))
     expect(result.current).toBe(false)
   })
+
+  it('keeps the resting single-row width when an overflowing paste adds a scrollbar before expansion', () => {
+    const editor = makeEditor('', LINE)
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(false)
+
+    // Simulate a large paste overflowing the capped editor on a classic-scrollbar platform,
+    // shrinking clientWidth on the input frame before the expanded layout commits.
+    Object.defineProperty(editor, 'offsetWidth', { configurable: true, value: SINGLE_ROW })
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, value: SINGLE_ROW - 14 })
+    act(() => typeInto(editor, 'line\n'.repeat(20), 400))
+
+    expect(result.current).toBe(true)
+
+    // 17 chars = 170px: fits within resting SINGLE_ROW - 24 (176px), but would have failed to
+    // collapse if the scrollbar-shrunk width (186 - 24 = 162px) had overwritten the latch.
+    act(() => typeInto(editor, 'a'.repeat(17), LINE))
+
+    expect(result.current).toBe(false)
+  })
+
+  it('latches the narrower track when a resize makes a resting draft wrap', () => {
+    // 30 chars = 300px: one line in the 400px track.
+    const editor = makeEditor('z'.repeat(30), LINE)
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 400 })
+    const { result } = mount(editor)
+
+    expect(result.current).toBe(false)
+
+    // The window narrows the track to 250px (no scrollbar) and the same draft wraps.
+    Object.defineProperty(editor, 'offsetWidth', { configurable: true, value: 250 })
+    Object.defineProperty(editor, 'clientWidth', { configurable: true, value: 250 })
+    act(() => typeInto(editor, 'z'.repeat(30), LINE * 2))
+
+    expect(result.current).toBe(true)
+
+    // Grown at full width the draft fits again; 300px is wider than 250 - 24, so it must stay
+    // grown rather than collapse and re-wrap every frame.
+    act(() => typeInto(editor, 'z'.repeat(30), LINE))
+
+    expect(result.current).toBe(true)
+  })
 })

@@ -17,7 +17,7 @@ import { $settingsScopeOverride } from '@/store/settings-scope'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { routinesCopy } from '../routines/routines-copy'
-import { $routineSelection, closeRoutineSheet, selectRoutine } from '../routines/routines-store'
+import { closeRoutineSheet, selectRoutine } from '../routines/routines-store'
 
 import { SettingsView } from './entry'
 import { $lastViewedAgent } from './landing'
@@ -320,6 +320,96 @@ it('reaches the intercepted destination when Discard changes is chosen', async (
   window.history.replaceState(null, '', '/')
 })
 
+it("a page's Discard opens its own destination, never a closed page's blocked one", async () => {
+  const first = mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await within(first.container).findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'First draft' }
+  })
+
+  // A second dirty page asks about a blocked navigation, then closes without answering.
+  const second = mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await within(second.container).findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Second draft' }
+  })
+  await act(async () => {
+    window.history.pushState(null, '', '#/sessions')
+  })
+  await screen.findByRole('dialog')
+  second.unmount()
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+
+  const breadcrumb = within(first.container).getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+  fireEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard changes' }))
+
+  await waitFor(() => expect(within(first.container).getByTestId('location').textContent).toBe('/profiles'))
+  expect(window.location.hash).not.toBe('#/sessions')
+  window.history.replaceState(null, '', '/')
+})
+
+it('keeps asking for a dirty draft while a second agent page mounts and unmounts (HADESK-474)', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+    target: { value: 'Draft under a docked page' }
+  })
+
+  // A docked Settings tile renders its own agent page beside the dirty one.
+  const docked = mount('/settings?agentProfile=default&connection=beta')
+  await waitFor(() => expect(screen.getAllByRole('navigation', { name: en.simplifiedAgents.agents })).toHaveLength(2))
+  docked.unmount()
+
+  const before = window.location.href
+  await act(async () => {
+    window.history.pushState(null, '', '#/profiles')
+  })
+
+  const dialog = await screen.findByRole('dialog')
+  expect(within(dialog).getByText('Leave without saving?')).toBeTruthy()
+  expect(window.location.href).toBe(before)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Keep editing' }))
+  expect(((await screen.findByRole('textbox', { name: 'Instructions editor' })) as HTMLTextAreaElement).value).toBe(
+    'Draft under a docked page'
+  )
+  window.history.replaceState(null, '', '/')
+})
+
+it('leaves without asking once the draft is typed back to the saved instructions', async () => {
+  mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+  const editor = await screen.findByRole('textbox', { name: 'Instructions editor' })
+  fireEvent.change(editor, { target: { value: 'Owner instructions, edited' } })
+  fireEvent.change(editor, { target: { value: 'Owner instructions' } })
+
+  expect((screen.getByRole('button', { name: en.profiles.saveSoul }) as HTMLButtonElement).disabled).toBe(true)
+  const breadcrumb = screen.getByRole('navigation', { name: en.simplifiedAgents.agents })
+  fireEvent.click(within(breadcrumb).getByRole('button', { name: en.simplifiedAgents.agents }))
+
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/profiles'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
+it.each([
+  ['a native window lets Reload and close through', 'native', false],
+  ['a browser tab keeps its leave prompt', 'browser', true]
+])('with a dirty draft, %s', async (_label, host, prompts) => {
+  if (host === 'browser') {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+  }
+
+  try {
+    mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
+    fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
+      target: { value: 'Unsaved before unload' }
+    })
+
+    const unload = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(unload)
+    // Electron shows nothing for a refused unload: it would silently swallow Reload and close.
+    expect(unload.defaultPrevented).toBe(prompts)
+  } finally {
+    delete window.document.documentElement.dataset.hermesDesktopHost
+  }
+})
+
 it('discards Instructions only after the destructive confirmation', async () => {
   mount('/settings?agentProfile=default&connection=beta&panel=settings&tab=agent:instructions')
   fireEvent.change(await screen.findByRole('textbox', { name: 'Instructions editor' }), {
@@ -481,41 +571,15 @@ it('opens a link naming this machine as "local" in place, without the Open agent
   expect(screen.queryByRole('button', { name: 'Open agent' })).toBeNull()
 })
 
-it('shows a routine’s schedule in its summary sheet', async () => {
+it('opens the Routines page from the Overview and from an old routines link, with no sheet of its own', async () => {
   $apiRequestScope.set({ connectionId: null, profile: 'default' })
-  api.mockImplementation(async (request: Request) =>
-    request.path.split('?')[0] === '/api/cron/jobs'
-      ? [{ enabled: true, id: 'review', name: 'Review', profile: 'default', schedule: { expr: '0 9 * * *', kind: 'cron' } }]
-      : defaultApi(request)
-  )
-  mount('/settings?agentProfile=default')
+  const view = mount('/settings?agentProfile=default')
 
   fireEvent.click(await screen.findByRole('button', { name: /^Routines/ }))
-  const sheet = await screen.findByRole('dialog')
-  expect(await within(sheet).findByText(/9:00/)).toBeTruthy()
-  expect(within(sheet).getByText('To edit, pause or delete a routine, open it in Routines.')).toBeTruthy()
-})
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cron'))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  view.unmount()
 
-it('opens a routine from the Routines summary sheet and starts a new one there', async () => {
-  $apiRequestScope.set({ connectionId: null, profile: 'default' })
-
-  const review = {
-    enabled: true,
-    id: 'review',
-    name: 'Review',
-    profile: 'default',
-    prompt: 'Review notes',
-    schedule: { expr: '0 9 * * *', kind: 'cron' },
-    state: 'scheduled'
-  }
-
-  api.mockImplementation(async (request: Request) =>
-    request.path.split('?')[0] === '/api/cron/jobs' ? [review] : defaultApi(request)
-  )
   mount('/settings?agentProfile=default&panel=settings&tab=agent:schedules')
-
-  const sheet = await screen.findByRole('dialog')
-  fireEvent.click(await within(sheet).findByRole('button', { name: /^Review/ }))
-  expect($routineSelection.get()).toEqual({ id: 'review', profile: 'default' })
-  expect(screen.getByTestId('location').textContent).toBe('/cron')
+  await waitFor(() => expect(screen.getByTestId('location').textContent).toBe('/cron'))
 })

@@ -20,6 +20,8 @@ import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { setSettingsScope } from '@/store/settings-scope'
 
+import type { NewSessionSplitHandler } from '../new-session-drag'
+
 import { type NewAgentOffer, useNewAgentOffers } from './portal/new-agent-offers'
 import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
 import { PortalSectionHeader } from './portal/portal-section-header'
@@ -33,6 +35,7 @@ const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'
 interface SimplifiedAgentListProps {
   query: string
   filtering?: boolean
+  hideMessaging?: boolean
   revealSession?: { key: string } | null
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
@@ -44,6 +47,8 @@ interface SimplifiedAgentListProps {
   headerAction?: ReactNode
   onToggle: (id: string, open: boolean) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
+  /** Create a new chat as its own tab when main already holds one (HADESK-437). */
+  onNewSessionSplit?: NewSessionSplitHandler
   renderSessions: (sessions: SessionInfo[], agent: SimplifiedAgent) => ReactNode
   hasMore?: (agent: SimplifiedAgent) => boolean
 }

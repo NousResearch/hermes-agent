@@ -1189,7 +1189,7 @@ class TestPseudoFilesystemWriteGuard:
     def test_all_mutators_reject_device_symlink_before_backend_io(
         self, tmp_path: Path, monkeypatch
     ):
-        from tools.environments.local import LocalEnvironment
+        from terminal_backends.local import LocalEnvironment
         from tools.file_operations import ShellFileOperations
 
         alias = tmp_path / "device-alias"

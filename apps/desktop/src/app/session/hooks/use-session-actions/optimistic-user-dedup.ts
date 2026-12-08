@@ -1,5 +1,6 @@
 import { textWithoutReferenceLines } from '@/components/assistant-ui/reference-kinds'
 import { type ChatMessage, chatMessageText, sameAttachmentTurn } from '@/lib/chat-messages'
+import { withoutPageTruncatedCoveredPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 
 import { conflictingTranscriptIdentity } from './pending-turn-identity'
@@ -11,6 +12,66 @@ import { conflictingTranscriptIdentity } from './pending-turn-identity'
  */
 export function isLiveTailRow(message: ChatMessage): boolean {
   return message.pending === true || isLiveTailReplyId(message.id) || message.interim === true
+}
+
+export function isGatewaySystemMarker(message: ChatMessage): boolean {
+  return message.role === 'user' && chatMessageText(message).trimStart().startsWith('[System:')
+}
+
+export function isPromptMessage(message: ChatMessage): boolean {
+  return message.role === 'user' && !isGatewaySystemMarker(message)
+}
+
+/** Collect the latest turn's contiguous prompt run, excluding `[System:`
+ *  gateway notices and skipping live-tail assistant rows. When a committed
+ *  assistant reply between `latestPromptIndex` and a later `[System:` marker
+ *  predates `turnStartedAt`, that prompt belongs to an earlier completed turn
+ *  and the run stays empty. */
+export function latestPromptRunOf(
+  messages: ChatMessage[],
+  turnStartedAt?: unknown
+): {
+  latestPromptIndex: number
+  latestPromptRun: ChatMessage[]
+} {
+  const latestPromptIndex = messages.findLastIndex(isPromptMessage)
+  const latestMarkerIndex = messages.findLastIndex(isGatewaySystemMarker)
+  const latestPromptRun: ChatMessage[] = []
+
+  if (
+    latestPromptIndex >= 0 &&
+    latestMarkerIndex > latestPromptIndex &&
+    typeof turnStartedAt === 'number' &&
+    messages.some(
+      (candidate, index) =>
+        index > latestPromptIndex &&
+        index < latestMarkerIndex &&
+        candidate.role === 'assistant' &&
+        !isLiveTailRow(candidate) &&
+        typeof candidate.timestamp === 'number' &&
+        candidate.timestamp < turnStartedAt
+    )
+  ) {
+    return { latestPromptIndex, latestPromptRun }
+  }
+
+  for (let index = latestPromptIndex; index >= 0; index -= 1) {
+    const candidate = messages[index]
+
+    if (isPromptMessage(candidate)) {
+      latestPromptRun.unshift(candidate)
+
+      continue
+    }
+
+    if (isGatewaySystemMarker(candidate) || (candidate.role === 'assistant' && isLiveTailRow(candidate))) {
+      continue
+    }
+
+    break
+  }
+
+  return { latestPromptIndex, latestPromptRun }
 }
 
 /**
@@ -106,5 +167,138 @@ export function optimisticUserMatchesCommitted(message: ChatMessage, candidate: 
     ((candidate.submissionId !== undefined && message.id === `user-${candidate.submissionId}`) ||
       textWithoutReferenceLines(chatMessageText(candidate)) === textWithoutReferenceLines(chatMessageText(message)) ||
       sameAttachmentTurn(candidate, message))
+  )
+}
+
+function isOptimisticUserMessage(message: ChatMessage): boolean {
+  return message.role === 'user' && message.id.startsWith('user-')
+}
+
+function optimisticUserMatchedOnPage(
+  message: ChatMessage,
+  lastStoredRowId: number,
+  acknowledgedUserCandidates: ChatMessage[]
+): boolean {
+  return (
+    (message.rowId !== undefined && message.rowId <= lastStoredRowId) ||
+    acknowledgedUserCandidates.some(candidate => optimisticUserMatchesCommitted(message, candidate))
+  )
+}
+
+function optimisticUserCoveredByTruncatedPage(
+  previousMessages: ChatMessage[],
+  index: number,
+  nextMessages: ChatMessage[],
+  hasCommittedNextUser: boolean
+): boolean {
+  if (hasCommittedNextUser) {
+    return false
+  }
+
+  const nextUserAfter = previousMessages.findIndex((candidate, at) => at > index && candidate.role === 'user')
+  const turnAssistants = previousMessages
+    .slice(index + 1, nextUserAfter < 0 ? undefined : nextUserAfter)
+    .filter(candidate => candidate.role === 'assistant')
+
+  if (!turnAssistants.length) {
+    return false
+  }
+
+  const committedAssistants = nextMessages.filter(candidate => candidate.role === 'assistant' && !isLiveTailRow(candidate))
+
+  return withoutPageTruncatedCoveredPrefix(committedAssistants, turnAssistants) !== null
+}
+
+export function optimisticUserPersistedOnPage(params: {
+  acknowledgedUserCandidates: ChatMessage[]
+  hasCommittedNextUser: boolean
+  index: number
+  lastStoredRowId: number
+  liveOptimisticUsers: Set<ChatMessage>
+  message: ChatMessage
+  nextMessages: ChatMessage[]
+  previousMessages: ChatMessage[]
+  refusedCounterparts: ChatMessage[]
+}): boolean {
+  const {
+    acknowledgedUserCandidates,
+    hasCommittedNextUser,
+    index,
+    lastStoredRowId,
+    liveOptimisticUsers,
+    message,
+    nextMessages,
+    previousMessages,
+    refusedCounterparts
+  } = params
+
+  if (optimisticUserAlreadyRepresented(message, liveOptimisticUsers, refusedCounterparts)) {
+    return true
+  }
+
+  if (optimisticUserMatchedOnPage(message, lastStoredRowId, acknowledgedUserCandidates)) {
+    return true
+  }
+
+  // `prompt.submit` persists each user row before acknowledging, so a later
+  // optimistic prompt landing on the page proves earlier optimistic rows are saved.
+  const laterPromptPersisted = previousMessages.some(
+    (candidate, at) =>
+      at > index &&
+      isOptimisticUserMessage(candidate) &&
+      optimisticUserMatchedOnPage(candidate, lastStoredRowId, acknowledgedUserCandidates)
+  )
+
+  if (laterPromptPersisted) {
+    return true
+  }
+
+  return optimisticUserCoveredByTruncatedPage(previousMessages, index, nextMessages, hasCommittedNextUser)
+}
+
+export function isInflightUserAlreadyPersisted(params: {
+  inflightUser: string
+  latestUserIndex: number
+  latestUserRun: ChatMessage[]
+  messages: ChatMessage[]
+  safelyPersisted?: true
+  turnStartedAt: unknown
+}): boolean {
+  const { inflightUser, latestUserIndex, latestUserRun, messages, safelyPersisted, turnStartedAt } = params
+
+  if (safelyPersisted === true) {
+    return true
+  }
+
+  if (!inflightUser) {
+    return false
+  }
+
+  if (
+    latestUserRun.some(
+      message => textWithoutReferenceLines(chatMessageText(message)) === textWithoutReferenceLines(inflightUser)
+    )
+  ) {
+    return true
+  }
+
+  if (typeof turnStartedAt !== 'number') {
+    return false
+  }
+
+  if (latestUserIndex < 0) {
+    const lastCommittedAssistant = messages.findLast(
+      message => message.role === 'assistant' && !isLiveTailRow(message)
+    )
+
+    return typeof lastCommittedAssistant?.timestamp === 'number' && lastCommittedAssistant.timestamp >= turnStartedAt
+  }
+
+  // A committed mid-turn correction persisted at or after turnStartedAt proves
+  // the active turn's original prompt predates it (whether aged off this page
+  // or still visible earlier on the page); never append a duplicate inflight row.
+  return latestUserRun.some(
+    message =>
+      !isLiveTailRow(message) && typeof message.timestamp === 'number' && message.timestamp >= turnStartedAt
   )
 }

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import os
+import queue
 import ssl
 import sys
 import types
@@ -118,6 +119,28 @@ def _reset_web_server() -> None:
     da = sys.modules.get("hermes_cli.dashboard_auth")
     if da is not None and callable(getattr(da, "clear_providers", None)):
         da.clear_providers()
+    # /api/status's 10 s topology cache is keyed by collector, not by home: a file's status read
+    # would otherwise answer the next file's, scanned under the previous file's HERMES_HOME.
+    wsg = sys.modules.get("hermes_cli.web_server_gateway")
+    if wsg is not None:
+        wsg._TOPOLOGY_CACHE.update(ts=0.0, data=None, fn=None)
+
+
+def _no_gateway_runner() -> None:
+    return None
+
+
+def _reset_gateway_runner() -> None:
+    """Point ``gateway.run._gateway_runner_ref`` back at "no gateway", as a fresh process has it.
+
+    A file that started a real gateway leaves its stopped runner (``_draining`` set by the stop's
+    final drain) pinned by process registries (cron owners, the cron store listener); the weakref
+    then still resolves, and every API server adapter of the next file answers 503
+    ``gateway_draining``.
+    """
+    run_mod = sys.modules.get("gateway.run")
+    if run_mod is not None:
+        run_mod._gateway_runner_ref = _no_gateway_runner
 
 
 def _reset_config_backend() -> None:
@@ -378,6 +401,19 @@ def _reset_retirement_and_receipts() -> None:
             os.chdir(_INITIAL_CWD)
 
 
+def _reset_completion_queue() -> None:
+    """Start the next file on an empty ``process_registry.completion_queue``, as a solo process does.
+
+    Background delegations, cron ``run`` dispatches and watched processes push their completion
+    events onto this process-wide queue; most tests that dispatch one never drain it, so the next
+    file's ``completion_queue.empty()`` assertions read another file's events.
+    """
+    pr = sys.modules.get("terminal_backends.process_registry")
+    registry = getattr(pr, "process_registry", None) if pr is not None else None
+    if registry is not None:
+        registry.completion_queue = queue.Queue()
+
+
 def _reset_update_attempt() -> None:
     """End the ``hermes update`` attempt a test left armed past its commit point.
 
@@ -436,6 +472,13 @@ def _reset_contextvars() -> None:
             var = getattr(mod, attr, None)
             if var is not None and hasattr(var, "set"):
                 var.set(default)
+    # ``clear_session_vars`` sets every session var to ``""`` (explicitly cleared), not back to
+    # "never bound", and pytest runs every test in the main thread's context: one file's
+    # set/clear pair then masks ``HERMES_SESSION_*`` env that a later file sets with monkeypatch.
+    session_context = sys.modules.get("gateway.session_context")
+    if session_context is not None:
+        session_context.reset_session_vars()
+        session_context._session_context_engaged = False
 
 
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
@@ -452,9 +495,11 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)
         _reset_web_server()
+        _reset_gateway_runner()
         _reset_plugins_and_persistence()
         _reset_relay_and_pools()
         _reset_approval_state()
         _reset_retirement_and_receipts()
+        _reset_completion_queue()
         _reset_contextvars()
         _reset_truststore_injection()

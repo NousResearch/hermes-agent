@@ -190,11 +190,25 @@ export function voiceFieldVisible(key: string, config: HermesConfigRecord): bool
   }
 
   const selected = String(getNested(config, `${domain}.provider`) ?? '')
+    .trim()
+    .toLowerCase()
   // Backend defaults when the key is unset: TTS → edge, STT → local.
   // An empty string used to hide every nested model field.
   const fallback = domain === 'tts' ? 'edge' : 'local'
+  // The Nous subscription is served by the OpenAI audio path
+  // (`tools/tts_tool.py:_get_provider` and
+  // `speech/transcription/transcriber.py:_get_provider` both map ``nous`` to
+  // ``openai``), so the openai.* fields are the ones that actually configure it.
+  // The managed Nous gateway proxies only the REST audio API, not the OpenAI
+  // Realtime socket (`speech/transcription/streaming.py:_openai_credentials`),
+  // so the streaming model cannot run while Nous is selected.
+  if (key === 'stt.openai.streaming_model' && selected === 'nous') {
+    return false
+  }
 
-  return provider === (selected || fallback)
+  const effective = selected === 'nous' ? 'openai' : selected || fallback
+
+  return provider === effective
 }
 
 export function inferFieldSchema(value: unknown): ConfigFieldSchema {
@@ -320,12 +334,15 @@ function personalityOptions(config: HermesConfigRecord): string[] {
 //
 // These are deliberately NOT derived from `ENUM_OPTIONS`, which is a *display*
 // list and already drifts from the runtime sets: it omits `deepinfra` (TTS) and
-// `deepinfra`/`local_command` (STT). Filtering on the display list would offer
+// `deepinfra`/`local_command` (STT). It also includes `nous`, which the runtime
+// resolves to `openai` before any command-provider lookup, so it must never be
+// offered as a command provider. Filtering on the display list would offer
 // those names as command providers that the runtime would never honour.
 const BUILTIN_TTS_PROVIDERS = new Set([
   'edge',
   'elevenlabs',
   'openai',
+  'nous',
   'minimax',
   'xai',
   'mistral',
@@ -341,6 +358,7 @@ const BUILTIN_STT_PROVIDERS = new Set([
   'local_command',
   'groq',
   'openai',
+  'nous',
   'mistral',
   'xai',
   'elevenlabs',

@@ -1235,10 +1235,10 @@ skills:
 # Agent Behavior
 # =============================================================================
 agent:
-  # Maximum tool-calling iterations per conversation (default: 500)
-  # Higher = more room for complex tasks, but costs more tokens
-  # Recommended: 20-30 for focused tasks, 50-100 for open exploration
-  max_turns: 500
+  # Maximum tool-calling iterations per conversation (default: unlimited).
+  # A positive number caps each turn; stuck runs are stopped by the
+  # inactivity guards instead of a fixed cap.
+  # max_turns: 500
 
   # Inactivity timeout for gateway agent runs (seconds, 0 = unlimited).
   # The agent can run indefinitely when actively calling tools or receiving
@@ -2107,9 +2107,9 @@ display:
   # Stream tokens to the terminal as they arrive instead of waiting for the
   # full response. The response box opens on first token and text appears
   # line-by-line. Tool calls are still captured silently.
-  #   true:  Stream tokens as they arrive (default)
+  #   true:  Stream tokens as they arrive (CLI default)
   #   false: Wait for the full response before rendering
-  streaming: true
+  # streaming: true
 
   # Show [HH:MM] timestamps on user input and assistant response labels.
   # timestamps: false
@@ -2266,11 +2266,16 @@ display:
 #     shared-metrics directory resets it.
 # See docs/observability/relay-shared-metrics.md (Appendix A) for the full
 # consent, identity, retention, and deletion decisions.
-telemetry:
-  shared_metrics:
-    enabled: false
-    send: false
-    # endpoint: https://telemetry.nousresearch.com/v1/telemetry
+#
+# Left commented on purpose: this file becomes a new install's config.yaml, and
+# any value written here reads as an answer to the "Help improve Hermes?"
+# question. Hermes writes your answer here when you give it (change it any time
+# with `hermes setup telemetry`).
+# telemetry:
+#   shared_metrics:
+#     enabled: false
+#     send: false
+#     # endpoint: https://telemetry.nousresearch.com/v1/telemetry
 
 
 # =============================================================================

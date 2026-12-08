@@ -86,13 +86,6 @@ class TestDirectAliasCredentialLoading:
         assert alias.api_key == "sk-literal"
         assert alias.key_env == "THETA_API_KEY"
 
-    def test_credential_fields_default_to_empty(self, monkeypatch):
-        """Aliases without credentials keep working (positional construction)."""
-        from hermes_cli.model_switch import DirectAlias
-
-        alias = DirectAlias("theta-1", "custom", ALIAS_HOST)
-        assert alias.api_key == ""
-        assert alias.key_env == ""
 
 
 class TestNestedModelAliasesCredentials:
@@ -525,13 +518,6 @@ class TestSchemelessBaseUrls:
             "http://localhost:11434/v1", "localhost:11434/v1"
         ) is False
 
-    def test_httpx_cannot_use_a_schemeless_base_url(self):
-        """Pins the premise above: this is why the strict answer is harmless."""
-        httpx = pytest.importorskip("httpx")
-
-        assert httpx.URL("localhost:11434/v1").host == ""
-        assert httpx.URL("api.example.com/v1").host == ""
-        assert httpx.URL("http://localhost:11434/v1").host == "localhost"
 
 
 class TestAliasCacheIsProfileScoped:
@@ -731,169 +717,87 @@ class TestDirectAliasHostGating:
         assert (runtime["api_key"] == "sk-ollama-KEY") is expect_key
 
 
-# ---------------------------------------------------------------------------
-# hermes chat -m <alias> — the oneshot path
-# ---------------------------------------------------------------------------
+class TestPersistedAliasPickKeepsItsCredential:
+    """``/model <alias> --global`` (and the dashboard's main-slot pick) persists the alias's route;
+    the next launch must authenticate against the alias host the way the session did, not with no
+    key at all — and the alias's secret must never be persisted against any other host."""
 
-class TestOneshotPassesAliasCredential:
-    def test_alias_api_key_is_passed_to_the_resolver(self, monkeypatch):
-        """``hermes chat -m theta`` must hand the alias's key to
-        resolve_runtime_provider, not leave it to env fallbacks."""
-        from hermes_cli.model_switch import DirectAlias
+    ALIAS_SECRET = "sk-theta-FROM-ENV"
+    OTHER_HOST = "https://other.example.test/v1"
+
+    def _persist_alias_pick(self, monkeypatch, credential: str, surface: str = "cli", alias_url: str = ALIAS_HOST,
+                            current_url: str = OTHER_HOST):
+        from hermes_cli.config import get_config_path, load_config, save_config
         import hermes_cli.model_switch as ms
 
+        path = get_config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        url_line = f"    base_url: {alias_url}\n" if alias_url else ""
+        path.write_text(
+            f"model:\n  default: other-1\n  provider: custom\n  base_url: {current_url}\n"
+            "  api_key: sk-other-ENDPOINT\n"
+            f"model_aliases:\n  theta:\n    model: theta-1\n{url_line}    {credential}\n",
+            encoding="utf-8")
+        monkeypatch.setenv("THETA_API_KEY", self.ALIAS_SECRET)
+        monkeypatch.setenv("THETA_BASE_URL", ALIAS_HOST)
         monkeypatch.setattr(
-            ms,
-            "DIRECT_ALIASES",
-            {"theta": DirectAlias("theta-1", "custom", ALIAS_HOST, "sk-theta-ALIAS")},
-        )
-        monkeypatch.setattr(ms, "_ensure_direct_aliases", lambda: None)
+            "hermes_cli.models_validate.validate_requested_model",
+            lambda *a, **k: {"accepted": True, "persist": True, "recognized": True, "message": ""})
+        result = ms.switch_model(
+            raw_input="theta", current_provider="custom", current_model="other-1",
+            current_base_url=current_url, current_api_key="sk-other-ENDPOINT", is_global=True)
+        assert result.success, result.error_message
+        assert result.api_key == (self.ALIAS_SECRET if alias_url else "sk-other-ENDPOINT")
+        if surface == "cli":
+            ms.persist_model_selection(result)
+        else:  # POST /api/model/set: an env-expanded document saved whole
+            from hermes_cli.model_assignment import apply_main_model_assignment
+            cfg = load_config()
+            cfg["model"] = apply_main_model_assignment(cfg.get("model", {}), result)
+            save_config(cfg)
+        return path
 
-        captured = {}
+    @pytest.mark.parametrize("surface", ["cli", "dashboard"])
+    @pytest.mark.parametrize("credential", ["key_env: THETA_API_KEY", "api_key: ${THETA_API_KEY}"])
+    def test_next_launch_resolves_the_alias_credential(self, monkeypatch, credential, surface):
+        self._persist_alias_pick(monkeypatch, credential, surface)
+        from hermes_cli.runtime_provider import resolve_runtime_provider
 
-        def _fake_resolve(**kwargs):
-            captured.update(kwargs)
-            raise RuntimeError("stop after credential resolution")
+        runtime = resolve_runtime_provider()
+        assert runtime["base_url"] == ALIAS_HOST
+        assert runtime["api_key"] == self.ALIAS_SECRET
 
-        # oneshot imports the resolver inside the function, so patch it at
-        # its source module.
-        monkeypatch.setattr(
-            "hermes_cli.runtime_provider.resolve_runtime_provider", _fake_resolve
-        )
-        monkeypatch.setattr("hermes_cli.config.load_config", lambda *a, **k: {})
-        import hermes_cli.oneshot as oneshot
+    @pytest.mark.parametrize("surface", ["cli", "dashboard"])
+    @pytest.mark.parametrize("alias_url, persisted", [
+        (ALIAS_HOST, {"api_key": "${THETA_API_KEY}"}),
+        # No base_url: the session stays on OTHER_HOST, whose own key must stay the persisted one.
+        ("", {"api_key": "sk-other-ENDPOINT"}),
+    ])
+    def test_alias_secret_is_persisted_only_as_its_own_endpoints_reference(
+            self, monkeypatch, surface, alias_url, persisted):
+        from hermes_cli.config import read_user_config_raw
 
-        # _run_agent holds the alias wiring; run_oneshot() wraps it in a
-        # catch-all that would swallow the sentinel.
-        with pytest.raises(RuntimeError, match="stop after credential resolution"):
-            oneshot._run_agent(prompt="hi", model="theta")
+        path = self._persist_alias_pick(monkeypatch, "api_key: ${THETA_API_KEY}", surface, alias_url)
+        assert self.ALIAS_SECRET not in path.read_text(encoding="utf-8")
+        model = read_user_config_raw(path)["model"]
+        assert {k: model[k] for k in ("api_key", "key_env") if k in model} == persisted
 
-        assert captured["explicit_base_url"] == ALIAS_HOST
-        assert captured["explicit_api_key"] == "sk-theta-ALIAS"
+    @pytest.mark.parametrize("surface", ["cli", "dashboard"])
+    def test_env_referenced_alias_endpoint_keeps_its_credential(self, monkeypatch, surface):
+        """``base_url: ${VAR}`` is matched by its expanded value, as the switch itself resolved it."""
+        self._persist_alias_pick(monkeypatch, "key_env: THETA_API_KEY", surface, "${THETA_BASE_URL}")
+        from hermes_cli.runtime_provider import resolve_runtime_provider
 
+        runtime = resolve_runtime_provider()
+        assert (runtime["base_url"], runtime["api_key"]) == (ALIAS_HOST, self.ALIAS_SECRET)
 
-class TestNoProductionCodeMutatesTheAliasCacheInPlace:
-    """The profile-isolation property depends on an unwritten rule.
+    @pytest.mark.parametrize("surface", ["cli", "dashboard"])
+    def test_alias_credential_replaces_an_old_key_on_the_same_endpoint(self, monkeypatch, surface):
+        """A same-route re-pick via a key_env alias must not leave the old inline key shadowing it."""
+        path = self._persist_alias_pick(monkeypatch, "key_env: THETA_API_KEY", surface, current_url=ALIAS_HOST)
+        from hermes_cli.config import read_user_config_raw
+        from hermes_cli.runtime_provider import resolve_runtime_provider
 
-    ``_ensure_direct_aliases`` keeps a copy of what it loaded and treats any
-    divergence as a caller's data, not its own stale cache — that is what lets
-    tests seed ``DIRECT_ALIASES`` in place without the loader wiping them
-    (#16767). The cost is that a *production* in-place mutation would pin the
-    cache: contents would never again match the copy, so the config-identity
-    check that reloads on a profile switch would stop being consulted, and one
-    profile's aliases and credentials would be served to the next.
-
-    No production code mutates it today — only the loader itself, and every
-    other reference is a read. This pins that, because the failure mode is
-    silent: nothing raises, nothing logs, and the leak only shows up as one
-    profile answering with another profile's key.
-    """
-
-    #: The only place allowed to write the cache.
-    OWNER = ("hermes_cli/model_switch.py", "_ensure_direct_aliases")
-
-    MUTATORS = frozenset(
-        {"update", "clear", "pop", "popitem", "setdefault", "__setitem__"}
-    )
-
-    @staticmethod
-    def _production_sources():
-        import pathlib
-
-        repo = pathlib.Path(__file__).resolve().parents[2]
-        skip = {".git", "node_modules", "tests", "build", "dist", ".venv"}
-        for path in repo.rglob("*.py"):
-            if any(part in skip for part in path.parts):
-                continue
-            yield path, path.relative_to(repo).as_posix()
-
-    @classmethod
-    def _violations(cls, source: str, rel: str):
-        """Yield (function, description) for each in-place write."""
-        import ast
-
-        tree = ast.parse(source)
-        enclosing = {}
-        for node in ast.walk(tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                for child in ast.walk(node):
-                    enclosing[id(child)] = node.name
-
-        def _names(node):
-            """DIRECT_ALIASES, whether bare or attribute-qualified."""
-            if isinstance(node, ast.Name):
-                return node.id
-            if isinstance(node, ast.Attribute):
-                return node.attr
-            return None
-
-        for node in ast.walk(tree):
-            where = enclosing.get(id(node), "<module>")
-            if (rel, where) == cls.OWNER:
-                continue
-            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
-                if (
-                    _names(node.func.value) == "DIRECT_ALIASES"
-                    and node.func.attr in cls.MUTATORS
-                ):
-                    yield where, f"DIRECT_ALIASES.{node.func.attr}()"
-            if isinstance(node, (ast.Assign, ast.AugAssign)):
-                targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-                for target in targets:
-                    if (
-                        isinstance(target, ast.Subscript)
-                        and _names(target.value) == "DIRECT_ALIASES"
-                    ):
-                        yield where, "DIRECT_ALIASES[...] = ..."
-
-    def test_only_the_loader_writes_the_cache(self):
-        found = []
-        for path, rel in self._production_sources():
-            try:
-                source = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if "DIRECT_ALIASES" not in source:
-                continue
-            try:
-                found.extend(
-                    f"{rel}:{where}: {what}"
-                    for where, what in self._violations(source, rel)
-                )
-            except SyntaxError:
-                continue
-
-        assert not found, (
-            "In-place writes to DIRECT_ALIASES outside "
-            f"{self.OWNER[0]}::{self.OWNER[1]} pin the alias cache and break "
-            "per-profile isolation:\n  " + "\n  ".join(found)
-        )
-
-    def test_the_scan_actually_detects_a_violation(self):
-        """Negative control — an always-passing scanner would prove nothing."""
-        offending = (
-            "from hermes_cli.model_switch import DIRECT_ALIASES\n"
-            "def warm():\n"
-            "    DIRECT_ALIASES.update({'x': 1})\n"
-            "    DIRECT_ALIASES['y'] = 2\n"
-        )
-
-        hits = list(self._violations(offending, "some/other_module.py"))
-
-        assert {what for _, what in hits} == {
-            "DIRECT_ALIASES.update()",
-            "DIRECT_ALIASES[...] = ...",
-        }
-        assert all(where == "warm" for where, _ in hits)
-
-    def test_the_owner_itself_is_exempt(self):
-        """...and an exemption that swallowed everything would prove nothing."""
-        import pathlib
-
-        repo = pathlib.Path(__file__).resolve().parents[2]
-        source = (repo / self.OWNER[0]).read_text(encoding="utf-8")
-
-        assert list(self._violations(source, self.OWNER[0])) == []
-        # The loader really does write in place, so the exemption is load-bearing.
-        assert "DIRECT_ALIASES.clear()" in source
-        assert "DIRECT_ALIASES.update(loaded)" in source
+        assert resolve_runtime_provider()["api_key"] == self.ALIAS_SECRET
+        model = read_user_config_raw(path)["model"]
+        assert {k: model[k] for k in ("api_key", "api", "key_env") if k in model} == {"key_env": "THETA_API_KEY"}

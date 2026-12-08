@@ -22,3 +22,9 @@ const DESKTOP_HIDDEN_TOOLSETS = new Set([
 export function isDesktopToolsetVisible(name: string): boolean {
   return !DESKTOP_HIDDEN_TOOLSETS.has(name)
 }
+
+/** Classic desktop panel switches also toggle their matching agent toolset.
+ * Redesigned inventory and agent settings keep these controls independent. */
+export const DESKTOP_PLUGIN_TOOLSETS: Readonly<Record<string, string>> = {
+  kanban: 'kanban'
+}

@@ -6,6 +6,9 @@ description: "将 MCP 服务器连接到 Hermes Agent、过滤其工具并在实
 
 # 在 Hermes 中使用 MCP
 
+本页的 Python 依赖命令使用 [PM 准备的源码环境](../reference/package-management.md#developer-workflow)。
+依赖变更后，请重新激活该 checkout 并重启 Hermes。
+
 本指南介绍如何在日常工作流中实际使用 Hermes Agent 的 MCP 功能。
 
 如果功能页面解释的是 MCP 是什么，本指南则关注如何快速、安全地从中获取价值。
@@ -37,13 +40,13 @@ description: "将 MCP 服务器连接到 Hermes Agent、过滤其工具并在实
 
 ## 第一步：安装 MCP 支持
 
-如果你使用标准安装脚本安装了 Hermes，MCP 支持已包含在内（安装程序会运行 `uv pip install -e ".[all]"`）。
+如果你使用标准安装脚本安装了 Hermes，MCP 支持已包含在内。PM 选择声明的 `all` extra。
 
 如果你在没有附加组件的情况下安装，需要单独添加 MCP：
 
 ```bash
 cd ~/.hermes/hermes-agent
-uv pip install -e ".[mcp]"
+python -c "import pm; pm.sync_venv(['mcp'], explicit=True)"
 ```
 
 对于基于 npm 的服务器，请确保 Node.js 和 `npx` 可用。
@@ -81,7 +84,7 @@ Inspect this project and summarize the repo layout.
 
 - 配置后 Hermes 横幅/状态应显示 MCP 集成
 - 询问 Hermes 当前有哪些可用工具
-- 配置更改后使用 `/reload-mcp`
+- 配置更改后使用 `/reload mcp`
 - 如果服务器连接失败，检查日志
 
 一个实用的测试 prompt（提示词）：
@@ -155,7 +158,7 @@ hermes mcp test chrome-devtools-win
 然后启动一个新的 Hermes 会话或运行：
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ### 典型 prompt
@@ -371,7 +374,7 @@ tools:
 然后重新加载：
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 ### 阶段 3：添加具有不同策略的第二个服务器
@@ -429,7 +432,7 @@ tools:
 ### 配置更改后重新加载
 
 ```text
-/reload-mcp
+/reload mcp
 ```
 
 在更改以下内容后执行此操作：

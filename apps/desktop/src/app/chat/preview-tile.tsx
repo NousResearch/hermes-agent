@@ -12,27 +12,54 @@
 
 import { useStore } from '@nanostores/react'
 
+import {
+  $developerToolShown,
+  DEVELOPER_TOOL_PANEL_WIDTH,
+  inDeveloperToolPanel,
+  portalPreviewHostPane,
+  prepareDeveloperToolPanel
+} from '@/app/redesign/developer-tool-panel'
+import { togglePaneReveal } from '@/components/pane-shell'
 import { findGroup } from '@/components/pane-shell/tree/model'
-import { $activeTreeGroup, $layoutTree, revealTreePane, treePanesWithPrefix } from '@/components/pane-shell/tree/store'
+import {
+  $activeTreeGroup,
+  $layoutTree,
+  $narrowViewport,
+  closeTabPane,
+  revealTreePane,
+  treePanesWithPrefix
+} from '@/components/pane-shell/tree/store'
+import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { FileTypeIcon } from '@/components/ui/file-type-icon'
 import { ToolIcon } from '@/components/ui/tool-icon'
 import { translateNow } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { $rightRailActiveTabId, type RightRailTabId, selectRightRailTab } from '@/store/layout'
+import { openOverviewPane, OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import {
   $browserPages,
-  $dockedPreviewTabs,
+  $dockedVisiblePreviewTabs,
+  $poppedBrowserTabIds,
+  $previewReveal,
   $previewTabs,
+  $visiblePreviewTabs,
   adoptPersistedBrowserTab,
   type BrowserPage,
   closeRightRailTab,
   forgetBrowserPage,
+  isPreviewSelectionHeld,
+  isSilentPreviewTabUpdate,
   markBrowserTabPopped,
   newBrowserTab,
   popOutBrowserTab,
-  type PreviewTarget
+  preferredVisibleTabId,
+  type PreviewTarget,
+  setPreviewTabPinned
 } from '@/store/preview'
+import { explicitOpenBlocksZone, PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
+import { $focusedTreePaneId } from '@/store/session-focus'
+import { $portalShell } from '@/store/shell-variant'
 import { canOpenBrowserWindow } from '@/store/windows'
 
 import { paneMirror } from './pane-mirror'
@@ -89,6 +116,35 @@ function browserTabMenuPrefix(tabId: string) {
   )
 }
 
+/** Pin/unpin for EVERY preview tab's zone menu: pinned tabs are the explicit
+ *  cross-session workspace, everything else belongs to the session that
+ *  opened it (#73890). URL tabs keep their browser rows below it. */
+function previewTabMenuPrefix(tabId: string) {
+  const browserRows = browserTabMenuPrefix(tabId)
+
+  // Pin state is read when the menu renders and again on select, never at
+  // registration: the mirror keeps a same-title registration (and so this
+  // closure) for the tab's whole life, so a captured flag goes stale after the
+  // first toggle and the row keeps offering — and re-applying — the same pin.
+  const isPinned = () => Boolean($previewTabs.get().find(tab => tab.id === tabId)?.pinned)
+
+  return (kit: MenuKit) => {
+    const pinned = isPinned()
+
+    return (
+      <>
+        {renderActionItem(kit, {
+          icon: pinned ? 'pinned' : 'pin',
+          key: 'pin',
+          label: translateNow(pinned ? 'preview.unpin' : 'preview.pin'),
+          onSelect: () => setPreviewTabPinned(tabId, !isPinned())
+        })}
+        {browserRows?.(kit) ?? null}
+      </>
+    )
+  }
+}
+
 /** Tab title. A URL tab is titled by the CONTRIBUTION as the surface — see
  *  `BrowserTabLabel` for the live page name the strip actually renders — so
  *  navigating doesn't re-register the pane on every hop. A file names the
@@ -141,12 +197,18 @@ export function browserTabLabel(target: PreviewTarget, page?: BrowserPage): stri
 }
 
 /** Live tab label for a Browser: it renames itself as the page navigates,
- *  without the contribution re-registering (see PaneChrome.tabTitle). */
+ *  without the contribution re-registering (see PaneChrome.tabTitle). The side
+ *  panel is a per-page tab strip, so every shell names the page (title → host →
+ *  surface) instead of collapsing them all into "Browser". */
 function BrowserTabLabel({ tabId }: { tabId: string }) {
   const pages = useStore($browserPages)
   const target = targetFor(tabId)
 
-  return target ? browserTabLabel(target, pages[tabId]) : null
+  if (!target) {
+    return null
+  }
+
+  return browserTabLabel(target, pages[tabId])
 }
 
 /** The tab's lead glyph — the same file/tool icon family the file tree and code
@@ -169,25 +231,33 @@ function PreviewTabLead({ tabId }: { tabId: string }) {
   return <FileTypeIcon className="opacity-70" path={target.path || target.url} size="0.6875rem" />
 }
 
-const PREVIEW_TILE_PREFIX = 'preview-tile'
-
 const previewPaneId = (tabId: string) => `${PREVIEW_TILE_PREFIX}:${tabId}`
 
-/** The pane a NEW preview tile should stack into: another preview tile already
- *  in the tree, else another open tab adopted earlier in the same pass (a
- *  reload restores every tab at once, before any of them is in the tree).
- *  `undefined` means this is the first preview — it opens its own zone. */
+/** Where a NEW preview tile stacks. In the redesign's wide side panel every
+ *  preview is one of its tabs, so it docks against the panel whatever its kind
+ *  (a file peek used to open its own column while only a URL joined the panel).
+ *  Everywhere else — classic, and the redesign below wide where previews are
+ *  sheets — another preview tile in the tree is the anchor, else the first of a
+ *  batch; `undefined` means this is the first preview and it opens its own zone.
+ *  One shared head keeps the anchors acyclic; adoption places a pane after an
+ *  anchor arriving with it (store.ts). */
 function existingPreviewAnchor(tabId: string): string | undefined {
   const own = previewPaneId(tabId)
+  const portalHost = portalPreviewHostPane()
+
+  if (portalHost && portalHost !== own) {
+    return portalHost
+  }
+
   const inTree = treePanesWithPrefix(`${PREVIEW_TILE_PREFIX}:`).find(id => id !== own)
 
   if (inTree) {
     return inTree
   }
 
-  const other = $dockedPreviewTabs.get().find(tab => tab.id !== tabId)
+  const head = $dockedVisiblePreviewTabs.get()[0]
 
-  return other ? previewPaneId(other.id) : undefined
+  return head && head.id !== tabId ? previewPaneId(head.id) : undefined
 }
 
 /** Keep pane contributions mirroring `$previewTabs`, keep the store's selection
@@ -209,13 +279,85 @@ export function watchPreviewTiles(): void {
   const reveal = () => {
     const tabId = $rightRailActiveTabId.get()
 
-    if (tabId && targetFor(tabId)) {
+    if (tabId && targetFor(tabId) && !isPreviewSelectionHeld()) {
       revealTreePane(`${PREVIEW_TILE_PREFIX}:${tabId}`)
     }
   }
 
   $rightRailActiveTabId.listen(reveal)
-  $previewTabs.listen(reveal)
+  // One listener for the visible list: re-home the selection FIRST (a session
+  // switch or an unpin can leave the active tab outside the visible set, and
+  // a stale reveal of a just-hidden tab is a no-op — its pane left the tree),
+  // THEN reveal the tab the re-home left active. Registered after the mirror,
+  // so the pane set is already synced when this runs.
+  $visiblePreviewTabs.listen(() => {
+    // A close picks the next selection itself, after the tree's close choice.
+    if (isPreviewSelectionHeld()) {
+      return
+    }
+
+    rehome()
+
+    if (!isSilentPreviewTabUpdate()) {
+      reveal()
+    }
+  })
+  $previewReveal.listen(request => {
+    if (!request || !$portalShell.get() || !targetFor(request.id)) {
+      return
+    }
+
+    const paneId = `${PREVIEW_TILE_PREFIX}:${request.id}`
+
+    // The wide redesign's one side panel owns every page: open pinned Overview
+    // and gather the preview into it (root-row column, never a second split or
+    // a tab inside the chat's own column), then front the page.
+    if (!$narrowViewport.get()) {
+      // A preview opened while it was stacked over a conversation (a session
+      // tile's reveal) leaves that group active on a NEIGHBOUR when gathered;
+      // remember the chat that owned the open and hand its group back below.
+      const chatPane = $focusedTreePaneId.get()
+
+      // One open for opener tracking: fronting the Overview on the way must not
+      // make it the preview's opener (closing the preview returns to its opener).
+      holdTabOpeners(() => {
+        openOverviewPane()
+        revealTreePane(OVERVIEW_PANE_ID)
+        prepareDeveloperToolPanel(paneId)
+
+        if (chatPane && chatPane !== paneId) {
+          revealTreePane(chatPane)
+        }
+
+        revealTreePane(paneId)
+      }, () => $layoutTree.get())
+
+      return
+    }
+
+    revealTreePane(paneId)
+    togglePaneReveal(paneId, 'open')
+
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        if ($portalShell.get() && $narrowViewport.get() && $rightRailActiveTabId.get() === request.id) {
+          togglePaneReveal(paneId, 'open')
+        }
+      })
+    }
+  })
+
+  // A session switch (or an unpin) can leave the active tab outside the
+  // visible set — re-home the selection onto the tab that session last had in
+  // front (else its first) so the strip and the pane never point at a hidden
+  // preview.
+  const rehome = () => {
+    const preferred = preferredVisibleTabId()
+
+    if (preferred !== $rightRailActiveTabId.get()) {
+      selectRightRailTab(preferred)
+    }
+  }
 
   // And the reverse: clicking a preview TAB activates its pane in the TREE
   // only, so the store's selection must follow or `$previewTarget` (⌘L quote
@@ -226,6 +368,18 @@ export function watchPreviewTiles(): void {
   const follow = () => {
     const tree = $layoutTree.get()
     const groupId = $activeTreeGroup.get()
+
+    // Do not copy this zone over an explicit open that lives in a different
+    // group. A focus change after that open lifts the guard.
+    if (
+      explicitOpenBlocksZone(
+        groupId,
+        $previewTabs.get().map(tab => tab.id)
+      )
+    ) {
+      return
+    }
+
     const active = groupId && tree ? findGroup(tree, groupId)?.active : undefined
 
     if (!active?.startsWith(`${PREVIEW_TILE_PREFIX}:`)) {
@@ -243,12 +397,36 @@ export function watchPreviewTiles(): void {
   $activeTreeGroup.listen(follow)
 }
 
+/** Hidden sessions' live pages kept mounted at once. WHY a cap: every kept
+ *  Browser is a whole renderer process (plus its page's memory) that keeps
+ *  running while its session is off screen. Eight covers flipping between
+ *  the handful of chats a user is actually working in; past that the
+ *  longest-hidden one is unmounted and reloads from its saved address when
+ *  its session returns (the tab itself is never closed). */
+const HIDDEN_LIVE_PREVIEW_LIMIT = 8
+
+/** A page (live Browser guest or rendered HTML) whose body must survive
+ *  being out of view; a text peek is cheap to re-render. */
+function keepsLiveBody(tabId: string): boolean {
+  const target = targetFor(tabId)
+
+  return target?.kind === 'url' || target?.previewKind === 'html'
+}
+
+/** A tab whose session left the screen keeps its live body when it is a page
+ *  still open in this profile's rail (`targetFor` reads it) and not popped
+ *  out (the pop-out window owns that guest). */
+const retainHiddenPreview = (tabId: string) => keepsLiveBody(tabId) && !$poppedBrowserTabIds.get().has(tabId)
+
 const watchPreviewTileMirror = paneMirror<{ id: string }>({
-  source: $dockedPreviewTabs,
-  // Unscoped on purpose. `$previewTabs` is one global Browser/file surface —
-  // clicking a link in a bot chat must open the same pane Sessions already
-  // shows. Scoping this to `sessions` filtered the pane out of Bot Mode, so
-  // `openPreview` ran and the click looked like a no-op.
+  // Only the FOCUSED session's tabs (plus pins) are in the tree — switching
+  // sessions swaps the drawer without closing any tab. A hidden session's
+  // live page leaves the tree but stays mounted (hidden, inert) so returning
+  // to that session shows the same guest, not a reload; a popped-out
+  // Browser's pane leaves the docked tree for good.
+  source: $dockedVisiblePreviewTabs,
+  retain: retainHiddenPreview,
+  retainLimit: HIDDEN_LIVE_PREVIEW_LIMIT,
   key: tab => tab.id,
   prefix: PREVIEW_TILE_PREFIX,
   // The FIRST preview still opens its own zone docked beside main (identical
@@ -259,22 +437,53 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
   dir: tab => (existingPreviewAnchor(tab.id) ? 'center' : 'right'),
   anchor: tab => existingPreviewAnchor(tab.id),
   minWidth: '22rem',
+  // The redesign's tool panel shares one width across its tools (redesign/developer-tool-panel.ts).
+  width: () => ($portalShell.get() ? DEVELOPER_TOOL_PANEL_WIDTH : undefined),
+  // Below wide the redesign shows a side tool as a sheet over the full-width
+  // chat (NarrowOverlays), never as a docked column: a preview that stayed in
+  // the grid squeezed the chat to a 60px sliver at 900px. Classic keeps its
+  // panes docked (a preview is `placement: main` there), so the flag is
+  // portal-only.
+  collapsible: () => ($portalShell.get() ? true : undefined),
+  also: [$portalShell],
   title: previewTitle,
   tabLead: tabId => <PreviewTabLead tabId={tabId} />,
   tabTitle: tabId => (targetFor(tabId)?.kind === 'url' ? <BrowserTabLabel tabId={tabId} /> : undefined),
-  // A Browser is a vessel, so there can be more of it — a file peek is one of
-  // a kind and leaves the strip's "+" to whatever else the zone holds.
-  newTab: tabId => (targetFor(tabId)?.kind === 'url' ? newBrowserTab : undefined),
-  tabMenuPrefix: browserTabMenuPrefix,
-  lifecycleKeepAlive: tabId => {
+  tabTitleText: tabId => {
     const target = targetFor(tabId)
 
-    return target?.kind === 'url' || target?.previewKind === 'html'
+    if (!target) {
+      return 'Preview'
+    }
+
+    return target.kind === 'url' ? browserTabLabel(target, $browserPages.get()[tabId]) : previewTitle(tabId)
   },
-  render: tabId => <PreviewTilePane tabId={tabId} />,
+  // A file peek is one of a kind, but the preview zone's "+" is always a new
+  // Browser: leaving it to "whatever else the zone holds" left a zone of only
+  // file tabs with no "+" at all (#148954).
+  newTab: () => newBrowserTab,
+  // Pin/unpin rides the zone tab menu for every preview tab: pinned tabs are
+  // the explicit cross-session workspace, everything else belongs to the
+  // session that opened it (#73890).
+  tabMenuPrefix: previewTabMenuPrefix,
+  lifecycleKeepAlive: keepsLiveBody,
+  // The body's own Close (an error state's way out) is the tab's ✕, verbatim.
+  render: tabId => <PreviewTilePane onClose={() => closeTabPane(previewPaneId(tabId))} tabId={tabId} />,
   close: tabId => {
+    const paneId = previewPaneId(tabId)
+    const wasInPanel = inDeveloperToolPanel(paneId)
+    const lastDocked = $dockedVisiblePreviewTabs.get().length <= 1
+
     forgetBrowserPage(tabId)
     forgetPreviewConsole(tabId)
     closeRightRailTab(tabId)
+
+    // A page opened into the side panel must leave a usable panel behind:
+    // closing its last page fronts the pinned Overview rather than an empty
+    // strip (a visible sibling tool stays put).
+    if (wasInPanel && lastDocked && !$developerToolShown.get()) {
+      openOverviewPane()
+      revealTreePane(OVERVIEW_PANE_ID)
+    }
   }
 })

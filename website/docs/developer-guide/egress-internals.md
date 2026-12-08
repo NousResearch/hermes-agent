@@ -13,7 +13,10 @@ The threat model and high-level design are summarised on the user page; this pag
 ## Module layout
 
 ```text
-agent/proxy_sources/iron_proxy.py     Core: binary install, CA gen, config build,
+pm/security_packages.py              Pinned binary acquisition and publication
+                                       through PM. Release provenance staging.
+
+agent/proxy_sources/iron_proxy.py     Core: binary lookup, GPG checks, CA gen, config build,
                                        subprocess lifecycle, mappings I/O, PID/nonce
                                        defense.  Pure-function surface where possible.
 
@@ -35,7 +38,7 @@ hermes_cli/config.py: proxy schema    The `proxy:` block in DEFAULT_CONFIG.
                                        proxy_cli.cmd_setup, and document it
                                        in the user-guide page.
 
-tools/environments/docker.py
+terminal_backends/docker.py
   _egress_proxy_args_for_docker()     Builds the volume_args / env_overrides /
                                        host_args triple that the Docker backend
                                        injects when `proxy.enabled: true`.
@@ -67,15 +70,14 @@ tests/agent/test_iron_proxy_e2e.py          Live E2E (gated on HERMES_RUN_E2E=1)
 ```text
 hermes egress install
   -> agent.proxy_sources.iron_proxy.install_iron_proxy(force=...)
-       Downloads pinned tarball + checksums.txt from GitHub Releases.
-       SHA-256 verification before extraction.
-       tarfile.extract(..., filter="data") on Python 3.12+ (PEP 706);
-         falls back to plain extract on older Python with member-name
-         sanitisation via _pick_tar_member.
-       Stage into ~/.hermes/bin/.iron-proxy_XXXX, chmod 755, os.replace
-         to ~/.hermes/bin/iron-proxy (atomic).
-       _VERSION_CACHE.pop(target) so a forced reinstall re-probes
-         --version on next call.
+       pm.ensure("iron-proxy", explicit=True) installs or repairs the entry.
+       PM checks archive and provenance hashes against pm/lock.json.
+       Package staging checks that release checksums cover the pinned archive,
+         then calls the GPG checker. Missing GPG permits hash-only installation.
+         An explicit signature rejection aborts installation.
+       PM publishes the entry and records its identity and digest in facts.
+       pm.installed_package("iron-proxy").binary returns the selected path.
+       _VERSION_CACHE.pop(target) makes the next status call probe --version.
 
 hermes egress setup [--from-bitwarden | --no-bitwarden] [--rotate-tokens]
   -> proxy_cli.cmd_setup
@@ -312,8 +314,8 @@ The CLI uses argparse, so `--help` is a good first probe for "did my new flag re
 
 ## See also
 
-- User-facing setup + troubleshooting: [Egress proxy](https://hermes-agent.nousresearch.com/docs/user-guide/egress/iron-proxy)
-- Docker backend internals: [Docker](https://hermes-agent.nousresearch.com/docs/user-guide/docker)
-- Bitwarden Secrets Manager integration: [`hermes secrets bitwarden`](https://hermes-agent.nousresearch.com/docs/user-guide/secrets/bitwarden)
-- CLI command reference: [`hermes egress`](https://hermes-agent.nousresearch.com/docs/reference/cli-commands#hermes-egress)
-- Sandbox-injected environment variables: [Egress proxy (sandbox-injected)](https://hermes-agent.nousresearch.com/docs/reference/environment-variables#egress-proxy-sandbox-injected)
+- User-facing setup + troubleshooting: [Egress proxy](https://hermesagent.com/docs/user-guide/egress/iron-proxy)
+- Docker backend internals: [Docker](https://hermesagent.com/docs/user-guide/docker)
+- Bitwarden Secrets Manager integration: [`hermes secrets bitwarden`](https://hermesagent.com/docs/user-guide/secrets/bitwarden)
+- CLI command reference: [`hermes egress`](https://hermesagent.com/docs/reference/cli-commands#hermes-egress)
+- Sandbox-injected environment variables: [Egress proxy (sandbox-injected)](https://hermesagent.com/docs/reference/environment-variables#egress-proxy-sandbox-injected)

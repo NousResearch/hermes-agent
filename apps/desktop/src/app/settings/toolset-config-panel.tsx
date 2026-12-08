@@ -36,6 +36,7 @@ import type {
 import { EnvVarActionsMenu, EnvVarActionsTrigger, EnvVarContextMenu } from './env-var-actions-menu'
 import { prettyName } from './helpers'
 import { Pill } from './primitives'
+import { type SettingsOwner, useSettingsOwner } from './profile-scope'
 import { VoiceProviderFields } from './voice-provider-fields'
 
 interface ToolsetConfigPanelProps {
@@ -63,10 +64,28 @@ const MODEL_CATALOG_TOOLSETS = new Set(['image_gen', 'video_gen'])
  */
 function useOptionalNavigate(): null | ReturnType<typeof useNavigate> {
   try {
+    // oxlint-disable-next-line react-hooks/rules-of-hooks
     return useNavigate()
   } catch {
     return null
   }
+}
+
+/** Settings → API Keys for the key's owner. A pinned agent page carries its agent and machine, so the
+ *  link lands on that agent's keys instead of the window's active agent's. */
+function apiKeysTarget(key: string, owner: SettingsOwner | undefined): string {
+  const query = new URLSearchParams({ tab: 'keys', key })
+
+  if (owner) {
+    query.set('agentProfile', owner.profile)
+    query.set('panel', 'settings')
+
+    if (owner.connectionId) {
+      query.set('connection', owner.connectionId)
+    }
+  }
+
+  return `${SETTINGS_ROUTE}?${query}`
 }
 
 function providerConfigured(provider: ToolProvider, envState: Record<string, boolean>): boolean {
@@ -99,6 +118,21 @@ function providerStatus(provider: ToolProvider, envState: Record<string, boolean
   return providerConfigured(provider, envState) ? 'ready' : 'needs_keys'
 }
 
+/**
+ * Whether a web provider row serves a capability right now. The managed
+ * "Nous Subscription" row and the BYOK Firecrawl rows resolve to the same
+ * backend name, so the server's `*_via_nous` flag decides which one is lit.
+ */
+function capabilityServedBy(provider: ToolProvider, backend: null | string | undefined, viaNous?: boolean): boolean {
+  if (provider.managed_nous_feature) {
+    return Boolean(viaNous)
+  }
+
+  // Rows sharing a backend name (cloud vs self-hosted Firecrawl) are told apart by the server's
+  // is_active, which knows which one's credential is set.
+  return Boolean(provider.web_backend && backend === provider.web_backend && !viaNous && provider.is_active)
+}
+
 interface EnvVarFieldProps {
   envVar: ToolEnvVar
   isSet: boolean
@@ -111,6 +145,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
   const { t } = useI18n()
   const copy = t.settings.toolsets
   const navigate = useOptionalNavigate()
+  const owner = useSettingsOwner()
   const [editing, setEditing] = useState(false)
   const [value, setValue] = useState('')
   const [revealed, setRevealed] = useState<string | null>(null)
@@ -120,7 +155,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
   // deep-link param keys-settings consumes to scroll + flash this key's card.
   // No-op when there is no router (embedded outside Settings, e.g. a plugin
   // dialog): the "Manage keys" affordance simply doesn't navigate there.
-  const openInKeys = () => navigate?.(`${SETTINGS_ROUTE}?tab=keys&key=${encodeURIComponent(envVar.key)}`)
+  const openInKeys = () => navigate?.(apiKeysTarget(envVar.key, owner))
 
   async function handleSave() {
     if (!value) {
@@ -243,7 +278,7 @@ function EnvVarField({ envVar, isSet, onSaved, onCleared, profile }: EnvVarField
 
 interface PostSetupRunnerProps {
   toolset: string
-  /** The provider's post_setup hook key (e.g. "camofox", "ddgs"). */
+  /** The provider's post_setup hook key (e.g. "lightpanda", "ddgs"). */
   postSetupKey: string
   /** True when the server reports the install side-effect already satisfied
    *  (provider status === 'ready') — renders the resting "Installed" state
@@ -274,7 +309,7 @@ function PostSetupRunner({ toolset, postSetupKey, installed = false, onComplete,
   // Guard against overlapping polls / state updates after unmount.
   const activeRef = useRef(false)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     return () => {
       activeRef.current = false
@@ -540,7 +575,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // Guard the Nous Portal sign-in poll loop against unmount/state updates.
   const mountedRef = useRef(true)
 
-  // eslint-disable-next-line no-restricted-syntax -- mount flag guarding an async poll loop, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mount flag guarding an async poll loop, not an atom mirror
   useEffect(() => {
     mountedRef.current = true
 
@@ -582,7 +617,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
   // first fully-configured provider, else the first provider. Without this the
   // panel highlighted the first keyless provider (e.g. Nous Portal) even when
   // the user had already selected another (e.g. DuckDuckGo).
-  // eslint-disable-next-line no-restricted-syntax -- one-shot provider-choice claim flag, not an atom mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- one-shot provider-choice claim flag, not an atom mirror
   useEffect(() => {
     if (providerChoiceClaimedRef.current || expandedProvider || providers.length === 0) {
       return
@@ -725,19 +760,24 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     setSelecting(provider.name)
 
     try {
-      await selectToolsetProvider(toolset, provider.name, capability, profile)
-      // Mirror the backend write locally so the Search:/Extract: badges track
-      // the new per-capability backend without a refetch.
-      setCfg(current =>
-        current
-          ? {
-              ...current,
-              ...(capability === 'search'
-                ? { active_search_backend: provider.web_backend ?? provider.name }
-                : { active_extract_backend: provider.web_backend ?? provider.name })
-            }
-          : current
-      )
+      const result = await selectToolsetProvider(toolset, provider.name, capability, profile)
+
+      if (result.needs_nous_auth) {
+        notify({
+          kind: 'warning',
+          title: copy.nousAuthNeededTitle,
+          message: copy.nousAuthNeededMessage(provider.name),
+          action: { label: copy.nousAuthSignIn, onClick: () => void signInToNousPortal() }
+        })
+        await refresh()
+
+        return
+      }
+
+      // Refetch rather than mirror: whether the capability now rides the Nous
+      // Tool Gateway or the user's own key is resolved server-side (the
+      // managed and BYOK Firecrawl rows share one web_backend).
+      await refresh()
       notify({
         kind: 'success',
         title: copy.selectedTitle,
@@ -774,6 +814,9 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
     return <p className="px-1 py-3 text-xs text-muted-foreground">{copy.noProviders}</p>
   }
 
+  // The gateway route is labelled with the managed row's own (server-provided) name.
+  const managedRowName = providers.find(p => p.managed_nous_feature)?.name
+
   return (
     <div className="grid gap-2">
       {toolset === 'web' && cfg.active_search_backend !== undefined && (
@@ -781,8 +824,16 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
         // (web.search_backend / web.extract_backend) — show which backend
         // each capability resolves to right now.
         <div className="flex flex-wrap items-center gap-2 px-1">
-          <Pill>{copy.webSearchActive(cfg.active_search_backend || copy.webCapabilityUnset)}</Pill>
-          <Pill>{copy.webExtractActive(cfg.active_extract_backend || copy.webCapabilityUnset)}</Pill>
+          <Pill>
+            {copy.webSearchActive(
+              (cfg.search_via_nous && managedRowName) || cfg.active_search_backend || copy.webCapabilityUnset
+            )}
+          </Pill>
+          <Pill>
+            {copy.webExtractActive(
+              (cfg.extract_via_nous && managedRowName) || cfg.active_extract_backend || copy.webCapabilityUnset
+            )}
+          </Pill>
         </div>
       )}
       {providers.map(provider => {
@@ -790,8 +841,8 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
         const isBackendActive = provider.is_active || cfg?.active_provider === provider.name
         const status = providerStatus(provider, envState)
         const webCaps = toolset === 'web' ? (provider.capabilities ?? []) : []
-        const isSearchBackend = Boolean(provider.web_backend && cfg.active_search_backend === provider.web_backend)
-        const isExtractBackend = Boolean(provider.web_backend && cfg.active_extract_backend === provider.web_backend)
+        const isSearchBackend = capabilityServedBy(provider, cfg.active_search_backend, cfg.search_via_nous)
+        const isExtractBackend = capabilityServedBy(provider, cfg.active_extract_backend, cfg.extract_via_nous)
 
         return (
           <div className="overflow-hidden rounded-xl bg-background/60" key={provider.name}>
@@ -882,7 +933,7 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange, profile }: Too
                     )}
                   </div>
                 )}
-                {provider.requires_nous_auth && (
+                {provider.requires_nous_auth && status === 'needs_auth' && (
                   <p className="text-[0.72rem] text-muted-foreground">{copy.nousIncluded}</p>
                 )}
                 {provider.env_vars.length === 0 ? (

@@ -356,6 +356,44 @@ def test_posix_path_identity_remains_case_sensitive():
     ]
 
 
+def test_unicode_normalization_forms_share_one_project_identity():
+    # The same on-disk folder can reach the tree as different byte strings:
+    # macOS file pickers emit NFD ("a" + U+030A) while typed paths and
+    # os.getcwd() are usually NFC (U+00E5). Identity comparison must treat
+    # them as one path or the project renders empty (#65014).
+    import unicodedata
+
+    nfc = unicodedata.normalize("NFC", "/projects/sv/bist\u00e5nd")
+    nfd = unicodedata.normalize("NFD", nfc)
+    assert nfc != nfd  # premise: distinct byte strings for the same folder
+
+    explicit = _project("p_bistand", "Bist\u00e5nd", [nfc])
+    session = _session(nfd)
+
+    tree = pt.build_tree([explicit], [session], [], resolve=lambda _cwd: None, hydrate=True)
+
+    project = next(p for p in tree["projects"] if p["id"] == "p_bistand")
+    assert project["sessionCount"] == 1
+    # No stray auto-project for the NFD spelling of the same folder.
+    assert not any(p.get("isAuto") and "bist" in str(p["id"]) for p in tree["projects"])
+
+
+def test_windows_unicode_normalization_and_case_share_one_identity():
+    import unicodedata
+
+    folder_nfc = unicodedata.normalize("NFC", "D:/Projects/SV/Bist\u00e5nd")
+    cwd_nfd = unicodedata.normalize("NFD", "d:/projects/sv/bist\u00e5nd")
+    assert folder_nfc != cwd_nfd
+
+    explicit = _project("p_sv", "SV", [folder_nfc])
+    session = _session(cwd_nfd)
+
+    tree = pt.build_tree([explicit], [session], [], resolve=lambda _cwd: None, hydrate=True)
+
+    project = next(p for p in tree["projects"] if p["id"] == "p_sv")
+    assert project["sessionCount"] == 1
+
+
 def test_explicit_project_claims_sessions_and_beats_auto():
     project = _project("p_app", "App", ["/www/app"])
     resolve = _resolver(
@@ -528,6 +566,31 @@ def test_existing_non_git_workspace_still_becomes_a_project():
     assert [p["id"] for p in tree["projects"]] == ["/www/notes"]
 
 
+def test_git_lanes_are_flagged_is_git():
+    # Every placement backed by a git probe (or a persisted repo root, when no
+    # probe ran) marks its lane isGit, so the renderer can offer branch
+    # switching only where `git switch` can actually run.
+    probed = pt.build_tree(
+        [], [_session("/repo", branch="main")], [], _resolver({"/repo": ("/repo", "/repo")}), hydrate=True)
+    persisted = pt.build_tree(
+        [], [_session("/repo", branch="main", repo_root="/repo")], [], None, hydrate=True)
+
+    for tree in (probed, persisted):
+        lane = tree["projects"][0]["repos"][0]["groups"][0]
+        assert lane["isMain"] and lane["isGit"]
+
+
+def test_non_git_heuristic_lane_is_flagged_not_git():
+    # The path-only heuristic lane for a plain folder keeps the project and the
+    # lane (pinned above), but carries isGit=False so the renderer never runs
+    # `git switch <folder-name>` and dies with "not a git repository" (#61362).
+    tree = pt.build_tree([], [_session("/www/notes")], [], lambda _cwd: None, hydrate=True)
+
+    lane = tree["projects"][0]["repos"][0]["groups"][0]
+    assert lane["isMain"] and lane["id"] == "/www/notes::branch::main"
+    assert lane["isGit"] is False
+
+
 def test_stale_persisted_repo_root_does_not_become_a_project():
     # A session carrying a git_repo_root whose repo has since been deleted must
     # not resurrect it as a project on the strength of the persisted value alone.
@@ -556,7 +619,6 @@ def test_sibling_probe_is_bounded():
 
     def resolve(cwd):
         probed.append(cwd)
-        return None
 
     assert pt._probe_sibling_worktree("/a-b-c/d-e-f/g-h-i/j-k-l", resolve) == ""
     assert len(probed) <= pt._MAX_SIBLING_PROBES
@@ -659,3 +721,157 @@ def test_equivalent_windows_spellings_derive_one_lane_key():
     b = pt._place_by_heuristic("C:\\work\\notes\\")
     assert a is not None and b is not None
     assert pt._lane_key(a["lane_key"]) == pt._lane_key(b["lane_key"])
+
+
+def test_cwdless_session_with_repo_root_stays_in_its_explicit_project():
+    """A row with an empty cwd but a persisted git_repo_root belongs to the project owning
+    that root, not Home (#77591). Home keeps only rows with neither anchor, matching the
+    renderer's ``isDetachedSession``."""
+    project = _project("p_app", "App", ["/www/app"])
+    owned = _session(None, repo_root="/www/app", branch="main")
+    detached = _session(None)
+
+    tree = pt.build_tree([project], [owned, detached], [], resolve=lambda _cwd: None, hydrate=True)
+
+    explicit = next(p for p in tree["projects"] if p["id"] == "p_app")
+    assert owned["id"] in explicit["sessionIds"]
+    assert owned["id"] in [s["id"] for s in _sessions_of(explicit)]
+    assert _home_session_ids(tree) == [detached["id"]]
+
+
+def test_explicit_project_id_owns_pathless_sessions_and_beats_folder_inference():
+    """Explicit ``sessions.project_id`` claims pathless sessions (cwd=None) and overrides folder matching."""
+    bundles = _project("p_bundles", "Bundles", [])
+    repo_proj = _project("p_repo", "Repo", ["/www/repo"])
+    resolve = _resolver({"/www/repo": ("/www/repo", "/www/repo")})
+
+    pathless_chat = {**_session(None), "project_id": "p_bundles"}
+    reassigned_repo_chat = {**_session("/www/repo", branch="main"), "project_id": "p_bundles"}
+    inferred_repo_chat = {**_session("/www/repo", branch="main"), "project_id": None}
+
+    tree = pt.build_tree(
+        [bundles, repo_proj],
+        [pathless_chat, reassigned_repo_chat, inferred_repo_chat],
+        [],
+        resolve,
+        hydrate=True,
+    )
+
+    bundles_node = next(p for p in tree["projects"] if p["id"] == "p_bundles")
+    repo_node = next(p for p in tree["projects"] if p["id"] == "p_repo")
+    assert set(bundles_node["sessionIds"]) == {pathless_chat["id"], reassigned_repo_chat["id"]}
+    # Pathless sessions must survive hydration in _build_repos(include_unplaced=True).
+    assert set(s["id"] for s in _sessions_of(bundles_node)) == {pathless_chat["id"], reassigned_repo_chat["id"]}
+    assert bundles_node["sessionCount"] == 2
+    assert repo_node["sessionIds"] == [inferred_repo_chat["id"]]
+    assert _home_session_ids(tree) == []
+
+
+def test_detached_project_id_bypasses_folder_and_auto_buckets():
+    """Explicit ``project_id == ""`` pins the session loose in Home, bypassing both _FolderIndex and _auto_buckets."""
+    repo_proj = _project("p_repo", "Repo", ["/www/repo"])
+    resolve = _resolver({
+        "/www/repo": ("/www/repo", "/www/repo"),
+        "/www/other": ("/www/other", "/www/other"),
+    })
+
+    detached_explicit = {**_session("/www/repo", branch="main"), "project_id": ""}
+    detached_auto = {**_session("/www/other", branch="main"), "project_id": ""}
+    normal_auto = {**_session("/www/other", branch="main"), "project_id": None}
+
+    tree = pt.build_tree([repo_proj], [detached_explicit, detached_auto, normal_auto], [], resolve, hydrate=True)
+
+    repo_node = next(p for p in tree["projects"] if p["id"] == "p_repo")
+    auto_node = next(p for p in tree["projects"] if p["id"] == "/www/other" and p["isAuto"])
+    assert repo_node["sessionIds"] == []
+    assert auto_node["sessionIds"] == [normal_auto["id"]]
+    assert set(_home_session_ids(tree)) == {detached_explicit["id"], detached_auto["id"]}
+
+
+def test_archived_unarchived_and_deleted_project_id_fallback():
+    """An explicit ``project_id`` pointing to an archived or deleted project falls back to active folder
+    inference (then auto, then Home), and unarchiving restores explicit ownership seamlessly."""
+    bundles = _project("p_bundles", "Bundles", [])
+    repo_proj = _project("p_repo", "Repo", ["/www/repo"])
+    resolve = _resolver({"/www/repo": ("/www/repo", "/www/repo")})
+
+    repo_filed_in_bundles = {**_session("/www/repo", branch="main"), "project_id": "p_bundles"}
+    cwdless_filed_in_bundles = {**_session(None), "project_id": "p_bundles"}
+    sessions = [repo_filed_in_bundles, cwdless_filed_in_bundles]
+
+    # 1. Active: both belong to Bundles.
+    tree_active = pt.build_tree([bundles, repo_proj], sessions, [], resolve, hydrate=True)
+    assert set(next(p for p in tree_active["projects"] if p["id"] == "p_bundles")["sessionIds"]) == {
+        repo_filed_in_bundles["id"],
+        cwdless_filed_in_bundles["id"],
+    }
+
+    # 2. Archived: repo session falls back to active Repo folder; cwdless session falls back to Home.
+    bundles_archived = {**bundles, "archived": True}
+    tree_archived = pt.build_tree([bundles_archived, repo_proj], sessions, [], resolve, hydrate=True)
+    assert not any(p["id"] == "p_bundles" for p in tree_archived["projects"])
+    assert next(p for p in tree_archived["projects"] if p["id"] == "p_repo")["sessionIds"] == [
+        repo_filed_in_bundles["id"]
+    ]
+    assert _home_session_ids(tree_archived) == [cwdless_filed_in_bundles["id"]]
+
+    # 3. Unarchived: explicit project_id was retained, so both return to Bundles automatically.
+    tree_restored = pt.build_tree([bundles, repo_proj], sessions, [], resolve, hydrate=True)
+    assert set(next(p for p in tree_restored["projects"] if p["id"] == "p_bundles")["sessionIds"]) == {
+        repo_filed_in_bundles["id"],
+        cwdless_filed_in_bundles["id"],
+    }
+
+    # 4. Deleted (absent from projects list): same fallback as archived.
+    tree_deleted = pt.build_tree([repo_proj], sessions, [], resolve, hydrate=True)
+    assert next(p for p in tree_deleted["projects"] if p["id"] == "p_repo")["sessionIds"] == [
+        repo_filed_in_bundles["id"]
+    ]
+    assert _home_session_ids(tree_deleted) == [cwdless_filed_in_bundles["id"]]
+
+
+def _placement_mix():
+    resolve = _resolver({
+        "/www/app": ("/www/app", "/www/app"),
+        "/www/app-feature": ("/www/app", "/www/app-feature"),
+        "/repo/.worktrees/t_aaaaaaaa": ("/repo", "/repo/.worktrees/t_aaaaaaaa"),
+    })
+    project = _project("p_app", "App", ["/www/app"])
+    # One unresolvable cwd, two persisted roots in the same project: the root decides the repo.
+    multi = _project("p_multi", "Multi", ["/x/one", "/x/two"])
+    sessions = []
+    for i in range(3):
+        sessions += [
+            _session("/www/app", branch="main", last_active=1000 + i),
+            _session("/www/app", branch="dev", last_active=1100 + i),
+            _session("/www/app-feature", branch="feature", last_active=1200 + i),
+            _session("/www/app-old-sub/deep", last_active=1300 + i),  # a deleted worktree's subdir
+            _session("/home/me/notes-v2", last_active=1400 + i),  # live non-git folder
+            _session("/repo/.worktrees/t_aaaaaaaa", last_active=1500 + i),
+            _session(None, repo_root="/www/app", branch="main", last_active=1600 + i),
+            _session(None, last_active=1700 + i),
+            _session("/gone/ws", repo_root="/x/one", branch="main", last_active=1800 + i),
+            _session("/gone/ws", repo_root="/x/two", branch="main", last_active=1900 + i),
+        ]
+    return [project, multi], sessions, resolve
+
+
+def test_placement_memo_keeps_the_tree_identical(monkeypatch):
+    projects, sessions, resolve = _placement_mix()
+    for hydrate in (False, True):
+        memoized = pt.build_tree(projects, sessions, [], resolve, hydrate=hydrate)
+        with monkeypatch.context() as m:
+            m.setattr(pt, "_placement_memo", lambda r: lambda session: pt._place_session(session, r))
+            per_row = pt.build_tree(projects, sessions, [], resolve, hydrate=hydrate)
+        assert memoized == per_row
+
+
+def test_rows_sharing_a_placement_key_are_placed_once_per_pass(monkeypatch):
+    projects, sessions, resolve = _placement_mix()
+    probes = []
+    real = pt._probe_sibling_worktree
+    monkeypatch.setattr(pt, "_probe_sibling_worktree", lambda cwd, r: probes.append(cwd) or real(cwd, r))
+    pt.build_tree(projects, sessions, [], resolve, hydrate=True)
+    # Three rows per unresolvable cwd; the auto-bucket pass and that bucket's lane pass each
+    # walk it once, instead of once per row.
+    assert sorted(probes) == ["/home/me/notes-v2"] * 2 + ["/www/app-old-sub/deep"] * 2

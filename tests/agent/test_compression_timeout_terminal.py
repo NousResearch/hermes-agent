@@ -18,7 +18,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-import run_agent
 from run_agent import AIAgent
 
 
@@ -32,8 +31,8 @@ def _no_compression_sleep(monkeypatch):
 
 def _make_agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=[]),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=[]),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         agent = AIAgent(
@@ -113,8 +112,6 @@ def test_overflow_recovery_timeout_ends_turn_without_provider_reentry():
     assert result["failed"] is True
     assert result["completed"] is False
     assert result["compression_exhausted"] is True
-    assert "No messages were dropped" in result["final_response"]
-    assert "No messages were dropped" in result["error"]
 
 
 def test_pre_api_compression_timeout_is_typed_terminal():

@@ -7,9 +7,12 @@ export interface FindInPageState {
   query: string
   matchOrdinal: number
   matchCount: number
+  /** Bumped when openFindBar() is called while the bar is already visible, so
+   *  FindBar can refocus without treating the chord as a fresh open. */
+  focusRequest: number
 }
 
-const EMPTY: FindInPageState = { active: false, query: '', matchOrdinal: 0, matchCount: 0 }
+const EMPTY: FindInPageState = { active: false, query: '', matchOrdinal: 0, matchCount: 0, focusRequest: 0 }
 
 export const $findInPage = atom<FindInPageState>({ ...EMPTY })
 
@@ -25,6 +28,17 @@ export const $findInPage = atom<FindInPageState>({ ...EMPTY })
  * "current view" predicate (#81726).
  */
 export function openFindBar(): void {
+  const prev = $findInPage.get()
+
+  if (prev.active) {
+    // Already visible: keep the typed query and the captured scope. A fresh
+    // EMPTY write would clear the query, and captureFindScope() would tear
+    // down the highlight observer.
+    $findInPage.set({ ...prev, focusRequest: prev.focusRequest + 1 })
+
+    return
+  }
+
   $findInPage.set({ ...EMPTY, active: true })
   captureFindScope()
 }
@@ -176,51 +190,4 @@ export function resetFindInPageListenerForTest(): void {
   detachListener?.()
   detachListener = undefined
   listenerRefs = 0
-}
-
-// Same refcount pattern as `initFindInPageListener`, but for the
-// "main-process Ctrl/Cmd+F forwarded to renderer" channel. On Pop!_OS /
-// GNOME-based Linux distros the GTK compositor grabs Ctrl+F before the
-// renderer's keydown listener can fire — the main process intercepts the
-// chord via `before-input-event` and emits this IPC, so the renderer can
-// still open the FindBar (#81727).
-let openFindBarRefs = 0
-let detachOpenFindBar: (() => void) | undefined
-
-export function initOpenFindBarListener(): () => void {
-  openFindBarRefs += 1
-
-  if (openFindBarRefs === 1) {
-    detachOpenFindBar = window.hermesDesktop?.onOpenFindBarRequested?.(() => {
-      openFindBar()
-    })
-  }
-
-  let released = false
-
-  return () => {
-    if (released) {
-      return
-    }
-
-    released = true
-    openFindBarRefs -= 1
-
-    if (openFindBarRefs === 0) {
-      detachOpenFindBar?.()
-      detachOpenFindBar = undefined
-    }
-  }
-}
-
-/** Test seam: number of live "open find bar" subscriptions. */
-export function openFindBarListenerCount(): number {
-  return openFindBarRefs
-}
-
-/** Test seam: detach the open-find-bar bridge listener and zero the refcount. */
-export function resetOpenFindBarListenerForTest(): void {
-  detachOpenFindBar?.()
-  detachOpenFindBar = undefined
-  openFindBarRefs = 0
 }

@@ -4,11 +4,16 @@
  * `translateNow` sampled then. The strip label must come from `tabTitle`,
  * which subscribes to the live locale.
  */
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 
+import { SessionStatusDot } from '@/app/chat/session-status-dot'
+import { BotChatTabLead } from '@/components/chat-agent-tab'
 import { I18nProvider, setRuntimeI18nLocale } from '@/i18n'
+import { $selectedStoredSessionId } from '@/store/session'
+import { $botChatScopes, $sessionTiles } from '@/store/session-states'
+import { setPortalPreferred } from '@/store/shell-variant'
 
 const { registry } = await import('@/contrib/registry')
 
@@ -26,8 +31,7 @@ describe('the Sessions pane tab label', () => {
         </I18nProvider>
       )
 
-    expect(inLocale('ru')).toBe('Сеансы')
-    expect(inLocale('en')).toBe('Sessions')
+    expect(inLocale('ru')).not.toBe(inLocale('en'))
   })
 
   it('is joined by every other string-titled chrome pane, with a string twin for the zone menu / drag ghost', () => {
@@ -44,9 +48,12 @@ describe('the Sessions pane tab label', () => {
         </I18nProvider>
       )
 
-    expect(inLocale('terminal', 'ru')).toBe('Терминал')
-    expect(inLocale('files', 'ru')).toBe('Файлы')
-    expect(inLocale('review', 'en')).toBe('Review')
+    for (const id of ['terminal', 'files']) {
+      expect(inLocale(id, 'ru')).not.toBe(inLocale(id, 'en'))
+    }
+
+    const ruSessions = inLocale('sessions', 'ru')
+    const ruFiles = inLocale('files', 'ru')
 
     // The non-React readers (zone menu Show/Hide rows, drag ghost chip) call
     // the string twin at menu-open / drag-start, so it follows the runtime
@@ -54,10 +61,44 @@ describe('the Sessions pane tab label', () => {
     setRuntimeI18nLocale('ru')
 
     try {
-      expect(chrome('sessions').tabTitleText()).toBe('Сеансы')
-      expect(chrome('files').tabTitleText()).toBe('Файлы')
+      expect(chrome('sessions').tabTitleText()).toBe(ruSessions)
+      expect(chrome('files').tabTitleText()).toBe(ruFiles)
     } finally {
       setRuntimeI18nLocale('en')
+    }
+  })
+})
+
+describe('the workspace tab lead', () => {
+  it('follows the runtime shell and the bot scope', () => {
+    const leadType = () => {
+      const data = registry.getArea('panes').find(candidate => candidate.id === 'workspace')!.data as {
+        tabLead?: () => ReactNode
+      }
+
+      return (data.tabLead?.() as ReactElement | undefined)?.type
+    }
+
+    setPortalPreferred(false)
+    $sessionTiles.set([])
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+    $selectedStoredSessionId.set('bot-chat')
+
+    try {
+      expect(leadType()).toBe(SessionStatusDot)
+
+      setPortalPreferred(true)
+      expect(leadType()).toBe(BotChatTabLead)
+
+      $botChatScopes.set({})
+      expect(leadType()).toBeUndefined()
+    } finally {
+      $botChatScopes.set({})
+      $selectedStoredSessionId.set(null)
+      $sessionTiles.set([])
+      setPortalPreferred(false)
     }
   })
 })

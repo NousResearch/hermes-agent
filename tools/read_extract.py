@@ -21,7 +21,7 @@ import threading
 import time
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Iterator, Optional
+from typing import Any, Callable, Generator, Optional
 from xml.etree import ElementTree as ET
 
 __all__ = ["EXTRACTABLE_EXTENSIONS", "ExtractionError", "extract_document_bytes",
@@ -75,9 +75,14 @@ def _anydoc() -> Optional[Any]:
                 and time.monotonic() - _anydoc_failed_at < ANYDOC_RETRY_SECONDS):
             return None
         try:
-            from tools.lazy_deps import ensure as _lazy_ensure
-            _lazy_ensure("tool.doc_extract", prompt=False)  # read_file must never block on a prompt
-            _anydoc_module = importlib.import_module("anydoc")
+            from pm import ensure_import
+
+            # read_file must never block on an install prompt.
+            ensure_import("doc-extract")
+        except Exception:
+            _anydoc_failed_at = time.monotonic()
+            return None
+        try:            _anydoc_module = importlib.import_module("anydoc")
         except Exception:  # install failure, ImportError or a broken native binding
             _anydoc_failed_at = time.monotonic()
             return None
@@ -95,7 +100,7 @@ def _check_size(size: int, limit: int) -> None:
 
 
 @contextlib.contextmanager
-def _temp_copy(data: bytes, suffix: str) -> Iterator[str]:
+def _temp_copy(data: bytes, suffix: str) -> Generator[str, None, None]:
     """Materialize backend bytes in a private host temp file; removed even when parsing fails."""
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as fh:
         fh.write(data)
@@ -139,8 +144,8 @@ def _anydoc_missing_error(path: str) -> str:
     return (
         f"Cannot convert {path!r}: this format needs the optional anydoc "
         "converter, which is not installed (install blocked or first "
-        "attempt failed; retried every 5 minutes). Fix: `pip install "
-        "firecrawl-anydoc` in Hermes's environment, or convert the file "
+        "attempt failed; retried every 5 minutes). Run `hermes pm repair` "
+        "to restore firecrawl-anydoc, or convert the file "
         "yourself via terminal (e.g. libreoffice --headless --convert-to "
         "txt).")
 
@@ -160,11 +165,6 @@ def _hosted_ocr_config() -> tuple:
         if isinstance(section, dict) and section.get("hosted_ocr") is False:
             enabled = False
     return enabled, api_key, None
-
-
-def hosted_ocr_available() -> bool:
-    """Probe for read_file's schema line; a key failing at conversion time surfaces in NEEDS-OCR."""
-    return _hosted_ocr_config()[0]
 
 
 def _needs_ocr_warning(path: str, pages, hosted_error: str = "") -> str:
@@ -198,7 +198,7 @@ def _ocr_scanned_pdf(mod: Any, path: str, exc: BaseException) -> str:
         try:
             extra = {k: v for k, v in (("api_key", api_key), ("api_url", api_url)) if v}
             return mod.to_markdown(path, ocr="hosted", **extra).rstrip("\n") + "\n"
-        except Exception as hosted_exc:  # noqa: BLE001
+        except Exception as hosted_exc:
             hosted_error = f"{type(hosted_exc).__name__}: {hosted_exc}"
     return _needs_ocr_warning(path, pages, hosted_error)  # whole doc is scans: the warning IS it
 
@@ -251,7 +251,7 @@ def _pdf_page_texts(path: str) -> Optional[list[str]]:
         return None
     try:
         proc = subprocess.run(
-            ["pdftotext", path, "-"], capture_output=True, timeout=PDF_PAGE_SCAN_TIMEOUT)
+            ["pdftotext", path, "-"], stdin=subprocess.DEVNULL, capture_output=True, timeout=PDF_PAGE_SCAN_TIMEOUT, check=False)
     except (OSError, subprocess.SubprocessError):
         return None
     out = proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else ""
@@ -346,7 +346,7 @@ def _base64_bytes(payload: str) -> int:
 
 def _clean_stream_text(text: str) -> str:
     """Strip ANSI escapes; keep only the final ``\\r`` frame of each line (tqdm redraws)."""
-    from tools.ansi_strip import strip_ansi
+    from utils.text import strip_ansi
     return "\n".join(([f for f in line.split("\r") if f] or [""])[-1]
                      for line in strip_ansi(text).replace("\r\n", "\n").split("\n"))
 
@@ -408,7 +408,7 @@ _CELL_LABELS = {"markdown": "Markdown", "code": "Code", "raw": "Raw"}
 
 def _extract_notebook(path: str, *, display_path: Optional[str] = None) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
+        with open(path, encoding="utf-8-sig", errors="replace") as fh:
             nb = json.load(fh)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         raise ExtractionError(f"Not a valid notebook: {exc}") from exc
@@ -444,7 +444,7 @@ def _extract_notebook(path: str, *, display_path: Optional[str] = None) -> str:
 
 
 @contextlib.contextmanager
-def _open_zip(path: str, kind: str) -> Iterator[zipfile.ZipFile]:
+def _open_zip(path: str, kind: str) -> Generator[zipfile.ZipFile, None, None]:
     """Open an OOXML package; bad-zip/OS failures (body included) become ExtractionError."""
     try:
         with zipfile.ZipFile(path) as zf:
@@ -456,14 +456,22 @@ def _open_zip(path: str, kind: str) -> Iterator[zipfile.ZipFile]:
 
 def _zip_xml(zf: zipfile.ZipFile, name: str, optional: bool = False) -> Any:
     """Parse a package part; ``optional`` parts yield an empty element when absent or malformed."""
+    # Call-time: read_file imports this module for every file, and a session left running across an update
+    # keeps an environment that may predate the dependency; only the OOXML paths may need it.
+    # health: allow PLC0415 -- call-time so an env predating defusedxml loses only OOXML parsing, not read_file
+    from defusedxml import ElementTree as SafeET
+    # health: allow PLC0415 -- same call-time import as above
+    from defusedxml.common import DefusedXmlException
+
     try:
-        return ET.fromstring(zf.read(name))
-    except (KeyError, ET.ParseError) as exc:
+        return SafeET.fromstring(zf.read(name))
+    except (KeyError, ET.ParseError, DefusedXmlException) as exc:
         if optional:
             return ET.Element("missing")
-        raise ExtractionError(
-            f"Missing {name}" if isinstance(exc, KeyError) else f"Malformed XML in {name}: {exc}"
-        ) from exc
+        if isinstance(exc, KeyError):
+            raise ExtractionError(f"Missing {name}") from exc
+        kind = "Refused XML (entity declarations)" if isinstance(exc, DefusedXmlException) else "Malformed XML"
+        raise ExtractionError(f"{kind} in {name}: {exc}") from exc
 
 
 def _extract_docx(path: str) -> str:
@@ -490,6 +498,9 @@ def _xlsx_string_text(item: ET.Element, s: str) -> str:
 
 
 def _extract_xlsx(path: str) -> str:
+    # health: allow PLC0415 -- call-time, see _zip_xml
+    from defusedxml.common import DefusedXmlException
+
     s, r, pr = f"{{{_NS_S}}}", f"{{{_NS_REL}}}", f"{{{_NS_PKG_REL}}}"
     with _open_zip(path, "XLSX") as zf:
         names = set(zf.namelist())
@@ -504,7 +515,7 @@ def _extract_xlsx(path: str) -> str:
             part = posixpath.normpath(target if target.startswith("xl/") else f"xl/{target}")
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
-            with contextlib.suppress(ET.ParseError):
+            with contextlib.suppress(ET.ParseError, DefusedXmlException):
                 rows = _sheet_rows(zf.read(part), shared)
                 out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──",
                         *(["\t".join(row) for row in rows] or ["(empty)"]), ""]
@@ -519,7 +530,10 @@ def _col_index(ref: str) -> int:
 
 
 def _sheet_rows(xml_bytes: bytes, shared: list[str]) -> list[list[str]]:
-    root = ET.fromstring(xml_bytes)
+    # health: allow PLC0415 -- call-time, see _zip_xml
+    from defusedxml import ElementTree as SafeET
+
+    root = SafeET.fromstring(xml_bytes)
     s = f"{{{_NS_S}}}"
     rows: list[list[str]] = []
     for row in itertools.islice(root.iter(f"{s}row"), _MAX_XLSX_ROWS_PER_SHEET):
@@ -616,12 +630,3 @@ def _sqlite_cell(value: Any) -> str:
 _STDLIB_EXTRACTORS: dict[str, Callable[[str], str]] = {
     ".ipynb": _extract_notebook, ".docx": _extract_docx, ".xlsx": _extract_xlsx,
     ".db": _extract_sqlite, ".sqlite": _extract_sqlite, ".sqlite3": _extract_sqlite}
-
-
-# ---- BEGIN PLUGIN-COMPAT (revert-scheduled; see COMPAT_MANIFEST.md) ----
-# Names external plugins imported from this module before the Sep 2026 decomposition.
-# Internal code MUST NOT use these (scripts/check_compat_pointers.py fails CI if it does).
-# The whole block is removed by reverting the commit that added it.
-
-MAX_XLSX_BYTES = 50 * 1024 * 1024
-# ---- END PLUGIN-COMPAT ----

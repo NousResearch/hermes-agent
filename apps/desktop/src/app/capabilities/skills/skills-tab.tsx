@@ -1,387 +1,475 @@
-import { compactNumber } from '@hermes/shared'
-import { useStore } from '@nanostores/react'
-import { useQuery } from '@tanstack/react-query'
-import { type ReactNode, useCallback, useMemo, useState } from 'react'
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 
 import { ArchiveSkillConfirmDialog } from '@/app/learning/archive-skill-confirm-dialog'
-import { CodeEditor } from '@/components/chat/code-editor'
-import { Badge } from '@/components/ui/badge'
+import { CodeEditor, type CodeEditorApi } from '@/components/chat/code-editor'
 import { Button } from '@/components/ui/button'
-import {
-  editLearningNode,
-  getLearningNode,
-  getOfficialSkills,
-  type ProfileScope,
-  profileScopeKey,
-  setSkillEnabled
-} from '@/hermes'
+import { Loader } from '@/components/ui/loader'
+import { editLearningNode, getLearningNode, type ProfileScope, profileScopeKey, setSkillEnabled } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Loader2 } from '@/lib/icons'
-import { Codecs, persistentAtom } from '@/lib/persisted'
+import { Lock } from '@/lib/icons'
 import { queryClient } from '@/lib/query-client'
 import { invalidateSlashCompletions } from '@/lib/slash-completion-cache'
-import { useStoreSelector } from '@/lib/use-session-slice'
-import { $hubActions, installHubSkill, notifyHubActionFailed, OFFICIAL_SKILLS_KEY } from '@/store/hub-actions'
 import { notify, notifyError } from '@/store/notifications'
-import type { OfficialSkillInfo, SkillInfo } from '@/types/hermes'
+import { $paneHeightOverride, setPaneHeightOverride } from '@/store/panes'
+import { usePortalShell } from '@/store/shell-variant'
+import type { SkillInfo } from '@/types/hermes'
 
-import {
-  CapRow,
-  DetailColumn,
-  DetailPane,
-  ListColumn,
-  ListStrip,
-  ListStripMenu,
-  type ListStripMenuToggle,
-  MasterDetail
-} from '../../master-detail'
-import { prettyName } from '../../settings/helpers'
-import { CapabilityEmpty, SortButton } from '../primitives'
+import { DetailPane, ListStripMenu, type ListStripMenuToggle } from '../../master-detail'
+import { CatalogAlert } from '../catalog/catalog-alert'
+import { CatalogSwitch } from '../catalog/catalog-switch'
+import { SkillCatalog } from '../catalog/skill-catalog'
+import { UpdateSkillsButton } from '../catalog/update-skills-button'
 
-import { OfficialSkillDetail } from './official-skill-detail'
 import { SkillDetail } from './skill-detail'
-import { categoryFor, filteredOfficial, filteredSkills, skillsQueryKey, usageOf } from './skills-data'
-
-// Sort direction for the Skills list — persisted so the tab remembers
-// most/least-used across navigations and restarts.
-const $skillsSortDesc = persistentAtom('hermes.desktop.capabilities.skillsSortDesc', true, Codecs.bool)
-
-// Row subtitle: category, with non-default origins badged.
-function skillSubtitle(skill: SkillInfo): ReactNode {
-  const category = prettyName(categoryFor(skill))
-  const provenance = skill.provenance
-
-  return (
-    <>
-      <span className="truncate">{category}</span>
-      {provenance === 'agent' && (
-        <Badge className="shrink-0 normal-case" variant="default">
-          learned
-        </Badge>
-      )}
-      {provenance === 'hub' && (
-        <Badge className="shrink-0 normal-case" variant="muted">
-          hub
-        </Badge>
-      )}
-    </>
-  )
-}
+import { skillsQueryKey, usageOf } from './skills-data'
 
 interface SkillsTabProps {
   /** The scope's skill list, straight from the shell's query. */
   skills: SkillInfo[]
-  /** The (connection, profile) scope every read and write routes to. */
+  /** Every read and write targets this connection/profile pair. */
   profile: ProfileScope
   query: string
-  /** Page-level refresh: a saved skill edit reloads the same way the refresh
-   *  hotkey does, counts and slash completions included. */
+  onQueryChange?: (value: string) => void
+  installedPending?: boolean
+  installedError?: unknown
   onRefresh: () => void
+  agentControls?: boolean
+  agentLayout?: boolean
+  drilldownActive?: boolean
+  onDrilldownChange?: (active: boolean) => void
 }
 
-/** The Skills tab: installed skills, official optional skills, and learned-skill editing. */
-export function SkillsTab({ onRefresh, profile, query, skills }: SkillsTabProps) {
+/** One management controller for the unified catalog, remounted on scope changes
+ * so an old profile's editor, confirmation or pending write cannot enter another. */
+export function SkillsTab(props: SkillsTabProps) {
+  return <ScopedSkillsTab key={profileScopeKey(props.profile)} {...props} />
+}
+
+function ScopedSkillsTab({
+  onRefresh,
+  profile,
+  query,
+  onQueryChange,
+  skills,
+  installedPending = false,
+  installedError,
+  agentControls = true,
+  agentLayout = false,
+  drilldownActive,
+  onDrilldownChange
+}: SkillsTabProps) {
   const { t } = useI18n()
-  const skillsSortDesc = useStore($skillsSortDesc)
-  const [bulkBusy, setBulkBusy] = useState(false)
-  const [selectedSkill, setSelectedSkill] = useState<string | null>(null)
-  const [selectedOfficial, setSelectedOfficial] = useState<string | null>(null)
-
-  const { data: officialData } = useQuery({
-    queryKey: [...OFFICIAL_SKILLS_KEY, profileScopeKey(profile)],
-    queryFn: () => getOfficialSkills(profile),
-    staleTime: 60_000,
-    retry: false
-  })
-
-  // Learned/local skills are editable + archivable, mirroring the memory
-  // graph (same /api/learning/node endpoints — delete archives, restorable
-  // via `hermes curator restore`).
-  const [skillEditor, setSkillEditor] = useState<null | { content: string; name: string }>(null)
+  // The redesign paints the catalog's frame at once; its add buttons wait for the installed list
+  // (disabled), so a spinner above the feed would only push the page down when it goes.
+  const redesign = usePortalShell()
+  const mounted = useRef(true)
+  const mutationBusy = useRef(false)
+  const editorRequest = useRef(0)
+  const openingName = useRef<string | null>(null)
+  const editorApi = useRef<CodeEditorApi | null>(null)
+  const editorContainer = useRef<HTMLElement | null>(null)
+  const saving = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [editorLoading, setEditorLoading] = useState(false)
+  const [skillEditor, setSkillEditor] = useState<null | { name: string }>(null)
   const [skillDraft, setSkillDraft] = useState('')
   const [skillSaving, setSkillSaving] = useState(false)
   const [archiveTarget, setArchiveTarget] = useState<null | string>(null)
 
-  // Optimistic write-through against the scoped Skills key: toggles/bulk/
-  // archive repaint instantly; the next background refetch reconciles.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- lifecycle guard drops stale async completions; it does not mirror an atom
+  useEffect(() => {
+    mounted.current = true
+
+    return () => {
+      mounted.current = false
+      editorRequest.current += 1
+    }
+  }, [])
+
   const setSkills = useCallback(
     (fn: (cur: SkillInfo[] | undefined) => SkillInfo[] | undefined) =>
       queryClient.setQueryData<SkillInfo[]>(skillsQueryKey(profile), prev => fn(prev) ?? prev),
     [profile]
   )
 
-  const visibleSkills = useMemo(() => filteredSkills(skills, query, skillsSortDesc), [query, skills, skillsSortDesc])
-
-  // Installed-name set stays unfiltered so search cannot make a skill look absent.
-  const installedSkillNames = useMemo(() => new Set(skills.map(s => s.name)), [skills])
-
-  const visibleOfficial = useMemo(() => {
-    const catalog = (officialData?.skills ?? []).filter(
-      skill => !skill.installed && !installedSkillNames.has(skill.name)
-    )
-
-    return filteredOfficial(catalog, query)
-  }, [installedSkillNames, officialData, query])
-
-  const runningInstallKey = useStoreSelector($hubActions, actions =>
-    Object.keys(actions)
-      .filter(key => actions[key]?.running)
-      .sort()
-      .join('|')
-  )
-
-  const runningInstalls = useMemo(() => new Set(runningInstallKey.split('|').filter(Boolean)), [runningInstallKey])
-
-  // Keep a valid selection: fall back to the first visible row when the
-  // current selection is filtered out (or nothing is selected yet).
-  const activeSkill = useMemo(
-    () => visibleSkills.find(s => s.name === selectedSkill) ?? visibleSkills[0] ?? null,
-    [selectedSkill, visibleSkills]
-  )
-
-  const activeOfficial = useMemo(
-    () => visibleOfficial.find(skill => skill.identifier === selectedOfficial) ?? null,
-    [selectedOfficial, visibleOfficial]
-  )
-
-  function handleInstallOfficial(skill: OfficialSkillInfo) {
-    notify({ kind: 'success', title: t.skills.hub.installStarted(skill.name), message: t.skills.hub.actionLog })
-    void installHubSkill(skill.identifier, profile).catch(err =>
-      notifyHubActionFailed(err, t.skills.hub.actionFailed, skill.name, profile)
-    )
-  }
-
-  async function handleToggleSkill(skill: SkillInfo, enabled: boolean) {
-    setSkills(current => current?.map(row => (row.name === skill.name ? { ...row, enabled } : row)) ?? current)
-
-    try {
-      await setSkillEnabled(skill.name, enabled, profile)
-      // A disabled skill loses its `/name` command, so the composer's cached
-      // `/` list has to be dropped along with the row repaint.
-      invalidateSlashCompletions()
-    } catch (err) {
-      setSkills(
-        current => current?.map(row => (row.name === skill.name ? { ...row, enabled: !enabled } : row)) ?? current
-      )
-      notifyError(err, t.skills.failedToUpdate(skill.name))
-    }
-  }
-
-  // Sequential on purpose: each toggle is a config read-modify-write on the
-  // backend; parallel calls would race the disabled-list save.
-  async function bulkApply(targets: SkillInfo[], enabled: boolean) {
-    if (bulkBusy || targets.length === 0) {
+  // The backend saves one disabled-list config value: serialize individual and
+  // bulk changes together, not merely the members of a bulk action.
+  async function applyEnabled(targets: SkillInfo[], enabled: boolean, bulk = false) {
+    if (!agentControls || mutationBusy.current || installedPending || installedError || targets.length === 0) {
       return
     }
 
-    setBulkBusy(true)
-
+    mutationBusy.current = true
+    setBusy(true)
     let done = 0
 
     try {
+      await queryClient.cancelQueries({ queryKey: skillsQueryKey(profile), exact: true })
+
       for (const row of targets) {
-        await setSkillEnabled(row.name, enabled, profile)
-        setSkills(cur => cur?.map(r => (r.name === row.name ? { ...r, enabled } : r)) ?? cur)
-        done += 1
+        if (!mounted.current) {
+          break
+        }
+
+        const previous =
+          queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === row.name) ?? row
+
+        setSkills(current => current?.map(skill => (skill.name === row.name ? { ...skill, enabled } : skill)))
+
+        try {
+          await setSkillEnabled(row.name, enabled, profile)
+          done += 1
+        } catch (err) {
+          if (mounted.current) {
+            setSkills(current =>
+              current?.map(skill =>
+                skill.name === row.name && skill.enabled === enabled ? { ...skill, enabled: previous.enabled } : skill
+              )
+            )
+          }
+
+          throw err
+        }
       }
 
-      notify({ kind: 'success', title: t.skills.bulkUpdated(done), message: '' })
+      if (bulk && mounted.current) {
+        notify({ kind: 'success', title: t.skills.bulkUpdated(done), message: '' })
+      }
     } catch (err) {
-      notifyError(err, t.skills.failedToUpdate(t.skills.tabSkills))
+      if (mounted.current) {
+        notifyError(err, t.skills.failedToUpdate(bulk ? t.skills.tabSkills : targets[0].name))
+      }
     } finally {
       invalidateSlashCompletions()
-      setBulkBusy(false)
+      void queryClient.invalidateQueries({ queryKey: skillsQueryKey(profile), exact: true })
+      mutationBusy.current = false
+
+      if (mounted.current) {
+        setBusy(false)
+      }
     }
   }
 
-  // Bulk actions ("All" master switch, "Disable unused") and the master-switch
-  // state target the WHOLE tab, never the search-filtered view — a tab-wide
-  // control that silently scoped to the current query would be a lie.
-  const allEnabled = skills.length > 0 && skills.every(s => s.enabled)
+  const controlsDisabled = busy || installedPending || Boolean(installedError)
 
-  // One switch line covering enable-all/disable-all.
+  // Bulk always means the whole profile, never just a search/filter result.
   const bulkSwitch: ListStripMenuToggle = {
-    checked: allEnabled,
-    disabled: bulkBusy,
+    checked: skills.length > 0 && skills.every(skill => skill.enabled),
+    disabled: controlsDisabled || skills.length === 0,
     label: t.skills.all,
     onToggle: checked =>
-      void bulkApply(
-        skills.filter(row => row.enabled !== checked),
-        checked
+      void applyEnabled(
+        skills.filter(skill => skill.enabled !== checked),
+        checked,
+        true
       )
   }
 
-  // "Never used" = zero recorded activity. The pruning move for a 100+ skill
-  // install: keep the workhorses, shed the noise.
-  const disableUnused = () =>
-    bulkApply(
-      skills.filter(skill => skill.enabled && usageOf(skill) === 0),
-      false
-    )
+  const expandSkillPaneIfCollapsed = () => {
+    const height = $paneHeightOverride('skill-editor').get()
 
-  const openSkillEditor = async (name: string) => {
-    try {
-      const node = await getLearningNode(name, profile)
-
-      setSkillEditor({ content: node.content, name })
-      setSkillDraft(node.content)
-    } catch (err) {
-      notifyError(err, name)
+    if (height !== undefined && height <= 4) {
+      setPaneHeightOverride('skill-editor', undefined)
     }
   }
 
-  const saveSkillEdit = async () => {
-    if (!skillEditor) {
+  const focusSkillEditor = (inDialog: boolean) => {
+    if (!inDialog) {
+      expandSkillPaneIfCollapsed()
+    }
+
+    editorContainer.current?.scrollIntoView?.({ block: 'nearest' })
+    editorApi.current?.focus()
+  }
+
+  useLayoutEffect(() => {
+    if (skillEditor) {
+      editorContainer.current?.scrollIntoView?.({ block: 'nearest' })
+    }
+  }, [skillEditor])
+
+  const openSkillEditor = async (name: string, inDialog: boolean) => {
+    if (saving.current) {
       return
     }
 
-    setSkillSaving(true)
+    if (skillEditor?.name === name) {
+      focusSkillEditor(inDialog)
+
+      return
+    }
+
+    if (openingName.current === name) {
+      return
+    }
+
+    const request = ++editorRequest.current
+    openingName.current = name
+    setEditorLoading(true)
 
     try {
-      await editLearningNode(skillEditor.name, skillDraft, profile)
-      notify({
-        kind: 'success',
-        title: t.skills.skillUpdated,
-        message: t.skills.appliesToNewSessions(skillEditor.name)
-      })
-      setSkillEditor(null)
-      onRefresh()
+      const node = await getLearningNode(name, profile)
+
+      if (!mounted.current || request !== editorRequest.current) {
+        return
+      }
+
+      if (!inDialog) {
+        expandSkillPaneIfCollapsed()
+      }
+
+      setSkillEditor({ name })
+      setSkillDraft(node.content)
     } catch (err) {
-      notifyError(err, skillEditor.name)
+      if (mounted.current && request === editorRequest.current) {
+        notifyError(err, name)
+      }
     } finally {
-      setSkillSaving(false)
+      if (openingName.current === name) {
+        openingName.current = null
+      }
+
+      if (mounted.current && request === editorRequest.current) {
+        setEditorLoading(false)
+      }
     }
   }
 
-  const skillEditorPane = skillEditor && (
-    <DetailPane
-      actions={
-        <Button disabled={skillSaving} onClick={() => void saveSkillEdit()} size="xs">
-          {skillSaving ? t.common.saving : t.common.save}
-        </Button>
+  const closeSkillEditor = useCallback(() => {
+    editorRequest.current += 1
+    openingName.current = null
+    setEditorLoading(false)
+    setSkillEditor(null)
+  }, [])
+
+  const saveSkillEdit = async () => {
+    if (!skillEditor || saving.current) {
+      return
+    }
+
+    const editor = skillEditor
+    const request = editorRequest.current
+    saving.current = true
+    setSkillSaving(true)
+
+    try {
+      const result = await editLearningNode(editor.name, skillDraft, profile)
+
+      if (!result.ok) {
+        throw new Error(result.message)
       }
-      id="skill-editor"
-      onClose={() => setSkillEditor(null)}
-      title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{skillEditor.name}/SKILL.md</span>}
-    >
-      <CodeEditor
-        filePath="SKILL.md"
-        initialValue={skillEditor.content}
-        key={skillEditor.name}
-        onCancel={() => setSkillEditor(null)}
-        onChange={setSkillDraft}
-        onSave={() => void saveSkillEdit()}
-      />
-    </DetailPane>
-  )
+
+      void queryClient.invalidateQueries({ queryKey: ['skill-content', editor.name, profileScopeKey(profile)] })
+      void queryClient.invalidateQueries({ queryKey: skillsQueryKey(profile), exact: true })
+      invalidateSlashCompletions()
+
+      if (!mounted.current) {
+        return
+      }
+
+      notify({ kind: 'success', title: t.skills.skillUpdated, message: t.skills.appliesToNewSessions(editor.name) })
+
+      if (request === editorRequest.current) {
+        setSkillEditor(null)
+      }
+
+      onRefresh()
+    } catch (err) {
+      if (mounted.current) {
+        notifyError(err, editor.name)
+      }
+    } finally {
+      saving.current = false
+
+      if (mounted.current) {
+        setSkillSaving(false)
+      }
+    }
+  }
+
+  const notice = installedError ? (
+    <CatalogAlert onRetry={onRefresh} retryLabel={t.skills.refresh} title={t.skills.skillsLoadFailed}>
+      {installedError instanceof Error ? installedError.message : null}
+    </CatalogAlert>
+  ) : installedPending && !redesign ? (
+    <Loader className="mx-auto my-2 grid size-6 text-(--ui-text-tertiary)" label={t.skills.loading} type="rose-curve" />
+  ) : null
 
   return (
     <>
-      {visibleSkills.length === 0 && visibleOfficial.length === 0 ? (
-        <CapabilityEmpty noun="skills" query={query} />
-      ) : (
-        <MasterDetail pane={skillEditorPane} resizeId="capabilities-split" split="wide">
-          <ListColumn
-            header={
-              <ListStrip
-                left={<SortButton desc={skillsSortDesc} onFlip={() => $skillsSortDesc.set(!$skillsSortDesc.get())} />}
-                right={
-                  <ListStripMenu
-                    items={[
-                      {
-                        disabled: bulkBusy,
-                        label: t.skills.disableUnused,
-                        onSelect: () => void disableUnused()
-                      }
-                    ]}
-                    label={t.skills.tabSkills}
-                    toggle={bulkSwitch}
-                  />
-                }
-              />
-            }
-          >
-            {visibleSkills.map(skill => (
-              <CapRow
-                active={activeOfficial === null && activeSkill?.name === skill.name}
-                busy={bulkBusy}
-                enabled={skill.enabled}
-                key={skill.name}
-                meta={usageOf(skill) > 0 ? `×${compactNumber(usageOf(skill))}` : undefined}
-                onSelect={() => {
-                  setSelectedSkill(skill.name)
-                  setSelectedOfficial(null)
-                }}
-                onToggle={enabled => void handleToggleSkill(skill, enabled)}
-                subtitle={skillSubtitle(skill)}
-                title={skill.name}
-                toggleLabel={skill.name}
-              />
-            ))}
-            {visibleOfficial.length > 0 && (
-              <div className="flex h-7 shrink-0 items-end px-2 pb-1 text-[0.62rem] font-medium uppercase tracking-wide text-(--ui-text-quaternary)">
-                {t.skills.officialCatalog}
-              </div>
-            )}
-            {visibleOfficial.map(skill => {
-              const installing = runningInstalls.has(skill.identifier)
-
-              return (
-                <CapRow
-                  action={
-                    <Button disabled={installing} onClick={() => handleInstallOfficial(skill)} size="xs" variant="text">
-                      {installing && <Loader2 className="size-3 animate-spin" />}
-                      {installing ? t.skills.hub.installing : t.skills.hub.install}
-                    </Button>
+      <SkillCatalog
+        actions={
+          <>
+            <UpdateSkillsButton profile={profile} />
+            {agentControls && (
+              <ListStripMenu
+                items={[
+                  {
+                    disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
+                    label: t.skills.disableUnused,
+                    onSelect: () =>
+                      void applyEnabled(
+                        skills.filter(skill => skill.enabled && usageOf(skill) === 0),
+                        false,
+                        true
+                      )
                   }
-                  active={activeOfficial?.identifier === skill.identifier}
-                  enabled={false}
-                  key={skill.identifier}
-                  onSelect={() => setSelectedOfficial(skill.identifier)}
-                  subtitle={prettyName(skill.category)}
-                  title={skill.name}
-                />
-              )
-            })}
-          </ListColumn>
-          <DetailColumn footer={t.skills.changesApplyNewSessions}>
-            {activeOfficial ? (
-              <OfficialSkillDetail
-                installing={runningInstalls.has(activeOfficial.identifier)}
-                onInstall={() => handleInstallOfficial(activeOfficial)}
-                profile={profile}
-                skill={activeOfficial}
+                ]}
+                label={t.skills.tabSkills}
+                toggle={bulkSwitch}
               />
-            ) : (
-              activeSkill && (
-                <SkillDetail
-                  onArchive={() => setArchiveTarget(activeSkill.name)}
-                  onEdit={() => void openSkillEditor(activeSkill.name)}
-                  profile={profile}
-                  skill={activeSkill}
-                />
-              )
             )}
-          </DetailColumn>
-        </MasterDetail>
-      )}
+          </>
+        }
+        agentLayout={agentLayout}
+        drilldownActive={drilldownActive}
+        installedPending={installedPending || Boolean(installedError)}
+        notice={notice}
+        onDetailEscape={() => {
+          if (!skillEditor) {
+            return false
+          }
+
+          closeSkillEditor()
+
+          return true
+        }}
+        onDetailExit={closeSkillEditor}
+        onDrilldownChange={onDrilldownChange}
+        onQueryChange={onQueryChange}
+        profile={profile}
+        query={query}
+        renderDetailPane={skill =>
+          skillEditor?.name === skill.name ? (
+            <SkillEditor
+              apiRef={editorApi}
+              draft={skillDraft}
+              mode="pane"
+              name={skill.name}
+              onCancel={closeSkillEditor}
+              onChange={setSkillDraft}
+              onSave={() => void saveSkillEdit()}
+              saving={skillSaving}
+            />
+          ) : null
+        }
+        renderInstalledAction={(skill, surface = 'item') => {
+          // Inside the detail view the interactive Lock/Locked toggle lives in SkillDetail;
+          // never place an inert padlock glyph in the dialog title row beside Close.
+          const showIndicator = surface !== 'detail' && Boolean(skill.locked)
+
+          if (!showIndicator && !agentControls) {
+            return false
+          }
+
+          return (
+            <span className="inline-flex items-center gap-2">
+              {showIndicator && (
+                <span
+                  aria-label={t.skills.locked}
+                  className="inline-flex text-(--ui-text-tertiary)"
+                  data-slot="skill-locked-indicator"
+                  role="img"
+                  title={t.skills.lockHint}
+                >
+                  <Lock className="size-3.5" />
+                </span>
+              )}
+              {agentControls && (
+                <CatalogSwitch
+                  aria-label={skill.name}
+                  checked={skill.enabled}
+                  disabled={controlsDisabled}
+                  onCheckedChange={enabled => void applyEnabled([skill], enabled)}
+                  size="xs"
+                />
+              )}
+            </span>
+          )
+        }}
+        renderInstalledDetail={(skill, inDialog) => {
+          const editing = skillEditor?.name === skill.name
+
+          const inlineEditor =
+            inDialog && editing ? (
+              <SkillEditor
+                apiRef={editorApi}
+                containerRef={editorContainer}
+                draft={skillDraft}
+                mode="inline"
+                name={skill.name}
+                onCancel={closeSkillEditor}
+                onChange={setSkillDraft}
+                onSave={() => void saveSkillEdit()}
+                saving={skillSaving}
+              />
+            ) : null
+
+          return (
+            <>
+              {usageOf(skill) > 0 && (
+                <p className="text-xs text-(--ui-text-tertiary)">{t.skills.usageCount(usageOf(skill))}</p>
+              )}
+              <SkillDetail
+                editing={editing}
+                editLoading={editorLoading}
+                editor={inlineEditor}
+                onArchive={() => {
+                  if (!saving.current) {
+                    setArchiveTarget(skill.name)
+                  }
+                }}
+                onEdit={() => void openSkillEditor(skill.name, Boolean(inDialog))}
+                profile={profile}
+                skill={skill}
+              />
+              <p className="text-xs text-(--ui-text-tertiary)">{t.skills.changesApplyNewSessions}</p>
+            </>
+          )
+        }}
+        skills={skills}
+      />
       {archiveTarget && (
         <ArchiveSkillConfirmDialog
           onApply={() => {
             const name = archiveTarget
-            const snapshot = skills
 
-            setSkills(current => current?.filter(skill => skill.name !== name) ?? current)
+            const snapshot =
+              queryClient.getQueryData<SkillInfo[]>(skillsQueryKey(profile))?.find(skill => skill.name === name) ??
+              skills.find(skill => skill.name === name)
+
+            void queryClient.cancelQueries({ queryKey: skillsQueryKey(profile), exact: true })
+            setSkills(current => current?.filter(skill => skill.name !== name))
             invalidateSlashCompletions()
 
             if (skillEditor?.name === name) {
-              setSkillEditor(null)
+              closeSkillEditor()
             }
 
-            return () => setSkills(() => snapshot)
+            // Restore only this row; never clobber intervening toggles or installs.
+            return () => {
+              if (mounted.current) {
+                setSkills(current =>
+                  snapshot && current && !current.some(skill => skill.name === name) ? [...current, snapshot] : current
+                )
+              }
+
+              void queryClient.invalidateQueries({ queryKey: skillsQueryKey(profile), exact: true })
+            }
           }}
           onClose={() => setArchiveTarget(null)}
-          onFailure={(err, name) => notifyError(err, name)}
+          onFailure={(err, name) => {
+            if (mounted.current) {
+              notifyError(err, name)
+            }
+          }}
+          onSuccess={() => {
+            void queryClient.invalidateQueries({ queryKey: skillsQueryKey(profile), exact: true })
+
+            if (mounted.current) {
+              onRefresh()
+            }
+          }}
           open
           profile={profile}
           skillId={archiveTarget}
@@ -389,5 +477,76 @@ export function SkillsTab({ onRefresh, profile, query, skills }: SkillsTabProps)
         />
       )}
     </>
+  )
+}
+
+interface SkillEditorProps {
+  apiRef: RefObject<CodeEditorApi | null>
+  containerRef?: RefObject<HTMLElement | null>
+  draft: string
+  mode: 'inline' | 'pane'
+  name: string
+  onCancel: () => void
+  onChange: (value: string) => void
+  onSave: () => void
+  saving: boolean
+}
+
+function SkillEditor({
+  apiRef,
+  containerRef,
+  draft,
+  mode,
+  name,
+  onCancel,
+  onChange,
+  onSave,
+  saving
+}: SkillEditorProps) {
+  const { t } = useI18n()
+  const title = `${name}/SKILL.md`
+  const saveButton = (
+    <Button disabled={saving} onClick={onSave} size="xs">
+      {saving ? t.common.saving : t.common.save}
+    </Button>
+  )
+  const editor = (
+    <CodeEditor
+      apiRef={apiRef}
+      disabled={saving}
+      filePath="SKILL.md"
+      framed={mode === 'inline'}
+      initialValue={draft}
+      key={name}
+      onCancel={onCancel}
+      onChange={onChange}
+      onSave={onSave}
+    />
+  )
+
+  if (mode === 'pane') {
+    return (
+      <DetailPane
+        actions={saveButton}
+        id="skill-editor"
+        onClose={onCancel}
+        title={<span className="text-[0.68rem] font-normal text-muted-foreground/60">{title}</span>}
+      >
+        {editor}
+      </DetailPane>
+    )
+  }
+
+  return (
+    <section aria-label={title} className="grid gap-2" data-slot="skill-editor" ref={containerRef}>
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-(--ui-text-tertiary)">{title}</span>
+        <Button disabled={saving} onClick={onCancel} size="xs" variant="ghost">
+          {t.common.cancel}
+        </Button>
+        {saveButton}
+      </div>
+      <div className="h-[min(20rem,40vh)] min-h-48">{editor}</div>
+    </section>
   )
 }

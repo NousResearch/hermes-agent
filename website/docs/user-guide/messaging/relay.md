@@ -96,7 +96,7 @@ environment.
 
 ## Configuration
 
-Relay activates when a connector relay URL is configured. To keep a profile off
+Relay activates when a connector relay URL is configured. To keep an agent off
 the relay even when the deployment injects a URL, disable the platform in
 `config.yaml`:
 
@@ -205,6 +205,11 @@ not-yet-provisioned race and retried normally.
 
 **Nothing changed after enrolling** — the gateway reads `GATEWAY_RELAY_*` at
 startup. Restart it (`hermes gateway restart`).
+
+**Inbound attachments are missing and the log says a `/relay/media/` URL "is not on
+the relay origin"** — the gateway sends its bearer only to the origin of `GATEWAY_RELAY_URL`, but
+the connector mints re-host URLs from its `PUBLIC_BASE_URL`. Point both at the same
+scheme, host and port.
 
 **A feature (buttons, media, threads…) silently degrades to plain text** — the
 connector for your platform did not advertise that operation in its handshake

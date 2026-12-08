@@ -1,43 +1,58 @@
 """Plugin catalog — curated, Nous-approved Hermes plugins shipped with the repo.
 
-Mirrors the ``optional-mcps/`` MCP-catalog pattern: one YAML file per entry under the in-tree
-``plugin-catalog/`` directory, pinned to an exact 40-character commit SHA. Presence in the directory IS
-the human-merged approval gate; SHA bumps are new, re-reviewed PRs; ``removed.yaml`` is the kill list
-(installs of a removed name/repo are refused with the recorded reason). Full policy:
-``plugin-catalog/README.md``.
+One YAML file per entry under the in-tree ``plugin-catalog/`` directory, pinned to an exact
+40-character commit SHA. Presence in the directory IS the human-merged approval gate; SHA bumps are
+new, re-reviewed PRs; ``removed.yaml`` is the kill list (installs of a removed name/repo are refused
+with the recorded reason). Full policy: ``plugin-catalog/README.md``.
 
 Live refresh: the docs build publishes the same data as ONE JSON document
 (``website/scripts/extract-plugins.py`` → ``/docs/api/plugin-catalog.json``, like the skills index), so
-an installed Hermes sees new entries and removals without updating. Any fetch failure falls back to the
-in-tree copy silently.
+an installed Hermes sees new entries and removals without updating. The doc is built from the same merged
+directory on ``main``, so it is trusted only as served over HTTPS by the docs host or its GitHub Pages
+origin (redirects elsewhere are refused). A fetch failure reuses the last valid
+cached copy regardless of age, then falls back to the in-tree copy when no valid cache exists.
 """
 
 from __future__ import annotations
 
+import copy
+import dataclasses
 import json
 import logging
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import yaml
+import hermes_yaml as yaml
+from datetime import UTC
+from hermes_cli._startup_fast import project_root_str
 
 logger = logging.getLogger(__name__)
 
-CATALOG_TIERS = ("official", "community")
+CATALOG_TIERS = ("official", "verified", "community")
+# Tiers whose entries may set ``default: true`` (installed in every home): Nous or the vendor stands behind them.
+DEFAULT_TIERS = frozenset({"official", "verified"})
 # Browse taxonomy for the catalog page / picker. Entries without one land on the Desktop shelf
 # (the common case for community submissions); "general" is for plugins that fit no shelf.
 CATALOG_CATEGORIES = ("desktop", "memory", "platform", "web", "tools", "voice", "automation", "models", "general")
 LIVE_CATALOG_URL = "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json"
 LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
-# Past this age an offline cache no longer supplies PINS (the in-tree catalog does); its removals
-# still count — a kill-list entry never expires.
+# Offline pins expire, but cached removals remain a permanent kill list.
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
-_MAX_LIVE_BYTES = 2 * 1024 * 1024
+# The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
+# client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
+# room for roughly 9,000 entries while still bounding a hostile or broken response.
+_MAX_LIVE_BYTES = 16 * 1024 * 1024
+# The docs host 301s the document to GitHub Pages. A redirect anywhere else (or to plain http) is
+# refused: the document names the repo + sha every catalog install clones, so its integrity rests on
+# HTTPS to hosts Nous publishes to, and an open redirect must not extend that trust to a third host.
+_LIVE_CATALOG_HOSTS = frozenset({"hermes-agent.nousresearch.com", "nousresearch.github.io"})
+_MAX_LIVE_REDIRECTS = 5
 
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
@@ -52,7 +67,32 @@ def is_allowed_image_url(url: str) -> bool:
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     return parts.scheme == "https" and bool(host) and (host in IMAGE_HOSTS or host.endswith(IMAGE_HOST_SUFFIX))
+
+
+def is_https_url(url: str) -> bool:
+    """``docs_url`` lands in an ``<a href>`` on the dashboard: any https host, never ``javascript:``/``data:``."""
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(url)
+    except ValueError:  # "https://[": a malformed authority drops the link, never the whole catalog
+        return False
+    return parts.scheme == "https" and bool((parts.hostname or "").strip())
 _NAME_RE = re.compile(r"^[a-z0-9_-]{1,64}$")
+# One clause of a ``default: ">=X"`` spec: the validator's requires_hermes comparator, so a typo is no default.
+_DEFAULT_SPEC_CLAUSE_RE = re.compile(r"^\s*(>=|<=|==|!=|>|<)\s*\d+(\.\d+)*\s*$")
+
+
+def _default_here(raw: Any) -> bool:
+    """``default: true``, or ``default: ">=X"``: a default from Hermes X on, judged like ``requires_hermes`` (an
+    unknown version passes). Cores before the spec form read only ``true``, so they skip the entry: that is how a
+    plugin replacing a platform those cores still bundle becomes a default only on the release that drops it."""
+    if raw is True:
+        return True
+    if not isinstance(raw, str) or not raw.strip() or not all(
+            _DEFAULT_SPEC_CLAUSE_RE.match(clause) for clause in raw.split(",")):
+        return False
+    from hermes_cli.plugins_manifest import requires_hermes_error
+    return requires_hermes_error({"requires_hermes": raw}) is None
 
 
 @dataclass
@@ -65,10 +105,25 @@ class RemovedEntry:
 
 @dataclass
 class CatalogCapabilities:
-    provides_tools: List[str] = field(default_factory=list)
-    provides_hooks: List[str] = field(default_factory=list)
-    provides_middleware: List[str] = field(default_factory=list)
-    requires_env: List[str] = field(default_factory=list)
+    provides_tools: list[str] = field(default_factory=list)
+    provides_hooks: list[str] = field(default_factory=list)
+    provides_middleware: list[str] = field(default_factory=list)
+    requires_env: list[str] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class ReviewedScanFinding:
+    """One install-scanner finding a catalog maintainer read at the entry's pin and judged harmless.
+
+    Keyed by the scanner's ``pattern_id``, the finding's ``file`` (relative to the plugin dir, as the
+    scanner reports it) and the 1-based ``lines`` the maintainer read: the file's bytes are bound to
+    the pin, so those lines are too, and an occurrence at any other line (a broadened pattern, a new
+    match) is not the one reviewed. ``reason`` is shown wherever the finding is reported. It binds to
+    the entry's ``sha`` only: an install at any other commit, or from a URL, never sees it."""
+    pattern_id: str
+    file: str
+    lines: tuple[int, ...]
+    reason: str
 
 
 @dataclass
@@ -85,17 +140,24 @@ class PluginCatalogEntry:
     docs_url: str = ""
     version: str = ""            # human label for the pinned sha ("1.4.0"); cosmetic, never parsed
     image: str = ""              # https image URL on a GitHub host; shown on catalog cards
-    screenshots: List[str] = field(default_factory=list)  # GitHub-hosted https URLs; gallery on /docs/plugins/<name>
-    readme: bool = False         # docs site renders the README from the pinned commit on the entry's page
-    platforms: List[str] = field(default_factory=list)  # empty = all OSes
+    screenshots: list[str] = field(default_factory=list)  # GitHub-hosted https URLs; gallery on /marketplace/<name>
+    readme: bool = False         # the Marketplace renders the README from the pinned commit on the entry's page
+    platforms: list[str] = field(default_factory=list)  # empty = all OSes
+    title: str = ""              # human name ("NVIDIA App"); empty = derived from ``name``
+    onboarding: bool = False     # curated: offered on the desktop onboarding card
+    default: bool = False        # installed and enabled once in every home (official/verified only); a
+    #                              ``default: ">=X"`` spec is resolved against the running Hermes here
     capabilities: CatalogCapabilities = field(default_factory=CatalogCapabilities)
+    known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
+    # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
+    reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
 
     @property
     def install_identifier(self) -> str:
         """``_install_plugin_core`` identifier (``repo#subdir`` for monorepo entries)."""
         return f"{self.repo}#{self.subdir}" if self.subdir else self.repo
 
-    def to_dict(self) -> Dict[str, Any]:
+    def to_dict(self) -> dict[str, Any]:
         caps = self.capabilities
         return {
             "name": self.name, "repo": self.repo, "sha": self.sha, "description": self.description,
@@ -103,23 +165,60 @@ class PluginCatalogEntry:
             "requires_hermes": self.requires_hermes,
             "subdir": self.subdir, "docs_url": self.docs_url, "version": self.version, "image": self.image,
             "screenshots": list(self.screenshots), "readme": self.readme,
-            "platforms": list(self.platforms),
+            "platforms": list(self.platforms), "title": self.title, "onboarding": self.onboarding,
+            "default": self.default,
             "capabilities": {
                 "provides_tools": list(caps.provides_tools), "provides_hooks": list(caps.provides_hooks),
                 "provides_middleware": list(caps.provides_middleware), "requires_env": list(caps.requires_env),
             },
+            "known_issues": list(self.known_issues),
         }
 
 
 def get_catalog_dir() -> Path:
     """The ``plugin-catalog/`` directory shipped with this checkout."""
-    return Path(__file__).resolve().parent.parent / "plugin-catalog"
+    return Path(project_root_str()) / "plugin-catalog"
 
 
 # ── Parsing ──────────────────────────────────────────────────────────────────
 
-def _str_list(raw: Any) -> List[str]:
+def _str_list(raw: Any) -> list[str]:
     return [str(x) for x in raw if isinstance(x, (str, int, float))] if isinstance(raw, list) else []
+
+
+# A path the scanner reports (``a/b/c``), never a pattern: no wildcard, no ``.``/``..`` segment.
+_REVIEWED_FILE_RE = re.compile(r"^[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*$")
+_PATTERN_ID_RE = re.compile(r"^[a-z0-9_]{1,64}$")
+
+
+def _reviewed_scan_finding(raw: Any) -> Optional[ReviewedScanFinding]:
+    """One well-formed ``reviewed_scan_findings`` item, or ``None``."""
+    if not isinstance(raw, dict) or set(raw) != {"pattern_id", "file", "lines", "reason"}:
+        return None
+    pattern_id, file, lines, reason = raw["pattern_id"], raw["file"], raw["lines"], raw["reason"]
+    if not (isinstance(pattern_id, str) and _PATTERN_ID_RE.match(pattern_id)
+            and isinstance(file, str) and _REVIEWED_FILE_RE.match(file)
+            and not any(seg in (".", "..") for seg in file.split("/"))
+            and _reviewed_lines(lines)
+            and isinstance(reason, str) and reason.strip()):
+        return None
+    return ReviewedScanFinding(pattern_id, file, tuple(lines), reason.strip())
+
+
+def _reviewed_lines(lines: Any) -> bool:
+    """A non-empty list of distinct 1-based line numbers (``bool`` is not a line number)."""
+    return (isinstance(lines, list) and bool(lines)
+            and all(type(n) is int and n > 0 for n in lines) and len(set(lines)) == len(lines))
+
+
+def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, ...]:
+    """The entry's reviewed findings. A malformed item is dropped: an item only ever lets more in, so
+    dropping it fails closed."""
+    items = raw if isinstance(raw, list) else []
+    parsed = tuple(r for r in map(_reviewed_scan_finding, items) if r is not None)
+    if len(parsed) != len(items) or (raw is not None and not isinstance(raw, list)):
+        logger.warning("Plugin catalog: %s: ignoring malformed reviewed_scan_findings item(s)", label)
+    return parsed
 
 
 def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
@@ -144,7 +243,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         logger.warning("Plugin catalog: %s: %s", label, problem)
         return None
     caps_raw = data.get("capabilities")
-    caps: Dict[str, Any] = caps_raw if isinstance(caps_raw, dict) else {}
+    caps: dict[str, Any] = caps_raw if isinstance(caps_raw, dict) else {}
     version = str(data.get("version") or "").strip()
     if version and not _VERSION_RE.match(version):
         logger.warning("Plugin catalog: %s: ignoring version %r (max 32 chars of [A-Za-z0-9._+-])", label, version)
@@ -153,6 +252,15 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     if image and not is_allowed_image_url(image):
         logger.warning("Plugin catalog: %s: ignoring image %r (must be https on a GitHub host)", label, image)
         image = ""
+    docs_url = str(data.get("docs_url") or "").strip()
+    if docs_url and not is_https_url(docs_url):
+        logger.warning("Plugin catalog: %s: ignoring docs_url %r (must be an https URL)", label, docs_url)
+        docs_url = ""
+    default = _default_here(data.get("default"))
+    if default and tier not in DEFAULT_TIERS:
+        logger.warning("Plugin catalog: %s: ignoring default: true (tier %s; only %s entries ship by default)",
+                       label, tier, "/".join(sorted(DEFAULT_TIERS)))
+        default = False
     screenshots = [s for s in _str_list(data.get("screenshots")) if is_allowed_image_url(s)]
     if len(screenshots) != len(_str_list(data.get("screenshots"))):
         logger.warning("Plugin catalog: %s: ignoring screenshots off GitHub hosts", label)
@@ -161,9 +269,12 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         description=str(data.get("description") or "").strip(),
         maintainer=str(data.get("maintainer") or "").strip(), tier=tier, category=category,
         requires_hermes=str(data.get("requires_hermes") or "").strip(),
-        subdir=str(data.get("subdir") or "").strip(), docs_url=str(data.get("docs_url") or "").strip(),
+        subdir=str(data.get("subdir") or "").strip(), docs_url=docs_url,
         version=version, image=image, screenshots=screenshots, readme=data.get("readme") is not False,
         platforms=_str_list(data.get("platforms")),
+        title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
+        known_issues=_str_list(data.get("known_issues")),
+        reviewed_scan_findings=_reviewed_scan_findings(data.get("reviewed_scan_findings"), label),
         capabilities=CatalogCapabilities(
             provides_tools=_str_list(caps.get("provides_tools")), provides_hooks=_str_list(caps.get("provides_hooks")),
             provides_middleware=_str_list(caps.get("provides_middleware")),
@@ -171,15 +282,38 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     )
 
 
+_YAML_CACHE: dict[Path, tuple[tuple, Any]] = {}
+_YAML_CACHE_MAX = 8192
+# Gateway start reads the whole catalog on several threads at once (the launch recovery beside the start,
+# the platform reconcile, each served profile's recovery). Without the lock each one missed the cache for
+# every file the others were still parsing, so a boot parsed the ~2,700 files once per thread.
+_YAML_CACHE_LOCK = threading.Lock()
+
+
 def _read_yaml(path: Path) -> Any:
-    try:
-        return yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    except Exception as exc:
-        logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
-        return None
+    """Parsed *path* (``{}`` when empty, ``None`` + warning when unreadable). An unchanged file (same
+    ``utils.file_cache_version``) is parsed once per process, however many threads read it at once: every
+    install of a default-plugins pass reads the whole in-tree catalog, thousands of files, again; the caller
+    gets its own copy."""
+    from utils import file_cache_version
+    with _YAML_CACHE_LOCK:
+        try:
+            signature = file_cache_version(path)
+            cached = _YAML_CACHE.get(path)
+            if cached is not None and cached[0] == signature:
+                data = cached[1]
+            else:
+                data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+                if len(_YAML_CACHE) >= _YAML_CACHE_MAX:
+                    _YAML_CACHE.clear()
+                _YAML_CACHE[path] = (signature, data)
+        except Exception as exc:
+            logger.warning("Plugin catalog: failed to read %s: %s", path, exc)
+            return None
+    return copy.deepcopy(data)
 
 
-def _removed_from_list(raw_list: Any) -> List[RemovedEntry]:
+def _removed_from_list(raw_list: Any) -> list[RemovedEntry]:
     if not isinstance(raw_list, list):
         return []
     return [
@@ -190,7 +324,7 @@ def _removed_from_list(raw_list: Any) -> List[RemovedEntry]:
 
 # ── In-tree catalog ──────────────────────────────────────────────────────────
 
-def load_catalog(catalog_dir: Optional[Path] = None) -> List[PluginCatalogEntry]:
+def load_catalog(catalog_dir: Optional[Path] = None) -> list[PluginCatalogEntry]:
     """Every valid ``*.yaml`` entry in the catalog dir (``removed.yaml`` excluded), sorted by file name.
     Malformed entries are skipped with a warning — never raises."""
     root = catalog_dir or get_catalog_dir()
@@ -207,7 +341,7 @@ def load_catalog(catalog_dir: Optional[Path] = None) -> List[PluginCatalogEntry]
     return entries
 
 
-def load_removed_list(catalog_dir: Optional[Path] = None) -> List[RemovedEntry]:
+def load_removed_list(catalog_dir: Optional[Path] = None) -> list[RemovedEntry]:
     """``removed.yaml``'s ``removed:`` list; missing/malformed → empty."""
     path = (catalog_dir or get_catalog_dir()) / "removed.yaml"
     data = _read_yaml(path) if path.is_file() else None
@@ -218,7 +352,7 @@ def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional
     return next((e for e in load_catalog(catalog_dir) if e.name == name), None)
 
 
-def filter_entries(entries: List[PluginCatalogEntry], query: str) -> List[PluginCatalogEntry]:
+def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:
     """Case-insensitive substring match over name, description and declared tools; empty query = all."""
     q = (query or "").strip().lower()
     if not q:
@@ -227,7 +361,7 @@ def filter_entries(entries: List[PluginCatalogEntry], query: str) -> List[Plugin
             if any(q in h.lower() for h in (e.name, e.description, *e.capabilities.provides_tools))]
 
 
-def search_catalog(query: str) -> List[PluginCatalogEntry]:
+def search_catalog(query: str) -> list[PluginCatalogEntry]:
     return filter_entries(load_catalog(), query)
 
 
@@ -245,11 +379,12 @@ def _normalize_repo(url: str) -> str:
     scp = _SCP_URL_RE.match(text)
     if scp:
         host, path = scp.group(1), scp.group(2)
-    elif "://" in text:
-        parts = urlsplit(text)
-        host, path = parts.hostname or "", parts.path
     else:
-        host, path = "", text
+        try:
+            parts = urlsplit(text) if "://" in text else None
+        except ValueError:  # a malformed URL (``https://[bad``) is compared as plain text
+            parts = None
+        host, path = (parts.hostname or "", parts.path) if parts else ("", text)
     host = host.lower().removeprefix("www.")
     path = path.strip("/").removesuffix(".git").rstrip("/").lower()
     return f"{host}/{path}" if host else path
@@ -269,14 +404,14 @@ def find_removed(name_or_repo: str, catalog_dir: Optional[Path] = None) -> Optio
     return match_removed(name_or_repo, entries)
 
 
-def resolved_removed_entries() -> List[RemovedEntry]:
+def resolved_removed_entries() -> list[RemovedEntry]:
     """The full kill list (in-tree UNION live) in one resolution. Callers that match many candidates
     — e.g. a plugins-hub rebuild annotating every installed plugin — resolve the list once instead
     of paying a live-catalog fetch per candidate."""
     return load_removed_list() + live_removed_list()
 
 
-def cached_removed_entries() -> List[RemovedEntry]:
+def cached_removed_entries() -> list[RemovedEntry]:
     """In-tree list UNION the last fetched live copy, with NO network round-trip — for the load-time and
     ``enable`` checks that run in every process and must never block on a dead catalog host."""
     cached = _stale_live_cache(_live_cache_path()) or {}
@@ -284,7 +419,7 @@ def cached_removed_entries() -> List[RemovedEntry]:
 
 
 def match_removed(
-    candidate: str, entries: List[RemovedEntry]
+    candidate: str, entries: list[RemovedEntry]
 ) -> Optional[RemovedEntry]:
     """One candidate against a pre-resolved kill list: exact name or normalized repo URL match."""
     if not candidate:
@@ -306,21 +441,45 @@ def _live_cache_path() -> Path:
     return get_hermes_home() / "cache" / "plugin-catalog.json"
 
 
+def invalidate_live_cache_for_home(home: Path) -> None:
+    """Best-effort removal of the cached live catalog under *home* (any profile's home).
+
+    ``hermes update`` drops it for every profile after the checkout changes: a snapshot fetched
+    before the bump would otherwise out-vote the newer in-tree catalog (pins the update just
+    changed, entries it just added) for the rest of :data:`LIVE_CATALOG_TTL_SECONDS` (#119340).
+    The next :func:`fetch_live_catalog` re-fetches the published doc, or falls back to the
+    in-tree catalog while the network is down — both newer than what was deleted. Safe when the
+    cache is absent (first run, other profiles that never opened the plugins hub).
+    """
+    try:
+        (Path(home) / "cache" / "plugin-catalog.json").unlink(missing_ok=True)
+    except Exception as exc:
+        logger.debug("Plugin catalog: could not drop the live cache under %s: %s", home, exc)
+
+
 # Wall-clock deadline of the last failed live fetch. Without it a dead catalog host costs one
 # full request timeout PER CALL (the plugins hub and ``plugins list`` used to ask once per
 # installed plugin), so the dashboard event loop stalled for minutes.
 _live_fetch_failed_until = 0.0
 
 
-def _stale_live_cache(cache: Path) -> Optional[Dict[str, Any]]:
+def live_fetch_recently_failed() -> bool:
+    """True when the most recent live catalog HTTP fetch failed within the failure-TTL window."""
+    return time.time() < _live_fetch_failed_until
+
+
+def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
     """A previously fetched copy still beats the in-tree one when the network is down — for
     :data:`LIVE_CATALOG_MAX_STALE_SECONDS`. Past that its pins may trail the checkout's own catalog
     (a 90-day-old cache outranked a freshly updated in-tree pin), so the entries are dropped and the
-    caller falls back to in-tree; the removals are kept."""
+    caller falls back to in-tree; the removals are kept. A file holding any JSON value other than an
+    object (only an object is ever written) counts as no cached copy."""
     try:
         if not cache.is_file():
             return None
-        data = json.loads(cache.read_text(encoding="utf-8"))
+        data = json.loads(cache.read_text(encoding="utf-8-sig"))
+        if not isinstance(data, dict):
+            return None
         if time.time() - cache.stat().st_mtime > LIVE_CATALOG_MAX_STALE_SECONDS:
             data = {**data, "entries": []}
         return data
@@ -328,7 +487,54 @@ def _stale_live_cache(cache: Path) -> Optional[Dict[str, Any]]:
         return None
 
 
-def fetch_live_catalog(*, force: bool = False) -> Optional[Dict[str, Any]]:
+def _download_live_catalog(httpx: Any) -> bytes:
+    """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
+    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
+    url = LIVE_CATALOG_URL
+    for _hop in range(_MAX_LIVE_REDIRECTS + 1):
+        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
+                          follow_redirects=False) as resp:
+            if resp.next_request is not None:
+                target = resp.next_request.url
+                if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
+                    raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
+                url = str(target)
+                continue
+            resp.raise_for_status()
+            return _read_capped(resp)
+    raise ValueError("live catalog: too many redirects")
+
+
+def _read_capped(resp: Any) -> bytes:
+    """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
+
+    httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
+    encodings, so a 64 KB gzip chunk could expand to 64 MiB before any size check. The raw bytes are
+    inflated here with a ``max_length`` bound instead; only ``identity`` and one ``gzip`` layer (all
+    we ask for) are accepted."""
+    import zlib
+
+    encoding = resp.headers.get("content-encoding", "identity").strip().lower()
+    if encoding not in ("identity", "gzip"):
+        raise ValueError(f"live catalog: unsupported content-encoding {encoding!r}")
+    inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
+    body = bytearray()
+    raw_len = 0
+    for chunk in resp.iter_raw():
+        raw_len += len(chunk)
+        if inflate is None:
+            body += chunk
+        while inflate is not None and chunk and not inflate.eof and len(body) <= _MAX_LIVE_BYTES:
+            body += inflate.decompress(chunk, _MAX_LIVE_BYTES + 1 - len(body))
+            chunk = inflate.unconsumed_tail
+        if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
+            raise ValueError("live catalog payload too large")
+    if inflate is not None and not inflate.eof:
+        raise ValueError("live catalog: truncated gzip body")
+    return bytes(body)
+
+
+def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     """The published ``plugin-catalog.json`` (``{"entries": [...], "removed": [...]}``), cached under
     ``HERMES_HOME/cache`` for :data:`LIVE_CATALOG_TTL_SECONDS`. ``None`` on ANY failure — callers fall
     back to the in-tree catalog. A failed network attempt is remembered for
@@ -338,7 +544,9 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[Dict[str, Any]]:
     cache = _live_cache_path()
     try:
         if not force and cache.is_file() and time.time() - cache.stat().st_mtime < LIVE_CATALOG_TTL_SECONDS:
-            return json.loads(cache.read_text(encoding="utf-8"))
+            data = json.loads(cache.read_text(encoding="utf-8-sig"))
+            _live_fetch_failed_until = 0.0
+            return data
     except Exception as exc:
         logger.debug("Plugin catalog: unreadable live cache %s: %s", cache, exc)
     if not force and time.time() < _live_fetch_failed_until:
@@ -348,17 +556,14 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[Dict[str, Any]]:
         from hermes_constants import mkdir_under_hermes_home
         from utils import atomic_write_text
 
-        resp = httpx.get(LIVE_CATALOG_URL, timeout=_REQUEST_TIMEOUT, follow_redirects=True)
-        resp.raise_for_status()
-        if len(resp.content) > _MAX_LIVE_BYTES:
-            raise ValueError("live catalog payload too large")
-        data = resp.json()
+        data = json.loads(_download_live_catalog(httpx))
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             raise ValueError("unexpected live catalog payload")
         mkdir_under_hermes_home(cache.parent)
         # Atomic: a concurrent reader (gateway, TUI, a second CLI) must never see a half-written
         # document, which would read as a fetch failure and start its own 60 s failure window.
         atomic_write_text(cache, json.dumps(data), tmp_prefix=f"{cache.name}.tmp-")
+        _live_fetch_failed_until = 0.0
         return data
     except Exception as exc:
         logger.debug("Plugin catalog: live fetch failed: %s", exc)
@@ -366,13 +571,15 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[Dict[str, Any]]:
         return _stale_live_cache(cache)
 
 
-_in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no git checkout
+_in_tree_catalog_time: Optional[float] = -1.0  # -1 = not resolved yet; None = no usable in-tree time
 
 
 def in_tree_catalog_time() -> Optional[float]:
     """Commit time (epoch) of the last change to this checkout's ``plugin-catalog/``, or ``None`` when
     the install is not a git checkout (a release/pip install cannot be newer than the published doc).
-    Resolved once per process."""
+    On a git checkout whose path history is unreadable without network — the treeless ``tree:0`` layout
+    ``hermes update`` produces — the newest checked-out catalog file's mtime stands in for it, so a
+    freshly updated checkout still outranks a doc fetched before the bump. Resolved once per process."""
     global _in_tree_catalog_time
     if _in_tree_catalog_time != -1.0:
         return _in_tree_catalog_time
@@ -380,24 +587,46 @@ def in_tree_catalog_time() -> Optional[float]:
     resolved: Optional[float] = None
     if (root / ".git").exists():
         try:
-            import subprocess
-            out = subprocess.run(["git", "-C", str(root), "log", "-1", "--format=%ct", "--", "plugin-catalog"],
-                                 capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL)
-            resolved = float(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+            from hermes_cli._subprocess_compat import bounded_git_probe
+
+            # Path history needs missing trees on tree:0 clones. The shared probe disables
+            # lazy fetch only for its child and bounds timeout cleanup on every platform.
+            out = bounded_git_probe(
+                ["git", "-C", str(root), "log", "-1", "--format=%ct", "--", "plugin-catalog"],
+                timeout=10,
+            )
+            resolved = float(out) if out else None
         except Exception as exc:
             logger.debug("Plugin catalog: could not date the in-tree catalog: %s", exc)
+        if resolved is None:
+            # "History unreadable without network" must not collapse into "not a git checkout":
+            # ``None`` feeds the frozen-copy rule that defers to the live doc, which would let a
+            # cache fetched before ``hermes update`` re-pin the old sha on exactly the installs
+            # that just bumped it. A treeless clone still has its checked-out files — only the
+            # historical trees are missing — and their mtime dates the checkout that wrote them.
+            resolved = _catalog_worktree_mtime()
     _in_tree_catalog_time = resolved
     return resolved
 
 
-def _live_generated_time(data: Dict[str, Any]) -> Optional[float]:
+def _catalog_worktree_mtime() -> Optional[float]:
+    """Newest mtime under the checkout's ``plugin-catalog/``: a no-network freshness signal for clones
+    whose path history is unreachable (treeless or offline). ``None`` when nothing is checked out."""
+    try:
+        times = [p.stat().st_mtime for p in get_catalog_dir().rglob("*") if p.is_file()]
+    except OSError:
+        return None
+    return max(times) if times else None
+
+
+def _live_generated_time(data: dict[str, Any]) -> Optional[float]:
     raw = data.get("generated_at")
     if not isinstance(raw, str) or not raw:
         return None
     try:
         from datetime import datetime, timezone
-        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).timestamp()
+        parsed = datetime.fromisoformat(raw)
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)).timestamp()
     except ValueError:
         return None
 
@@ -420,31 +649,94 @@ def _prefer_in_tree_entry(tree: PluginCatalogEntry, live: PluginCatalogEntry, tr
     return False
 
 
-def load_catalog_live() -> List[PluginCatalogEntry]:
-    """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
-    different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
-    a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    data = fetch_live_catalog()
-    if data is None:
-        return load_catalog()
-    entries = [e for i, raw in enumerate(data["entries"])
+def entries_from_live_payload(data: Any) -> Optional[list[PluginCatalogEntry]]:
+    """Parse and merge a live-catalog JSON payload with the in-tree catalog (newer pin wins).
+    Returns ``None`` when *data* is not a valid non-empty catalog payload."""
+    if not isinstance(data, dict):
+        return None
+    raw_entries = data.get("entries")
+    if not isinstance(raw_entries, list) or not raw_entries:
+        return None
+    entries = [e for i, raw in enumerate(raw_entries)
                if (e := entry_from_mapping(raw, f"{LIVE_CATALOG_URL}#{i}")) is not None]
     if not entries:
-        return load_catalog()
+        return None
     in_tree = {e.name: e for e in load_catalog()}
     live_t, tree_t = _live_generated_time(data), in_tree_catalog_time()
     tree_is_newer = (tree_t > live_t) if (live_t is not None and tree_t is not None) else None
-    return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer) else e
+    raw_by_name = {str(raw.get("name")): raw for raw in raw_entries if isinstance(raw, dict)}
+    return [in_tree[e.name] if e.name in in_tree and _prefer_in_tree_entry(in_tree[e.name], e, tree_is_newer)
+            else _with_curated_fields(e, in_tree.get(e.name), raw_by_name.get(e.name) or {})
             for e in entries]
 
 
-def live_removed_list() -> List[RemovedEntry]:
+def live_cache_signature(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[str]:
+    """Fast freshness + file-stat signature of ``cache/plugin-catalog.json`` when present and younger than
+    *max_age* (the TTL; :data:`LIVE_CATALOG_MAX_STALE_SECONDS` for a caller that serves a stale copy)."""
+    cache = _live_cache_path()
+    try:
+        st = cache.stat()
+    except OSError:
+        return None
+    if time.time() - st.st_mtime >= max_age:
+        return None
+    return f"{st.st_mtime_ns}:{st.st_size}"
+
+
+def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[list[PluginCatalogEntry]]:
+    """Merged catalog entries from the on-disk live cache when younger than *max_age* (default
+    :data:`LIVE_CATALOG_TTL_SECONDS`), with ZERO network I/O. Returns ``None`` when the cache is missing,
+    older, or unreadable."""
+    cache = _live_cache_path()
+    try:
+        if time.time() - cache.stat().st_mtime >= max_age:
+            return None
+        data = json.loads(cache.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+    return entries_from_live_payload(data)
+
+
+def load_catalog_live() -> list[PluginCatalogEntry]:
+    """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
+    different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
+    a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
+    merged = entries_from_live_payload(fetch_live_catalog())
+    return merged if merged is not None else load_catalog()
+
+
+# Curated display fields a published doc older than the field does not carry. ``generated_at`` is the
+# docs build time, not the content time, so a rebuild of an older catalog outranks a checkout that added
+# the field; a doc that has the key (even ``false``) decides.
+_CURATED_FIELDS = ("onboarding", "title", "default")
+
+
+def _with_curated_fields(live: PluginCatalogEntry, tree: Optional[PluginCatalogEntry], raw: dict[str, Any]
+                         ) -> PluginCatalogEntry:
+    if tree is None or tree.sha != live.sha:
+        return live
+    missing = {key: getattr(tree, key) for key in _CURATED_FIELDS if key not in raw}
+    return dataclasses.replace(live, **missing) if missing else live
+
+
+def live_removed_list() -> list[RemovedEntry]:
     data = fetch_live_catalog()
     return _removed_from_list(data.get("removed")) if data else []
 
 
 def get_live_catalog_entry(name: str) -> Optional[PluginCatalogEntry]:
+    """Exact lookup: saved install records name their entry, and must never drift to another one."""
     return next((e for e in load_catalog_live() if e.name == name), None)
+
+
+def find_catalog_entry_for_user(name: str) -> Optional[PluginCatalogEntry]:
+    """What a user typed (``hermes plugins install|info <name>``): the exact entry, else the one a bundled
+    name that left core (``google_meet``) now names (``google-meet``)."""
+    from hermes_cli.left_core_migration import legacy_plugin_alias
+    alias = legacy_plugin_alias(name)
+    entries = load_catalog_live()
+    return next((e for e in entries if e.name == name), None) or (
+        next((e for e in entries if e.name == alias), None) if alias else None)
 
 
 # ── Human summaries ──────────────────────────────────────────────────────────
@@ -463,4 +755,9 @@ def entry_capability_summary(entry: PluginCatalogEntry) -> str:
         bits.append(f"Platforms: {', '.join(entry.platforms)}.")
     if entry.requires_hermes:
         bits.append(f"Requires Hermes {entry.requires_hermes}.")
+    if entry.known_issues:
+        # #124058: informational — the catalog documents traps (unsupported
+        # install-method/mode combinations); surface them at install prompts
+        # without blocking the install.
+        bits.append(f"Known issues: {'; '.join(entry.known_issues)}.")
     return " ".join(bits)

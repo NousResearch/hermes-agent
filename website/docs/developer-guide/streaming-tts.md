@@ -17,18 +17,18 @@ generation + synthesis.
 The streaming pipeline has four parts:
 
 1. **Producer** — the LLM emits text deltas as it generates a response
-2. **Sentence chunker** — `tools.tts_streaming.SentenceChunker` accumulates
+2. **Sentence chunker** — `speech.synthesis.streaming.SentenceChunker` accumulates
    deltas, strips `<think>` blocks (even split across deltas), and flushes
    complete sentences
 3. **TTS provider** — a registered `StreamingTTSProvider` turns each sentence
    into raw PCM chunks (int16 mono at the provider's declared `sample_rate`)
 4. **Audio sink** — `sounddevice.OutputStream` for local playback
-   (`tools.tts_tool_speaker.stream_tts_to_speaker`), or a gateway platform adapter's
+   (`speech.synthesis.speaker.stream_tts_to_speaker`), or a gateway platform adapter's
    `write_streaming_tts` seam (`gateway/streaming_tts_consumer.py`)
 
 Providers with no chunked API still get per-*sentence* playback via the proven
 sync `text_to_speech_tool` path, so edge (the default) is conversational too.
-All spoken text is cleaned by `tools.tts_text_normalize.prepare_spoken_text`
+All spoken text is cleaned by `speech.synthesis.text_normalize.prepare_spoken_text`
 (one cleaner, all paths).
 
 ## How to pick a provider
@@ -64,6 +64,7 @@ tts:
 | gemini      | SSE (`streamGenerateContent?alt=sse`) | yes         | `GEMINI_API_KEY` / `GOOGLE_API_KEY` |
 | xai         | WebSocket (`wss://api.x.ai/v1/tts`)   | yes         | `XAI_API_KEY` preferred, else xAI OAuth (the subscription bearer 403s on metered TTS) |
 | edge, piper, kitten, neutts, mistral, minimax, deepinfra, … | — | no (per-sentence sync fallback) | as usual |
+| plugin `TTSProvider` with `streams_pcm` | the plugin's `stream(format="pcm")` | yes, at its `stream_sample_rate` | the plugin's own |
 
 All credential lookups go through `resolve_provider_secret()`
 (config > env/.env > credential pool) — never bare env reads. Streamed bodies
@@ -72,16 +73,34 @@ upstream-body invariant.
 
 ## Adding a new streaming provider
 
-1. Subclass `StreamingTTSProvider` in `tools/tts_streaming.py`
+1. Subclass `StreamingTTSProvider` in `speech/synthesis/streaming.py`
 2. Set `sample_rate` (and `channels` / `sample_width` if not int16 mono)
 3. Implement `available()` (a pure probe — never install anything) and
    `stream(self, text) -> Iterator[bytes]` yielding raw PCM chunks
 4. Decorate with `@register("yourname")`
-5. Add tests in `tests/tools/test_tts_streaming.py`
+5. Add tests in `tests/speech/test_tts_streaming.py`
 
 The ABC enforces the contract; the registry makes the provider discoverable;
 the dispatcher (`stream_tts_to_speaker`) and the gateway consumer handle the
 sentence buffer, stop events, and audio sink for free.
+
+## Plugin providers
+
+A plugin `TTSProvider` (registered with `ctx.register_tts_provider()`) joins this
+path without core changes. It sets `streams_pcm = True` and a positive
+`stream_sample_rate`, and its `stream(text, format="pcm", voice=, model=, speed=)`
+yields int16 mono PCM. `resolve_streaming_provider` adapts it
+(`speech.synthesis.streaming._PluginPCMStreamer`) under the same routing rules as the
+sync dispatcher (`speech.synthesis.plugins`): built-in names never reach the
+registry, a same-named `type: command` provider wins, and the plugin gets the
+same `tts.voice` / `tts.model` / `tts.speed` as `synthesize()`. A configured
+plugin streams first. Under `tts.streaming.provider: auto` it is tried only after
+the built-in priority list. `streams_pcm`, `stream_sample_rate` and
+`is_available()` are read every time a streamer is resolved. If the rate is
+missing or the provider reports unavailable, Hermes keeps per-sentence synthesis.
+As with the built-in streamers, the speaker pipeline prefetches up to three
+sentences, so a plugin's `stream()` must tolerate concurrent calls (the sync
+path serializes `synthesize()`; this path does not).
 
 ## Gateway streaming (platform adapters)
 

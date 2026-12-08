@@ -433,6 +433,9 @@ class GatewayTurnPersistenceMixin:
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source, event)
                 self._hmwa_replay_exhausted_request(event, agent_result, session_entry, session_key, source)
+            else:  # the deferred reset evicts after settlement: return a buffered steer with this result
+                self._queue_steer_after_eviction(
+                    session_key, source, self._take_steer_before_eviction(session_key, source, event))
             response = (response or "") + t("gateway.session.auto_reset_context_exhausted")
         return response, session_entry
 

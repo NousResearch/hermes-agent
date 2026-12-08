@@ -7,8 +7,9 @@ from dataclasses import dataclass, replace
 from typing import Optional
 
 from hermes_cli.gateway_multiplex_mode import default_gateway_multiplexes
+from hermes_cli.gateway_multiplex_served import recorded_served_profiles
 from hermes_cli.profiles import profiles_to_serve
-from hermes_constants import get_default_hermes_root, get_hermes_home, hermes_home_key
+from hermes_constants import get_default_hermes_root, get_hermes_home, hermes_home_key, profile_name_for_home
 from hermes_yaml import YAMLError
 from terminal_backends.vercel_sandbox import RoutedCredentialsMissing, multiplexed_gateway_credentials
 
@@ -32,14 +33,19 @@ class VercelAuthStatus:
 def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     """The triple names the backend's routed create finds unset for this profile when the default profile's
     multi-profile gateway serves it (``()`` when it finds all three), or ``None`` when that gateway does not
-    serve it (single-profile, or a profile ``profiles_to_serve`` leaves out: ``gateway.standalone: true``,
-    parked, or run elsewhere by a plugin) and the session's own resolution applies.
-    Raises the default ``config.yaml``'s read or parse error."""
+    serve it (single-profile; a profile the live gateway's record omits; or, with no live record, one
+    ``profiles_to_serve`` leaves out: ``gateway.standalone: true``, parked, or run elsewhere by a plugin) and
+    the session's own resolution applies. Raises the read or parse error of the config or folder it reads."""
     home = get_hermes_home()
-    key = hermes_home_key(home)
-    if not any(hermes_home_key(served) == key for _name, served in profiles_to_serve(True)):
-        return None
-    if not default_gateway_multiplexes():
+    recorded = recorded_served_profiles(get_default_hermes_root())
+    if recorded is not None:
+        # A live default gateway recorded who it serves: that, not the roster it could serve, decides.
+        served = (profile_name_for_home(home) or "default") in recorded
+    else:
+        key = hermes_home_key(home)
+        served = default_gateway_multiplexes() and any(
+            hermes_home_key(root) == key for _name, root in profiles_to_serve(True))
+    if not served:
         return None
     try:
         multiplexed_gateway_credentials(home)
@@ -97,7 +103,8 @@ def describe_vercel_auth() -> VercelAuthStatus:
     try:
         gateway_missing = _gateway_missing_token_vars()
     except (OSError, UnicodeError, YAMLError) as exc:  # a broken default config.yaml must not abort doctor/status
-        reason = f"{get_default_hermes_root() / 'config.yaml'} cannot be read ({type(exc).__name__})"
+        where = getattr(exc, "filename", None) or get_default_hermes_root() / "config.yaml"
+        reason = f"{where} cannot be read ({type(exc).__name__})"
         return replace(session, gateway_unknown=reason, detail_lines=session.detail_lines + (
             f"warning: cannot tell whether the multi-profile gateway serves this profile: {reason}",))
     if gateway_missing is None:

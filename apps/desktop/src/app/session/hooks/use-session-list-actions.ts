@@ -53,6 +53,7 @@ import { sessionIdsOutsideSource } from '@/store/session-live-source'
 import { messagingWindowEdge, reconcileMessagingRefresh } from '@/store/session-messaging-pages'
 import { captureSessionTombstoneGenerations } from '@/store/session-removal'
 import { $sessionTiles, $workingSessionIds, getRecentlySettledSessionIds } from '@/store/session-states'
+import { recordSessionWindows } from '@/store/session-windows'
 import {
   ensureSidebarSnapshotForScope,
   finishSidebarSnapshotRefresh,
@@ -743,6 +744,7 @@ export function useSessionListActions({ profileScope }: UseSessionListActionsArg
 
             return sameCronSignature(prev, next) ? prev : next
           })
+          recordSessionWindows(recents.sessions, limit)
           recordListSliceRefreshCommit('recents', {
             carriedRows: carriedRecents,
             connectionId: fetchConn,

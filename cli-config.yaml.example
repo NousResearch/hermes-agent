@@ -1312,6 +1312,11 @@ agent:
   # latency; raise it for long unattended turns. Env: HERMES_RESTART_AFTER_TURN_TIMEOUT.
   # restart_after_turn_timeout: 1800
 
+  # Optional hard deadline (seconds) for the restart-when-idle wait. 0 (the
+  # default) keeps waiting until the gateway is idle; a positive value forces
+  # the restart once it has waited that long, stopping work still running.
+  # restart_idle_max_wait_s: 0
+
   # Upper bound (seconds) a submitted prompt waits for the deferred agent
   # build (MCP discovery, model metadata, skills scan) before failing with a
   # visible error. The wait is patient — the message is delivered as soon as

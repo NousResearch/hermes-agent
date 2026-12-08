@@ -11,7 +11,9 @@ Now the restart is "restart when idle": nothing is refused while work is in flig
 happens at the first moment no work is (background delegations, notify-watched background
 processes and queued completion notices count, since each delivers a new turn later), and the cap
 only means "warn and name what is still running". Only an explicit force (``pause-for-update`` with
-``{"force": true}``) stops live work; SIGTERM keeps its immediate-stop meaning.
+``{"force": true}``) stops live work; SIGTERM keeps its immediate-stop meaning. An operator can opt
+in to a hard deadline (``agent.restart_idle_max_wait_s`` > 0): at that deadline the restart takes
+the same forced path. The default (``0``) sets no deadline.
 """
 from __future__ import annotations
 
@@ -22,6 +24,7 @@ import os
 import time
 
 from gateway.run_watchers_idle import any_buffered_input
+from gateway.restart import DEFAULT_GATEWAY_RESTART_IDLE_MAX_WAIT
 from hermes_constants import get_hermes_home
 
 logger = logging.getLogger("gateway.run")
@@ -249,6 +252,17 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
     if getattr(runner, "_restart_force_event", None) is None:
         runner._restart_force_event = asyncio.Event()
 
+    force = runner._restart_force_event
+    loop = asyncio.get_running_loop()
+    max_wait = getattr(runner, "_restart_idle_max_wait_s", DEFAULT_GATEWAY_RESTART_IDLE_MAX_WAIT)
+
+    def expire() -> None:
+        if not force.is_set():
+            force.set()
+            logger.warning("Restart idle deadline reached after %.0fs; forcing restart", max_wait)
+
+    # Opt-in: 0 (the default) keeps the unlimited wait; only a positive value schedules the deadline.
+    deadline = loop.call_later(max_wait, expire) if max_wait > 0 else None
     in_stop = []
 
     async def _run_restart() -> None:
@@ -313,6 +327,11 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
         else:
             runner._draining = True
             force_stop_budgets(runner)
+        if deadline is not None:
+            deadline.cancel()
+        if watchers := getattr(runner, "_live_process_watchers", None):
+            logger.warning("Watched background processes will be stopped on restart if still running: %s",
+                           ", ".join(sorted(watchers)))
         # Read the plan now, not at request time: a forced update pause replaces a /restart's relaunch.
         detached, via_service = runner._restart_detached, runner._restart_via_service
         # Detached helper only AFTER the wait, or its drain_timeout+5 deadline fires mid-turn.
@@ -329,6 +348,8 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
     # NOT in _background_tasks (``_stop_impl`` cancels those, #12875); strong ref on the runner.
     # Empty Context: a copied one would run the HOST restart as the requesting profile.
     runner._restart_task = Context().run(lambda: asyncio.create_task(_run_restart()))
+    if deadline is not None:
+        runner._restart_task.add_done_callback(lambda _task: deadline.cancel())
     return True
 
 

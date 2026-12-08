@@ -1320,6 +1320,7 @@ agent:
   restart_drain_timeout: 0          # default: interrupt in-flight chat turns at once
   cron_drain_timeout: 30            # floor for cron jobs and api_server (/v1) runs
   restart_after_turn_timeout: 1800  # /restart and `gateway restart` restart when idle; warn (never interrupt) every N s
+  restart_idle_max_wait_s: 0        # opt-in: > 0 forces the restart after N s of waiting; 0 = no deadline
 ```
 
 With the default `0`, a restart interrupts a running turn immediately. The turn settles as

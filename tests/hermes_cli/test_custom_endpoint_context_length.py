@@ -87,6 +87,20 @@ def _runtime_context(cfg: dict, provider: str = "custom") -> object:
         SimpleNamespace(model=_MODEL, provider=provider, base_url=_BASE_URL), cfg)
 
 
+def test_clearing_a_direct_config_endpoint_removes_the_pin_the_runtime_reads():
+    from hermes_cli.web_routers.config_env import _custom_endpoint_response
+
+    cfg = {"model": {"provider": "custom", "base_url": _BASE_URL, "default": _MODEL, "context_length": 4096}}
+    row = _custom_endpoint_response(cfg)["endpoints"][0]
+    assert (row["source"], row["context_length"]) == ("direct-config", 4096)
+
+    _write_custom_endpoint(cfg, CustomEndpointUpdate(
+        id=row["id"], name=row["name"], base_url=_BASE_URL, model=_MODEL, context_length=None))
+
+    assert _runtime_context(cfg) is None
+    assert all(e["context_length"] is None for e in _custom_endpoint_response(cfg)["endpoints"])
+
+
 def test_the_editor_shows_the_context_the_runtime_resolves():
     from hermes_cli.web_routers.config_env import _custom_endpoint_response
 

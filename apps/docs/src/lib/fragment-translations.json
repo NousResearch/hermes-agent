@@ -16,6 +16,7 @@
     "distribute-via-pip": "通过-pip-分发"
   },
   "/getting-started/installation": {
+    "desktop-packages-on-macos-windows-and-linux": null,
     "linux--macos--wsl2": "一行安装命令linux--macos--wsl2"
   },
   "/getting-started/learning-path": {
@@ -24,6 +25,7 @@
     "key-features-at-a-glance": "主要功能一览"
   },
   "/getting-started/nix-setup": {
+    "directory-plugins-extraplugins": "目录插件extraplugins",
     "updating-the-pnpm-lockfile": "更新-pnpm-锁文件"
   },
   "/getting-started/updating": {
@@ -67,7 +69,8 @@
   },
   "/reference/cli-commands": {
     "--keep-host-replace-an-agent-but-keep-its-hosts-setup": null,
-    "hermes-connectors": null
+    "hermes-connectors": null,
+    "hermes-webapp-password": null
   },
   "/reference/environment-variables": {
     "microsoft-graph-teams-meetings": "microsoft-graphteams-会议",
@@ -203,10 +206,7 @@
   "/user-guide/features/web-dashboard": {
     "authentication-gated-mode": null,
     "chat": "chat聊天",
-    "connecting-hermes-desktop-to-a-remote-backend": null,
-    "default-provider-nous-research": null,
-    "deployment-session-token-provider-token-only-deployments": null,
-    "usernamepassword-provider-no-oauth-idp": null
+    "connecting-hermes-desktop-to-a-remote-backend": null
   },
   "/user-guide/features/web-search": {
     "option-a--self-host-with-docker-recommended": "方案-a--使用-docker-自托管推荐"
@@ -221,11 +221,6 @@
     "mention-control": "提及控制",
     "session-model-in-discord": "discord-中的会话模型",
     "slash-command-access-control": "斜杠命令访问控制"
-  },
-  "/user-guide/messaging/feishu": {
-    "per-group-access-control": "按群访问控制",
-    "required-feishu-app-configuration": "飞书应用所需配置",
-    "websocket-tuning": "websocket-调优"
   },
   "/user-guide/messaging/matrix": {
     "proxy-mode-e2ee-on-macos": "代理模式macos-上的-e2ee"

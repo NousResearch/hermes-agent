@@ -72,7 +72,9 @@ beforeEach(() => {
   vi.mocked(openExternalLink).mockClear()
   window.hermesDesktop = {
     ...originalDesktop,
-    api: vi.fn(async () => ({ ok: false, status: 503, error: 'offline' }))
+    api: vi.fn(async ({ path }: { path: string }) =>
+      path === '/api/profiles' ? { profiles: [] } : { ok: false, status: 503, error: 'offline' }
+    )
   } as typeof window.hermesDesktop
 })
 
@@ -125,10 +127,6 @@ describe('the full-page Settings home (HADESK-440)', () => {
     simple.unmount()
 
     previewInterfaceMode(null)
-    window.hermesDesktop = {
-      ...originalDesktop,
-      api: vi.fn(async () => ({ ok: false, status: 503, error: 'offline' }))
-    } as typeof window.hermesDesktop
     renderSettings('/settings')
     expect(collect()).toEqual(advanced)
   })

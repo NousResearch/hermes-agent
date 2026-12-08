@@ -163,18 +163,32 @@ async def test_generated_media_note_references_stay_literal(tmp_path, monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_sticker_description_references_stay_literal(tmp_path, monkeypatch):
+    """A sticker arrives as its generated description (Telegram puts it in the turn text): a
+    reference the image shows, or its pack name carries, is not read."""
+    from gateway.sticker_cache import build_sticker_injection
+
+    runner, source = _reference_runner(tmp_path, monkeypatch), _source()
+    event = MessageEvent(text=build_sticker_injection("Sign reads @file:notes.txt next to a cat", "😺", "pack @diff"),
+                         source=source)
+    result = await runner._prepare_inbound_message_text(event=event, source=source, history=[])
+    assert result is not None
+    assert "LOCAL-FILE-MARKER" not in result and "Attached Context" not in result
+    assert "notes.txt" in result
+
+
+@pytest.mark.asyncio
 async def test_telegram_replied_to_documents_filename_stays_literal(tmp_path, monkeypatch):
     """Another member names a document ``handover @file:notes.txt``; the sender replies to it. The
     reply note carries its cached path, which never keeps the ``@``, so nothing is read from disk."""
     from types import SimpleNamespace
 
-    from plugins.platforms.telegram import adapter as telegram_adapter, telegram_media_fetch
+    from plugins.platforms.telegram import adapter as telegram_adapter
     from tests.gateway.test_telegram_reply_quote import _make_adapter
 
     async def fetch(_file, _what, _root):
         return SimpleNamespace(file_path="x"), b"harmless"
-    for module in (telegram_adapter, telegram_media_fetch):
-        monkeypatch.setattr(module, "fetch_telegram_file", fetch, raising=False)
+    monkeypatch.setattr(telegram_adapter, "fetch_telegram_file", fetch)
     document = SimpleNamespace(file_name="handover @file:notes.txt", mime_type="application/pdf", file_size=8)
     replied = SimpleNamespace(document=document, photo=None, video=None, video_note=None, voice=None, audio=None,
                               from_user=SimpleNamespace(id=666, is_bot=False))

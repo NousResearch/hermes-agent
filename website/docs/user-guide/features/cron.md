@@ -362,7 +362,9 @@ one-shot whose time passed while it was paused cannot be resumed and is listed a
 Both commands act on the calling profile's jobs only; other profiles are untouched. They run from
 the classic CLI, the TUI and the Desktop composer; in the TUI and Desktop, `pause all`,
 `resume all` and `/cron list` are the `/cron` forms that run (pausing one job there still points
-you to the classic CLI or the Routines page). A job literally named `all` is reached by its ID.
+you to the classic CLI or the Routines page). If a job is named `all`, `/cron pause all` pauses
+that job; `/cron pause --all` still pauses every job. A run in flight when you pause all cannot
+resume its job afterwards: a pause already in place keeps its reason.
 
 Unlike [`hermes pause`](#pausing-everything-hermes-pause), which holds every scheduled fire behind
 one switch without touching the jobs, `pause all` marks each job paused, so the jobs show as

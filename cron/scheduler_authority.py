@@ -30,9 +30,9 @@ def replayable_completions(job_id, completions):
 def pause_for_unknown(job_id, execution_id, reason):
     """The firer pauses the job for this fire's unverified admission and records that exact pause
     on the fire's journal, so the receipt that later proves the run terminal can lift it."""
-    from cron.jobs import pause_job
+    from cron.pause_all import pause_unless_paused
     from utils import atomic_json_write
-    paused = pause_job(job_id, reason=reason)
+    paused = pause_unless_paused(job_id, reason)
     journal = journal_path(job_id, execution_id)
     if paused and journal.exists():
         record = json.loads(journal.read_text(encoding='utf-8-sig'))
@@ -184,7 +184,8 @@ def reconcile_pending(*, allow_connect=True):
     from hermes_constants import get_hermes_home
     from hermes_cli.gateway_client import connect_gateway
     from cron.executions import FIRER_FINISHED_STATES, execution_owner_live, get_execution
-    from cron.jobs import get_job, pause_job
+    from cron.jobs import get_job
+    from cron.pause_all import pause_unless_paused
     from cron.scheduler import (_RunDelivery, _FireOwnership, _apply_agent_failure_marker,
                                 _fire_secret_scope, _save_compose_deliver)
     from cron.scheduler_bookkeeping import fail_empty_response, finish_completed_run
@@ -235,8 +236,9 @@ def reconcile_pending(*, allow_connect=True):
             if state['status'] != 'terminal':
                 if state['status'] == 'unknown' and not record.get('pause_recorded'):
                     reason = 'Canonical cron unknown; no automatic re-execution'
-                    record['pause_recorded'] = _pause_identity(pause_job(params['job_id'], reason=reason))
-                    atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
+                    if (paused := pause_unless_paused(params['job_id'], reason)) is not None:
+                        record['pause_recorded'] = _pause_identity(paused)
+                        atomic_json_write(journal, record, mode=0o600, fsync_dir=True)
                 continue
             success, output, answer, error = state['result']
             job = dict(state['job'], **(state.get('job_flags') or {}))

@@ -453,10 +453,10 @@ def _block_and_pause_job(
     job_id: str, job_name: str, reason: str) -> tuple[bool, str, str, Optional[str]]:
     """Fail a run closed and pause the job: an unrunnable job left enabled re-fires every tick
     forever; ``paused_at``/``paused_reason`` give an auditable record."""
-    from cron.jobs import pause_job
+    from cron.pause_all import pause_unless_paused
     logger.error("Job '%s': %s", job_id, reason)
-    try:
-        pause_job(job_id, f"Auto-paused by scheduler: {reason}")
+    try:  # an existing pause (pause all, the user's) keeps its reason so its owner can lift it
+        pause_unless_paused(job_id, f"Auto-paused by scheduler: {reason}")
     except Exception:
         logger.exception("Job '%s': failed to auto-pause unrunnable job", job_id)
 

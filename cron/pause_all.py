@@ -18,12 +18,14 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from cron.jobs import (
+    _has_pause_marker,
     _is_recoverable_error_job,
     _jobs_lock,
     is_job_runnable,
     is_terminal_job,
     load_jobs,
     pause_job,
+    resolve_job_ref,
     resume_job,
 )
 
@@ -49,6 +51,20 @@ class ResumeAllResult:
 def _finished(job: dict[str, Any]) -> bool:
     """No runs left, the test ``pause_job`` applies: a recurring job in ``state=error`` still fires."""
     return is_terminal_job(job) and not _is_recoverable_error_job(job)
+
+
+def pause_unless_paused(job_id: str, reason: str) -> dict[str, Any] | None:
+    """Pause for ``reason`` unless a pause already holds the job; return the pause this call made.
+
+    A fire in flight when ``pause all`` (or the user) paused its job must not restamp that pause
+    with its own reason: the fire's receipt lifts the pause it recorded, so a restamped
+    ``pause all`` would be resumed by the run it was meant to stop. ``None`` = nothing to lift.
+    """
+    with _jobs_lock():
+        job = resolve_job_ref(job_id)
+        if job is None or _has_pause_marker(job):
+            return None
+        return pause_job(job["id"], reason=reason)
 
 
 def pause_all() -> PauseAllResult:

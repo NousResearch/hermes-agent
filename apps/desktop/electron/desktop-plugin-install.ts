@@ -409,7 +409,7 @@ async function cloneToTemp(gitBin: string, gitUrl: string, subdir: string | null
   }
 }
 
-const COMMIT_SHA = /^[0-9a-f]{40}$/
+const COMMIT_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
 async function headSha(gitBin: string, cloneRoot: string, revision = 'HEAD'): Promise<string> {
   const { code, stdout, stderr } = await execGit(gitBin, ['rev-parse', revision], {
@@ -506,7 +506,7 @@ export async function probePluginRepo(
     const pin = ref?.trim().toLowerCase()
 
     if (pin !== undefined && !COMMIT_SHA.test(pin)) {
-      throw new Error('A catalog pin must be a full 40-character commit SHA.')
+      throw new Error('A catalog pin must be a full commit SHA (40-character SHA-1 or 64-character SHA-256).')
     }
 
     const { gitUrl, subdir } = resolvePluginGitUrl(identifier)

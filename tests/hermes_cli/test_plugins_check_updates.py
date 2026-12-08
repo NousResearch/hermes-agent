@@ -241,6 +241,31 @@ def test_feed_git_sha_case_equivalent_is_not_an_update(tmp_path):
     assert r.update_available is False
 
 
+def test_feed_git_sha256_artifact_compares_sha_to_sha(tmp_path):
+    """64-char SHA-256 commit IDs in artifacts.git and revision compare like-for-like."""
+    plug = tmp_path / "plug"
+    plug.mkdir()
+    (plug / "plugin.yaml").write_text(
+        "name: plug\nversion: 9.9.9\nupdate_url: https://feed.example/f.yml\n",
+        encoding="utf-8",
+    )
+    feed = "version: 1.2.0\nartifacts:\n  git: %s\n" % ("C" * 64)
+    prov = _git_prov(update_url="https://feed.example/f.yml", revision="a" * 64)
+    prov.path = plug
+
+    r = check_provenanced(prov, fetch=lambda u: feed, ls_remote=_no)
+    assert r.update_available is True
+    assert r.current == "a" * 64
+    assert r.latest == "c" * 64
+
+    prov2 = _git_prov(update_url="https://feed.example/f.yml", revision="c" * 64)
+    prov2.path = plug
+    r2 = check_provenanced(prov2, fetch=lambda u: feed, ls_remote=_no)
+    assert r2.update_available is False
+    assert r2.current == "c" * 64
+    assert r2.latest == "c" * 64
+
+
 def test_feed_git_sha_with_no_recorded_revision_is_unknown(tmp_path):
     plug = tmp_path / "plug"
     plug.mkdir()

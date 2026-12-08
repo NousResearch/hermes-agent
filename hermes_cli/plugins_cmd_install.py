@@ -599,7 +599,7 @@ def _install_plugin_core(
         if target.exists() and requested_revision is None and isinstance(prior, dict) and prior.get("pinned") is True:
             raise _pc().PluginOperationError(
                 f"Plugin '{plugin_name}' is pinned. Reinstall it with an explicit "
-                "--ref <40-character commit SHA> to change its source or revision.", failure_class="already_installed")
+                "--ref <commit SHA> to change its source or revision.", failure_class="already_installed")
 
         record: dict[str, object] = {
             "pinned": requested_revision is not None,

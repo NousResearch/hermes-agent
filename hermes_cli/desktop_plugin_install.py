@@ -21,11 +21,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 from hermes_cli import desktop_plugin_halves as halves
+from hermes_cli.plugins_cmd_git import _EXACT_COMMIT_RE as _COMMIT
 from hermes_constants import get_default_hermes_root
 from utils import rmtree_readonly
 
 DESKTOP_PLUGINS_DIR = "desktop-plugins"
-_COMMIT = re.compile(r"[0-9a-f]{40}")
 #: Windows device names: a folder called one of these (whatever its extension) opens the device instead.
 _WINDOWS_DEVICE = re.compile(r"(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|CLOCK\$|COM[0-9¹²³]|LPT[0-9¹²³])", re.IGNORECASE)
 

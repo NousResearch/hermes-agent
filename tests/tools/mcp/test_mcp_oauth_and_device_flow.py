@@ -277,6 +277,7 @@ class _MovingAuthServer:
         self.issued_by_origin = False  # a path-scoped server whose metadata names its origin as the issuer
         self.registered_client_id: str | None = None  # what dynamic registration hands out, if not dcr-<host>
         self.configured_secret: str | None = self.SECRET  # None: a public configured client
+        self.refresh_tokens = False  # token responses carry a refresh token
         self.token_posts: list[tuple[str, str, bool]] = []
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
                                HTTPError=httpx2.HTTPError, Request=httpx2.Request,
@@ -318,7 +319,8 @@ class _MovingAuthServer:
         if endpoint == "device":
             return response(200, json={"device_code": "dc", "user_code": "UC", "interval": 0.01, "expires_in": 60,
                                        "verification_uri": f"{server}/verify"})
-        return response(200, json={"access_token": f"at-{server}", "token_type": "Bearer", "expires_in": 3600})
+        return response(200, json={"access_token": f"at-{server}", "token_type": "Bearer", "expires_in": 3600,
+                                   **({"refresh_token": f"rt-{server}"} if self.refresh_tokens else {})})
 
     @staticmethod
     def _basic_secret(header: str) -> tuple[str, ...]:
@@ -534,6 +536,20 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
     srv.current = as2
     srv.connect()
     assert srv.token_posts[-1] == (as2, "configured", True)
+
+    # A device grant records its issuer as a browser one does: with the metadata cache gone, its refresh
+    # token is not sent, with the configured secret, to the server the resource names now.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="device_refresh_after_metadata_loss")
+    srv.refresh_tokens = True
+    srv.device_login()
+    storage = HermesTokenStorage("device_refresh_after_metadata_loss")
+    storage._tokens_path().write_text(json.dumps({**json.loads(storage._tokens_path().read_text()),
+                                                  "expires_at": 0}))
+    storage._meta_path().unlink()
+    srv.current = as2
+    srv.connect()
+    assert srv.secret_posts_outside(as1) == []
+
 
 def test_configured_client_device_login_after_a_move_survives_the_login_probe(hermes_home, monkeypatch) -> None:
     """`hermes mcp login --flow device` probes the server right after login_device. A client the device

@@ -437,9 +437,10 @@ class HermesTokenStorage:
     def record_configured_client_evidence(self) -> None:
         """A client signed in by a Hermes from before bindings existed has no binding, but its sign-in left a
         record of the server: its tokens' ``hermes_issuer``, else the metadata saved with them (a device
-        sign-in stamps no ``hermes_issuer``). That holds whether or not the client record still carries the
-        ``issuer`` a device login stamped on it. Keep that as evidence (``configured_client_evidence``)
-        before a wipe or a rewrite loses it. Never touches an existing binding file."""
+        sign-in from back then stamped no ``hermes_issuer``). That holds whether or not the client record
+        still carries the ``issuer`` a device login stamped on it. Keep that as evidence
+        (``configured_client_evidence``) before a wipe or a rewrite loses it. Never touches an existing
+        binding file."""
         if self._client_binding_path().exists():
             return
         client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())

@@ -1150,7 +1150,7 @@ async def _authorize(client, provider, cfg):
 
 
 async def login_device(name, server_url, oauth_config):
-    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1177,6 +1177,7 @@ async def login_device(name, server_url, oauth_config):
             await storage.set_client_info(provider.context.client_info)
         if provider.context.oauth_metadata is not None:
             storage.save_oauth_metadata(provider.context.oauth_metadata)
+        bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
         if not provider._hermes_configured_client_refused:
             bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),

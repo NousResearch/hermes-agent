@@ -96,6 +96,7 @@ import {
 } from './backend-start-failure'
 import { describeBootstrapFailure } from './bootstrap-failure-copy'
 import {
+  bridgeDisableGpuConfig,
   detectRemoteDisplay,
   isWindowsBinaryPathInWsl,
   isWslEnvironment,
@@ -808,15 +809,62 @@ let f12Blocked = false
 const PRELOAD_PATH = path.join(APP_ROOT, 'dist', 'electron-preload.js')
 const PREVIEW_GUEST_PRELOAD_PATH = path.join(APP_ROOT, 'dist', 'preview-guest-preload.js')
 
+const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))
+
+// #77311: `desktop.electron_flags` and the renderer heap ceiling
+// (`desktop.renderer_max_old_space_mb`) used to reach Chromium only through
+// the `hermes desktop` launcher's argv, so a packaged app opened from its
+// Start-menu / .desktop entry ran with no `--js-flags` at all. Apply them here
+// from config.yaml, before `ready` — Chromium copies `js-flags` to renderer
+// processes only from the browser's pre-launch command line. The read lives
+// ABOVE the remote-display GPU decision so `desktop.gpu_on_remote_display`
+// reaches detectRemoteDisplay() in the same pre-launch pass.
+// `desktop.ssh_path` (#103288) rides the same pre-window read: an explicit
+// Windows ssh client for when the in-box OpenSSH is missing or broken.
+let desktopSshPathOverride = ''
+let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
+
+{
+  let desktopLaunchYaml: string = ''
+
+  try {
+    desktopLaunchYaml = fs.readFileSync(path.join(HERMES_HOME, 'config.yaml'), 'utf8')
+  } catch {
+    void 0 // first run: no config yet → Chromium defaults
+  }
+
+  const desktopLaunchConfig = readDesktopLaunchConfig(desktopLaunchYaml)
+  desktopSshPathOverride = desktopLaunchConfig.sshPath || ''
+  desktopSshBudgets = readDesktopSshBudgets(desktopLaunchYaml)
+
+  // `desktop.renderer_accessibility: false` must reach packaged launches too,
+  // not only the `hermes desktop` launcher's env bridge (#118271).
+  if (
+    desktopLaunchConfig.rendererAccessibility === false &&
+    process.env.HERMES_DESKTOP_RENDERER_ACCESSIBILITY === undefined
+  ) {
+    process.env.HERMES_DESKTOP_RENDERER_ACCESSIBILITY = '0'
+  }
+
+  // Same bridge for `desktop.disable_gpu` — force (`true`) or keep (`false`)
+  // the GPU compositor on packaged, Start-menu launches where the `hermes
+  // desktop` launcher never runs to bridge it. "auto"/absent = detection.
+  bridgeDisableGpuConfig(desktopLaunchConfig.disableGpu)
+
+  applyLaunchSwitches(app.commandLine, desktopLaunchConfig, process.argv.slice(1))
+}
+
 // Remote displays (SSH X11 forwarding, VNC, RDP) make Chromium's GPU
 // compositor flicker — accelerated layers can't be presented cleanly over the
 // wire, so the window flashes during scroll/streaming/animation. Local
 // Windows/macOS (and WSLg, which renders locally via vGPU) composite on the
 // GPU and never see it. Fall back to software rendering when a remote display
-// is detected; it's rock-steady over the wire and the CPU cost is negligible
-// next to the connection's latency. Must run before app `ready` — these
-// switches only apply pre-launch. Override with HERMES_DESKTOP_DISABLE_GPU
-// (1/true → always disable, 0/false → keep GPU on).
+// is detected; it's rock-steady over the wire, but software compositing costs
+// real main-thread time (measured ~5× slower composer keystrokes over RDP on
+// a heavy chat). Must run before app `ready` — these switches only apply
+// pre-launch. Override with HERMES_DESKTOP_DISABLE_GPU (1/true → always
+// disable, 0/false → keep GPU on) — on Start-menu launches the same choice is
+// reachable as `desktop.disable_gpu` in config.yaml.
 const REMOTE_DISPLAY_REASON = detectRemoteDisplay()
 
 if (REMOTE_DISPLAY_REASON) {
@@ -1261,44 +1309,6 @@ if (INSTALL_STAMP) {
 }
 
 const DESKTOP_PROFILE_CONFIG_PATH: string = path.join(app.getPath('userData'), 'active-profile.json')
-
-const HERMES_HOME: string = resolveMainHermesHome(app.getPath('home'))
-
-// #77311: `desktop.electron_flags` and the renderer heap ceiling
-// (`desktop.renderer_max_old_space_mb`) used to reach Chromium only through
-// the `hermes desktop` launcher's argv, so a packaged app opened from its
-// Start-menu / .desktop entry ran with no `--js-flags` at all. Apply them here
-// from config.yaml, before `ready` — Chromium copies `js-flags` to renderer
-// processes only from the browser's pre-launch command line.
-// `desktop.ssh_path` (#103288) rides the same pre-window read: an explicit
-// Windows ssh client for when the in-box OpenSSH is missing or broken.
-let desktopSshPathOverride = ''
-let desktopSshBudgets: DesktopSshBudgets = {} // desktop.ssh_*_timeout (#132508)
-
-{
-  let desktopLaunchYaml: string = ''
-
-  try {
-    desktopLaunchYaml = fs.readFileSync(path.join(HERMES_HOME, 'config.yaml'), 'utf8')
-  } catch {
-    void 0 // first run: no config yet → Chromium defaults
-  }
-
-  const desktopLaunchConfig = readDesktopLaunchConfig(desktopLaunchYaml)
-  desktopSshPathOverride = desktopLaunchConfig.sshPath || ''
-  desktopSshBudgets = readDesktopSshBudgets(desktopLaunchYaml)
-
-  // `desktop.renderer_accessibility: false` must reach packaged launches too,
-  // not only the `hermes desktop` launcher's env bridge (#118271).
-  if (
-    desktopLaunchConfig.rendererAccessibility === false &&
-    process.env.HERMES_DESKTOP_RENDERER_ACCESSIBILITY === undefined
-  ) {
-    process.env.HERMES_DESKTOP_RENDERER_ACCESSIBILITY = '0'
-  }
-
-  applyLaunchSwitches(app.commandLine, desktopLaunchConfig, process.argv.slice(1))
-}
 
 // Linux: a runtime `--no-sandbox` kills renderers on /dev/shm (linux-sandbox-relaunch.ts).
 if (isPrimaryInstance) {

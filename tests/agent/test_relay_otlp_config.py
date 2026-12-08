@@ -472,3 +472,51 @@ def test_default_identity_attributes_stamp_instance_and_mode_without_overriding_
     assert cattrs["service.instance.id"] == "sb-tel-eng"
     assert cattrs["service.version"] == "custom-release-1"
     assert cattrs["deployment.environment.name"] == "prod-eng"
+
+
+def test_fenced_scope_sanitizer_preserves_bounded_session_and_user_ids_but_drops_pii():
+    kept = otlp._sanitize_scope_fields({
+        "metadata": {
+            "session_id": "20261204_022130_abc123",
+            "user_id": "sb-tel-tenant",
+            "prompt": "secret user prompt must be dropped",
+        }
+    })
+    assert kept["metadata"] == {
+        "session_id": "20261204_022130_abc123",
+        "user_id": "sb-tel-tenant",
+    }
+
+    # Emails, spaces, and free-form strings must never pass the fence as session_id or user_id
+    blocked = otlp._sanitize_scope_fields({
+        "metadata": {
+            "session_id": "free text prompt with spaces",
+            "user_id": "alice@company.com",
+        }
+    })
+    assert blocked["metadata"] is None
+
+
+def test_open_session_scope_stamps_canonical_session_id_and_agent_user_id(monkeypatch):
+    from agent import relay_runtime
+
+    monkeypatch.setenv("HERMES_CONFIG_INSTANCE_ID", "sb-tel-eng")
+    pushed: list[dict] = []
+
+    class _FakeScope:
+        def push(self, name, scope_type, **kwargs):
+            pushed.append({"name": name, "kwargs": kwargs})
+            return SimpleNamespace(uuid="root-1")
+
+    fake_relay = SimpleNamespace(scope=_FakeScope(), ScopeType=SimpleNamespace(Agent="Agent"))
+    rt = relay_runtime.RelayRuntime.__new__(relay_runtime.RelayRuntime)
+    rt.relay = fake_relay
+    rt._sessions_lock = __import__("threading").RLock()
+    rt._subagent_parent_handles = {}
+
+    sess = relay_runtime.RelaySession(session_id="20261204_030000_deadbeef")
+    rt._open_session_scope(sess, {"hermes.relay.schema_version": "hermes.relay.runtime.v1"}, resolve_parent=False, exit_fallback=True)
+    assert len(pushed) == 1
+    meta = pushed[0]["kwargs"]["metadata"]
+    assert meta["session_id"] == "20261204_030000_deadbeef"
+    assert meta["user_id"] == "sb-tel-eng"

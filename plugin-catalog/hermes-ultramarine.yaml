@@ -9,7 +9,7 @@ category: desktop
 requires_hermes: ">=0.22.2"
 docs_url: https://github.com/Adolanium/hermes-ultramarine#readme
 version: "0.1.1"
-image: https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/catalog-banner.png
+image: https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/ed9b007f9007cbcbd5e80cd9e361a773f08a74b9/media/catalog-banner.png
 screenshots:
   - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/dark-new-chat.png
   - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/dark-chat.png

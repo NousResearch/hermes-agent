@@ -2121,6 +2121,7 @@ cli:
     approval_description_truncated: "…（說明已截斷）"
     approval_schedule_truncated: "…（完整工作已列印在上方）"
     approval_title_schedule: "⏰  要排程這個工作嗎？"
+    approval_title_schedule_batch: "⏰  要排程這些工作嗎？"
     approval_title_schedule_edit: "⏰  要修改這個工作嗎？"
     approval_schedule_once: "允許"
     approval_schedule_session: "在此對話中允許"

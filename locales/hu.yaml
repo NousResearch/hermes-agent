@@ -2138,6 +2138,7 @@ cli:
     approval_description_truncated: "… (a leírás csonkolva)"
     approval_schedule_truncated: "… (a teljes feladat fent kiírva)"
     approval_title_schedule: "⏰  Ütemezed ezt a feladatot?"
+    approval_title_schedule_batch: "⏰  Ütemezed ezeket a feladatokat?"
     approval_title_schedule_edit: "⏰  Módosítod ezt a feladatot?"
     approval_schedule_once: "Engedélyezés"
     approval_schedule_session: "Engedélyezés ebben a csevegésben"

@@ -60,6 +60,7 @@ export const ruApproval: Partial<ApprovalCopy> = {
     batchTitle: 'Запланировать эти задания?',
     batchSelected: (kept: number, total: number) => `Выбрано ${kept} из ${total}`,
     batchNone: 'Выберите хотя бы одно задание, чтобы разрешить',
+    savedJob: (name: string) => `«${name}» сохранено`,
     undo: 'Отменить',
     undone: 'Удалено',
     undoFailed: 'Не удалось удалить'

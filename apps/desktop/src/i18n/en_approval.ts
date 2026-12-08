@@ -64,6 +64,7 @@ export const enApproval: ApprovalCopy = {
     batchTitle: 'Schedule these jobs?',
     batchSelected: (kept: number, total: number) => `${kept} of ${total} selected`,
     batchNone: 'Select at least one job to allow',
+    savedJob: (name: string) => `Saved “${name}”`,
     undo: 'Undo',
     undone: 'Removed',
     undoFailed: 'Could not remove'

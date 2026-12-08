@@ -2121,6 +2121,7 @@ cli:
     approval_description_truncated: "… (説明を切り詰めました)"
     approval_schedule_truncated: "…（ジョブ全文は上に表示）"
     approval_title_schedule: "⏰  このジョブをスケジュールしますか？"
+    approval_title_schedule_batch: "⏰  これらのジョブをスケジュールしますか？"
     approval_title_schedule_edit: "⏰  このジョブを変更しますか？"
     approval_schedule_once: "許可"
     approval_schedule_session: "このチャットで許可"

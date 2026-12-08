@@ -65,6 +65,7 @@ export const deApproval: Partial<ApprovalCopy> = {
     batchTitle: 'Diese Jobs planen?',
     batchSelected: (kept: number, total: number) => `${kept} von ${total} ausgewählt`,
     batchNone: 'Wähle mindestens einen Job zum Erlauben',
+    savedJob: (name: string) => `„${name}“ gespeichert`,
     undo: 'Rückgängig',
     undone: 'Entfernt',
     undoFailed: 'Entfernen fehlgeschlagen'

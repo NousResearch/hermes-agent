@@ -135,6 +135,12 @@ def set_current_observability_context(*, turn_id: str = "", tool_call_id: str = 
             _approval_session_id.set(session_id or ""))
 
 
+def current_tool_call_id() -> str:
+    """The id of the model tool call being dispatched ('' outside one); a bridged ``tool_call`` reads
+    its own id."""
+    return _approval_tool_call_id.get()
+
+
 def reset_current_observability_context(tokens: _Tokens) -> None:
     """Restore prior approval hook correlation IDs."""
     turn_token, tool_token, session_token = tokens

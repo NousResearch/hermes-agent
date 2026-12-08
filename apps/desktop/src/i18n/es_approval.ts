@@ -66,6 +66,7 @@ export const esApproval: Partial<ApprovalCopy> = {
     batchTitle: '¿Programar estas tareas?',
     batchSelected: (kept: number, total: number) => `${kept} de ${total} seleccionadas`,
     batchNone: 'Selecciona al menos una tarea para permitir',
+    savedJob: (name: string) => `Guardada «${name}»`,
     undo: 'Deshacer',
     undone: 'Eliminada',
     undoFailed: 'No se pudo eliminar'

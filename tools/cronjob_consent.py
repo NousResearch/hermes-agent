@@ -23,6 +23,7 @@ import contextvars
 import copy
 import json
 import logging
+import threading
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Optional
@@ -110,17 +111,26 @@ def _script_shown(job: dict[str, Any], key: str = "script") -> str:
     return f"script {script}:\n{body}"
 
 
+_MODEL_WORDS = {"gpt": "GPT", "glm": "GLM", "ai": "AI", "llama": "Llama", "qwen": "Qwen", "oss": "OSS"}
+
+
+def model_words(model: str) -> str:
+    """A model id as a person reads it: ``anthropic/claude-haiku-5.5`` -> ``Claude Haiku 5.5``."""
+    words = str(model).rsplit("/", 1)[-1].replace("_", "-").split("-")
+    return " ".join(_MODEL_WORDS.get(w.lower(), w if any(c.isdigit() for c in w) else w.capitalize()) for w in words if w)
+
+
 def _runs_on(job: dict[str, Any]) -> str:
     """The model a run uses, by the scheduler's precedence: the job's pin > ``cron.model`` > main model."""
     if job.get("model"):
-        return "/".join(p for p in (job.get("provider"), job["model"]) if p)
+        return model_words(job["model"])
     cfg = load_config_readonly()
     cron_model = (cfg.get("cron") or {}).get("model") if isinstance(cfg.get("cron"), dict) else ""
     if cron_model:
-        return f"{cron_model} (cron.model)"
+        return f"{model_words(cron_model)}, the model set for scheduled jobs"
     main = cfg.get("model")
     main = main.get("default") if isinstance(main, dict) else main
-    return f"your main model ({main})" if main else "your main model"
+    return f"your main model, {model_words(main)}" if main else "your main model"
 
 
 def approval_task(job: dict[str, Any]) -> str:
@@ -137,7 +147,7 @@ def approval_task(job: dict[str, Any]) -> str:
     extras += [text for text in (
         job.get("workdir") and f"runs in {job['workdir']}",
         job.get("context_from") and f"reads output of {', '.join(job['context_from'])}",
-        job.get("enabled_toolsets") is not None and f"toolsets: {_toolsets_shown(job)}",
+        job.get("enabled_toolsets") is not None and _toolsets_shown(job),
         job.get("attach_to_session") and "copied into the chat's history") if text]
     if not job.get("no_agent"):
         extras.append(f"runs on {_runs_on(job)}")
@@ -148,8 +158,11 @@ def approval_task(job: dict[str, Any]) -> str:
 
 
 def _toolsets_shown(job: dict[str, Any]) -> str:
+    """The job's tools in words: the read-only pin is what it can do, not a list of toolset ids."""
     names = [t for t in job.get("enabled_toolsets") or [] if t != _NO_MCP]
-    return (", ".join(names) or "none") + (" (no MCP servers)" if _NO_MCP in (job.get("enabled_toolsets") or []) else "")
+    if names and set(names) <= set(READ_ONLY_TOOLSETS):
+        return "only looks things up, never acts"
+    return f"tools: {', '.join(names) or 'none'}"
 
 
 _NOWHERE = "nowhere (saved to the job's history only)"
@@ -341,16 +354,38 @@ def _summary(job: dict[str, Any]) -> str:
     return f"\"{job['name']}\" ({approval_when(job)}): {approval_task(job)}"
 
 
+def undo_button_shown() -> bool:
+    """Desktop draws an Undo button for a job saved without a card, so its reply needs no undo command."""
+    return getattr(get_active_subagent_parent(), "platform", None) == "desktop"
+
+
 def undo_line(job: dict[str, Any]) -> str:
-    return f"Scheduled \"{job['name']}\" ({approval_when(job)}). Undo: /cron remove {job['id']}"
+    line = f"Scheduled \"{job['name']}\" ({approval_when(job)})."
+    return line if undo_button_shown() else f"{line} Undo: /cron remove {job['id']}"
 
 
 # ---- one card per tool round for proposed jobs -------------------------------------------------
 
 @dataclass
 class _ProposalRound:
-    creates: list[dict[str, Any]]
+    """One assistant message's proposed creates, each keyed by the tool call that carries it (the call id
+    and its place among that call's creates), so a bridged call, a call dispatched concurrently and its
+    row on the shared card are one identity. ``lock`` lets one card at a time be built and answered:
+    concurrent creates of the message wait, then find their answer in ``decided``."""
+    creates: list[tuple[str, dict[str, Any]]]
     decided: dict[str, tuple[bool, str]] = field(default_factory=dict)  # key -> (kept, fingerprint shown)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    seen: dict[str, int] = field(default_factory=dict)  # call id -> creates of it dispatched so far
+
+    def key_for(self, args: dict[str, Any]) -> str:
+        """This dispatch's key: its call's next create, else (no call id bound) its arguments."""
+        call_id = approval_context.current_tool_call_id()
+        if call_id and any(key.startswith(f"call:{call_id}#") for key, _a in self.creates):
+            with self.lock:
+                ordinal = self.seen.get(call_id, 0)
+                self.seen[call_id] = ordinal + 1
+            return f"call:{call_id}#{ordinal}"
+        return _key(args)
 
 
 _round: contextvars.ContextVar[Optional[_ProposalRound]] = contextvars.ContextVar("cron_proposal_round", default=None)
@@ -361,26 +396,32 @@ class _Collected(ScheduleDeclined):
     """Raised by the approve hook during a sibling dry run: ``args[1]`` is the record it would save."""
 
 
-def _call_args(call: Any) -> tuple[str, dict]:
+def _call_args(call: Any) -> tuple[str, str, dict]:
+    """``(id, name, arguments)`` of one tool call, object or dict shaped."""
     fn = getattr(call, "function", None) or (call.get("function") if isinstance(call, dict) else None) or {}
     name = getattr(fn, "name", None) or (fn.get("name") if isinstance(fn, dict) else "") or ""
     raw = getattr(fn, "arguments", None) or (fn.get("arguments") if isinstance(fn, dict) else None) or "{}"
+    call_id = getattr(call, "id", None) or (call.get("id") if isinstance(call, dict) else None) or ""
     try:
-        args = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        args = json.loads(raw, strict=False) if isinstance(raw, str) else dict(raw)
     except (ValueError, TypeError):
         args = {}
-    return name, args if isinstance(args, dict) else {}
+    return str(call_id), name, args if isinstance(args, dict) else {}
 
 
-def _creates_in(calls: list) -> list[dict[str, Any]]:
-    """Every ``cronjob_manage`` create in one tool round, direct or through the ``tool_call`` bridge."""
+def _creates_in(calls: list) -> list[tuple[str, dict[str, Any]]]:
+    """Every ``cronjob_manage`` create in one tool round, direct or through the ``tool_call`` bridge in any
+    shape it accepts (a ``calls`` batch, the single ``name``/``arguments`` form, JSON-string arguments),
+    as ``(key, arguments)``: the key names the carrying call, so the create matches its own dispatch."""
+    from tools.deferral import normalize_tool_call_entries  # health: allow PLC0415 -- the bridge module loads the tool catalog
     found = []
     for call in calls or []:
-        name, args = _call_args(call)
+        call_id, name, args = _call_args(call)
         inner = [(name, args)] if name != "tool_call" else [
-            (c.get("name"), c.get("arguments") or {}) for c in args.get("calls") or [] if isinstance(c, dict)]
-        found += [a for n, a in inner if n == "cronjob_manage" and isinstance(a, dict)
-                  and str(a.get("action", "")).strip().lower() == "create"]
+            (entry["name"], entry["arguments"]) for entry in normalize_tool_call_entries(args)[0]]
+        creates = [a for n, a in inner if n == "cronjob_manage" and isinstance(a, dict)
+                   and str(a.get("action", "")).strip().lower() == "create"]
+        found += [(f"call:{call_id}#{i}" if call_id else _key(a), a) for i, a in enumerate(creates)]
     return found
 
 
@@ -431,6 +472,7 @@ class NewJobConsent:
     model relays when a job saved without a card."""
 
     def __init__(self, args: dict[str, Any]):
+        self.args = args
         self.key = _key(args)
         self.notice: Optional[str] = None
         self.tier: Optional[str] = None
@@ -439,12 +481,13 @@ class NewJobConsent:
         pin_notify_only(job)
         if _collecting.get():
             raise _Collected(None, job)
+        if (batch := _round.get()) is not None:
+            self.key = batch.key_for(self.args)
         outward = outward_reasons(job)
         request = turn_user_request()
         if outward:
             self.tier = "outward"
             return self._own_card(job, request, outward)
-        batch = _round.get()
         answered = batch is not None and self.key in batch.decided  # a shared card already answered it
         if request and not answered and not job.get("model") and not _skip_reason(CREATE_KEY):
             if smart.smart_job_review(request, _summary(job)) == "approve":
@@ -465,6 +508,12 @@ class NewJobConsent:
 
     def _proposal_card(self, job: dict[str, Any], request: Optional[str]) -> None:
         batch = _round.get()
+        if batch is None:
+            return self._ask_proposal(job, request, None)
+        with batch.lock:  # one card at a time: a concurrent create waits, then reads its answer
+            return self._ask_proposal(job, request, batch)
+
+    def _ask_proposal(self, job: dict[str, Any], request: Optional[str], batch: Optional[_ProposalRound]) -> None:
         if batch is not None and self.key in batch.decided:
             kept, shown = batch.decided[self.key]
             if not kept:
@@ -478,11 +527,11 @@ class NewJobConsent:
             return
         siblings = []
         if batch is not None:
-            for args in batch.creates:
-                if _key(args) != self.key and _key(args) not in batch.decided:
+            for key, args in batch.creates:  # one row per carrying call: never this job twice
+                if key != self.key and key not in batch.decided and key not in {k for k, _r in siblings}:
                     record = _dry_run(args)
                     if record is not None and not outward_reasons(record):
-                        siblings.append((_key(args), record))
+                        siblings.append((key, record))
         group = [(self.key, job), *siblings[:_CARD_JOBS_MAX - 1]]  # the rest get the next card
         if len(group) == 1:
             description = f"Schedule {_summary(job)}\n{_why(request)}"
@@ -553,7 +602,7 @@ EDIT_CARD_FIELDS = (
      else str(j["attach_to_session"])),
     ("monitor", "monitor", lambda j: j.get("monitor_script") or j.get("monitor_url") or ""),
     ("script", "script", lambda j: j.get("script") or ""),
-    ("enabled_toolsets", "toolsets", lambda j: "" if j.get("enabled_toolsets") is None else _toolsets_shown(j)),
+    ("enabled_toolsets", "tools", lambda j: "" if j.get("enabled_toolsets") is None else _toolsets_shown(j)),
     ("workdir", "workdir", lambda j: j.get("workdir") or ""),
     ("model", "model", lambda j: "/".join(p for p in (j.get("provider"), j.get("model")) if p)),
     ("state", "state", lambda j: "paused" if cron_jobs.effective_job_state(j) == "paused" else "active"),

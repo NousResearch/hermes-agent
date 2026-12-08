@@ -45,6 +45,7 @@ class ApprovalCard:
     outcome_keys: Mapping[str, str]
     body_is_description: bool
     truncated_key: str
+    batch_title_key: str = ""  # the title when the card lists several jobs
 
     def subject(self, command: str, description: str) -> tuple[str, str]:
         """``(body, footnote)``: the text the panel must always show, and the text it may trim."""
@@ -83,6 +84,7 @@ _CARDS = {
     "schedule": ApprovalCard(
         icon="⏰",
         title_key="cli.tui.approval_title_schedule",
+        batch_title_key="cli.tui.approval_title_schedule_batch",
         label_key="cli.approval.schedule_label",
         timeout_key="cli.approval.schedule_timeout",
         choice_keys=MappingProxyType({
@@ -96,7 +98,7 @@ _CARDS = {
 }
 # An edit of an existing job: the schedule card with its own title and "not changed" outcomes.
 _CARDS["schedule_edit"] = replace(
-    _CARDS["schedule"], title_key="cli.tui.approval_title_schedule_edit",
+    _CARDS["schedule"], title_key="cli.tui.approval_title_schedule_edit", batch_title_key="",
     timeout_key="cli.approval.schedule_edit_timeout",
     outcome_keys=MappingProxyType({**_COMMAND_OUTCOME_KEYS, "deny": "cli.approval.schedule_edit_outcome_deny"}))
 

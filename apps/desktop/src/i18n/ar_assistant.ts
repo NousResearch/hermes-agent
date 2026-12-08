@@ -365,6 +365,7 @@ export const arAssistant = {
         batchTitle: 'جدولة هذه المهام؟',
         batchSelected: (kept: number, total: number) => `تم اختيار ${kept} من ${total}`,
         batchNone: 'اختر مهمة واحدة على الأقل للسماح',
+        savedJob: (name: string) => `تم حفظ «${name}»`,
         undo: 'تراجع',
         undone: 'تمت الإزالة',
         undoFailed: 'تعذّرت الإزالة'

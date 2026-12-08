@@ -61,6 +61,7 @@ export const jaApproval: Partial<ApprovalCopy> = {
     batchTitle: 'これらのジョブをスケジュールしますか？',
     batchSelected: (kept: number, total: number) => `${total} 件中 ${kept} 件を選択`,
     batchNone: '許可するジョブを 1 つ以上選択してください',
+    savedJob: (name: string) => `「${name}」を保存しました`,
     undo: '元に戻す',
     undone: '削除しました',
     undoFailed: '削除できませんでした'

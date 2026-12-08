@@ -18,7 +18,7 @@ vi.mock('@/store/connection-request', () => ({
   connectionOwnerFor: (sessionId: string, method: string) => connectionOwnerFor(sessionId, method)
 }))
 
-const { CronUndoAction, cronUndoJobId } = await import('./cron-undo')
+const { CronUndoAction, CronUndoOnReply, cronUndoJobId } = await import('./cron-undo')
 
 describe('Undo on a job Hermes saved without a card', () => {
   afterEach(() => {
@@ -53,5 +53,31 @@ describe('Undo on a job Hermes saved without a card', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Undo' }))
     await waitFor(() => expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull())
     expect(deleteCronJob).not.toHaveBeenCalled()
+  })
+
+  it('sits on the reply itself, for a direct or bridged create, so a folded tool row never hides it', () => {
+    const saved = (id: string, name: string) => JSON.stringify({ success: true, name, undo: { job_id: id } })
+    const label = { app: 'Hermes', text: 'Schedule a job', name: 'cronjob_manage' }
+
+    render(
+      <CronUndoOnReply
+        parts={[
+          { type: 'text' },
+          { type: 'tool-call', toolName: 'cronjob_manage', args: {}, result: saved('0a1b2c3d4e5f', 'Call the bank') },
+          {
+            type: 'tool-call',
+            toolName: 'tool_call',
+            args: { hermes_tool_labels: [label] },
+            result: saved('abcdef012345', 'Check in')
+          },
+          // A bridged call the gateway did not label as the cron tool: its output is never a button.
+          { type: 'tool-call', toolName: 'tool_call', args: {}, result: saved('fedcba987654', 'Page') }
+        ]}
+      />
+    )
+
+    expect(screen.getAllByRole('button', { name: 'Undo' })).toHaveLength(2)
+    expect(screen.getByText('Saved “Call the bank”')).toBeTruthy()
+    expect(screen.getByText('Saved “Check in”')).toBeTruthy()
   })
 })

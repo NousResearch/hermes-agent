@@ -57,6 +57,7 @@ export const zhApproval: Partial<ApprovalCopy> = {
     batchTitle: '安排这些任务？',
     batchSelected: (kept: number, total: number) => `已选 ${kept}/${total}`,
     batchNone: '至少选择一个任务才能允许',
+    savedJob: (name: string) => `已保存“${name}”`,
     undo: '撤销',
     undone: '已删除',
     undoFailed: '无法删除'

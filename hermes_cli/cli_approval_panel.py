@@ -39,7 +39,7 @@ def approval_panel_layout(state: dict, available: int) -> ApprovalPanelLayout:
         command, description = batch_body(state["description"], jobs, state["kept"]), ""
     choices = state["choices"]
     selected = state.get("selected", 0)
-    title = t(card.title_key)
+    title = t(card.batch_title_key if jobs and card.batch_title_key else card.title_key)
 
     preview_lines = wrap(description, 60)
     preview_lines.extend(wrap(command, 60))

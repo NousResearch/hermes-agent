@@ -207,6 +207,9 @@ class TestCliApprovalUi:
         assert value == "once" and value.include == [1, 3]
         assert '[x] 1. "water"' in rendered and '[ ] 2. "walk"' in rendered and '[x] 3. "read"' in rendered
         assert rendered.count('"walk" (daily 18:00)') == 1  # the description's own list is not repeated
+        # A card listing several jobs is titled for several, not "Schedule this job?" over "Schedule these 3 jobs".
+        assert t("cli.tui.approval_title_schedule_batch") in rendered
+        assert t("cli.tui.approval_title_schedule") not in rendered
 
         value, _ = _answer([])
         assert value == "once" and value.include == [1, 2, 3]

@@ -2361,6 +2361,7 @@ cli:
     approval_description_truncated: "… (description tronquée)"
     approval_schedule_truncated: "… (tâche complète affichée au-dessus)"
     approval_title_schedule: "⏰  Planifier cette tâche ?"
+    approval_title_schedule_batch: "⏰  Planifier ces tâches ?"
     approval_title_schedule_edit: "⏰  Modifier cette tâche ?"
     approval_schedule_once: "Autoriser"
     approval_schedule_session: "Autoriser pour cette conversation"

@@ -2213,6 +2213,7 @@ cli:
     approval_description_truncated: "… (description truncated)"
     approval_schedule_truncated: "… (full job printed above)"
     approval_title_schedule: "⏰  Schedule this job?"
+    approval_title_schedule_batch: "⏰  Schedule these jobs?"
     approval_title_schedule_edit: "⏰  Change this job?"
     approval_schedule_once: "Allow"
     approval_schedule_session: "Allow for this chat"

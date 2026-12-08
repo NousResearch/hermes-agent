@@ -2121,6 +2121,7 @@ cli:
     approval_description_truncated: "… (descrizione troncata)"
     approval_schedule_truncated: "… (attività completa stampata sopra)"
     approval_title_schedule: "⏰  Pianificare questo job?"
+    approval_title_schedule_batch: "⏰  Pianificare questi job?"
     approval_title_schedule_edit: "⏰  Modificare questo job?"
     approval_schedule_once: "Consenti"
     approval_schedule_session: "Consenti per questa chat"

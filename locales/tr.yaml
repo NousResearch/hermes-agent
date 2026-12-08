@@ -2121,6 +2121,7 @@ cli:
     approval_description_truncated: "… (açıklama kısaltıldı)"
     approval_schedule_truncated: "… (görevin tamamı yukarıda yazdırıldı)"
     approval_title_schedule: "⏰  Bu görev zamanlansın mı?"
+    approval_title_schedule_batch: "⏰  Bu görevler zamanlansın mı?"
     approval_title_schedule_edit: "⏰  Bu görev değiştirilsin mi?"
     approval_schedule_once: "İzin ver"
     approval_schedule_session: "Bu sohbet için izin ver"

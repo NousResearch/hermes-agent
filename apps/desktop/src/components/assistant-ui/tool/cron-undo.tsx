@@ -5,6 +5,7 @@ import { deleteCronJob } from '@/api/cron'
 import { useSessionView } from '@/app/chat/session-view'
 import { Button } from '@/components/ui/button'
 import { useI18n } from '@/i18n'
+import { toolLabels } from '@/lib/connector-tools'
 import { connectionOwnerFor } from '@/store/connection-request'
 
 // Only the cron tool's own result: a tool_call bridge result is the inner tool's output (a web page,
@@ -85,9 +86,58 @@ async function removeForOwner(sessionId: null | string, jobId: string): Promise<
   }
 }
 
-/** The Undo control for a settled cron tool row, or nothing when the row saved no job unasked. */
-export function CronUndoSlot({ pending, result, toolName }: { pending: boolean; result: unknown; toolName: string }) {
-  const jobId = pending ? undefined : cronUndoJobId(toolName, result)
+interface ToolCallLike {
+  args?: unknown
+  result?: unknown
+  toolName?: string
+  type: string
+}
 
-  return jobId ? <CronUndoAction jobId={jobId} /> : null
+/** Every job a reply's cron calls saved without a card, direct or through the `tool_call` bridge (one
+ *  result per call in a batch, else the single inner call's own output), as `{ jobId, name }`. */
+export function cronUndoJobs(parts: readonly ToolCallLike[]): { jobId: string; name: string }[] {
+  const found: { jobId: string; name: string }[] = []
+
+  for (const part of parts) {
+    if (part.type !== 'tool-call' || !part.toolName) {
+      continue
+    }
+
+    const inner = part.toolName === 'tool_call' ? toolLabels(part.args as never).map(label => label.name) : [part.toolName]
+    const output = resultRecord(part.result)
+    const results = inner.length > 1 && Array.isArray(output?.results) ? output.results : [part.result]
+
+    inner.forEach((name, index) => {
+      const jobId = cronUndoJobId(name, results[index])
+      const record = resultRecord(results[index])
+
+      if (jobId) {
+        found.push({ jobId, name: typeof record?.name === 'string' ? record.name : '' })
+      }
+    })
+  }
+
+  return found
+}
+
+/** The Undo controls on the reply itself, below its text: a job Hermes saved without a card can be
+ *  undone without opening the turn's collapsed tool rows. */
+export function CronUndoOnReply({ parts }: { parts: readonly ToolCallLike[] }) {
+  const { t } = useI18n()
+  const jobs = cronUndoJobs(parts)
+
+  if (jobs.length === 0) {
+    return null
+  }
+
+  return (
+    <div className="flex flex-wrap items-center gap-2 px-(--message-text-indent) pt-1" data-slot="cron-undo-reply">
+      {jobs.map(job => (
+        <span className="flex items-center gap-1 text-(--ui-text-tertiary)" key={job.jobId}>
+          {job.name ? t.assistant.approval.schedule.savedJob(job.name) : null}
+          <CronUndoAction jobId={job.jobId} />
+        </span>
+      ))}
+    </div>
+  )
 }

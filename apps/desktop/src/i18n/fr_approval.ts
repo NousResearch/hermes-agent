@@ -63,6 +63,7 @@ export const frApproval: Partial<ApprovalCopy> = {
     batchTitle: 'Planifier ces tâches ?',
     batchSelected: (kept: number, total: number) => `${kept} sur ${total} sélectionnée(s)`,
     batchNone: 'Sélectionnez au moins une tâche à autoriser',
+    savedJob: (name: string) => `« ${name} » enregistrée`,
     undo: 'Annuler',
     undone: 'Supprimée',
     undoFailed: 'Suppression impossible'

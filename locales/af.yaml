@@ -2121,6 +2121,7 @@ cli:
     approval_description_truncated: "… (beskrywing afgekap)"
     approval_schedule_truncated: "… (volledige taak hierbo gedruk)"
     approval_title_schedule: "⏰  Skeduleer hierdie taak?"
+    approval_title_schedule_batch: "⏰  Skeduleer hierdie take?"
     approval_title_schedule_edit: "⏰  Verander hierdie taak?"
     approval_schedule_once: "Laat toe"
     approval_schedule_session: "Laat toe vir hierdie gesprek"

@@ -527,7 +527,7 @@ def test_a_job_the_user_asked_for_saves_after_review_with_one_undo_line(cron_sto
     assert result["tell_user"].endswith(f"Undo: /cron remove {job['id']}")
     assert result["undo"] == {"job_id": job["id"]}  # what Desktop's Undo button reads
     # The guardian saw the person's own words and the job as saved, pinned to the read-only toolsets.
-    assert seen[0][0] == "remind me tomorrow at 9 to call the bank" and "toolsets: web" in seen[0][1]
+    assert seen[0][0] == "remind me tomorrow at 9 to call the bank" and "only looks things up, never acts" in seen[0][1]
     assert "terminal" not in job["enabled_toolsets"] and "no_mcp" in job["enabled_toolsets"]
 
 
@@ -940,3 +940,30 @@ def test_an_edit_card_says_when_to_answer_only_when_a_late_answer_declines(cron_
     asked = _asking(monkeypatch, "deny")
     registry.dispatch("cronjob_manage", {"action": "update", "job_id": job["id"], "schedule": schedule})
     assert ("Answer before " in asked[0][1]) is warned, asked[0][1]
+
+
+def test_on_desktop_the_saved_line_carries_no_undo_command_beside_its_button(cron_store, monkeypatch):
+    """Desktop draws an Undo button under the reply; the reply must not also print `/cron remove <id>`."""
+    from approval import smart
+    from agent.subagent_lifecycle import bind_subagent_parent
+    monkeypatch.setattr(smart, "smart_job_review", lambda msg, job: "approve")
+    _asking(monkeypatch, "deny")
+    with bind_subagent_parent(SimpleNamespace(_turn_user_request="remind me tomorrow at 9 to call the bank",
+                                              platform="desktop")):
+        result = json.loads(registry.dispatch("cronjob_manage", {
+            "action": "create", "schedule": "in 3h", "name": "Call the bank", "prompt": "Remind the user to call the bank."}))
+    job = cron_store.load_jobs()[0]
+    assert result["undo"] == {"job_id": job["id"]}
+    assert "/cron remove" not in result["tell_user"] and "/cron remove" not in result["message"]
+    assert result["tell_user"].startswith('Scheduled "Call the bank"')
+
+
+def test_the_card_names_the_model_and_tools_in_plain_words(cron_store, monkeypatch):
+    """No raw provider/model id, no toolset ids, no "no MCP servers": what a person can decide on."""
+    from tools import cronjob_consent
+    monkeypatch.setattr(cronjob_consent, "load_config_readonly", lambda: {"model": {"default": "anthropic/claude-haiku-5.5"}})
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", dict(_CREATE))
+    card = asked[0][1]
+    assert "runs on your main model, Claude Haiku 5.5" in card and "anthropic/" not in card
+    assert "only looks things up, never acts" in card and "MCP" not in card and "toolsets:" not in card

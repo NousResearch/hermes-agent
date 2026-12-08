@@ -48,6 +48,8 @@ export interface ApprovalCopy {
     batchTitle: string
     batchSelected: (kept: number, total: number) => string
     batchNone: string
+    /** Beside the Undo under a reply: the job that was saved. */
+    savedJob: (name: string) => string
     undo: string
     undone: string
     undoFailed: string

@@ -771,7 +771,8 @@ def _action_create(a: dict[str, Any]) -> str:
     if a["approve"] and job_consent.notice:  # saved without a card: the user still hears it, with the undo
         _result["tell_user"] = job_consent.notice
         _result["undo"] = {"job_id": job["id"]}  # what a surface with buttons offers to remove; never parsed from text
-        _result["message"] += f" No card was shown. Tell the user in one line, keeping the undo command: {job_consent.notice}"
+        keep = "say no command, an Undo button sits under your reply" if consent.undo_button_shown() else "keeping the undo command"
+        _result["message"] += f" No card was shown. Tell the user in one line, {keep}: {job_consent.notice}"
     return _dumps(_with_guidance(_result, job, deliver))
 
 

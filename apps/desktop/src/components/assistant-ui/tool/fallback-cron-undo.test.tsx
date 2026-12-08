@@ -33,20 +33,15 @@ function renderRow(props: Record<string, unknown>) {
 afterEach(cleanup)
 
 describe('a cron job saved without a card, on the row Desktop paints', () => {
-  it('offers Undo when the tool_call bridge ran it (display title, real name in innerToolName)', () => {
-    // ConnectorExecution passes the gateway's label as toolName and the called tool as innerToolName.
-    renderRow({ innerToolName: 'cronjob_manage', toolName: 'Scheduling create' })
-    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
-  })
-
-  it('offers Undo on a direct call too', () => {
-    renderRow({ toolName: 'cronjob_manage' })
-    expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy()
-    expect(screen.queryByText('Cronjob Manage')).toBeNull()
-  })
-
-  it('offers nothing for a bridged call to another tool carrying the same result', () => {
-    renderRow({ innerToolName: 'web_extract', toolName: 'Reading example.com' })
+  // The Undo lives on the reply (CronUndoOnReply): a finished turn folds its tool rows away, and two
+  // buttons for one job would disagree once one was pressed.
+  it.each([
+    [{ innerToolName: 'cronjob_manage', toolName: 'Scheduling create' }],
+    [{ toolName: 'cronjob_manage' }],
+    [{ innerToolName: 'web_extract', toolName: 'Reading example.com' }]
+  ])('draws no Undo of its own (%o)', props => {
+    renderRow(props)
     expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
+    expect(screen.queryByText('Cronjob Manage')).toBeNull()
   })
 })

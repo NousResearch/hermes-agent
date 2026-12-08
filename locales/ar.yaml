@@ -2121,6 +2121,7 @@ cli:
     approval_description_truncated: "… (الوصف مقتطع)"
     approval_schedule_truncated: "… (المهمة كاملة مطبوعة أعلاه)"
     approval_title_schedule: "⏰  جدولة هذه المهمة؟"
+    approval_title_schedule_batch: "⏰  جدولة هذه المهام؟"
     approval_title_schedule_edit: "⏰  تعديل هذه المهمة؟"
     approval_schedule_once: "سماح"
     approval_schedule_session: "السماح لهذه المحادثة"

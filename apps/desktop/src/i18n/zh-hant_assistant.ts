@@ -369,6 +369,7 @@ export const zhHantAssistant = {
         batchTitle: '排定這些工作？',
         batchSelected: (kept: number, total: number) => `已選 ${kept}/${total}`,
         batchNone: '至少選擇一個工作才能允許',
+        savedJob: (name: string) => `已儲存「${name}」`,
         undo: '復原',
         undone: '已刪除',
         undoFailed: '無法刪除'

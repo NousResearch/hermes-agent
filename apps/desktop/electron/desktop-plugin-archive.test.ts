@@ -235,4 +235,18 @@ describe('resolvePluginArchiveUrl', () => {
     expect(resolvePluginArchiveUrl(url, SHA)).toBe(expected)
     expect(resolvePluginArchiveUrl(url, 'main')).toBeNull()
   })
+
+  it('accepts 64-character SHA-256 commits and rejects invalid lengths', () => {
+    const sha256 = 'b'.repeat(64)
+    expect(resolvePluginArchiveUrl('https://gitlab.com/a/b/mono', sha256)).toBe(
+      `https://gitlab.com/a/b/mono/-/archive/${sha256}/mono-${sha256}.zip`
+    )
+    expect(resolvePluginArchiveUrl('https://github.com/octo/mono.git', sha256)).toBe(
+      `https://codeload.github.com/octo/mono/zip/${sha256}`
+    )
+
+    for (const bad of ['a'.repeat(39), 'a'.repeat(41), 'a'.repeat(63), 'a'.repeat(65), 'g'.repeat(64)]) {
+      expect(resolvePluginArchiveUrl('https://github.com/octo/mono.git', bad)).toBeNull()
+    }
+  })
 })

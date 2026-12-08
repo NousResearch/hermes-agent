@@ -83,13 +83,13 @@ This behavior applies to the s6-based image only. Earlier (tini-based) images st
 :::
 
 :::note Where gateway logs go
-See the [Where the logs go](#where-the-logs-go) section below for the full routing map (per-profile gateways, dashboard, boot reconciler, container-wide `docker logs`).
+See the [Where the logs go](#where-the-logs-go) section below for the full routing map (per-agent gateways, dashboard, boot reconciler, container-wide `docker logs`).
 :::
 
-The TUI uses this same supervised gateway as its local backend, including when no messaging platform is configured. An interactive `--tui` launch starts the registered s6 gateway automatically and waits for it to become ready. Normal named profiles attach to the root gateway that serves them. Profiles explicitly configured with `gateway.standalone: true` use their own registered slot. Client startup does not install a service or bypass s6 with an unmanaged process.
+The TUI uses this same supervised gateway as its local backend, including when no messaging platform is configured. An interactive `--tui` launch starts the registered s6 gateway automatically and waits for it to become ready. Normal named agents attach to the root gateway that serves them. Agents explicitly configured with `gateway.standalone: true` use their own registered slot. Client startup does not install a service or bypass s6 with an unmanaged process.
 
 :::note Tool-loop hard stops for unattended gateways
-Unattended gateway and cron sessions enable the tool-loop `same_tool_failure` hard stop by default through `non_interactive_hard_stop_enabled`; interactive CLI, TUI, Desktop, and ACP sessions remain warning-only there. A repeated identical call is steered (not run again, the turn continues) on every platform either way. To opt an unattended deployment out in the profile's `config.yaml`:
+Unattended gateway and cron sessions enable the tool-loop `same_tool_failure` hard stop by default through `non_interactive_hard_stop_enabled`; interactive CLI, TUI, Desktop, and ACP sessions remain warning-only there. A repeated identical call is steered (not run again, the turn continues) on every platform either way. To opt an unattended deployment out in the agent's `config.yaml`:
 
 ```yaml
 tool_loop_guardrails:
@@ -220,7 +220,7 @@ docker run -d \
   nousresearch/hermes-agent gateway run
 ```
 
-The dashboard is supervised by s6 — if it crashes, `s6-supervise` restarts it. Startup *refusals* are not crashes: when the dashboard exits with a fatal configuration error (e.g. the auth gate refuses a non-loopback bind with no provider registered — exit code 78), the s6 finish script parks the service instead of restarting, and the refusal message appears in `docker logs <container>`. A parked dashboard stays down until the container restarts: fix the configuration, then run `docker restart <container>`. A refusal a restart may clear (a sign-in plugin that failed to load) exits 1 and keeps restarting. Dashboard stdout/stderr is forwarded to `docker logs <container>` (no prefix; the gateway's own output now lives in a per-profile s6-log file — see [Where the logs go](#where-the-logs-go) below — so the two streams don't clash).
+The dashboard is supervised by s6 — if it crashes, `s6-supervise` restarts it. Startup *refusals* are not crashes: when the dashboard exits with a fatal configuration error (e.g. the auth gate refuses a non-loopback bind with no provider registered — exit code 78), the s6 finish script parks the service instead of restarting, and the refusal message appears in `docker logs <container>`. A parked dashboard stays down until the container restarts: fix the configuration, then run `docker restart <container>`. A refusal a restart may clear (a sign-in plugin that failed to load) exits 1 and keeps restarting. Dashboard stdout/stderr is forwarded to `docker logs <container>` (no prefix; the gateway's own output now lives in a per-agent s6-log file — see [Where the logs go](#where-the-logs-go) below — so the two streams don't clash).
 
 :::note Dashboard session relay and dormant gateway config
 When the dashboard's session relay is enabled (`dashboard.sessions: gateway`), a `HERMES_DASHBOARD=1` container that does not already have a running gateway starts one automatically (~12 seconds after startup) so dashboard chats and manual cron runs are owned by the gateway. Starting that gateway persists its running state (`gateway_state.json`) on the mounted `/opt/data` volume, so subsequent containers reusing the same volume also start the gateway even if `HERMES_DASHBOARD` is later turned off.
@@ -234,7 +234,7 @@ dashboard:
   sessions: legacy
 ```
 
-On a reused `/opt/data` volume where a gateway was previously started (persisted as `running` in `gateway_state.json`), container boot still starts that gateway unless you also clear the saved run intent (for example, by running `hermes gateway stop` for the affected profile(s) on that volume).
+On a reused `/opt/data` volume where a gateway was previously started (persisted as `running` in `gateway_state.json`), container boot still starts that gateway unless you also clear the saved run intent (for example, by running `hermes gateway stop` for the affected agent(s) on that volume).
 :::
 
 | Environment variable | Description | Default |
@@ -367,7 +367,7 @@ The `/opt/data` volume is the single source of truth for all Hermes state. It ma
 | `sessions/` | Conversation history |
 | `memories/` | Persistent memory store |
 | `skills/` | Installed skills |
-| `home/` | Per-profile HOME for Hermes tool subprocesses (`git`, `ssh`, `gh`, `npm`, and skill CLIs) |
+| `home/` | Per-agent HOME for Hermes tool subprocesses (`git`, `ssh`, `gh`, `npm`, and skill CLIs) |
 | `cron/` | Scheduled job definitions |
 | `hooks/` | Event hooks |
 | `logs/` | Runtime logs |
@@ -390,7 +390,7 @@ Detection reads `/proc/self/mountinfo` inside the container, so it works regardl
 
 In hosted and published Docker images, `/opt/hermes` is the installed application tree. It is root-owned and read-only to the runtime `hermes` user, so agent turns, gateway sessions, dashboard actions, and normal `docker exec hermes hermes ...` commands cannot edit the core source, bundled `.venv`, `node_modules`, or TUI bundle in place.
 
-All mutable Hermes state belongs under `/opt/data`: config, `.env`, profiles, skills, memories, sessions, logs, dashboard uploads, plugins, and other user-managed files. The image also disables runtime `.pyc` writes and Hermes lazy dependency installs into `/opt/hermes`; optional platform dependencies needed by the published image should be baked into the image or installed through a new image build.
+All mutable Hermes state belongs under `/opt/data`: config, `.env`, agents, skills, memories, sessions, logs, dashboard uploads, plugins, and other user-managed files. The image also disables runtime `.pyc` writes and Hermes lazy dependency installs into `/opt/hermes`; optional platform dependencies needed by the published image should be baked into the image or installed through a new image build.
 
 On hosted/published images, agent self-improvement is scoped to skills, memory, plugins, and config under `/opt/data`. The installed core source under `/opt/hermes` is immutable; core changes are made via PRs to the repo and shipped by updating the image, not by live-editing the running install.
 
@@ -402,18 +402,18 @@ Skill CLIs that store credentials under `~` must be initialized against the subp
 Never run two Hermes **gateway** containers against the same data directory simultaneously — session files and memory stores are not designed for concurrent write access.
 :::
 
-## Multi-profile support
+## Multi-agent support {#multi-profile-support}
 
-Hermes supports [multiple profiles](../reference/profile-commands.md) — separate `~/.hermes/` subdirectories that let you run independent agents (different SOUL, skills, memory, sessions, credentials) from a single installation. **Inside the official Docker image, the s6 supervision tree treats each profile as a first-class supervised service**, so the recommended deployment is **one container hosting all profiles**.
+Hermes supports [multiple agents](../reference/profile-commands.md) — separate `~/.hermes/` subdirectories, each an independent agent (different SOUL, skills, memory, sessions, credentials) from a single installation. **Inside the official Docker image, the s6 supervision tree treats each agent as a first-class supervised service**, so the recommended deployment is **one container hosting all agents**.
 
-Each profile created with `hermes profile create <name>` gets:
+Each agent created with `hermes profile create <name>` gets:
 
 - A dedicated s6 service slot at `/run/hermes-service/gateway-<name>/`, registered dynamically by the runtime — no container rebuild required.
 - Auto-restart on crash, backoff-managed by `s6-supervise`.
-- Per-profile rotated logs at `${HERMES_HOME}/logs/gateways/<name>/current` (10 archives × 1 MB each).
-- State persistence across container restarts: the boot-time reconciler reads `gateway_state.json` from each profile directory and brings the slot back up only for profiles whose recorded run intent is `running` (`desired_state`, written by `hermes gateway start`/`stop`; on older volumes the legacy `gateway_state`, which boot records as `desired_state` for a slot it starts so a restart mid-boot can't erase it). A non-standalone profile's slot stays down: its intent starts the root gateway that multiplexes it. Only a gateway you explicitly stopped (`hermes gateway stop`) stays down across a restart — a container restart, image upgrade, or unexpected exit leaves the recorded state as `running`, so the gateway auto-starts on the next boot.
+- Per-agent rotated logs at `${HERMES_HOME}/logs/gateways/<name>/current` (10 archives × 1 MB each).
+- State persistence across container restarts: the boot-time reconciler reads `gateway_state.json` from each agent directory and brings the slot back up only for agents whose recorded run intent is `running` (`desired_state`, written by `hermes gateway start`/`stop`; on older volumes the legacy `gateway_state`, which boot records as `desired_state` for a slot it starts so a restart mid-boot can't erase it). A non-standalone agent's slot stays down: its intent starts the root gateway that multiplexes it. Only a gateway you explicitly stopped (`hermes gateway stop`) stays down across a restart — a container restart, image upgrade, or unexpected exit leaves the recorded state as `running`, so the gateway auto-starts on the next boot.
 
-A profile created from the **host** against a bind-mounted `~/.hermes` gets its directory but no slot (the host process cannot reach the container's `/run/hermes-service`). Inside the container, `hermes -p <name> gateway start` registers the missing slot on demand and starts it — no `docker restart` needed. Only `start` does this, and only for a real profile directory (one carrying `SOUL.md`); `stop`/`restart` on an unregistered profile and a mistyped `-p` name still fail with `✗ no such gateway`.
+An agent created from the **host** against a bind-mounted `~/.hermes` gets its directory but no slot (the host process cannot reach the container's `/run/hermes-service`). Inside the container, `hermes -p <name> gateway start` registers the missing slot on demand and starts it — no `docker restart` needed. Only `start` does this, and only for a real agent directory (one carrying `SOUL.md`); `stop`/`restart` on an unregistered agent and a mistyped `-p` name still fail with `✗ no such gateway`.
 
 The lifecycle commands you'd run on the host work the same way from inside the container:
 
@@ -435,13 +435,13 @@ docker exec hermes hermes profile delete coder
 
 Under the hood, `hermes gateway start/stop/restart` inside the container is intercepted and routed to `s6-svc` against the right service directory; you don't need to learn the s6 commands directly. For raw supervisor state, use `/command/s6-svstat /run/hermes-service/gateway-<name>` (note `/command/` is on PATH only for processes spawned by the supervision tree — when calling from `docker exec`, pass the absolute path).
 
-### Reaching more than one profile from outside the container
+### Reaching more than one agent from outside the container {#reaching-more-than-one-profile-from-outside-the-container}
 
-Two different surfaces reach a profile's gateway from outside, and they behave differently — don't conflate them:
+Two different surfaces reach an agent's gateway from outside, and they behave differently — don't conflate them:
 
-**Hermes Desktop (and the web dashboard).** The Desktop app's **Remote Gateway** connection talks to a `hermes dashboard` backend (default **port 9119**, enabled by `HERMES_DASHBOARD=1`) — *not* the OpenAI API server. One dashboard backend serves **every** co-located profile: the app's profile switcher sends the target profile with each request and the backend opens that profile's `HERMES_HOME` on disk. So you do **not** need a second port — or a second connection — per profile for Desktop; one `:9119` connection covers them all through the switcher.
+**Hermes Desktop (and the web dashboard).** The Desktop app's **Remote machine** connection talks to a `hermes dashboard` backend (default **port 9119**, enabled by `HERMES_DASHBOARD=1`) — *not* the OpenAI API server. One dashboard backend serves **every** co-located agent: the app's agent switcher sends the target agent with each request and the backend opens that agent's `HERMES_HOME` on disk. So you do **not** need a second port — or a second connection — per agent for Desktop; one `:9119` connection covers them all through the switcher.
 
-**OpenAI-compatible API clients (Open WebUI, LobeChat, `/v1/...`).** These talk to each profile's **API server**, which binds **port 8642 for every profile** (resolved from `API_SERVER_PORT` / `platforms.api_server.extra.port` — there is no auto-allocation and no `config.yaml`/`gateway.port` key). If you want a client to reach a *specific* second profile, give that profile a distinct `API_SERVER_PORT` in **its own** `.env`, otherwise its gateway tries to bind 8642 too and conflicts with the default profile:
+**OpenAI-compatible API clients (Open WebUI, LobeChat, `/v1/...`).** These talk to each agent's **API server**, which binds **port 8642 for every agent** (resolved from `API_SERVER_PORT` / `platforms.api_server.extra.port` — there is no auto-allocation and no `config.yaml`/`gateway.port` key). If you want a client to reach a *specific* second agent, give that agent a distinct `API_SERVER_PORT` in **its own** `.env`, otherwise its gateway tries to bind 8642 too and conflicts with the default agent:
 
 ```sh
 # Create the profile (registers its gateway-<name> s6 slot)
@@ -456,33 +456,33 @@ EOF
 docker exec hermes hermes -p work gateway restart
 ```
 
-Keep `API_SERVER_PORT` in each profile's **own** `.env`, never in the container-wide `environment:` block — a global value would force every profile onto the same port and they would collide. With bridge networking, publish the extra port in `docker-compose.yml` (`- "8643:8643"`); with `network_mode: host` it is already reachable on the host. The default profile's 8642 connection is untouched.
+Keep `API_SERVER_PORT` in each agent's **own** `.env`, never in the container-wide `environment:` block — a global value would force every agent onto the same port and they would collide. With bridge networking, publish the extra port in `docker-compose.yml` (`- "8643:8643"`); with `network_mode: host` it is already reachable on the host. The default agent's 8642 connection is untouched.
 
-### Why one container with many profiles, not many containers
+### Why one container with many agents, not many containers {#why-one-container-with-many-profiles-not-many-containers}
 
-Before the s6 migration, "one container per profile" was the recommended pattern because there was no in-container supervisor to manage multiple gateways. With s6 as PID 1, that's no longer necessary, and the single-container layout is simpler in almost every dimension:
+Before the s6 migration, "one container per agent" was the recommended pattern because there was no in-container supervisor to manage multiple gateways. With s6 as PID 1, that's no longer necessary, and the single-container layout is simpler in almost every dimension:
 
-| | One container, many profiles | One container per profile |
+| | One container, many agents | One container per agent |
 |---|---|---|
 | Disk overhead | One image, one bundled venv, one Playwright cache | N images / N caches |
 | Memory overhead | Shared Python interpreter cache, shared node_modules | Duplicated per container |
-| Profile creation | `docker exec ... hermes profile create <name>` (seconds) | New `docker run` invocation + port allocation + bind-mount config |
-| Per-profile crash recovery | `s6-supervise` auto-restart | Docker's `--restart unless-stopped` (slower, kills sibling work) |
-| Logs | Per-profile rotated file via `s6-log`, plus container-boot audit log | `docker logs <name>` per container — no built-in rotation |
+| Agent creation | `docker exec ... hermes profile create <name>` (seconds) | New `docker run` invocation + port allocation + bind-mount config |
+| Per-agent crash recovery | `s6-supervise` auto-restart | Docker's `--restart unless-stopped` (slower, kills sibling work) |
+| Logs | Per-agent rotated file via `s6-log`, plus container-boot audit log | `docker logs <name>` per container — no built-in rotation |
 | Backup | One `~/.hermes` directory | N directories to coordinate |
 
-The default profile (`default`) is always registered on first boot, so a fresh container ships with one supervised gateway out of the box. Additional profiles are pure runtime adds.
+The default agent (`default`) is always registered on first boot, so a fresh container ships with one supervised gateway out of the box. Additional agents are pure runtime adds.
 
 ### When you DO want a separate container
 
-Profile-in-container is the default. Run a separate container per profile only when you have a specific reason:
+Agent-in-container is the default. Run a separate container per agent only when you have a specific reason:
 
-- **Resource isolation per workload** — e.g. a runaway browser-tool session in profile A shouldn't be able to OOM profile B. Containers give you `--memory` / `--cpus` per profile.
+- **Resource isolation per workload** — e.g. a runaway browser-tool session in agent A shouldn't be able to OOM agent B. Containers give you `--memory` / `--cpus` per agent.
 - **Independent image pinning** — different upstream image tags per workload.
-- **Network segmentation** — distinct Docker networks per profile (e.g. one customer-facing, one internal).
+- **Network segmentation** — distinct Docker networks per agent (e.g. one customer-facing, one internal).
 - **Compliance / blast radius** — distinct credentials never share an OS-level process tree.
 
-In those cases, declare one service per profile with distinct `container_name`, `volumes`, and `ports`:
+In those cases, declare one service per agent with distinct `container_name`, `volumes`, and `ports`:
 
 ```yaml
 services:
@@ -507,7 +507,7 @@ services:
       - ~/.hermes-personal:/opt/data
 ```
 
-The warning from [Persistent volumes](#persistent-volumes) still applies: never point two containers at the same `~/.hermes` directory simultaneously. The s6 supervisor inside each container manages its own profile set; cross-container sharing of a data volume corrupts session files and memory stores.
+The warning from [Persistent volumes](#persistent-volumes) still applies: never point two containers at the same `~/.hermes` directory simultaneously. The s6 supervisor inside each container manages its own agent set; cross-container sharing of a data volume corrupts session files and memory stores.
 
 ## Where the logs go
 
@@ -515,19 +515,19 @@ The s6 container has four distinct log surfaces, and "why isn't my gateway showi
 
 | Source | Where it lands | How to read it |
 |---|---|---|
-| **Per-profile gateway** (`hermes gateway run` and per-profile gateways under s6) | Tee'd to two places: `docker logs <container>` (real time, no extra prefix) **and** `${HERMES_HOME}/logs/gateways/<profile>/current` (rotated, ISO-8601 timestamped, 10 archives × 1 MB each) | `docker logs -f hermes` or `tail -F ~/.hermes/logs/gateways/default/current` on the host |
+| **Per-agent gateway** (`hermes gateway run` and per-agent gateways under s6) | Tee'd to two places: `docker logs <container>` (real time, no extra prefix) **and** `${HERMES_HOME}/logs/gateways/<profile>/current` (rotated, ISO-8601 timestamped, 10 archives × 1 MB each) | `docker logs -f hermes` or `tail -F ~/.hermes/logs/gateways/default/current` on the host |
 | **Dashboard** (when `HERMES_DASHBOARD=1`) | `docker logs <container>` (no prefix) | `docker logs -f hermes` — interleaved with gateway lines |
-| **Boot reconciler** (records which profile gateways were restored on each container start) | `${HERMES_HOME}/logs/container-boot.log` (append-only audit log) | `tail -F ~/.hermes/logs/container-boot.log` |
-| **Generic Hermes logs** (`agent.log`, `errors.log`) | `${HERMES_HOME}/logs/` (profile-aware) | `docker exec hermes hermes logs --follow [--level WARNING] [--session <id>]` |
+| **Boot reconciler** (records which agent gateways were restored on each container start) | `${HERMES_HOME}/logs/container-boot.log` (append-only audit log) | `tail -F ~/.hermes/logs/container-boot.log` |
+| **Generic Hermes logs** (`agent.log`, `errors.log`) | `${HERMES_HOME}/logs/` (agent-aware) | `docker exec hermes hermes logs --follow [--level WARNING] [--session <id>]` |
 
-For an interactive container with terminal input and output (such as `docker run -it ... --tui` or `bash`), the foreground command owns the terminal. The entrypoint defaults to `S6_LOGGING=2` and `S6_CMD_USE_TERMINAL=1` so supervised gateway and dashboard output does not overwrite that screen. Their console output goes to s6's rotated catch-all log at `/run/uncaught-logs/current` inside the container. The per-profile gateway file logs and normal Hermes logs remain available at the paths above. The catch-all directory is runtime storage, so it does not survive a container restart or removal.
+For an interactive container with terminal input and output (such as `docker run -it ... --tui` or `bash`), the foreground command owns the terminal. The entrypoint defaults to `S6_LOGGING=2` and `S6_CMD_USE_TERMINAL=1` so supervised gateway and dashboard output does not overwrite that screen. Their console output goes to s6's rotated catch-all log at `/run/uncaught-logs/current` inside the container. The per-agent gateway file logs and normal Hermes logs remain available at the paths above. The catch-all directory is runtime storage, so it does not survive a container restart or removal.
 
 Headless containers keep forwarding service output to `docker logs`. Explicit `S6_LOGGING` and `S6_CMD_USE_TERMINAL` settings take precedence over these interactive defaults.
 
 Two practical consequences worth knowing:
 
 - The file copy at `logs/gateways/<profile>/current` is what survives container restarts. `docker logs` only retains output from the current container's lifetime (and is wiped on `docker rm`); the rotated files persist on the bind-mounted volume.
-- The boot reconciler's audit line shape is `<iso-timestamp> profile=<name> prior_state=<state> action=<registered|started>`, so a quick `grep profile=coder ~/.hermes/logs/container-boot.log` reveals when a given profile was last restored and whether s6 auto-started it.
+- The boot reconciler's audit line shape is `<iso-timestamp> profile=<name> prior_state=<state> action=<registered|started>`, so a quick `grep profile=coder ~/.hermes/logs/container-boot.log` reveals when a given agent was last restored and whether s6 auto-started it.
 
 ## Environment variable forwarding
 
@@ -703,7 +703,7 @@ reads when it launches the browser.
 
 Every image, including the unsuffixed (non-`-desktop`) tags, carries the full
 Chromium build rather than Playwright's lighter headless shell: one pinned,
-checksummed browser serves both headless browsing and headed Bot Screen
+checksummed browser serves both headless browsing and headed Agent Screen
 sessions. The cost is image size — the full build is larger than the headless
 shell earlier images shipped.
 
@@ -740,11 +740,11 @@ A local build without a supplied stamp reports an unknown revision rather than
 inventing a commit. `hermes update` refuses image-owned code changes; replace
 the image to update the application.
 
-The container's `ENTRYPOINT` is a small dispatcher (`docker/entrypoint-dispatch.sh`). When the container owns PID 1 (normal Docker / Podman), it exec's s6-overlay's `/init` and you get the full supervision tree described below. When a platform wraps the image entrypoint under its own PID-1 init (Fly.io Machines, `docker run --init`, some Nomad/Kubernetes setups), `/init` would abort with `s6-overlay-suexec: fatal: can only run as pid 1` — so the dispatcher instead runs the stage2 bootstrap directly and exec's the main wrapper without s6. On that fallback path the requested command still runs, but supervised services (dashboard, per-profile gateways) are unavailable.
+The container's `ENTRYPOINT` is a small dispatcher (`docker/entrypoint-dispatch.sh`). When the container owns PID 1 (normal Docker / Podman), it exec's s6-overlay's `/init` and you get the full supervision tree described below. When a platform wraps the image entrypoint under its own PID-1 init (Fly.io Machines, `docker run --init`, some Nomad/Kubernetes setups), `/init` would abort with `s6-overlay-suexec: fatal: can only run as pid 1` — so the dispatcher instead runs the stage2 bootstrap directly and exec's the main wrapper without s6. On that fallback path the requested command still runs, but supervised services (dashboard, per-agent gateways) are unavailable.
 
 On the PID-1 path, `/init`:
 1. Runs `/etc/cont-init.d/01-hermes-setup` (= `docker/stage2-hook.sh`) as root: optional UID/GID remap, fixes volume ownership, seeds `.env` / `config.yaml` / `SOUL.md` on first boot, runs non-interactive config-schema migrations unless `HERMES_SKIP_CONFIG_MIGRATION=1`, syncs bundled skills.
-2. Runs `/etc/cont-init.d/02-reconcile-profiles` (= `hermes_cli.container_boot`): walks `$HERMES_HOME/profiles/<name>/`, recreates the per-profile gateway s6 service slot under `/run/hermes-service/gateway-<profile>/`, and auto-starts only those whose recorded run intent is `running` (see [Per-profile gateway supervision](#per-profile-gateway-supervision)).
+2. Runs `/etc/cont-init.d/02-reconcile-profiles` (= `hermes_cli.container_boot`): walks `$HERMES_HOME/profiles/<name>/`, recreates the per-agent gateway s6 service slot under `/run/hermes-service/gateway-<profile>/`, and auto-starts only those whose recorded run intent is `running` (see [Per-agent gateway supervision](#per-profile-gateway-supervision)).
 3. Starts the static `main-hermes` and `dashboard` s6-rc services.
 4. Exec's the container's CMD as the main program (`/opt/hermes/docker/main-wrapper.sh`), which routes the arguments the user passed to `docker run`:
    - no args → `hermes` (the default)
@@ -774,7 +774,7 @@ services:
     command: ["dashboard", "--host", "0.0.0.0", "--port", "9119", "--no-open", "--skip-build"]
 ```
 
-(`docker run --init …` is the equivalent flag.) This fixes the zombie accumulation only — with `/init` out of the chain, the s6 supervision tree is still gone: the dashboard, `hermes gateway run` and per-profile gateways are unsupervised, exactly as the dispatcher's own non-PID-1 warning says. Keep the default `ENTRYPOINT` whenever you can.
+(`docker run --init …` is the equivalent flag.) This fixes the zombie accumulation only — with `/init` out of the chain, the s6 supervision tree is still gone: the dashboard, `hermes gateway run` and per-agent gateways are unsupervised, exactly as the dispatcher's own non-PID-1 warning says. Keep the default `ENTRYPOINT` whenever you can.
 :::
 
 ### `docker exec` automatically drops to the `hermes` user
@@ -789,16 +789,16 @@ docker exec -e HERMES_DOCKER_EXEC_AS_ROOT=1 hermes <cmd>
 
 The shim accepts `1` / `true` / `yes` (case-insensitive). Anything else — including typos like `=0` — falls through to the drop, so silent opt-outs aren't possible. If `s6-setuidgid` isn't available (custom builds that stripped s6-overlay), the shim refuses to run as root and exits 126 instead, surfacing the broken privilege model loudly rather than regressing to the historical footgun where `docker exec hermes login` would write `auth.json` as `root:root` and break the supervised gateway's auth on every chat platform message.
 
-### Per-profile gateway supervision
+### Per-agent gateway supervision {#per-profile-gateway-supervision}
 
-Each profile created with `hermes profile create <name>` automatically gets an s6-supervised gateway service registered at `/run/hermes-service/gateway-<name>/`, with state-persistent auto-restart across container restarts. See [Multi-profile support](#multi-profile-support) above for the user-facing workflow and the lifecycle commands.
+Each agent created with `hermes profile create <name>` automatically gets an s6-supervised gateway service registered at `/run/hermes-service/gateway-<name>/`, with state-persistent auto-restart across container restarts. See [Multi-agent support](#multi-profile-support) above for the user-facing workflow and the lifecycle commands.
 
 **Supervision benefits over the pre-s6 image:**
 
 - Gateway crashes are auto-restarted by `s6-supervise` after a ~1s backoff.
 - Dashboard, when enabled with `HERMES_DASHBOARD=1`, is supervised on the same supervision tree and gets the same auto-restart treatment.
 - `docker restart`, image upgrades (`docker compose up -d --force-recreate`), and unexpected exits preserve running gateways: the cont-init reconciler reads `$HERMES_HOME/profiles/<name>/gateway_state.json` and brings the slot back up if its recorded run intent is `running`. Only an explicit `hermes gateway stop` records `stopped` and keeps the gateway down across the restart; the container/s6 SIGTERM sent on a restart or upgrade is treated as "still running" and auto-starts.
-- Per-profile gateway logs persist under `$HERMES_HOME/logs/gateways/<profile>/current` (rotated by `s6-log`), and the reconciler's actions are appended to `$HERMES_HOME/logs/container-boot.log` per boot. See [Where the logs go](#where-the-logs-go) for the full routing map.
+- Per-agent gateway logs persist under `$HERMES_HOME/logs/gateways/<profile>/current` (rotated by `s6-log`), and the reconciler's actions are appended to `$HERMES_HOME/logs/container-boot.log` per boot. See [Where the logs go](#where-the-logs-go) for the full routing map.
 
 `hermes status --full` inside the container reports `Manager: s6 (container supervisor)`. Use `/command/s6-svstat /run/hermes-service/gateway-<name>` for the raw supervisor view (note `/command/` is on PATH for supervision-tree processes only; pass the absolute path when calling from `docker exec`).
 

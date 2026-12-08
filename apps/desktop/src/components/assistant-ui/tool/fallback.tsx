@@ -96,6 +96,7 @@ import {
   type ToolOutputPreviewState,
   useToolOutputPreview
 } from './tool-output-preview'
+import { ranOnUserDevice, UserDeviceBadge, UserDeviceMark } from './user-device-badge'
 
 // `true` when a ToolEntry is rendered inside an embedding wrapper that owns
 // the per-row chrome (timer / preview). The flat ToolGroupSlot sets this
@@ -788,6 +789,7 @@ function ToolEntry({ part }: ToolEntryProps) {
               </span>
             )}
             {!isFileEdit && !isPending && view.durationLabel && <span className={cn(SCAFFOLD_META_CLASS, memoryMetaClass)} data-slot="tool-duration">{view.durationLabel}</span>}
+            <UserDeviceBadge args={stablePart.args} />
           </span>
         </DisclosureRow>
       </div>
@@ -1117,7 +1119,8 @@ function ToolRunHeader({
   open,
   startedAt,
   summary,
-  toggleRef
+  toggleRef,
+  userDevice
 }: {
   completedAt?: number
   count: number
@@ -1128,6 +1131,8 @@ function ToolRunHeader({
   startedAt?: number
   summary: string
   toggleRef?: RefObject<HTMLButtonElement | null>
+  /** A call in the run acted on the user's computer: the collapsed line says so too. */
+  userDevice: boolean
 }) {
   const portal = usePortalShell()
 
@@ -1149,6 +1154,7 @@ function ToolRunHeader({
           <FadeText className="tool-summary-title">
             <DrawerSummary instant={instant} live={live} text={summary} />
           </FadeText>
+          {userDevice && <UserDeviceMark />}
           <span className="tool-summary-count">{count} steps</span>
           <span className="tool-summary-duration">
             <TimelineTimestamp completedAt={completedAt} timestamp={startedAt} />
@@ -1184,6 +1190,7 @@ function ToolRunHeader({
         <FadeText className={cn(SCAFFOLD_LABEL_CLASS, 'truncate')}>
           <DrawerSummary instant={instant} live={live} text={summary} />
         </FadeText>
+        {userDevice && <UserDeviceMark />}
       </ScaffoldRow>
     </div>
   )
@@ -1199,6 +1206,7 @@ interface ToolRunState {
   live: boolean
   startedAt?: number
   summary: string
+  userDevice: boolean
 }
 
 // assistant-ui compares selector results with `Object.is` and calls the
@@ -1275,7 +1283,8 @@ function useToolRun(startIndex: number, endIndex: number): ToolRunState {
                   : Math.min(earliest, tool.timestamp),
             undefined
           ),
-          summary: summarizeToolRun(tools, live)
+          summary: summarizeToolRun(tools, live),
+          userDevice: tools.some(tool => ranOnUserDevice(tool.args))
         }
       }
     }
@@ -1305,7 +1314,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
 }) => {
   const messageRunning = useAuiState(selectMessageRunning)
 
-  const { completedAt, count, entryIds, key, live, startedAt, summary, approvalActivity } = useToolRun(
+  const { completedAt, count, entryIds, key, live, startedAt, summary, approvalActivity, userDevice } = useToolRun(
     startIndex,
     endIndex
   )
@@ -1356,6 +1365,7 @@ const ToolRun: FC<PropsWithChildren<{ endIndex: number; startIndex: number }>> =
         shouldAnimateIn={Boolean(currentTurn && approvalActivity && messageRunning && !reduced)}
         startedAt={startedAt}
         summary={summary}
+        userDevice={userDevice}
       >
         {children}
       </ToolRunFrame>
@@ -1377,7 +1387,8 @@ function ToolRunFrame({
   representedByApproval,
   shouldAnimateIn,
   startedAt,
-  summary
+  summary,
+  userDevice
 }: PropsWithChildren<{
   collapsed: boolean
   completedAt?: number
@@ -1392,6 +1403,7 @@ function ToolRunFrame({
   shouldAnimateIn: boolean
   startedAt?: number
   summary: string
+  userDevice: boolean
 }>) {
   const instant = useDrawerMotionInstant()
   const toggleRef = useRef<HTMLButtonElement>(null)
@@ -1422,6 +1434,7 @@ function ToolRunFrame({
           startedAt={startedAt}
           summary={summary}
           toggleRef={toggleRef}
+          userDevice={userDevice}
         />
       )}
       {count > 1 && live && !expanded && <ToolRunTicker>{children}</ToolRunTicker>}

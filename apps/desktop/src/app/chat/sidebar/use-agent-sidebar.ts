@@ -45,6 +45,7 @@ import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } fro
 import { messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
+import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionRowKey } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
@@ -92,6 +93,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const archivedSessions = useStore($archivedSessions)
   const dotStates = useStore($sessionDotStateById)
   const filtering = hasPortalSessionFilter(statusFilter, showArchived)
+  // Unsent new chats are never in `$sessions`; they ride one provisional row each
+  // until a send turns the same identity into a listed chat (HADESK-587).
+  const provisionalChats = useProvisionalChats()
 
   useEffect(() => {
     if (showArchived) {
@@ -260,8 +264,20 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         !removed.has(sessionRowKey(row))
     )
 
-    return filterPortalSessions(visible, statusFilter, dotStates)
-  }, [dotStates, isSearching, removed, searchRows, showArchived, statusFilter])
+    const filtered = filterPortalSessions(visible, statusFilter, dotStates)
+    // Provisional rows belong to the resting, unfiltered list: a status filter
+    // (running, unread, …) has nothing to say about a chat that has never run,
+    // and the archived view is history the draft is not part of yet. In a search
+    // they compete by their own title like any other row.
+    const provisional =
+      showArchived || filtering
+        ? []
+        : isSearching
+          ? provisionalChats.filter(row => matches(row))
+          : provisionalChats
+
+    return provisional.length ? [...provisional, ...filtered] : filtered
+  }, [dotStates, filtering, isSearching, matches, provisionalChats, removed, searchRows, showArchived, statusFilter])
   useIaSearchMetrics(trimmedQuery, search.pending, search.failed, rows.length)
   const agents = useSimplifiedAgents(rows)
 
@@ -282,7 +298,17 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     activeSessionId,
     pinnedIds,
     pinPending: pinWrites.pending,
-    onResumeSession: props.onResumeSession,
+    onResumeSession: (id: string, row?: SessionInfo) => {
+      // A provisional row has no stored conversation to resume: it fronts the
+      // draft tab (or main workspace) that already owns the unsent prompt.
+      if (row?.provisional) {
+        openProvisionalChat(row.id)
+
+        return
+      }
+
+      props.onResumeSession(id, row)
+    },
     onDeleteSession: props.onDeleteSession,
     onArchiveSession: props.onArchiveSession,
     onBranchSession: props.onBranchSession,

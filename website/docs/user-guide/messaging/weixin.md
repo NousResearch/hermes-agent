@@ -18,7 +18,7 @@ Nothing to do: the `weixin` plugin is installed automatically on every Hermes ho
 hermes plugins install weixin
 ```
 
-Plugins are installed per profile; use `hermes -p <profile> plugins install weixin` for another profile. Restart the gateway afterwards so it serves the platform.
+Plugins are installed per agent; use `hermes -p <profile> plugins install weixin` for another agent. Restart the gateway afterwards so it serves the platform.
 
 ## Setup
 
@@ -27,5 +27,5 @@ Setup is unchanged. Run `hermes gateway setup`, pick **Weixin**, and scan the QR
 Every name stays the same: the `WEIXIN_*` environment variables (`WEIXIN_ACCOUNT_ID`, `WEIXIN_TOKEN`, `WEIXIN_BASE_URL`, `WEIXIN_DM_POLICY`, `WEIXIN_HOME_CHANNEL`, ...), the `platforms.weixin` block in `config.yaml`, the saved accounts under `weixin/accounts/` in your Hermes home, and the `hermes-weixin` toolset.
 
 :::info Upgrading from a release that bundled Weixin
-Nothing to do. `hermes update`, or the first start of each profile, installs the plugin from the catalog. Existing credentials, access policies and home channels keep working.
+Nothing to do. `hermes update`, or the first start of each agent, installs the plugin from the catalog. Existing credentials, access policies and home channels keep working.
 :::

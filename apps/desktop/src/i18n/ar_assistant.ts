@@ -272,6 +272,11 @@ export const arAssistant = {
       copyFullResponse: 'نسخ الرد الكامل',
       readAloudFullResponseHint: 'انقر مع الضغط على Shift: قراءة الرد الكامل بصوت عال',
       contentRefusedNotice: 'رفض فلتر الأمان في النموذج هذه الرسالة — جرّب طلبًا مختلفًا.',
+      failedTurnRetry: {
+        before: 'لم تتم معالجة طلبك. ',
+        action: 'أرسله مرة أخرى',
+        after: ' إذا كنت لا تزال تريدني أن أنفذه.'
+      },
       editMessage: 'تحرير الرسالة',
       pinPrompts: 'تثبيت الرسائل',
       unpinPrompts: 'إلغاء تثبيت الرسائل',
@@ -322,6 +327,15 @@ export const arAssistant = {
         alwaysTitle: 'السماح دائمًا بهذا الموقع؟',
         alwaysDescription:
           'تتم إضافة الموقع إلى المواقع المسموح بها لهذا الملف الشخصي. لن يسأل Hermes عنه مرة أخرى في أي محادثة.'
+      },
+      device: {
+        title: 'هل تريد التشغيل على حاسوبك؟',
+        allowOnce: 'السماح مرة واحدة',
+        allowSession: 'السماح لهذه المحادثة',
+        deny: 'رفض',
+        badge: 'حاسوبك',
+        badgeHint: 'تم التشغيل على حاسوبك، وليس على جهاز الوكيل.',
+        sendFailed: 'تعذر إرسال إجابتك'
       }
     },
     clarify: {

@@ -4135,6 +4135,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Greyed notice on a safety-refused turn kept for display, used when the
        *  backend sent none in display_metadata.content_refused.notice. */
       contentRefusedNotice: string
+      /** The failed-turn notice, split so the locale's retry phrase can render
+       *  as an inline button without changing the sentence around it. */
+      failedTurnRetry: {
+        before: string
+        action: string
+        after: string
+      }
       /** Layer titles for the structured error card (agent/error_surface.py).
        *  `generic` is the fallback when the backend sent no descriptor. */
       errorLayers: {

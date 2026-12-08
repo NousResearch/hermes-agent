@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { reasoningEffortPending } from '@/app/chat/session-view'
 import type { ClientSessionState } from '@/app/types'
 import type * as HermesModule from '@/hermes'
-import { textPart } from '@/lib/chat-messages'
+import { textPart, toChatMessages } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { clearSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $notifications } from '@/store/notifications'
@@ -25,6 +25,7 @@ import { useSessionTileDelegate } from './use-session-tile-delegate'
 vi.mock('@/hermes', async importActual => ({
   ...(await importActual<typeof HermesModule>()),
   getLatestSessionMessages: vi.fn(async () => ({ messages: [], session_id: '' })),
+  getOlderSessionMessages: vi.fn(async () => ({ messages: [], session_id: '' })),
   getSession: vi.fn()
 }))
 const noteSentMessage = vi.hoisted(() => vi.fn())
@@ -37,7 +38,8 @@ vi.mock('@/store/gateway', async importActual => ({
   requestGatewayForProfile: vi.fn()
 }))
 
-const { getLatestSessionMessages, getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } = await import('@/hermes')
+const { getLatestSessionMessages, getOlderSessionMessages, getSession, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } =
+  await import('@/hermes')
 const { requestGatewayForAgent, requestGatewayForProfile } = await import('@/store/gateway')
 const { confirm } = await import('@/store/confirm')
 
@@ -833,6 +835,216 @@ describe('useSessionTileDelegate resumeTile', () => {
     // The next resume goes cold instead of reusing the dead binding.
     const runtimeId = await sessionTileDelegate()!.resumeTile('stored-c')
     expect(runtimeId).toBe('runtime-fresh')
+  })
+
+  // #159809: mid-turn WS drop (code 1005) while a tile is mounted; the turn
+  // finishes server-side while detached, leaving the session parked under the
+  // SAME runtime id. On reconnect the tile re-resumes and must clear stale
+  // running/timer state AND merge the completed turn's final answer from REST.
+  it('merges completed reply and clears stale running state when a mounted tile re-resumes the same parked runtime (#159809)', async () => {
+    setSessions([row({ id: 'stored-159809', profile: 'default' })])
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-159809', [
+        { id: 'u1', role: 'user' as const, parts: [{ type: 'text' as const, text: 'Run long task' }] },
+        {
+          id: 'assistant-stream-rt-parked',
+          pending: true,
+          role: 'assistant' as const,
+          parts: [{ type: 'text' as const, text: 'Working...' }]
+        }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      streamId: 'assistant-stream-rt-parked',
+      turnLive: true,
+      turnStartedAt: 10_000
+    }
+
+    const runtimeIdByStoredSessionIdRef = { current: new Map<string, string>() }
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-parked', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-159809'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [
+        { id: 1, role: 'user', content: 'Run long task', timestamp: 10 },
+        { id: 2, role: 'assistant', content: 'Final completed answer', timestamp: 20 }
+      ],
+      session_id: 'stored-159809'
+    } as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-159809',
+      running: false,
+      session_id: 'rt-parked',
+      session_key: 'stored-159809'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef,
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    const runtimeId = await sessionTileDelegate()!.resumeTile('stored-159809')
+
+    expect(runtimeId).toBe('rt-parked')
+    expect(latestState.busy).toBe(false)
+    expect(latestState.awaitingResponse).toBe(false)
+    expect(latestState.turnLive).toBe(false)
+    expect(latestState.turnStartedAt).toBeNull()
+    expect(latestState.messages.map(m => m.parts.map(p => ('text' in p ? p.text : '')).join(''))).toEqual([
+      'Run long task',
+      'Final completed answer'
+    ])
+  })
+
+  // A turn that commits between the cold REST read and the idle `session.resume`
+  // leaves that early page without the reply; the idle resume is the barrier, so
+  // a merged tail that is still the local stream row must be read again.
+  it('re-reads the page after an idle resume when the reply committed after the early REST read', async () => {
+    setSessions([row({ id: 'stored-barrier', profile: 'default' })])
+
+    const userRow = { id: 1, role: 'user' as const, content: 'Run long task', timestamp: 10 }
+
+    const staleBusyState = {
+      ...createClientSessionState('stored-barrier', [
+        ...toChatMessages([userRow]),
+        {
+          id: 'assistant-stream-barrier',
+          pending: true,
+          role: 'assistant' as const,
+          parts: [{ type: 'text' as const, text: 'Working...' }]
+        }
+      ]),
+      awaitingResponse: true,
+      busy: true,
+      streamId: 'assistant-stream-barrier',
+      turnLive: true,
+      turnStartedAt: 10_000
+    }
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-barrier', staleBusyState]]) }
+    let latestState: ClientSessionState = staleBusyState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-barrier'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    // Early read: the turn has not committed yet.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [userRow],
+      session_id: 'stored-barrier'
+    } as never)
+    // After the idle resume answers, the reply is durable.
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce({
+      messages: [userRow, { id: 2, role: 'assistant', content: 'Final completed answer', timestamp: 20 }],
+      session_id: 'stored-barrier'
+    } as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-barrier',
+      running: false,
+      session_id: 'rt-barrier',
+      session_key: 'stored-barrier'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    expect(await sessionTileDelegate()!.resumeTile('stored-barrier')).toBe('rt-barrier')
+    expect(latestState.messages.map(m => m.parts.map(p => ('text' in p ? p.text : '')).join(''))).toEqual([
+      'Run long task',
+      'Final completed answer'
+    ])
+    expect(latestState.busy).toBe(false)
+    expect(latestState.streamId).toBeNull()
+    expect(getLatestSessionMessages).toHaveBeenCalledTimes(2)
+  })
+
+  // A long disconnected turn can push every loaded row off the newest
+  // 120-row page; the cold tile resume must page back to an overlapping row
+  // instead of replacing the loaded history with that page.
+  it('keeps earlier loaded tile history when a disconnected turn pushes it off the newest page', async () => {
+    setSessions([row({ id: 'stored-long', profile: 'default' })])
+
+    const stored = (id: number) => ({
+      id,
+      role: (id % 2 ? 'user' : 'assistant') as 'assistant' | 'user',
+      content: `row ${id}`,
+      timestamp: 1_000 + id
+    })
+
+    const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => from + i)
+    const backend = range(1, 320)
+    const LIMIT = 120
+
+    const latestPage = (offset: number) => {
+      const end = Math.max(0, backend.length - offset)
+      const messages = backend.slice(Math.max(0, end - LIMIT), end).map(stored)
+
+      return {
+        messages,
+        pagination: { limit: LIMIT, offset, order: 'latest' as const, returned: messages.length },
+        session_id: 'stored-long'
+      }
+    }
+
+    const loaded = toChatMessages(range(1, 4).map(stored))
+    const idleState = createClientSessionState('stored-long', loaded)
+
+    const sessionStateByRuntimeIdRef = { current: new Map<string, ClientSessionState>([['rt-long', idleState]]) }
+    let latestState: ClientSessionState = idleState
+
+    const updateSessionState = vi.fn((runtimeId: string, updater: (state: ClientSessionState) => ClientSessionState) => {
+      latestState = updater(sessionStateByRuntimeIdRef.current.get(runtimeId) ?? createClientSessionState('stored-long'))
+      sessionStateByRuntimeIdRef.current.set(runtimeId, latestState)
+
+      return latestState
+    })
+
+    vi.mocked(getLatestSessionMessages).mockResolvedValueOnce(latestPage(0) as never)
+    vi.mocked(getOlderSessionMessages).mockImplementation(async (_id, _scope, offset) => latestPage(offset ?? 0) as never)
+
+    vi.mocked(requestGatewayForProfile).mockResolvedValueOnce({
+      info: { running: false },
+      messages: [],
+      messages_omitted: true,
+      resumed: 'stored-long',
+      running: false,
+      session_id: 'rt-long',
+      session_key: 'stored-long'
+    } as never)
+
+    renderTile(vi.fn(async () => ({}) as never), {
+      runtimeIdByStoredSessionIdRef: { current: new Map<string, string>() },
+      sessionStateByRuntimeIdRef,
+      updateSessionState
+    })
+
+    expect(await sessionTileDelegate()!.resumeTile('stored-long')).toBe('rt-long')
+    expect(latestState.messages.map(message => message.rowId)).toEqual(range(1, 320))
+
+    vi.mocked(getOlderSessionMessages).mockReset()
   })
 
   it('branches a tile from the live message array that rendered the clicked action', async () => {

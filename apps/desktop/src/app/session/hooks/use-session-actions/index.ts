@@ -216,6 +216,7 @@ import {
   applyRuntimeInfo,
   applyStoredSessionPreviewRuntimeInfo,
   type BranchMessage,
+  busyChangedDuringResume,
   cachedSessionRow,
   chatMessageArraysEquivalent,
   dedupeInflightUserAgainstTranscript,
@@ -1533,23 +1534,18 @@ export function useSessionActions({
                   ? reconcileAuthoritativeMessages(activated.messages, cachedViewState.messages, activated)
                   : cachedViewState.messages
 
-              // #70449: never let the activate snapshot's stale running:false
-              // rewind a turn that started while the RPC was in flight — read
-              // the freshest cache entry, not the pre-await cachedViewState.
+              // #70449 / #159809: preserve a turn that started while `session.activate`
+              // was in flight, without letting a stale pre-disconnect `busy: true`
+              // override an authoritative `running: false` from the server.
               const latestCachedState = sessionStateByRuntimeIdRef.current.get(cachedRuntimeId)
-
-              const busyChangedWhileActivating = Boolean(
-                latestCachedState?.busy &&
-                (latestCachedState.turnStartedAt !== activateBaselineState.turnStartedAt ||
-                  (latestCachedState.turnLive && !activateBaselineState.turnLive))
-              )
+              const busyChangedWhileActivating = busyChangedDuringResume(latestCachedState, activateBaselineState)
 
               const running =
                 (pendingClarifyState.cleared || staleClarifyAtActivateStart) &&
                 activated.running === false &&
                 !busyChangedWhileActivating
                   ? false
-                  : resolveResumedBusy(activated.running ?? cachedViewState.busy, Boolean(latestCachedState?.busy))
+                  : resolveResumedBusy(activated.running ?? cachedViewState.busy, busyChangedWhileActivating)
 
               restoreSessionTodosFromSnapshot(cachedRuntimeId, activated.todo_state, running)
 
@@ -1591,7 +1587,7 @@ export function useSessionActions({
                   awaitingResponse: running && !pendingClarify,
                   // Resumed onto an already-running turn — that IS backend
                   // proof the turn is live (no message.start will replay).
-                  turnLive: state.turnLive || running,
+                  turnLive: running,
                   needsInput:
                     pendingApproval ||
                     Boolean(pendingClarify) ||
@@ -1600,9 +1596,10 @@ export function useSessionActions({
                   // Adopting someone else's turn: we'll stream its reply
                   // without ever having received its prompt, so the settle
                   // path must not take the "I saw it all" shortcut.
-                  adoptedRunningTurn: state.adoptedRunningTurn || running,
+                  adoptedRunningTurn: running ? state.adoptedRunningTurn || running : false,
                   turnAdmissionId: activatedTurnAdmission(state, activateBaselineState, activated.pending),
                   turnStartedAt: running ? (activatedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+                  ...(running ? {} : { streamId: null }),
                   ...(earlyClarifyProjection
                     ? {
                         messages: earlyClarifyMessages ?? state.messages,
@@ -2121,13 +2118,15 @@ export function useSessionActions({
           currentRuntimeMessages
         )
 
-        // #70449: same stale-snapshot guard as the warm path — a turn that
-        // started while the resume RPC was in flight has already marked the
-        // rebound runtime busy via gateway events; the snapshot must not
-        // rewind it to idle just because the user opened the chat.
+        // #70449 / #159809: preserve a turn that started while `session.resume`
+        // was in flight, without letting a stale pre-disconnect `busy: true` on
+        // the same parked runtime override an authoritative `running: false`.
         resumedRunning = resolveResumedBusy(
           (resumed as { running?: boolean }).running,
-          Boolean(sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.busy)
+          busyChangedDuringResume(
+            sessionStateByRuntimeIdRef.current.get(resumed.session_id),
+            statesAtResumeStart.get(resumed.session_id)
+          )
         )
 
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
@@ -2265,13 +2264,14 @@ export function useSessionActions({
             busy: resumedRunning,
             awaitingResponse: resumedRunning && !recoveredInFlightTail,
             // Backend reported this turn running at resume time — live proof.
-            turnLive: state.turnLive || resumedRunning,
+            turnLive: resumedRunning,
             needsInput:
               pendingApproval ||
               Boolean(pendingClarify) ||
               Boolean(pendingConnection) ||
               (clarifyAuthoritativelyAbsent ? false : state.needsInput),
-            adoptedRunningTurn: state.adoptedRunningTurn || resumedRunning,
+            adoptedRunningTurn: resumedRunning ? state.adoptedRunningTurn || resumedRunning : false,
+            ...(resumedRunning ? {} : { streamId: null }),
             ...recoveredTurnFields(inFlightRecovery, resumed, resumedRunning, state, statesAtResumeStart),
             ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
             ...(clearedClarifyProjection

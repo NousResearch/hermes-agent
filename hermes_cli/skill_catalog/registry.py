@@ -9,7 +9,7 @@ from hermes_cli.config_backend import ConfigBackendUnavailable
 from hermes_cli.plugin_capabilities import plugin_capability_granted
 from hermes_cli.plugins_loader import _plugin_home_scope
 from hermes_cli.plugins_discovery import gate_manifest
-from hermes_cli.plugins_manifest import manifest_key
+from hermes_cli.plugins_manifest import PluginManifest, manifest_key
 from hermes_cli.skill_catalog.identity import Descriptor, describe, source_id
 
 _lock = threading.RLock()
@@ -23,7 +23,7 @@ class Entry:
     descriptor: Descriptor
     provider: object
     scope: str
-    manifest: object
+    manifest: PluginManifest
     ready: bool = False
 
     def authorized(self):

@@ -198,27 +198,8 @@ quit_installed_app() {
   local app installed_bin
   app="$(find_installed_app)" || return 0
   installed_bin="$app/Contents/MacOS/Hermes"
-  osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(args) {
-    const target = $.NSURL.fileURLWithPath(args[0]).URLByResolvingSymlinksInPath;
-    const targetPath = ObjC.unwrap(target.path);
-    const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
-    for (let i = 0; i < apps.count; i++) {
-      const app = apps.objectAtIndex(i);
-      if (!app.executableURL) continue;
-      const appPath = ObjC.unwrap(app.executableURL.path);
-      const resolvedPath = ObjC.unwrap(app.executableURL.URLByResolvingSymlinksInPath.path);
-      if (appPath === args[0] || resolvedPath === targetPath) {
-        if (!app.terminate) throw new Error("normal Quit refused");
-        // AppKit updates `terminated` only from the run loop, and delay()
-        // does not run it, so poll by spinning the run loop instead.
-        const deadline = Date.now() + 120000;
-        while (!app.terminated && Date.now() < deadline) {
-          $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.2));
-        }
-        if (!app.terminated) throw new Error("installed app did not quit normally");
-      }
-    }
-  }' "$installed_bin" || fail "installed app did not close normally; no smoke launch attempted"
+  osascript -l JavaScript "$ASSETS/mac-quit-installed-app.js" "$installed_bin" \
+    || fail "installed app did not close normally; no smoke launch attempted"
 }
 
 phase_install() {

@@ -22,6 +22,7 @@ from tools.registry import registry, tool_error
 from tools.results import _sanitize_tool_error
 from tools.todo_tool import TODO_LEGACY_ALIASES, TODO_SCHEMA
 from tools.toolsets import _select_tool_names
+from tools.user_device.dispatch import device_dispatch
 
 
 def _legacy_parked_mcp_tool_selected(
@@ -330,7 +331,9 @@ def _execute_tool(function_name: str, function_args: dict[str, Any], original_ar
             if probe_err := ts.validate_deferred_call_args(function_name, next_args):
                 return probe_err
             next_args = coerce_tool_args(function_name, next_args)
-        return registry.dispatch(function_name, next_args, **dispatch_kwargs)
+        # ``device="user"`` runs the same handler on the user's computer (tools/user_device).
+        return device_dispatch(function_name, next_args, dispatch_kwargs, ids.tool_call_id,
+                               lambda args, kwargs: registry.dispatch(function_name, args, **kwargs))
 
     with _approval_observability(ids):
         if skip_tool_execution_middleware:

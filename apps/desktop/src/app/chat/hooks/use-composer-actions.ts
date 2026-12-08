@@ -668,6 +668,9 @@ export function useComposerActions({
       paths = await selectDesktopPaths({
         title: copy.attachImages,
         defaultPath: currentCwd || undefined,
+        // Multi-select in one dialog (HADESK-593): native uses multiSelections,
+        // the browser file input needs the flag or it clamps to one file.
+        multiple: true,
         filters: [
           {
             name: t.composer.images,
@@ -818,6 +821,9 @@ export function useComposerActions({
         paths = await selectDesktopPaths({
           title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
           defaultPath: currentCwd || undefined,
+          // Multi-select in one dialog (HADESK-593); the browser input honors
+          // this flag, native maps it to multiSelections.
+          multiple: true,
           directories: kind === 'folder'
         })
       } catch (err) {

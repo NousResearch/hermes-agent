@@ -436,15 +436,14 @@ export function activeGatewayRoute(): { connectionId: null | string; profile: st
  * NOT the restarted backend and keep their bindings; everything else re-resumes.
  */
 export function liveSecondaryConnectionIds(): Set<string> {
-  const live = new Set<string>()
+  return new Set(
+    [...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!)
+  )
+}
 
-  for (const entry of g.secondaries.values()) {
-    if (entry.connectionId && isOpen(entry.gateway)) {
-      live.add(entry.connectionId)
-    }
-  }
-
-  return live
+/** Open secondary gateway scopes (`entry.scope`) spared when the primary socket reconciles. */
+export function liveSecondaryGatewayScopes(): Set<string> {
+  return new Set([...g.secondaries.values()].filter(e => isOpen(e.gateway)).map(e => e.scope))
 }
 
 // Mirror a backend's connection state into the composer state only for the backend the user is
@@ -834,7 +833,7 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
-  const gateway = new HermesGateway({ workingSessionCount: () => secondaryWorkCount(entry) })
+  const gateway = new HermesGateway({ dialTarget: () => entry.connection, workingSessionCount: () => secondaryWorkCount(entry) })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {

@@ -104,7 +104,7 @@ usual "an environment variable overrides config.yaml" rule, and it applies only
 to the specific keys the managed layer specifies.
 :::
 
-When the managed `config.yaml` pins a non-empty `terminal.backend`, a profile
+When the managed `config.yaml` pins a non-empty `terminal.backend`, an agent
 `.env` or `.op.env` that exists but cannot be read (a sandbox launcher withholds
 them and passes the keys as environment) loads as absent with a warning; without
 that pin the read error still stops Hermes.

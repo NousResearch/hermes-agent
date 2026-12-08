@@ -26,10 +26,7 @@ export function useAnimationsDisabled(): boolean {
 
     query?.addEventListener?.('change', read)
 
-    const observer =
-      typeof MutationObserver === 'undefined'
-        ? null
-        : new MutationObserver(read)
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(read)
 
     observer?.observe(document.documentElement, {
       attributeFilter: ['data-renderer-animations-paused'],
@@ -103,7 +100,11 @@ function portalStarterLines(configured: unknown, name: string): string[] {
  * crossfade never shows an empty composer. Any interaction pins the first phrase forever. While the
  * composer types a waiting question's "Other" answer, it holds still and asks for that answer.
  */
-export function useCyclingPlaceholder({ agent, scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
+export function useCyclingPlaceholder({
+  agent,
+  scopeKey,
+  stopped
+}: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
   const runtimeId = useStore(useSessionView().$runtimeId)
   const $clarifyOther = useMemo(() => sessionClarifyOther(runtimeId), [runtimeId])
@@ -200,7 +201,11 @@ export function PortalPlaceholder({ animated, leaving, phrase }: PortalPlacehold
       {leaving && <span className="portal-composer-placeholder-phrase is-leaving">{leaving}</span>}
       <span className="portal-composer-placeholder-phrase is-entering" key={phrase}>
         {phrase.split(' ').map((word, index, words) => (
-          <span className="portal-composer-placeholder-word" key={`${word}-${index}`} style={{ ['--word-index' as string]: index }}>
+          <span
+            className="portal-composer-placeholder-word"
+            key={`${word}-${index}`}
+            style={{ ['--word-index' as string]: index }}
+          >
             {word}
             {index < words.length - 1 ? ' ' : ''}
           </span>

@@ -8,6 +8,7 @@ import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 async function boot() {
   vi.resetModules()
   const tree = await import('./store')
+  const commands = await import('./layout-commands')
   const model = await import('./model')
   const layout = await import('@/store/layout')
   const terminal = await import('@/app/right-sidebar/store')
@@ -40,7 +41,7 @@ async function boot() {
     () => terminal.setTerminalTakeover(true)
   )
 
-  return { tree, model, layout, terminal }
+  return { tree, commands, model, layout, terminal }
 }
 
 describe('side visibility survives a page refresh independently of Files', () => {
@@ -142,7 +143,7 @@ describe('side visibility survives a page refresh independently of Files', () =>
   }, 30_000)
 
   it('toggles an ancestor-hidden pane on the first press and keeps unrelated zones visible', async () => {
-    const { tree, model, layout, terminal } = await boot()
+    const { tree, commands, model, layout, terminal } = await boot()
     tree.togglePaneVisible('terminal')
     const $visible = tree.$paneVisible('terminal')
     const changes: boolean[] = []
@@ -168,7 +169,7 @@ describe('side visibility survives a page refresh independently of Files', () =>
 
       // The same predicate follows physical position after a layout flip.
       tree.restoreTreePane('terminal')
-      tree.mirrorLayoutTree()
+      commands.mirrorLayoutTree()
       layout.setSidebarOpen(false)
       expect(tree.treeSideOfPane('terminal')).toBe('left')
       expect(tree.isPaneVisible('terminal')).toBe(false)

@@ -36,12 +36,12 @@ import {
   type LayoutNode,
   mergeZonesWithPane as mergeZonesWithPaneOp,
   migratePersistedTree,
-  mirrorTreeHorizontal,
   movePane as movePaneOp,
   movePanes as movePanesOp,
   normalize,
   removePane,
   reorderPanesInGroup as reorderPanesInGroupOp,
+  type RootEdge,
   setActivePane as setActivePaneOp,
   setGroupMinimized,
   setGroupTabStrip as setGroupTabStripOp,
@@ -507,7 +507,7 @@ export function noteHoveredTreeGroup(groupId: null | string) {
  *  into it; the rungs below are why the keys still work when you're pointing
  *  at nothing. One resolver so the number keys, ⌃Tab, and the ⌘W / ⌘T family
  *  can never disagree about which zone is "the" zone. */
-function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
+export function tabTargetGroup(eligible: (group: GroupNode) => boolean): GroupNode | null {
   const tree = $layoutTree.get()
 
   if (!tree) {
@@ -1283,22 +1283,17 @@ const syncNarrowViewport = () => $narrowViewport.set(narrowNow())
 $shellChoice.listen(syncNarrowViewport)
 $widthClass.listen(syncNarrowViewport)
 
-/** The titlebar flip toggle (⌘\): mirror the whole layout left↔right. */
-export function mirrorLayoutTree() {
-  const tree = $layoutTree.get()
-
-  if (tree) {
-    commit(mirrorTreeHorizontal(tree))
-  }
-}
-
 export interface DropHint {
-  kind: 'group'
+  kind: 'group' | 'root-edge'
   /** The zone a drop will land in (ClosestCenter among `groupIds`). */
   groupId?: string
   /** Full highlighted set (multi-zone when Shift extends the range). */
   groupIds?: string[]
   pos?: DropPosition
+  /** `root-edge`: the workspace perimeter band the drop will wrap the WHOLE
+   *  tree along — a full-height column / full-width row, unlike a zone edge
+   *  split. The hint carries no `groupId`. */
+  edge?: RootEdge
   /** Hovering the target's TAB STRIP: the drop stacks at a specific slot —
    *  before this pane id, or at the end (`before: null`). The strip renders
    *  the insertion divider; the zone sheet stands down. */
@@ -1607,7 +1602,7 @@ export function hydrateContributedPanes(): void {
   watchContributedPanes()
 }
 
-function commit(next: LayoutNode | null) {
+export function commit(next: LayoutNode | null) {
   if (next) {
     next = followTabOpeners($layoutTree.get(), next, shownPanesInGroup) // closing a just-opened tab returns to its opener
     $layoutTree.set(next)
@@ -1624,7 +1619,7 @@ function commit(next: LayoutNode | null) {
 
 export const $userPlacedPanes = modeLayout.atom<ReadonlySet<string>>(LAYOUT_KEYS.placed, () => new Set(), paneSetCodec)
 
-function markPaneUserPlaced(paneId: string) {
+export function markPaneUserPlaced(paneId: string) {
   const next = toggledSet($userPlacedPanes.get(), paneId, true)
 
   if (next) {

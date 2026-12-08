@@ -718,6 +718,22 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
             assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), (name, state)
 
 
+def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite(hermes_home, monkeypatch) -> None:
+    """A configured secret with ``token_endpoint_auth_method: none`` makes every provider build write the
+    record with that method and its first read rewrite it (a secret needs ``client_secret_post``). A
+    provider that reads the record only after another one rewrote it must still take it for the
+    configured client, and bind it when it signs in."""
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="coerced")
+    srv.connect(srv.provider(token_endpoint_auth_method="none"))
+    srv.forget_binding_as_before_the_fix()  # signed in before bindings existed
+    held = srv.provider(token_endpoint_auth_method="none")  # built, not yet used
+    srv.connect(srv.provider(token_endpoint_auth_method="none"))  # reads (and rewrites) the record; tokens still valid
+    srv.expire_tokens()
+    srv.connect(held)  # its first read is the rewritten record; it signs in again
+    assert srv.token_posts == [("https://as1.example.com", "configured", True)] * 2
+    assert HermesTokenStorage("coerced").configured_client_issuer("configured") == "https://as1.example.com"
+
+
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:
     bad_iss_cfg = OAuthServerConfig(override_redirect_iss="https://evil.example")
     with RunningFakeHttpMcpServer() as mcp_srv, RunningFakeOAuthServer(bad_iss_cfg) as oauth_srv:

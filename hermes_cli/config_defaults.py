@@ -2458,6 +2458,8 @@ DEFAULT_CONFIG: dict[str, Any] = {
     # Desktop where a human can watch, take over (logins, 2FA, CAPTCHAs) and hand back. `hermes computer-use screen`.
     "bot_desktop": {
         "geometry": "1440x900",
+        # Set false when Chromium's own sandbox can run inside the terminal backend.
+        "terminal_chromium_sandbox_bypass": True,
         # Opt-in: start the screen automatically the first time computer_use needs a display on a headless
         # host. Off by default so installing TigerVNC for other reasons never yields a screen nobody asked
         # for; Hermes Desktop's Screen pane offers Start and this toggle.

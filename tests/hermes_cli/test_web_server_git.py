@@ -424,3 +424,39 @@ def test_worktree_add_base_refreshes_valid_branch_names_the_sanitizer_would_rewr
     added = worktree_add(str(clone), {"base": "origin/fix+1", "name": "x"})
 
     assert _out(added["path"], "rev-parse", "HEAD") == _out(seed, "rev-parse", "HEAD")
+
+
+_DIFF_ROUTES = ["/api/git/review/diff", "/api/git/file-diff"]
+_KEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-KEY-BODY\n"
+
+
+@pytest.fixture
+def fake_ssh_key(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".ssh").mkdir(parents=True)
+    key = home / ".ssh" / "id_ed25519"
+    key.write_text(_KEY, encoding="utf-8")
+    monkeypatch.setenv("HOME", str(home))
+    return key
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_credential_file_outside_repo(client, repo, fake_ssh_key, route):
+    resp = client.get(route, params={"path": str(repo), "file": str(fake_ssh_key)})
+    assert resp.status_code == 403
+    assert "SECRET-KEY-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_refuses_symlink_to_credential_file(client, repo, fake_ssh_key, route):
+    (repo / "link").symlink_to(fake_ssh_key)
+    resp = client.get(route, params={"path": str(repo), "file": "link"})
+    assert resp.status_code == 403
+    assert "SECRET-KEY-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+def test_diff_route_serves_ordinary_tracked_modification(client, repo, route):
+    resp = client.get(route, params={"path": str(repo), "file": "a.txt"})
+    assert resp.status_code == 200
+    assert "+three" in resp.json()["diff"]

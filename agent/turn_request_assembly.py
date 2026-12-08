@@ -126,7 +126,8 @@ def plan_request_cache(agent: Any, api_messages: Any, tools: Any) -> Any:
         # LiteLLM-style envelope routes forward part-level markers into
         # tool_result.content[] → non-retryable 400.
         tool_part_markers=envelope_tool_part_cache_markers_supported(
-            getattr(agent, "provider", ""), getattr(agent, "base_url", "")
+            getattr(agent, "provider", ""), getattr(agent, "base_url", ""),
+            model=getattr(agent, "model", ""), custom_providers=getattr(agent, "_custom_providers", None),
         ),
     )
 

@@ -261,6 +261,24 @@ host, or model family. The marker layout follows the configured transport:
 `prompt_caching: false` to explicitly disable cache markers for a model; when
 omitted, Hermes keeps its normal provider and model capability detection.
 
+On a LiteLLM-style proxy (a provider id or host containing `litellm`) Hermes
+puts no cache marker on tool results by default: such proxies forward the
+marker into `tool_result.content`, which some Anthropic-format backends reject
+with a 400. Without that marker a long tool loop caches nothing past the start
+of the turn. If your proxy's backend accepts it, opt in with
+`tool_cache_markers`, on one model or for every model on the provider:
+
+```yaml
+providers:
+  litellm:
+    api: http://127.0.0.1:4000
+    capabilities:
+      tool_cache_markers: true     # every model on this provider
+    models:
+      some-other-model:
+        tool_cache_markers: false  # a per-model value wins
+```
+
 Some OpenAI-compatible servers return the whole answer in the `reasoning`
 field with empty `content`. Hermes does not show reasoning as the reply by
 default, because most providers put private chain-of-thought there. It retries

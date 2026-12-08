@@ -2571,6 +2571,19 @@ class EmptyCompletionError(ValueError):
         )
 
 
+class CompletionRefusedError(ValueError):
+    """``complete_task`` refused: a registered completion policy vetoed the close.
+
+    A ``ValueError`` so the dashboard (400) and tool handlers surface ``reason``
+    as a user-facing refusal. Raised before any write; the task row is untouched.
+    """
+
+    def __init__(self, task_id: str, reason: str):
+        self.task_id = task_id
+        self.reason = reason
+        super().__init__(f"completion refused by policy: {reason}")
+
+
 class ArtifactPreservationError(RuntimeError):
     """Raised when a declared scratch deliverable cannot be preserved."""
 
@@ -2604,6 +2617,76 @@ def _claim_is_live(trow) -> bool:
     )
 
 
+_COMPLETION_POLICY_HOOK = "kanban_task_completing"
+
+
+def _completion_policy_reason(verdict: Any) -> Optional[str]:
+    """Normalize one completion-policy verdict to a refusal reason, or ``None``.
+
+    Allowed: ``None``/``True``/``{"action": "allow"}``. Refused: ``False``, a
+    non-empty string, or ``{"action": "refuse"|"block"|"deny", "reason": ...}``.
+    Unknown shapes are ignored so a malformed verdict cannot close the gate by
+    accident (the callback already failed to express a decision).
+    """
+    if verdict is None or verdict is True:
+        return None
+    if verdict is False:
+        return "completion policy refused without a reason"
+    if isinstance(verdict, str):
+        return verdict.strip() or None
+    if isinstance(verdict, dict):
+        action = str(verdict.get("action") or "").strip().lower()
+        if action in ("allow", "pass", "ok"):
+            return None
+        if action in ("refuse", "block", "deny"):
+            return (
+                str(verdict.get("reason") or verdict.get("message") or "").strip()
+                or "completion policy refused without a reason"
+            )
+    return None
+
+
+def _completion_policy_refusal(
+    conn: sqlite3.Connection, task_id: str, *, result: Optional[str], summary: Optional[str],
+    metadata: Optional[dict], force: bool,
+) -> Optional[str]:
+    """Consult registered ``kanban_task_completing`` policies; return the first
+    refusal reason or ``None`` to allow.
+
+    Gated on :func:`has_hook`, so with no policy registered this is a subscription
+    lookup and nothing more — behaviour is exactly the pre-seam one. Callbacks run
+    BEFORE the completion transaction: a policy must not run under the SQLite write
+    lock (it may query the board or another process). A callback that raises or
+    times out is a refusal (see ``_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS``); only failure
+    to inspect the hook registry itself fails open, so a broken plugin cannot
+    block every board.
+    """
+    try:
+        from hermes_cli.lifecycle import has_hook, invoke_hook
+
+        subscribed = has_hook(_COMPLETION_POLICY_HOOK)
+    except Exception as exc:  # pragma: no cover - registry/discovery failure
+        # Only the registry lookup fails open. Once a policy is known to exist, a
+        # failure to run it belongs to the policy hooks' fail-closed path below.
+        _log.debug("completion policy hook could not be discovered: %s", exc)
+        return None
+    if not subscribed:
+        return None
+    task = get_task(conn, task_id)
+    verdicts = invoke_hook(
+        _COMPLETION_POLICY_HOOK,
+        task_id=task_id, board=get_current_board(),
+        assignee=task.assignee if task else None, status=task.status if task else None,
+        run_id=_current_run_id(conn, task_id), result=result, summary=summary,
+        metadata=metadata, force=force, profile_name=_hook_profile_name(),
+    )
+    for verdict in verdicts:
+        reason = _completion_policy_reason(verdict)
+        if reason is not None:
+            return reason
+    return None
+
+
 def complete_task(
     conn: sqlite3.Connection, task_id: str, *, result: Optional[str] = None,
     summary: Optional[str] = None, metadata: Optional[dict] = None,
@@ -2626,8 +2709,16 @@ def complete_task(
     or ``summary``, or a stripped result already stored on the card. Empty or
     whitespace-only evidence raises :class:`EmptyCompletionError` after an
     auditable event. Approving a card out of ``review`` stays exempt.
+    A registered ``kanban_task_completing`` policy is consulted before any
+    write; its refusal raises :class:`CompletionRefusedError` with the reason
+    and leaves the card untouched.
     """
     now = int(time.time())
+    refusal = _completion_policy_refusal(
+        conn, task_id, result=result, summary=summary, metadata=metadata, force=force,
+    )
+    if refusal is not None:
+        raise CompletionRefusedError(task_id, refusal)
     # Cheap pre-check; re-checked inside the txn to close the parent-reopen race.
     if not _parents_satisfied(conn, task_id):
         return False

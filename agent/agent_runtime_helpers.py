@@ -1799,21 +1799,15 @@ def _resolve_switch_context_length(agent, snapshot):
     """Resolve the destination context length (LM Studio preload first); returns ``(custom_providers, effective_len)``."""
     custom_providers = None
     try:
-        from hermes_cli.config import (
-            get_compatible_custom_providers, get_custom_provider_context_length, load_config
-        )
-        from agent.agent_init import config_context_length_for_runtime
+        from hermes_cli.config import get_compatible_custom_providers, load_config
+        from agent.context_pin import configured_context_length_for_runtime
         switch_cfg = load_config()
         custom_providers = get_compatible_custom_providers(switch_cfg)
         # The durable ``model.context_length`` pin is re-read from live config (never carried over
         # blindly, never simply dropped): the destination IS the configured default route -> keep the
         # ceiling; it is some other route -> the scoping inside returns None. Same precedence as
         # construction, where the pin outranks custom_providers metadata (#116467).
-        intent = config_context_length_for_runtime(agent, switch_cfg)
-        if intent is None:
-            intent = get_custom_provider_context_length(
-                model=agent.model, base_url=agent.base_url, custom_providers=custom_providers
-            )
+        intent = configured_context_length_for_runtime(agent, switch_cfg)
     except Exception:
         intent = None
     from agent.agent_init import set_config_context_length

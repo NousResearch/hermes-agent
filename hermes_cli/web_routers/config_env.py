@@ -528,15 +528,21 @@ def _endpoint_row(
     }
 
 
-def _endpoint_context_length(entry: dict[str, Any], model: str) -> Any:
-    """The override the editor must show: the entry-level pin, else the endpoint model's own
-    ``models.<model>.context_length``. Hiding a per-model-only pin made the panel open blank and
-    the next Save (which sends the field's value) erase a limit the user never saw."""
-    if entry.get("context_length"):
-        return entry.get("context_length")
-    models = entry.get("models")
-    row = models.get(model) if isinstance(models, dict) else None
-    return row.get("context_length") if isinstance(row, dict) else None
+def _endpoint_runtime(provider: str, model: str, base_url: str) -> Any:
+    """The runtime an endpoint row stands for, in the shape the context resolver reads."""
+    from types import SimpleNamespace
+    return SimpleNamespace(model=model, provider=provider, base_url=base_url)
+
+
+def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, base_url: str) -> Optional[int]:
+    """The context ceiling the editor must show: the one the runtime resolves for this endpoint's
+    model and route (``model.context_length`` when it describes this route, else the endpoint's
+    per-model, then entry-level, override). Showing another level made the panel display a value
+    the agent does not use, and hiding a pin made the next Save erase a limit the user never saw."""
+    from agent.context_pin import configured_context_length_for_runtime
+    if not model or not base_url:
+        return None
+    return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)
 
 
 def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]]) -> bool:
@@ -574,7 +580,8 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
             model = str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else ""))
             endpoints.append(_endpoint_row(
                 endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url, model,
-                models, _endpoint_context_length(raw_entry, model), bool(raw_entry.get("discover_models", True)),
+                models, _endpoint_context_length(cfg, endpoint_id, model, base_url),
+                bool(raw_entry.get("discover_models", True)),
                 raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
             ))
 
@@ -598,14 +605,15 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
         model = str(entry.get("model") or (models[0] if models else ""))
         endpoints.append(_endpoint_row(
             endpoint_id, entry["name"], entry["base_url"], model, models,
-            _endpoint_context_length(entry, model), bool(entry.get("discover_models", True)),
+            _endpoint_context_length(cfg, "custom", model, entry["base_url"]), bool(entry.get("discover_models", True)),
             entry, is_current, "custom_providers",
         ))
 
     if is_bare_custom and not any(e["id"] == "custom" or e["is_current"] for e in endpoints):
         endpoints.insert(0, _endpoint_row(
             "custom", "Custom", current_base_url, current_model, [current_model] if current_model else [],
-            model_cfg.get("context_length"), True, model_cfg, True, "direct-config",
+            _endpoint_context_length(cfg, current_provider, current_model, current_base_url), True, model_cfg, True,
+            "direct-config",
         ))
 
     return {

@@ -6,8 +6,11 @@ must REMOVE the stored pin at both levels (entry and ``models.<id>``); a body
 that omits the key is a partial update and leaves the override alone.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
+from agent.context_pin import configured_context_length_for_runtime
 from hermes_cli.web_models import CustomEndpointUpdate
 from hermes_cli.web_routers.config_env import _write_custom_endpoint
 
@@ -77,3 +80,22 @@ def test_a_per_model_only_pin_is_shown_and_an_unrelated_save_keeps_its_scope():
     assert "context_length" not in entry
     assert entry["models"][_MODEL]["context_length"] == 65536
     assert "context_length" not in entry["models"]["other:7b"]
+
+
+def _runtime_context(cfg: dict, provider: str = "custom") -> object:
+    return configured_context_length_for_runtime(
+        SimpleNamespace(model=_MODEL, provider=provider, base_url=_BASE_URL), cfg)
+
+
+def test_the_editor_shows_the_context_the_runtime_resolves():
+    from hermes_cli.web_routers.config_env import _custom_endpoint_response
+
+    cfg = _cfg_with_pin()
+    cfg["providers"]["nasty"].update({"context_length": 8192, "models": {_MODEL: {"context_length": 32768}}})
+    cfg["model"] = {"provider": "nasty", "default": _MODEL}
+    shown = _custom_endpoint_response(cfg)["endpoints"][0]["context_length"]
+    assert shown == _runtime_context(cfg, "nasty") == 32768
+
+    cfg["model"]["context_length"] = 65536
+    shown = _custom_endpoint_response(cfg)["endpoints"][0]["context_length"]
+    assert shown == _runtime_context(cfg, "nasty") == 65536

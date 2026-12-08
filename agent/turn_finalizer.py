@@ -547,7 +547,8 @@ def apply_llm_output_transform(
         platform = getattr(agent, "platform", None) or ""
     transformed, pre_transform = False, None
     payload = dict(response_text=final_response, session_id=agent.session_id or "", model=agent.model,
-                   platform=platform, turn_id=turn_id)  # turn_id: per-turn identity for the hook callback gate
+                   platform=platform, turn_id=turn_id,
+                   delivered_interim_texts=tuple(sorted(getattr(agent, "_delivered_interim_texts", ()))))
     held = getattr(agent, "_held_transforms", None) if getattr(agent, "_hold_stream", False) else None
     if held:
         rewrite = _run_held_transforms(held, payload, logger)

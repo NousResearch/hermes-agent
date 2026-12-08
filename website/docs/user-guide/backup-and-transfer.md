@@ -15,7 +15,7 @@ On a Webapp that Hermes Cloud itself serves, the section is called **Backup** an
 
 ## Back up
 
-**Back up** runs [`hermes backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every profile, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `hermes import <zip>`.
+**Back up** runs [`hermes backup`](../reference/cli-commands.md#hermes-backup) on the agent Settings is showing, then asks where to save the zip. The zip holds the whole Hermes home: every agent, memory, persona, skills, conversations, scheduled jobs, settings, and your keys and logins (`.env`, `auth.json`). Keep it private. To restore it, run `hermes import <zip>`.
 
 ## Transfer to Hermes Cloud
 
@@ -25,7 +25,7 @@ On a Webapp that Hermes Cloud itself serves, the section is called **Backup** an
 
 Hermes checks that the cloud agent can receive a transfer (one older than this feature says it needs a Hermes update), backs up this agent, copies the backup to the cloud agent a few megabytes at a time, and the cloud agent restores it with `hermes import --keep-host --messaging-off --routines-paused`. Once its gateway has finished what it was doing, and before it changes anything, the cloud agent backs itself up. That backup is the undo point. **Cancel** is there while backing up and copying; once the restore has started it cannot be stopped, so the button goes away.
 
-**What comes over:** memory, persona (SOUL.md), skills, conversations, scheduled jobs, every profile, settings, and your API keys and logins (other than Nous Portal). It replaces the agent: what the backup does not have is removed. A profile only the cloud agent has stays as it is. Never removed: the cloud agent's workspace and its own dotfiles (`.ssh`, `.gitconfig`, `.config`).
+**What comes over:** memory, persona (SOUL.md), skills, conversations, scheduled jobs, every agent, settings, and your API keys and logins (other than Nous Portal). It replaces the agent: what the backup does not have is removed. An agent that only exists on the cloud side stays as it is. Never removed: the cloud agent's workspace and its own dotfiles (`.ssh`, `.gitconfig`, `.config`).
 
 **What the cloud agent keeps:** its Nous Portal sign-in, its model and provider, its Hermes Cloud tools (web, images, voice), its dashboard sign-in, and its scheduler settings. Hermes Cloud set these up, and they already work there.
 
@@ -37,10 +37,23 @@ Hermes checks that the cloud agent can receive a transfer (one older than this f
 
 **Signing in from the Webapp:** the Webapp uses this install's own Nous Portal sign-in (Settings ▸ Providers). If the browser is on another computer, the sign-in to the cloud agent ends on an address that computer can't open; paste that address into the field the section shows to finish.
 
-**New cloud agent** opens Nous Portal, where you create one. Hermes Desktop cannot create agents yet.
+**New cloud agent** opens Nous Portal, where you create one. Hermes Desktop cannot create agents yet; `hermes cloud transfer --new` can (below).
 
 ## From the command line
 
+On a computer with no screen, such as a VPS, `hermes cloud` does the same transfer over SSH. It uses this install's Nous Portal sign-in. If you signed in before this command existed, sign in once more with `hermes auth add nous` and keep **Open, create and start your Hermes Cloud machines** ticked on the Connect screen.
+
+```bash
+hermes cloud list                          # your Hermes Cloud agents
+hermes cloud transfer                      # pick one to replace, or create a new one
+hermes cloud transfer --agent my-agent     # replace this cloud agent
+hermes cloud transfer --new my-agent       # create a cloud agent and move into it
+hermes cloud undo --agent my-agent --archive <undo point>
+```
+
+What comes over and what the cloud agent keeps are the same as above: bots arrive switched off, routines arrive paused, and the cloud agent backs itself up first. The command prints that undo point and the exact `hermes cloud undo` line when it finishes, or when a restore fails part-way. A stopped or sleeping cloud agent is started first. `--new` checks with Nous Portal that your team can create an agent, says what it costs a day, and waits for the new agent to be running before it copies anything. `--yes` skips the confirmation, for scripts.
+
+To do it by hand instead:
 ```bash
 hermes backup -o my-agent.zip                 # on this computer
 # copy my-agent.zip to the cloud agent, then on it:

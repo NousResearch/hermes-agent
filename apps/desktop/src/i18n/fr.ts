@@ -40,7 +40,8 @@ export const frOverrides = {
     searchCategories: 'Rechercher des catégories',
     noCategoryMatches: (query: string) => `Aucune catégorie ne correspond à « ${query} ».`,
     clearSearch: 'Effacer la recherche',
-    showAllCategories: (count: number) => `Afficher les ${count}`
+    showAllCategories: (count: number) => `Afficher les ${count}`,
+    relevance: 'Pertinence'
   },
   githubPrLink: {
     stateMerged: 'Fusionnée',
@@ -5064,6 +5065,12 @@ export const frOverrides = {
     advanced: {
       label: 'Avancé',
       description: 'Pour les développeurs. Terminal, fichiers, diffs, barre d’état et dispositions, selon vos réglages.'
+    },
+    actions: {
+      switchToAdvanced: 'Passer au mode Avancé',
+      switchToSimple: 'Passer au mode Simple',
+      currentlySimple: 'Mode Simple actif',
+      currentlyAdvanced: 'Mode Avancé actif'
     }
   },
   zones: {
@@ -5386,6 +5393,11 @@ export const frOverrides = {
         automationInterrupted: 'La tâche automatique a été interrompue et n’a pas été relancée. Vérifiez quelles actions ont déjà été effectuées.'
       },
       contentRefusedNotice: 'Ce message a été refusé par le filtre de sécurité du modèle — essayez une autre requête.',
+      failedTurnRetry: {
+        before: "Votre requête n'a pas été traitée. ",
+        action: 'Renvoyez-la',
+        after: " si vous voulez toujours que je l'exécute."
+      },
       editMessage: 'Modifier le message',
       expandMessage: 'Développer le message',
       pinPrompts: 'Épingler les messages',

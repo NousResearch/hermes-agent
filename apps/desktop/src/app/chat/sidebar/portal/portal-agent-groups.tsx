@@ -477,6 +477,9 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const usage = useStore($sessionProfilesUsage)
   const query = props.query.trim().toLowerCase()
   const chatsOf = (agent: SimplifiedAgent) => sessionsByAgent.get(agentKey(agent)) ?? []
+  // A card states its chats, never its open unsent drafts: those are views of a
+  // draft tab, so counting one would make an agent with no history read "1 chat".
+  const storedChatsOf = (agent: SimplifiedAgent) => chatsOf(agent).filter(row => !row.provisional)
   const [armedMachine, setArmedMachine] = useState<null | string>(null)
   const [dragMachine, setDragMachine] = useState<null | string>(null)
   const [dragOverMachine, setDragOverMachine] = useState<null | string>(null)
@@ -489,14 +492,14 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     // While a search or filter narrows the list, the card states what matched — never the backend's
     // total for the profile, which would promise chats the list is not showing.
     if (query || props.filtering) {
-      return { more: false, value: chatsOf(agent).length }
+      return { more: false, value: storedChatsOf(agent).length }
     }
 
     const profile = agent.targetProfile || agent.profile
     const listed = machineOrderKey(agent.connectionId) === machineOrderKey(owner)
 
     return agentChatCount(
-      chatsOf(agent).length,
+      storedChatsOf(agent).length,
       listed && Boolean(truncated[profile]),
       listed ? usage[profile]?.sessions : undefined
     )

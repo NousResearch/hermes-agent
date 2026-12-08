@@ -356,7 +356,7 @@ Canonical `/compress` uses the session's frozen `compression.in_place` and
 transcript; rotating mode publishes a successor. Both keep the logical admission owner
 and previously issued input IDs unchanged, and commit the transcript, generation,
 revision and retry receipt together. Safe-mode sessions use code defaults rather than
-profile compression settings.
+agent compression settings.
 
 ### Auxiliary feasibility and tail retention
 
@@ -431,7 +431,7 @@ OAuth (`provider: openai-codex`) and the model is one of those families (Astra
 matches any slug containing `astra`; the opt-in `-900k` picker variants are
 excluded because they already unlock the wider window), Hermes raises the
 trigger to **85%** (~231K) and shows a notice with the opt-out command. The
-notice is shown once per profile — a marker under `$HERMES_HOME`
+notice is shown once per agent — a marker under `$HERMES_HOME`
 (`.codex_gpt55_autoraise_notice`) records that it ran, so repeated agent/session
 inits (e.g. every inbound gateway message) don't re-emit it; if the raised
 threshold later changes it re-notifies once. Only this exact route is affected;

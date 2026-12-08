@@ -169,7 +169,7 @@ TTS 设置从 OpenClaw 配置的**两个**位置读取，优先级如下：
 | Skills 注册表 | `archive/skills-registry-config.json` | 使用 `hermes skills config` |
 | UI/身份 | `archive/ui-identity-config.json` | 使用 `/skin` 命令 |
 | 日志 | `archive/logging-diagnostics-config.json` | 在 `config.yaml` 日志部分设置 |
-| 多 Agent 列表 | `archive/agents-list.json` | 使用 Hermes profiles |
+| 多 Agent 列表 | `archive/agents-list.json` | 使用 Hermes 智能体 |
 | 频道绑定 | `archive/bindings.json` | 按平台手动配置 |
 | 复杂频道配置 | `archive/channels-deep-config.json` | 手动配置各平台 |
 

@@ -4066,6 +4066,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionNote: string
     simple: { label: string; description: string }
     advanced: { label: string; description: string }
+    actions: {
+      switchToAdvanced: string
+      switchToSimple: string
+      currentlySimple: string
+      currentlyAdvanced: string
+    }
   }
 
   zones: {
@@ -4180,6 +4186,13 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         automationInterrupted: string
       }
       contentRefusedNotice: string
+      /** The failed-turn notice, split so the locale's retry phrase can render
+       *  as an inline button without changing the sentence around it. */
+      failedTurnRetry: {
+        before: string
+        action: string
+        after: string
+      }
       /** Layer titles for the structured error card (agent/error_surface.py).
        *  `generic` is the fallback when the backend sent no descriptor. */
       errorLayers: {

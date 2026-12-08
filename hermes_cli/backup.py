@@ -519,6 +519,7 @@ def run_backup(args) -> bool:
 
 def _run_backup_locked(args, hermes_root: Path) -> bool:
     """Write a full backup while the cross-process backup slot is held."""
+    from hermes_cli.backup_keep_host import ROUTINES_PAUSED_LINE, routine_stores, write_paused_routines
     out_path = _resolve_backup_output_path(args.output)
     scan_started = time.monotonic()
     logger.info("backup phase=scan status=started")
@@ -545,10 +546,12 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
 
     with _atomic_output_path(out_path) as archive_path, zipfile.ZipFile(
             archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        jobs_files = routine_stores(files_to_add) if getattr(args, "routines_paused", False) else []
         total_bytes = _write_zip_entries(
-            zf, files_to_add, out_path, on_progress=_progress, track_bytes=True,
-            on_db_failure=lambda rel: errors.append(f"{rel}: SQLite safe copy failed"),
+            zf, [entry for entry in files_to_add if entry not in jobs_files], out_path, on_progress=_progress,
+            track_bytes=True, on_db_failure=lambda rel: errors.append(f"{rel}: SQLite safe copy failed"),
             on_error=lambda rel, exc: errors.append(f"{rel}: {exc}"))
+        paused = write_paused_routines(zf, jobs_files, hermes_root, errors)
         # External memory-provider state never includes ``.db`` files in practice, so no
         # SQLite snapshot is needed; _write_zip_file still drops a failed partial member.
         for abs_path, arcname in external_to_add:
@@ -584,6 +587,8 @@ def _run_backup_locked(args, hermes_root: Path) -> bool:
         pruned = _prune_prefixed_zips(out_path.parent, _RUN_BACKUP_PREFIX, keep, "backup")
         if pruned:
             print(f"  Pruned {pruned} older {_RUN_BACKUP_PREFIX}*.zip (keeping {keep}).")
+    if getattr(args, "routines_paused", False):  # last, so a status tail of the action carries it
+        print(f"\n{ROUTINES_PAUSED_LINE}{paused}")
     return not errors
 
 
@@ -1870,6 +1875,14 @@ def prune_quick_snapshots(
 ) -> int:
     """Manually prune quick snapshots. Returns count deleted."""
     return _prune_quick_snapshots(_quick_snapshot_root(hermes_home), keep=keep)
+
+
+def cmd_backup(args) -> None:
+    """``hermes backup``: a full backup, or ``--quick`` a state snapshot."""
+    if getattr(args, "quick", False):
+        run_quick_backup(args)
+    elif not run_backup(args):
+        raise SystemExit(1)  # archive written but incomplete: never shell-success for a timer
 
 
 def run_quick_backup(args) -> None:

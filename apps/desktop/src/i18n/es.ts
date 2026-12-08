@@ -40,7 +40,8 @@ export const esOverrides = {
     searchCategories: 'Buscar categorías',
     noCategoryMatches: (query: string) => `Ninguna categoría coincide con «${query}».`,
     clearSearch: 'Borrar búsqueda',
-    showAllCategories: (count: number) => `Mostrar las ${count}`
+    showAllCategories: (count: number) => `Mostrar las ${count}`,
+    relevance: 'Relevancia'
   },
   githubPrLink: {
     stateMerged: 'Fusionado',
@@ -5039,6 +5040,12 @@ export const esOverrides = {
       label: 'Avanzado',
       description:
         'Para desarrolladores. Terminal, archivos, diferencias, barra de estado y diseños, como los configures.'
+    },
+    actions: {
+      switchToAdvanced: 'Cambiar al modo Avanzado',
+      switchToSimple: 'Cambiar al modo Simple',
+      currentlySimple: 'Modo Simple actual',
+      currentlyAdvanced: 'Modo Avanzado actual'
     }
   },
   zones: {
@@ -5361,6 +5368,11 @@ export const esOverrides = {
         automationInterrupted: 'La tarea automática se interrumpió y no se volvió a ejecutar. Comprueba qué acciones llegaron a realizarse.'
       },
       contentRefusedNotice: 'El filtro de seguridad del modelo rechazó este mensaje: prueba con otra consulta.',
+      failedTurnRetry: {
+        before: 'Tu solicitud no se procesó. ',
+        action: 'Envíala de nuevo',
+        after: ' si aún quieres que la lleve a cabo.'
+      },
       editMessage: 'Editar mensaje',
       expandMessage: 'Expandir mensaje',
       pinPrompts: 'Fijar mensajes',

@@ -17,6 +17,7 @@ export const enCatalog: CatalogTranslations = {
   newest: 'Newest',
   recentlyUpdated: 'Recently updated',
   mostUsed: 'Most used',
+  relevance: 'Relevance',
   updateAvailable: 'Update',
   updatesAvailable: (count: number) => `Updates · ${count}`,
   alphabetical: 'Name',

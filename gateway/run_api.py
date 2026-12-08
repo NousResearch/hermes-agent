@@ -155,6 +155,10 @@ class GatewayDashboardMount:
             if self._web_import_error is not None:
                 raise RuntimeError(f"dashboard web module unavailable: {self._web_import_error}")
             import importlib
+            # The gateway is never the headless ``hermes serve`` backend: clear an inherited flag
+            # before importing ``web_server`` so ``mount_spa()`` never disables the Webapp (#158262).
+            for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+                os.environ.pop(key, None)
             try:
                 # import_module, not a sys.modules lookup: the module is listed there while another
                 # thread still runs its body. It returns a loaded module at once and waits for one

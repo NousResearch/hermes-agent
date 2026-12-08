@@ -1060,8 +1060,8 @@ def _begin_tool_execution(agent, ref: _ToolCallRef, display_index: int | None) -
             _safe_callback(agent.tool_progress_callback, "Tool progress", "tool.started", function_name, preview, display_args)
     _safe_callback(agent.tool_start_callback, "Tool start", tool_call_id, function_name, display_args)
 
-    if not agent._checkpoint_mgr.enabled:
-        return
+    if not agent._checkpoint_mgr.enabled or function_args.get("device") == "user":
+        return  # (a device="user" edit lands on the user's computer: no snapshot of this machine's tree)
     with contextlib.suppress(Exception):
         if function_name in {"write_file", "patch"}:
             _ensure_file_checkpoint(agent, function_name, function_args, effective_task_id)

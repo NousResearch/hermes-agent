@@ -8,7 +8,11 @@ export const portalComposerCopy: Record<
 > = {
   ar: {
       messageHermes: 'راسل Hermes',
-      portalPlaceholders: ['اسأل Hermes أي شيء', 'أعطِ Hermes مهمة', 'أنشئ روتينًا مع Hermes'],
+      portalPlaceholders: [
+        agent => `اسأل ${agent} أي شيء`,
+        agent => `أعطِ ${agent} مهمة`,
+        agent => `أنشئ روتينًا مع ${agent}`
+      ],
       talkToHermes: 'تحدث مع Hermes',
       dictate: 'إملاء',
       cancelDictation: 'إلغاء الإملاء',
@@ -40,7 +44,11 @@ export const portalComposerCopy: Record<
   },
   de: {
       messageHermes: 'Nachricht an Hermes',
-      portalPlaceholders: ['Frag Hermes alles', 'Gib Hermes eine Aufgabe', 'Erstelle eine Routine mit Hermes'],
+      portalPlaceholders: [
+        agent => `Frag ${agent} alles`,
+        agent => `Gib ${agent} eine Aufgabe`,
+        agent => `Erstelle eine Routine mit ${agent}`
+      ],
       talkToHermes: 'Mit Hermes sprechen',
       dictate: 'Diktieren',
       cancelDictation: 'Diktat abbrechen',
@@ -72,7 +80,11 @@ export const portalComposerCopy: Record<
   },
   es: {
       messageHermes: 'Mensaje a Hermes',
-      portalPlaceholders: ['Pregunta lo que quieras a Hermes', 'Dale una tarea a Hermes', 'Crea una rutina con Hermes'],
+      portalPlaceholders: [
+        agent => `Pregunta lo que quieras a ${agent}`,
+        agent => `Dale una tarea a ${agent}`,
+        agent => `Crea una rutina con ${agent}`
+      ],
       talkToHermes: 'Hablar con Hermes',
       dictate: 'Dictar',
       cancelDictation: 'Cancelar dictado',
@@ -104,7 +116,11 @@ export const portalComposerCopy: Record<
   },
   fr: {
       messageHermes: 'Message à Hermes',
-      portalPlaceholders: ['Demandez tout à Hermes', 'Donnez une tâche à Hermes', 'Créez une routine avec Hermes'],
+      portalPlaceholders: [
+        agent => `Demandez tout à ${agent}`,
+        agent => `Donnez une tâche à ${agent}`,
+        agent => `Créez une routine avec ${agent}`
+      ],
       talkToHermes: 'Parler à Hermes',
       dictate: 'Dicter',
       cancelDictation: 'Annuler la dictée',
@@ -136,7 +152,11 @@ export const portalComposerCopy: Record<
   },
   ja: {
       messageHermes: 'Hermes へのメッセージ',
-      portalPlaceholders: ['Hermes に何でも聞く', 'Hermes にタスクを渡す', 'Hermes とルーティンを作る'],
+      portalPlaceholders: [
+        agent => `${agent} に何でも聞く`,
+        agent => `${agent} にタスクを渡す`,
+        agent => `${agent} とルーティンを作る`
+      ],
       talkToHermes: 'Hermes と話す',
       dictate: '音声入力',
       cancelDictation: '音声入力をキャンセル',
@@ -168,7 +188,11 @@ export const portalComposerCopy: Record<
   },
   ru: {
       messageHermes: 'Сообщение Hermes',
-      portalPlaceholders: ['Спросите Hermes о чём угодно', 'Дайте Hermes задачу', 'Создайте рутину с Hermes'],
+      portalPlaceholders: [
+        agent => `Спросите ${agent} о чём угодно`,
+        agent => `Дайте ${agent} задачу`,
+        agent => `Создайте рутину с ${agent}`
+      ],
       talkToHermes: 'Поговорить с Hermes',
       dictate: 'Диктовать',
       cancelDictation: 'Отменить диктовку',
@@ -200,7 +224,11 @@ export const portalComposerCopy: Record<
   },
   zh: {
       messageHermes: '给 Hermes 发消息',
-      portalPlaceholders: ['向 Hermes 提问', '给 Hermes 一个任务', '和 Hermes 创建例行任务'],
+      portalPlaceholders: [
+        agent => `向 ${agent} 提问`,
+        agent => `给 ${agent} 一个任务`,
+        agent => `和 ${agent} 创建例行任务`
+      ],
       talkToHermes: '与 Hermes 对话',
       dictate: '听写',
       cancelDictation: '取消听写',
@@ -232,7 +260,11 @@ export const portalComposerCopy: Record<
   },
   zhhant: {
       messageHermes: '傳訊息給 Hermes',
-      portalPlaceholders: ['向 Hermes 提問', '給 Hermes 一個任務', '與 Hermes 建立例行工作'],
+      portalPlaceholders: [
+        agent => `向 ${agent} 提問`,
+        agent => `給 ${agent} 一個任務`,
+        agent => `與 ${agent} 建立例行工作`
+      ],
       talkToHermes: '與 Hermes 對話',
       dictate: '聽寫',
       cancelDictation: '取消聽寫',

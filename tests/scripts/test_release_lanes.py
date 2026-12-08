@@ -8,6 +8,8 @@ def test_the_default_builds_everything_but_termux_and_diagnostic_linux():
     assert lane_set.DEFAULT == set(lane_set.NAMES) - {"termux", "linux"}
     assert lane_set.select() == lane_set.DEFAULT
     assert "linux" in lane_set.CANARY
+    assert "termux" not in lane_set.CANARY
+    assert "termux" in lane_set.select(policy="canary", with_=["termux"])
     assert not lane_set.has_bundles(["linux"])
     assert lane_set.DIAGNOSTIC_CALLS.isdisjoint(lane_set.CANDIDATE_CALLS)
 

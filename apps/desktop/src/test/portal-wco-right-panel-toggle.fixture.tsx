@@ -1,8 +1,11 @@
 import '@/styles.css'
 import '@/app/redesign/tokens/index.css'
+import '@/app/redesign/overview-pane.css'
+import '@/app/redesign/portal-floating.css'
 import '@/app/redesign/portal-shell.css'
 
 import { useStore } from '@nanostores/react'
+import { atom } from 'nanostores'
 import { createRoot } from 'react-dom/client'
 import { MemoryRouter } from 'react-router'
 
@@ -10,10 +13,13 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import { isSidePanelZone } from '@/app/redesign/developer-tool-panel'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { installTitlebarBandProperty } from '@/app/shell/use-touch-titlebar'
+import { WindowControls } from '@/app/shell/window-controls'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import { $hiddenTreePanes, $layoutTree, $narrowViewport, setTreePaneHidden } from '@/components/pane-shell/tree/store'
+import { Dialog, DialogContent, DialogTitle } from '@/components/ui/dialog'
+import { Sheet, SheetContent } from '@/components/ui/sheet'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { registry } from '@/contrib/registry'
 import type { HermesConnection } from '@/global'
@@ -34,7 +40,28 @@ export interface FixtureOptions {
   shell?: 'classic' | 'portal'
   showWcoGuide?: boolean
   theme?: 'dark' | 'light'
+  customWindowControls?: boolean
+  fullscreen?: boolean
+  maximized?: boolean
+  modal?: 'dialog' | 'sheet' | null
+  rootFontSize?: number
 }
+
+const $fixtureModal = atom<'dialog' | 'sheet' | null>(null)
+const controlClicks: string[] = []
+const modalDismissals: string[] = []
+
+window.hermesDesktop = {
+  windowControls: {
+    custom: true,
+    isMaximized: () => false,
+    minimize: () => controlClicks.push('minimize'),
+    toggleMaximize: () => controlClicks.push('toggleMaximize'),
+    close: () => controlClicks.push('close')
+  }
+} as unknown as Window['hermesDesktop']
+
+Object.assign(window, { __controlClicks: controlClicks, __modalDismissals: modalDismissals })
 
 function applyThemeSeeds(theme: 'dark' | 'light') {
   const root = document.documentElement
@@ -154,6 +181,63 @@ function WcoOverlayGuide() {
   )
 }
 
+function FixtureWindowControls() {
+  const connection = useStore($connection)
+
+  if (!connection?.customWindowControls) {
+    return null
+  }
+
+  return (
+    <WindowControls
+      isFullscreen={Boolean(connection.isFullscreen)}
+      isMaximized={Boolean(connection.isMaximized)}
+    />
+  )
+}
+
+function FixtureModal() {
+  const modal = useStore($fixtureModal)
+
+  if (modal === 'sheet') {
+    return (
+      <Sheet
+        modal
+        onOpenChange={open => {
+          if (!open) {
+            modalDismissals.push('sheet')
+          }
+        }}
+        open
+      >
+        <SheetContent side="right">
+          <div>Modal sheet body</div>
+        </SheetContent>
+      </Sheet>
+    )
+  }
+
+  if (modal === 'dialog') {
+    return (
+      <Dialog
+        onOpenChange={open => {
+          if (!open) {
+            modalDismissals.push('dialog')
+          }
+        }}
+        open
+      >
+        <DialogContent aria-describedby={undefined}>
+          <DialogTitle>Modal dialog</DialogTitle>
+          <div>Modal dialog body</div>
+        </DialogContent>
+      </Dialog>
+    )
+  }
+
+  return null
+}
+
 function FixtureShell() {
   const widthClass = useStore($widthClass)
 
@@ -194,6 +278,8 @@ function FixtureShell() {
                 </div>
               </div>
               <WcoOverlayGuide />
+              <FixtureWindowControls />
+              <FixtureModal />
             </div>
           </MemoryRouter>
         </RootTooltipProvider>
@@ -204,10 +290,15 @@ function FixtureShell() {
 
 function setFixtureState(options: FixtureOptions) {
   const {
+    customWindowControls,
+    fullscreen = false,
     macStart = 0,
+    maximized = false,
+    modal = null,
     mode = 'advanced',
-    nativeTop = 60,
+    nativeTop = 34,
     panelOpen = false,
+    rootFontSize,
     shell = 'portal',
     showWcoGuide = false,
     theme = 'dark',
@@ -215,21 +306,30 @@ function setFixtureState(options: FixtureOptions) {
   } = options
 
   showWcoGuideState = showWcoGuide
+  controlClicks.length = 0
+  modalDismissals.length = 0
+  $fixtureModal.set(modal)
+  document.documentElement.style.fontSize = rootFontSize ? `${rootFontSize}px` : ''
   applyThemeSeeds(theme)
   $shellChoice.set(shell === 'portal')
   setInterfaceMode(mode)
   $layoutTree.set(FIXTURE_TREE)
 
   $connection.set({
-    isFullscreen: false,
-    nativeChrome: { end: wcoWidth, start: macStart, top: wcoWidth > 0 || macStart > 0 ? nativeTop : 0 },
-    nativeOverlayWidth: wcoWidth,
+    customWindowControls: customWindowControls ?? wcoWidth > 0,
+    isFullscreen: fullscreen,
+    isMaximized: maximized,
+    nativeChrome: fullscreen
+      ? { end: 0, start: 0, top: 0 }
+      : { end: wcoWidth, start: macStart, top: wcoWidth > 0 || macStart > 0 ? nativeTop : 0 },
+    nativeOverlayWidth: fullscreen ? 0 : wcoWidth,
     windowButtonPosition: macStart > 0 ? { x: 11, y: 23 } : null
   } as HermesConnection)
 
-  // Toggle side-panel visibility cleanly through the layout store.
+  // Toggle side-panel visibility cleanly through the layout store. Simple mode shows the
+  // headerless Overview-only panel so the floating "+" path is exercised.
   for (const paneId of [OVERVIEW_PANE_ID, 'files']) {
-    setTreePaneHidden(paneId, !panelOpen)
+    setTreePaneHidden(paneId, !panelOpen || (mode === 'simple' && paneId === 'files'))
   }
 
   // Trigger a fresh tree snapshot if needed so TreeSplit recomputes visibleOrder immediately.

@@ -99,6 +99,7 @@ import {
   sessionTileDelegate
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
+import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -797,6 +798,11 @@ export const host = {
    *  against older behavior unchanged. */
   ensureAgent: async (connectionId: null | string | undefined, profile: string): Promise<void> =>
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
+
+  /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
+  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
+    redialWindowMachineForUserOpen(connectionId),
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -1766,6 +1772,8 @@ export {
   useI18n,
   usePluginI18n
 } from '@/i18n'
+/** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
+export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):
  *  fps budget + hidden/minimized/unfocused pause + idle dormancy + teardown.
  *  Plugins must route animation clocks through this instead of raw rAF loops
@@ -1871,7 +1879,11 @@ export {
   unpublishOverviewContribution
 } from '@/store/overview-contributions'
 export {
-  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
+  defaultAvatarIndexFor,
+  formatOrbShape,
+  parseOrbShape,
+  type PortalAgentAvatarConfig,
+  setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
 export { openPreview } from '@/store/preview'
 export { setProfileColor } from '@/store/profile'

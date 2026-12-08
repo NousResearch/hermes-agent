@@ -8,13 +8,15 @@ import {
   isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
   type ServerRequest,
-  type ServerRequestHandler
+  type ServerRequestHandler,
+  type UserDeviceDeclaration
 } from '@hermes/shared'
 import { atom, map, type MapStore } from 'nanostores'
 
-import type { HermesApiRequest } from '@/global'
+import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
   CanonicalDesktopProtocol,
@@ -128,9 +130,18 @@ function requestDeadline(timeoutMs: number | undefined): number {
 
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
+/** The resolved connection a dial is for: where its backend runs. */
+export type GatewayDialTarget = Pick<HermesConnection, 'launcher' | 'mode'>
+
+/** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
+ *  profile backend runs on this one. */
+export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
+
 export class HermesGateway extends JsonRpcGatewayClient {
   private canonical = false
   private desktopLocal = false
+  /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
+  private readonly dialTarget: () => GatewayDialTarget | null
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -432,6 +443,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return desktopClientIdentity()
   }
 
+  /** Never to This device's own gateway: its tools already run here. */
+  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+    const target = this.dialTarget()
+
+    return target && reachesOtherMachine(target) ? deviceDeclaration() : null
+  }
+
   /** The session wire this connection negotiated; null until its readiness settles. */
   get sessionWire(): GatewaySessionWire | null {
     return this.readiness.ready ? (this.canonical ? 'canonical' : 'legacy') : null
@@ -501,7 +519,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
-  protected override resolveHelloReplayProfile(sessionId: string, epoch: string | undefined): string | null | undefined {
+  protected override resolveHelloReplayProfile(
+    sessionId: string,
+    epoch: string | undefined
+  ): string | null | undefined {
     // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
     // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
     // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.
@@ -820,7 +841,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  constructor(options: Pick<GatewayClientOptions, 'workingSessionCount'> = {}) {
+  constructor({
+    dialTarget = () => null,
+    ...options
+  }: Pick<GatewayClientOptions, 'workingSessionCount'> & { dialTarget?: () => GatewayDialTarget | null } = {}) {
     super({
       ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
@@ -865,6 +889,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       this.readiness.trackTransport(state, detail)
     })
+    this.dialTarget = dialTarget
+    registerDeviceDeclarer(this)
     this.onEvent(event => {
       if (!this.canonical) {
         return
@@ -1131,9 +1157,17 @@ export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
 //     remote/cloud/ssh gateway: the v1 fallback route treats a remote registry
 //     primary as global-remote, so the explicit pin is the ONLY way back to
 //     this machine (see apiRequestRegistryConnectionId in Electron main).
-export type ProfileScope = undefined | null | string | { connectionId?: null | string; profile?: null | string }
+//   `authHost` pins `local`/`default` to THIS machine's own default profile even under a remote
+//   override for `default`: the Nous auth host that mints Hermes Cloud passes, so the Cloud sign-in
+//   lands on the same login the mint reads (Electron main's nousAuthHostRequest).
+export type ProfileScope =
+  | undefined
+  | null
+  | string
+  | { authHost?: true; connectionId?: null | string; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
+  authHost?: true
   connectionId?: string
   priority?: 'foreground'
   profile?: string
@@ -1143,6 +1177,7 @@ export function capabilityScoped(scope?: ProfileScope): {
     const connectionId = (scope.connectionId ?? '').trim()
 
     return {
+      ...(scope.authHost ? { authHost: true as const } : {}),
       ...(profile ? { profile } : {}),
       ...(connectionId ? { connectionId } : {}),
       priority: 'foreground'
@@ -1163,7 +1198,10 @@ export function profileScopeKey(scope?: ProfileScope): string {
     const profile = (scope.profile ?? '').trim() || 'default'
     const connectionId = (scope.connectionId ?? '').trim()
 
-    return connectionId ? `${connectionId}::${profile}` : profile
+    const key = connectionId ? `${connectionId}::${profile}` : profile
+
+    // Not the same backend as the ordinary pin under a remote override for `default`.
+    return scope.authHost ? `${key}::auth-host` : key
   }
 
   return (scope ?? '').trim() || 'default'

@@ -24,13 +24,15 @@ def apply_client_capabilities(transport, params: dict) -> dict:
 
     Each key updates only what it names: the Desktop sends ``desktop_local`` on its own, so a backend
     older than that field refuses just that call and keeps the ``server_requests`` it accepted. A
-    refused ``client`` raises ``ClientCapabilitiesRefused`` before anything else in the call takes
-    effect. A transport without ``auth_identity`` (stdio, harnesses) never takes a desktop identity.
+    refused ``client`` or ``device`` raises ``ClientCapabilitiesRefused`` before anything else in the
+    call takes effect. A transport without ``auth_identity`` (stdio, harnesses) never takes a desktop
+    identity or a user device.
     """
     from hermes_cli.process_identity import local_desktop_client
     from tui_gateway import server_requests
     from tui_gateway.contracts import registry as contracts
 
+    device = _device_descriptor(params["device"]) if "device" in params else None
     if "client" in params and hasattr(transport, "client_identity"):
         from gateway.session_client import client_problem, normalized_client
         if problem := client_problem(params["client"]):
@@ -38,6 +40,10 @@ def apply_client_capabilities(transport, params: dict) -> dict:
         transport.client_identity = normalized_client(params["client"])
     if "server_requests" in params:
         server_requests.advertise(transport, bool(params.get("server_requests")))
+    if "device" in params and hasattr(transport, "auth_identity"):
+        # The user's computer this Desktop connection can act on (null: the setting went Off).
+        from gateway.user_device_bridge import declare
+        declare(transport, device)
     if "desktop_local" in params and hasattr(transport, "auth_identity"):
         transport.desktop_local = local_desktop_client(transport.auth_identity, params.get("desktop_local"))
         if transport.desktop_local:
@@ -46,4 +52,17 @@ def apply_client_capabilities(transport, params: dict) -> dict:
     return {"server_requests": sorted(contracts.SERVER_REQUESTS), "declines_not_shown": True,
             "canonical_clarify_batch": True,
             "client_activity": getattr(transport, "client_presence", None) is not None,
-            "project_sessions_paging": True}
+            "project_sessions_paging": True, "device_bridge": True}
+
+
+def _device_descriptor(raw) -> dict | None:
+    """The declared ``UserDeviceDescriptor`` as a plain dict (``None`` withdraws); a malformed one is
+    refused like a malformed ``client``."""
+    if raw is None:
+        return None
+    from pydantic import TypeAdapter, ValidationError
+    from tui_gateway.contracts.liveness import UserDeviceDescriptor, UserDeviceOff
+    try:
+        return TypeAdapter(UserDeviceDescriptor | UserDeviceOff).validate_python(raw).model_dump()
+    except ValidationError as exc:
+        raise ClientCapabilitiesRefused(f"device is malformed ({exc.error_count()} problem(s))") from exc

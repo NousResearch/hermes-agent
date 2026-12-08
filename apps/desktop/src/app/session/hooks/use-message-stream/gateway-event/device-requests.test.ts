@@ -58,7 +58,7 @@ function installBridge(mode: 'always' | 'ask') {
     shell: () => '/bin/bash'
   })
 
-  const answer = <T,>(value: T) => Promise.resolve(value)
+  const answer = <T>(value: T) => Promise.resolve(value)
 
   const bridge: UserDeviceBridge = {
     authorize: params => answer(authority.authorize(params)),
@@ -138,7 +138,11 @@ describe('device.* server requests', () => {
 
   it('Deny answers denied and no grant exists for a later exec', async () => {
     const { run } = installBridge('ask')
-    const { settled: authorized } = deliver('device.authorize', { device_id: DEVICE_ID, summary: 'rm x', tool: 'terminal' })
+    const { settled: authorized } = deliver('device.authorize', {
+      device_id: DEVICE_ID,
+      summary: 'rm x',
+      tool: 'terminal'
+    })
 
     await vi.waitFor(() => expect($deviceConsents.get()).toHaveLength(1))
     await answerDeviceConsent($deviceConsents.get()[0], 'deny')

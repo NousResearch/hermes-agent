@@ -42,14 +42,17 @@ export function AttachmentList({
   )
 }
 
-
 /** Redesign chips name the file and its extension; classic keeps the label as authored. */
 function attachmentDisplayLabel(label: string, portal: boolean): string {
   return portal ? (label.split(/[\\/]/).pop() ?? label) : label
 }
 
 /** Size/type is diagnostic on the redesign: only an upload error earns the second line. */
-function attachmentDisplayDetail(detail: string | undefined, portal: boolean, hasUploadError: boolean): string | undefined {
+function attachmentDisplayDetail(
+  detail: string | undefined,
+  portal: boolean,
+  hasUploadError: boolean
+): string | undefined {
   return portal && !hasUploadError ? undefined : detail
 }
 

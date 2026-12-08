@@ -102,11 +102,9 @@ function refreshStalePortalProjects(
   stalePortalProjects: ReadonlyArray<{ connectionId: null | string; profile: string; projectId: string }>
 ): void {
   for (const target of stalePortalProjects) {
-    void fetchPortalProjectSessions(
-      { connectionId: target.connectionId, profile: target.profile },
-      target.projectId,
-      { force: true }
-    )
+    void fetchPortalProjectSessions({ connectionId: target.connectionId, profile: target.profile }, target.projectId, {
+      force: true
+    })
   }
 }
 
@@ -130,10 +128,7 @@ function runDeltaFollowUps(
   refreshStalePortalProjects(result.stalePortalProjects)
 }
 
-function executeScopedSessionsChangeBatch(
-  batch: MergedSessionsChangeBatch,
-  ctx: ScopedSessionsChangeSyncParams
-): void {
+function executeScopedSessionsChangeBatch(batch: MergedSessionsChangeBatch, ctx: ScopedSessionsChangeSyncParams): void {
   const runFullListRefresh = () => {
     void ctx.refreshSessions()
     void ctx.refreshMessagingSessions()

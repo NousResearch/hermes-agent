@@ -32,4 +32,4 @@ def require_approval(github: Fetch, repository: str, run_id: int) -> list[str]:
                  and APPROVAL_ENVIRONMENT in [env["name"] for env in review["environments"]]]
     if not approvers:
         raise PublishRefused(f"nobody approved run {run_id} in {APPROVAL_ENVIRONMENT}")
-    return approvers
+    return list(dict.fromkeys(approvers))

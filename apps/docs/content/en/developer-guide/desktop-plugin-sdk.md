@@ -535,7 +535,11 @@ banner strip above the input and `bottom` a row below the input grid, both
 inside the composer chrome; `underside` is the floating strip BELOW the whole
 composer with no chrome of its own — the seat for a suggestion pill or a status
 hint that should sit outside the input frame (the next-prompt plugin renders its
-"next prompt" pill there).
+"next prompt" pill there). A control registered in `leading` or `actions` puts
+the card in its two-row layout while it is mounted — the input keeps a row of its
+own, `+` and the tool lane take the next one — so a plugin's icon never squeezes
+the input or truncates the model name; the single-row pill comes back when the
+last such control unregisters.
 
 ### Composer context menu — rows on a right-click in the input [#composer-context-menu]
 

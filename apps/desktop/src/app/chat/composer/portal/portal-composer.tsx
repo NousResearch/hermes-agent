@@ -23,7 +23,7 @@ import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip, useAgentName } from './portal-voice-strip'
 import type { PortalComposerProps } from './types'
 import { usePortalAnnouncements } from './use-portal-announcements'
-import { usePortalComposerGrown } from './use-portal-composer-grown'
+import { usePortalComposerExpanded } from './use-portal-composer-grown'
 import { usePortalVoiceMetrics } from './use-portal-voice-metrics'
 
 
@@ -101,7 +101,7 @@ export function PortalComposer(props: PortalComposerProps) {
   // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
   // then undid) must not keep the dictation card in its two-row shape.
   const empty = text.trim().length === 0
-  const grown = usePortalComposerGrown(editorRef, attachments.length)
+  const grown = usePortalComposerExpanded(editorRef, attachments.length)
   const agent = useAgentName(effectiveProfile, effectiveConnectionId)
   const [touched, setTouched] = useState(false)
   const dictating = dictation.status !== 'idle'

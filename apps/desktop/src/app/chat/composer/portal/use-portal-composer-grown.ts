@@ -1,5 +1,9 @@
 import { type RefObject, useEffect, useRef, useState } from 'react'
 
+import { useContributions } from '@/contrib/react/use-contributions'
+
+import { COMPOSER_AREAS } from '../contrib'
+
 /** A grown row only collapses when the text is comfortably narrower than the 1-row track: without
  *  this margin a draft sitting exactly at the track's edge flips 1-row ⇄ 2-row every frame. */
 const COLLAPSE_HYSTERESIS_PX = 24
@@ -72,7 +76,11 @@ function unwrappedWidth(editor: HTMLElement, text: string): number {
  * empty or its unwrapped single-line width fits inside that latched width (minus hysteresis).
  * Attachments force the grown layout because their strip sits above the action row.
  */
-export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | null>, attachmentCount: number): boolean {
+export function usePortalComposerGrown(
+  editorRef: RefObject<HTMLDivElement | null>,
+  attachmentCount: number,
+  forcedExpanded = false
+): boolean {
   const [grown, setGrown] = useState(false)
   // The measurement callback outlives a render; the ref is the current mode, written only here
   // (never mirrored from state in an effect).
@@ -82,6 +90,14 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (grown-row latch)
   useEffect(() => {
+    if (forcedExpanded) {
+      grownRef.current = false
+      singleRowWidthRef.current = 0
+      setGrown(false)
+
+      return
+    }
+
     const editor = editorRef.current
 
     if (!editor) {
@@ -96,7 +112,6 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       grownRef.current = next
       setGrown(next)
     }
-
     const measure = () => {
       if (attachmentCount > 0) {
         applyGrown(true)
@@ -155,7 +170,27 @@ export function usePortalComposerGrown(editorRef: RefObject<HTMLDivElement | nul
       mutations?.disconnect()
       editor.removeEventListener('input', measure)
     }
-  }, [attachmentCount, editorRef])
+  }, [attachmentCount, editorRef, forcedExpanded])
 
   return grown
+}
+
+/**
+ * Whether the card is in its two-row layout: the measured grown row (a wrapped draft, attachments),
+ * or a plugin's own composer control. A contribution in `composer.leading` / `composer.actions` is
+ * an icon the single row has no room for — the input's 6rem floor and the model name's truncation
+ * are what gave way (HADESK-626) — and a plugin may reorder itself deeper into the lane with its own
+ * `order` (hermes-desktop-camera), so no measurement can predict it. A slot mounts only what carries
+ * `render`; a data row in the same area is not UI.
+ */
+export function usePortalComposerExpanded(
+  editorRef: RefObject<HTMLDivElement | null>,
+  attachmentCount: number
+): boolean {
+  const leading = useContributions(COMPOSER_AREAS.leading)
+  const contributed = useContributions(COMPOSER_AREAS.actions)
+  const hasPluginControl = leading.some(c => c.render != null) || contributed.some(c => c.render != null)
+  const grown = usePortalComposerGrown(editorRef, attachmentCount, hasPluginControl)
+
+  return hasPluginControl || grown
 }

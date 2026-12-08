@@ -2,6 +2,7 @@ import { PointerSensor, useSensor, useSensors } from '@dnd-kit/core'
 import { arrayMove } from '@dnd-kit/sortable'
 import { useStore } from '@nanostores/react'
 import {
+  type CSSProperties,
   Fragment,
   type HTMLAttributes,
   type KeyboardEvent,
@@ -19,7 +20,9 @@ import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
+import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
 import { RowButton } from '@/components/ui/row-button'
 import {
   isKeyboardFocusVisible,
@@ -39,7 +42,8 @@ import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
 import { $interfaceMode, type InterfaceMode } from '@/store/interface-mode'
-import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
+import type { PortalProject } from '@/store/portal-projects'
+import { $activeGatewayProfile } from '@/store/profile'
 import { $projectOwnerBySessionId, $projects } from '@/store/projects'
 import { $activeSessionId, $freshDraftReady, $messages, knownSessionOwner, ownerLookupSessionRows, sessionPinId } from '@/store/session'
 import { $sessionColorById, $sessionColorOverrides, sessionColorFor } from '@/store/session-color'
@@ -69,6 +73,7 @@ import {
 } from './portal/portal-branch-groups'
 import { PortalRowMark } from './portal/portal-live-mark'
 import type { PortalWorktreeTag, PortalWorktreeTags } from './portal/portal-project-worktree-tags'
+import { usePortalProjectsCopy } from './portal/portal-projects-copy'
 import { buildRowStatusSegments, rowRunningStatusText, useTitleRevealMask } from './portal/portal-row-indicator'
 import {
   $subagentPopoverTarget,
@@ -84,6 +89,7 @@ import { NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
+import { AgentTag } from './simplified-new-session'
 import { sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
 
@@ -233,8 +239,8 @@ interface SimplifiedSessionListProps {
   /** Full non-archived session list used to recover parent context when only a branch matches search. */
   contextSessions?: readonly SessionInfo[]
   showAgent?: boolean
-  /** With `showAgent`: a row's profile label with its machine, when the agents span several. */
-  agentLabel?: (row: SessionInfo) => null | string
+  /** With `showAgent`: a row's project and agent, drawn on a second line under its title. */
+  identity?: (row: SessionInfo) => PinnedRowIdentity
   sessions: SessionInfo[]
   activeSessionId: string | null
   pinnedIds: ReadonlySet<string>
@@ -394,12 +400,10 @@ interface SessionRowTrailingMetaProps {
   pinned: boolean
   row: SessionInfo
   showAgent?: boolean
-  agentLabel?: (row: SessionInfo) => null | string
 }
 
 function SessionRowTrailingMeta({
   activeSubagents,
-  agentLabel,
   dotState,
   mode,
   now,
@@ -412,7 +416,6 @@ function SessionRowTrailingMeta({
   const { absolute, age, iso } = formatRowAge(row, now, t)
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
-  const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
   const label = (
     <PortalTypeLabel
       align="end"
@@ -425,18 +428,6 @@ function SessionRowTrailingMeta({
 
   return (
     <span className="portal-session-meta" data-slot="session-meta">
-      {profile && (
-        <>
-          <OverflowTip label={profile} placement="row">
-            <span aria-label={`${t.simplifiedAgents.agents}: ${profile}`} className="portal-session-meta-agent">
-              {profile}
-            </span>
-          </OverflowTip>
-          <span aria-hidden="true" className="portal-session-meta-sep">
-            ·
-          </span>
-        </>
-      )}
       {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
       {live ? (
         label
@@ -445,6 +436,50 @@ function SessionRowTrailingMeta({
           {label}
         </time>
       )}
+    </span>
+  )
+}
+
+/** What a pinned chat's second line names: the project it files under and the agent it belongs to. */
+export interface PinnedRowIdentity {
+  agent: { connectionId: null | string; label: string; name: string; profile: string }
+  project: null | Pick<PortalProject, 'color' | 'icon' | 'name'>
+}
+
+/** A pinned chat's second line: its project (icon in the project's color, on a tint of it) at the
+ *  start, and its agent's orb and New chat tag at the end. Other lists keep one line. */
+function PinnedRowSubline({ identity, row }: Pick<SimplifiedSessionListProps, 'identity'> & { row: SessionInfo }) {
+  const { t } = useI18n()
+  const projectsCopy = usePortalProjectsCopy()
+
+  if (!identity) {
+    return null
+  }
+
+  const { agent, project } = identity(row)
+  const projectName = project?.name ?? projectsCopy.noProject
+
+  return (
+    <span className="portal-session-subline" data-slot="session-subline">
+      <span
+        className="portal-session-project"
+        style={{ '--portal-project-color': project?.color ?? undefined } as CSSProperties}
+      >
+        {project ? (
+          <Codicon aria-hidden className="portal-project-icon" name={project.icon || 'folder'} size="0.75rem" />
+        ) : (
+          <span aria-hidden className="portal-session-project-none" />
+        )}
+        <OverflowTip label={projectName} placement="row">
+          <span className="portal-session-project-name">{projectName}</span>
+        </OverflowTip>
+      </span>
+      <Tip label={agent.name} placement="row">
+        <span aria-label={`${t.simplifiedAgents.agents}: ${agent.name}`} className="portal-session-agent">
+          <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={14} />
+          <AgentTag label={agent.label} />
+        </span>
+      </Tip>
     </span>
   )
 }
@@ -762,7 +797,6 @@ function StoredSessionRow({
       </span>
       <SessionRowTrailingMeta
         activeSubagents={activeSubagents}
-        agentLabel={props.agentLabel}
         dotState={dotState}
         mode={mode}
         now={now}
@@ -771,6 +805,7 @@ function StoredSessionRow({
         row={row}
         showAgent={props.showAgent}
       />
+      <PinnedRowSubline identity={props.identity} row={row} />
     </div>
   )
 

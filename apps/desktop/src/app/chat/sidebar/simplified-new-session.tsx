@@ -37,7 +37,7 @@ import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
 import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
 
 /** Figma's three-letter agent chip ("DEF", "OPS"): identity without a saturated avatar. */
-function AgentTag({ label }: { label: string }) {
+export function AgentTag({ label }: { label: string }) {
   const tag = label
     .replace(/[^\p{L}\p{N}]/gu, '')
     .slice(0, 3)

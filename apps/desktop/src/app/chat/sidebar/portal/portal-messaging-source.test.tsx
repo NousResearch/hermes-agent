@@ -40,7 +40,9 @@ import {
   hasMessagingGatewayPlatform,
   recordSidebarMessagingView,
   resetSidebarMessagingStateForTests,
+  resolveSidebarMessagingScopeKey,
   setMessagingConfiguredPlatformsEnabled,
+  setMessagingConfiguredPlatformsEnabledForKey,
   setMessagingGatewayPlatformsEnabled
 } from '@/store/sidebar-messaging'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -603,5 +605,70 @@ describe('HADESK-611: consent-gated product analytics', () => {
     await settleMetrics()
     expect($sidebarHideMessaging.get()).toBe(false)
     expect(storedMetricsAggregate()).toContain('"ia.messaging_filter.shown|menu":1')
+  })
+
+  it('scopes configured messaging eligibility per profile so a delayed settings response for another profile never leaks onto the active sidebar', () => {
+    $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+    expect($sidebarMessagingEligible.get()).toBe(false)
+
+    // Messaging Settings edits profile 'other' without activating it.
+    const otherScopeKey = resolveSidebarMessagingScopeKey('other')
+    setMessagingConfiguredPlatformsEnabledForKey(otherScopeKey, true)
+    expect($sidebarMessagingEligible.get()).toBe(false)
+
+    // Explicit object scope for another connection/profile also stays isolated.
+    setMessagingConfiguredPlatformsEnabled(true, { connectionId: 'remote-1', profile: 'default' })
+    expect($sidebarMessagingEligible.get()).toBe(false)
+
+    // Activating 'other' reads 'other's recorded eligibility; switching back to 'default' returns false.
+    $apiRequestScope.set({ connectionId: 'local', profile: 'other' })
+    expect($sidebarMessagingEligible.get()).toBe(true)
+
+    $apiRequestScope.set({ connectionId: 'local', profile: 'default' })
+    expect($sidebarMessagingEligible.get()).toBe(false)
+  })
+
+  it('supports raft and dynamically discovered plugin messaging sources with the generic icon fallback while rejecting non-messaging ids', () => {
+    expect(messagingSessionSource('raft')).toBe('raft')
+    expect(sessionSourceLabel('raft')).toBe('Raft')
+
+    // Non-messaging ids must never be discovered as messaging platforms.
+    expect(
+      hasMessagingGatewayPlatform({
+        a2a: { state: 'connected' },
+        cli: { state: 'connected' },
+        'plugin:custom': { state: 'connected' },
+        push: { state: 'connected' },
+        web: { state: 'connected' }
+      })
+    ).toBe(false)
+    expect(messagingSessionSource('push')).toBeNull()
+    expect(messagingSessionSource('a2a')).toBeNull()
+    expect(messagingSessionSource('plugin:custom')).toBeNull()
+
+    // Discovering a third-party plugin messaging platform makes it recognized, eligible, icon-rendered
+    // with the generic MessageSquareText fallback, and filtered by Hide messaging chats.
+    expect(hasMessagingGatewayPlatform({ customchat: { state: 'connected' } })).toBe(true)
+    expect(messagingSessionSource('customchat')).toBe('customchat')
+    expect(sessionSourceLabel('customchat')).toBe('Customchat')
+
+    setMessagingGatewayPlatformsEnabled(true)
+    expect($sidebarMessagingEligible.get()).toBe(true)
+
+    const pluginRow = makeSessionInfo({ id: 'plug-1', source: 'customchat', title: 'Plugin chat' })
+    const raftRow = makeSessionInfo({ id: 'raft-1', source: 'raft', title: 'Raft chat' })
+    const localRow = makeSessionInfo({ id: 'loc-keep', source: 'desktop', title: 'Local chat' })
+    const { container } = renderSessionList([pluginRow, raftRow, localRow])
+
+    const pluginBadge = container.querySelector<HTMLElement>('[data-messaging-source="customchat"]')!
+    expect(pluginBadge).toBeTruthy()
+    expect(pluginBadge.getAttribute('aria-label')).toBe('Customchat')
+    expect(pluginBadge.querySelector('svg.portal-session-source-svg')).toBeTruthy()
+
+    const raftBadge = container.querySelector<HTMLElement>('[data-messaging-source="raft"]')!
+    expect(raftBadge).toBeTruthy()
+    expect(raftBadge.getAttribute('aria-label')).toBe('Raft')
+
+    expect(filterPortalSessions([pluginRow, raftRow, localRow], [], {}, true).map(r => r.id)).toEqual(['loc-keep'])
   })
 })

@@ -1029,3 +1029,20 @@ def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatc
             monkeypatch.setattr(persistence_assembly, "open_persistence_reader", fail_reader_enter)
         _assert_tree_session(method, _call(method, call_params))
         assert storage_user_copy.get_last_init_error() is None
+
+
+def test_messaging_session_sources_match_desktop_contract():
+    """Keep backend projects.tree messaging exclusions 1:1 with desktop MESSAGING_SESSION_SOURCE_IDS."""
+    import re
+    from pathlib import Path
+    from tui_gateway import methods_projects
+
+    ts_path = Path(__file__).resolve().parents[2] / "apps/desktop/src/lib/session-source.ts"
+    ts_text = ts_path.read_text(encoding="utf-8")
+    match = re.search(r"export const MESSAGING_SESSION_SOURCE_IDS\s*=\s*\[(.*?)\]", ts_text, re.DOTALL)
+    assert match is not None, "MESSAGING_SESSION_SOURCE_IDS not found in session-source.ts"
+    desktop_sources = set(re.findall(r"'([^']+)'", match.group(1)))
+
+    backend_sources = set(methods_projects._MESSAGING_SESSION_SOURCES)
+    assert backend_sources == desktop_sources
+    assert desktop_sources <= set(methods_projects._PROJECT_TREE_EXCLUDED_SOURCES)

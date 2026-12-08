@@ -6,9 +6,12 @@ Walking it one row at a time on the loop cost three full hydrations plus a recei
 session: the loop stalled past 10 s, WS writes and the Telegram adapter's ``updater.stop()`` missed
 their deadlines (#141236).
 
-Here the loop does only in-memory work (authorization and liveness from ``LiveSession``); the store
-facts for a batch of sessions are ONE worker-thread read: picker columns, runtime revision and
-generation, pending admissions, and the local receipt target's ``ended_at``.
+Here the loop does only in-memory work (authorization, and the handle built from the batch read); the
+store facts for a batch of sessions are ONE worker-thread read: picker columns, runtime revision and
+generation, pending admissions, and the local receipt target's ``ended_at``. That hop also masks the
+pending admissions under each session's stream lock, which a turn's thread holds while it publishes, and
+a history mount's binding (the one store read ``authorize`` makes for a session in memory) is read in a
+hop before the batch is authorized.
 """
 from __future__ import annotations
 
@@ -87,25 +90,54 @@ def _readable(authority, actor, session_id) -> bool:
     return True
 
 
+def _mount_bindings(store, session_ids):
+    """Worker thread: each history mount's stored binding, the one store read ``authorize`` makes for a
+    session already in memory (``require_history_access``)."""
+    return {sid: store.bindings.history_binding(sid) for sid in session_ids}
+
+
+def _read_batch(store, lives):
+    """Worker thread: the batch's store facts, and each session's pending admissions masked by its
+    stream state (both masks take the stream lock)."""
+    shown = {sid: shown_before_read(live) for sid, live in lives.items()}
+    rows, pending = _store_facts(store, list(lives))
+    masked = {sid: masked_pending(live, pending.get(sid, []), shown[sid]) for sid, live in lives.items()}
+    return rows, pending, shown, masked
+
+
 async def live_entries(authority, actor) -> list[LiveEntry]:
     """Every live session *actor* may read, with its handle, picker row and closed-and-unviewed verdict."""
+    from gateway.session_history_mount import LISTED_BINDINGS, is_history_mount
     from gateway.session_local_close import closed_idle_unviewed
     from gateway.session_persistence import authority_persistence
     entries = []
+    store = authority_persistence(authority)
     snapshot = tuple(authority.sessions)
     for start in range(0, len(snapshot), LISTING_BATCH):
-        batch = [sid for sid in snapshot[start:start + LISTING_BATCH] if _readable(authority, actor, sid)]
+        chunk = snapshot[start:start + LISTING_BATCH]
+        mounts = [sid for sid in chunk if (live := authority.sessions.get(sid)) is not None and is_history_mount(live)]
+        bindings = {}
+        if mounts:
+            bindings = await asyncio.to_thread(_mount_bindings, store, mounts)
+            if authority.retiring or authority.retired:
+                return []
+        token = LISTED_BINDINGS.set(bindings)
+        try:
+            batch = [sid for sid in chunk if _readable(authority, actor, sid)]
+        finally:
+            LISTED_BINDINGS.reset(token)
         if not batch:
             continue
-        shown = {sid: shown_before_read(authority.sessions.get(sid)) for sid in batch}
-        rows, pending = await asyncio.to_thread(_store_facts, authority_persistence(authority), batch)
+        lives = {sid: authority.sessions[sid] for sid in batch}
+        rows, pending, shown, masked_by_sid = await asyncio.to_thread(_read_batch, store, lives)
         if authority.retiring or authority.retired:
             return []  # parked or unserved during the read: nothing here is this profile's to list any more
         for sid in batch:
             live, row = authority.sessions.get(sid), rows.get(sid)
             if live is None or row is None:
                 continue  # retired during the read, or its row was deleted (``_handle``'s not_found)
-            masked = masked_pending(live, pending.get(sid, []), shown[sid])
+            # Retired and restored anew during the read: mask by the new entry's stream, as before the hop.
+            masked = masked_by_sid[sid] if live is lives[sid] else masked_pending(live, pending.get(sid, []), shown[sid])
             state = _execution_state(masked)
             handle = SessionHandle(SessionRef(authority.profile_id, sid), authority.instance_id, authority.epoch,
                                    row['runtime_revision'], row['runtime_generation'], state)

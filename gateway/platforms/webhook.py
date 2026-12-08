@@ -534,9 +534,14 @@ class WebhookAdapter(BasePlatformAdapter):
 
     @staticmethod
     def _profile_scope(profile: Optional[str]):
-        """Runtime scope for a resolved ``/p/<profile>/`` prefix; bare routes get a no-op."""
+        """Runtime scope for a resolved ``/p/<profile>/`` prefix. A bare route is the default profile's
+        (multi-profile-gateways § HTTP-inbound): under multiplex it binds that scope, since an unscoped
+        secret read fails closed there; a single-profile gateway keeps the no-op."""
         if not profile or not isinstance(profile, str):
-            return nullcontext()
+            from agent.secret_scope import is_multiplex_active
+            if not is_multiplex_active():
+                return nullcontext()
+            profile = "default"
         from gateway.run import _profile_runtime_scope
         from hermes_cli.profiles import get_profile_dir
         return _profile_runtime_scope(get_profile_dir(profile))

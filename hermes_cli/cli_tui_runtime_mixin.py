@@ -137,7 +137,9 @@ class CLITuiRuntimeMixin:
                 user_input = f"[User attached file: {_drop_path}]" + (f"\n{_remainder}" if _remainder else "")
         elif isinstance(user_input, str):
             # A bare number right after a bare `/resume` selects that session (never sent to the agent).
-            if self._pending_resume_sessions and self._consume_pending_resume_selection(user_input):
+            # Only a typed one: a seeded or leftover-/steer "1" is the user's text for the model.
+            if (not is_seeded_query and self._pending_resume_sessions
+                    and self._consume_pending_resume_selection(user_input)):
                 return
             if not is_seeded_query:
                 if self.handle_bang_shell(user_input):

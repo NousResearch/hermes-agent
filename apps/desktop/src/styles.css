@@ -288,6 +288,9 @@
     --z-over-modal-content: 210;
     --z-switcher-backdrop: 219;
     --z-switcher: 220;
+    /* Windows/Linux self-drawn caption buttons (- □ ×): ALWAYS reachable, over sheets, dialogs,
+       boot/connecting, onboarding, setup, update-hold and crash surfaces alike. */
+    --z-window-controls: 1600;
     /* Boot and blocking states, in the order they can stack. */
     --z-connecting: 1200;
     --z-onboarding: 1300;

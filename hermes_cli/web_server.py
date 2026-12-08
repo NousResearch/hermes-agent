@@ -300,7 +300,7 @@ app.add_middleware(ChatFileUploadLimitMiddleware)
 # Endpoints that do NOT require the session token; everything else under /api/
 # is gated below. Shared with the OAuth gate so the two allowlists cannot
 # drift (/api/status once 401'd under the OAuth gate, breaking the portal probe).
-from hermes_cli.dashboard_auth.public_paths import PUBLIC_API_PATHS as _PUBLIC_API_PATHS
+from hermes_cli.dashboard_auth.public_paths import is_public_api_path as _is_public_api_path
 
 
 def _has_valid_session_token(request: Request) -> bool:
@@ -481,7 +481,12 @@ async def auth_middleware(request: Request, call_next):
         and not getattr(request.state, "native_http_principal", None)
         and not getattr(request.app.state, "auth_required", False)
         and path.startswith("/api/")
-        and path not in _PUBLIC_API_PATHS
+        and not _is_public_api_path(
+            path,
+            status_auth_required=bool(
+                getattr(request.app.state, "status_auth_required", False)
+            ),
+        )
         and not path.startswith("/api/mcp/oauth/callback/")
         and not _has_valid_session_token(request)
         and not _has_valid_query_token(request, path)
@@ -1012,6 +1017,23 @@ def _sign_in_plugin_load_gaps() -> list[str]:
             if p.manifest.source != "bundled" or manifest_key(p.manifest).startswith("dashboard_auth/")]
 
 
+_STATUS_FLAG_FALSY = frozenset({"", "0", "false", "no", "off"})
+
+
+def _status_auth_flag(raw: Any) -> bool:
+    """``dashboard.require_auth_for_status`` through the project truthy parser, warning once when the
+    value is not a bool or a known truthy/falsy string (a typo such as ``enabled`` keeps status public)."""
+    from utils.env import TRUTHY_STRINGS, is_truthy_value
+
+    required = is_truthy_value(raw, default=False)
+    if not (raw is None or isinstance(raw, bool) or (
+            isinstance(raw, str) and raw.strip().lower() in TRUTHY_STRINGS | _STATUS_FLAG_FALSY)):
+        # Type only: the raw value is operator input and may be a pasted secret.
+        _log.warning("dashboard.require_auth_for_status has an unrecognized %s value; /api/status stays %s. "
+                     "Set it to true or false.", type(raw).__name__, "private" if required else "public")
+    return required
+
+
 def _configure_auth_gate(
     host: str,
     allow_public: bool,
@@ -1023,6 +1045,14 @@ def _configure_auth_gate(
     Fails closed (``SystemExit`` with an actionable message) when the gate
     engages but no dashboard auth provider is registered.
     """
+    from hermes_cli.dashboard_auth.prefix import _load_dashboard_section
+
+    # dashboard.require_auth_for_status (opt-in) drops /api/status from the
+    # public allowlist on this listener. Read like dashboard.public_url: a
+    # malformed or unloadable config keeps the documented public default, and
+    # a quoted YAML "false" stays false.
+    app.state.status_auth_required = _status_auth_flag(
+        _load_dashboard_section().get("require_auth_for_status"))
     # dashboard.public_url is also the exact Host/Origin trust declaration for
     # reverse-proxy deployments; resolved once so middleware never reloads
     # config. A non-loopback public hostname engages the gate even on a loopback

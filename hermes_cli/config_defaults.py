@@ -1,3 +1,4 @@
+# health: allow FILE_LINES -- pure-data DEFAULT_CONFIG leaf (one dict, no function/class to move); the growth is the single opt-in dashboard.require_auth_for_status key and its user-facing comment
 """Default configuration data for Hermes Agent: DEFAULT_CONFIG and OPTIONAL_ENV_VARS.
 
 Pure-data leaf module — must not import from hermes_cli.config. Comments are the user-facing
@@ -1046,6 +1047,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # the OAuth path. Empty or malformed (no http(s):// + host, or quote/angle/whitespace chars)
         # = reconstruct from headers.
         "public_url": "",
+        # Require a valid dashboard session for /api/status. Disabled by default because Nous
+        # Portal uses that endpoint as its unauthenticated liveness probe. /api/health stays public.
+        "require_auth_for_status": False,
     },
 
     "privacy": {

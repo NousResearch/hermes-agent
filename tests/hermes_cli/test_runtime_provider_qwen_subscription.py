@@ -4,6 +4,8 @@ import json
 import time
 from types import SimpleNamespace
 
+import pytest
+
 from hermes_cli import runtime_provider as rp
 from hermes_cli.auth_constants import QWEN_SUBSCRIPTION_AUTH_BASE_URL, QWEN_SUBSCRIPTION_BASE_URL, QWEN_SUBSCRIPTION_CLIENT_ID
 
@@ -63,12 +65,14 @@ def test_oauth_spec_path_carries_expiry(tmp_path, monkeypatch):
     assert resolved["expires_at_ms"] > int(time.time() * 1000)
 
 
-def test_alias_resolves_to_subscription(tmp_path, monkeypatch):
+@pytest.mark.parametrize("alias", ["qwen-plus", "qwen-pro", "qwen-sub", "qwen-cli-subscription"])
+def test_alias_resolves_to_subscription(tmp_path, monkeypatch, alias):
+    """Every advertised name selects the subscription provider, including the Qwen Pro plan name."""
     path = _write_creds(tmp_path)
     monkeypatch.setattr("hermes_cli.auth._qwen_subscription_auth_path", lambda: path)
     monkeypatch.setattr(rp, "_get_model_config", dict)
 
-    resolved = rp.resolve_runtime_provider(requested="qwen-plus")
+    resolved = rp.resolve_runtime_provider(requested=alias)
 
     assert resolved["provider"] == "qwen-subscription"
     assert resolved["api_key"] == "runtime-at"

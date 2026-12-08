@@ -26,11 +26,12 @@ function resultRecord(result: unknown): Record<string, unknown> | undefined {
   return result && typeof result === 'object' ? (result as Record<string, unknown>) : undefined
 }
 
-/** The job a cron create saved without a card, from its structured `undo` field (tools/cronjob_tools.py);
+/** The job a cron create saved without a card, from its structured `saved_without_card` field (`undo` in
+ *  transcripts before it was renamed; tools/cronjob_tools.py);
  *  undefined for anything else, including the same words quoted in a list or a prompt. */
 export function cronUndoJobId(toolName: string, result: unknown): string | undefined {
   const record = CRON_TOOLS.has(toolName) ? resultRecord(result) : undefined
-  const undo = record?.success === true ? resultRecord(record.undo) : undefined
+  const undo = record?.success === true ? resultRecord(record.saved_without_card ?? record.undo) : undefined
   const jobId = undo?.job_id
 
   return typeof jobId === 'string' && JOB_ID.test(jobId) ? jobId : undefined
@@ -78,7 +79,7 @@ async function removeForOwner(sessionId: null | string, jobId: string): Promise<
   }
 
   try {
-    const result = await deleteCronJob(jobId, { connectionId: owner.connectionId, profile: owner.profile })
+    const result = await deleteCronJob(jobId, { connectionId: owner.connectionId, profile: owner.profile }, sessionId ?? undefined)
 
     return result.ok ? 'removed' : 'failed'
   } catch {

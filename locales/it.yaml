@@ -3004,6 +3004,7 @@ cli:
       id: "ID: {job_id}"
       name: "Nome: {name}"
       state: "Stato: {state}"
+      paused_tag: "in pausa"
       schedule: "Pianificazione: {schedule}"
       schedule_repeat: "Pianificazione: {schedule} ({repeat})"
       next_run: "Prossima esecuzione: {value}"

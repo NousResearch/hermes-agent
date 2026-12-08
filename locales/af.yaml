@@ -3004,6 +3004,7 @@ cli:
       id: "ID: {job_id}"
       name: "Naam: {name}"
       state: "Toestand: {state}"
+      paused_tag: "gepouseer"
       schedule: "Skedule: {schedule}"
       schedule_repeat: "Skedule: {schedule} ({repeat})"
       next_run: "Volgende lopie: {value}"

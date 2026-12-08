@@ -3004,6 +3004,7 @@ cli:
       id: "ID: {job_id}"
       name: "이름: {name}"
       state: "상태: {state}"
+      paused_tag: "일시 중지됨"
       schedule: "예약: {schedule}"
       schedule_repeat: "예약: {schedule} ({repeat})"
       next_run: "다음 실행: {value}"

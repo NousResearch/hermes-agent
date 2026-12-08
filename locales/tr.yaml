@@ -3004,6 +3004,7 @@ cli:
       id: "Kimlik: {job_id}"
       name: "Ad: {name}"
       state: "Durum: {state}"
+      paused_tag: "duraklatıldı"
       schedule: "Zamanlama: {schedule}"
       schedule_repeat: "Zamanlama: {schedule} ({repeat})"
       next_run: "Sonraki çalıştırma: {value}"

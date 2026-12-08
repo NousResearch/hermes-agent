@@ -36,6 +36,7 @@ from cron import jobs as cron_jobs
 from hermes_cli.config import load_config_readonly
 from hermes_constants import get_hermes_home
 from hermes_time import now as hermes_now
+from tools import cronjob_turn_proposals as turn_proposals
 from tools.registry import tool_error
 from tools.toolsets import enabled_mcp_server_names
 
@@ -158,11 +159,14 @@ def approval_task(job: dict[str, Any]) -> str:
 
 
 def _toolsets_shown(job: dict[str, Any]) -> str:
-    """The job's tools in words: the read-only pin is what it can do, not a list of toolset ids."""
-    names = [t for t in job.get("enabled_toolsets") or [] if t != _NO_MCP]
-    if names and set(names) <= set(READ_ONLY_TOOLSETS):
+    """The job's tools in words, from the same ``tool_reach`` as its "Asks every time" reasons."""
+    reach = tool_reach(job)
+    if reach.every:
+        return "tools: every toolset cron jobs get"
+    mcp = " and your MCP servers" if reach.mcp_all else ""
+    if reach.names and not reach.acting and not reach.mcp_aliased and not mcp:
         return "only looks things up, never acts"
-    return f"tools: {', '.join(names) or 'none'}"
+    return f"tools: {', '.join(reach.names) or 'none'}{mcp}" if reach.names else f"tools: {'your MCP servers' if mcp else 'none'}"
 
 
 _NOWHERE = "nowhere (saved to the job's history only)"
@@ -234,22 +238,39 @@ def _reaches_only_the_user(job: dict[str, Any], deliver: Any) -> bool:
     return True
 
 
+@dataclass(frozen=True)
+class ToolReach:
+    """What a job's agent can use, read once: the card's tools line and its "Asks every time" reasons both
+    come from here, so they cannot disagree (a "tools: none" job that still reaches MCP servers)."""
+    every: bool  # no toolsets set: every toolset cron jobs get
+    names: tuple[str, ...]  # the toolsets set, ``no_mcp`` left out
+    acting: tuple[str, ...]  # of those, the ones beyond the read-only set
+    mcp_aliased: tuple[str, ...]  # MCP servers named like a toolset in ``names``: their tools join it
+    mcp_all: bool  # the configured MCP servers stay reachable (no ``no_mcp`` marker)
+
+
+def tool_reach(job: dict[str, Any]) -> ToolReach:
+    toolsets = job.get("enabled_toolsets")
+    if toolsets is None:
+        return ToolReach(True, (), (), (), False)
+    names = tuple(t for t in toolsets if t != _NO_MCP)
+    servers = enabled_mcp_server_names(load_config_readonly())
+    return ToolReach(False, names, tuple(sorted(set(names) - set(READ_ONLY_TOOLSETS))),
+                     tuple(sorted(set(names) & servers)), _NO_MCP not in toolsets and bool(servers))
+
+
 def outward_reasons(job: dict[str, Any]) -> list[str]:
     """Why the job as saved can act outside the person's own chat; empty = notify-only."""
     reasons = []
-    toolsets = job.get("enabled_toolsets")
-    if toolsets is None:
+    reach = tool_reach(job)
+    if reach.every:
         reasons.append("it can use every toolset cron jobs get")
-    else:
-        extra = sorted(set(toolsets) - set(READ_ONLY_TOOLSETS) - {_NO_MCP})
-        servers = enabled_mcp_server_names(load_config_readonly())
-        aliased = sorted(set(toolsets) & servers)  # an MCP server named like a toolset adds its tools to it
-        if extra:
-            reasons.append(f"it can use {', '.join(extra)}")
-        elif aliased:
-            reasons.append(f"it can use the MCP server {', '.join(aliased)}")
-        elif _NO_MCP not in toolsets and servers:
-            reasons.append("it can use your MCP servers")
+    elif reach.acting:
+        reasons.append(f"it can use {', '.join(reach.acting)}")
+    elif reach.mcp_aliased:
+        reasons.append(f"it can use the MCP server {', '.join(reach.mcp_aliased)}")
+    elif reach.mcp_all:
+        reasons.append("it can use your MCP servers")
     if _runs_code(job):  # code on this machine is beyond a message: own card, and a grant never covers it
         reasons.append("it runs a script on this machine")
     for key in ("deliver", "failure_deliver"):
@@ -392,6 +413,11 @@ _round: contextvars.ContextVar[Optional[_ProposalRound]] = contextvars.ContextVa
 _collecting: contextvars.ContextVar[bool] = contextvars.ContextVar("cron_proposal_collecting", default=False)
 
 
+class ScheduleDeferred(ScheduleDeclined):
+    """A proposed create kept for the turn-end card (``tools/cronjob_turn_proposals.py``); ``args[0]`` is
+    its tool result. Nothing is saved now."""
+
+
 class _Collected(ScheduleDeclined):
     """Raised by the approve hook during a sibling dry run: ``args[1]`` is the record it would save."""
 
@@ -481,6 +507,8 @@ class NewJobConsent:
         pin_notify_only(job)
         if _collecting.get():
             raise _Collected(None, job)
+        if turn_proposals.replaying():  # a job the user kept on the turn-end card
+            return None
         if (batch := _round.get()) is not None:
             self.key = batch.key_for(self.args)
         outward = outward_reasons(job)
@@ -496,6 +524,8 @@ class NewJobConsent:
                     batch.decided[self.key] = (True, _fingerprint(job))
                 return None
         self.tier = "proposed"
+        if not _skip_reason(CREATE_KEY) and turn_proposals.defer(self.args, job):
+            raise ScheduleDeferred(turn_proposals.proposed_result(job))
         return self._proposal_card(job, request)
 
     def _own_card(self, job: dict[str, Any], request: Optional[str], outward: list[str]) -> None:

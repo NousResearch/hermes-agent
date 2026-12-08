@@ -3004,6 +3004,7 @@ cli:
       id: "ID：{job_id}"
       name: "名称：{name}"
       state: "状态：{state}"
+      paused_tag: "已暂停"
       schedule: "计划：{schedule}"
       schedule_repeat: "计划：{schedule}（{repeat}）"
       next_run: "下次运行：{value}"

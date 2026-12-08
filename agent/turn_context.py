@@ -169,6 +169,13 @@ def consume_gateway_turn_context_notes(agent: Any) -> str:
     return _pop_turn_note(agent, "_gateway_turn_context_notes")
 
 
+def consume_cron_session_notes(agent: Any) -> str:
+    """Pop what happened to this chat's jobs since its last turn: the turn-end card's answer, a job
+    removed with Undo (``cron/session_notes.py``)."""
+    from cron.session_notes import pop_session_notes
+    return pop_session_notes(str(getattr(agent, "session_id", "") or ""))
+
+
 def consume_surface_switch_note(agent: Any) -> str:
     """Pop the surface-switch note staged by the system-prompt restore (#104414); rides the same
     user-message channel as the gateway notes, behind the cached prefix."""
@@ -1002,8 +1009,8 @@ def _merge_gateway_notes(
     forward_lsp_verdicts(agent)  # late LSP verdicts on last turn's edits ride the plugin-notice queue
     _turn_notes = "\n\n".join(
         part for part in (consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
-                          consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent)) if part
+                          consume_surface_switch_note(agent), consume_skills_index_note(agent),
+                          consume_cron_session_notes(agent)) if part
     )
     if not _turn_notes:
         return plugin_user_context

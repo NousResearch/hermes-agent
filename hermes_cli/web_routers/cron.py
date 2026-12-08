@@ -768,14 +768,21 @@ def _cancel_cron_job_sync(job_id: str, profile: Optional[str] = None):
     return {**result, "job_id": job["id"]}
 
 
-def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _delete_cron_job_sync(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
     selected = _job_profile(job_id, profile)
+    existing = _call_cron_for_profile(selected, "get_job", job_id) if undo_session else None
     try:
         removed = _mutate_cron_for_profile(selected, "remove_job", job_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if not removed:
         raise _job_not_found()
+    if undo_session and existing:  # Desktop's Undo: the chat that saved the job hears it at its next turn
+        from cron.session_notes import add_session_note
+        from hermes_cli.web_server_cron import _cron_store_scope
+        with _cron_store_scope(_cron_profile_home(selected)[1]):
+            add_session_note(undo_session, f'[Schedule] The user removed "{existing.get("name") or job_id}" '
+                                           "with Undo; it is no longer scheduled.")
     return {"ok": True}
 
 
@@ -859,8 +866,8 @@ async def cancel_cron_job(job_id: str, profile: Optional[str] = None):
 
 
 @router.delete("/api/cron/jobs/{job_id}")
-async def delete_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile)
+async def delete_cron_job(job_id: str, profile: Optional[str] = None, undo_session: Optional[str] = None):
+    return await _run_cron_dashboard_io(_delete_cron_job_sync, job_id, profile, undo_session)
 
 
 @router.post("/api/cron/fire")

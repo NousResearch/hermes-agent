@@ -3004,6 +3004,7 @@ cli:
       id: "المعرّف: {job_id}"
       name: "الاسم: {name}"
       state: "الحالة: {state}"
+      paused_tag: "متوقف مؤقتًا"
       schedule: "الجدول: {schedule}"
       schedule_repeat: "الجدول: {schedule} ({repeat})"
       next_run: "التشغيل التالي: {value}"

@@ -3004,6 +3004,7 @@ cli:
       id: "ID: {job_id}"
       name: "Назва: {name}"
       state: "Стан: {state}"
+      paused_tag: "призупинено"
       schedule: "Розклад: {schedule}"
       schedule_repeat: "Розклад: {schedule} ({repeat})"
       next_run: "Наступний запуск: {value}"

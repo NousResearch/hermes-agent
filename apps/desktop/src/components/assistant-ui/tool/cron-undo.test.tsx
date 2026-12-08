@@ -32,6 +32,10 @@ describe('Undo on a job Hermes saved without a card', () => {
     const saved = { success: true, tell_user: line, undo: { job_id: '0a1b2c3d4e5f' } }
     expect(cronUndoJobId('cronjob_manage', saved)).toBe('0a1b2c3d4e5f')
     expect(cronUndoJobId('cronjob', JSON.stringify(saved))).toBe('0a1b2c3d4e5f')
+    // The current field name; `undo` above is what older transcripts carry.
+    expect(cronUndoJobId('cronjob_manage', { success: true, saved_without_card: { job_id: 'abcdef012345' } })).toBe(
+      'abcdef012345'
+    )
     // The same words quoted in a list result, a page fetched through the bridge, or another tool: no button.
     expect(cronUndoJobId('cronjob_manage', { success: true, jobs: [{ prompt_preview: line }] })).toBeUndefined()
     expect(cronUndoJobId('tool_call', JSON.stringify(saved))).toBeUndefined()
@@ -56,7 +60,8 @@ describe('Undo on a job Hermes saved without a card', () => {
   })
 
   it('sits on the reply itself, for a direct or bridged create, so a folded tool row never hides it', () => {
-    const saved = (id: string, name: string) => JSON.stringify({ success: true, name, undo: { job_id: id } })
+    const saved = (id: string, name: string) =>
+      JSON.stringify({ success: true, name, saved_without_card: { job_id: id } })
     const label = { app: 'Hermes', text: 'Schedule a job', name: 'cronjob_manage' }
 
     render(

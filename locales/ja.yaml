@@ -3004,6 +3004,7 @@ cli:
       id: "ID: {job_id}"
       name: "名前: {name}"
       state: "状態: {state}"
+      paused_tag: "一時停止中"
       schedule: "スケジュール: {schedule}"
       schedule_repeat: "スケジュール: {schedule} ({repeat})"
       next_run: "次回実行: {value}"

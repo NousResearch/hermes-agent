@@ -1960,8 +1960,8 @@ def resolve_job_ref(ref: str) -> Optional[dict[str, Any]]:
 def list_jobs(include_disabled: bool = False) -> list[dict[str, Any]]:
     """List all jobs, optionally including disabled ones."""
     jobs = [_normalize_job_record(j) for j in load_jobs()]
-    if not include_disabled:
-        jobs = [j for j in jobs if j.get("enabled", True)]
+    if not include_disabled:  # a paused job is still the user's: every list shows it, tagged paused
+        jobs = [j for j in jobs if j.get("enabled", True) or effective_job_state(j) == "paused"]
     try:
         from cron.executions import latest_executions, live_executions
 

@@ -3100,6 +3100,7 @@ cli:
       id: "ID: {job_id}"
       name: "Name: {name}"
       state: "State: {state}"
+      paused_tag: "paused"
       schedule: "Schedule: {schedule}"
       schedule_repeat: "Schedule: {schedule} ({repeat})"
       next_run: "Next run: {value}"

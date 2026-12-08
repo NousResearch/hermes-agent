@@ -3021,6 +3021,7 @@ cli:
       id: "ID: {job_id}"
       name: "Név: {name}"
       state: "Állapot: {state}"
+      paused_tag: "szüneteltetve"
       schedule: "Ütemezés: {schedule}"
       schedule_repeat: "Ütemezés: {schedule} ({repeat})"
       next_run: "Következő futás: {value}"

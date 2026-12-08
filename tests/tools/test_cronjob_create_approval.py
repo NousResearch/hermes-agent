@@ -525,7 +525,7 @@ def test_a_job_the_user_asked_for_saves_after_review_with_one_undo_line(cron_sto
     job = cron_store.load_jobs()[0]
     assert not asked and result["success"] is True
     assert result["tell_user"].endswith(f"Undo: /cron remove {job['id']}")
-    assert result["undo"] == {"job_id": job["id"]}  # what Desktop's Undo button reads
+    assert result["saved_without_card"] == {"job_id": job["id"]}  # what Desktop's Undo button reads
     # The guardian saw the person's own words and the job as saved, pinned to the read-only toolsets.
     assert seen[0][0] == "remind me tomorrow at 9 to call the bank" and "only looks things up, never acts" in seen[0][1]
     assert "terminal" not in job["enabled_toolsets"] and "no_mcp" in job["enabled_toolsets"]
@@ -953,9 +953,11 @@ def test_on_desktop_the_saved_line_carries_no_undo_command_beside_its_button(cro
         result = json.loads(registry.dispatch("cronjob_manage", {
             "action": "create", "schedule": "in 3h", "name": "Call the bank", "prompt": "Remind the user to call the bank."}))
     job = cron_store.load_jobs()[0]
-    assert result["undo"] == {"job_id": job["id"]}
+    assert result["saved_without_card"] == {"job_id": job["id"]}
     assert "/cron remove" not in result["tell_user"] and "/cron remove" not in result["message"]
     assert result["tell_user"].startswith('Scheduled "Call the bank"')
+    # The remove control is the UI's: nothing the model reads names it, so it never narrates the button.
+    assert "undo" not in json.dumps(result).lower()
 
 
 def test_the_card_names_the_model_and_tools_in_plain_words(cron_store, monkeypatch):
@@ -967,3 +969,15 @@ def test_the_card_names_the_model_and_tools_in_plain_words(cron_store, monkeypat
     card = asked[0][1]
     assert "runs on your main model, Claude Haiku 5.5" in card and "anthropic/" not in card
     assert "only looks things up, never acts" in card and "MCP" not in card and "toolsets:" not in card
+
+
+def test_a_job_that_names_no_toolsets_but_reaches_mcp_servers_says_so_on_both_lines(cron_store, monkeypatch):
+    """Demo: a Slack job's card read "tools: none" above "Asks every time: it can use your MCP servers". Both
+    lines come from one reading of what the job can reach, so they agree."""
+    from tools import cronjob_consent
+    monkeypatch.setattr(cronjob_consent, "enabled_mcp_server_names", lambda cfg: {"mailfeed"})
+    asked = _asking(monkeypatch, "deny")
+    registry.dispatch("cronjob_manage", {**_CREATE, "deliver": "slack:#eng", "enabled_toolsets": []})
+    card = asked[0][1]
+    assert "it can use your MCP servers" in card and "tools: your MCP servers" in card
+    assert "tools: none" not in card

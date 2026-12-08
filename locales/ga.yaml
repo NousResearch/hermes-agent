@@ -3004,6 +3004,7 @@ cli:
       id: "ID: {job_id}"
       name: "Ainm: {name}"
       state: "Staid: {state}"
+      paused_tag: "ar sos"
       schedule: "Sceideal: {schedule}"
       schedule_repeat: "Sceideal: {schedule} ({repeat})"
       next_run: "An chéad rith eile: {value}"

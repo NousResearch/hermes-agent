@@ -768,11 +768,12 @@ def _action_create(a: dict[str, Any]) -> str:
         "deliver": job.get("deliver", "local"), "next_run_at": job["next_run_at"], "job": _format_job(job),
         "message": _create_message, **_gateway_liveness_notice(),
     }
-    if a["approve"] and job_consent.notice:  # saved without a card: the user still hears it, with the undo
+    if a["approve"] and job_consent.notice:  # saved without a card: the user still hears it in one line
         _result["tell_user"] = job_consent.notice
-        _result["undo"] = {"job_id": job["id"]}  # what a surface with buttons offers to remove; never parsed from text
-        keep = "say no command, an Undo button sits under your reply" if consent.undo_button_shown() else "keeping the undo command"
-        _result["message"] += f" No card was shown. Tell the user in one line, {keep}: {job_consent.notice}"
+        # What Desktop draws its remove control from; never parsed from text. The model only says it saved the
+        # job: the control is the UI's, so where one is drawn the text names none (consent.undo_line).
+        _result["saved_without_card"] = {"job_id": job["id"]}
+        _result["message"] += f" Saved without a card. Tell the user in one line: {job_consent.notice}"
     return _dumps(_with_guidance(_result, job, deliver))
 
 

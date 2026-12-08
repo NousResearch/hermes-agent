@@ -43,8 +43,12 @@ def _skin_set(key: str, value: str, skin: str | None) -> int:
     name = skin or _active_skin()
     path = _skins_dir() / f"{name}.yaml"
 
+    roundtrip = None
     if path.exists():
-        data = yaml.safe_load(path.read_text(encoding="utf-8-sig")) or {}
+        # Round-trip load so a one-key edit leaves a hand-authored skin's comments, `|` banner
+        # art, key order and quoting alone; safe_load -> safe_dump flattened all of them.
+        roundtrip = yaml.roundtrip_yaml()
+        data = roundtrip.load(path.read_text(encoding="utf-8-sig")) or {}
         target = name
     else:
         # Built-in (or missing): fork into an editable copy that keeps its full palette, under a
@@ -63,8 +67,16 @@ def _skin_set(key: str, value: str, skin: str | None) -> int:
     # Atomic write: write_text truncates with no fsync; safe_load("") → None → {} would
     # permanently lose the palette on the next set.
     # See #51356.
-    from utils import atomic_yaml_write
-    atomic_yaml_write(path, data, sort_keys=False)
+    if roundtrip is not None:
+        from io import StringIO
+
+        from utils import atomic_write_text
+        buf = StringIO()
+        roundtrip.dump(data, buf)
+        atomic_write_text(path, buf.getvalue(), preserve_mode=True)
+    else:
+        from utils import atomic_yaml_write
+        atomic_yaml_write(path, data, sort_keys=False)
     if target != name:
         _use(target)
     print(f"✓ {key} = {value} in {display_hermes_home()}/skins/{target}.yaml (live within ~1s)")

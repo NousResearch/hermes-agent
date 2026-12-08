@@ -7,6 +7,7 @@ wrappers (git/gh can block).
 """
 
 import asyncio
+import os
 import shutil
 import time
 import weakref
@@ -171,12 +172,21 @@ async def git_review_list_route(path: str, scope: str = "uncommitted", base: Opt
     return await _git_op(_web_git.review_list, _git_path(path), scope, base)
 
 
+def _within(target: Path, root: Path) -> bool:
+    return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
+
+
 def _diff_target(file: str, cwd: str, request: Request) -> str:
-    """A diff reads the file, so it follows the /api/fs read policy for credential paths."""
+    """A diff reads the file, so it follows the /api/fs read policy for credential paths and
+    stays inside the repository holding ``cwd`` (``cwd`` itself off a repo). ``_fs_path``
+    resolves symlinks, so an in-repo link to a file outside the repository is refused too."""
     target = _fs_path(file, cwd=cwd)
     _hosted_fs_read_guard(target, request)
     if _is_sensitive_path(target):
         raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    root = Path(_web_git.repo_root(cwd) or cwd).resolve()
+    if not _within(target, root):
+        raise HTTPException(status_code=403, detail="Path is outside the repository")
     return str(target)
 
 
@@ -186,14 +196,14 @@ async def git_review_diff_route(
     scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
 ):
     cwd = _git_path(path)
-    target = _diff_target(file, cwd, request)
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
     return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 
 @router.get("/api/git/file-diff")
 async def git_file_diff_route(path: str, file: str, request: Request):
     cwd = _git_path(path)
-    target = _diff_target(file, cwd, request)
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
     return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target)}
 
 

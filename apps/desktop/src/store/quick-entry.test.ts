@@ -6,6 +6,7 @@ import {
   canUseQuickEntry,
   initialQuickComposerState,
   loadQuickEntrySettings,
+  QUICK_ENTRY_MAX_ATTACHMENTS,
   QUICK_TARGET_CURRENT,
   QUICK_TARGET_NEW,
   type QuickComposerEvent,
@@ -49,9 +50,11 @@ const connect: QuickComposerEvent = {
 describe('quickComposerReducer', () => {
   it('starts visible, empty, DISCONNECTED, and targeting the current chat', () => {
     expect(initialQuickComposerState).toEqual({
+      attachments: [],
       connected: false,
       draft: '',
       error: null,
+      lastSubmitAttachments: [],
       lastSubmitText: '',
       orphanedFailure: null,
       pendingSubmitId: null,
@@ -218,6 +221,92 @@ describe('quickComposerReducer', () => {
     expect(state.draft).toBe('')
     expect(state.target).toBe(QUICK_TARGET_CURRENT)
     expect(state.visible).toBe(false)
+  })
+
+  it('attachments ride the submit payload and an attachment-only prompt is sendable', () => {
+    const shot = { kind: 'image' as const, label: 'shot.png', path: '/tmp/shot.png' }
+    const { sent, state } = run([connect, { attachments: [shot], type: 'attach' }, { submitId: 1, type: 'submit' }])
+
+    expect(sent).toEqual([{ attachments: [shot], target: QUICK_TARGET_CURRENT, text: '' }])
+    expect(state.submitting).toBe(true)
+  })
+
+  it('a text-only submit carries no attachments key', () => {
+    const { sent } = run([connect, { draft: 'just text', type: 'edit' }, { type: 'submit' }])
+
+    expect(sent).toEqual([{ target: QUICK_TARGET_CURRENT, text: 'just text' }])
+  })
+
+  it('attaches a path once, caps the count, and names what could not be attached', () => {
+    const many = Array.from({ length: QUICK_ENTRY_MAX_ATTACHMENTS + 2 }, (_, index) => ({
+      kind: 'file' as const,
+      label: `f${index}`,
+      path: `/tmp/f${index}`
+    }))
+
+    const capped = run([
+      connect,
+      { attachments: [many[0], many[0]], type: 'attach' },
+      { attachments: many, type: 'attach' }
+    ])
+    expect(capped.state.attachments).toHaveLength(QUICK_ENTRY_MAX_ATTACHMENTS)
+    expect(capped.state.error).toBe(`Quick Entry holds up to ${QUICK_ENTRY_MAX_ATTACHMENTS} attachments.`)
+
+    const rejected = run([connect, { attachments: [], rejected: ['secret.bin'], type: 'attach' }])
+    expect(rejected.state.error).toBe('Could not attach secret.bin.')
+  })
+
+  it('detach removes one attachment', () => {
+    const { state } = run([
+      connect,
+      {
+        attachments: [
+          { kind: 'file', label: 'a', path: '/tmp/a' },
+          { kind: 'file', label: 'b', path: '/tmp/b' }
+        ],
+        type: 'attach'
+      },
+      { path: '/tmp/a', type: 'detach' }
+    ])
+
+    expect(state.attachments.map(attachment => attachment.path)).toEqual(['/tmp/b'])
+  })
+
+  it('success clears attachments, failure keeps them for the retry, dismiss discards them', () => {
+    const file = { kind: 'file' as const, label: 'a', path: '/tmp/a' }
+    const attach: QuickComposerEvent = { attachments: [file], type: 'attach' }
+
+    const ok = run([connect, attach, { submitId: 1, type: 'submit' }, { submitId: 1, type: 'submit-ok' }])
+    expect(ok.state.attachments).toEqual([])
+
+    const failed = run([
+      connect,
+      attach,
+      { submitId: 1, type: 'submit' },
+      { message: 'nope', submitId: 1, type: 'submit-error' }
+    ])
+    expect(failed.state.attachments).toEqual([file])
+
+    const dismissed = run([connect, attach, { type: 'dismiss' }])
+    expect(dismissed.state.attachments).toEqual([])
+  })
+
+  it('a late failure hands the attachments back on the next summon', () => {
+    const file = { kind: 'file' as const, label: 'a', path: '/tmp/a' }
+
+    const { state } = run([
+      connect,
+      { attachments: [file], type: 'attach' },
+      { submitId: 1, type: 'submit' },
+      { draft: 'newer prompt', type: 'edit' },
+      { submitId: 2, type: 'submit' },
+      { message: 'first one failed', submitId: 1, type: 'submit-error' },
+      { submitId: 2, type: 'submit-ok' },
+      { type: 'shown' }
+    ])
+
+    expect(state.attachments).toEqual([file])
+    expect(state.error).toBe('first one failed')
   })
 
   it('blur dismisses without sending', () => {

@@ -28,6 +28,109 @@ const QUICK_ENTRY_WINDOW_HEIGHT = 168
 // comfortable fraction down from the top rather than dead center.
 const QUICK_ENTRY_TOP_FRACTION = 0.22
 
+/** A file, folder, or image the quick window pasted or dropped, by local path. */
+export interface QuickEntryAttachment {
+  kind: QuickEntryAttachmentKind
+  label: string
+  path: string
+}
+
+export type QuickEntryAttachmentKind = 'file' | 'folder' | 'image'
+
+/** A capture surface, not a file manager: a handful of attachments per prompt. */
+const QUICK_ENTRY_MAX_ATTACHMENTS = 10
+const QUICK_ENTRY_ATTACHMENT_KINDS: ReadonlySet<string> = new Set(['file', 'folder', 'image'])
+const MAX_ATTACHMENT_PATH_LENGTH = 4096
+const MAX_ATTACHMENT_LABEL_LENGTH = 200
+
+// POSIX root or a Windows drive / UNC root. The quick window only ever sends
+// paths the OS gave it for a paste or drop, so anything relative is rejected.
+function isAbsoluteAttachmentPath(value: string): boolean {
+  return value.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(value) || value.startsWith('\\\\')
+}
+
+function attachmentBaseName(value: string): string {
+  return value.split(/[\\/]/).filter(Boolean).pop() || value
+}
+
+/**
+ * Untrusted IPC payload → the attachments main forwards to the primary
+ * renderer. Drops malformed entries instead of failing the whole submit, keeps
+ * the first occurrence of a path, and caps the count.
+ */
+export function sanitizeQuickEntryAttachments(raw: unknown): QuickEntryAttachment[] {
+  if (!Array.isArray(raw)) {
+    return []
+  }
+
+  const seen = new Set<string>()
+  const attachments: QuickEntryAttachment[] = []
+
+  for (const entry of raw) {
+    if (attachments.length >= QUICK_ENTRY_MAX_ATTACHMENTS) {
+      break
+    }
+
+    const record = entry && typeof entry === 'object' ? (entry as Record<string, unknown>) : null
+    const kind = typeof record?.kind === 'string' ? record.kind : ''
+    const path = typeof record?.path === 'string' ? record.path : ''
+
+    if (
+      !QUICK_ENTRY_ATTACHMENT_KINDS.has(kind) ||
+      !path ||
+      path.length > MAX_ATTACHMENT_PATH_LENGTH ||
+      path.includes('\0') ||
+      !isAbsoluteAttachmentPath(path) ||
+      seen.has(path)
+    ) {
+      continue
+    }
+
+    const rawLabel = typeof record?.label === 'string' ? record.label.trim() : ''
+
+    seen.add(path)
+    attachments.push({
+      kind: kind as QuickEntryAttachmentKind,
+      label: (rawLabel || attachmentBaseName(path)).slice(0, MAX_ATTACHMENT_LABEL_LENGTH),
+      path
+    })
+  }
+
+  return attachments
+}
+
+/** A validated quick-window submit, as main forwards it to the primary renderer. */
+export interface QuickEntrySubmit {
+  attachments?: QuickEntryAttachment[]
+  target: string
+  text: string
+}
+
+/**
+ * Untrusted quick-window payload → the submit main forwards, or null when it
+ * carries nothing to send. An attachment-only prompt ("what is in this
+ * screenshot?") is a real prompt. The v1 bare-string shape is still accepted.
+ */
+export function parseQuickEntrySubmit(payload: unknown): null | QuickEntrySubmit {
+  if (typeof payload === 'string') {
+    return payload.trim() ? { target: 'current', text: payload.trim() } : null
+  }
+
+  const record = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {}
+  const text = typeof record.text === 'string' ? record.text.trim() : ''
+  const attachments = sanitizeQuickEntryAttachments(record.attachments)
+
+  if (!text && attachments.length === 0) {
+    return null
+  }
+
+  return {
+    target: typeof record.target === 'string' && record.target ? record.target : 'current',
+    text,
+    ...(attachments.length > 0 && { attachments })
+  }
+}
+
 export interface QuickEntrySubmitRelayResult {
   ok: boolean
   [key: string]: unknown
@@ -498,4 +601,10 @@ export function quickEntryWindowBounds(workArea?: { height: number; width: numbe
   return { height, width, x, y }
 }
 
-export { DEFAULT_QUICK_ENTRY_SHORTCUT, QUICK_ENTRY_TOP_FRACTION, QUICK_ENTRY_WINDOW_HEIGHT, QUICK_ENTRY_WINDOW_WIDTH }
+export {
+  DEFAULT_QUICK_ENTRY_SHORTCUT,
+  QUICK_ENTRY_MAX_ATTACHMENTS,
+  QUICK_ENTRY_TOP_FRACTION,
+  QUICK_ENTRY_WINDOW_HEIGHT,
+  QUICK_ENTRY_WINDOW_WIDTH
+}

@@ -6,10 +6,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type * as QuickEntryModule from '@/store/quick-entry'
 import { sessionTileDelegate } from '@/store/session-states'
 
-import { quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
+import { quickEntryComposerAttachments, quickEntrySubmitAck, useQuickEntryBridge } from './use-quick-entry-bridge'
 
 const registeredSubmitHandler = vi.hoisted(() => ({
-  current: null as ((payload: { correlationId: string; target: string; text: string }) => void) | null
+  current: null as
+    | ((payload: {
+        attachments?: QuickEntryModule.QuickEntryAttachment[]
+        correlationId: string
+        target: string
+        text: string
+      }) => void)
+    | null
 }))
 
 type SubmitTextForBridge = Parameters<typeof useQuickEntryBridge>[0]['submitText']
@@ -48,6 +55,41 @@ describe('quickEntrySubmitAck', () => {
       sessionId: 'st-1'
     })
     expect(quickEntrySubmitAck(true)).toEqual({ ok: true })
+  })
+})
+
+describe('quickEntryComposerAttachments', () => {
+  it('turns captured paths into the chips the composer would have made', () => {
+    const chips = quickEntryComposerAttachments([
+      { kind: 'image', label: 'shot.png', path: '/tmp/shot.png' },
+      { kind: 'file', label: 'notes.md', path: '/Users/me/notes.md' },
+      { kind: 'folder', label: 'src', path: '/Users/me/src' }
+    ])
+
+    expect(chips.map(({ occurrenceId: _occurrence, ...chip }) => chip)).toEqual([
+      { detail: '/tmp/shot.png', id: 'image:/tmp/shot.png', kind: 'image', label: 'shot.png', path: '/tmp/shot.png' },
+      {
+        detail: '/Users/me/notes.md',
+        id: 'file:/Users/me/notes.md',
+        kind: 'file',
+        label: 'notes.md',
+        path: '/Users/me/notes.md',
+        refText: '@file:/Users/me/notes.md'
+      },
+      {
+        detail: '/Users/me/src',
+        id: 'folder:/Users/me/src',
+        kind: 'folder',
+        label: 'src',
+        path: '/Users/me/src',
+        refText: '@folder:/Users/me/src'
+      }
+    ])
+    expect(new Set(chips.map(chip => chip.occurrenceId)).size).toBe(3)
+  })
+
+  it('makes no chips when nothing was attached', () => {
+    expect(quickEntryComposerAttachments()).toEqual([])
   })
 })
 
@@ -478,6 +520,162 @@ describe('useQuickEntryBridge', () => {
       ok: false,
       retryable: true
     })
+
+    container.remove()
+  })
+
+  it('sends current-chat attachments through the composer pipeline, never the main composer chips', async () => {
+    const correlationId = 'current-with-attachments'
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
+
+    const submitText = vi.fn(async (_text: string, options?: Parameters<SubmitTextForBridge>[1]) => {
+      options?.onAccepted?.({ runtimeSessionId: 'rt-1', storedSessionId: 'st-1' })
+
+      return true
+    })
+
+    const { container, submit } = await renderBridge(submitText)
+
+    await act(async () => {
+      await submit({ correlationId, target: 'current', text: 'Plain text' })
+      await submit({
+        attachments: [{ kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }],
+        correlationId: `${correlationId}-2`,
+        target: 'current',
+        text: ''
+      })
+    })
+
+    // An explicit (possibly empty) list keeps the main composer's own chips out.
+    expect(submitText.mock.calls[0][1]?.attachments).toEqual([])
+    expect(submitText.mock.calls[1][0]).toBe('')
+    expect(submitText.mock.calls[1][1]?.attachments).toMatchObject([{ kind: 'image', path: '/tmp/shot.png' }])
+    expect(ackSubmit).toHaveBeenLastCalledWith(`${correlationId}-2`, {
+      ok: true,
+      runtimeSessionId: 'rt-1',
+      sessionId: 'st-1'
+    })
+
+    container.remove()
+  })
+
+  it('submits new-session attachments into the created session through the composer pipeline', async () => {
+    const correlationId = 'new-with-attachments'
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
+
+    const submitText = vi.fn(async (_text: string, options?: Parameters<SubmitTextForBridge>[1]) => {
+      options?.onAccepted?.({ runtimeSessionId: 'runtime-new', storedSessionId: 'stored-new' })
+
+      return true
+    })
+
+    const submitTextToNewSession = vi.fn(
+      async (_text: string, _owner?: string, options?: Parameters<SubmitTextToNewSessionForBridge>[2]) => {
+        const accepted = await options?.submit?.({ runtimeSessionId: 'runtime-new', storedSessionId: 'stored-new' })
+
+        return { runtimeSessionId: accepted?.runtimeSessionId ?? 'runtime-new', sessionId: 'stored-new' }
+      }
+    )
+
+    const { container, submit } = await renderBridge(submitText, submitTextToNewSession)
+
+    await act(async () => {
+      await submit({
+        attachments: [{ kind: 'file', label: 'notes.md', path: '/Users/me/notes.md' }],
+        correlationId,
+        target: 'new',
+        text: 'Summarize this'
+      })
+    })
+
+    expect(submitTextToNewSession).toHaveBeenCalledWith('Summarize this', correlationId, {
+      submit: expect.any(Function)
+    })
+    expect(submitText).toHaveBeenCalledWith(
+      'Summarize this',
+      expect.objectContaining({
+        attachments: [expect.objectContaining({ kind: 'file', refText: '@file:/Users/me/notes.md' })],
+        sessionId: 'runtime-new',
+        storedSessionId: 'stored-new'
+      })
+    )
+    expect(ackSubmit).toHaveBeenCalledWith(correlationId, {
+      ok: true,
+      runtimeSessionId: 'runtime-new',
+      sessionId: 'stored-new'
+    })
+
+    container.remove()
+  })
+
+  it('aims picked-session attachments at the resumed runtime instead of the text-only tile submit', async () => {
+    const correlationId = 'stored-with-attachments'
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
+
+    const resumeTile = vi.fn(async () => 'runtime-session-1')
+    const submitToSession = vi.fn()
+
+    vi.mocked(sessionTileDelegate).mockReturnValue({
+      resumeTile,
+      submitToSession
+    } as unknown as ReturnType<typeof sessionTileDelegate>)
+
+    const submitText = vi.fn(async (_text: string, options?: Parameters<SubmitTextForBridge>[1]) => {
+      options?.onAccepted?.({ runtimeSessionId: 'runtime-session-1', storedSessionId: 'stored-session-1' })
+
+      return true
+    })
+
+    const { container, submit } = await renderBridge(submitText)
+
+    await act(async () => {
+      await submit({
+        attachments: [{ kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }],
+        correlationId,
+        target: 'stored-session-1',
+        text: 'What is this?'
+      })
+    })
+
+    expect(submitToSession).not.toHaveBeenCalled()
+    expect(submitText).toHaveBeenCalledWith(
+      'What is this?',
+      expect.objectContaining({ sessionId: 'runtime-session-1', storedSessionId: 'stored-session-1' })
+    )
+    expect(ackSubmit).toHaveBeenCalledWith(correlationId, {
+      ok: true,
+      runtimeSessionId: 'runtime-session-1',
+      sessionId: 'stored-session-1'
+    })
+
+    container.remove()
+  })
+
+  it('keeps a refused picked-session attachment submit retryable', async () => {
+    const correlationId = 'stored-with-attachments-refused'
+    const ackSubmit = vi.fn()
+    window.hermesDesktop = { quickEntry: { ackSubmit, pushState: vi.fn() } } as unknown as typeof window.hermesDesktop
+
+    vi.mocked(sessionTileDelegate).mockReturnValue({
+      resumeTile: vi.fn(async () => 'runtime-session-1'),
+      submitToSession: vi.fn()
+    } as unknown as ReturnType<typeof sessionTileDelegate>)
+
+    const { container, submit } = await renderBridge(vi.fn(async () => false))
+
+    await act(async () => {
+      await submit({
+        attachments: [{ kind: 'image', label: 'shot.png', path: '/tmp/shot.png' }],
+        correlationId,
+        target: 'stored-session-1',
+        text: ''
+      })
+    })
+
+    expect(ackSubmit).toHaveBeenCalledWith(correlationId, quickEntrySubmitAck(false))
 
     container.remove()
   })

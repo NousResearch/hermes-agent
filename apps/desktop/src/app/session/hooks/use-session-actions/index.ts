@@ -26,7 +26,6 @@ import {
   restorePendingClarifyToolCall,
   settlePendingClarifyToolCall,
   stripPendingClarifyProjectionForCache,
-  textPart,
   toChatMessages
 } from '@/lib/chat-messages'
 import { markReasoningEffortPending } from '@/lib/chat-runtime'
@@ -155,6 +154,7 @@ import { captureDisplayHydration } from './display-hydration'
 import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
+import { type NewSessionSubmit, submitNewSessionFirstPrompt } from './new-session-first-prompt'
 import { applyNewSessionTitle } from './new-session-title'
 import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
@@ -746,7 +746,11 @@ export function useSessionActions({
   )
 
   const submitTextToNewSession = useCallback(
-    async (text: string, owner?: string): Promise<{ runtimeSessionId: string; sessionId: string }> => {
+    async (
+      text: string,
+      owner?: string,
+      options?: { submit?: NewSessionSubmit }
+    ): Promise<{ runtimeSessionId: string; sessionId: string }> => {
       // IPC delivers the quick-entry submit as one task, and the drift guard
       // classifies by route/selection tokens. Capture them BEFORE the create:
       // the session.create round-trip is seconds long, and this call's own
@@ -787,53 +791,19 @@ export function useSessionActions({
         runtimeIdByStoredSessionIdRef.current.set(stored, created.session_id)
         ensureSessionState(created.session_id, stored)
         upsertOptimisticSession(created, stored, null, text.trim())
-        // The route's warm resume paints this cached state as-is, so the first
-        // user message has to be in it, as a composer send seeds it.
-        const firstMessageId = `user-${created.session_id}`
-        updateSessionState(
-          created.session_id,
-          state => ({
-            ...state,
-            messages: [
-              ...state.messages,
-              {
-                id: firstMessageId,
-                role: 'user',
-                parts: [textPart(text.trim())],
-                timestamp: Date.now() / 1000
-              }
-            ],
-            awaitingResponse: true,
-            busy: true,
-            turnStartedAt: state.turnStartedAt ?? Date.now()
-          }),
-          stored
-        )
 
-        // Submit the exact runtime id returned by session.create so this
-        // atomic path cannot fall back to a route token (#85590).
-        try {
-          await requestGateway('prompt.submit', { session_id: created.session_id, text })
-        } catch (error) {
-          // A refused prompt leaves no turn behind, so its bubble and spinner go too.
-          updateSessionState(
-            created.session_id,
-            state => ({
-              ...state,
-              messages: state.messages.filter(message => message.id !== firstMessageId),
-              awaitingResponse: false,
-              busy: false,
-              turnStartedAt: null
-            }),
-            stored
-          )
+        const acceptedRuntimeId = await submitNewSessionFirstPrompt({
+          requestGateway,
+          runtimeSessionId: created.session_id,
+          storedSessionId: stored,
+          submit: options?.submit,
+          text,
+          updateSessionState
+        })
 
-          throw error
-        }
+        void navigate(sessionRoute(stored), { replace: true })
 
-        navigate(sessionRoute(stored), { replace: true })
-
-        return { runtimeSessionId: created.session_id, sessionId: stored }
+        return { runtimeSessionId: acceptedRuntimeId, sessionId: stored }
       } finally {
         // Terminal transition for this owner: accepted, failed, or cancelled.
         // Owner-scoped pins cannot strand another request, so no tick budget is

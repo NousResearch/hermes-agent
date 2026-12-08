@@ -1,5 +1,6 @@
-import { useEffect, useReducer, useRef } from 'react'
+import { type ClipboardEvent, type DragEvent, useEffect, useReducer, useRef } from 'react'
 
+import { FileImage, FileText, FolderOpen, X } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import {
   initialQuickComposerState,
@@ -11,6 +12,8 @@ import {
   quickEntryResultEvent
 } from '@/store/quick-entry'
 
+import { collectQuickEntryAttachments, transferHasFiles } from './quick-entry-attachments'
+
 // Native select popups do not reliably inherit the closed control's colors.
 // Paint both sides of the contrast pair on every option so Chromium cannot
 // combine a dark-theme foreground with an OS-provided light popup surface.
@@ -19,10 +22,12 @@ const QUICK_TARGET_OPTION_STYLE = {
   color: 'var(--ui-text-primary, var(--foreground))'
 }
 
+const ATTACHMENT_ICONS = { file: FileText, folder: FolderOpen, image: FileImage } as const
+
 /**
  * The Quick Entry composer — the whole renderer surface of the global-hotkey
- * mini window. Deliberately one input plus a session-target picker and nothing
- * else: this is a capture surface, not a second chat.
+ * mini window. Deliberately one input plus a session-target picker, and the
+ * files pasted or dropped onto it: this is a capture surface, not a second chat.
  *
  * All behavior rides `quickComposerReducer` (pure, unit-tested): submit sends
  * the trimmed text + target through the shell and asks to hide; an empty submit
@@ -98,8 +103,47 @@ export function QuickEntryApp() {
     }
   }, [])
 
+  // Files and images ride the prompt as local paths (see quick-entry-attachments).
+  const attachFrom = (transfer: DataTransfer) => {
+    void collectQuickEntryAttachments(transfer, window.hermesDesktop).then(({ attachments, rejected }) => {
+      if (attachments.length > 0 || rejected.length > 0) {
+        dispatch({ attachments, rejected, type: 'attach' })
+      }
+
+      requestAnimationFrame(() => inputRef.current?.focus())
+    })
+  }
+
+  const handlePaste = (event: ClipboardEvent<HTMLInputElement>) => {
+    // Text pastes stay native. A Finder copy also carries the file NAME as
+    // text, so a paste that holds files attaches them instead of typing that.
+    if (!transferHasFiles(event.clipboardData)) {
+      return
+    }
+
+    event.preventDefault()
+    attachFrom(event.clipboardData)
+  }
+
+  // Every drop is handled here: an unhandled file drop would navigate the
+  // window to the file.
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+    event.dataTransfer.dropEffect = state.connected && transferHasFiles(event.dataTransfer) ? 'copy' : 'none'
+  }
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault()
+
+    if (state.connected && transferHasFiles(event.dataTransfer)) {
+      attachFrom(event.dataTransfer)
+    }
+  }
+
   return (
     <div
+      onDragOver={handleDragOver}
+      onDrop={handleDrop}
       style={{
         alignItems: 'center',
         background: 'transparent',
@@ -162,7 +206,14 @@ export function QuickEntryApp() {
                 dispatch({ type: 'dismiss' })
               }
             }}
-            placeholder={state.connected ? 'Ask Hermes…' : 'Not connected — open Hermes to reconnect'}
+            onPaste={handlePaste}
+            placeholder={
+              state.connected
+                ? state.attachments.length > 0
+                  ? 'Add a message, or press Enter to send'
+                  : 'Ask Hermes… (paste or drop files to attach)'
+                : 'Not connected — open Hermes to reconnect'
+            }
             ref={inputRef}
             spellCheck={false}
             style={{
@@ -224,6 +275,68 @@ export function QuickEntryApp() {
               </option>
             ))}
           </select>
+          {state.attachments.length > 0 ? (
+            <ul
+              aria-label="Attachments"
+              style={{
+                display: 'flex',
+                flex: 1,
+                gap: 4,
+                listStyle: 'none',
+                margin: 0,
+                minWidth: 0,
+                overflowX: 'auto',
+                padding: 0
+              }}
+            >
+              {state.attachments.map(attachment => {
+                const Icon = ATTACHMENT_ICONS[attachment.kind]
+
+                return (
+                  <li
+                    key={attachment.path}
+                    style={{
+                      alignItems: 'center',
+                      border: '1px solid var(--ui-stroke-secondary, rgba(127,127,127,0.35))',
+                      borderRadius: 6,
+                      color: 'var(--foreground, #eee)',
+                      display: 'flex',
+                      flexShrink: 0,
+                      fontSize: 11,
+                      gap: 4,
+                      padding: '1px 2px 1px 6px'
+                    }}
+                    title={attachment.path}
+                  >
+                    <Icon aria-hidden size={12} />
+                    <span style={{ maxWidth: 140, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {attachment.label}
+                    </span>
+                    <button
+                      aria-label={`Remove ${attachment.label}`}
+                      disabled={state.submitting}
+                      onClick={() => {
+                        dispatch({ path: attachment.path, type: 'detach' })
+                        requestAnimationFrame(() => inputRef.current?.focus())
+                      }}
+                      style={{
+                        alignItems: 'center',
+                        background: 'transparent',
+                        border: 'none',
+                        color: 'var(--muted-foreground, #8a8a8a)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        padding: 1
+                      }}
+                      type="button"
+                    >
+                      <X aria-hidden size={11} />
+                    </button>
+                  </li>
+                )
+              })}
+            </ul>
+          ) : null}
         </div>
         {state.error ? (
           <div role="alert" style={{ color: 'var(--destructive, #ef4444)', fontSize: 11 }}>

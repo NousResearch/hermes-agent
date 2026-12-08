@@ -419,6 +419,8 @@ The **Memory Graph** (command palette → *Memory Graph*, or the status-bar item
 
 Quick Entry is a small always-available composer summoned by a **global hotkey from anywhere on your system** — fire off a prompt without switching to (or even opening) the main window. Enable it in **Settings → Advanced → Quick Entry**; the default shortcut is **Ctrl/Cmd+Shift+Space** and you can set your own (it needs at least one modifier). If another app already owns the chord, the settings row tells you so you can pick a different one.
 
+Paste or drop images, files, and folders onto Quick Entry to attach them to the prompt; each one shows as a removable chip next to the **Send to** picker, and you can send attachments without typing anything. A prompt holds up to 10 attachments.
+
 ### Voice
 
 Talk to Hermes and hear it back, the same [voice mode](./features/voice-mode.md) available elsewhere. On macOS the OS will prompt once for microphone access.

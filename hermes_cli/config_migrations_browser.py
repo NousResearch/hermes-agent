@@ -144,9 +144,11 @@ def adopt_agent_browser_env(home, config: dict, *, pinned_out: list[str] | None 
         if pinned_out is not None:
             pinned_out.extend(formatted)
         else:
+            from pathlib import Path
+
             from hermes_cli.left_core_migration import defer_startup_notice
             for note in formatted:
-                defer_startup_notice(note)
+                defer_startup_notice(note, home=Path(home))
     return moved
 
 

@@ -73,19 +73,12 @@ def admit_plugin_set_change(
     from pm.plugin_inputs import Selection
 
     home = Path(active_plugins_dir).parent if active_plugins_dir is not None else get_hermes_home()
-    created_config: dict = {}
-    pinned_notices: list[str] = []
-    from hermes_cli.config_backend import config_exists
-    if not config_exists(home / "config.yaml"):
-        from hermes_cli.config_version_stamp import stamp_new_config
-        stamp_new_config(home, created_config, pinned_out=pinned_notices)
     try:
         sync_venv(explicit=True, plugins=Selection({
             "home": str(home.resolve()), "enabled": sorted(candidate_enabled),
             "disabled": sorted(candidate_disabled), "extra_dirs": [str(Path(d).resolve()) for d in extra_dirs],
             "settled": sorted(settled),
             **({"expected_config": expected_config} if expected_config is not None else {}),
-            **({"created_config": created_config} if created_config else {}),
         }))
     except Exception as exc:
         from pm.publication import SelectionChanged
@@ -94,7 +87,3 @@ def admit_plugin_set_change(
         if isinstance(exc, ResolutionConflict):
             raise DependencyConflict(exc.cause, plugin=plugin) from exc
         raise (SelectionRaced if isinstance(exc, SelectionChanged) else AdmissionRefused)(str(exc)) from exc
-    if pinned_notices:
-        from hermes_cli.left_core_migration import defer_startup_notice
-        for note in pinned_notices:
-            defer_startup_notice(note, home=home)

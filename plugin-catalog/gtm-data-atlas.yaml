@@ -1,0 +1,18 @@
+name: gtm-data-atlas
+title: GTM Data Atlas
+repo: https://github.com/JMC-Go-to-market/claude-gtm-data-atlas
+sha: "3c890d57e436068e16768423c9696ca7bac98b77"
+description: 'Which data source for this list? The top 5 sources for a go-to-market data need (company registries, work emails, intent, hiring signals, funding, ads) from JMC''s free GTM Data Atlas, free ones first, each with what it covers and misses and the date it was last checked. Portable Agent Plugins v1 package (mcp.json + skills/, one skill); one remote MCP tool, atlas-find, no key or account. Disclosure — each call sends the data need the agent writes, plus standard MCP connection data, to https://api.jaymountconsulting.com/mcp/free (30 calls an hour per caller); no files, history or credentials, no local code, no stored data, no telemetry; tool results reach your model provider.'
+maintainer: JMC-Go-to-market
+tier: community
+category: tools
+requires_hermes: ">=0.20"
+docs_url: https://github.com/JMC-Go-to-market/claude-gtm-data-atlas#readme
+version: "1.0.2"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

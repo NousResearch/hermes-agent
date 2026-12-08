@@ -1,6 +1,6 @@
 name: deepseek-meter
 repo: https://github.com/samieshmil-blip/hermes-deepseek-meter
-sha: 2bbf74b736e2077bca022790ac738d70e158c7ee
+sha: c8d02384ffadece260358efbf1990e9cb8606730
 description: >-
   DeepSeek account meter for the Hermes status bar: the live account balance
   from the DeepSeek API, the focused chat's context-window load with a bar, and
@@ -8,7 +8,9 @@ description: >-
   session store, plus per-chat and per-model splits in a click-through panel.
   Costs render in a currency the user picks in the plugin's settings page
   (CNY/USD/RUB, with an optional reference currency), the per-request price
-  carries a colour band, and rows explain what they cover on hover. The UI
+  carries a colour band, rows explain what they cover on hover, and costs follow
+  DeepSeek's published peak/off-peak schedule (2x in 01:00-04:00 and 06:00-10:00 UTC,
+  Mon-Fri). The UI
   follows the app language (en, ru, uk, es, de, fr, zh, ja).
   Disclosure — two outbound HTTPS calls: one to api.deepseek.com/user/balance
   (the key is read through Hermes' secret route, agent.secret_scope, and is
@@ -23,7 +25,7 @@ maintainer: samieshmil-blip
 tier: community
 category: desktop
 docs_url: https://github.com/samieshmil-blip/hermes-deepseek-meter#readme
-version: "1.2.0"
+version: "1.2.1"
 platforms: []
 capabilities:
   provides_tools: []
@@ -31,6 +33,6 @@ capabilities:
   provides_middleware: []
   requires_env: [DEEPSEEK_API_KEY]
 screenshots:
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/2bbf74b736e2077bca022790ac738d70e158c7ee/docs/hero.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/2bbf74b736e2077bca022790ac738d70e158c7ee/docs/locales.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/c8d02384ffadece260358efbf1990e9cb8606730/docs/hero.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/c8d02384ffadece260358efbf1990e9cb8606730/docs/locales.png
 requires_hermes: ">=0.23.0"

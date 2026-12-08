@@ -1,15 +1,15 @@
 name: nvidia-doca
 title: NVIDIA DOCA
 repo: https://github.com/NVIDIA/skills
-sha: 99cce689d9cfc543ff423dbf839ba01bdd633621
+sha: 9fdc3ed056618854f2e69eb66061fe90b1ec27b4
 subdir: plugins/nvidia-doca
-version: "1.0.0"
+version: "1.0.1"
 description: "NVIDIA DOCA skills for developing, deploying, operating and debugging applications on BlueField DPUs and ConnectX NICs: SDK setup, DOCA libraries (Flow, RDMA, DMA, GPUNetIO, Comch and more), services, tools, BlueField deployment and upgrades, and hardware-safe change procedures. Portable Agent Plugins v1 package with 53 skills; no code, scripts, tools, hooks or stored credentials. Disclosure — skill-only package (no code); its skills run read-only checks of a DOCA host (/opt/mellanox, release files under /etc, /sys/class/infiniband, /sys/class/net, /sys/bus/pci/devices, /dev/mst, /proc/driver) and reach the BlueField over RShim, SSH or BMC only when the user confirms the agent is on that host; their setup, deployment and upgrade procedures include privileged commands (sudo package installs, `docker pull`/`docker run` of DOCA images from nvcr.io, `mlxconfig`, firmware burns, BFB reflash), which the skills hand to the user to run or run only after explicit confirmation; BMC credentials, and an NGC API key for `docker login nvcr.io` when an image tag requires one, come from the user and are never printed; doca-perftest runs RDMA benchmarks between the user's hosts and can launch the remote server over existing passwordless SSH; the doca-hardware-safety skill refuses any change to DPU or NIC hardware state without a documented rollback, out-of-band access, a confirmed maintenance window and a passing non-production replica."
 maintainer: NVIDIA
 tier: community
 category: tools
 docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-doca
-image: https://raw.githubusercontent.com/NVIDIA/skills/99cce689d9cfc543ff423dbf839ba01bdd633621/plugins/nvidia-skills/assets/banner.png
+image: https://raw.githubusercontent.com/NVIDIA/skills/9fdc3ed056618854f2e69eb66061fe90b1ec27b4/plugins/nvidia-skills/assets/banner.png
 platforms: []
 capabilities:
   provides_tools: []

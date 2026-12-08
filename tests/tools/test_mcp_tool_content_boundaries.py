@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tools import mcp_tool_content
+from tools.mcp import schema as mcp_tool_content
 
 
 @pytest.mark.parametrize(

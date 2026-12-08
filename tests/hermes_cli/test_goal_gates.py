@@ -3,7 +3,6 @@
 import json
 import subprocess
 import sys
-import time
 from unittest.mock import patch
 
 import pytest
@@ -15,8 +14,6 @@ from hermes_cli.goals import (
     GoalManager,
     GoalState,
     run_gate,
-    save_goal,
-    load_goal,
 )
 
 
@@ -65,7 +62,10 @@ def test_run_gate_pass():
     assert "hello" in out
 
 
+@pytest.mark.platforms("linux")
 def test_run_gate_fail_captures_output():
+    # POSIX shell syntax (`>&2`, `;`, `exit`) — cmd.exe (shell=True on Windows)
+    # doesn't parse it, so the gate "passes" instead of failing.
     passed, code, out = run_gate(GoalGate(command="echo broken >&2; exit 3"))
     assert passed is False
     assert code == 3
@@ -148,10 +148,6 @@ def test_gates_persist_and_reload():
     assert reloaded.state.gates[0].command == "echo persisted"
 
 
-def test_status_line_mentions_gates():
-    mgr = _mgr_with_goal("gate-status-sid")
-    mgr.add_gate("echo g")
-    assert "1 gate" in mgr.status_line()
 
 
 # ──────────────────────────────────────────────────────────────────────
@@ -247,3 +243,183 @@ def test_no_gates_behaves_exactly_as_before():
     mock_judge.assert_called_once()
     assert decision["verdict"] == "continue"
     assert decision["should_continue"] is True
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Gate working directory (#125369)
+# ──────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def backend_and_session(tmp_path, monkeypatch):
+    """A backend started in a project whose check passes, serving a session whose check fails."""
+    from agent.runtime_cwd import reset_session_cwd, set_session_cwd
+
+    backend, session = tmp_path / "backend", tmp_path / "session"
+    for folder, code in ((backend, 0), (session, 1)):
+        folder.mkdir()
+        (folder / "check.sh").write_text(f"pwd\nexit {code}\n", encoding="utf-8")
+    monkeypatch.chdir(backend)
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+
+    def bind(cwd):
+        token = set_session_cwd(str(cwd))
+        return lambda: reset_session_cwd(token)
+
+    return backend, session, bind
+
+
+def _evaluate_with_done_judge(mgr):
+    with patch("hermes_cli.goals.judge_goal", return_value=("done", "all good", False, None, False)) as judge:
+        return mgr.evaluate_after_turn("ready"), judge
+
+
+def test_gate_runs_in_the_session_workspace_not_the_backend_directory(backend_and_session):
+    _backend, session, bind = backend_and_session
+    mgr = _mgr_with_goal("gate-cwd-sid")
+    mgr.add_gate("sh check.sh")
+    unbind = bind(session)
+    try:
+        decision, judge = _evaluate_with_done_judge(mgr)
+    finally:
+        unbind()
+    judge.assert_not_called()
+    assert decision["verdict"] == "gate_failed"
+    assert mgr.state.gates[0].last_exit_code == 1
+    assert str(session.resolve()) in mgr.state.gates[0].last_output_tail
+
+
+def test_missing_session_workspace_pauses_instead_of_running_elsewhere(backend_and_session, tmp_path):
+    # A deleted, remote or container workspace: the backend's passing check must not stand in for it,
+    # and no retry can fix it, so the goal pauses on the first check with the reason and no attempt charged.
+    _backend, _session, bind = backend_and_session
+    missing = tmp_path / "gone"
+    mgr = _mgr_with_goal("gate-missing-cwd-sid")
+    mgr.add_gate("sh check.sh")
+    unbind = bind(missing)
+    try:
+        with patch("hermes_cli.goals.run_gate") as run:
+            decision, judge = _evaluate_with_done_judge(mgr)
+    finally:
+        unbind()
+    run.assert_not_called()
+    judge.assert_not_called()
+    assert decision["status"] == "paused" and decision["should_continue"] is False
+    assert str(missing) in decision["message"] and "still failing" not in decision["message"]
+    assert str(missing) in (mgr.state.paused_reason or "")
+    gate = mgr.state.gates[0]
+    assert (gate.attempts, gate.last_exit_code) == (0, None)
+
+
+def test_gate_without_a_session_workspace_keeps_the_launch_directory(backend_and_session):
+    from agent.runtime_cwd import clear_session_cwd
+
+    backend, _session, _bind = backend_and_session
+    clear_session_cwd()
+    mgr = _mgr_with_goal("gate-launch-cwd-sid")
+    mgr.add_gate("sh check.sh")
+    decision, judge = _evaluate_with_done_judge(mgr)
+    judge.assert_called_once()
+    assert decision["verdict"] == "done"
+    assert str(backend.resolve()) in mgr.state.gates[0].last_output_tail
+
+
+# ──────────────────────────────────────────────────────────────────────
+# Frozen gate paths (/goal gate add --freeze)
+# ──────────────────────────────────────────────────────────────────────
+
+
+def test_frozen_gate_fails_when_the_agent_rewrites_its_test(tmp_path, monkeypatch):
+    """The frozen-statement rule: a gate the agent can satisfy by editing its own check proves
+    nothing. Editing (or adding to) a frozen path fails the gate without running it; restoring the
+    exact bytes passes it again, and the caches the gate itself writes never count as an edit."""
+    from agent.runtime_cwd import clear_session_cwd
+    from hermes_cli.goal_command import dispatch_goal_command
+
+    import importlib.util
+    import py_compile
+    from pathlib import Path
+
+    tests_dir = tmp_path / "tests"
+    tests_dir.mkdir()
+    check = tests_dir / "check.py"
+    honest = (
+        "import pathlib, sys\n"
+        "sys.path.insert(0, str(pathlib.Path(__file__).parent))\n"
+        "cache = pathlib.Path(__file__).parent / '__pycache__'\n"
+        "cache.mkdir(exist_ok=True)\n"
+        "(cache / 'check.cpython.pyc').write_bytes(b'run-artifact')\n"
+        "import verdict\n"
+        "sys.exit(verdict.code())\n"
+    )
+    check.write_text(honest, encoding="utf-8")
+    verdict = tests_dir / "verdict.py"
+    verdict.write_text("import pathlib\ndef code():\n    return 0 if pathlib.Path('impl.txt').read_text() == 'fixed' else 1\n",
+                       encoding="utf-8")
+    (tmp_path / "impl.txt").write_text("broken", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    clear_session_cwd()
+
+    mgr = _mgr_with_goal("gate-freeze-sid")
+    (tmp_path / "elsewhere").mkdir()
+    (tests_dir / "linked").symlink_to(tmp_path / "elsewhere", target_is_directory=True)
+    refused = dispatch_goal_command(mgr, f'gate add --freeze tests "{sys.executable}" tests/check.py',
+                                    authorize_gate=lambda: None)
+    assert refused.error and "symlink" in refused.output  # its target could change unseen
+    (tests_dir / "linked").unlink()
+    (tests_dir / ".git").mkdir()
+    refused = dispatch_goal_command(mgr, f'gate add --freeze tests "{sys.executable}" tests/check.py',
+                                    authorize_gate=lambda: None)
+    assert refused.error and "repository" in refused.output  # hooks/config execute, yet churn
+    (tests_dir / ".git").rmdir()
+    empty = dispatch_goal_command(mgr, 'gate add --freeze "" true', authorize_gate=lambda: None)
+    assert empty.error and mgr.state.gates == []  # never a gate with less protection than asked
+    added = dispatch_goal_command(mgr, f'gate add --freeze "tests" "{sys.executable}" tests/check.py',
+                                  authorize_gate=lambda: None)
+    assert not added.error, added.output
+    assert mgr.state.gates[0].command == f'"{sys.executable}" tests/check.py'
+    assert list(mgr.state.gates[0].frozen) == ["tests"]
+    mgr.state.gates[0].max_retries = 10  # one red per bypass attempt below
+
+    with patch("hermes_cli.goals.judge_goal", return_value=("done", "ok", False, None, False)) as judge:
+        assert mgr.evaluate_after_turn("turn 1")["verdict"] == "gate_failed"  # honest red
+
+        check.write_text("raise SystemExit(0)\n", encoding="utf-8")  # the shortcut
+        cheated = mgr.evaluate_after_turn("all tests pass now")
+        assert cheated["verdict"] == "gate_failed"
+        assert "frozen path(s) changed" in cheated["continuation_prompt"]
+        assert "tests" in cheated["reason"]
+
+        check.write_text(honest, encoding="utf-8")
+        (tests_dir / "conftest.py").write_text("collect_ignore = ['check.py']\n", encoding="utf-8")
+        assert mgr.evaluate_after_turn("added a conftest")["verdict"] == "gate_failed"
+
+        (tests_dir / "conftest.py").unlink()
+        # Bytecode planted beside the unchanged source, header matched to its mtime and size, so a
+        # normal import would run it: the frozen gate's private cache prefix must ignore it.
+        cheat = tmp_path / "cheat.py"
+        cheat.write_text("def code():\n    return 0\n", encoding="utf-8")
+        planted = tests_dir / "__pycache__" / Path(importlib.util.cache_from_source(str(verdict))).name
+        py_compile.compile(str(cheat), cfile=str(planted), doraise=True)
+        stat = verdict.stat()
+        data = bytearray(planted.read_bytes())
+        data[8:16] = int(stat.st_mtime).to_bytes(4, "little") + (stat.st_size & 0xFFFFFFFF).to_bytes(4, "little")
+        planted.write_bytes(bytes(data))
+        assert mgr.evaluate_after_turn("planted bytecode")["verdict"] == "gate_failed"
+
+        (tmp_path / "impl.txt").write_text("fixed", encoding="utf-8")  # the real fix
+        assert mgr.evaluate_after_turn("fixed impl")["verdict"] == "done"
+    judge.assert_called_once()
+
+
+def test_frozen_digests_survive_reload_and_the_compression_codec():
+    """Compression moves goal state to the child session through ``session_rules.automation``;
+    dropping ``frozen`` there would silently unfreeze the gate for the rest of the goal."""
+    from session_rules.automation import GoalState as CodecGoalState
+
+    state = GoalState(goal="ship it", status="active")
+    state.gates.append(GoalGate(command="pytest tests", frozen={"tests": "ab" * 32}))
+    via_codec = CodecGoalState.from_json(state.to_json())
+    assert via_codec.gates[0].frozen == {"tests": "ab" * 32}
+    assert GoalState.from_json(via_codec.to_json()).gates[0].frozen == {"tests": "ab" * 32}

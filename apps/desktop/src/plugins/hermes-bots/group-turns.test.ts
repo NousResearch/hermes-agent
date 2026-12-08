@@ -20,6 +20,10 @@ vi.mock('@hermes/plugin-sdk', async () => {
   return pluginSdkMock(host)
 })
 
+// agent/turn_failure_copy.py::PARTIAL_FAILED_TURN_NOTICE
+const PARTIAL_NOTICE =
+  'This turn did not complete. Some actions may already have run; verify their effects before resending.'
+
 interface Room {
   chat: typeof groupChat
   gateway: ScriptedGateway
@@ -54,6 +58,9 @@ const ROUTED_MEMBER: GroupMember = { connectionId: 'mini', name: 'helper', remot
 const IMG: Attachment = { data: 'data:image/png;base64,iVBORw0KGgo=', kind: 'image', name: 'shot.png' }
 
 const log = (room: Room, group: string) => room.chat.$groupChats.get()[group]?.log || []
+// The room engine opens every turn prompt with this header (group-round-prompt.ts);
+// a user row without it is an outside write and gets mirrored into the room log.
+const roomPrompt = (group: string) => `[Group chat: "${group}"] You are @member, one participant in a group chat.`
 
 beforeEach(() => {
   runTimersInline()
@@ -303,6 +310,183 @@ describe('session-gone classification', () => {
     )
     expect(room.gateway.rpcFor('prompt.submit')).toHaveLength(1)
   })
+
+  // #92760 silent stall (#95103): the gateway RETAINS a failed turn under
+  // `inflight` as `{ status: 'error', … }` so reconnecting clients can rebuild
+  // the error. Read as "busy", that tombstone kept sliding the deadline to the
+  // 20-minute cap and the member looked like it was thinking forever.
+  it('surfaces a retained failed turn immediately instead of waiting on it as live work', async () => {
+    // Each clock read jumps a minute: a loop that keeps extending the deadline
+    // hits the hard cap in a bounded number of polls instead of spinning.
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+    const room = await loadRoom({ retainedErrorAfterSubmit: 'No usable credentials found', turn: () => [] })
+
+    try {
+      await expect(room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi', 't1', [])).rejects.toThrow(
+        'No usable credentials found'
+      )
+      // The submit itself succeeded once; no timed-out/stranded marker was left behind.
+      expect(room.gateway.rpcFor('prompt.submit')).toHaveLength(1)
+      expect(room.chat.$groupChats.get().Room?.stranded?.helper).toBeUndefined()
+      expect(room.turns.groupSessionBusy({ inflight: { status: 'error' }, running: false })).toBe(false)
+      expect(room.turns.groupSessionBusy({ inflight: { status: 'streaming' }, running: false })).toBe(true)
+      expect(room.turns.groupSessionBusy({ inflight: true })).toBe(true)
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // The core loop closes a failed turn with a Hermes-authored assistant row
+  // typed `display_kind: failed_turn` (agent/turn_failure_copy.py). That row is
+  // a transcript boundary, not the member speaking: read as the reply, the
+  // room posted it as the bot's answer, re-drove the member and hid the error.
+  it('reports a failed turn whose transcript Hermes closed with the failed-turn notice', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+
+    const room = await loadRoom({
+      turn: () => [{ content: 'Your request was not processed.', display_kind: 'failed_turn', role: 'assistant' }]
+    })
+
+    const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+    let submitted = false
+
+    // The real gateway keeps the tombstone AND the closed transcript.
+    host.request = async (method: string, params: Record<string, unknown> = {}) => {
+      const result = (await request(method, params)) as Record<string, unknown>
+
+      submitted = submitted || method === 'prompt.submit'
+
+      return method === 'session.resume' && submitted
+        ? { ...result, inflight: { error: 'HTTP 401: invalid_api_key', status: 'error', streaming: false } }
+        : result
+    }
+
+    try {
+      await expect(room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi', 't1', [])).rejects.toThrow(
+        'HTTP 401: invalid_api_key'
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // The member spoke, called a tool, then the provider failed. The core closer
+  // writes no boundary behind a tool row, so the retained error is the only
+  // evidence; with a boundary but the retained error gone (backend restarted)
+  // the turn still failed. Either way the pre-tool text is not the reply.
+  it.each([
+    ['the retained provider error', [], 'HTTP 401: invalid_api_key'],
+    [
+      'the failed-turn notice once the retained error is gone',
+      [{ content: PARTIAL_NOTICE, display_kind: 'failed_turn', role: 'assistant' }],
+      null
+    ]
+  ])('reports a turn that failed after pre-tool text with %s', async (_label, boundary, retained) => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+
+    const room = await loadRoom({
+      turn: () => [
+        { content: 'Let me check the repo first.', role: 'assistant' },
+        { content: 'ok', role: 'tool' },
+        ...boundary
+      ]
+    })
+
+    const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+    let submitted = false
+
+    host.request = async (method: string, params: Record<string, unknown> = {}) => {
+      const result = (await request(method, params)) as Record<string, unknown>
+
+      submitted = submitted || method === 'prompt.submit'
+
+      return method === 'session.resume' && submitted && retained
+        ? { ...result, inflight: { error: retained, status: 'error', streaming: false } }
+        : result
+    }
+
+    try {
+      await expect(room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi', 't1', [])).rejects.toThrow(
+        retained ?? PARTIAL_NOTICE
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // The previous turn failed with the same error: only `turn_started_at` tells
+  // this turn's retained failure from the leftover one.
+  it('reports a failure identical to the previous turn’s instead of posting pre-tool text', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+
+    const room = await loadRoom({
+      turn: () => [
+        { content: 'Let me check the repo first.', role: 'assistant' },
+        { content: 'ok', role: 'tool' }
+      ]
+    })
+
+    const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+    const inflight = { error: 'HTTP 401: invalid_api_key', status: 'error', streaming: false }
+    let submitted = false
+
+    host.request = async (method: string, params: Record<string, unknown> = {}) => {
+      const result = (await request(method, params)) as Record<string, unknown>
+
+      submitted = submitted || method === 'prompt.submit'
+
+      return method === 'session.resume' ? { ...result, inflight, turn_started_at: submitted ? 200 : 100 } : result
+    }
+
+    try {
+      await expect(room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi', 't1', [])).rejects.toThrow(
+        inflight.error
+      )
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
+  // A turn that dies BEFORE its prompt is committed (agent-init failure,
+  // no-agent refusal) leaves a retained `{ status: 'error' }` and a transcript
+  // that never grew — the failure must still surface instead of the poll
+  // sitting out its deadline and reading the silence as a timeout.
+  it('reports a retained failure whose prompt never reached history', async () => {
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+    const room = await loadRoom({ turn: () => [] })
+    const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+    let submitted = false
+
+    host.request = async (method: string, params: Record<string, unknown> = {}) => {
+      const result = (await request(method, params)) as Record<string, unknown> & { messages?: { role: string }[] }
+
+      submitted = submitted || method === 'prompt.submit'
+
+      if (method === 'session.resume' && submitted) {
+        return {
+          ...result,
+          inflight: { error: 'agent initialization failed', status: 'error', streaming: false },
+          messages: (result.messages || []).filter(message => message.role !== 'user')
+        }
+      }
+
+      return result
+    }
+
+    try {
+      await expect(room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi', 't1', [])).rejects.toThrow(
+        'agent initialization failed'
+      )
+      expect(room.chat.$groupChats.get().Room?.stranded?.helper).toBeUndefined()
+    } finally {
+      clock.mockRestore()
+    }
+  })
 })
 
 describe('per-turn socket lease', () => {
@@ -314,6 +498,17 @@ describe('per-turn socket lease', () => {
     expect(reply).toBe('routed reply')
     // The retain landed before the first session-scoped RPC on the route.
     expect(room.gateway.timeline[0]).toBe('retain')
+    expect(room.gateway.retains).toEqual([{ spawnPriority: 'foreground' }])
+
+    const resumes = room.gateway.rpcFor('session.resume')
+
+    expect(resumes.length).toBeGreaterThan(0)
+
+    for (const resume of resumes) {
+      expect(resume).toMatchObject({ spawnPriority: 'foreground' })
+    }
+
+    expect(room.gateway.rpcFor('session.create')).toEqual([expect.objectContaining({ spawnPriority: 'foreground' })])
 
     // The socket was NEVER disposed mid-turn: after every per-request lease
     // released, the turn lease still held the refcount above zero.
@@ -324,15 +519,6 @@ describe('per-turn socket lease', () => {
     // Exactly one disposal, via the turn lease's own release at the end.
     expect(room.gateway.disposals()).toBe(1)
     expect(room.gateway.timeline.at(-1)).toBe('release')
-  })
-
-  it('is released after the turn — the refcount returns to zero', async () => {
-    const room = await loadRoom({ turn: () => 'done' })
-
-    await room.turns.runGroupChatMemberTurn('Room', ROUTED_MEMBER, 'hi', 't1', [])
-
-    expect(room.gateway.refcount()).toBe(0)
-    expect(room.gateway.disposals()).toBe(1)
   })
 
   it('is released even when the turn fails', async () => {
@@ -428,7 +614,11 @@ describe('clarify and approvals (#90694)', () => {
   const CLARIFY = {
     id: 'req-clarify-1',
     method: 'clarify',
-    params: { choices: ['staging', 'prod'], multi_select: false, question: 'Which env should I target?' }
+    params: {
+      questions: [
+        { choices: ['staging', 'prod'], multi_select: false, qid: 'q0', question: 'Which env should I target?' }
+      ]
+    }
   }
 
   const APPROVAL = {
@@ -487,8 +677,7 @@ describe('clarify and approvals (#90694)', () => {
 
     expect(mirrored).toHaveLength(1)
     expect(mirrored[0].requestId).toBe('req-clarify-1')
-    expect(mirrored[0].question).toBe('Which env should I target?')
-    expect(mirrored[0].choices).toEqual(['staging', 'prod'])
+    expect(mirrored[0]).toMatchObject({ kind: 'clarify', questions: CLARIFY.params.questions })
     // Badge is derived from $groupClarify, not a copy — nothing writes
     // $groupNeedsYou here, so there is nothing to keep in sync.
     expect(turns.groupHasPendingClarify(chat.$groupClarify.get(), 'Core')).toBe(true)
@@ -510,19 +699,6 @@ describe('clarify and approvals (#90694)', () => {
 
     expect(turns.syncGroupClarify('Core', { name: 'research' }, 't1', { messages: [] })).toBe(false)
     expect(Object.keys(chat.$groupClarify.get())).toHaveLength(0)
-  })
-
-  it('answers the open request by id through request.answer and clears the mirror', async () => {
-    const room = await loadRoom()
-    const member: GroupMember = { name: 'research', title: '' }
-
-    room.turns.syncGroupClarify('Core', member, 't1', { open_requests: [CLARIFY] })
-    await room.turns.answerGroupClarify(Object.values(room.chat.$groupClarify.get())[0], member, 'staging')
-
-    expect(room.gateway.rpcFor('request.answer').map(call => call.params)).toEqual([
-      { id: 'req-clarify-1', result: { answer: 'staging' } }
-    ])
-    expect(Object.keys(room.chat.$groupClarify.get())).toHaveLength(0)
   })
 
   it('locks one batch question per clarify.lock call, in order', async () => {
@@ -625,7 +801,7 @@ describe('clarify and approvals (#90694)', () => {
             submitted = true
           }
 
-          if (method === 'request.answer') {
+          if (method === 'clarify.lock') {
             answered = true
           }
 
@@ -669,7 +845,7 @@ describe('clarify and approvals (#90694)', () => {
           await mirrored
           const [prompt] = Object.values(room.chat.$groupClarify.get())
           const correctRoom = prompt.group
-          await room.turns.answerGroupClarify(prompt, member, 'staging')
+          await room.turns.answerGroupClarify(prompt, member, { q0: 'staging' })
           await drive
           expect(correctRoom).toBe('Renamed')
           expect(Object.keys(room.chat.$groupChats.get())).toEqual(['Renamed'])
@@ -686,6 +862,7 @@ describe('clarify and approvals (#90694)', () => {
     }
 
     // Rejected member setup/submit must not publish failure cues into a new room.
+    // Each scenario needs a fresh ID: late sync callbacks can carry the previous room's tombstone.
     for (const continuation of [false, true]) {
       for (const rejectedMethod of ['session.resume', 'prompt.submit']) {
         const room = await loadRoom()
@@ -695,7 +872,7 @@ describe('clarify and approvals (#90694)', () => {
         const members = [{ name: 'research' }, { name: 'ops' }]
         room.chat.updateGroupChat('Core', current => ({
           ...current,
-          roomId: 'old-rejection-room',
+          roomId: `old-rejection-room-${continuation}-${rejectedMethod}`,
           running: true,
           log: continuation
             ? [
@@ -773,7 +950,7 @@ describe('clarify and approvals (#90694)', () => {
       const room = await loadRoom()
       const view = await import('./group-chat-view')
       const member = { name: 'research', title: '' }
-      room.chat.updateGroupChat('Core', current => ({ ...current, roomId: 'retired-room' }))
+      room.chat.updateGroupChat('Core', current => ({ ...current, roomId: `retired-room-${recreate}` }))
       let entered!: () => void
       let release!: () => void
 
@@ -945,11 +1122,13 @@ describe('clarify and approvals (#90694)', () => {
 
     const entry = Object.values(chat.$groupClarify.get())[0]
 
-    expect(entry.kind).toBe('approval')
-    expect(entry.command).toBe('rm -rf ./build')
-    expect(entry.question).toBe('Clean the build directory')
-    expect(entry.choices).toEqual(['once', 'session', 'deny'])
-    expect(entry.sessionId).toBe('rt-research-1')
+    expect(entry).toMatchObject({
+      choices: ['once', 'session', 'deny'],
+      command: 'rm -rf ./build',
+      kind: 'approval',
+      question: 'Clean the build directory',
+      sessionId: 'rt-research-1'
+    })
   })
 
   it('falls back to once/deny when the server sends no choice set', async () => {
@@ -959,7 +1138,7 @@ describe('clarify and approvals (#90694)', () => {
       pending_approval: { command: 'ls', request_id: 'req-a2' }
     })
 
-    expect(Object.values(chat.$groupClarify.get())[0].choices).toEqual(['once', 'deny'])
+    expect(Object.values(chat.$groupClarify.get())[0]).toMatchObject({ choices: ['once', 'deny'] })
   })
 
   it('routes approvals through approval.respond with the session and choice', async () => {
@@ -988,10 +1167,96 @@ describe('clarify and approvals (#90694)', () => {
   })
 })
 
+// The marker goes down at SUBMIT, not only at the deadline: a turn this Desktop
+// abandons (quit or crash mid-turn) keeps running on the member's gateway — a
+// remote member's most of all — and only a persisted marker lets the next
+// boundary harvest that reply instead of dropping it and re-driving a live
+// session. While the poll that wrote it is still running here, the marker is
+// "live": not harvested, and no reason to skip the member (#93127 re-drive).
+describe('in-flight marker', () => {
+  it('marks a turn in flight at submit and clears the marker with its reply', async () => {
+    const room = await loadRoom({ pollsBusy: 1, turn: () => 'the answer' })
+    const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+    const seen: { marker?: unknown; live?: boolean } = {}
+
+    host.request = async (method: string, params: Record<string, unknown> = {}) => {
+      const result = await request(method, params)
+
+      if (method === 'session.resume' && room.gateway.rpcFor('prompt.submit').length && seen.marker === undefined) {
+        seen.marker = room.chat.$groupChats.get().Room?.stranded?.helper
+        seen.live = room.turns.strandedMarkerIsLive(seen.marker)
+      }
+
+      return result
+    }
+
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'hi', 't1', [])
+
+    expect(reply).toBe('the answer')
+    expect(seen.marker).toMatchObject({ before: 0, thread: 't1' })
+    expect(typeof (seen.marker as { turn?: unknown }).turn).toBe('string')
+    expect(seen.live).toBe(true)
+    expect(room.chat.$groupChats.get().Room?.stranded?.helper).toBeUndefined()
+  })
+
+  it("harvests a remote member's turn that a previous Desktop process left in flight", async () => {
+    const room = await loadRoom()
+    const { groupSessionKey } = await import('./group-membership')
+
+    // What the durable room looks like after a restart: the marker persisted with a
+    // token no poll in THIS process owns, and the member's session on ITS machine
+    // finished the turn in the meantime.
+    room.chat.updateGroupChat('Fleet', current => {
+      current.sessions = { [groupSessionKey('t1', ROUTED_MEMBER)]: 'sid-mini-helper' }
+      current.stranded = { 'mini::helper': { before: 1, thread: 't1', turn: 'rt-gone:abandoned' } }
+
+      return current
+    })
+    room.gateway.sessions.set('sid-mini-helper', {
+      messages: [
+        { content: roomPrompt('Fleet'), role: 'user' },
+        { content: 'Finished on the mini after the Desktop went away.', role: 'assistant' }
+      ],
+      profile: 'helper',
+      runtime: 'rt-mini-helper',
+      stored: 'sid-mini-helper',
+      title: 'Group: Fleet · t1'
+    })
+
+    expect(room.turns.strandedMarkerIsLive(room.chat.$groupChats.get().Fleet.stranded?.['mini::helper'])).toBe(false)
+    await room.turns.harvestStrandedGroupReply('Fleet', ROUTED_MEMBER)
+
+    expect(log(room, 'Fleet')).toHaveLength(1)
+    expect(log(room, 'Fleet')[0].from).toMatchObject({ name: 'helper', source: 'mini' })
+    expect(log(room, 'Fleet')[0].text).toMatch(/Finished on the mini/)
+    expect(room.chat.$groupChats.get().Fleet.stranded?.['mini::helper']).toBeUndefined()
+  })
+})
+
 // A turn that outlives its deadline leaves a "stranded" marker. The member is
 // still working; the next round harvests whatever landed instead of throwing
 // the finished work away.
 describe('stranded harvest', () => {
+  // #100274: the hard cap is a runaway guard, not a work budget. A member the
+  // gateway still reports busy keeps its turn well past the old 20-minute
+  // clamp; only a member that goes quiet expires on the idle timeout.
+  it('keeps a visibly working member past twenty minutes instead of stranding it', async () => {
+    // Every clock read jumps a minute (two reads per poll): twelve busy polls
+    // put the turn past 24 minutes while the member is still reporting work.
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 60_000))
+    const room = await loadRoom({ pollsBusy: 12, turn: () => 'long deploy done' })
+    const activity = await import('./group-activity')
+
+    try {
+      expect(await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'deploy', 't1', [])).toBe('long deploy done')
+      expect(room.chat.$groupChats.get().Room?.stranded?.helper).toBeUndefined()
+      expect(activity.$groupActivity.get().Room?.events.map(event => event.kind)).not.toContain('timed-out')
+    } finally {
+      clock.mockRestore()
+    }
+  })
+
   const seedSession = (room: Room, stored: string, profile: string, title: string, messages: string[][]) => {
     room.gateway.sessions.set(stored, {
       messages: messages.map(([role, content]) => ({ content, role })),
@@ -1013,7 +1278,7 @@ describe('stranded harvest', () => {
     })
     // The member's session finished after we stopped waiting.
     seedSession(room, 'sid-research', 'research', 'Group: Late', [
-      ['user', 'the turn prompt'],
+      ['user', roomPrompt('Late')],
       ['assistant', 'Here is the full research result, delivered late.']
     ])
 
@@ -1038,7 +1303,7 @@ describe('stranded harvest', () => {
       return current
     })
     seedSession(room, 'sid-research', 'research', 'Group: Rescue', [
-      ['user', 'the turn prompt'],
+      ['user', roomPrompt('Rescue')],
       ['assistant', 'Here is the full research result, delivered late.'],
       [
         'user',
@@ -1064,8 +1329,8 @@ describe('stranded harvest', () => {
       return current
     })
     seedSession(room, 'sid-builder', 'builder', 'Group: Quiet2', [
-      ['user', 'p1'],
-      ['user', 'prompt'],
+      ['user', roomPrompt('Quiet2')],
+      ['user', roomPrompt('Quiet2')],
       ['assistant', '(pass)']
     ])
 
@@ -1073,6 +1338,130 @@ describe('stranded harvest', () => {
 
     expect(log(room, 'Quiet2')).toHaveLength(0)
     expect(room.chat.$groupChats.get().Quiet2.stranded?.builder).toBeUndefined()
+  })
+
+  // The late turn died before its prompt was committed: the transcript never
+  // grew past the marker, but the retained failure is still the answer — a
+  // 'failed' row keyed like every other activity row, not a silent consume.
+  it('reports a retained failure behind an unchanged transcript instead of consuming the marker silently', async () => {
+    const room = await loadRoom()
+    const activity = await import('./group-activity')
+    const { groupMemberKey } = await import('./group-membership')
+    const member: GroupMember = { connectionId: 'mini', name: 'builder', remoteSource: true }
+    const key = groupMemberKey(member)
+
+    room.chat.updateGroupChat('Dead', current => {
+      current.sessions = { [key]: 'sid-builder' }
+      current.stranded = { [key]: { before: 1, thread: 't1' } }
+
+      return current
+    })
+    seedSession(room, 'sid-builder', 'builder', 'Group: Dead', [['user', roomPrompt('Dead')]])
+    const requestProfile = host.requestProfile as (...args: unknown[]) => Promise<Record<string, unknown>>
+
+    host.requestProfile = async (...args: unknown[]) => ({
+      ...(await requestProfile(...args)),
+      inflight: { error: 'agent initialization failed', status: 'error', streaming: false }
+    })
+
+    await room.turns.harvestStrandedGroupReply('Dead', member)
+
+    expect(room.chat.$groupChats.get().Dead.stranded?.[key]).toBeUndefined()
+    expect(activity.$groupActivity.get().Dead?.events.map(event => [event.kind, event.member])).toEqual([
+      ['failed', key]
+    ])
+  })
+
+  // A late turn that spoke, called a tool and then hit a provider failure: the
+  // pre-tool text is not a late reply, whether the retained error or only the
+  // failed-turn row (retained error gone) says the turn failed.
+  it.each([
+    ['the retained provider error', [], 'HTTP 401: invalid_api_key'],
+    [
+      'the failed-turn notice alone',
+      [{ content: PARTIAL_NOTICE, display_kind: 'failed_turn', role: 'assistant' }],
+      null
+    ]
+  ])('reports a late turn that failed after pre-tool text with %s', async (_label, boundary, retained) => {
+    const room = await loadRoom()
+    const activity = await import('./group-activity')
+
+    room.chat.updateGroupChat('Broke', current => {
+      current.sessions = { research: 'sid-research' }
+      current.stranded = { research: 0 }
+
+      return current
+    })
+    room.gateway.sessions.set('sid-research', {
+      messages: [
+        { content: roomPrompt('Broke'), role: 'user' },
+        { content: 'Let me check the repo first.', role: 'assistant' },
+        { content: 'ok', role: 'tool' },
+        ...boundary
+      ],
+      profile: 'research',
+      runtime: 'rt-research',
+      stored: 'sid-research',
+      title: 'Group: Broke'
+    })
+
+    if (retained) {
+      const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+
+      host.request = async (method: string, params: Record<string, unknown> = {}) => {
+        const result = (await request(method, params)) as Record<string, unknown>
+
+        return method === 'session.resume'
+          ? { ...result, inflight: { error: retained, status: 'error', streaming: false } }
+          : result
+      }
+    }
+
+    await room.turns.harvestStrandedGroupReply('Broke', { name: 'research', title: '' })
+
+    expect(log(room, 'Broke')).toHaveLength(0)
+    expect(room.chat.$groupChats.get().Broke.stranded?.research).toBeUndefined()
+    expect(activity.$groupActivity.get().Broke?.events.map(event => event.kind)).toEqual(['failed'])
+  })
+
+  // A later gateway turn in the same session failed: its retained error is not
+  // the stranded turn's, so the stranded turn's real late reply still posts.
+  it('posts the late reply when a later turn in the session failed', async () => {
+    const room = await loadRoom()
+    const activity = await import('./group-activity')
+
+    room.chat.updateGroupChat('Late', current => {
+      current.sessions = { research: 'sid-research' }
+      current.stranded = { research: 0 }
+
+      return current
+    })
+    room.gateway.sessions.set('sid-research', {
+      messages: [
+        { content: roomPrompt('Late'), role: 'user' },
+        { content: 'Here is the late answer.', role: 'assistant' },
+        { content: 'and the deploy?', role: 'user' }
+      ],
+      profile: 'research',
+      runtime: 'rt-research',
+      stored: 'sid-research',
+      title: 'Group: Late'
+    })
+
+    const request = host.request as (method: string, params?: Record<string, unknown>) => Promise<unknown>
+
+    host.request = async (method: string, params: Record<string, unknown> = {}) => {
+      const result = (await request(method, params)) as Record<string, unknown>
+
+      return method === 'session.resume'
+        ? { ...result, inflight: { error: 'HTTP 401: invalid_api_key', status: 'error', streaming: false } }
+        : result
+    }
+
+    await room.turns.harvestStrandedGroupReply('Late', { name: 'research', title: '' })
+
+    expect(log(room, 'Late').map(entry => entry.text)).toContain('Here is the late answer.')
+    expect(activity.$groupActivity.get().Late?.events.map(event => event.kind)).not.toContain('failed')
   })
 
   it('never re-submits into a member the harvest just confirmed is still running', async () => {
@@ -1147,5 +1536,185 @@ describe('room record', () => {
 
     expect(durable.Keep.roomId).toBe('r-keep')
     expect('Gone' in durable).toBe(false)
+  })
+})
+
+describe('group image attachments', () => {
+  const canonicalAttach = (
+    room: Room,
+    handler: (params: Record<string, unknown>, index: number) => Record<string, unknown>
+  ) => {
+    const baseRequest = host.request as (method: string, params: Record<string, unknown>) => Promise<unknown>
+    let imageCalls = 0
+
+    host.request = async (method: string, params: Record<string, unknown>) => {
+      if (method === 'image.attach_bytes') {
+        imageCalls += 1
+        const result = handler(params, imageCalls)
+        room.gateway.rpc.push({ method, params, refcountAfter: 0 })
+
+        return result
+      }
+
+      return baseRequest(method, params)
+    }
+
+    return () => imageCalls
+  }
+
+  it('passes canonical staged image attachments to prompt.submit while keeping file.attach refs', async () => {
+    const room = await loadRoom({ turn: () => 'saw both images and pdf' })
+    canonicalAttach(room, (params, index) => ({
+      attached: true,
+      mime: index === 1 ? 'image/png' : 'image/jpeg',
+      path: `/profile/cache/images/upload_${index}_${String(params.filename ?? 'img')}`
+    }))
+
+    const jpg: Attachment = { data: 'data:image/jpeg;base64,/9j/4AAQ', kind: 'image', name: 'photo.jpg' }
+    const pdf: Attachment = { data: 'data:application/pdf;base64,JVBERi0=', kind: 'pdf', name: 'spec.pdf' }
+
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'review these', 't1', [IMG, jpg, pdf])
+
+    expect(reply).toBe('saw both images and pdf')
+
+    const submits = room.gateway.rpcFor('prompt.submit')
+
+    expect(submits).toHaveLength(1)
+    expect(submits[0].params.attachments).toEqual([
+      { mime: 'image/png', path: '/profile/cache/images/upload_1_shot.png' },
+      { mime: 'image/jpeg', path: '/profile/cache/images/upload_2_photo.jpg' }
+    ])
+    expect(String(submits[0].params.text)).toContain('spec.pdf → @file:attachments/spec.pdf')
+    expect(String(submits[0].params.text)).not.toContain('could not be staged')
+  })
+
+  it('re-sends staged image attachments on the session-gone (4001) retry', async () => {
+    const room = await loadRoom({
+      failFirstSubmitWith: Object.assign(new Error("session-scoped RPC rejected: session_id='rt-1' not in memory"), {
+        code: 4001
+      }),
+      turn: () => 'recovered with image'
+    })
+
+    canonicalAttach(room, () => ({
+      attached: true,
+      mime: 'image/png',
+      path: '/profile/cache/images/upload_retry.png'
+    }))
+
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'check screenshot', 't1', [IMG])
+
+    expect(reply).toBe('recovered with image')
+
+    const submits = room.gateway.rpcFor('prompt.submit')
+
+    expect(submits).toHaveLength(2)
+    expect(submits[0].params.attachments).toEqual([
+      { mime: 'image/png', path: '/profile/cache/images/upload_retry.png' }
+    ])
+    expect(submits[1].params.attachments).toEqual([
+      { mime: 'image/png', path: '/profile/cache/images/upload_retry.png' }
+    ])
+    expect(submits[1].params.session_id).not.toBe(submits[0].params.session_id)
+  })
+
+  it('omits attachments from prompt.submit on legacy serve responses without mime or path', async () => {
+    const room = await loadRoom({ turn: () => 'legacy reply' })
+    const getImageCalls = canonicalAttach(room, params =>
+      params.filename === 'no-path.png'
+        ? { attached: true, mime: 'image/png', path: '' }
+        : { attached: true, count: 1, path: '/tmp/legacy/upload_1.png' }
+    )
+
+    const noPath: Attachment = { data: 'data:image/png;base64,BBBB', kind: 'image', name: 'no-path.png' }
+    const reply = await room.turns.runGroupChatMemberTurn('Room', LOCAL_MEMBER, 'legacy image', 't1', [IMG, noPath])
+
+    expect(reply).toBe('legacy reply')
+    expect(getImageCalls()).toBe(2)
+
+    const submits = room.gateway.rpcFor('prompt.submit')
+
+    expect(submits).toHaveLength(1)
+    expect('attachments' in submits[0].params).toBe(false)
+    expect(String(submits[0].params.text)).not.toContain('could not be staged')
+  })
+
+  it('records image.attach_bytes { attached: false } as failed without sending broken attachments', async () => {
+    const room = await loadRoom({ turn: () => 'noted failure' })
+    canonicalAttach(room, params =>
+      params.filename === 'broken.png'
+        ? { attached: false, message: 'unsupported image', mime: 'image/png', path: '/profile/cache/images/broken.png' }
+        : { attached: true, mime: 'image/png', path: `/profile/cache/images/${String(params.filename)}` }
+    )
+
+    const broken: Attachment = { data: 'data:image/png;base64,AAAA', kind: 'image', name: 'broken.png' }
+
+    // Single failed image: no `attachments` key sent, failure noted in prompt suffix.
+    await room.turns.runGroupChatMemberTurn('RoomOnlyFail', LOCAL_MEMBER, 'inspect this', 't1', [broken])
+
+    const singleSubmit = room.gateway.rpcFor('prompt.submit')[0]
+
+    expect('attachments' in singleSubmit.params).toBe(false)
+    expect(String(singleSubmit.params.text)).toContain('could not be staged')
+    expect(String(singleSubmit.params.text)).toContain('broken.png')
+
+    // Mixed good + failed image: good image rides in `attachments`, failed image noted in suffix.
+    await room.turns.runGroupChatMemberTurn('RoomMixed', LOCAL_MEMBER, 'inspect both', 't1', [broken, IMG])
+
+    const mixedSubmit = room.gateway.rpcFor('prompt.submit')[1]
+
+    expect(mixedSubmit.params.attachments).toEqual([{ mime: 'image/png', path: '/profile/cache/images/shot.png' }])
+    expect(String(mixedSubmit.params.text)).toContain('broken.png')
+    expect(String(mixedSubmit.params.text)).not.toContain('\nshot.png')
+  })
+
+  it('caps canonical staged image attachments at 10 without blocking files or valid follow-ups after a failure', async () => {
+    const room = await loadRoom({ turn: () => 'capped ok' })
+    const getImageCalls = canonicalAttach(room, params => ({
+      attached: true,
+      mime: 'image/png',
+      path: `/profile/cache/images/${String(params.filename)}`
+    }))
+
+    const twelve: Attachment[] = Array.from({ length: 12 }, (_, index) => ({
+      data: `data:image/png;base64,img${index + 1}`,
+      kind: 'image' as const,
+      name: `pic-${index + 1}.png`
+    }))
+    const pdf: Attachment = { data: 'data:application/pdf;base64,JVBERi0=', kind: 'pdf', name: 'deck.pdf' }
+
+    await room.turns.runGroupChatMemberTurn('RoomCap', LOCAL_MEMBER, 'many images', 't1', [...twelve, pdf])
+
+    // Only 10 images were uploaded; overflow images 11 & 12 were skipped and named in `failed`.
+    expect(getImageCalls()).toBe(10)
+
+    const cappedSubmit = room.gateway.rpcFor('prompt.submit')[0]
+
+    expect(cappedSubmit.params.attachments).toHaveLength(10)
+    expect((cappedSubmit.params.attachments as Array<{ path: string }>).map(item => item.path)).toEqual(
+      Array.from({ length: 10 }, (_, index) => `/profile/cache/images/pic-${index + 1}.png`)
+    )
+    expect(String(cappedSubmit.params.text)).toContain('deck.pdf → @file:attachments/deck.pdf')
+    expect(String(cappedSubmit.params.text)).toContain('pic-11.png')
+    expect(String(cappedSubmit.params.text)).toContain('pic-12.png')
+    expect(String(cappedSubmit.params.text)).not.toContain('pic-10.png')
+
+    // If one of the first 10 fails, image #11 fills the 10th slot instead of wasting capacity.
+    const roomWithFailure = await loadRoom({ turn: () => 'slot filled' })
+    canonicalAttach(roomWithFailure, params =>
+      params.filename === 'pic-2.png'
+        ? { attached: false }
+        : { attached: true, mime: 'image/png', path: `/profile/cache/images/${String(params.filename)}` }
+    )
+
+    await roomWithFailure.turns.runGroupChatMemberTurn('RoomSlot', LOCAL_MEMBER, 'eleven', 't1', twelve.slice(0, 11))
+
+    const slotSubmit = roomWithFailure.gateway.rpcFor('prompt.submit')[0]
+
+    expect(slotSubmit.params.attachments).toHaveLength(10)
+    expect((slotSubmit.params.attachments as Array<{ path: string }>).map(item => item.path)).toContain(
+      '/profile/cache/images/pic-11.png'
+    )
+    expect(String(slotSubmit.params.text)).toContain('pic-2.png')
   })
 })

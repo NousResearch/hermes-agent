@@ -1,4 +1,5 @@
 import { useStore } from '@nanostores/react'
+import { useContext } from 'react'
 
 import { Button } from '@/components/ui/button'
 import type { DesktopRegistryConnection } from '@/global'
@@ -11,8 +12,10 @@ import {
   type ManagedUpdateState,
   runManagedUpdate
 } from '@/store/managed-updates'
+import { usePortalShell } from '@/store/shell-variant'
 
-import { ListRow, Pill, SectionHeading } from './primitives'
+import { ListRow, Pill, SectionHeading, SettingsBreadcrumbContext } from './primitives'
+import { SettingsCard, SettingsGroup } from './settings-card'
 
 function stateTone(state: ManagedUpdateState | undefined): 'muted' | 'primary' | 'warn' {
   if (!state || state.status === 'idle') {
@@ -39,6 +42,8 @@ function sshTarget(connection: DesktopRegistryConnection): string | null {
  * in-flight state (the engine exposes no streaming progress channel), and the
  * correlated receipt once it lands. */
 export function ManagedUpdatesSection() {
+  const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
+  const redesign = usePortalShell()
   const { t } = useI18n()
   const m = t.settings.managedUpdates
   const registry = useStore($connectionsRegistry)
@@ -91,15 +96,9 @@ export function ManagedUpdatesSection() {
     return parts.join(' · ')
   }
 
-  return (
-    <section className="mt-8">
-      <SectionHeading icon={Download} title={m.title} />
-      <p className="mb-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
-        {m.intro}
-      </p>
-
-      <div className="grid gap-1">
-        {sshConnections.map(connection => {
+  const rows = (
+    <>
+      {sshConnections.map(connection => {
           const state = states[connection.id]
           const updating = state?.status === 'updating'
           const label = statusLabel(state)
@@ -145,7 +144,24 @@ export function ManagedUpdatesSection() {
             />
           )
         })}
-      </div>
+    </>
+  )
+
+  if (redesign) {
+    return (
+      <SettingsGroup description={m.intro} title={m.title}>
+        <SettingsCard>{rows}</SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
+  return (
+    <section className={hasBreadcrumb ? undefined : 'mt-8'}>
+      <SectionHeading icon={Download} page title={m.title} />
+      <p className="mb-1 text-[length:var(--conversation-caption-font-size)] leading-(--conversation-caption-line-height) text-(--ui-text-tertiary)">
+        {m.intro}
+      </p>
+      <div className="grid gap-1">{rows}</div>
     </section>
   )
 }

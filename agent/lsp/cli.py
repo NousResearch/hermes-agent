@@ -5,7 +5,9 @@ Handlers live here (not in ``hermes_cli/main.py``) so the LSP module ships self-
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+from typing import Optional
 
 _STATUS_MARKERS = {"installed": "✓", "missing": "·", "manual-only": "?"}
 
@@ -56,20 +58,51 @@ def run_lsp_command(args: argparse.Namespace) -> int:
         return 130
 
 
+def _all_servers() -> list:
+    """Config-declared servers (``lsp.servers.<id>.extensions``) ahead of the built-in registry."""
+    from agent.lsp.servers import SERVERS, custom_servers
+    from hermes_cli.config import load_config_readonly
+    try:
+        lsp_cfg = load_config_readonly().get("lsp") or {}
+    except Exception:
+        lsp_cfg = {}
+    return [*custom_servers(lsp_cfg.get("servers") if isinstance(lsp_cfg, dict) else None), *SERVERS]
+
+
 def _status_for(server_id: str) -> str:
+    import os
     from agent.lsp.install import detect_status
-    return detect_status(_recipe_pkg_for(server_id))
+    from agent.lsp.servers import SERVERS, ServerContext
+    custom = next((s for s in _all_servers() if s.server_id == server_id and s not in SERVERS), None)
+    if custom is not None:  # no install recipe: installed iff the configured command resolves
+        cwd = os.getcwd()
+        return "installed" if custom.build_spawn(cwd, ServerContext(cwd, install_strategy="manual")) else "manual-only"
+    status = detect_status(_recipe_pkg_for(server_id))
+    # A server with alternative binaries (emmylua_ls for Lua) is installed when any of them resolves.
+    return "installed" if status != "installed" and _resolved_command(server_id) else status
+
+
+def _resolved_command(server_id: str) -> Optional[str]:
+    """The binary a built-in server would start right now, resolving without installing anything."""
+    from agent.lsp.servers import SERVERS, ServerContext
+    srv = next((s for s in SERVERS if s.server_id == server_id), None)
+    if srv is None:
+        return None
+    cwd = os.getcwd()
+    spec = srv.build_spawn(cwd, ServerContext(cwd, install_strategy="manual"))
+    return spec.command[0] if spec is not None and spec.command else None
 
 
 def _cmd_status(emit_json: bool) -> int:
     from agent.lsp import get_service
-    from agent.lsp.servers import SERVERS
+    from agent.lsp.servers import UNTRUSTED_SAFE_SERVERS
+    servers = _all_servers()
     svc = get_service()
     info = svc.get_status() if svc is not None else {"enabled": False}
     if emit_json:
         import json
         registry = [{"server_id": s.server_id, "extensions": list(s.extensions), "description": s.description,
-                     "binary_status": _status_for(s.server_id)} for s in SERVERS]
+                     "binary_status": _status_for(s.server_id)} for s in servers]
         sys.stdout.write(json.dumps({"service": info, "registry": registry}, indent=2) + "\n")
         return 0
 
@@ -87,25 +120,28 @@ def _cmd_status(emit_json: bool) -> int:
             out += [f"    - {b}" for b in broken]
         if disabled := info.get("disabled_servers"):
             out.append(f"  disabled in cfg: {', '.join(disabled)}")
+        if untrusted := info.get("untrusted_skipped"):
+            out.append(f"  untrusted skips: {len(untrusted)} (add the workspace to lsp.trusted_workspaces)")
+            out += [f"    - {sid:20s} root={root}" for sid, root in untrusted]
     # Sidecar gaps the registry table can't show (bash-language-server -> shellcheck).
     if backend_warnings := _backend_warnings():
         out += ["", "Backend warnings", "================"] + [f"  ! {line}" for line in backend_warnings]
     out += ["", "Registered Servers", "=================="]
-    for s in SERVERS:
+    for s in servers:
         status = _status_for(s.server_id)
         ext_summary = ", ".join(list(s.extensions)[:5])
         if len(s.extensions) > 5:
             ext_summary += f", … (+{len(s.extensions) - 5})"
         out.append(f"  {_STATUS_MARKERS.get(status, ' ')} {s.server_id:24s} [{status:11s}] {ext_summary}")
         if s.description:
-            out.append(f"      {s.description}")
+            gate = "" if s.server_id in UNTRUSTED_SAFE_SERVERS else "  [trusted workspaces only]"
+            out.append(f"      {s.description}{gate}")
     sys.stdout.write("\n".join(out) + "\n")
     return 0
 
 
 def _cmd_list(installed_only: bool) -> int:
-    from agent.lsp.servers import SERVERS
-    for s in SERVERS:
+    for s in _all_servers():
         status = _status_for(s.server_id)
         if not (installed_only and status != "installed"):
             sys.stdout.write(f"{s.server_id:24s} [{status:11s}] {','.join(s.extensions)}\n")
@@ -159,7 +195,7 @@ def _cmd_restart() -> int:
 
 def _cmd_which(server_id: str) -> int:
     from agent.lsp.install import INSTALL_RECIPES, _existing_binary
-    resolved = _existing_binary((INSTALL_RECIPES.get(server_id) or {}).get("bin", server_id))
+    resolved = _existing_binary((INSTALL_RECIPES.get(server_id) or {}).get("bin", server_id)) or _resolved_command(server_id)
     if resolved:
         sys.stdout.write(resolved + "\n")
         return 0

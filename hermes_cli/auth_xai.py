@@ -40,9 +40,10 @@ def _token_pair(tokens: Any) -> tuple[str, str]:
     return _clean(tokens.get("access_token")), _clean(tokens.get("refresh_token"))
 
 
-def _xai_oauth_state_from_store(auth_store: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def _xai_oauth_state_from_store(auth_store: dict[str, Any]) -> Optional[dict[str, Any]]:
     """Return usable xAI OAuth state from provider state or credential pool."""
     from hermes_cli.auth import _load_provider_state
+    from agent.credential_pool import STATUS_DEAD  # health: allow PLC0415 -- credential_pool imports hermes_cli.auth at module top
     state = _load_provider_state(auth_store, "xai-oauth")
     if isinstance(state, dict) and all(_token_pair(state.get("tokens"))):
         return state
@@ -52,6 +53,10 @@ def _xai_oauth_state_from_store(auth_store: Dict[str, Any]) -> Optional[Dict[str
     for entry in entries if isinstance(entries, list) else ():
         access_token, refresh_token = _token_pair(entry)
         if not access_token or not refresh_token:
+            continue
+        # Raw-store fallback must not resurrect a grant the pool marked terminally dead;
+        # exhausted and other nonterminal rows keep their existing behavior.
+        if entry.get("last_status") == STATUS_DEAD:
             continue
         merged = dict(state or {})
         merged["tokens"] = {
@@ -66,11 +71,11 @@ def _xai_oauth_state_from_store(auth_store: Dict[str, Any]) -> Optional[Dict[str
     return state if isinstance(state, dict) else None
 
 
-def _xai_oauth_state_has_usable_tokens(state: Optional[Dict[str, Any]]) -> bool:
+def _xai_oauth_state_has_usable_tokens(state: Optional[dict[str, Any]]) -> bool:
     return isinstance(state, dict) and all(_token_pair(state.get("tokens")))
 
 
-def _read_xai_oauth_tokens(*, _lock: bool = True) -> Dict[str, Any]:
+def _read_xai_oauth_tokens(*, _lock: bool = True) -> dict[str, Any]:
     from hermes_cli.auth import _load_global_auth_store
     state = _xai_oauth_state_from_store(_load_auth_store_maybe_locked(_lock))
     if not _xai_oauth_state_has_usable_tokens(state):
@@ -97,7 +102,7 @@ def _read_xai_oauth_tokens(*, _lock: bool = True) -> Dict[str, Any]:
     }
 
 
-def _write_through_xai_oauth_to_global_root(state: Dict[str, Any]) -> None:
+def _write_through_xai_oauth_to_global_root(state: dict[str, Any]) -> None:
     """Best-effort persist of a rotated xAI grant into the global-root auth.json.
 
     xAI rotates refresh_token on every refresh, so a profile that refreshed a root-resolved grant
@@ -125,7 +130,7 @@ def _write_through_xai_oauth_to_global_root(state: Dict[str, Any]) -> None:
 
 
 def _save_xai_oauth_tokens(
-    tokens: Dict[str, Any], *, discovery: Optional[Dict[str, Any]] = None, redirect_uri: str = "",
+    tokens: dict[str, Any], *, discovery: Optional[dict[str, Any]] = None, redirect_uri: str = "",
     last_refresh: Optional[str] = None, auth_mode: str = "oauth_device_code",
     set_active: bool = True,
 ) -> None:
@@ -197,10 +202,24 @@ def _is_xai_origin_host(host: str) -> bool:
     return host == "x.ai" or host.endswith(".x.ai")
 
 
-def _xai_url_problem(url: str) -> tuple[Optional[str], str]:
-    """``(problem, host)`` — problem is ``"scheme"``, ``"host"``, ``"origin"`` or None when *url* is HTTPS on x.ai."""
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
+def _xai_url_problem(url: Any) -> tuple[Optional[str], str]:
+    """``(problem, host)`` — problem is ``"malformed"``, ``"authority"``, ``"scheme"``, ``"host"``,
+    ``"origin"`` or None when *url* is HTTPS on x.ai. Only ``"origin"`` reports a host; every other
+    diagnostic stays URL-free, since a string that fails to parse as a URL can still hold a password."""
+    if not isinstance(url, str):  # auth.json is hand-editable: a cached endpoint can be any JSON value
+        return "malformed", ""
+    try:
+        parsed = urlparse(url)
+        hostname = parsed.hostname
+        _ = parsed.port  # a non-numeric or out-of-range port only raises when read
+    except ValueError:  # e.g. an unclosed IPv6 bracket after ``user:pass@``, or ``https://x.ai:abc``
+        return "malformed", ""
+    # HTTP clients disagree on where a backslash or userinfo ends the authority (Requests sends
+    # ``https://evil\\@api.x.ai`` to ``evil``), so an ambiguous authority is never on-origin. Checked
+    # first so no diagnostic echoes a URL whose userinfo can be a credential.
+    if "\\" in url or "@" in parsed.netloc:
+        return "authority", ""
+    host = (hostname or "").lower()
     if parsed.scheme != "https":
         return "scheme", host
     if not host:
@@ -220,8 +239,13 @@ def _xai_validate_oauth_endpoint(url: str, *, field: str) -> str:
     if problem is None:
         return url
     message = {
-        "scheme": f"xAI OIDC discovery returned a non-HTTPS {field}: {url!r}.",
-        "host": f"xAI OIDC discovery {field} is missing a hostname: {url!r}.",
+        "authority": (
+            f"xAI OIDC discovery {field} has userinfo or a backslash in its authority, so it is "
+            f"not on the xAI origin; re-authenticate with `hermes model` to re-fetch."
+        ),
+        "malformed": f"xAI OIDC discovery {field} is not a valid URL.",
+        "scheme": f"xAI OIDC discovery returned a non-HTTPS {field}.",
+        "host": f"xAI OIDC discovery {field} is missing a hostname.",
         "origin": (
             f"xAI OIDC discovery {field} host {host!r} is not on the xAI origin "
             f"(expected x.ai or a *.x.ai subdomain). Refusing to use a cached "
@@ -232,6 +256,22 @@ def _xai_validate_oauth_endpoint(url: str, *, field: str) -> str:
     raise _xai_err(message, "xai_discovery_invalid")
 
 
+# Only the origin warning names the target, as scheme + host: its authority parsed cleanly with no
+# userinfo, and the path or query can still carry a secret (``?api_key=``).
+_XAI_BASE_URL_REJECTIONS = {
+    "malformed": "Ignoring malformed xAI base_url override; using %(fallback)s instead.",
+    "authority": ("Refusing xAI base_url override with userinfo or a backslash in its authority "
+                  "(the xai-oauth bearer could reach another host); falling back to %(fallback)s."),
+    "scheme": ("Refusing non-HTTPS xAI base_url override (xai-oauth bearer would "
+               "be sent in cleartext); falling back to %(fallback)s."),
+    "host": "Ignoring xAI base_url override with no hostname; using %(fallback)s instead.",
+    "origin": ("Refusing xAI base_url override https://%(host)s — not on the xAI origin "
+               "(expected x.ai or a *.x.ai subdomain). The xai-oauth bearer is only "
+               "valid against xAI's inference API; sending it elsewhere would leak "
+               "the credential. Falling back to %(fallback)s."),
+}
+
+
 def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
     """Pin the OAuth inference base_url to ``*.x.ai``; warn and use *fallback* on rejection.
 
@@ -240,33 +280,14 @@ def _xai_validate_inference_base_url(value: str, *, fallback: str) -> str:
     candidate = (value or "").strip().rstrip("/")
     if not candidate:
         return fallback
-    try:
-        problem, host = _xai_url_problem(candidate)
-    except Exception:
-        logger.warning("Ignoring malformed xAI base_url override %r; using %s instead.", candidate, fallback)
-        return fallback
+    problem, host = _xai_url_problem(candidate)
     if problem is None:
         return candidate
-    if problem == "scheme":
-        logger.warning(
-            "Refusing non-HTTPS xAI base_url override %r (xai-oauth bearer would "
-            "be sent in cleartext); falling back to %s.",
-            candidate, fallback,
-        )
-    elif problem == "host":
-        logger.warning("Ignoring xAI base_url override %r with no hostname; using %s instead.", candidate, fallback)
-    else:
-        logger.warning(
-            "Refusing xAI base_url override %r — host %r is not on the xAI origin "
-            "(expected x.ai or a *.x.ai subdomain). The xai-oauth bearer is only "
-            "valid against xAI's inference API; sending it elsewhere would leak "
-            "the credential. Falling back to %s.",
-            candidate, host, fallback,
-        )
+    logger.warning(_XAI_BASE_URL_REJECTIONS[problem], {"host": host, "fallback": fallback})
     return fallback
 
 
-def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> Dict[str, str]:
+def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> dict[str, str]:
     try:
         response = httpx.get(XAI_OAUTH_DISCOVERY_URL, headers={"Accept": "application/json"}, timeout=timeout_seconds)
     except Exception as exc:
@@ -287,7 +308,32 @@ def _xai_oauth_discovery(timeout_seconds: float = 15.0) -> Dict[str, str]:
     return endpoints
 
 
-def _xai_tokens_from_payload(payload: Dict[str, Any], access_token: str, fallback_refresh: str) -> Dict[str, Any]:
+def _xai_is_retired_token_endpoint(endpoint: str) -> bool:
+    """True for the pre-OIDC ``https://auth.x.ai/oauth/token``; *endpoint* must already parse."""
+    parsed = urlparse(endpoint)
+    return (
+        parsed.scheme == "https" and parsed.netloc.lower() in {"auth.x.ai", "auth.x.ai:443"}
+        and parsed.path in {"/oauth/token", "/oauth/token/"}
+        and not (parsed.params or parsed.query or parsed.fragment)
+    )
+
+
+def _xai_resolve_token_endpoint(token_endpoint: Any, timeout_seconds: float) -> str:
+    """Validated token endpoint; a missing, malformed or retired cached value is re-discovered.
+
+    Older auth.json files cache ``https://auth.x.ai/oauth/token``, which now answers every refresh
+    with a Cloudflare HTML 403; trusting it would strand the login until a manual re-auth. A cached
+    value that isn't a parseable URL string (hand edit, bad port) carries no origin to refuse, so it
+    is replaced the same way instead of crashing the refresh; an off-origin value is still refused.
+    """
+    from hermes_cli.auth import _xai_oauth_discovery
+    endpoint = token_endpoint.strip() if isinstance(token_endpoint, str) else ""
+    if not endpoint or _xai_url_problem(endpoint)[0] == "malformed" or _xai_is_retired_token_endpoint(endpoint):
+        endpoint = _xai_oauth_discovery(timeout_seconds)["token_endpoint"]
+    return _xai_validate_oauth_endpoint(endpoint, field="token_endpoint")
+
+
+def _xai_tokens_from_payload(payload: dict[str, Any], access_token: str, fallback_refresh: str) -> dict[str, Any]:
     """Token block persisted for xAI OAuth; falls back to *fallback_refresh* when none is rotated in."""
     return {
         "access_token": access_token,
@@ -300,17 +346,16 @@ def _xai_tokens_from_payload(payload: Dict[str, Any], access_token: str, fallbac
 def refresh_xai_oauth_pure(
     access_token: str, refresh_token: str, *, token_endpoint: str = "",
     timeout_seconds: float = 20.0,
-) -> Dict[str, Any]:
-    from hermes_cli.auth import _nonempty_str, _utc_now_z, _xai_oauth_discovery
+) -> dict[str, Any]:
+    from hermes_cli.auth import _nonempty_str, _utc_now_z
     del access_token
     if not _nonempty_str(refresh_token):
         raise _xai_err(
             f"xAI OAuth is missing refresh_token. {_RELOGIN}", "xai_auth_missing_refresh_token", relogin=True,
         )
-    endpoint = token_endpoint.strip() or _xai_oauth_discovery(timeout_seconds)["token_endpoint"]
     # Re-validate cached endpoints: an old/hand-edited auth.json may carry a non-xAI token_endpoint
     # that would otherwise receive every future refresh_token.
-    _xai_validate_oauth_endpoint(endpoint, field="token_endpoint")
+    endpoint = _xai_resolve_token_endpoint(token_endpoint, timeout_seconds)
     timeout = httpx.Timeout(max(5.0, float(timeout_seconds)))
     with httpx.Client(timeout=timeout, headers={"Accept": "application/json"}) as client:
         response = client.post(
@@ -352,8 +397,8 @@ def refresh_xai_oauth_pure(
 
 
 def _refresh_xai_oauth_tokens(
-    tokens: Dict[str, Any], *, token_endpoint: str, redirect_uri: str = "", timeout_seconds: float
-) -> Dict[str, Any]:
+    tokens: dict[str, Any], *, token_endpoint: str, redirect_uri: str = "", timeout_seconds: float
+) -> dict[str, Any]:
     # Keep the stored auth_mode (legacy logins may carry ``oauth_pkce``): refresh must not relabel it.
     from hermes_cli.auth import _load_auth_store, _load_provider_state, refresh_xai_oauth_pure
     try:
@@ -417,10 +462,10 @@ def _xai_oauth_inference_base_url() -> str:
 def resolve_xai_oauth_runtime_credentials(
     *, force_refresh: bool = False, refresh_if_expiring: bool = True,
     refresh_skew_seconds: Optional[int] = None,
-) -> Dict[str, Any]:
-    from hermes_cli.auth import _auth_store_lock, _is_terminal_xai_oauth_refresh_error, _refresh_xai_oauth_tokens, _xai_oauth_discovery
+) -> dict[str, Any]:
+    from hermes_cli.auth import _auth_store_lock, _is_terminal_xai_oauth_refresh_error, _refresh_xai_oauth_tokens
 
-    def _should_refresh(data: Dict[str, Any]) -> bool:
+    def _should_refresh(data: dict[str, Any]) -> bool:
         access_token = _clean(data["tokens"].get("access_token"))
         skew = (
             int(refresh_skew_seconds) if refresh_skew_seconds is not None
@@ -439,9 +484,9 @@ def resolve_xai_oauth_runtime_credentials(
             data = _read_xai_oauth_tokens(_lock=False)
             tokens = dict(data["tokens"])
             if _should_refresh(data):
-                token_endpoint = (
-                    _clean(dict(data.get("discovery") or {}).get("token_endpoint"))
-                    or _xai_oauth_discovery(refresh_timeout_seconds)["token_endpoint"]
+                discovery = data.get("discovery")
+                token_endpoint = _xai_resolve_token_endpoint(
+                    discovery.get("token_endpoint") if isinstance(discovery, dict) else None, refresh_timeout_seconds,
                 )
                 try:
                     tokens = _refresh_xai_oauth_tokens(
@@ -501,7 +546,7 @@ def _login_xai_oauth(args, pconfig: ProviderConfig, *, force_new_login: bool = F
     _print_login_success("xai-oauth", config_path, show_auth_state=True)
 
 
-def _xai_oauth_request_device_code(client: httpx.Client, *, scope: str = XAI_OAUTH_SCOPE) -> Dict[str, Any]:
+def _xai_oauth_request_device_code(client: httpx.Client, *, scope: str = XAI_OAUTH_SCOPE) -> dict[str, Any]:
     response = client.post(
         XAI_OAUTH_DEVICE_CODE_URL, headers=_FORM_JSON_HEADERS, data={"client_id": XAI_OAUTH_CLIENT_ID, "scope": scope},
     )
@@ -522,9 +567,9 @@ def _xai_oauth_request_device_code(client: httpx.Client, *, scope: str = XAI_OAU
 def _xai_oauth_poll_device_token(
     client: httpx.Client, *, token_endpoint: str, device_code: str, expires_in: int,
     poll_interval: int,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     from hermes_cli.auth import _poll_device_token_generic
-    def _validate(payload: Dict[str, Any]) -> None:
+    def _validate(payload: dict[str, Any]) -> None:
         for field_name, article in (("access_token", "an"), ("refresh_token", "a")):
             if not payload.get(field_name):
                 raise _xai_err(
@@ -534,7 +579,9 @@ def _xai_oauth_poll_device_token(
 
     def _error(response, error_payload) -> Exception:
         description = error_payload.get("error_description") or error_payload.get("error") or response.text
-        return _xai_err(f"xAI device-code token polling failed: {description}", "xai_device_token_failed")
+        err = _xai_err(f"xAI device-code token polling failed: {description}", "xai_device_token_failed")
+        err.oauth_error_code = str(error_payload.get("error") or "")  # a declined or expired code is a walk-away
+        return err
 
     return _poll_device_token_generic(
         lambda: client.post(
@@ -552,7 +599,7 @@ def _xai_oauth_poll_device_token(
     )
 
 
-def _xai_oauth_device_code_login(*, timeout_seconds: float = 20.0, open_browser: bool = True) -> Dict[str, Any]:
+def _xai_oauth_device_code_login(*, timeout_seconds: float = 20.0, open_browser: bool = True) -> dict[str, Any]:
     from hermes_cli.auth import _can_open_graphical_browser, _is_remote_session, _print_device_code_instructions, _utc_now_z, _xai_oauth_discovery, _xai_oauth_poll_device_token
     discovery = _xai_oauth_discovery(timeout_seconds)
     timeout = httpx.Timeout(max(20.0, timeout_seconds))
@@ -580,3 +627,109 @@ def _xai_oauth_device_code_login(*, timeout_seconds: float = 20.0, open_browser:
         "discovery": discovery, "redirect_uri": "", "base_url": _xai_oauth_inference_base_url(),
         "last_refresh": _utc_now_z(), "source": "oauth-device-code",
     }
+
+
+def _dict_get(obj: Any, key: str) -> Any:
+    return obj.get(key) if isinstance(obj, dict) else None
+
+
+def has_xai_credentials() -> bool:
+    """Cheap probe: True when xAI credentials are *likely* usable.
+
+    Deliberately avoids :func:`resolve_xai_http_credentials` (disk locks, OAuth network
+    refresh) — hot-paint callers and ``WebSearchProvider.is_available()`` must not do network
+    I/O. Checks, fast-to-slow: ``XAI_API_KEY``; ``providers.xai-oauth.tokens.access_token`` in
+    ``auth.json``; any ``credential_pool.xai-oauth`` entry with an ``access_token`` (pool-only
+    multi-account grants never write the providers singleton). Returns False on any exception
+    so a corrupted auth store can't block other availability scans.
+    """
+    from agent.secret_scope import get_secret
+
+    if (get_secret("XAI_API_KEY", "") or "").strip():
+        return True
+    try:
+        from hermes_constants import get_hermes_home
+        auth_path = get_hermes_home() / "auth.json"
+        if not auth_path.exists():
+            return False
+        store = json.loads(auth_path.read_text(encoding="utf-8-sig"))
+        tokens = _dict_get(_dict_get(_dict_get(store, "providers"), "xai-oauth"), "tokens")
+        if str(_dict_get(tokens, "access_token") or "").strip():
+            return True
+        entries = _dict_get(_dict_get(store, "credential_pool"), "xai-oauth")
+        return isinstance(entries, list) and any(
+            isinstance(e, dict) and str(e.get("access_token", "") or "").strip() for e in entries
+        )
+    except Exception:
+        return False
+
+
+def _resolve_explicit_xai_api_key() -> str:
+    """Read ``XAI_API_KEY`` via ``resolve_provider_secret`` (config → profile scope → env/.env → pool).
+
+    Both the preferred-key and the no-OAuth fallback paths go through here so scope policy
+    (incl. failing closed in a multiplexed gateway turn) is never re-implemented per caller.
+    """
+    from tools.tool_backend_helpers import resolve_provider_secret
+    return resolve_provider_secret("XAI_API_KEY", "xai")
+
+
+def _xai_base_url_override() -> str:
+    """``HERMES_XAI_BASE_URL`` then ``XAI_BASE_URL``, stripped; '' when unset."""
+    from hermes_cli.config import get_env_value
+    return str(get_env_value("HERMES_XAI_BASE_URL") or get_env_value("XAI_BASE_URL") or "").strip().rstrip("/")
+
+
+def resolve_xai_http_credentials(
+    *, force_refresh: bool = False, api_key_hint: Optional[str] = None, prefer_api_key: bool = False,
+) -> dict[str, str]:
+    """Resolve bearer credentials for direct xAI HTTP endpoints.
+
+    Default order: Hermes-managed xAI OAuth, then ``XAI_API_KEY`` (via ``get_env_value`` so
+    ``~/.hermes/.env`` keys count). ``prefer_api_key=True`` inverts that for API-metered
+    endpoints where the subscription OAuth bearer authorizes but misbehaves (x_search answers
+    without citations, TTS 403s). Both branches honor ``HERMES_XAI_BASE_URL``/``XAI_BASE_URL``
+    behind the same origin-pinning validation. ``force_refresh=True`` forces an OAuth refresh;
+    pass the rejected bearer as ``api_key_hint`` so a multi-account pool refreshes the issuing
+    entry, not whichever its strategy selects first.
+
+    Prefers Hermes-managed xAI OAuth credentials when available, then falls back to ``XAI_API_KEY`` resolved
+    via ``hermes_cli.config.get_env_value`` so keys stored in ``~/.hermes/.env`` (the standard Hermes
+    location) are honored — not just ones already exported into ``os.environ``. This keeps direct xAI
+    endpoints (images, TTS, STT, etc.) aligned with the main runtime auth model and preserves the regression
+    contract from PR #17140 / #17163.
+    The key is read through :func:`tools.tool_backend_helpers.resolve_provider_secret` so profile secret
+    scoping is identical to the fallback branch, and the base URL honors ``HERMES_XAI_BASE_URL`` /
+    ``XAI_BASE_URL`` behind the same origin-pinning validation as the OAuth branch. See #87045, #88040.
+    """
+    import hermes_cli.auth as auth_mod
+    if prefer_api_key and (explicit_key := str(_resolve_explicit_xai_api_key() or "").strip()):
+        # Origin-pinned so a tampered env override can't exfiltrate the bearer; rejection -> default URL.
+        override = _xai_base_url_override()
+        base_url = auth_mod._xai_validate_inference_base_url(override, fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+        return {"provider": "xai", "api_key": explicit_key, "base_url": base_url}
+
+    try:
+        from agent.credential_pool import load_pool
+        pool = load_pool("xai-oauth")
+        entry = pool.try_refresh_matching(api_key_hint) if force_refresh else pool.select()
+        if force_refresh and entry is None:
+            # A rejected refresh may quarantine the issuing entry; continue with
+            # the next healthy account rather than resurrecting the stale row.
+            entry = pool.select()
+        access_token = getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "")
+        # The stored row URL comes from auth.json: pin it too so a stale or tampered row can't
+        # receive the bearer.
+        fallback_base_url = auth_mod._xai_validate_inference_base_url(
+            str(getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", "") or ""),
+            fallback=auth_mod.DEFAULT_XAI_OAUTH_BASE_URL,
+        )
+        base_url = auth_mod._xai_validate_inference_base_url(_xai_base_url_override(), fallback=fallback_base_url)
+        if str(access_token).strip():
+            return {"provider": "xai-oauth", "api_key": str(access_token).strip(), "base_url": base_url}
+    except Exception:
+        pass
+
+    api_key = _resolve_explicit_xai_api_key()
+    base_url = auth_mod._xai_validate_inference_base_url(_xai_base_url_override(), fallback=DEFAULT_XAI_OAUTH_BASE_URL)
+    return {"provider": "xai", "api_key": api_key, "base_url": base_url}

@@ -17,6 +17,8 @@ import { DIRECTIVE_ACTIONS, type DirectiveAction } from '@/components/assistant-
 import { composerFloatingPill } from '@/components/chat/composer-dock'
 import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
+import { layoutRect, onBrowserZoomSettled } from '@/lib/browser-zoom'
+import { wantsNativeBrowser } from '@/lib/external-link'
 import { cn } from '@/lib/utils'
 
 /** Moving between the chip and the pill crosses a gap where neither is hovered.
@@ -50,7 +52,7 @@ function anchorFor(chip: HTMLElement): Anchor | null {
     return null
   }
 
-  const rect = chip.getBoundingClientRect()
+  const rect = layoutRect(chip)
 
   return { action, chip, left: rect.left, top: rect.top, value }
 }
@@ -114,8 +116,10 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     document.addEventListener('pointerout', onPointerOut)
     window.addEventListener('scroll', reanchor, true)
     window.addEventListener('resize', reanchor)
+    const unsubscribeZoom = onBrowserZoomSettled(reanchor)
 
     return () => {
+      unsubscribeZoom()
       document.removeEventListener('pointerover', onPointerOver)
       document.removeEventListener('pointerout', onPointerOut)
       window.removeEventListener('scroll', reanchor, true)
@@ -139,8 +143,19 @@ export function ComposerDirectiveActions({ editorRef }: { editorRef: RefObject<H
     >
       <button
         className={cn(composerFloatingPill, 'shadow-nous')}
-        onClick={() => {
-          anchor.action.run(anchor.value)
+        // The pill is the composer's stand-in for clicking the link, so it
+        // honours the same convention: ⌘/Ctrl-click escapes to the system
+        // browser instead of the in-app pane.
+        onAuxClick={event => {
+          // Middle-click never fires `click`; it's the other half of the
+          // open-elsewhere convention.
+          if (event.button === 1) {
+            anchor.action.run(anchor.value, { native: true })
+            setAnchor(null)
+          }
+        }}
+        onClick={event => {
+          anchor.action.run(anchor.value, { native: wantsNativeBrowser(event.nativeEvent) })
           setAnchor(null)
         }}
         // Never let the press reach the editor: mousedown inside a

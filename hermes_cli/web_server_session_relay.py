@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import time
@@ -124,6 +125,21 @@ def ticket_subject(identity: dict | None) -> str | None:
     subject = (str(identity["user_id"]) if identity.get("provider") == "local"
                else principal_subject({key: identity.get(key) for key in ("user_id", "provider", "issuer")}))
     return None if subject == host_owner_subject() else subject
+
+
+#: Set around the one dial ``relay`` makes for a client signed in to this dashboard: the ticket minted
+#: inside it tells the gateway so (``gateway.runtime_bootstrap.DASHBOARD_LOGIN``). The keeper's dial
+#: and every other caller of ``dial_gateway`` mint a plain ticket.
+_LOGIN_DIAL: contextvars.ContextVar[bool] = contextvars.ContextVar("session_relay_login_dial", default=False)
+
+
+def signed_in(identity: dict | None) -> bool:
+    """Whether the dashboard admitted this socket on a sign-in (a Web app tab, the mobile app, a remote
+    Desktop): not a native grant (provider ``local``: a terminal client or the local Desktop, which
+    says so itself), not the server's own embedded TUI child, and not a socket with no verified identity."""
+    from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
+    return bool(identity and identity.get("user_id")
+                and identity.get("provider") not in {None, "", "local", INTERNAL_PROVIDER})
 
 
 def _reason_text(text: str) -> str:
@@ -255,6 +271,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     the gateway's ``/api/ws``."""
     from websockets.asyncio.client import connect
 
+    from gateway.runtime_bootstrap import DASHBOARD_LOGIN
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, _session_ticket, gateway_ws_target
     from hermes_cli.gateway_runtime import attachable, gateway_profile_home
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES
@@ -265,7 +282,8 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
                                  local=_local_owner(found))
     try:
         ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
-                                         scope="host", subject=subject)
+                                         scope="host", subject=subject,
+                                         **({"via": DASHBOARD_LOGIN} if _LOGIN_DIAL.get() else {}))
     except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
         raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
     url, protocols = gateway_ws_target(found.endpoint, ticket)
@@ -507,7 +525,12 @@ class SessionRelay:
         try:
             if home is None:
                 raise home_error or GatewayUnavailable("profile_unknown")
-            dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
+            # The dial runs as a task, which copies this context when it is created.
+            login = _LOGIN_DIAL.set(signed_in(identity))
+            try:
+                dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
+            finally:
+                _LOGIN_DIAL.reset(login)
         except GatewayUnavailable as exc:
             if is_launch:
                 self._note(exc.reason, exc.detail)

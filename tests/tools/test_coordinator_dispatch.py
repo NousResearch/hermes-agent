@@ -105,10 +105,18 @@ def test_dispatch_rejects_bad_routes_and_model_shell_args(tmp_path):
         _write_route_config(
             tmp_path, _helper(tmp_path / "helper"), allowed_args=["--ok"]
         )
-        assert json.loads(coordinator_dispatch("missing"))["success"] is False
-        assert json.loads(coordinator_dispatch("../outside"))["success"] is False
+        missing = json.loads(coordinator_dispatch("missing"))
+        assert (missing["outcome"], missing["executed"], missing["success"]) == (
+            "error", False, False
+        )
+        outside = json.loads(coordinator_dispatch("../outside"))
+        assert (outside["outcome"], outside["executed"], outside["success"]) == (
+            "error", False, False
+        )
         result = json.loads(coordinator_dispatch("bigflow", ["--ok", "; touch pwned"]))
-        assert result["success"] is False
+        assert (result["outcome"], result["executed"], result["success"]) == (
+            "error", False, False
+        )
         assert not (tmp_path / "pwned").exists()
     finally:
         reset_hermes_home_override(token)
@@ -122,7 +130,10 @@ def test_dispatch_rejects_malformed_config(tmp_path):
         (tmp_path / "config.yaml").write_text(
             "coordinator_dispatch: {routes: nope}", encoding="utf-8"
         )
-        assert json.loads(coordinator_dispatch("bigflow"))["success"] is False
+        result = json.loads(coordinator_dispatch("bigflow"))
+        assert (result["outcome"], result["executed"], result["success"]) == (
+            "error", False, False
+        )
     finally:
         reset_hermes_home_override(token)
 
@@ -168,7 +179,9 @@ def test_same_route_processes_are_serialized(tmp_path):
     for process in processes:
         process.join(15)
     payloads = [results.get(timeout=2) for _ in processes]
-    assert sorted(item["success"] for item in payloads) == [False, True]
+    assert sorted(
+        (item["outcome"], item["executed"], item["success"]) for item in payloads
+    ) == [("busy", False, False), ("executed", True, True)]
     assert (tmp_path / "slow-helper.log").read_text(encoding="utf-8").splitlines() == [
         "started",
         "finished",
@@ -193,7 +206,9 @@ def test_same_launcher_is_serialized_across_profiles(tmp_path):
     for process in processes:
         process.join(15)
     payloads = [results.get(timeout=2) for _ in processes]
-    assert sorted(item["success"] for item in payloads) == [False, True]
+    assert sorted(
+        (item["outcome"], item["executed"], item["success"]) for item in payloads
+    ) == [("busy", False, False), ("executed", True, True)]
     assert (tmp_path / "shared-helper.log").read_text(encoding="utf-8").splitlines() == [
         "started",
         "finished",
@@ -221,7 +236,9 @@ def test_dispatch_executes_validated_inode_when_path_is_swapped(tmp_path, monkey
     finally:
         reset_hermes_home_override(token)
 
-    assert result["success"] is True
+    assert (result["outcome"], result["executed"], result["success"]) == (
+        "executed", True, True
+    )
     assert result["stdout"] == ""
     assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == [
         "started",
@@ -247,7 +264,9 @@ def test_dispatch_executes_snapshot_when_shebang_is_rewritten_in_place(tmp_path,
     finally:
         reset_hermes_home_override(token)
 
-    assert result["success"] is True
+    assert (result["outcome"], result["executed"], result["success"]) == (
+        "executed", True, True
+    )
     assert result["stdout"] == ""
     assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == ["started", "finished"]
 
@@ -268,7 +287,9 @@ def test_dispatch_preserves_oauth_environment_and_writes_no_auth_state(
     token = set_hermes_home_override(tmp_path)
     try:
         result = json.loads(coordinator_dispatch("bigflow"))
-        assert result["success"] is True
+        assert (result["outcome"], result["executed"], result["success"]) == (
+            "executed", True, True
+        )
         assert result["stdout"] == f"oauth-token|{original_home}"
         assert not (tmp_path / ".env").exists()
     finally:

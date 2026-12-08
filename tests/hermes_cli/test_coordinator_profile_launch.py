@@ -4,6 +4,7 @@ import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 from pathlib import Path
 
 
@@ -15,6 +16,20 @@ def _launch(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
     return subprocess.run(
         [sys.executable, str(_ROOT / "cli.py"), "--list-tools", *args],
+        cwd=_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
+def _launch_profile_action(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
+    return subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "profile", *args],
         cwd=_ROOT,
         env=env,
         text=True,
@@ -98,6 +113,62 @@ def _mark_dispatch_profile(home: Path) -> None:
     from hermes_constants import enable_coordinator_dispatch_profile
 
     assert enable_coordinator_dispatch_profile(home) is True
+
+
+def test_real_profile_entrypoint_accepts_enable_coordinator_dispatch(tmp_path):
+    root = tmp_path / "hermes"
+    home = root / "profiles" / "orchestrator"
+    _write_config(home, ["coordinator_dispatch"])
+
+    result = _launch_profile_action(root, "enable-coordinator-dispatch", "orchestrator")
+
+    assert result.returncode == 0, result.stderr
+    assert "Coordinator dispatch identity enabled: orchestrator" in result.stdout
+    assert (home / ".hermes-coordinator-dispatch").exists()
+
+
+def test_real_profile_entrypoint_marker_is_owner_only_idempotent_and_refuses_invalid(tmp_path):
+    root = tmp_path / "hermes"
+    home = root / "profiles" / "orchestrator"
+    _write_config(home, ["coordinator_dispatch"])
+
+    created = _launch_profile_action(root, "enable-coordinator-dispatch", "orchestrator")
+    marker = home / ".hermes-coordinator-dispatch"
+    repeated = _launch_profile_action(root, "enable-coordinator-dispatch", "orchestrator")
+
+    assert created.returncode == 0, created.stderr
+    assert marker.stat().st_mode & 0o777 == 0o600
+    assert repeated.returncode == 0, repeated.stderr
+    assert "already enabled: orchestrator" in repeated.stdout
+
+    marker.write_text("damaged\n", encoding="utf-8")
+    marker.chmod(0o600)
+    invalid = _launch_profile_action(root, "enable-coordinator-dispatch", "orchestrator")
+
+    assert invalid.returncode != 0
+    assert "refusing to overwrite invalid .hermes-coordinator-dispatch" in invalid.stdout
+
+
+def test_console_profile_parser_accepts_enable_coordinator_dispatch(tmp_path, monkeypatch):
+    root = tmp_path / "hermes"
+    home = root / "profiles" / "orchestrator"
+    _write_config(home, ["coordinator_dispatch"])
+    monkeypatch.setenv("HERMES_HOME", str(root))
+
+    from hermes_cli.console_engine import HermesConsoleEngine
+    from hermes_cli.profile_cmd import cmd_profile
+
+    # The console dynamically imports only the command handler from main.  Supplying that
+    # narrow module surface exercises its real parser/allowlist without booting the CLI launcher.
+    monkeypatch.setitem(sys.modules, "hermes_cli.main", SimpleNamespace(cmd_profile=cmd_profile))
+
+    result = HermesConsoleEngine().execute(
+        "profile enable-coordinator-dispatch orchestrator", confirmed=True
+    )
+
+    assert result.status == "ok", result.output
+    assert "Coordinator dispatch identity enabled: orchestrator" in result.output
+    assert (home / ".hermes-coordinator-dispatch").exists()
 
 
 def test_real_cli_coordinator_profile_excludes_shell_mcp_and_execution_bypasses(

@@ -26,6 +26,10 @@ class _DispatchConfigError(ValueError):
     """The profile does not contain a safe coordinator route configuration."""
 
 
+class _DispatchBusy(_DispatchConfigError):
+    """Another invocation currently owns this route's launcher lock."""
+
+
 def _safe_token(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value or _SHELL_SYNTAX.search(value):
         raise _DispatchConfigError(f"{label} must be a non-empty shell-free string")
@@ -172,12 +176,12 @@ def _route_lock(executable: str) -> Iterator[None]:
             try:
                 msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
             except OSError as exc:
-                raise _DispatchConfigError(
+                raise _DispatchBusy(
                     f"coordinator launcher {canonical!r} is busy"
                 ) from exc
             unlock = lambda: msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
         except BlockingIOError as exc:
-            raise _DispatchConfigError(
+            raise _DispatchBusy(
                 f"coordinator launcher {canonical!r} is busy"
             ) from exc
         try:
@@ -214,6 +218,8 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
             )
         return json.dumps(
             {
+                "outcome": "executed" if result.returncode == 0 else "failed",
+                "executed": True,
                 "success": result.returncode == 0,
                 "route": route,
                 "returncode": result.returncode,
@@ -223,10 +229,19 @@ def coordinator_dispatch(route: str, args: list[str] | None = None) -> str:
         )
     except subprocess.TimeoutExpired:
         return json.dumps(
-            {"success": False, "route": route, "error": "route timed out"}
+            {"outcome": "failed", "executed": True, "success": False,
+             "route": route, "error": "route timed out"}
+        )
+    except _DispatchBusy as exc:
+        return json.dumps(
+            {"outcome": "busy", "executed": False, "success": False,
+             "route": route, "error": str(exc)}
         )
     except (OSError, _DispatchConfigError) as exc:
-        return json.dumps({"success": False, "route": route, "error": str(exc)})
+        return json.dumps(
+            {"outcome": "error", "executed": False, "success": False,
+             "route": route, "error": str(exc)}
+        )
 
 
 COORDINATOR_DISPATCH_SCHEMA = {

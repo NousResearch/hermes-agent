@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional
 
-from hermes_cli._subprocess_compat import noninteractive_git_env
+from hermes_cli._subprocess_compat import _git_argv0_unusable, noninteractive_git_env
 from hermes_cli.git_commit_graph import (
     claim_commit_graph_refresh,
     claim_maintenance_slot,
@@ -374,6 +374,24 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
     return base_ref, base_label
 
 
+def _record_branch_owner(repo_root: str, branch_name: str) -> None:
+    """Record the creating session, and the profile home whose store holds it, on the branch.
+
+    Branch config outlives the tree (usually gone by the time the pruner sees the branch) and
+    ``git branch -D`` drops it with the ref. The home goes with the id because the repo is
+    shared while every profile has its own session store. No session id bound yet records
+    nothing; that branch falls back to the age gate. Best effort: an unrecorded branch is kept.
+    """
+    from gateway.session_context import get_session_env
+
+    session_id = get_session_env("HERMES_SESSION_ID").strip()
+    if not session_id:
+        return
+    for key, value in (("hermes-session", session_id), ("hermes-home", str(get_hermes_home()))):
+        _git_quiet(["config", f"branch.{branch_name}.{key}", value], repo_root,
+                   log="Failed to record the owning session on the branch")
+
+
 def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
                     name: Optional[str] = None, retain_db=None) -> Optional[dict[str, str]]:
     """Create an isolated git worktree -> ``{path, branch, repo_root, base}``, or None on failure.
@@ -418,6 +436,9 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
         return None
     base_ref, base_label = added
     _copy_worktree_includes(repo_root, wt_path)
+    # Bind the branch to this session now: the association has to outlive the tree,
+    # which is gone by the time the pruner comes to reap the branch.
+    _record_branch_owner(repo_root, branch_name)
 
     # Lock so other processes (and `git worktree remove`) see it is in use; fail-soft.
     try:
@@ -796,15 +817,21 @@ def _inside_tree(worktree_path: str):
     return inside
 
 
-# The gateway's own records that it will still act in a session after its last viewer quits:
-# an active /loop, /heartbeat or /goal (its continuation) row (``hermes_cli.loops`` / ``heartbeat`` /
-# ``goals``, keyed by the stored session id, status ``active`` when the field is absent), and a row
-# no viewer close ended: Ink's exit detaches with ``tui_shutdown`` and the owner ends the idle row
-# only once no other viewer holds it (``gateway/session_viewer_close.py``).
-_SERVED_TREE_SQL = (
-    "SELECT 1 FROM sessions s WHERE hermes_inside_tree(s.cwd) AND (s.ended_at IS NULL OR EXISTS ("
-    "SELECT 1 FROM state_meta m WHERE m.key IN ('loop:'||s.id, 'heartbeat:'||s.id, 'goal:'||s.id) "
-    "AND (json_valid(m.value)=0 OR COALESCE(json_extract(m.value,'$.status'),'active')='active'))) LIMIT 1")
+def _retention_store() -> Path:
+    """What a ``-w`` tree's lock names as its sessions' store: the store's file, or the profile home of a store
+    without one (both open as a reader)."""
+    from persistence_assembly import profile_scope, store_location
+    scope = profile_scope(home=get_hermes_home())
+    return store_location(scope) or scope.profile_dir
+
+
+def _retained_store(db_path: str) -> Optional[Path]:
+    """The store a retention record names, when it exists: a store file, or the home of a store without one."""
+    path = Path(db_path)
+    if path.is_dir():
+        from persistence_assembly import profile_scope, store_exists
+        return path if store_exists(profile_scope(home=path)) else None
+    return path if path.is_file() else None
 
 
 def _tree_still_served(db_path: str, worktree_path: str) -> Optional[str]:
@@ -814,25 +841,21 @@ def _tree_still_served(db_path: str, worktree_path: str) -> Optional[str]:
     session inside it (an active loop, heartbeat or goal continuation), another viewer still holding
     such a session (its row was not ended by the quit), or an enabled cron job that runs in the tree
     (``workdir``) or is bound to such a session's local chat. Reads only; unreadable fails SAFE."""
-    import sqlite3
-    from urllib.parse import quote
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
 
-    path = Path(db_path)
-    chats: set = set()
-    if path.is_file():
+    path = _retained_store(db_path)
+    chats: frozenset = frozenset()
+    if path is not None:
         try:
-            conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=2)
-            try:
-                conn.create_function("hermes_inside_tree", 1, _inside_tree(worktree_path), deterministic=True)
-                if conn.execute(_SERVED_TREE_SQL).fetchone():
-                    return "session"
-                chats = {row[0] for row in conn.execute(
-                    "SELECT chat_id FROM sessions WHERE hermes_inside_tree(cwd) AND chat_id IS NOT NULL")}
-            finally:
-                conn.close()
-        except sqlite3.Error as exc:
+            with open_persistence_reader(path, patience_s=2) as store:
+                facts = store.maintenance.tree_served_sessions(worktree_path)
+        except STORE_FAILURES as exc:
             logger.debug("retained worktree serve check failed (%s); keeping tree", exc)
             return "unreadable"
+        if facts.served:
+            return "session"
+        chats = facts.chat_ids
     return "cron" if _cron_bound_to_tree(worktree_path, chats) else None
 
 
@@ -866,28 +889,18 @@ def _retained_tree_is_live(db_path: str, worktree_path: str, *, pending_only: bo
     a row with history or pending gateway work (*pending_only*: pending work alone, the exiting
     ``--tui -w`` launcher's "is the gateway still using it" check). A missing store means the
     profile is gone; unreadable fails SAFE (live)."""
-    import sqlite3
-    from urllib.parse import quote
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
 
-    path = Path(db_path)
-    if not path.is_file():
+    path = _retained_store(db_path)
+    if path is None:
         return False
-    inside = _inside_tree(worktree_path)
     try:
-        conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=2)
-        try:
-            conn.create_function("hermes_inside_tree", 1, inside, deterministic=True)
-            row = conn.execute(
-                "SELECT 1 FROM sessions s WHERE hermes_inside_tree(s.cwd) AND ("
-                + ("" if pending_only else "s.message_count>0 OR ")
-                + "EXISTS (SELECT 1 FROM session_admissions a WHERE a.target_session_id=s.id "
-                "AND a.status!='terminal')) LIMIT 1").fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
+        with open_persistence_reader(path, patience_s=2) as store:
+            return store.maintenance.retained_tree_is_live(worktree_path, pending_only=pending_only)
+    except STORE_FAILURES as exc:
         logger.debug("retained worktree session check failed (%s); keeping tree", exc)
         return True
-    return row is not None
 
 
 def _worktree_lock_reason(repo_root: str, worktree_path: str, timeout: int):
@@ -962,16 +975,33 @@ def prune_tier_hours(name: str, max_age_hours: float) -> float:
     return max_age_hours if name.startswith(_AUTO_TREE_PREFIXES) else max_age_hours * 3
 
 
-def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float) -> list:
+def resumable_pins() -> dict:
+    """``{realpath: reason}`` for trees a resumable subagent still owns (``agent.subagents.resumable``);
+    empty when the records cannot be read (the sweep then behaves as before)."""
+    try:
+        from agent.subagents.resumable import pinned_worktrees
+        return pinned_worktrees()
+    except Exception:
+        logger.debug("resumable subagent pins unreadable", exc_info=True)
+        return {}
+
+
+def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins: Optional[dict] = None) -> list:
     """Phase 1, stat-only age filter -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
 
     Kanban trees (``t_<hex>``) belong to the kanban gc. Hermes-made trees age on *max_age_hours*,
-    deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier.
+    deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
+    resumable subagent pins (*pins*, default ``resumable_pins()``) is never a candidate while the pin lasts.
     """
+    from agent.subagents.resumable import pin_reason
     kanban_re = re.compile(r"^t_[0-9a-f]+$")
+    pins = resumable_pins() if pins is None else pins
     candidates: list = []
     for entry in sorted(worktrees_dir.iterdir()):
         if not entry.is_dir() or kanban_re.match(entry.name):
+            continue
+        if pins and (why := pin_reason(str(entry), pins)):
+            logger.info("Keeping worktree %s: %s", entry.name, why)
             continue
         tier_hours = prune_tier_hours(entry.name, max_age_hours)
         try:
@@ -1085,6 +1115,10 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
         if blocked:
             preserved_stale.append(f"{entry.name} ({blocked[1]})")
             continue
+        from hermes_cli.worktree_sweep import pinned_now
+        if pinned := pinned_now(str(entry)):  # a continue pinned it after the plan was made
+            logger.info("Keeping worktree %s: %s", entry.name, pinned)
+            continue
 
         if lock_state == "dead":
             _git_quiet(["worktree", "unlock", str(entry)], repo_root,
@@ -1143,9 +1177,11 @@ def _reclaim_orphan_install_states() -> None:
 
 
 def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
+    if _git_argv0_unusable(["git"]):
+        return  # macOS's CLT stub: each git below would open Apple's install dialog
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.exists():
-        _prune_orphaned_branches(repo_root)
+        _prune_orphaned_branches(repo_root, max_age_hours=max_age_hours)
         return
 
     # Shallow clones make every aged tree read as unpushed forever; deepen once (fail-soft).
@@ -1162,7 +1198,7 @@ def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
     now = time.time()
     candidates = _prune_candidates(worktrees_dir, max_age_hours, now)
     if not candidates:
-        _prune_orphaned_branches(repo_root)
+        _prune_orphaned_branches(repo_root, max_age_hours=max_age_hours)
         return
 
     verdicts = _classify_prune_candidates(repo_root, candidates)
@@ -1173,7 +1209,7 @@ def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
                        "(run `hermes worktree prune` to review and reclaim): %s",
                        len(preserved_stale), ", ".join(sorted(preserved_stale)))
 
-    _prune_orphaned_branches(repo_root, protect=kept_branches)
+    _prune_orphaned_branches(repo_root, protect=kept_branches, max_age_hours=max_age_hours)
     _warn_worktree_footprint(repo_root)
 
 
@@ -1191,8 +1227,120 @@ def _warn_worktree_footprint(repo_root: str) -> None:
         logger.debug("worktree summary failed", exc_info=True)
 
 
-def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> None:
-    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*."""
+def _branch_owners(repo_root: str) -> dict:
+    """Branch -> ``(session id, profile home)`` as :func:`_record_branch_owner` wrote them; home is
+    ``""`` when not recorded. {} on failure."""
+    try:
+        listing = _git_out(["config", "--get-regexp", r"^branch\..*\.hermes-(session|home)$"], repo_root)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    fields: dict = {}
+    for line in (listing or "").splitlines():
+        key, _, value = line.partition(" ")
+        # ``git config`` lower-cases the variable, never the subsection (the branch name).
+        name, _, var = key[len("branch."):].rpartition(".")
+        fields.setdefault(name, {})[var.lower()] = value.strip()
+    return {name: (f["hermes-session"], f.get("hermes-home", ""))
+            for name, f in fields.items() if name and f.get("hermes-session")}
+
+
+def _owner_archived(owners: dict) -> dict:
+    """Branch -> True when its owner's store archived the session, False while it is live.
+
+    A branch is absent when that is unknown: no row (rows are written on the first turn, after
+    the tree exists) or a store that cannot be read. Each owner is looked up in the store of the
+    profile home recorded with it, so the answer does not depend on which profile runs the pass.
+    """
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
+
+    by_home: dict = {}
+    for branch, (session_id, home) in owners.items():
+        by_home.setdefault(home or str(get_hermes_home()), []).append((branch, session_id))
+    archived: dict = {}
+    for home, rows in by_home.items():
+        try:
+            with open_persistence_reader(Path(home)) as store:
+                for branch, session_id in rows:
+                    record = store.sessions.get(session_id)
+                    if record is not None:
+                        archived[branch] = bool(record.archived)
+        except (*STORE_FAILURES, OSError, ValueError):
+            logger.debug("session store under %s unreadable; keeping its branches", home, exc_info=True)
+    return archived
+
+
+def _branch_tip_dates(repo_root: str) -> dict:
+    """Branch -> age in unix seconds; an absent entry is kept. {} when undatable.
+
+    Age is the branch's newest activity: ``max(tip commit date, last ref update)``. The
+    commit date alone dates the BASE it was cut from, so a lane branched moments ago off
+    a quiet repo's main (or a ``pr-*`` head fetched from an old commit) reads as days old;
+    a branch without a readable reflog is therefore left undatable, not dated by its tip.
+    """
+    try:
+        refs = _git_out(["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)",
+                         "refs/heads"], repo_root)
+        common_dir = _git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo_root)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if not refs or not common_dir:
+        return {}
+    dates: dict = {}
+    for line in refs.split("\n"):
+        name, _, stamp = line.partition("\t")
+        name, stamp = name.strip(), stamp.strip()
+        if not name or not stamp.isdigit():
+            continue
+        try:
+            dates[name] = max(int(stamp), (Path(common_dir) / "logs" / "refs" / "heads" / name).stat().st_mtime)
+        except OSError:
+            continue
+    return dates
+
+
+def _stale_orphans(repo_root: str, orphaned: list, max_age_hours: int) -> list:
+    """The orphans whose time is up: a recorded owner's session is archived, or (no owner
+    recorded at all) the branch's last activity is older than *max_age_hours*. A live or
+    unresolvable owner keeps its branch at any age, and an undatable ownerless one is kept."""
+    owners = _branch_owners(repo_root)
+    archived = _owner_archived({b: owners[b] for b in orphaned if b in owners})
+    ages = _branch_tip_dates(repo_root)
+    cutoff = time.time() - max_age_hours * 3600
+    return [b for b in orphaned
+            if (archived.get(b) is True if b in owners else ages.get(b, float("inf")) <= cutoff)]
+
+
+def _holding_unique_commits(repo_root: str, branches: list) -> set:
+    """The *branches* holding a commit that no remote-tracking ref and no local trunk reaches;
+    ``branch -D`` would leave those commits with nothing pointing at them. A git failure counts
+    the branch in (keep)."""
+    held = set(branches)
+    try:
+        exclusions = ["--remotes"]
+        trunk = _worktree_local_trunk(repo_root)
+        if trunk:
+            exclusions.append(trunk)
+        for branch in branches:
+            # One ``--not``: everything after it is an exclusion.
+            out = _git_out(["rev-list", "--max-count=1", f"refs/heads/{branch}", "--not", *exclusions],
+                           repo_root, timeout=15)
+            if out == "":
+                held.discard(branch)
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("orphan branch reachability check failed; keeping the rest", exc_info=True)
+    return held
+
+
+def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None,
+                             max_age_hours: int = 24) -> None:
+    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*,
+    once :func:`_stale_orphans` says their time is up and :func:`_holding_unique_commits` says
+    deleting them loses no commit.
+
+    A branch is worktree-less before its work is done (the ref exists before its tree, and a tree
+    can be reaped on an earlier pass), so being an orphan alone never deletes it.
+    """
     try:
         listing = _git_out(["branch", "--format=%(refname:short)"], repo_root)
         if listing is None:
@@ -1224,8 +1372,15 @@ def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> N
 
     if not orphaned:
         return
-    for i in range(0, len(orphaned), 50):
-        _git_quiet(["branch", "-D"] + orphaned[i:i + 50], repo_root, timeout=30,
+
+    stale = _stale_orphans(repo_root, orphaned, max_age_hours)
+    kept = _holding_unique_commits(repo_root, stale)
+    if kept:
+        logger.debug("Keeping %d orphaned branch(es) holding commits no remote or trunk has", len(kept))
+    reapable = [b for b in stale if b not in kept]
+    for i in range(0, len(reapable), 50):
+        _git_quiet(["branch", "-D"] + reapable[i:i + 50], repo_root, timeout=30,
                    log="Failed to prune orphaned branches",
                    stdin=subprocess.DEVNULL, env=noninteractive_git_env())
-    logger.debug("Pruned %d orphaned branches", len(orphaned))
+    if reapable:
+        logger.debug("Pruned %d orphaned branch(es)", len(reapable))

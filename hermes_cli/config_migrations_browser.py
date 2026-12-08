@@ -131,7 +131,7 @@ def agent_browser_env_pending() -> bool:
     return bool(move_agent_browser_env(Path(get_hermes_home()), dict(browser))[0])
 
 
-def adopt_agent_browser_env(home, config: dict) -> list[str]:
+def adopt_agent_browser_env(home, config: dict, *, pinned_out: list[str] | None = None) -> list[str]:
     """*config* is about to give *home* its first ``_config_version`` outside a config step, so the v52 step
     will never move this home's AGENT_BROWSER_* settings: move them into *config* now. Once only, because
     every later write carries the stamp. Returns the moves; a pinned profile becomes a startup notice."""
@@ -140,9 +140,15 @@ def adopt_agent_browser_env(home, config: dict) -> list[str]:
     if moved:
         config["browser"] = browser
     if pinned:
-        from hermes_cli.left_core_migration import defer_startup_notice
-        for note in pinned:
-            defer_startup_notice(f"{note[0].upper()}{note[1:]}.")
+        formatted = [f"{note[0].upper()}{note[1:]}." for note in pinned]
+        if pinned_out is not None:
+            pinned_out.extend(formatted)
+        else:
+            from pathlib import Path
+
+            from hermes_cli.left_core_migration import defer_startup_notice
+            for note in formatted:
+                defer_startup_notice(note, home=Path(home))
     return moved
 
 

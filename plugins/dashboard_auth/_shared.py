@@ -13,6 +13,8 @@ import logging
 import math
 import os
 import secrets
+import threading
+import time
 import urllib.parse
 from typing import Any, Callable, Dict, Optional
 
@@ -22,8 +24,12 @@ from hermes_cli.dashboard_auth import (
     DashboardAuthProvider, InvalidCodeError, LoginStart, ProviderError, RefreshExpiredError, Session,
     classify_jwks_lookup_error)
 
+_log = logging.getLogger(__name__)
+
 # JWKS Cache-Control max-age (nous contract C7); self-hosted mirrors it.
 JWKS_CACHE_SECONDS = 300
+# How long a failed JWKS fetch is answered from memory before the next fetch (see make_jwks_client).
+JWKS_FAILURE_BACKOFF_SECONDS = 30
 TOKEN_ENDPOINT_TIMEOUT_SEC = 10.0
 JSON_HEADERS = {"Accept": "application/json"}
 
@@ -54,6 +60,61 @@ def resolve_env_or_cfg(env_name: str, cfg_value: Any) -> str:
     """Env-wins-over-config; an empty env value is treated as unset so a
     provisioned-but-blank secret can't shadow a valid config.yaml entry."""
     return os.environ.get(env_name, "").strip() or str(cfg_value or "").strip()
+
+
+# Process-scoped random fallback signing keys keyed by normalized Hermes home. Held here rather
+# than inside a provider module because ``discover_plugins(force=True)`` evicts and re-executes
+# ``hermes_plugins.<slug>`` on every forced re-discovery, which would wipe module-level globals.
+_PROCESS_FALLBACK_SECRETS: dict[str, bytes] = {}
+_PROCESS_FALLBACK_SECRETS_LOCK = threading.Lock()
+
+
+def process_fallback_secret(home_key: str) -> bytes:
+    """Return this process's random 32-byte fallback signing key for ``home_key``, creating it once."""
+    with _PROCESS_FALLBACK_SECRETS_LOCK:
+        secret = _PROCESS_FALLBACK_SECRETS.get(home_key)
+        if secret is None:
+            secret = _PROCESS_FALLBACK_SECRETS[home_key] = secrets.token_bytes(32)
+        return secret
+
+
+class _UnsavedRevocationStore:
+    """Thread-safe per-home fallback for session revocations whose disk write failed."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, int] = {}
+
+    def snapshot(self, now: int) -> dict[str, int]:
+        with self._lock:
+            self._entries = {sid: exp for sid, exp in self._entries.items() if exp > now}
+            return dict(self._entries)
+
+    def record(self, entries: dict[str, int], now: int) -> None:
+        with self._lock:
+            self._entries = {sid: exp for sid, exp in self._entries.items() if exp > now}
+            for sid, exp in entries.items():
+                if exp > now and exp > self._entries.get(sid, 0):
+                    self._entries[sid] = exp
+
+    def discard_persisted(self, written: dict[str, int]) -> None:
+        with self._lock:
+            for sid, written_exp in written.items():
+                if self._entries.get(sid, 0) <= written_exp:
+                    self._entries.pop(sid, None)
+
+
+_PROCESS_UNSAVED_REVOCATIONS: dict[str, _UnsavedRevocationStore] = {}
+_PROCESS_UNSAVED_REVOCATIONS_LOCK = threading.Lock()
+
+
+def process_unsaved_revocations(home_key: str) -> _UnsavedRevocationStore:
+    """Return this process's unsaved-revocation store for ``home_key``, creating it once."""
+    with _PROCESS_UNSAVED_REVOCATIONS_LOCK:
+        store = _PROCESS_UNSAVED_REVOCATIONS.get(home_key)
+        if store is None:
+            store = _PROCESS_UNSAVED_REVOCATIONS[home_key] = _UnsavedRevocationStore()
+        return store
 
 
 def parse_leeway(raw: Any) -> float:
@@ -212,10 +273,32 @@ def session_from_claims(
 
 def make_jwks_client(jwks_url: str) -> Any:
     """PyJWKClient with explicit Accept/User-Agent (some WAFs block the library default).
-    Imported lazily so plugin discovery stays cheap."""
-    from jwt import PyJWKClient
+    Imported lazily so plugin discovery stays cheap.
 
-    return PyJWKClient(
+    A failed key fetch is not retried for ``JWKS_FAILURE_BACKOFF_SECONDS``: verification fails
+    fast with the same unreachable error (503) meanwhile. The library caches only a successful
+    fetch, so a JWKS behind a blocking firewall was otherwise fetched again on every request
+    (#160843), which keeps the block in place."""
+    from jwt import PyJWKClient
+    from jwt.exceptions import PyJWKClientConnectionError
+
+    class _BackoffJWKClient(PyJWKClient):
+        _retry_at = 0.0
+        _failure = ""
+
+        def fetch_data(self) -> Any:
+            # Called under the client's own lock (``get_signing_key``), so no lock of our own.
+            if time.monotonic() < self._retry_at:
+                raise PyJWKClientConnectionError(
+                    f"{self._failure} (retried at most every {JWKS_FAILURE_BACKOFF_SECONDS}s)")
+            try:
+                return super().fetch_data()
+            except PyJWKClientConnectionError as exc:
+                self._failure = str(exc)
+                self._retry_at = time.monotonic() + JWKS_FAILURE_BACKOFF_SECONDS
+                raise
+
+    return _BackoffJWKClient(
         jwks_url, cache_keys=True, lifespan=JWKS_CACHE_SECONDS,
         headers={"Accept": "application/json", "User-Agent": "HermesAgent/1.0"})
 
@@ -229,49 +312,38 @@ def verify_jwt(
     ``leeway`` is seconds of clock-skew tolerance on the time claims (default
     60 — the previous zero-leeway made any issuer-ahead skew fail login, #47815).
 
-    Unreachable JWKS → ``ProviderError`` (503); a bearer that is not one of our JWTs
-    (opaque peer key, foreign kid) → ``InvalidCodeError`` (None / next provider); folding
-    both into 503 broke peer-key bearers. Expiry and not-yet-valid (``iat``/``nbf`` in
-    the future beyond the leeway — a *token* failure, not a transport failure) raise
-    ``InvalidCodeError`` (verify_session maps it to None); any other claim failure raises
-    ``ProviderError`` with the unverified iss/aud appended so operators can spot config
-    drift.
+    Only an unreachable (or malformed) JWKS is ``ProviderError`` (503). Every other failure (not a JWT,
+    unknown kid, expired, not yet valid, bad signature, wrong aud/iss, missing claim) is
+    ``InvalidCodeError``: the token is not ours (verify_session -> None -> 401 / next
+    provider). Folding "not ours" into 503 produced #94558 (opaque bearers) and #47815
+    (clock skew), and answered a Portal token minted for another client with "unreachable".
+    A wrong aud/iss is logged with the token's and the configured values, because it is also
+    what config drift (wrong client_id / portal URL) looks like.
     """
     import jwt  # lazy — keeps startup fast for the ungated path
 
     try:
         signing_key = jwks_client.get_signing_key_from_jwt(token)
     except Exception as exc:
-        # Unreachable JWKS -> ProviderError (503); a bearer that is not one of our JWTs (opaque peer key,
-        # foreign kid) -> InvalidCodeError (None / next provider). Folding both into 503 produced #94558.
         raise classify_jwks_lookup_error(exc) from exc
     try:
         return jwt.decode(
             token, signing_key.key, algorithms=algorithms, audience=audience, issuer=issuer, leeway=leeway,
             options={"require": ["exp", "iat", "aud", "iss", "sub"]})
-    except jwt.ExpiredSignatureError as exc:
-        raise InvalidCodeError(f"{label} expired: {exc}") from exc
-    except jwt.InvalidSignatureError as exc:
-        # A forged/tampered bearer is "not my token", never an IDP outage: a 503 here would let a
-        # remote caller with garbage credentials look like a provider incident (and keep cookies).
-        raise InvalidCodeError(f"{label} signature invalid: {exc}") from exc
-    except jwt.ImmatureSignatureError as exc:
-        # iat/nbf ahead of now beyond the leeway = clock skew or a bad token — the
-        # provider is *reachable*, so this must NOT surface as ProviderError/503
-        # (which discarded rotated refresh tokens and forced re-login, #47815).
-        raise InvalidCodeError(f"{label} not yet valid: {exc}") from exc
+    except (jwt.InvalidAudienceError, jwt.InvalidIssuerError) as exc:
+        # Raised only after the signature verified, so only a real IdP-signed token gets here:
+        # a foreign client's token, or config drift (wrong client_id / portal URL). Log it, since
+        # the caller only sees a 401. The re-decode is for diagnostics only; values are capped.
+        unverified = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
+        message = (
+            f"{label} verification failed: {exc} [token iss={str(unverified.get('iss'))[:128]!r} "
+            f"aud={str(unverified.get('aud'))[:128]!r}; expected iss={issuer!r} aud={audience!r}]")
+        _log.warning("dashboard-auth: %s", message)
+        raise InvalidCodeError(message) from exc
     except jwt.InvalidTokenError as exc:
-        # Decoding without verification is safe here: verification already failed and
-        # these values are surfaced for diagnostics only, never trusted.
-        details = ""
-        try:
-            unverified = jwt.decode(token, options={"verify_signature": False, "verify_exp": False})
-            details = (
-                f" [token iss={unverified.get('iss')!r} aud={unverified.get('aud')!r}; "
-                f"expected iss={issuer!r} aud={audience!r}]")
-        except Exception:
-            pass
-        raise ProviderError(f"{label} verification failed: {exc}{details}") from exc
+        # Expired, not yet valid, bad signature, wrong alg, malformed payload: not logged, since
+        # the last two need no valid signature and a caller would control the line.
+        raise InvalidCodeError(f"{label} verification failed: {exc}") from exc
 
 
 # ---- Shared provider skeletons ----
@@ -295,7 +367,8 @@ class JwtOAuthProvider(DashboardAuthProvider):
     """Authorization-code + PKCE provider whose session token is a JWT we verify ourselves
     (nous: Portal access token; self-hosted: OIDC ID token). Subclasses set ``_client_id`` and
     implement: ``_jwks_uri() -> str``; ``_claims_for(token) -> claims`` (raises
-    ``InvalidCodeError`` on expiry/foreign token, ``ProviderError`` otherwise);
+    ``InvalidCodeError`` for a token that is not ours, ``ProviderError`` for an outage or a
+    provider-wide contract failure);
     ``_grant(data, *, bad_request_exc, headers=None, previous_refresh_token="") -> Session``;
     ``_refresh_request(refresh_token) -> (form_data, extra_headers)``;
     ``_session(token, refresh_token, claims) -> Session``."""
@@ -319,8 +392,14 @@ class JwtOAuthProvider(DashboardAuthProvider):
         if not refresh_token:
             raise RefreshExpiredError("no refresh token present in session")
         data, headers = self._refresh_request(refresh_token)
-        return self._grant(
-            data, headers=headers, bad_request_exc=RefreshExpiredError, previous_refresh_token=refresh_token)
+        try:
+            return self._grant(
+                data, headers=headers, bad_request_exc=RefreshExpiredError, previous_refresh_token=refresh_token)
+        except InvalidCodeError as exc:
+            # The grant succeeded but the token it minted does not verify here (foreign aud,
+            # unknown kid): this provider rejects the RT, so the refresh scan moves on instead
+            # of raising.
+            raise RefreshExpiredError(str(exc)) from exc
 
     def verify_session(self, *, access_token: str) -> Optional[Session]:
         # None on expiry/invalidity (middleware then tries refresh); a ProviderError

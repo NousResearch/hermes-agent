@@ -46,7 +46,6 @@ def _ensure_slack_mock():
         ("slack_sdk.web.async_client", slack_sdk.web.async_client),
     ]:
         sys.modules.setdefault(name, mod)
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 
 _ensure_slack_mock()

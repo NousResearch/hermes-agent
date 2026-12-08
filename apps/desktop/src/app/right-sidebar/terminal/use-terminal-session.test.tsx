@@ -89,7 +89,10 @@ vi.mock('@xterm/addon-webgl', () => ({
 vi.mock('./links', () => ({ terminalLinkHandler: {}, terminalWebLinksAddon: () => ({}) }))
 vi.mock('./buffer', () => ({ makeTerminalReader: () => () => '', registerTerminalReader: () => () => {} }))
 vi.mock('./terminal-context-menu', () => ({ registerTerminalContextMenu: () => () => {} }))
-vi.mock('./terminal-font', () => ({ prepareTerminalFontFamily: async () => 'monospace' }))
+vi.mock('./terminal-font', () => ({
+  prepareTerminalFontFamily: async () => 'monospace',
+  scaledTerminalFontSize: () => 11
+}))
 vi.mock('./use-terminal-font', () => ({ useTerminalFontController: () => emulator }))
 vi.mock('@/themes/context', () => ({ useTheme: () => ({ renderedMode: 'dark', theme: {}, themeName: 'test' }) }))
 

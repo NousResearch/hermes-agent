@@ -95,10 +95,10 @@ checkpoints:
   max_file_size_mb: 10        # skip any single file larger than this
 
   # Auto-maintenance (on by default): sweep ~/.hermes/checkpoints/ in the
-  # background — the CLI on a helper thread right after launch, the gateway
-  # on its housekeeping tick — and delete project entries whose last_touch is
+  # background on the gateway's housekeeping tick (the CLI never runs it)
+  # and delete project entries whose last_touch is
   # older than retention_days. Runs at most once per min_interval_hours,
-  # tracked via a .last_prune marker. It never blocks the prompt or gateway
+  # tracked via a .last_prune marker. It never blocks gateway
   # startup: the `git gc` that reclaims space can take tens of seconds on a
   # large store. This sweep never deletes "orphan" entries (working directory
   # not found) — a missing workdir is ambiguous (deleted project vs. an
@@ -224,6 +224,31 @@ If the ledger is empty (a store created before this feature, or Hermes hasn't
 written any files in the project yet), `/rollback` falls back to the full
 restore automatically.
 
+## `/undo` lists the files the undone turns changed
+
+`/undo` only rewinds the conversation; it never touches files. When checkpoints
+are on and the undone turns changed files in the project, `/undo` adds one line
+naming them and pointing at `/rollback`:
+
+```
+/undo
+↶ Files changed in the undone turns: app.js, notes.md. Run /rollback to see checkpoints and restore them.
+```
+
+The line names no checkpoint: run `/rollback` to see the list and pick the one
+to restore (by number or hash). The file list is best effort: it compares the
+project with the checkpoint taken around when the undone turns started, and it
+only says what changed, not what a restore will bring back. The line itself
+writes nothing, and with checkpoints off, or when no undone turn took a
+checkpoint, `/undo` prints exactly what it always did. The editor (ACP) and the
+gateway chat client do not run `/rollback`, so they print no line.
+
+A whole-tree `/rollback` also undoes the newest remaining chat turn (step 4
+above), but only when that turn made the checkpoint or came after it. After
+`/undo`, the turns you kept ended before the checkpoint, so they stay. Each
+checkpoint records its exact time; for a checkpoint made by an older version,
+only the second is known, and a kept turn in that same second is kept too.
+
 ## Single-File Restore
 
 Restore just one file from a checkpoint without affecting the rest of the directory:
@@ -298,7 +323,7 @@ to reclaim the space. Legacy archives are also swept by `auto_prune` after `rete
 
 ## Best Practices
 
-- **Enable checkpoints only when you need them** — `hermes chat --checkpoints` or per-profile `enabled: true`.
+- **Enable checkpoints only when you need them** — `hermes chat --checkpoints` or per-agent `enabled: true`.
 - **Use `/rollback diff` before restoring** — preview what will change to pick the right checkpoint.
 - **Use `/rollback` instead of `git reset`** when you want to undo agent-driven changes only.
 - **Check `hermes checkpoints status` occasionally** if you use checkpoints regularly — shows which projects are active and what the store costs you.

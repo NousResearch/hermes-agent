@@ -1,4 +1,4 @@
-import { requestGatewayForAgent } from '@/store/gateway'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -11,11 +11,11 @@ import {
 import {
   $currentCwdExplicit,
   $currentFastMode,
-  $currentModel,
-  $currentProvider,
   $currentReasoningEffort,
   $currentServiceTier,
-  getCurrentModelSource
+  composerScopeForOwner,
+  getComposerModelSelection,
+  getComposerSelectionScope
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -30,21 +30,68 @@ type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => P
  *  Matched on the stable prefix, not `isOutOfSyncRpcParams`: v0.21.3 already
  *  rejects but predates the "out of sync" suffix.
  *  Delete a field once no supported backend predates it. */
-const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier'] as const
+const DROPPABLE_CREATE_FIELDS = ['cwd_explicit', 'service_tier', 'project_id'] as const
 
-function rejectedField(params: Record<string, unknown>, error: unknown): string | undefined {
+export type DroppableCreateField = (typeof DROPPABLE_CREATE_FIELDS)[number]
+
+function rejectedField(params: Record<string, unknown>, error: unknown): DroppableCreateField | undefined {
   const message = error instanceof Error ? error.message : String(error)
 
-  return DROPPABLE_CREATE_FIELDS.find(
-    field => field in params && message.includes(`invalid params for session.create: ${field}:`)
+  // Never drop `project_id` on an `invalid_project` refusal (unknown/archived project on a capable backend).
+  if (/\binvalid_project\b/.test(message)) {
+    return undefined
+  }
+
+  const legacy = DROPPABLE_CREATE_FIELDS.find(
+    field =>
+      field in params &&
+      (message.includes(`invalid params for session.create: ${field}:`) ||
+        (message.includes('invalid_params') &&
+          message.includes(field) &&
+          /unknown create field|extra_forbidden|extra inputs are not permitted/i.test(message)))
   )
+
+  if (legacy) {
+    return legacy
+  }
+
+  const data = (error as { data?: { reason?: unknown; fields?: unknown } } | null)?.data
+
+  if (data?.reason === 'invalid_params' && data.fields) {
+    if (Array.isArray(data.fields)) {
+      for (const entry of data.fields) {
+        const field = (entry as { field?: unknown })?.field
+        const detail = String((entry as { detail?: unknown })?.detail ?? '')
+
+        if (
+          typeof field === 'string' &&
+          field in params &&
+          (DROPPABLE_CREATE_FIELDS as readonly string[]).includes(field) &&
+          /unknown|extra/i.test(detail)
+        ) {
+          return field as DroppableCreateField
+        }
+      }
+    } else if (typeof data.fields === 'object') {
+      const record = data.fields as Record<string, unknown>
+
+      for (const field of DROPPABLE_CREATE_FIELDS) {
+        if (field in params && Object.hasOwn(record, field) && /unknown|extra/i.test(String(record[field] ?? ''))) {
+          return field
+        }
+      }
+    }
+  }
+
+  return undefined
 }
 
 /** `session.create` on the captured owner route (or the window's gateway). */
 export async function createGatewaySession(
   route: AgentProfileRoute | null,
   params: Record<string, unknown>,
-  requestGateway: RequestGateway
+  requestGateway: RequestGateway,
+  options?: { onFieldDropped?: (field: DroppableCreateField) => void }
 ): Promise<SessionCreateResponse> {
   const send = (requestParams: Record<string, unknown>) =>
     route
@@ -59,7 +106,7 @@ export async function createGatewaySession(
         )
       : requestGateway<SessionCreateResponse>('session.create', requestParams)
 
-  // One resend per dropped field: a backend predating both rejects them one at a time.
+  // One resend per dropped field: a backend predating them rejects them one at a time.
   const create = async (requestParams: Record<string, unknown>): Promise<SessionCreateResponse> => {
     try {
       return await send(requestParams)
@@ -70,6 +117,7 @@ export async function createGatewaySession(
         throw error
       }
 
+      options?.onFieldDropped?.(field)
       const { [field]: _dropped, ...compatible } = requestParams
 
       return create(compatible)
@@ -77,6 +125,24 @@ export async function createGatewaySession(
   }
 
   return create(params)
+}
+
+// Snapshot the destination owner's saved composer pick before Send awaits
+// gateway activation (or when a multiplexed profile rides the primary socket).
+function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+  if (!capturedRoute) {
+    return getComposerModelSelection()
+  }
+
+  const targetProfile = normalizeProfileKey(capturedRoute.profile)
+  const targetScope = composerScopeForOwner(capturedRoute.connectionId, targetProfile)
+  const activeScope = getComposerSelectionScope()
+  const activeMatchesTarget =
+    capturedRoute.connectionId === activeGatewayConnectionId() &&
+    targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
+    (activeScope === '' || activeScope === targetScope)
+
+  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
 }
 
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
@@ -98,7 +164,7 @@ export async function desktopSessionCreateParams(
   legacyProfileIntent = false,
   includeComposerSelection = true
 ): Promise<Record<string, unknown>> {
-  // Treat Send as the linearization point for the visible selector state. The
+  // Treat Send as the linearization point for the user's sticky selection. The
   // profile handshake below can yield long enough for background config/model
   // refreshes to finish; reading atoms afterward would silently create the
   // session with a different selection than the one the user submitted.
@@ -106,14 +172,15 @@ export async function desktopSessionCreateParams(
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
-  const isManualSelection = getCurrentModelSource() === 'manual'
+  const picked = composerPickForCreate(capturedRoute)
+  const isManualSelection = picked.source === 'manual'
 
   const selection = {
     effort: $currentReasoningEffort.get().trim(),
     fast: $currentFastMode.get(),
     serviceTier: $currentServiceTier.get().trim(),
-    model: isManualSelection ? $currentModel.get().trim() : '',
-    provider: isManualSelection ? $currentProvider.get().trim() : ''
+    model: isManualSelection ? picked.model.trim() : '',
+    provider: isManualSelection ? picked.provider.trim() : ''
   }
 
   const profile =

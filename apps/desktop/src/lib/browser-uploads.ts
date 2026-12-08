@@ -1,6 +1,8 @@
 import type { HermesApiRequest, HermesSelectPathsOptions, HermesStagedUpload } from '@/global'
+import { translateNow } from '@/i18n'
 import { blobToDataUrl } from '@/lib/base64'
 import { type BrowserBootstrap, browserFetch, endpointUrl } from '@/lib/browser-transport'
+import { notify, readableError } from '@/store/notifications'
 
 const STAGED_UPLOAD_CACHE_LIMIT = 256
 
@@ -73,7 +75,7 @@ function withSrcdocBase(page: string): string {
   return page.slice(0, at) + SRCDOC_BASE + page.slice(at)
 }
 
-function sandboxedHtmlBlob(bytes: Uint8Array, bootstrap: BrowserBootstrap): Blob {
+function sandboxedHtmlBlob(bytes: Uint8Array, assetsBasePath: string): Blob {
   const srcdoc = withSrcdocBase(new TextDecoder('utf-8').decode(bytes))
     .replace(/&/g, '&amp;')
     .replace(/"/g, '&quot;')
@@ -85,8 +87,8 @@ function sandboxedHtmlBlob(bytes: Uint8Array, bootstrap: BrowserBootstrap): Blob
     '<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',
     '<style>html,body,iframe{box-sizing:border-box;width:100%;height:100%;margin:0;border:0}</style>',
     '</head><body>',
-    `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" data-preview-html="${srcdoc}" src="${endpointUrl('/assets/webapp-preview.html', bootstrap.basePath).href}"></iframe>`,
-    `<script src="${endpointUrl('/assets/webapp-preview.js', bootstrap.basePath).href}"></script>`,
+    `<iframe sandbox="allow-scripts" referrerpolicy="no-referrer" data-preview-html="${srcdoc}" src="${endpointUrl('/assets/webapp-preview.html', assetsBasePath).href}"></iframe>`,
+    `<script src="${endpointUrl('/assets/webapp-preview.js', assetsBasePath).href}"></script>`,
     '</body></html>'
   ].join('')
 
@@ -164,47 +166,87 @@ function selectBrowserFiles(
 ): Promise<string[]> {
   if (options?.directories) {return Promise.resolve([])}
 
-  return new Promise<string[]>((resolve, reject) => {
-    const input = document.createElement('input')
-    input.type = 'file'
-    input.multiple = Boolean(options?.multiple)
-    input.style.display = 'none'
+  const { promise, reject, resolve } = Promise.withResolvers<string[]>()
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.multiple = Boolean(options?.multiple)
+  input.style.display = 'none'
 
-    const extensions = (options?.filters || []).flatMap(filter => filter.extensions || [])
+  const extensions = (options?.filters || []).flatMap(filter => filter.extensions || [])
 
-    if (extensions.length) {
-      input.accept = extensions.map(extension => `.${extension.replace(/^\./, '')}`).join(',')
-    }
+  if (extensions.length) {
+    input.accept = extensions.map(extension => `.${extension.replace(/^\./, '')}`).join(',')
+  }
 
-    const finish = () => input.remove()
-    input.addEventListener(
-      'cancel',
-      () => {
-        finish()
-        resolve([])
-      },
-      { once: true }
-    )
-    input.addEventListener(
-      'change',
-      () => {
-        const files = Array.from(input.files || [])
-        finish()
+  const finish = () => input.remove()
+  input.addEventListener(
+    'cancel',
+    () => {
+      finish()
+      resolve([])
+    },
+    { once: true }
+  )
+  input.addEventListener(
+    'change',
+    () => {
+      // Snapshot the FileList before removing the input: detaching it clears
+      // the live list, and staging is asynchronous.
+      const files = Array.from(input.files || [])
+      finish()
 
-        const profile = options?.profile?.trim() || fallbackProfile || null
+      const profile = options?.profile?.trim() || fallbackProfile || null
 
-        void Promise.all(files.map(file => stageBrowserFile(bootstrap, file, profile, onStaged))).then(resolve, reject)
-      },
-      { once: true }
-    )
-    document.body.append(input)
-    input.click()
-  })
+      // A multi-select is one user action, so one refused file (over the
+      // upload cap, a proxy 413, a read error) must not discard its valid
+      // siblings. Stage every file, keep the successes, and name each
+      // failure in its own non-blocking notice. A batch where nothing
+      // staged still rejects, so the caller's single error toast stays.
+      void Promise.allSettled(files.map(file => stageBrowserFile(bootstrap, file, profile, onStaged))).then(results => {
+        const paths: string[] = []
+        const failures: { error: unknown; name: string }[] = []
+
+        results.forEach((result, index) => {
+          if (result.status === 'fulfilled') {
+            paths.push(result.value)
+          } else {
+            failures.push({ error: result.reason, name: files[index]?.name || 'file' })
+          }
+        })
+
+        if (failures.length > 0 && paths.length === 0) {
+          reject(failures[0]!.error)
+
+          return
+        }
+
+        for (const failure of failures) {
+          const reason = readableError(failure.error, '').message || 'upload failed'
+
+          notify({
+            kind: 'error',
+            title: translateNow('desktop.attachFailed'),
+            message: `Could not attach ${failure.name}: ${reason}`
+          })
+        }
+
+        resolve(paths)
+      })
+    },
+    { once: true }
+  )
+  document.body.append(input)
+  input.click()
+
+  return promise
 }
 
 interface BrowserUploadsOptions {
   api: <T>(request: HermesApiRequest) => Promise<T>
   bootstrap: BrowserBootstrap
+  /** The serving gateway's base path. The preview wrapper runs on this origin, so its own scripts
+   *  come from here even when *bootstrap* is a relayed gateway's. */
+  assetsBasePath: string
   currentProfile: () => string | null
   /** Blob URLs handed to the page; the installer revokes them on unload. */
   objectUrls: Set<string>
@@ -216,6 +258,7 @@ interface BrowserUploadsOptions {
 export function createBrowserUploadsBridge({
   api,
   bootstrap,
+  assetsBasePath,
   currentProfile,
   objectUrls,
   previewUrls
@@ -277,7 +320,7 @@ export function createBrowserUploadsBridge({
     const isHtml = extension === '.htm' || extension === '.html'
 
     const blob = isHtml
-      ? sandboxedHtmlBlob(bytes, bootstrap)
+      ? sandboxedHtmlBlob(bytes, assetsBasePath)
       : new Blob([bytes.buffer], { type: 'application/octet-stream' })
 
     const url = URL.createObjectURL(blob)

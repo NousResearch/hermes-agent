@@ -14,6 +14,7 @@ so the update path imports this module and not all of ``worktree_ops``.
 from __future__ import annotations
 
 import atexit
+import importlib
 import logging
 import os
 import subprocess
@@ -30,8 +31,20 @@ from hermes_cli._subprocess_compat import (
     bounded_probe_run,
     kill_process_tree,
     noninteractive_git_env,
-    windows_detach_flags_without_breakaway,
-    windows_detach_popen_kwargs,
+    popen_detached,
+)
+from hermes_cli._startup_fast import project_root_str
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
 )
 
 logger = logging.getLogger(__name__)
@@ -249,7 +262,8 @@ def refresh_in_child(repo_root: str, git_dir: str, log_file: str) -> None:
     side effects a git maintenance child has no business having in a profile mid-update.
     """
     handler = _LogDirOnFailureHandler(log_file, encoding="utf-8", delay=True)
-    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    from hermes_logging import DisplayNameFormatter
+    handler.setFormatter(DisplayNameFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
     logging.getLogger().addHandler(handler)
     try:
         refresh_commit_graph(repo_root, Path(git_dir))
@@ -270,20 +284,15 @@ def spawn_commit_graph_refresh(repo_root: Path) -> bool:
     git_dir = common_git_dir(repo_root)
     if git_dir is None or not (git_dir / "objects").is_dir() or not claim_commit_graph_refresh(git_dir):
         return False
-    code_root = Path(__file__).resolve().parents[1]
+    code_root = Path(project_root_str())
     argv = [sys.executable, "-c", _CHILD, str(code_root), str(repo_root), str(git_dir),
             str(get_hermes_home() / "logs" / "agent.log")]
     kwargs: dict = dict(cwd=str(repo_root), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL, close_fds=True)
     try:
-        try:
-            # detached-spawn: ok — the refresh must neither delay the update nor die with it; slot-locked, bounded
-            subprocess.Popen(argv, **kwargs, **windows_detach_popen_kwargs())
-        except OSError:
-            if not IS_WINDOWS:
-                raise
-            # A job object without BREAKAWAY_OK refuses CREATE_BREAKAWAY_FROM_JOB; retry without it.
-            subprocess.Popen(argv, **kwargs, creationflags=windows_detach_flags_without_breakaway())
+        # detached-spawn: ok — the refresh must neither delay the update nor die with it; slot-locked, bounded
+        proc = popen_detached(argv, **kwargs)
+        reap_in_background(proc)
     except OSError:
         release_maintenance_slot(git_dir, _LOCK)
         raise

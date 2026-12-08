@@ -5,12 +5,12 @@ The operation lives in ``tools/connectors/live.py`` under the turn's session key
 import asyncio
 from functools import partial
 
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 METHODS = ('connection.respond', 'connectors.operation.status', 'connectors.operation.wake', 'connectors.connect')
 
 
-class ConnectorRefusal(RuntimeStoreError):
+class ConnectorRefusal(AuthorityRefusal):
     """A refusal on the legacy connector handlers' wire shape: their code, their human message, their ``ConnectorErrorReason`` as ``data.reason``."""
 
     def __init__(self, code, reason, message):
@@ -71,7 +71,7 @@ async def _handle(connection, method, _ref, params):
     # Capability before existence, as every authority verb: a refused caller learns nothing about the id.
     authorize(connection, ref, params, 'session:read' if method == 'connectors.operation.status' else 'session:control')
     if ref.session_id not in authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     route = authority.sessions[ref.session_id].route
     if method == 'connectors.connect':
         operation = live.current(route, profile_home=authority.profile_id)
@@ -117,7 +117,7 @@ def _retry(authority, ref, operation, request):
         _require_connectors(authority, ref)
         try:
             reason = run.reissue(operation, request.connectors)
-        except RuntimeStoreError:
+        except AuthorityRefusal:
             raise
         except GatewayAuthError as exc:
             raise ConnectorRefusal(*auth_refusal(exc)) from exc
@@ -130,11 +130,11 @@ def _retry(authority, ref, operation, request):
 
 def _require_connectors(authority, ref):
     """The sidecar's ``_session_connector_gate``: connectors on, and ``manage_connections`` in the session's tools."""
-    import model_tools
+    from tools import toolsets
     from tools.connectors import connectors_available
     from tui_gateway import connector_refusals as refusals
     enabled, disabled = _session_toolsets(authority, ref)
-    if 'manage_connections' not in model_tools._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
         raise ConnectorRefusal(*refusals.CONNECTORS_UNAVAILABLE)
 
 
@@ -144,7 +144,7 @@ def _session_toolsets(authority, ref):
         return getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
     from agent.skill_utils import parse_config_string_list
     from gateway.session_policy import policy_for_source
-    from toolsets import session_disabled_toolsets
+    from tools.toolsets import session_disabled_toolsets
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     config = policy.config(authority, secrets=False) if policy is not None else {}
     enabled = list(policy.current_toolsets(config)) if policy is not None else None

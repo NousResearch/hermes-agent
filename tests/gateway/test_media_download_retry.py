@@ -32,7 +32,7 @@ def _make_stream_response(content: bytes = b"\xff\xd8\xff fake media"):
 
     Exposes ``raise_for_status``, an empty ``headers`` mapping (no
     Content-Length), and an ``aiter_bytes`` async iterator yielding the body
-    in one chunk — matching how ``_read_httpx_body_with_limit`` consumes it.
+    in one chunk — matching how ``read_httpx_body_with_limit`` consumes it.
     """
     resp = MagicMock()
     resp.raise_for_status = MagicMock()
@@ -98,12 +98,28 @@ class TestCacheImageFromBytes:
         with pytest.raises(ValueError, match="non-image data"):
             cache_image_from_bytes(b"<!DOCTYPE html><html><title>Slack</title></html>", ".png")
 
+    @pytest.mark.parametrize("brand,ext", [(b"heic", ".heic"), (b"mif1", ".heif"), (b"avif", ".avif")])
+    def test_caches_isobmff_stills(self, tmp_path, monkeypatch, brand, ext):
+        """iPhone photos sent as files are HEIC; image_routing transcodes them for vision."""
+        monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "img")
+        from gateway.platforms.base import cache_image_from_bytes
+        data = b"\x00\x00\x00\x18ftyp" + brand + b"\x00\x00\x00\x00mif1heic" + b"\x00" * 64
+        path = cache_image_from_bytes(data, ext)
+        assert path.endswith(ext)
+
+    def test_rejects_isobmff_video(self, tmp_path, monkeypatch):
+        """An MP4 shares the ftyp container but is not an image."""
+        monkeypatch.setattr("gateway.platforms.base.IMAGE_CACHE_DIR", tmp_path / "img")
+        from gateway.platforms.base import cache_image_from_bytes
+        with pytest.raises(ValueError, match="non-image data"):
+            cache_image_from_bytes(b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isomiso2" + b"\x00" * 64, ".heic")
+
 
 # ---------------------------------------------------------------------------
 # cache_image_from_url (base.py)
 # ---------------------------------------------------------------------------
 
-@patch("tools.url_safety.is_safe_url", return_value=True)
+@patch("utils.url_safety.is_safe_url", return_value=True)
 class TestCacheImageFromUrl:
     """Tests for gateway.platforms.base.cache_image_from_url"""
 
@@ -188,7 +204,7 @@ class TestCacheImageFromUrlConnectGuard:
 # cache_audio_from_url (base.py)
 # ---------------------------------------------------------------------------
 
-@patch("tools.url_safety.is_safe_url", return_value=True)
+@patch("utils.url_safety.is_safe_url", return_value=True)
 class TestCacheAudioFromUrl:
     """Tests for gateway.platforms.base.cache_audio_from_url"""
 
@@ -272,7 +288,7 @@ class TestSSRFRedirectGuard:
             return url == "https://public.example.com/image.png"
 
         async def run():
-            with patch("tools.url_safety.is_safe_url", side_effect=fake_safe), \
+            with patch("utils.url_safety.is_safe_url", side_effect=fake_safe), \
                  patch("httpx.AsyncClient", side_effect=factory):
                 from gateway.platforms.base import cache_image_from_url
                 await cache_image_from_url(
@@ -462,7 +478,7 @@ def _make_aiohttp_resp(status: int, content: bytes = b"file bytes",
     return resp
 
 
-@patch("tools.url_safety.is_safe_url", return_value=True)
+@patch("utils.url_safety.is_safe_url", return_value=True)
 class TestMattermostSendUrlAsFile:
     """Tests for MattermostAdapter._send_url_as_file"""
 

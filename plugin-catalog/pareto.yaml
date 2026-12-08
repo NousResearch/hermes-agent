@@ -1,0 +1,19 @@
+name: pareto
+title: Pareto Inference
+repo: https://github.com/pareto-inference/hermes-pareto-provider
+sha: 5f5860aab4711ded1a0f3ee24b22e5db76c857de
+description: "Pareto Inference as a Hermes model provider (`--provider pareto`): GLM 5.3 Flash, DeepSeek V4.1 Flash, Kimi K3.1 Pro and Amazon Ergo 1.0 over OpenAI-compatible Chat Completions, pay per token, with /reasoning mapped to Pareto's reasoning_effort levels and context windows from models.dev. Disclosure — model provider; registers one provider profile at import and nothing else (no tools, hooks, commands or threads). Hermes sends prompts, tool results and a GET /v1/models catalog request to api.paretoinference.com with PARETO_API_KEY, which Hermes reads; the plugin itself opens no connections, reads or writes no files and adds no telemetry."
+maintainer: pareto-inference
+tier: community
+category: models
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/pareto-inference/hermes-pareto-provider#readme
+version: "1.1.0"
+known_issues:
+  - "Pareto serves streamed requests only. Add api.paretoinference.com to auxiliary.stream_only_base_urls so auxiliary tasks (titles, compression, vision) stream too."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - PARETO_API_KEY

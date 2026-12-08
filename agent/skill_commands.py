@@ -5,6 +5,7 @@ import logging
 import os
 import re
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
@@ -12,6 +13,19 @@ from hermes_constants import display_hermes_home
 from agent.prompt_cache_boundary import register_stable_prefix
 from agent.skill_preprocessing import load_skills_config as _load_skills_config, preprocess_skill_content
 from agent.skill_utils import AMBIGUOUS_SKILL_PREFIX
+from session_rules.turns import (
+    _AUTO_LOAD_HEADER_RE,
+    _AUTO_LOAD_PREFIX,
+    _AUTO_LOAD_SUFFIX_RE,
+    _BUNDLE_MARKER,
+    _SINGLE_SKILL_INSTRUCTION,
+    _SINGLE_SKILL_MARKER,
+    _SKILL_INVOCATION_PREFIX,
+    _SKILL_NAME_RE,
+    _SUPPORTING_FILES_END,
+)
+# Published here before the storage interface (#149567) moved it; the catalog's OpenViking and Honcho pins import it here.
+from session_rules.turns import extract_user_instruction_from_skill_message
 
 logger = logging.getLogger(__name__)
 
@@ -27,12 +41,12 @@ logger = logging.getLogger(__name__)
 # (key, map) pair. Scanning stays outside the lock (#14536, #74574).
 _skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # Keep the last map callers could actually see, even when plugin lifecycle
-# invalidation drops the projection cache before /reload-skills can diff it.
+# invalidation drops the projection cache before /reload skills can diff it.
 _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] = {}
 # The on-disk signature each published map was scanned at (same key). The one gateway serves every
 # local session for its whole lifetime, so a skill installed or removed from another terminal must
-# move this signature and rescan on the next lookup instead of waiting for /reload-skills (CFG-8).
-_skill_commands_sig_by_key: dict[tuple, tuple] = {}
+# move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
+_skill_commands_sig_by_key: dict[tuple, Optional[tuple]] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
 # instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
@@ -40,34 +54,6 @@ _publish_lock = threading.Lock()
 _SKILL_INVALID_CHARS = re.compile(r"[^\w-]")
 _SKILL_MULTI_HYPHEN = re.compile(r"-{2,}")
 
-# Skill-scaffolding markers. A /skill (or /bundle) turn is expanded into a
-# model-facing message embedding the full skill body; memory providers storing
-# the raw user turn would capture the body instead of what the user asked, so
-# ``extract_user_instruction_from_skill_message`` recovers just the instruction.
-# The markers MUST stay byte-identical to the builders (``_build_skill_message``,
-# ``_scaffold_header``).
-_SKILL_INVOCATION_PREFIX = "[IMPORTANT: The user has invoked the "
-_SINGLE_SKILL_MARKER = "The full skill content is loaded below.]"
-_SINGLE_SKILL_INSTRUCTION = "The user has provided the following instruction alongside the skill invocation: "
-_RUNTIME_NOTE = "\n\n[Runtime note:"
-_BUNDLE_MARKER = " skill bundle,"
-_BUNDLE_USER_INSTRUCTION = "\nUser instruction: "
-_BUNDLE_FIRST_SKILL_BLOCK = "\n\n[Loaded as part of the "
-
-# The skill name sits in the first quoted span of the activation note, for both
-# the single-skill and the bundle header ("work" / "/clean /work").
-_SKILL_NAME_RE = re.compile(re.escape(_SKILL_INVOCATION_PREFIX) + r'"([^"]*)"')
-
-# Gateway auto-load scaffold (gateway/run_turn.py ``_hmwa_auto_load_skills``): a channel-bound
-# skill prepended to the user's text on a NEW session. Unlike the invocation scaffolds above it
-# carries no instruction marker — the user's text simply follows the payload blocks — so the
-# describer strips the header + body and renders the typed request (session previews, titles).
-_AUTO_LOAD_PREFIX = '[IMPORTANT: The "'
-_AUTO_LOAD_SUFFIX_RE = re.compile(r'" skill is auto-loaded\. Follow its instructions for this session\.\]')
-# Closing sentence of the skill-directory footer note (see _SKILL_DIR_NOTE in this module):
-# the last thing in every built payload, so it marks where an auto-load payload ends and the
-# next payload or the user's typed text begins.
-_SKILL_DIR_NOTE_END = "then run them with the terminal tool using the absolute path."
 
 # SQL LIKE pattern for listing queries that recognize scaffolding before the row
 # reaches Python (no LIKE wildcards in the prefix, so no ESCAPE clause needed).
@@ -80,6 +66,14 @@ AUTO_LOAD_SCAFFOLD_SQL_LIKE = _AUTO_LOAD_PREFIX + "%"
 # message; ``describe_skill_invocation`` cuts there rather than show the body.
 SKILL_EXCERPT_JOINT = "\x1e"
 
+
+
+def _skills_off() -> bool:
+    """Skills read this host's profile skill files: off for a safe worker and in a hosted scope
+    (where they are not the agent's), so nothing below discovers, reads or renders one."""
+    from agent.safe_worker_policy import safe_worker_enabled
+    from tools.context import host_feature_enabled
+    return safe_worker_enabled() or not host_feature_enabled("skills")
 
 
 def slugify_skill_name(name: str) -> str:
@@ -105,83 +99,6 @@ def append_user_instruction(parts: list, instruction: str) -> str:
     return stable_prefix
 
 
-def extract_user_instruction_from_skill_message(content: Any) -> Optional[str]:
-    """Recover the user's instruction from a slash-skill-expanded turn: the
-    string unchanged when it is NOT scaffolding, the extracted instruction when
-    the scaffolding carried one, or ``None`` for a bare ``/skill`` invocation."""
-    if not isinstance(content, str):
-        return None
-    if not content.startswith(_SKILL_INVOCATION_PREFIX):
-        return content
-    if _BUNDLE_MARKER in content:
-        # Bundles put the instruction before the loaded skills: FIRST marker is the user's.
-        return _cut_after(content, _BUNDLE_USER_INSTRUCTION, _BUNDLE_FIRST_SKILL_BLOCK, content.find)
-    if _SINGLE_SKILL_MARKER in content:
-        # The instruction follows the skill body (which may quote the marker): LAST marker is the user's.
-        return _cut_after(content, _SINGLE_SKILL_INSTRUCTION, _RUNTIME_NOTE, content.rfind)
-    return None
-
-
-def _describe_auto_loaded_skill_turn(content: str) -> Optional[str]:
-    """``[IMPORTANT: The "X" skill is auto-loaded. …]`` + payload(s) + typed text
-    -> the typed text.
-
-    ``_hmwa_auto_load_skills`` builds each payload with ``_build_skill_message``
-    (activation header, body, then the skill-directory footer note) and appends the
-    user's text as the final block. The footer's closing sentence is the reliable
-    payload-end marker: the user's text is what follows the LAST footer. A header
-    quoted inside a body (a skill embedding the scaffold in an example) carries no
-    footer, so it cannot end the payload early. ``/<skill>`` renders when no user
-    text follows, matching the single-skill describer's bare-invocation shape."""
-    if not content.startswith(_AUTO_LOAD_PREFIX):
-        return None
-    name_match = re.match(re.escape(_AUTO_LOAD_PREFIX) + r'([^"]*)"', content)
-    name = name_match.group(1) if name_match else ""
-    # The payload footer ends with this exact sentence (_build_skill_message); the
-    # user's text is the last thing after the FINAL footer in the message.
-    footer_end = content.rfind(_SKILL_DIR_NOTE_END)
-    if footer_end == -1:
-        return f"/{name}" if name else None
-    tail = content[footer_end + len(_SKILL_DIR_NOTE_END):].lstrip()
-    while block_end := next((end for start, end in _TRAILING_BLOCK_ENDS if tail.startswith(start)), None):
-        cut = tail.find(block_end)
-        tail = tail[cut + len(block_end):].lstrip() if cut >= 0 else ""
-    if not tail.strip():
-        return f"/{name}" if name else None
-    return " ".join(tail.split()) or None
-
-
-def describe_skill_invocation(content: Any, separator: str = " — ") -> Optional[str]:
-    """Render a slash-skill-expanded turn the way the user typed it:
-    ``"/work — fix the title leak"``, ``"/work"`` for a bare invocation, or
-    ``None`` when *content* is not scaffolding. ``separator=" "`` gives the
-    literal invocation as typed (chat transcripts).
-
-    A gateway auto-load scaffold (channel-bound skill on a new session) is also
-    scaffolding: the typed request follows the skill payload, so it renders as
-    that request — the header/body never reaches a preview or a title (#48359).
-    """
-    if not isinstance(content, str):
-        return None
-    if content.startswith(_AUTO_LOAD_PREFIX):
-        return _describe_auto_loaded_skill_turn(content)
-    if not content.startswith(_SKILL_INVOCATION_PREFIX):
-        return None
-    match = _SKILL_NAME_RE.match(content)
-    name = (match.group(1) if match else "").strip()
-    # Bundle headers already carry their typed "/a /b" keys; a single skill is a bare name.
-    label = name if name.startswith("/") else f"/{name}"
-    instruction = extract_user_instruction_from_skill_message(content)
-    if instruction and instruction is not content:
-        # An excerpt (head + tail joined by SKILL_EXCERPT_JOINT) can put the
-        # joint inside the span — keep only the side the marker was found on.
-        instruction = " ".join(instruction.split(SKILL_EXCERPT_JOINT)[0].split())
-        if instruction:
-            return f"{label}{separator}{instruction}" if name else instruction
-    return label if name else None
-
-
-_AUTO_LOAD_HEADER_RE = re.compile(re.escape(_AUTO_LOAD_PREFIX) + r'([^"]*)' + _AUTO_LOAD_SUFFIX_RE.pattern)
 _BUNDLE_LOADED_RE = re.compile(r"^Skills loaded: (.+)$", re.MULTILINE)
 
 
@@ -201,14 +118,6 @@ def skills_loaded_by_scaffold(content: Any) -> list[str]:
         return [n.strip() for n in loaded.group(1).split(",") if n.strip()] if loaded else []
     match = _SKILL_NAME_RE.match(content)
     return [match.group(1)] if header.endswith(_SINGLE_SKILL_MARKER) and match and match.group(1) else []
-
-
-def _cut_after(message: str, marker: str, stop_marker: str, find) -> Optional[str]:
-    """Text between *marker* (located with ``find``) and *stop_marker*, stripped; None if absent/empty."""
-    marker_idx = find(marker)
-    if marker_idx < 0:
-        return None
-    return message[marker_idx + len(marker):].split(stop_marker, 1)[0].strip() or None
 
 
 def _resolve_skill_commands_platform() -> Optional[str]:
@@ -252,9 +161,7 @@ def _resolve_skill_commands_project() -> Optional[str]:
 
 def _load_skill_payload(skill_identifier: str, task_id: str | None = None) -> tuple[dict[str, Any], Path | None, str] | None:
     """Load a skill by name/path and return (loaded_payload, skill_dir, display_name)."""
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
+    if _skills_off():
         return None
     raw_identifier = (skill_identifier or "").strip()
     if not raw_identifier:
@@ -331,11 +238,6 @@ _SKILL_DIR_NOTE = (
     "`templates/config.yaml`) against that directory, then run them "
     "with the terminal tool using the absolute path."
 )
-# Closing text of the optional blocks _build_skill_message appends after the directory note; the
-# auto-load describer skips them so they are never read as the user's typed request.
-_SUPPORTING_FILES_END = "/scripts/foo.js`)."
-_TRAILING_BLOCK_ENDS = (("[Skill config (", "\n]"), ("[Skill setup note: ", "]\n\n"),
-                        ("[This skill has supporting files", _SUPPORTING_FILES_END))
 _SETUP_SKIPPED_NOTE = (
     "Required environment setup was skipped. Continue loading the skill "
     "and explain any reduced functionality if it matters."
@@ -469,9 +371,10 @@ def skill_command_collision_note(name: str) -> Optional[str]:
     built-in handlers), and the ``/skills`` listing plus the command palette render the note so
     the skipped skill is explained where the user looks, not only in the log.
     """
-    from hermes_cli.commands import resolve_command
+    from hermes_cli.commands import resolve_command, retired_command
     cmd_name = slugify_skill_name(name)
-    if not cmd_name or resolve_command(cmd_name) is None:
+    # A retired name stays reserved: it answers its rename notice on every surface.
+    if not cmd_name or (resolve_command(cmd_name) is None and retired_command(cmd_name) is None):
         return None
     return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
 
@@ -518,9 +421,7 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
     Builds a local map and publishes once at the end: writing straight into the
     global exposed partial results to overlapping scans, which then logged
     bogus "already claimed" collisions against their own incumbents."""
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
+    if _skills_off():
         return {}
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
     # Build into a local map and publish once, at the end. Writing straight into the global made a scan's
@@ -562,12 +463,12 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
 _MAX_WATCHED_SCOPES = 32
 # Scopes kept resident (LRU). Each distinct (platform, profile, project) keeps a whole command map; a
 # long-lived gateway visiting many repos would otherwise keep one per repo forever. An evicted scope
-# rescans on its next lookup, exactly as after /reload-skills.
+# rescans on its next lookup, exactly as after /reload skills.
 _MAX_CACHED_SCOPES = 2 * _MAX_WATCHED_SCOPES
 
 
 # One recency order for every per-scope table: separate orders let a scope used recently in one table be
-# the oldest in another, so evicting by either dropped a live scope's /reload-skills baseline.
+# the oldest in another, so evicting by either dropped a live scope's /reload skills baseline.
 _scope_recency: dict[tuple, None] = {}
 
 
@@ -584,6 +485,57 @@ def _publish_scope(table: Optional[dict], key: tuple, value: Any = None) -> None
             scoped.pop(stale, None)
 
 
+def _recent_watched_scopes() -> list[tuple[str, Optional[str]]]:
+    """Up to ``_MAX_WATCHED_SCOPES`` unique ``(home, project)`` scopes, preferring most recently
+    used ones from ``_scope_recency`` and sorted for deterministic signature ordering."""
+    with _publish_lock:
+        live = set(_skill_commands_by_key)
+        ordered = [k for k in reversed(_scope_recency) if k in live]
+        if len(ordered) < len(live):
+            seen_keys = set(ordered)
+            ordered.extend(k for k in _skill_commands_by_key if k not in seen_keys)
+    chosen: list[tuple[str, Optional[str]]] = []
+    seen_scopes: set[tuple[str, Optional[str]]] = set()
+    for _platform, home, project in ordered:
+        if not home:
+            continue
+        pair = (home, project)
+        if pair in seen_scopes:
+            continue
+        seen_scopes.add(pair)
+        chosen.append(pair)
+        if len(chosen) >= _MAX_WATCHED_SCOPES:
+            break
+    chosen.sort(key=lambda item: (item[0], "" if item[1] is None else item[1]))
+    return chosen
+
+
+def published_scope_baseline_differs(home: str, project: Optional[str], live: Any) -> bool:
+    """Whether *live* (the watcher's signature for ``(home, project)``) differs from the baseline
+    the scope's command map was published at.
+
+    The change watcher only diffs scopes it already signed on its previous poll; a scope a client
+    fetched (publishing its map) just before a skill landed is new to the watcher, so the published
+    baseline is the only record of what that client saw. False when no baseline exists or any
+    baseline matches. Baselines published under another messaging platform carry that platform's
+    ``platform_disabled`` set, so only their tree and OS components are compared.
+    """
+    ambient = _resolve_skill_commands_platform()
+    with _publish_lock:
+        baselines = [(platform, sig) for (platform, h, p), sig in _skill_commands_sig_by_key.items()
+                     if h == home and p == project and sig is not None]
+    if not baselines:
+        return False
+    for platform, sig in baselines:
+        if platform == ambient:
+            if sig == live:
+                return False
+        elif (isinstance(sig, tuple) and isinstance(live, tuple) and len(sig) == len(live) == 3
+              and sig[0] == live[0] and sig[2] == live[2]):
+            return False
+    return True
+
+
 def published_scopes_signature() -> tuple:
     """Signature of every skill scope a session has resolved commands for, plus the ambient one.
 
@@ -595,19 +547,22 @@ def published_scopes_signature() -> tuple:
     """
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    with _publish_lock:
-        keys = list(_skill_commands_by_key)
-    scopes = sorted({(home, project) for _platform, home, project in keys if home})[:_MAX_WATCHED_SCOPES]
-    rows = [("", None, _skill_dirs_signature())]
-    for home, project in scopes:
-        home_token = set_hermes_home_override(home)
-        # No project: an empty session cwd would fall back to the process cwd; "/" resolves no repo.
-        cwd_token = set_session_cwd(project or os.path.sep)
-        try:
-            rows.append((home, project, _skill_dirs_signature()))
-        finally:
-            reset_session_cwd(cwd_token)
-            reset_hermes_home_override(home_token)
+    from tools.skills_tool import root_signature_memo
+    scopes = _recent_watched_scopes()
+
+    # One memo for the whole pass: scopes of the same profile share that profile's skills root, and
+    # re-walking it per scope cost 27x the walk on a gateway serving many profiles (#146538).
+    with root_signature_memo():
+        rows = [("", None, _skill_dirs_signature())]
+        for home, project in scopes:
+            home_token = set_hermes_home_override(home)
+            # No project: an empty session cwd would fall back to the process cwd; "/" resolves no repo.
+            cwd_token = set_session_cwd(project or os.path.sep)
+            try:
+                rows.append((home, project, _skill_dirs_signature()))
+            finally:
+                reset_session_cwd(cwd_token)
+                reset_hermes_home_override(home_token)
     return tuple(rows)
 
 
@@ -634,9 +589,7 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
 
     See #14536, #88023, #114359, #104849.
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
+    if _skills_off():
         return {}
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
     with _publish_lock:
@@ -646,7 +599,7 @@ def get_skill_commands() -> dict[str, dict[str, Any]]:
             _publish_scope(None, key)
     if cached is not None:
         # A skill installed or removed from another terminal moves the dir signature: rescan, so the
-        # long-lived gateway's palette and dispatch see it without /reload-skills (CFG-8).
+        # long-lived gateway's palette and dispatch see it without /reload skills (CFG-8).
         current = _skill_dirs_signature()
         if current is None or scanned_at is None or current == scanned_at:
             return cached
@@ -757,6 +710,8 @@ def _merge_interactive_skill_commands(
 def get_interactive_skill_commands() -> dict[str, dict[str, Any]]:
     """Filesystem skills plus profile-scoped plugin skills; never use for
     messaging/native command menus (plugin skills are CLI/TUI/desktop only)."""
+    if _skills_off():
+        return {}
     identity = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
     commands = _merge_interactive_skill_commands(get_skill_commands(), get_plugin_skill_commands())
     with _publish_lock:
@@ -784,7 +739,7 @@ def reload_skills() -> dict[str, Any]:
     """Re-scan skill dirs and return a diff of the slash-command map (``added``
     / ``removed`` / ``unchanged`` / ``total`` / ``commands``; descriptions are the
     full frontmatter field). Does NOT invalidate the skills system-prompt cache:
-    skills are called by name, so ``/reload-skills`` costs no cache reset. The
+    skills are called by name, so ``/reload skills`` costs no cache reset. The
     plugin projection is rebuilt too, so a plugin enabled/disabled/installed
     since the last scan shows up without a restart."""
     key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
@@ -964,9 +919,7 @@ def build_preloaded_skills_prompt(
     ``_load_skill_payload``, bypassing ``get_skill_commands()``'s scan-time disabled filter — mirrors the
     bundle-invocation gate (#59156).
     """
-    from agent.safe_worker_policy import safe_worker_enabled
-
-    if safe_worker_enabled():
+    if _skills_off():
         return "", [], list(skill_identifiers)
     loaded_names, missing, _disabled, prompt_parts = _load_skill_blocks(
         [(raw or "").strip() for raw in skill_identifiers],
@@ -1009,6 +962,8 @@ def build_auto_load_prompt(
     that lost the HERMES_HOME ContextVar cannot pin the launch profile's skills into another profile's prompt.
     """
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    if _skills_off():
+        return "", [], []
     home_token = set_hermes_home_override(str(home_override)) if home_override is not None else None
     try:
         auto_skills = resolve_auto_load_skills(user_config)

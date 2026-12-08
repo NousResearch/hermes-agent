@@ -79,7 +79,9 @@ dispatches the underlying tool exactly as if the model had called it
 directly. Pre-tool-call hooks, guardrails, approval prompts, and
 post-tool-call hooks all run against the real tool name — not against
 `tool_call`. The activity feed in the CLI and gateway also unwraps so you
-see the underlying tool, not the bridge.
+see the underlying tool, not the bridge. A deferred tool the model calls by
+its real name is rewritten into a `tool_call` first, so it runs through the
+same checks instead of failing as an unknown tool.
 
 ## When does it activate?
 
@@ -117,6 +119,8 @@ tools:
       - todo_list
       - process_manage
       - cronjob_manage
+      - text_to_speech
+      - manage_connections
       - manage_catalog
 ```
 
@@ -267,7 +271,11 @@ to any progressive-disclosure design, not specific to this implementation:
   only the generic `tool_call.arguments` object. Hermes therefore coerces and
   validates the underlying arguments locally before dispatch; the concrete
   tool or MCP server remains responsible for schemas Hermes cannot safely
-  validate, such as malformed schemas or external references.
+  validate, such as malformed schemas or external references. A built-in
+  tool's own maximums and list-length limits are left to its handler, which
+  cuts or refuses the value as on a direct call; minimums, fixed-length
+  lists, limits that come from the active backend, and every limit of an
+  MCP or plugin tool are still checked locally.
 - **Model-quality dependence.** Tool Search assumes the model can write a
   reasonable search query for the tool it wants. Smaller models do this
   less well; the published Anthropic numbers (49% → 74% on Opus 4 with
@@ -324,7 +332,7 @@ to any progressive-disclosure design, not specific to this implementation:
 
 ## See also
 
-- `tools/tool_search.py` — the implementation
+- `tools/deferral.py` — the implementation
 - `tests/tools/test_tool_search.py` — the regression suite
 - The `openclaw-tool-search-report` PDF in the original implementation
   PR for the research that shaped the design

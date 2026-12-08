@@ -531,15 +531,17 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
     ``fitness`` row is a multiplexed named profile: its child is published in
     ``profiles/fitness/state.db`` before the routing index knows the child id.
     """
-    import hermes_state
     from gateway.slash_commands_session import GatewaySessionCommandsMixin
     from gateway.session import AsyncSessionStore, SessionStore
+    from persistence.conversation.lineage import CompressionChild
+    from persistence.conversation.messages import NewMessage
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
 
     root = tmp_path / "hermes"
     (root / "profiles" / "fitness").mkdir(parents=True)
     (root / "profiles" / "fitness" / "config.yaml").write_text("{}\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(root))
-    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", hermes_state._IMPORT_DEFAULT_DB_PATH)
     store = SessionStore(sessions_dir=root / "sessions", config=GatewayConfig(multiplex_profiles=True))
     parent, child = "parent", "child"
     entry = SessionEntry(
@@ -548,16 +550,16 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
         platform=Platform.DISCORD, chat_type="thread",
     )
     store._entries[entry.session_key] = entry
-    db = store._db_for_key(entry.session_key)
-    db.create_session(parent, "discord")
-    db.append_message(parent, "assistant", "old turn")
-    watermark = db.get_active_message_watermark(parent)
-    db.append_message(parent, "assistant", "concurrent foreign turn")
-    ceiling = db.get_active_message_watermark(parent)
+    db = store._persistence_for_key(entry.session_key)
+    seed_session(db, parent, "discord")
+    seed_messages(db, parent, {"role": "assistant", "content": "old turn"})
+    watermark = db.messages.active_watermark(parent).last_active
+    seed_messages(db, parent, {"role": "assistant", "content": "concurrent foreign turn"})
+    ceiling = db.messages.active_watermark(parent).last_active
     handoff = [{"role": "assistant", "content": "compressed summary"}]
-    db.publish_compression_child(
-        parent_session_id=parent, child_session_id=child, source="discord",
-        messages=handoff, watermark=watermark, watermark_ceiling=ceiling,
+    db.lineage.publish_compression_child(
+        parent, CompressionChild(session_id=child, source="discord"),
+        [NewMessage.from_live(m) for m in handoff], watermark=watermark, watermark_ceiling=ceiling,
         require_compression_lease=False,
     )
 
@@ -574,8 +576,46 @@ def test_rotated_compress_keeps_atomically_published_foreign_tail(tmp_path, monk
         asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
             runner, agent, entry, _make_source(), handoff))
         assert entry.session_id == child
-        assert [m["content"] for m in db.get_messages(child)] == [
+        assert [m["content"] for m in transcript_rows(db, child)] == [
             "compressed summary", "concurrent foreign turn",
         ]
     finally:
         store.close_all_db_handles()
+
+
+def test_compaction_commit_after_a_resume_leaves_the_resumed_route_and_usage(tmp_path, monkeypatch):
+    """A rotating /compress commits after a /resume took its key: the routing index (as reopened from
+    disk) keeps the resumed session and its usage; the child is not adopted and nothing is reset."""
+    from gateway.slash_commands_session import GatewaySessionCommandsMixin
+    from gateway.session import AsyncSessionStore, SessionStore
+    from tests.fixtures.storage_seed import seed_session
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    sessions_dir = tmp_path / "hermes" / "sessions"
+    store = SessionStore(sessions_dir=sessions_dir, config=GatewayConfig())
+    key = "agent:main:telegram:dm:1:17585"
+    db = store._persistence_for_key(key)
+    for sid in ("parent", "newer", "child"):
+        seed_session(db, sid, "telegram")
+    store._entries[key] = SessionEntry(session_key=key, session_id="newer", created_at=datetime.now(),
+                                       updated_at=datetime.now(), platform=Platform.TELEGRAM, chat_type="dm",
+                                       last_prompt_tokens=43_210)  # the route /resume left
+    store._save()
+    compacting = SessionEntry(session_key=key, session_id="parent", created_at=datetime.now(),
+                              updated_at=datetime.now(), platform=Platform.TELEGRAM, chat_type="dm")
+    store.persist_rotated_compression_child = lambda *_a: True
+    runner = SimpleNamespace(async_session_store=AsyncSessionStore(store), _sync_telegram_topic_binding=MagicMock())
+    try:
+        asyncio.run(GatewaySessionCommandsMixin._persist_manual_compression(
+            runner, SimpleNamespace(session_id="child"), compacting, _make_source(), []))
+        runner._sync_telegram_topic_binding.assert_not_called()
+        asyncio.run(runner.async_session_store.update_session(key, last_prompt_tokens=0,
+                                                              expected_session_id="parent"))
+    finally:
+        store.close_all_db_handles()
+    reopened = SessionStore(sessions_dir=sessions_dir, config=GatewayConfig())
+    try:
+        entry = reopened.lookup_by_session_key(key)
+        assert (entry.session_id, entry.last_prompt_tokens) == ("newer", 43_210)
+    finally:
+        reopened.close_all_db_handles()

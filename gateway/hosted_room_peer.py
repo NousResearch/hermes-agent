@@ -48,7 +48,7 @@ _ROOM_GRANT_SECRET_FILE = ".room-link-grant-secret"
 @lru_cache(maxsize=32)
 def _gateway_room_grant_secret_for_home(home_value: str) -> bytes:
     """Load one restart-scoped grant secret for an exact installation root."""
-    from utils import fsync_directory
+    from utils import fsync_directory, publish_new_file
     (home := Path(home_value)).mkdir(parents=True, exist_ok=True)
     path = home / _ROOM_GRANT_SECRET_FILE
     def _read() -> bytes:
@@ -74,6 +74,12 @@ def _gateway_room_grant_secret_for_home(home_value: str) -> bytes:
                 os.link(temporary, path)
             except FileExistsError:
                 material = _read()
+            except (OSError, AttributeError):
+                # No hard links (Termux's Python has no os.link; FAT/exFAT): publish the synced
+                # temp without clobbering a winner, so a reader only ever sees no file or the whole
+                # secret, and a racing first user re-reads the winner.
+                if not publish_new_file(temporary, path):
+                    material = _read()
             else:
                 fsync_directory(home)
         finally:
@@ -94,6 +100,24 @@ def gateway_room_grant_secret(root: Path | str | None = None) -> bytes:
         # retains the installation root and is the authority here.
         root = os.environ.get("HERMES_HOME") or get_hermes_home()
     return _gateway_room_grant_secret_for_home(str(Path(root).expanduser().resolve()))
+
+
+def gateway_room_grant_secret_available(root: Path | str | None = None) -> bool:
+    """Whether this installation has, or can mint, its RoomLink secret, without minting it: a
+    read-only capability probe must never create the file (``gateway_room_grant_secret`` does,
+    when a grant is first issued)."""
+    if root is None:
+        from hermes_constants import get_hermes_home
+        root = os.environ.get("HERMES_HOME") or get_hermes_home()
+    home = Path(root).expanduser().resolve()
+    path = home / _ROOM_GRANT_SECRET_FILE
+    try:
+        return len(path.read_bytes()) == 32
+    except FileNotFoundError:
+        parent = home if home.exists() else next((p for p in home.parents if p.exists()), home)
+        return os.access(parent, os.W_OK | os.X_OK)
+    except OSError:
+        return False
 
 
 def derive_room_grant_secret(api_key: str) -> bytes:
@@ -268,7 +292,7 @@ def catalog_mapping(
         "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode == "direct"],
         "persistent_process": persistent_process, "text": bool(text), "attachments": bool(attachments),
         "execution_policy": checked_policy.as_mapping(),
-        "endpoint": dict(local_room_link_endpoint() if endpoint is None else endpoint)}
+        "endpoint": dict(served_room_link_endpoint(profile) if endpoint is None else endpoint)}
     value["catalog_digest"] = _catalog_digest(value)
     GatewayRoomCatalog.from_mapping(value)
     return value
@@ -287,6 +311,31 @@ def local_room_link_endpoint(value: Any | None = None) -> dict[str, Any]:
     except HostedRoomPeerError:
         return {"available": False, "reason": "invalid_configuration"}
     return {"available": True, "url": url, "transport_security": transport_security}
+
+
+def served_room_link_endpoint(target_profile: str) -> dict[str, Any]:
+    """The endpoint a catalog for the served *target_profile* advertises.
+
+    A named profile that sets its own ``gateway.room_link_url`` advertises it as is. One that
+    inherits the gateway's endpoint (root config or ``HERMES_ROOM_LINK_URL``) advertises that
+    listener's ``/p/<profile>`` mirror, so every lender call runs in that profile's request scope
+    and its grant (``target_profile``) never answers on another profile's route. The root config's
+    listener is inherited only by a multiplexed gateway, whose shared listener serves the mirror: a
+    single-profile ``hermes -p <profile> gateway run`` is its own process, and the root gateway
+    neither serves that profile nor holds its grant secret."""
+    if target_profile == "default":
+        return local_room_link_endpoint()
+    from agent.secret_scope import is_multiplex_active
+    from hermes_cli.profiles import get_profile_dir
+    override = os.getenv("HERMES_ROOM_LINK_URL")
+    if override is None and (own := _room_link_url_from_config(str(get_profile_dir(target_profile)))):
+        return local_room_link_endpoint(own)
+    from hermes_constants import get_default_hermes_root
+    root_listener = _room_link_url_from_config(str(get_default_hermes_root())) if is_multiplex_active() else None
+    inherited = str((override if override is not None else root_listener) or "").strip()
+    if not inherited:
+        return {"available": False, "reason": "not_configured"}
+    return local_room_link_endpoint(f"{inherited.rstrip('/')}/p/{target_profile}")
 
 
 @lru_cache(maxsize=16)
@@ -326,7 +375,7 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
         parsed = urllib.parse.urlsplit(raw)
         hostname = (parsed.hostname or "").rstrip(".").lower()
         # Force urllib to validate a malformed/out-of-range port.
-        parsed.port
+        _ = parsed.port
     except ValueError as exc:
         raise HostedRoomPeerError("target_url is invalid") from exc
     if not hostname or parsed.username is not None or parsed.password is not None:
@@ -484,6 +533,30 @@ def decode_room_grant(secret: bytes, token: str, *, permission: str, now: float 
     if not isinstance(permissions := payload.get("permissions"), list) or permission not in permissions:
         raise HostedRoomGrantError("room grant does not allow this operation")
     return payload
+
+
+def room_grant_hard_expiry(token: str, *, now: float | None = None) -> float:
+    """When a grant and every renewal of it are dead (its status horizon), read without the secret:
+    the home only schedules by it. An unreadable token counts as living the longest horizon."""
+    try:
+        claims = json.loads(_split_token(token)[0].decode("ascii"))
+        return float(claims.get("status_expires_at", claims["expires_at"]))
+    except (ValueError, KeyError, TypeError, AttributeError):  # grant/base64/JSON errors are ValueErrors
+        return clock(now) + MAX_STATUS_GRANT_TTL_SECONDS
+
+
+def room_grant_matches_scope(
+    token: str, *, room_id: str, member_id: str, home_install_id: str,
+    authority_gateway_id: str, authority_epoch: int) -> bool:
+    """Read the scope the member's revoke endpoint acts on, without authenticating the token.
+    A refused registration must never schedule revocation of a different group's grant."""
+    expected = {"room_id": room_id, "member_id": member_id, "home_install_id": home_install_id,
+                "authority_gateway_id": authority_gateway_id, "authority_epoch": authority_epoch}
+    try:
+        claims = json.loads(_split_token(token)[0].decode("ascii"))
+        return all(claims.get(key) == value for key, value in expected.items())
+    except (ValueError, TypeError, AttributeError):
+        return False
 
 
 def room_grant_needs_dispatch_refresh(token: str, *, now: float | None = None, leeway_seconds: float = 5 * 60) -> bool:

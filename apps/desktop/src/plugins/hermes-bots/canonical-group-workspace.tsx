@@ -1,23 +1,29 @@
-import { Button, host, randomUuid } from '@hermes/plugin-sdk'
+import * as sdk from '@hermes/plugin-sdk'
+import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
 import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
 
-import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive } from './canonical-group-activity'
+import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
-import { offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
-import { CanonicalGroupDetails, CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
+import { type GroupMethods, offersGroupMethod, offersGroupSafetyMethod, useGroupMethods } from './canonical-group-capabilities'
+import { CanonicalPendingCard, holdCanonicalRoomLive, publishCanonicalRoomLive, useStickToBottom } from './canonical-group-details'
 import { CanonicalGroupHeader } from './canonical-group-header'
 import { type CanonicalGroupEvent, CanonicalGroupHistory } from './canonical-group-history'
 import { useCanonicalGroupLabels } from './canonical-group-labels'
 import { markRoomLead } from './canonical-group-lead'
-import { forgetCanonicalGroup } from './canonical-group-registry'
-import { CanonicalGroupRoomSettings } from './canonical-group-room-settings'
+import { useCanonicalGroupMemberEditor } from './canonical-group-member-editor'
+import { publishGroupOverview, unpublishGroupOverview } from './canonical-group-overview'
+import { peerRenewalBeforeSend, usePeerRenewal } from './canonical-group-peer-join'
+import { canonicalGroupKey, endCanonicalGroup, registerCanonicalGroup } from './canonical-group-registry'
+import { CanonicalGroupRoomSettingsDialog } from './canonical-group-room-settings'
 import { attemptCanonicalGroupSend, prepareCanonicalGroupSend, readCanonicalGroupSend, replaceCanonicalGroupSend, retireCanonicalGroupSend, withdrawCanonicalGroupSend } from './canonical-group-send'
 import type { PreparedCanonicalGroupSend } from './canonical-group-send'
-import { actCanonicalGroup, canonicalGroupRequest } from './canonical-groups'
+import { actCanonicalGroup, canonicalGroupProfileRoute, canonicalGroupRequest, disbandCanonicalGroup } from './canonical-groups'
 import type { CanonicalGroupBinding, CanonicalPendingAction, CanonicalRoom, CanonicalRoomContext, CanonicalRoomMember } from './canonical-groups'
-import { GroupMentionInput } from './group-chat-parts'
+import { focusComposerEnd, GroupMentionInput } from './group-chat-parts'
 import { RoomBotAvatar } from './group-room-avatar'
+import type { MemberStatus } from './group-room-status'
 import { fill, ROOM_COMPOSER_INPUT_CLASS, RoomComposer, RoomReplyChip } from './group-room-ui'
+import { retainRouteSocket } from './route-lease'
 
 type RoomEvent = CanonicalGroupEvent
 interface Attachment { attachment_id?: string; event_id?: string; kind: string; name: string; mime: string; size?: number }
@@ -33,6 +39,7 @@ interface RoomState {
   room: CanonicalRoom & { authority_epoch?: number; latest_seq?: number }
   context?: CanonicalRoomContext | null
   driver_status?: RoomDriverStatus
+  change_events?: boolean
 }
 
 const sameGroupPayload = (payload: Record<string, unknown>, text: string, attachments: Attachment[], thread?: string) =>
@@ -40,10 +47,24 @@ const sameGroupPayload = (payload: Record<string, unknown>, text: string, attach
   // Preparing mints a thread for a new conversation, so only a reply's thread must match.
   (thread === undefined || payload.thread_id === thread)
 
-/** The durable log only grows: an unchanged length and last seq is the same log, so keep its identity
- *  and the derived history (handoffs, outcomes) is not recomputed on every poll. */
-const sameLog = (current: readonly { seq: number }[], next: readonly { seq: number }[]) =>
-  current.length === next.length && current.at(-1)?.seq === next.at(-1)?.seq
+// A backend that broadcasts groups.changed (groups.state says change_events) moves the view on push; the
+// poll is then only a backstop for a lost signal. Older backends keep the 2 s poll.
+const ROOM_POLL_MS = 2000
+const ROOM_BACKSTOP_MS = 15_000
+
+
+/** One room read: `current` settles when it ends, `next` is the one read queued behind it, `answered` once its
+ *  groups.state reply is in. */
+type RoomRead = { current: Promise<void>; next?: Promise<void>; answered?: boolean }
+
+/** The events of one groups.log page read after `cursor`, or null when the page would leave a hole. The log
+ *  is append-only with one seq per event, so a page applies only from cursor+1 on: an event the view already
+ *  holds is skipped, and a gap is refused, so the view is always a prefix of the room log. */
+export function roomLogPageAfter<T extends { seq: number }>(cursor: number, page: readonly T[]): null | T[] {
+  const fresh = page.filter(event => event.seq > cursor)
+
+  return fresh.every((event, index) => event.seq === cursor + index + 1) ? fresh : null
+}
 
 const canSendNow = (gate: { restored: boolean; busy: boolean; stopping: boolean; uploading: boolean; pending: boolean; draft: string; attachments: number; driver: boolean }) =>
   gate.restored && !gate.busy && !gate.stopping && !gate.uploading && gate.driver && (gate.pending || !!gate.draft.trim() || gate.attachments > 0)
@@ -79,15 +100,128 @@ function confirmSend(result: unknown, eventId: string, unconfirmed: string) {
   }
 }
 
-export function CanonicalGroupWorkspace({ binding, visible = true, onBack }: {
-  binding: CanonicalGroupBinding; visible?: boolean; onBack?: () => void
+const NO_MEMBERS: CanonicalRoomMember[] = []
+const NO_OVERVIEW_OPEN = atom(false)
+const NO_OVERVIEW_KEY = atom<null | string>(null)
+const usePortalShell = 'usePortalShell' in sdk ? sdk.usePortalShell : undefined
+
+function useGroupOverviewBridge({
+  binding,
+  busy,
+  events,
+  methods,
+  openMembers,
+  openSettings,
+  paneId,
+  refreshAfterChange,
+  roomKey,
+  roomWorking,
+  scroller,
+  settingsOpen,
+  state,
+  statuses,
+  visible
+}: {
+  binding: CanonicalGroupBinding
+  busy: boolean
+  events: RoomEvent[]
+  methods: GroupMethods
+  openMembers?: (trigger: HTMLElement) => void
+  openSettings: () => void
+  paneId?: string
+  refreshAfterChange: () => Promise<void>
+  roomKey: string
+  roomWorking: boolean
+  scroller: React.RefObject<HTMLDivElement | null>
+  settingsOpen: boolean
+  state: RoomState | null
+  statuses: Map<string, MemberStatus>
+  visible: boolean
 }) {
-  // Remount on identity changes: old polls and pending confirmations never cross rooms.
-  return <CanonicalRoomView binding={binding} key={JSON.stringify([binding.connectionId, binding.profile, binding.roomId])} onBack={onBack} visible={visible} />
+  const portal = usePortalShell?.() ?? false
+  const hasActiveOverviewKey = Boolean(host.state && 'activeOverviewKey' in host.state && host.state.activeOverviewKey)
+  const activeOverviewKey = useValue(hasActiveOverviewKey ? host.state.activeOverviewKey : NO_OVERVIEW_KEY)
+  const overviewOpen = useValue(host.state && 'overviewOpen' in host.state && host.state.overviewOpen ? host.state.overviewOpen : NO_OVERVIEW_OPEN)
+  const canManageMembers = Boolean(openMembers)
+
+  const reviewAction = (action: CanonicalPendingAction) => {
+    const card = scroller.current?.querySelector<HTMLElement>(
+      `[data-pending-action="${action.kind}"][data-task-id="${action.task_id}"]`
+    )
+
+    card?.scrollIntoView?.({ block: 'center' })
+    card?.focus?.({ preventScroll: true })
+  }
+
+  const actions = useRef({
+    onManageMembers: openMembers,
+    onOpenSettings: openSettings,
+    onReviewAction: reviewAction,
+    onSaved: refreshAfterChange
+  })
+  actions.current = {
+    onManageMembers: openMembers,
+    onOpenSettings: openSettings,
+    onReviewAction: reviewAction,
+    onSaved: refreshAfterChange
+  }
+
+  useEffect(() => {
+    if (!visible || !state?.room) {
+      unpublishGroupOverview(roomKey)
+
+      return
+    }
+
+    publishGroupOverview({
+      binding,
+      busy,
+      context: state.context,
+      driver: state.driver_status,
+      events,
+      key: roomKey,
+      methods,
+      onManageMembers: canManageMembers ? trigger => actions.current.onManageMembers?.(trigger) : undefined,
+      onOpenSettings: state.context != null ? () => actions.current.onOpenSettings() : undefined,
+      onReviewAction: action => actions.current.onReviewAction(action),
+      onSaved: () => actions.current.onSaved(),
+      paneId,
+      room: { ...state.room, members: markRoomLead(state.room.members, state.context) },
+      statuses,
+      working: roomWorking
+    })
+  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible])
+
+  useEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
+
+  const detailsOpen = portal ? (hasActiveOverviewKey ? activeOverviewKey === roomKey : overviewOpen) : settingsOpen
+
+  const toggleOverview = () => {
+    if (!portal) {
+      if (state?.context != null) {
+        openSettings()
+      }
+
+      return
+    }
+
+    if (typeof host.toggleOverviewPane === 'function') {
+      host.toggleOverviewPane(paneId)
+    }
+  }
+
+  return { detailsOpen, toggleOverview }
 }
 
-function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
-  binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void
+export function CanonicalGroupWorkspace({ binding, visible = true, onBack, onReplaced, paneId }: {
+  binding: CanonicalGroupBinding; visible?: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
+}) {
+  // Remount on identity changes: old polls and pending confirmations never cross rooms.
+  return <CanonicalRoomView binding={binding} key={JSON.stringify([binding.connectionId, binding.profile, binding.roomId])} onBack={onBack} onReplaced={onReplaced} paneId={paneId} visible={visible} />
+}
+
+function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplaced, paneId }: {
+  binding: CanonicalGroupBinding; visible: boolean; onBack?: () => void; onReplaced?: (key: string) => void; paneId?: string
 }) {
   const [binding] = useState(() => ({ ...initialBinding }))
   const labels = useCanonicalGroupLabels()
@@ -114,7 +248,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
   const stopPending = useRef(false)
   // One cancellation intent survives uncertain replies until new work starts or Stop is confirmed.
   const stopIntent = useRef<string | null>(null)
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState<'' | 'stopped'>('')
   const [sendHint, setSendHint] = useState('')
   const revision = useRef(0)
   // This window's typed draft while it sends the room's one pending intent another window prepared.
@@ -122,7 +256,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
   const [reply, setReply] = useState<RoomReply | null>(null)
   // A handed-back journal entry keeps its thread even without a visible reply chip.
   const draftThread = useRef<string | undefined>(undefined)
-  const [detailsOpen, setDetailsOpen] = useState(false)
+  const composerInput = useRef<HTMLTextAreaElement>(null)
+  const [settingsOpen, setSettingsOpen] = useState(false)
   const scroller = useStickToBottom()
   // An intent handed back for editing (nothing of it admitted): the next Send replaces it.
   const editing = useRef<string | null>(null)
@@ -130,10 +265,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
   const delivered = useRef<string | null>(null)
   // The Send in progress, which a Stop pressed now must cover; `settled` says whether it may have posted.
   const sending = useRef<SendRun | null>(null)
-  // The log is append-only within one authority epoch: each poll reads only what is new.
-  const seen = useRef<{ epoch?: number; seq: number }>({ seq: 0 })
 
-  // eslint-disable-next-line no-restricted-syntax -- mounted lifetime, not a reactive store mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- mounted lifetime, not a reactive store mirror
   useEffect(() => {
     alive.current = true
 
@@ -142,7 +275,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
 
   // Send stays locked until the journal is read: a pending intent must never be sent twice. A
   // failed read only reads again; it never writes, so a journal that recovers keeps its intent.
-  // eslint-disable-next-line no-restricted-syntax -- journal hydration, not a reactive store mirror
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- journal hydration, not a reactive store mirror
   useEffect(() => {
     let cancelled = false
     setJournalError('')
@@ -168,58 +301,213 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
     return () => { cancelled = true }
   }, [binding, journalAttempt])
 
-  const refresh = async () => {
-    const version = ++revision.current
-    const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
-    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
-    // A new authority epoch (or a log behind what was read) starts the log again.
-    const fresh = epoch !== seen.current.epoch || (typeof latest === 'number' && latest < seen.current.seq)
-    const since = fresh ? 0 : seen.current.seq
-    const log: RoomEvent[] = []
-    let cursor = since
+  const readFailure = (error: unknown) => {
+    const message = error instanceof Error ? error.message : String(error)
 
-    for (;;) {
-      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean; next_seq?: number }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
-      log.push(...page.events)
+    return /timed out|timeout/i.test(message) ? labels.readTimedOut :
+      [labels.readTimedOut, labels.invalidLogCursor].includes(message) ? message : labels.groupsUnreachable
+  }
 
-      if (!page.has_more) {break}
-      const next = page.events.at(-1)?.seq
+  // The applied log and its authority epoch, read only after its last seq (the cursor): a refresh asks for what
+  // is new, not the whole room.
+  const applied = useRef<{ epoch?: number; log: RoomEvent[] }>({ log: [] })
+  const changeEvents = useRef(false)
 
-      if (!next || next <= cursor) {throw new Error(labels.invalidLogCursor)}
-      cursor = next
+  // One room read at a time for every caller (poll, push, a mutation's settle, Refresh, settings saved). A call
+  // during a read queues ONE read after it (shared by every caller that lands meanwhile) and resolves when that
+  // read ends, so a caller never waits for a busy room to fall quiet and no two reads overlap. A mutation's
+  // settle drops the read in flight (refreshAfterChange).
+  // `answered`: its groups.state reply is in, so a reconnect from here on may have lost pushes it did not see.
+  const reading = useRef<RoomRead | null>(null)
+  // The shown view's poll timer: every read clears it when it starts and re-arms it when it ends.
+  const pollTimer = useRef<{ started: () => void; ended: (failed: boolean) => void } | null>(null)
+
+  const refresh = (): Promise<void> => {
+    const flight = reading.current
+
+    if (flight) {
+      flight.next ??= flight.current.catch(() => undefined).then(() => alive.current ? refresh() : undefined)
+
+      return flight.next
     }
 
-    if (alive.current && version === revision.current) {
-      seen.current = { epoch, seq: log.at(-1)?.seq ?? cursor }
-      setState(snapshot)
-      setEvents(current => {
-        const next = fresh ? log : [...current, ...log.filter(event => event.seq > since)]
+    // Published before its first request goes out, so an event that request causes (its own dial's
+    // gateway.ready) already sees it in flight; `current` settles as the read does.
+    let settle!: (outcome: Promise<void>) => void
+    const read: RoomRead = { current: new Promise<void>(resolve => { settle = resolve }) }
+    reading.current = read
+    pollTimer.current?.started()
+    settle(readRoom(read).then(
+      () => { pollTimer.current?.ended(false) },
+      error => {
+        pollTimer.current?.ended(true)
 
-        return !fresh && sameLog(current, next) ? current : next
-      })
+        throw new Error(readFailure(error))
+      }
+    ).finally(() => { if (reading.current === read) {reading.current = null} }))
+
+    return read.current
+  }
+
+  // After a mutation: a read in flight started before it, so its answer is dropped and one more read follows.
+  const refreshAfterChange = () => {
+    revision.current++
+
+    return refresh()
+  }
+
+  // The log pages after `cursor`, each validated to start right after the last: collected, then joined onto
+  // the applied prefix once instead of recopied per page.
+  const readLogAfter = async (cursor: number) => {
+    const pages: RoomEvent[][] = []
+
+    for (;;) {
+      const page = await canonicalGroupRequest<{ events: RoomEvent[]; has_more?: boolean }>(binding, 'groups.log', { room_id: binding.roomId, since_seq: cursor, limit: 100 })
+      const fresh = roomLogPageAfter(cursor, page.events)
+
+      // A hole, or a page that says there is more but brings nothing: the cursor cannot move.
+      if (!fresh || (page.has_more && !fresh.length)) {throw new Error(labels.invalidLogCursor)}
+
+      if (fresh.length) {
+        pages.push(fresh)
+        cursor = fresh[fresh.length - 1].seq
+      }
+
+      if (!page.has_more) {return pages}
+    }
+  }
+
+  const readRoom = async (read: RoomRead) => {
+    const version = ++revision.current
+    const snapshot = await canonicalGroupRequest<RoomState>(binding, 'groups.state', { room_id: binding.roomId })
+    read.answered = true
+    const { authority_epoch: epoch, latest_seq: latest } = snapshot.room ?? {}
+    const base = applied.current
+    // The log only grows within one authority epoch. A new epoch (the room re-hosted) or a log behind the view
+    // starts it again, even when the new log is as long as the old.
+    let log = epoch !== base.epoch || (latest ?? Infinity) < (base.log.at(-1)?.seq ?? 0) ? [] : base.log
+
+    // A state that names no event past the cursor (a status-only push, an idle backstop) reads no log page.
+    // An append after the state read moves next_seq, so its own push (or the backstop) brings it.
+    const cursor = log.at(-1)?.seq ?? 0
+    const pages = latest === cursor ? [] : await readLogAfter(cursor)
+
+    // Nothing new keeps the same array: status-only pushes and backstop polls allocate nothing per event.
+    log = pages.length ? log.concat(...pages) : log
+
+    if (alive.current && version === revision.current) {
+      // An unchanged log keeps its identity, so the derived history (handoffs, outcomes) is not recomputed.
+      applied.current = { epoch, log }
+      changeEvents.current = snapshot.change_events === true
+      setState(snapshot)
+
+      // The stop notice tells people to use Retry or Discard on kept turns: it stays while any wait.
+      if (snapshot.driver_status && !snapshot.driver_status.working && !snapshot.driver_status.counts?.stopping &&
+        !snapshot.driver_status.pending_actions?.length) {
+        setNotice(current => current === 'stopped' ? '' : current)
+      }
+
+      setEvents(log)
       setReadError('')
     }
   }
 
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the shown view's poll timer, socket lease and push listeners
   useEffect(() => {
     if (!visible) {return}
     let cancelled = false
-    let timer: ReturnType<typeof setTimeout>
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let release: (() => void) | null = null
 
-    const poll = async () => {
-      try { await refresh() } catch (e) { if (!cancelled) {setReadError(String(e instanceof Error ? e.message : e))} }
+    const poll = () => { void refresh().catch(e => { if (!cancelled) {setReadError(readFailure(e))} }) }
 
-      if (!cancelled) {timer = setTimeout(() => void poll(), 2000)}
+    // A read that ends re-arms the one timer, so a push mid-wait restarts the wait. The slow backstop needs
+    // pushes that can arrive: a backend that sends them, and the route's socket held open (the lease, below).
+    // A failed read (the route may be down, so its pushes are lost too) retries on the fast poll, whoever
+    // started it; each fast read dials the route, and that ready asks for a missing lease again.
+    pollTimer.current = {
+      started: () => clearTimeout(timer),
+      ended: failed => {
+        clearTimeout(timer)
+        timer = setTimeout(poll, changeEvents.current && release && !failed ? ROOM_BACKSTOP_MS : ROOM_POLL_MS)
+      }
     }
 
-    void poll()
+    // groups.changed only reaches this window over an open socket to the room's backend; a secondary
+    // route's socket (a local room under a remote primary, too) otherwise closes between reads, and the
+    // slow backstop would then be the only update. A lease that lands after the view closed is let go; one
+    // that failed is asked for again when the route reconnects.
+    let leasing = false
 
-    return () => { cancelled = true; revision.current++; clearTimeout(timer) }
+    const lease = () => {
+      if (release || leasing) {return}
+      leasing = true
+      void retainRouteSocket(canonicalGroupProfileRoute(binding)).then(granted => {
+        leasing = false
+
+        if (cancelled) {granted?.()} else {release = granted}
+      })
+    }
+
+    // An untagged event comes from the local/legacy primary socket, which may carry this room's route too.
+    const fromThisRoute = (event: unknown) => {
+      const source = String((event as { connectionId?: string }).connectionId || '').trim()
+
+      return !source || source === binding.connectionId
+    }
+
+    // One naming rooms refreshes only their views (no list: something process-wide moved). The same broadcast
+    // reaches this window once per socket open to its backend: a broadcast_id this view already read for is a
+    // copy, and queues no second read. A push without one (an older backend) always reads.
+    const seenBroadcasts = new LruCache<string, true>(64)  // copies land ms apart: a short memory is enough
+
+    const unsubscribe = typeof host.onEvent === 'function'
+      ? host.onEvent('groups.changed', event => {
+        const { room_ids: rooms, broadcast_id: id } = (event as { payload?: { room_ids?: unknown; broadcast_id?: unknown } }).payload ?? {}
+
+        if (cancelled || !fromThisRoute(event) || (Array.isArray(rooms) && !rooms.includes(binding.roomId))) {return}
+
+        if (typeof id === 'string' && id) {
+          if (seenBroadcasts.has(id)) {return}
+
+          seenBroadcasts.set(id, true)
+        }
+
+        poll()
+      })
+      : undefined
+
+    // A reconnect loses every push sent while the route's socket was down: re-read now, not at the backstop.
+    // A read dials the route itself: a gateway.ready before its groups.state reply is the read's own dial. One
+    // after the reply is a real reconnect the read may have missed, but only while the lease holds the socket
+    // open: without it every request (the read's log pages too) redials, so a ready during an answered read
+    // is its own dial again, re-reading on it would loop, and no push could have reached a closed socket.
+    const unsubscribeReady = typeof host.onEvent === 'function'
+      ? host.onEvent('gateway.ready', event => {
+        if (cancelled || !fromThisRoute(event)) {return}
+        lease()
+
+        if (!reading.current || (reading.current.answered && release)) {poll()}
+      })
+      : undefined
+
+    lease()
+    poll()
+
+    return () => {
+      cancelled = true
+      revision.current++
+      clearTimeout(timer)
+      pollTimer.current = null
+      unsubscribe?.()
+      unsubscribeReady?.()
+      release?.()
+    }
     // The keyed parent freezes the authority binding for this lifetime.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible])
 
-  const mutate = async (operation: () => Promise<unknown>, settle: () => unknown = refresh) => {
+  const mutate = async (operation: () => Promise<unknown>, after: () => unknown = refreshAfterChange) => {
     if (busyRef.current) {return}
     busyRef.current = true
     setBusy(true)
@@ -227,7 +515,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
 
     try { await operation();
 
- if (alive.current) {await settle()} }
+ if (alive.current) {await after()} }
     catch (e) { if (alive.current) {setError(e instanceof Error ? e.message : String(e))} }
     finally {
       busyRef.current = false
@@ -284,12 +572,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
     if (run.posted) {throw error}
   }
 
-  const sendIntent = async (run: SendRun) => {
+  const retireDeliveredIntent = async () => {
     if (!pending && delivered.current) {
       await retireCanonicalGroupSend(binding, delivered.current)
       delivered.current = null
     }
+  }
 
+  const sendIntent = async (run: SendRun) => {
+    await retireDeliveredIntent()
     const typed = { text: draft, attachments, thread_id: reply?.thread ?? draftThread.current }
     const replacing = editing.current
     const exact = pending ?? (replacing ? await replaceCanonicalGroupSend(binding, replacing, typed) : await prepareCanonicalGroupSend(binding, typed))
@@ -313,6 +604,10 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
     setPending(exact)
     setDraft(words.text)
     setAttachments(words.attachments)
+    // Save before waiting; Stop can still hold this intent back.
+    await peerRenewalBeforeSend(exact.binding, state, methods)
+
+    if (!alive.current) {return}
 
     if (await attemptCanonicalGroupSend(exact.binding, exact.params.event_id) === null) {
       if (alive.current) {finishedElsewhere()}
@@ -392,14 +687,14 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
       const replay = stopIntent.current !== null
       const first = requestStop()
       first.catch(() => undefined)
-      let cancelled = covered && await covered.settled ? await first.catch(() => 0) + await requestStop(true) : await first
+      const cancelled = covered && await covered.settled ? await first.catch(() => 0) + await requestStop(true) : await first
 
       // The replay stopped nothing while the room still works: that work came after its fence.
-      if (replay && !cancelled && state?.driver_status?.working) {cancelled = await requestStop(true)}
+      if (replay && !cancelled && state?.driver_status?.working) {await requestStop(true)}
 
       if (alive.current) {
-        setNotice(cancelled ? labels.stopped : labels.nothingRunning)
-        await refresh()
+        setNotice('stopped')
+        await refreshAfterChange()
       }
     } catch (e) {
       if (alive.current) {setError(e instanceof Error ? e.message : String(e))}
@@ -417,24 +712,43 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
     mutate(() => {
       if (action.kind === 'retry') {stopIntent.current = null}
 
-      return actCanonicalGroup(binding, action, choice)
+      return actCanonicalGroup(binding, action, choice).catch(error => {
+        const reasons = new Map([
+          ['session_busy', labels.discardStopPending],
+          // Older members use the same reason as a network failure, with this detail on the wire.
+          ['peer_unreachable', typeof error?.data?.detail === 'string' && error.data.detail.includes("gateway is too old to confirm this turn never started")
+            ? labels.discardPeerUpdateRequired : labels.discardPeerUnreachable]
+        ])
+
+        const message = action.kind === 'discard' ? reasons.get(error?.data?.reason)
+          : action.kind === 'retry' && error?.data?.reason === 'session_busy' ? labels.retryBusy : undefined
+
+        const member = memberById.get(action.member_id)
+
+        throw message ? new Error(message.replace('{name}', member ? canonicalMemberName(member) : action.member_id)) : error
+      })
     })
 
   const rename = (name: string) =>
-    void mutate(() => canonicalGroupRequest(binding, 'groups.rename', { room_id: binding.roomId, event_id: randomUuid(), name }))
+    void mutate(async () => {
+      const { room } = await canonicalGroupRequest<{ room: CanonicalRoom }>(binding, 'groups.rename', { room_id: binding.roomId, event_id: randomUuid(), name })
+      registerCanonicalGroup(binding, room)
+    })
 
   // Rejects so ConfirmDialog stays open with the error; a disbanded room no longer reads back, so leave it.
   const end = async () => {
-    await canonicalGroupRequest(binding, 'groups.disband', { room_id: binding.roomId, cancel_id: randomUuid() })
+    if (!await disbandCanonicalGroup(binding, labels)) {throw new Error(labels.disbandUnconfirmed)}
 
     if (alive.current) {onBack?.()}
-    forgetCanonicalGroup(binding)
+    endCanonicalGroup(binding)
     host.notify({ kind: 'success', message: labels.disbanded(state?.room.name || binding.roomName || '') })
   }
 
+  usePeerRenewal(binding, state, methods, visible)
+
   const composerLocked = !restored || busy || !!pending
   const driver = state?.driver_status
-  const members = state?.room.members ?? []
+  const members = useSameValue(state?.room.members ?? NO_MEMBERS)
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
   const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
   const memberById = new Map(members.map(member => [member.member_id, member]))
@@ -455,10 +769,14 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
   const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
     setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
 
-    if (member) {
-      const tag = `@${member.handle}`
+    const activeMember = members.find(candidate => candidate.member_id === member?.member_id)
+
+    if (activeMember) {
+      const tag = `@${activeMember.handle}`
       setDraft(current => current.trimStart().startsWith(tag) ? current : `${tag} ${current}`)
     }
+
+    focusComposerEnd(composerInput)
   }
 
   // Text pastes stay in the composer; only files go through the picker's upload.
@@ -472,19 +790,44 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
   }
 
   const canSend = canSendNow({ restored, busy, stopping, uploading, pending: !!pending, draft, attachments: attachments.length, driver: !!driver })
+  const roomWorking = working || !!sending.current || stopping
 
-  return <section className="flex h-full min-h-0">
+  const { memberEditor, openMembers } = useCanonicalGroupMemberEditor({
+    binding, methods, onSaved: refreshAfterChange, room: state?.room,
+    roomBusy: [busy, roomWorking, driver?.pending_actions?.length].some(Boolean), visible
+  })
+
+  const { detailsOpen, toggleOverview } = useGroupOverviewBridge({
+    binding,
+    busy,
+    events,
+    methods,
+    openMembers,
+    openSettings: () => setSettingsOpen(true),
+    paneId,
+    refreshAfterChange,
+    roomKey: canonicalGroupKey(binding, binding.roomId),
+    roomWorking,
+    scroller,
+    settingsOpen,
+    state,
+    statuses,
+    visible
+  })
+
+  return <section className="flex h-full min-h-0" data-room-surface="">
     <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-      <CanonicalGroupHeader busy={busy} canDisband={offersGroupMethod(methods, 'groups.disband')} canRename={offersGroupMethod(methods, 'groups.rename')}
-        canStop={!!driver && offersGroupSafetyMethod(methods, 'groups.stop')} detailsOpen={detailsOpen} driver={driver} onBack={onBack} onDetails={() => setDetailsOpen(open => !open)}
-        onDisband={end} onRename={rename} onStop={() => void stop()}
-        room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={working || !!sending.current || stopping} />
+      <CanonicalGroupHeader binding={binding} busy={busy} canDisband={offersGroupMethod(methods, 'groups.disband')} canRename={offersGroupMethod(methods, 'groups.rename')}
+        canStop={!!driver && offersGroupSafetyMethod(methods, 'groups.stop')} detailsOpen={detailsOpen} driver={driver} methods={methods} onBack={onBack}
+        onChanged={() => void refreshAfterChange().catch(e => setReadError(readFailure(e)))} onDetails={toggleOverview}
+        onDisband={end} onManageMembers={openMembers} onRename={rename} onReplaced={onReplaced} onStop={() => void stop()}
+        room={state ? { ...state.room, members: markRoomLead(state.room.members, state.context) } : undefined} statuses={statuses} stopping={stopping} working={roomWorking} />
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
-        notice={notice} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(String(e)))}
+        notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
         readError={readError} unavailable={Boolean(state && !driver)} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" ref={scroller} role="log">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
-        <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col justify-end gap-0.5 py-4">
+        <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
           <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
             pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
           <CanonicalGroupTyping labels={labels} members={members} statuses={statuses} />
@@ -495,7 +838,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
             return <CanonicalPendingCard action={action} avatar={avatarFor(member?.profile || action.member_id, 24)} busy={busy}
               key={`${action.kind}:${action.task_id}:${action.execution_generation}`} labels={labels} methods={methods} name={name}
               onAct={act} onDiscard={() => setDiscard({ ...action })}
-              onRefresh={() => void refresh().catch(e => setReadError(String(e)))} />
+              onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))} />
           })}
           {discard && <div aria-label={labels.discardUnknown} className="mx-3 grid gap-2 rounded-xl bg-(--chrome-action-hover) px-3 py-2 text-xs" role="alertdialog">
             <p>{labels.discardWarning}</p>
@@ -506,15 +849,15 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
           </div>}
         </div>
       </div>
-      {restoredPending && <p className="px-4 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)" role="status">{labels.restoredPendingSend}</p>}
-      {sendHint && <p aria-live="polite" className="px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
+      {restoredPending && <p className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)" role="status">{labels.restoredPendingSend}</p>}
+      {sendHint && <p aria-live="polite" className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
       <div className="px-4">
       <RoomComposer
         above={reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
           onCancel={() => { draftThread.current = undefined; setReply(null) }} quote={reply.quote} />}
         attach={<CanonicalGroupAttachments attachments={attachments} binding={binding} disabled={composerLocked} downloads={offersGroupMethod(methods, 'groups.attachment.download')} onChange={setAttachments} onUploadingChange={setUploading} ref={uploader} uploads={offersGroupMethod(methods, 'groups.attachment.upload')} />}
         canSend={canSend}
-        className="mx-auto w-full max-w-3xl"
+        className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"
         onDragOver={event => { if (event.dataTransfer.types.includes('Files')) {event.preventDefault()} }}
         onDrop={event => attachTransfer(event, event.dataTransfer)}
         onPaste={event => attachTransfer(event, event.clipboardData)}
@@ -522,12 +865,11 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack }: {
         sendLabel={pending ? labels.retry : labels.send}
         status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />}>
         <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={composerLocked} handleFor={member => member.handle}
-          members={mentionMembers} onChange={setDraft} onSubmitDraft={send} placeholder={labels.composerPlaceholder} value={draft} />
+          members={mentionMembers} onChange={setDraft} onSubmitDraft={send} placeholder={labels.composerPlaceholder} ref={composerInput} value={draft} />
       </RoomComposer>
       </div>
     </div>
-    {detailsOpen && state?.room && <CanonicalGroupDetails avatarFor={avatarFor} labels={labels} onClose={() => setDetailsOpen(false)} room={state.room} statuses={statuses}>
-      <CanonicalGroupRoomSettings autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} disabled={busy} members={state.room.members} onSaved={refresh} />
-    </CanonicalGroupDetails>}
+    {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
+    {memberEditor}
   </section>
 }

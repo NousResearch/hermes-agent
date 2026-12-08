@@ -98,4 +98,28 @@ describe('a section nested across the row', () => {
 
     expect(sectionWrapper('col')?.style.minWidth).toBe('max(calc(22vw + 22rem), 22rem)')
   })
+
+  it('counts a minimized zone as its strip, not its panes', () => {
+    const sectionWrapper = mount(
+      split(
+        'column',
+        [
+          split(
+            'row',
+            [
+              group(['route-tile:/library'], { id: 'grp-lib', minimized: true }),
+              group(['route-tile:/capabilities'], { id: 'grp-cap', minimized: true })
+            ],
+            undefined,
+            'inner'
+          ),
+          group(['workspace'], { id: 'grp-main' })
+        ],
+        undefined,
+        'col'
+      )
+    )
+
+    expect(sectionWrapper('col')?.style.minWidth).toBe('max(calc(1.75rem + 1.75rem), 22vw)')
+  })
 })

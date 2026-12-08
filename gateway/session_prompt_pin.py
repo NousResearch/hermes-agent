@@ -8,7 +8,7 @@ carries that snapshot so a gateway restart does not flip it (#125793).
 from __future__ import annotations
 
 from dataclasses import replace
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
 PROMPT_PIN_VERSION = 1
 
@@ -45,6 +45,13 @@ def sanitize_prompt_pin(pin: Any) -> Optional[dict[str, Any]]:
 
 class SessionPromptPinMixin:
     """Fenced read/write of ``SessionEntry.prompt_pin`` on the routing index."""
+
+    if TYPE_CHECKING:
+        _lock: Any
+        _entries: dict[str, Any]
+        def _ensure_loaded(self) -> None: ...
+        def _entry_locked(self, session_key: str) -> Any: ...
+        def _save_entry(self, session_key: str, *, entry_data: Optional[dict[str, Any]] = None, lock_held: bool = False) -> None: ...
 
     def set_prompt_pin(
         self, session_key: str, pin: dict[str, Any], *, expected_session_id: Optional[str] = None,

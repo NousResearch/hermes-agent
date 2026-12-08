@@ -414,7 +414,12 @@ def ensure_defaults(
     # background, so a start never waits on the catalog download + parse (only on a pending default).
     if (cached_entries is None and homes is None and not unreadable_homes
             and _dp._settled_on_stale_cache(root, allowed_homes)):
-        if _dp.refresh_in_background():
+        try:
+            refreshing = _dp.refresh_in_background()
+        except OSError as exc:  # owed, not settled: the next start retries the refresh
+            emit(f"default plugins ensure failed: could not start the catalog refresh: {exc}")
+            return ENSURE_EXIT_OWED, _ensure_payload("owed", [], [], [str(exc)], t0)
+        if refreshing:
             emit("default plugins: the plugin catalog cache is past its TTL; refreshing it in the background")
         return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
     pending_before: Optional[list[str]] = None

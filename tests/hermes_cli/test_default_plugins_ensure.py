@@ -632,6 +632,21 @@ def test_a_gateway_boot_during_a_background_refresh_keeps_the_stale_copy_settled
     assert _parse_single_json_line(capsys.readouterr().out)["state"] == "nothing-pending"
 
 
+def test_a_refresh_that_cannot_start_still_answers_ensure_json_as_retryable(tmp_path, monkeypatch, capsys):
+    """``ensure --json`` always answers one JSON result: a background refresh whose spawn fails is owed
+    (exit 2, retried next start), never an OSError traceback Desktop cannot parse."""
+    _settled_on_a_stale_catalog(tmp_path, monkeypatch, capsys)
+
+    def no_spawn(_argv):
+        raise OSError(24, "Too many open files")
+
+    monkeypatch.setattr(default_plugins, "_popen_detached", no_spawn)
+
+    assert default_plugins.main(["ensure", "--json"]) == default_plugins.ENSURE_EXIT_OWED
+    payload = _parse_single_json_line(capsys.readouterr().out)
+    assert payload["state"] == "owed" and "Too many open files" in " ".join(payload["owed"])
+
+
 def test_manually_placed_unrecorded_default_is_recorded_so_removal_sticks(tmp_path, monkeypatch, capsys):
     """A manually placed default tree with no _default_plugins_installed entry must NOT be treated
     as settled by either step_install_default_plugins or ensure_defaults until recorded; once

@@ -660,6 +660,18 @@ _SLACK_MRKDWN_LINK_RE = re.compile(r"<([a-zA-Z][a-zA-Z0-9+.\-]*:[^>|]+)(?:\|([^>
 _SLACK_ENTITY_LABEL_RE = re.compile(r"<([@#!][^>|]*)\|[^>]*>")
 #: A labelled special mention (``<!subteam^S…|@handle>``, ``<!here|@here>``): Slack fills in the label.
 _SLACK_SPECIAL_LABEL_RE = re.compile(r"<![^>|]*\|[^>]*>")
+
+
+def _special_label_spans(text: str) -> list[tuple[int, int]]:
+    return [m.span() for m in _SLACK_SPECIAL_LABEL_RE.finditer(text)]
+
+
+def _inert_special_labels(text: str) -> str:
+    """``text`` with any ``@`` reference touching a labelled special mention made inert: a user group's
+    handle is picked by whoever created the group, not by the sender."""
+    return inert_references(text, within=_special_label_spans(text))
+
+
 _SLACK_FENCED_CODE_RE = re.compile(r"(?<!`)\n*```[ \t]*\n?(.*?)\n?[ \t]*```\n*(?!`)", re.DOTALL)
 _SLACK_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _SLACK_DATE_RE = re.compile(r"<!date\^([^>|]*)(?:\|([^>]*))?>")
@@ -3330,7 +3342,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             pos = match.end()
         pieces.append(text[pos:])
         text = "".join(pieces)
-        spans += [m.span() for m in _SLACK_SPECIAL_LABEL_RE.finditer(text)]
+        spans += _special_label_spans(text)
         return inert_references(text, within=spans)
 
     def _build_identity_prompt(self, team_id: str = "") -> str:
@@ -4850,7 +4862,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # above); render as ``@DisplayName`` so the agent knows who is addressed.
         text = await self._humanize_user_mentions(text, chat_id=channel_id, team_id=team_id)
         return MessageEvent(
-            text=(command_probe_text if is_command_text else text),
+            # A command keeps its canonical text (raw ``<@U…>``), but its arguments can become a turn
+            # (``/queue``, ``/steer``), so a special mention's label is inert there too.
+            text=(_inert_special_labels(command_probe_text) if is_command_text else text),
             message_type=msg_type,
             source=source,
             raw_message=event,

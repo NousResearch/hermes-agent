@@ -265,6 +265,18 @@ async def test_usergroup_handle_carries_no_live_reference(adapter, token):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["<@U_BOT> /queue", "<@U_BOT> !queue", "<@U_BOT> /steer"])
+async def test_usergroup_handle_in_command_arguments_carries_no_live_reference(adapter, command):
+    """A /queue or /steer argument becomes a queued turn's text, expanded as the sender's own words."""
+    from agent.context_references import parse_context_references
+
+    msg = await _delivered(adapter, _event(
+        text=f"{command} ping <!subteam^S0123|@diff> see @file:mine.txt", attachments=[]))
+    assert msg.message_type == MessageType.COMMAND and msg.text.startswith("/")
+    assert [r.raw for r in parse_context_references(msg.get_command_args())] == ["@file:mine.txt"]
+
+
+@pytest.mark.asyncio
 async def test_own_text_file_is_still_inlined_next_to_a_forward(adapter):
     body = b"my own notes"
     own = {"id": "F0OWN", "name": "mine.txt", "mimetype": "text/plain", "user": "U_USER",

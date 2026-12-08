@@ -67,9 +67,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
         >
           <span className="flex min-w-0 flex-col">
             <span>{t.settings.subpages.voiceConversation}</span>
-            <span className="text-muted-foreground truncate text-xs">
-              {status.reason ?? c.voiceEngineLiveNeedsKey}
-            </span>
+            <span className="text-muted-foreground truncate text-xs">{status.reason ?? c.voiceEngineLiveNeedsKey}</span>
           </span>
         </DropdownMenuItem>
       )}

@@ -13,5 +13,5 @@ APPROVAL_ENVIRONMENT = "preview-publish-approval"
 
 
 def require_approval(github: Fetch, repository: str, run_id: int) -> list[str]:
-    get(github, f"/repos/{repository}/actions/runs/{run_id}/approvals")
-    return []
+    reviews = get(github, f"/repos/{repository}/actions/runs/{run_id}/approvals")
+    return [review["user"]["login"] for review in reviews]

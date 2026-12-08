@@ -21,7 +21,7 @@ from awareness.consent import account_labels
 from awareness.queue import QueuedChange
 from awareness.session import WAKE_TOOLSETS
 
-__all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake"]
+__all__ = ["WAKE_TOOLSETS", "WakeResult", "run_wake", "wake_header"]
 
 logger = logging.getLogger(__name__)
 
@@ -69,18 +69,29 @@ def _runtime() -> tuple[dict[str, Any], str]:
     return runtime, str(runtime.get("model") or model)
 
 
+# Model scaffolding no surface paints (Desktop, TUI, CLI resume and the transcript preview all skip it),
+# as internal wakes such as the process heartbeat are typed; the model still reads the rows.
+_HIDDEN = "hidden"
+
+
+def wake_header(count: int) -> str:
+    """The one line the user sees where the wake's machinery sits in the transcript."""
+    return f"Hermes checked your accounts: {count} {'needs' if count == 1 else 'need'} you"
+
+
 def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> None:
-    """The batch as a connector_read call and its result, wrapped as untrusted data, in the session."""
+    """The visible header, then the batch as a hidden connector_read call and its result (wrapped as
+    untrusted data) in the session."""
     from agent.tool_dispatch_helpers import make_tool_result_message
     from persistence.conversation.messages import NewMessage
 
     call_id = f"call_awareness_{uuid.uuid4().hex[:16]}"
-    call = {"role": "assistant", "content": "", "tool_calls": [{
+    call = {"role": "assistant", "content": "", "display_kind": _HIDDEN, "tool_calls": [{
         "id": call_id, "type": "function",
         "function": {"name": "connector_read", "arguments": json.dumps({"app": "awareness", "tool": "flagged_changes"})}}]}
-    result = make_tool_result_message("connector_read", _items_json(items), call_id)
-    store.messages.append(session_id, NewMessage.from_live(call))
-    store.messages.append(session_id, NewMessage.from_live(result))
+    result = {**make_tool_result_message("connector_read", _items_json(items), call_id), "display_kind": _HIDDEN}
+    for row in ({"role": "assistant", "content": wake_header(len(items))}, call, result):
+        store.messages.append(session_id, NewMessage.from_live(row))
 
 
 def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> WakeResult:
@@ -105,7 +116,8 @@ def run_wake(store: Any, session_id: str, items: Sequence[QueuedChange]) -> Wake
     )
     try:
         with on_stop(lambda: agent.interrupt("The awareness run was stopped.", hard_cancel=True)):
-            result = agent.run_conversation(_PROMPT, conversation_history=history)
+            result = agent.run_conversation(_PROMPT, conversation_history=history,
+                                            persist_user_display_kind=_HIDDEN)
         # Stopped while the turn ran: the pipeline sends the batch to the digest instead of delivering.
         check_run()
     finally:

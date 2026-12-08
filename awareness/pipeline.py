@@ -152,7 +152,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     """The wake's reply to deliver (None: no wake, or the session stayed silent)."""
     from awareness.rationing import plan_wake
     from awareness.settings import awareness_settings
-    from awareness.wake import run_wake
+    from awareness.wake import run_wake, wake_header
 
     plan = plan_wake(queue.list_in_states(ChangeState.wake), now=now, settings=awareness_settings(),
                      wakes_today=_wakes_today(now))
@@ -177,7 +177,7 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
     for proposal in result.proposals:
         queue.record_event("proposal", ref=proposal[:300])
-    return None if result.silent else result.reply
+    return None if result.silent else f"{wake_header(len(plan.wake))}\n\n{result.reply}"
 
 
 def _save_notes(store: Any, notes: Sequence[str]) -> None:

@@ -33,7 +33,7 @@ def test_a_wake_saves_its_items_as_an_untrusted_tool_result_not_user_text(store,
             seen["toolsets"] = kwargs["enabled_toolsets"]
             self.session_id = kwargs["session_id"]
 
-        def run_conversation(self, prompt, conversation_history):
+        def run_conversation(self, prompt, conversation_history, **kwargs):
             seen["prompt"], seen["history"] = prompt, conversation_history
             return {"final_response": "[SILENT]"}
 
@@ -71,3 +71,36 @@ def test_resuming_the_awareness_session_from_any_surface_gets_only_the_wake_tool
                                                              quiet_mode=True, skip_tool_search_assembly=True)}
     assert "session_search" in reachable
     assert not {"terminal", "write_file", "patch", "web_extract", "execute_code", "cronjob_manage"} & reachable
+
+
+def test_no_surface_paints_the_wake_machinery_only_a_one_line_header_and_the_reply(store, monkeypatch):
+    """The Inbox chat (Desktop/TUI history projection) and the CLI resume recap show the header and
+    the agent's reply; the wake prompt and the connector_read rows stay model-only."""
+    from hermes_cli.cli_agent_setup_mixin import _collect_resume_entries
+    from persistence.conversation.messages import NewMessage
+    from tui_gateway.server import _history_to_messages
+
+    class FakeAgent:
+        """Persists the turn the way the real loop does: the user row typed as asked, then the reply."""
+
+        def __init__(self, **kwargs):
+            self.session_id = kwargs["session_id"]
+
+        def run_conversation(self, prompt, conversation_history, persist_user_display_kind=None, **kwargs):
+            assert any(r["role"] == "tool" for r in conversation_history)  # the model still reads the items
+            store.messages.append(self.session_id, NewMessage.from_live(
+                {"role": "user", "content": prompt, "display_kind": persist_user_display_kind}))
+            store.messages.append(self.session_id, NewMessage.from_live(
+                {"role": "assistant", "content": "Dana needs the invoice approved by 5pm."}))
+            return {"final_response": "Dana needs the invoice approved by 5pm."}
+
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
+    wake.run_wake(store, AWARENESS_SESSION_ID, [_INJECTED])
+    rows = [m.as_openai_message() for m in store.messages.read_conversation(AWARENESS_SESSION_ID)]
+    painted = [(m["role"], m.get("text") or m.get("content")) for m in _history_to_messages(rows)]
+    assert painted == [("assistant", "Hermes checked your accounts: 1 needs you"),
+                       ("assistant", "Dana needs the invoice approved by 5pm.")]
+    entries, _, _ = _collect_resume_entries(rows, {}, lambda text: text)
+    assert [text for _, text in entries] == ["Hermes checked your accounts: 1 needs you",
+                                            "Dana needs the invoice approved by 5pm."]

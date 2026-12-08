@@ -503,11 +503,15 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     and ``make_user_dir`` all end in ``os.mkdir``, so a writer still bound to the old home gets
     ``FileNotFoundError`` however it spelled the path. Create, import and distribution install clear the
     record when they bring a name back, as before this guard. A backup restore runs with the guard off
-    (:func:`restoring_profile_homes`), as before it. Not covered: a
-    ``dir_fd``-relative mkdir, a path through a symlink to ``profiles/`` under another name, a process
-    that never imports this module, and a delete that lands between this check and the mkdir. A home
-    one of those makes keeps its record: list and serve skip it, and create replaces it (or names it as
-    an unfinished delete when it holds identity files)."""
+    (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
+    covered: a ``dir_fd``-relative mkdir, a path with a ``..`` component, a path through a symlink to
+    ``profiles/`` under another name, a process that never imports this module, and a delete that lands
+    between this check and the mkdir. A home one of those makes keeps its record: list and serve skip
+    it, and create replaces it (or names it as an unfinished delete when it holds identity files).
+
+    Installed at import, the one side effect besides tool registration that AGENTS.md allows: every
+    process that can reach a profile home imports this module, and an explicit install per entry point
+    would leave each entry point that misses it unguarded."""
     if event != "os.mkdir" or _RESTORING.get():
         return
     try:
@@ -516,19 +520,31 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
         return
     if args[2] != -1 and not os.path.isabs(path):  # relative to a dir_fd; no Hermes creator uses one
         return
-    path = os.path.normpath(os.path.abspath(path))
+    raw, path = path, os.path.normpath(os.path.abspath(path))
     parent, name = os.path.split(path)
     if os.path.basename(parent) != "profiles" or name.startswith(".") or not name:
         return
+    if ".." in Path(raw).parts:  # mkdir resolves ".." after symlinks: a lexical guess could name another dir
+        return
     home = Path(path)  # an existing home is left to EEXIST: an unfinished delete keeps its home and record
-    if not os.path.lexists(path) and os.path.lexists(profile_tombstone_path(home)) and named_profile_home(home) == home:
+    if (not os.path.lexists(path) and os.path.lexists(profile_tombstone_path(home))
+            and named_profile_home(home) == home and _is_this_hermes_root(os.path.dirname(parent))):
         raise FileNotFoundError(errno.ENOENT, f"Profile '{name}' was deleted or renamed; create it again with "
                                 f"`hermes profile create {name}`", path)
 
 
+def _is_this_hermes_root(root: str) -> bool:
+    """*root* is this process's Hermes root, through any symlink: a ``profiles/.deleted`` tree elsewhere
+    (a user's own project, another install) is not this guard's to refuse."""
+    try:
+        return os.path.samefile(root, get_default_hermes_root())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
 if not getattr(sys, "_hermes_retired_profile_guard", False):  # once per process: tests reload this module
     sys.addaudithook(_refuse_retired_profile_home)
-    sys._hermes_retired_profile_guard = True
+    sys._hermes_retired_profile_guard = True  # ty: ignore[missing-attribute] -- a per-process marker that survives reloads
 
 
 def assert_named_profile_home_live(path: str | Path) -> Path | None:

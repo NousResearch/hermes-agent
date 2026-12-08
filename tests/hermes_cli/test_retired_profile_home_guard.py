@@ -56,9 +56,9 @@ def _quarantine_lock(home: Path, monkeypatch) -> None:
 
 
 def _sandbox_dir(home: Path, monkeypatch) -> None:
-    from tools.environments import base
+    from terminal_backends import environment
     monkeypatch.setenv("HERMES_HOME", str(home))
-    base.get_sandbox_dir()
+    environment.get_sandbox_dir()
 
 
 def _makedirs_fstring(home: Path, monkeypatch) -> None:
@@ -167,7 +167,7 @@ def _backup(tmp_path, files):
     return backup
 
 
-def _import(backup, monkeypatch):
+def _import(backup, monkeypatch, **flags):
     from argparse import Namespace
 
     import hermes_cli.gateway as gateway_mod
@@ -175,7 +175,7 @@ def _import(backup, monkeypatch):
     from hermes_cli.backup import run_import
     monkeypatch.setattr(service_setup, "ensure_gateway_service", lambda **kw: False)
     monkeypatch.setattr(gateway_mod, "_is_service_running", lambda: False)
-    return run_import(Namespace(zipfile=str(backup), force=True))
+    return run_import(Namespace(zipfile=str(backup), force=True, **flags))
 
 
 def test_a_rename_onto_a_retired_name_makes_it_live(root):
@@ -240,17 +240,128 @@ def test_an_existing_home_still_gets_eexist_from_an_exist_ok_mkdir(root):
 
 
 def test_the_guard_is_installed_once_however_often_the_module_is_reloaded(tmp_path):
-    """Test files reload hermes_constants; a reload must not stack a second hook. Five reloads, then
-    one mkdir: the module-level hook body runs once, so exactly one hook is installed."""
+    """Test files reload hermes_constants; a reload adds no second hook, and the guard still refuses a
+    retired home (and leaves a live path alone) after the reloads."""
     script = (
-        "import importlib, sys, os, hermes_constants as hc\n"
+        "import importlib, sys, hermes_constants as hc\n"
+        "added = []\n"
+        "real_add = sys.addaudithook\n"
+        "sys.addaudithook = lambda hook: added.append(hook) or real_add(hook)\n"
         "for _ in range(5): importlib.reload(hc)\n"
-        "seen = []\n"
-        "real_split = os.path.split\n"
-        "os.path.split = lambda p: seen.append(p) or real_split(p)\n"
-        "os.mkdir(sys.argv[1])\n"
-        "os.path.split = real_split\n"
-        "print(len(seen))\n")
-    out = subprocess.run([sys.executable, "-c", script, str(tmp_path / "probe")], capture_output=True, text=True,
-                         check=True, cwd=Path(__file__).resolve().parents[2])
-    assert out.stdout.strip() == "1"
+        "sys.addaudithook = real_add\n"
+        "root = hc.get_default_hermes_root()\n"
+        "home = root / 'profiles' / 'worker'\n"
+        "hc.mark_named_profile_deleted(home)\n"
+        "try:\n"
+        "    (home / 'logs').mkdir(parents=True)\n"
+        "    refused = False\n"
+        "except FileNotFoundError:\n"
+        "    refused = True\n"
+        "(root / 'profiles' / 'live' / 'logs').mkdir(parents=True)\n"
+        "print(len(added), refused, home.exists())\n")
+    root = tmp_path / ".hermes"
+    root.mkdir()
+    env = {**os.environ, "HERMES_HOME": str(root), "HOME": str(tmp_path)}
+    out = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, env=env,
+                         cwd=Path(__file__).resolve().parents[2])
+    assert out.stdout.split() == ["0", "True", "False"]
+
+
+def test_a_rename_that_loses_its_source_to_a_racing_delete_keeps_the_record(root, monkeypatch):
+    """A delete (or another rename) of the same name lands between this rename's checks and its move: the
+    failed rename leaves the record that retired the old home."""
+    from hermes_cli import profiles_initialization
+    from hermes_constants import mark_named_profile_deleted
+
+    def delete_lands_first(src, dst, exists_error):
+        shutil.rmtree(src)
+        mark_named_profile_deleted(src)
+        src.rename(dst)  # the source is gone: FileNotFoundError
+
+    monkeypatch.setattr(profiles, "_maybe_register_gateway_service", lambda name: None)
+    with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
+         patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+        monkeypatch.setattr(profiles_initialization, "publish_staging", delete_lands_first)
+        with pytest.raises(FileNotFoundError):
+            profiles.rename_profile("worker", "worker-renamed")
+    assert named_profile_is_deleted(home)
+    with pytest.raises(FileNotFoundError, match="was deleted or renamed"):
+        (home / "logs").mkdir(parents=True)
+
+
+def test_a_rename_killed_before_its_move_never_leaves_a_replaceable_home(root, monkeypatch):
+    """Until the move lands, the old name's record reads as an unfinished delete, so ``profile create``
+    never replaces files the rename has not moved yet; once it lands the record reads as settled."""
+    from hermes_cli import profiles_initialization
+    from hermes_constants import TOMBSTONE_DELETED, named_profile_delete_incomplete, profile_tombstone_path
+    real = profiles_initialization.publish_staging
+    mid_move = []
+
+    def check_then_move(src, dst, exists_error):
+        if dst.name == "worker-renamed":  # create publishes through it too
+            mid_move.append(named_profile_delete_incomplete(src))
+        real(src, dst, exists_error)
+
+    with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
+         patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+        for marker in ("config.yaml", ".env", "SOUL.md", "profile.yaml", "auth.json", "state.db"):
+            (home / marker).unlink(missing_ok=True)  # only skills or memories: create would replace a settled shell
+        (home / "memories").mkdir(exist_ok=True)
+        monkeypatch.setattr(profiles_initialization, "publish_staging", check_then_move)
+        profiles.rename_profile("worker", "worker-renamed")
+    assert mid_move == [True]
+    assert profile_tombstone_path(home).read_bytes() == TOMBSTONE_DELETED
+
+
+def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, monkeypatch):
+    """A backup taken after a rename or delete carries the old name's record; restoring it after that name
+    was created again here keeps the new profile live. A record for a name not live here still restores,
+    even when the archive restores that profile's files first."""
+    with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+    _import(_backup(tmp_path, {"config.yaml": "model: {}\n", "profiles/./.deleted/worker": "deleted\n",
+                               "profiles/gone/config.yaml": "model: {}\n", "profiles/.deleted/gone": "deleted\n"}),
+            monkeypatch)
+    assert profiles.profile_exists("worker") and not named_profile_is_deleted(home)
+    assert named_profile_is_deleted(home.with_name("gone"))
+
+
+def test_a_keep_host_restore_leaves_the_records_of_this_host(root, tmp_path, monkeypatch):
+    """An archive's profiles/.deleted is not a profile: a --keep-host restore does not prune this host's records."""
+    home = _retire("worker", "delete")
+    _import(_backup(tmp_path, {"config.yaml": "model: {}\n", "profiles/.deleted/gone": "deleted\n"}), monkeypatch,
+            keep_host=True)
+    assert named_profile_is_deleted(home)
+
+
+def test_the_steps_after_a_restore_are_still_guarded(root, tmp_path, monkeypatch):
+    """The restore exemption covers the restore itself: a post-restore step (gateway revive, aliases) that
+    reaches a retired home the backup never targeted is refused."""
+    from hermes_cli import backup
+    home = _retire("worker", "delete")
+    errors = []
+    monkeypatch.setattr(backup, "_revive_gateway_after_import",
+                        lambda root_: _try(lambda: (home / "logs").mkdir(parents=True), errors))
+    _import(_backup(tmp_path, {"config.yaml": "model: {}\n"}), monkeypatch)
+    assert errors and not home.exists()
+
+
+def test_a_dotdot_path_is_left_to_mkdir(root, tmp_path):
+    """``mkdir`` resolves ``..`` after the symlink before it: ``profiles/link/../worker`` names a directory
+    in the link's target tree, not the retired home, so the guard does not guess."""
+    home = _retire("worker", "delete")
+    (tmp_path / "ws" / "sub").mkdir(parents=True)
+    (home.parent / "link").symlink_to(tmp_path / "ws" / "sub", target_is_directory=True)
+    os.mkdir(f"{home.parent}/link/../worker")
+    assert (tmp_path / "ws" / "worker").is_dir() and not home.exists()
+
+
+def test_a_profiles_tree_outside_this_root_is_not_guarded(root, tmp_path):
+    """A user's own ``profiles/.deleted/<name>`` elsewhere is not a Hermes record for this process."""
+    foreign = tmp_path / "work" / "site" / "profiles"
+    (foreign / ".deleted").mkdir(parents=True)
+    (foreign / ".deleted" / "alpha").write_bytes(b"deleted\n")
+    (foreign / "alpha" / "page").mkdir(parents=True)
+    assert (foreign / "alpha" / "page").is_dir()

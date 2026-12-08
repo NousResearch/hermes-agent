@@ -17,7 +17,9 @@ description: >-
   The board reads task chat history and can preview files a task hands back from the host Mac.
   Desktop can relay signed pickup settings between connected Macs. Optional task-link setup reads local Tailscale status
   and can set dashboard.public_url through the Hermes CLI or add a private Tailscale Serve route.
-  Setup and helper subprocesses receive a minimal environment. No telemetry or self-update.
+  Task-link setup can check the dashboard address you supply. The plugin itself makes no third-party network calls.
+  Hermes handles model-provider requests. Setup and helper subprocesses receive a minimal environment
+  without inherited provider credentials. No telemetry or self-update.
 maintainer: nicolasdmolina
 tier: community
 category: desktop

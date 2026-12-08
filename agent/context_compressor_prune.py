@@ -305,6 +305,14 @@ class ProactivePruneMixin:
         self._proactive_prune_rearm_tokens, self._proactive_prune_cold_credit = next_rearm_tokens, cold_credit
         # Reclamation just ran: let a future lockout warn again.
         self._last_reclaim_block_warn = None
+        # Success was the family's silent outcome — skips and store failures logged, a committed prune
+        # did not, so a healthy prune read as a disabled one in agent.log. One line per commit keeps
+        # every outcome greppable; the rearm mark explains why the next prune waits out its hysteresis.
+        logger.info(
+            "Proactive tool-result prune committed: %d results pruned, ~%s tokens reclaimed (%s -> %s; "
+            "next prune arms at ~%s tokens)",
+            pruned_count, f"{reclaimed:,}", f"{before:,}", f"{after:,}", f"{next_rearm_tokens:,}",
+        )
         return pruned_msgs, pruned_count
 
     def _rewrite_pruned_rows_in_place(

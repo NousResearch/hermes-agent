@@ -627,7 +627,7 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
                     "No credential is eligible under the configured usage admission policy, "
                     "and no fallback provider is available."
                 )
-        if leased_cred_id is not None:
+        if leased_cred_id is not None and child_pool is not None:
             try:
                 # Resolve the leased entry by id: the pool is shared with the parent/siblings, so current() is a
                 # mutable cursor that may already point at someone else's pick.
@@ -648,7 +648,7 @@ def _lease_child_credential(child: Any) -> tuple[Any, Optional[str]]:
                 if _usage_limited(child_pool):
                     # With a usage ceiling configured, a child that kept its inherited credential could run on
                     # an account the policy excluded: fail closed instead of starting it.
-                    if leased_cred_id is not None:
+                    if leased_cred_id is not None and child_pool is not None:
                         child_pool.release_lease(leased_cred_id)
                     raise ChildCredentialUnavailable(
                         "The leased credential could not be bound to the delegated child, so the child was not started."

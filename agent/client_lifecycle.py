@@ -705,11 +705,11 @@ class ClientLifecycleMixin:
         if old_key and api_key.strip() == old_key:
             logger.debug("%s credential refresh returned the same token; refresh likely failed silently", self.provider)
             return False
-        if self.provider == "openai-codex":
+        if self.provider == "openai-codex":  # ty: ignore[missing-attribute]  # ClientLifecycleMixin
             try:
                 from agent.usage_admission.policy import usage_admission_credential_denied
 
-                singleton_denied = usage_admission_credential_denied("openai-codex", api_key)
+                singleton_denied = usage_admission_credential_denied("openai-codex", api_key)  # ty: ignore[invalid-argument-type]  # str after _valid_credential_pair
             except Exception:
                 # Usage admission is intentionally fail-open when telemetry or
                 # policy resolution is unavailable.

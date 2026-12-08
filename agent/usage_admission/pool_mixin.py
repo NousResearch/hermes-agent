@@ -5,7 +5,7 @@ from __future__ import annotations
 import concurrent.futures
 import logging
 import time
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from agent.usage_admission import policy
 
@@ -16,6 +16,19 @@ logger = logging.getLogger(__name__)
 
 
 class CredentialPoolUsageAdmissionMixin:
+    # Host-class members (``CredentialPool`` composes this mixin). Declared so ty can check the
+    # mixin in isolation: a bare ``Self@method`` has only what this class body declares.
+    provider: str
+    _lock: Any
+    _entries: list[PooledCredential]
+    _usage_limits: dict[str, float]
+    _current_id: Optional[str]
+    _find: Callable[..., Any]
+    _current_unlocked: Callable[..., Any]
+    _select_unlocked: Callable[..., Any]
+    _try_refresh_current_unlocked: Callable[..., Any]
+    _usage_admission_denied: Callable[..., bool]
+
     def _probe_usage_admission_entry(
         self,
         entry: PooledCredential,

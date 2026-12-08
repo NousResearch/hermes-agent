@@ -71,6 +71,7 @@ export function FileEntryContextMenu({ children, isDirectory, name, path, relati
   // in remote/browser mode once the active gateway advertises `fs_rename: true`.
   const localFs = !isDesktopFsRemoteMode()
   const canRename = canRenameDesktopFiles(remoteRenameMap)
+  const openWith = localFs && IS_MAC && !isDirectory && window.hermesDesktop?.openFileWithApplication
   const remoteDownload = shouldOfferRemoteFileDownload(isDirectory)
   const target: FileActionTarget = { isDirectory, name, path }
   const revealLabel = pickRevealLabel(m.revealFinder, m.revealExplorer, m.revealFileManager)
@@ -83,6 +84,13 @@ export function FileEntryContextMenu({ children, isDirectory, name, path, relati
       <ContextMenuContent onCloseAutoFocus={event => event.preventDefault()}>
         {localFs && (
           <>
+            {openWith && (
+              <ContextMenuItem
+                onSelect={() => void openWith(path, m.openWith).catch(error => notifyError(error, m.openWith))}
+              >
+                {m.openWith}
+              </ContextMenuItem>
+            )}
             <ContextMenuItem onSelect={() => void revealFile(path)}>{revealLabel}</ContextMenuItem>
             <ContextMenuSeparator />
           </>

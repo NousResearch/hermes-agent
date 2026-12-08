@@ -129,6 +129,7 @@ export const jaOverrides = {
   },
 
   fileMenu: {
+    openWith: 'このアプリケーションで開く…',
     revealFinder: 'Finder で表示',
     revealExplorer: 'エクスプローラーで表示',
     revealFileManager: '格納フォルダーを開く',

@@ -419,6 +419,7 @@ export const deOverrides = {
   },
 
   fileMenu: {
+    openWith: 'Öffnen mit …',
     revealFinder: 'Im Finder anzeigen',
     revealExplorer: 'Im Datei-Explorer anzeigen',
     revealFileManager: 'Enthaltenden Ordner öffnen',

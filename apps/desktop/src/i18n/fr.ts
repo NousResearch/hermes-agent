@@ -420,6 +420,7 @@ export const frOverrides = {
   },
 
   fileMenu: {
+    openWith: 'Ouvrir avec…',
     revealFinder: 'Afficher dans le Finder',
     revealExplorer: "Afficher dans l'Explorateur de fichiers",
     revealFileManager: 'Ouvrir le dossier parent',

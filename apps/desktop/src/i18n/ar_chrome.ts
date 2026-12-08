@@ -8,6 +8,7 @@ export const arChrome = {
     close: 'إغلاق'
   },
   fileMenu: {
+    openWith: 'فتح باستخدام…',
     revealFinder: 'إظهار في Finder',
     revealExplorer: 'إظهار في File Explorer',
     revealFileManager: 'فتح المجلد الحاوي',

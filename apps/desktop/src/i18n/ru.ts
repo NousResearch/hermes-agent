@@ -116,6 +116,7 @@ export const ruOverrides = {
   },
 
   fileMenu: {
+    openWith: 'Открыть с помощью…',
     revealFinder: 'Показать в Finder',
     revealExplorer: 'Показать в Проводнике',
     revealFileManager: 'Открыть содержащую папку',

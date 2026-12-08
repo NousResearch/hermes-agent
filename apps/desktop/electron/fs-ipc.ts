@@ -3,8 +3,10 @@
 // roots + git installs, rename/write/trash, and the plugin SDK's folder-scoped
 // file door. Extracted from main.ts; path hardening, HERMES_HOME resolution,
 // and the git binary stay injected.
+import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { promisify } from 'node:util'
 
 import { app, BrowserWindow, dialog, ipcMain, shell } from 'electron'
 
@@ -23,6 +25,8 @@ import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
+
+const execFileAsync = promisify(execFile)
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -68,6 +72,35 @@ export function registerFsIpc({
   })
 
   ipcMain.handle('hermes:fs:gitRoot', async (_event, startPath) => gitRootForIpc(startPath))
+
+  ipcMain.handle('hermes:fs:openWith', async (event, targetPath: string, title: string) => {
+    const owner = BrowserWindow.fromWebContents(event.sender)
+
+    if (process.platform !== 'darwin' || !owner || event.senderFrame !== event.sender.mainFrame) {
+      return
+    }
+
+    const target = resolveRequestedPathForIpc(targetPath, { purpose: 'Open with an application' })
+
+    if (!(await fs.promises.stat(target)).isFile()) {
+      throw new Error('Select a regular file to open in an application.')
+    }
+
+    const {
+      canceled,
+      filePaths: [application]
+    } = await dialog.showOpenDialog(owner, {
+      title,
+      message: title,
+      defaultPath: '/Applications',
+      filters: [{ name: 'Applications', extensions: ['app'] }],
+      properties: ['openFile']
+    })
+
+    if (!canceled && application?.endsWith('.app')) {
+      await execFileAsync('/usr/bin/open', ['-a', application, target])
+    }
+  })
 
   // Reveal a path in the OS file manager (Finder / Explorer / Files).
   // `showItemInFolder` silently no-ops on a missing item, and a remote

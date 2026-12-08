@@ -292,3 +292,30 @@ def test_the_watch_settles_after_the_drain_wrote_its_outcome(tmp_path, monkeypat
     # Hosts whose SQLite runs the queue in WAL mode write to the -wal file first.
     (tmp_path / "deliveries.db-wal").write_bytes(b"frame")
     assert watch.changed() is True
+
+
+def test_the_watch_sees_each_served_home_queue_and_learns_new_homes_at_the_tick(tmp_path, monkeypatch):
+    """Each served profile's own queue file wakes the drain; a profile that starts being served
+    is watched from the next tick (``refresh_homes``), when the served homes are re-read."""
+    from cron import delivery_queue
+    from gateway.run_delivery_queue_watch import DeliveryQueueWatch
+
+    monkeypatch.setattr(delivery_queue, "DELIVERY_DB", None)
+    home_a, home_b = tmp_path / "a", tmp_path / "b"
+    for home in (home_a, home_b):
+        (home / "cron").mkdir(parents=True)
+    served = [home_a]
+    watch = DeliveryQueueWatch(lambda: list(served), lambda: None)
+    assert watch.changed() is False
+
+    (home_a / "cron" / "deliveries.db").write_bytes(b"a")
+    assert watch.changed() is True
+    assert watch.changed() is False
+
+    served.append(home_b)
+    (home_b / "cron" / "deliveries.db").write_bytes(b"b")
+    assert watch.changed() is False, "not served yet at the last tick"
+    watch.refresh_homes()
+    assert watch.changed() is True
+    (home_b / "cron" / "deliveries.db-wal").write_bytes(b"frame")
+    assert watch.changed() is True

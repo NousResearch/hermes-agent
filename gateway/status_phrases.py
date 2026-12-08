@@ -8,6 +8,7 @@ purpose so config stays profile-portable and cannot read arbitrary files."""
 
 from __future__ import annotations
 
+import os
 import random as _random
 from collections.abc import Mapping, MutableSequence
 from pathlib import Path
@@ -66,6 +67,8 @@ def _iter_phrase_files(base_dir: Path, raw_path: Any) -> list[Path]:
     candidate = Path(raw).expanduser()
     if not raw or candidate.is_absolute() or ".." in candidate.parts:
         return []
+    if not os.path.lexists(base_dir / candidate):
+        return []  # the common case (no user phrase files): one lstat instead of two resolves
     base = base_dir.resolve()
     path = (base / candidate).resolve()
     try:

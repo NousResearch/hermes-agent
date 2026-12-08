@@ -73,10 +73,10 @@
   gap: 0.625rem;
 }
 
-/* Round the full row highlight to the 9px settings-nav-row radius inside the 15px outer card;
+/* Round the full row highlight to the 12px tile radius inside the 15px outer card;
    keep the same bounds and radius when pressed, strengthening only the fill (HADESK-605). */
 :root[data-shell='portal'] .conn-app-row.msg-app-row::before {
-  border-radius: var(--portal-radius-settings-nav-row);
+  border-radius: var(--portal-radius-tile);
 }
 
 :root[data-shell='portal'] .conn-app-row.msg-app-row:not(.conn-skeleton-row):active::before {

@@ -212,7 +212,7 @@ describe('HADESK-605 responsive directory column-gap across Agents and Connectio
   })
 })
 
-describe('HADESK-605 Connections -> Messaging vertical parity & 9px rounded row highlights', () => {
+describe('HADESK-605 Connections -> Messaging vertical parity & 12px rounded row highlights', () => {
   it('reuses Apps row padding (12px), grid row-gap (4px), 50px tiles, and card padding (8px) for 78px vertical pitch', () => {
     const connRules = topLevelRules(connectionsCss)
     const msgRules = topLevelRules(messagingCss)
@@ -245,23 +245,23 @@ describe('HADESK-605 Connections -> Messaging vertical parity & 9px rounded row 
     expect(msgCompactGrid.get('column-gap')).toBe('0')
   })
 
-  it('rounds the full Messaging row highlight to 9px on hover & press with stronger active fill and intact focus-visible', () => {
+  it('rounds the full Messaging row highlight to 12px on hover & press with stronger active fill and intact focus-visible', () => {
     const connRules = topLevelRules(connectionsCss)
     const msgRules = topLevelRules(messagingCss)
     const cardRule = findRule(topLevelRules(pageSectionCss), ":root[data-shell='portal'] .portal-card")
 
-    // Outer card stays 15px (--portal-radius-frame); row highlight uses 9px (--portal-radius-settings-nav-row).
+    // Outer card stays 15px (--portal-radius-frame); row highlight matches the 12px tile radius (--portal-radius-tile).
     expect(shapeTokens.get('--portal-radius-frame')).toBe('15px')
     expect(shapeTokens.get('--portal-radius-settings-card')).toBe('var(--portal-radius-frame)')
     expect(cardRule.get('border-radius')).toBe('var(--portal-radius-settings-card)')
-    expect(shapeTokens.get('--portal-radius-settings-nav-row')).toBe('9px')
+    expect(shapeTokens.get('--portal-radius-tile')).toBe('12px')
 
-    // Messaging row ::before inherits Apps' 4px/-8px inset and rounds to 9px.
+    // Messaging row ::before inherits Apps' 4px/-8px inset and rounds to 12px.
     const connBefore = findRule(connRules, ":root[data-shell='portal'] .conn-app-row::before")
     const msgBefore = findRule(msgRules, ":root[data-shell='portal'] .conn-app-row.msg-app-row::before")
     expect(connBefore.get('inset')).toBe('0.25rem -0.5rem')
     expect(msgBefore.has('inset')).toBe(false)
-    expect(msgBefore.get('border-radius')).toBe('var(--portal-radius-settings-nav-row)')
+    expect(msgBefore.get('border-radius')).toBe('var(--portal-radius-tile)')
 
     // Pressed (:active) uses a stronger fill (10% ink vs 7% hover) without changing radius or bounds.
     const connHover = findRule(connRules, ":root[data-shell='portal'] .conn-app-row:hover::before")

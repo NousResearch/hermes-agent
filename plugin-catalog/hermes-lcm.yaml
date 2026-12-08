@@ -1,7 +1,7 @@
 name: hermes-lcm
 title: Hermes LCM
 repo: https://github.com/stephenschoettler/hermes-lcm
-sha: "3dc6005ea055572a4dfa5204cd6ed63973df3a8a"
+sha: "035fb81425861b78ff566372fe1fabfa31bbf792"
 description: >-
   Stores conversation history in a local SQLite database, compacts older turns
   into linked summaries, and lets Hermes search and expand the original messages.
@@ -14,9 +14,9 @@ description: >-
 maintainer: stephenschoettler
 tier: community
 category: memory
-requires_hermes: "==0.23.6"
+requires_hermes: ">=0.23.6"
 version: "1.0.0-rc.2"
-image: "https://raw.githubusercontent.com/stephenschoettler/hermes-lcm/3dc6005ea055572a4dfa5204cd6ed63973df3a8a/docs/media/HXoSBeAaQAADYEA.jpg"
+image: "https://raw.githubusercontent.com/stephenschoettler/hermes-lcm/035fb81425861b78ff566372fe1fabfa31bbf792/docs/media/HXoSBeAaQAADYEA.jpg"
 readme: true
 platforms: [linux]
 known_issues:

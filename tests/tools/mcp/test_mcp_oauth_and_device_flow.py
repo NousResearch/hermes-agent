@@ -37,7 +37,14 @@ from tools.mcp.auth import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
-from tools.mcp.auth.flows import _is_valid_cimd_url, _make_callback_handler, _parse_redirect_query, _pick_cimd_port
+from tools.mcp.auth.flows import (
+    OAuthNonInteractiveError,
+    _is_valid_cimd_url,
+    _make_callback_handler,
+    _parse_redirect_query,
+    _pick_cimd_port,
+    force_interactive_oauth,
+)
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
@@ -419,3 +426,29 @@ def test_oauth_concurrent_401_refresh_storm_and_rejected_refresh(hermes_home) ->
         mcp_srv.faults.resource_metadata_url = oauth_srv.protected_resource_metadata_url
         with pytest.raises(Exception):
             asyncio.run(login_device("no_dev_srv", mcp_srv.url, {}))
+
+
+def test_rejected_refresh_reconnects_open_one_consent_tab_per_token_set(hermes_home, monkeypatch) -> None:
+    """A rejected refresh re-enters the cached provider's auth flow on every reconnect; only the first
+    re-entry for a given token set may open a browser tab."""
+    opened: list[str] = []
+    monkeypatch.setattr("tools.mcp.auth.flows._can_open_browser", lambda: True)
+    monkeypatch.setattr("tools.mcp.auth.flows.webbrowser.open", lambda url: opened.append(url) or True)
+    storage = HermesTokenStorage("linear")
+    asyncio.run(storage.set_tokens(OAuthToken(access_token="at-old", token_type="Bearer", refresh_token="rt-old")))
+    provider = MCPOAuthManager().get_or_build_provider("linear", "https://mcp.example/mcp", {})
+    assert provider is not None
+    redirect = provider.context.redirect_handler
+
+    with force_interactive_oauth():
+        asyncio.run(redirect("https://as.example/authorize?state=1"))
+        with pytest.raises(OAuthNonInteractiveError, match="already requested"):
+            asyncio.run(redirect("https://as.example/authorize?state=2"))
+        # A bookkeeping rewrite of the same credential must not re-arm the prompt.
+        storage.stamp_issuer("https://as.example")
+        with pytest.raises(OAuthNonInteractiveError, match="already requested"):
+            asyncio.run(redirect("https://as.example/authorize?state=3"))
+        asyncio.run(storage.set_tokens(OAuthToken(access_token="at-new", token_type="Bearer", refresh_token="rt-new")))
+        asyncio.run(redirect("https://as.example/authorize?state=4"))
+
+    assert opened == ["https://as.example/authorize?state=1", "https://as.example/authorize?state=4"]

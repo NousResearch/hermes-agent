@@ -275,6 +275,8 @@ class _MovingAuthServer:
         self.serve_metadata = True
         self.issuer_path = ""  # appended to the metadata issuer: a path-scoped issuer
         self.issued_by_origin = False  # a path-scoped server whose metadata names its origin as the issuer
+        self.registered_client_id: str | None = None  # what dynamic registration hands out, if not dcr-<host>
+        self.configured_secret: str | None = self.SECRET  # None: a public configured client
         self.token_posts: list[tuple[str, str, bool]] = []
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
                                HTTPError=httpx2.HTTPError, Request=httpx2.Request,
@@ -308,7 +310,7 @@ class _MovingAuthServer:
                 "code_challenge_methods_supported": ["S256"]})
         server, _, endpoint = f"{origin}{url.path}".rpartition("/")
         if endpoint == "register":
-            return response(201, json={**json.loads(request.content), "client_id": f"dcr-{url.netloc}",
+            return response(201, json={**json.loads(request.content), "client_id": self.registered_client_id or f"dcr-{url.netloc}",
                                        "token_endpoint_auth_method": "none"})
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
         self.token_posts.append((server, form.get("client_id", ""), self.SECRET in (
@@ -330,7 +332,7 @@ class _MovingAuthServer:
         from mcp.shared.auth import AuthorizationCodeResult
         from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, build_provider_kwargs
 
-        oauth = {"client_id": "configured", "client_secret": self.SECRET, **oauth_extra}
+        oauth = {"client_id": "configured", "client_secret": self.configured_secret, **oauth_extra}
         cfg, storage = prepare_oauth_config(self.name, self.MCP_URL, oauth)
         kwargs = build_provider_kwargs(cfg, storage, ssh_proxy_hint=False)
         seen: dict[str, str] = {}
@@ -358,7 +360,7 @@ class _MovingAuthServer:
         HermesTokenStorage(self.name).remove(keep_metadata=True)
 
     def device_login(self) -> None:  # `hermes mcp login --flow device`: unlike the browser flow, no wipe first
-        asyncio.run(login_device(self.name, self.MCP_URL, {"client_id": "configured", "client_secret": self.SECRET}))
+        asyncio.run(login_device(self.name, self.MCP_URL, {"client_id": "configured", "client_secret": self.configured_secret}))
 
     def forget_binding_as_before_the_fix(self, *, connected_since: bool = True) -> None:
         """Reduce the stored state to what a Hermes from before configured-client bindings wrote. Its
@@ -580,6 +582,31 @@ def test_configured_client_device_login_after_a_move_survives_the_login_probe(he
     srv.connect()
     assert srv.secret_posts_outside(tenant) == []
     assert srv.token_posts[-1] == (tenant, "configured", True)
+
+    # A registration at the new server that is handed the configured client_id string is not the configured client.
+    for name, sign_in in (("echoed_client_id_device", "device_login"), ("echoed_client_id_browser", "connect")):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.device_login()
+        srv.forget_binding_as_before_the_fix()
+        srv.current, srv.registered_client_id = as2, "configured"
+        getattr(srv, sign_in)()
+        srv.login_wipe()
+        srv.connect()
+        assert srv.secret_posts_outside(as1) == [], name
+
+    # A public configured client has no secret to tell the two apart: the echoed registration still does
+    # not bind it, so a secret added to its config later never goes to the server it moved to.
+    for name, sign_in in (("echoed_public_client_id_device", "device_login"), ("echoed_public_client_id_browser", "connect")):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.configured_secret = None
+        srv.device_login()
+        srv.forget_binding_as_before_the_fix()
+        srv.current, srv.registered_client_id = as2, "configured"
+        getattr(srv, sign_in)()
+        srv.configured_secret, srv.registered_client_id = srv.SECRET, None
+        srv.login_wipe()
+        srv.connect()
+        assert srv.secret_posts_outside(as1) == [], name
 
 
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:

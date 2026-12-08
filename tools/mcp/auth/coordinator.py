@@ -304,16 +304,20 @@ def _metadata_names_server(metadata: Any, advertised: str) -> bool:
             or entra_issuer_template_matches(metadata, advertised))
 
 
-def bind_configured_client(context: Any, client_id: str | None, issuer: str | None) -> None:
+def bind_configured_client(context: Any, client_id: str | None, issuer: str | None, *, secret: str | None) -> None:
     """Record that the configured ``oauth.client_id`` belongs to authorization server *issuer*, so its
     secret is never presented to another one (``_maybe_preregister_client``). *issuer* is the string the
     SDK compares stored credentials against (SEP-2352: the PRM-advertised server, or the resource origin
     on a server without PRM), taken right after a sign-in, never from a refresh: a refresh has no proof
     of which server the client belongs to. The live client record is stamped too: this process keeps
-    using it until the next provider build."""
+    using it until the next provider build.
+
+    Callers bind only when the flow used the configured registration itself: a dynamic registration
+    at another server can be handed the same client_id string. The live record must also carry the
+    configured *secret*, so a registration that slipped past the caller's check still never binds."""
     storage, info = getattr(context, "storage", None), getattr(context, "client_info", None)
-    if not (client_id and issuer and isinstance(storage, HermesTokenStorage)
-            and info is not None and info.client_id == client_id):
+    if not (client_id and issuer and isinstance(storage, HermesTokenStorage) and info is not None
+            and info.client_id == client_id and (info.client_secret or None) == (secret or None)):
         return
     storage.bind_configured_client(client_id, str(issuer))
     if info.issuer is None:
@@ -397,6 +401,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "token_user_agent": _auth_flows.token_request_user_agent(cfg),
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
+        "configured_client_secret": cfg.get("client_secret") or None,
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
 
@@ -451,6 +456,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         preregistered: bool = False,
         hermes_home: str = "",
         configured_client_id: str | None = None,
+        configured_client_secret: str | None = None,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
@@ -465,6 +471,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         self._hermes_preregistered = preregistered
         # oauth.client_id from config: its first successful sign-in binds it to that authorization server.
         self._hermes_configured_client_id = configured_client_id
+        self._hermes_configured_client_secret = configured_client_secret
+        # Set once the configured registration leaves the live context (the SDK refused it for this
+        # server, or the device flow registered instead): every record after that is a registration of
+        # its own, whatever client_id it was handed, and never binds the configured client.
+        self._hermes_configured_client_refused = False
 
     def _hermes_storage(self):
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None
@@ -502,9 +513,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         expected = super()._expected_issuer()
         storage, client_id = self._hermes_storage(), self._hermes_configured_client_id
         settled, info = settle_configured_client_evidence(storage, client_id, expected), self.context.client_info
+        if self._hermes_configured_client_refused or not settled:
+            return expected
         if settled == expected:
-            bind_configured_client(self.context, client_id, settled)
-        elif settled and info is not None and info.client_id == client_id and info.issuer is None:
+            bind_configured_client(self.context, client_id, settled, secret=self._hermes_configured_client_secret)
+        elif info is not None and info.client_id == client_id and info.issuer is None:
             self.context.client_info = info.model_copy(update={"issuer": settled})
         return expected
 
@@ -886,7 +899,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except (HTTPError, OAuthTokenError):
             raise OAuthTokenError("Invalid token response") from None
         await self._store_tokens(token_response)
-        bind_configured_client(self.context, self._hermes_configured_client_id, self._hermes_signed_in_issuer())
+        if not self._hermes_configured_client_refused:
+            bind_configured_client(self.context, self._hermes_configured_client_id, self._hermes_signed_in_issuer(),
+                                   secret=self._hermes_configured_client_secret)
 
     def _hermes_signed_in_issuer(self) -> str | None:
         """The SDK's expected issuer for the sign-in that just succeeded, when this process can prove it:
@@ -1150,6 +1165,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         if discovery_failures and self.context.oauth_metadata is None:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise
+                    # The SDK loads the configured record before its first request and only ever
+                    # replaces it through None (refused for this server, then registered): a request
+                    # sent while there is none means whatever comes next is not the configured client.
+                    if self.context.client_info is None:
+                        self._hermes_configured_client_refused = True
                     if out is not request:
                         try:
                             out = self._hermes_pin_registration_scope(out)

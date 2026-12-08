@@ -1054,6 +1054,7 @@ async def _register(client, provider, cfg):
         if cfg.get("client_secret"):
             data["client_secret"] = cfg["client_secret"]
     else:
+        provider._hermes_configured_client_refused = True
         endpoint = context.oauth_metadata.registration_endpoint
         if not endpoint:
             raise RuntimeError(
@@ -1177,7 +1178,9 @@ async def login_device(name, server_url, oauth_config):
         if provider.context.oauth_metadata is not None:
             storage.save_oauth_metadata(provider.context.oauth_metadata)
         await storage.set_tokens(tokens)
-        bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer())
+        if not provider._hermes_configured_client_refused:
+            bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
+                                   secret=cfg.get("client_secret"))
     except OSError:
         storage.restore(previous)
         raise

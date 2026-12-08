@@ -7,7 +7,6 @@ import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { WATCHING_ACCOUNTS_DOCS_URL } from '@/lib/docs'
 import { relativeTime } from '@/lib/time'
-import { cn } from '@/lib/utils'
 
 import {
   $awareness,
@@ -21,6 +20,8 @@ import {
 import { accountName } from '../data/join'
 import { localServerName } from '../derive'
 import type { AccountRow, ConnectorCardModel } from '../types'
+
+import { BrokenWatchNotice } from './broken-watch-notice'
 
 /**
  * What the app's page can offer to watch: each connected hosted account of an app Hermes has a
@@ -57,16 +58,19 @@ export function watchTargets(
 
 export interface WatchCardProps {
   accounts: readonly AccountRow[]
+  /** The app page offers Reconnect for this local server (its header menu's own action). */
+  canReconnect: boolean
   card: ConnectorCardModel
+  onReconnect: () => void
   profile: ProfileScope
 }
 
 /** "Let Hermes watch this": one switch per account, off until the user turns it on. */
-export function WatchCard({ accounts, card, profile }: WatchCardProps) {
+export function WatchCard({ accounts, canReconnect, card, onReconnect, profile }: WatchCardProps) {
   const { t } = useI18n()
   const copy = t.awareness.watch
   const state = awarenessFor(useStore($awareness), profile)
-  const [notice, setNotice] = useState<{ kind: 'error' | 'info'; text: string } | null>(null)
+  const [notice, setNotice] = useState<null | string>(null)
 
   useEffect(() => {
     void refreshAwareness(profile)
@@ -83,17 +87,11 @@ export function WatchCard({ accounts, card, profile }: WatchCardProps) {
     const entry = watchedEntry(state.status, target)
     const outcome = await setWatching(profile, on || !entry ? watchOnSpelling(target) : entry.key, on)
 
-    if (!outcome.ok) {
-      setNotice({ kind: 'error', text: `${copy.failed}: ${outcome.message}` })
-
-      return
-    }
-
-    setNotice({
-      kind: 'info',
-      text: outcome.warning ?? (on ? copy.turnedOn(target.name) : copy.turnedOff(target.name))
-    })
+    // The row's own status line already says Watching / Off; only a refusal or a caveat adds words.
+    setNotice(outcome.ok ? outcome.warning : `${copy.failed}: ${outcome.message}`)
   }
+
+  const reconnect = card.ways.hosted?.connected === true || canReconnect ? onReconnect : undefined
 
   return (
     <section className="conn-card conn-card-watch grid gap-2" data-slot="awareness-watch">
@@ -117,6 +115,7 @@ export function WatchCard({ accounts, card, profile }: WatchCardProps) {
             entry={watchedEntry(state.status, target)}
             key={watchOnSpelling(target)}
             onChange={on => void toggle(target, on)}
+            onReconnect={reconnect}
             pending={state.pending.some(
               item => item === watchOnSpelling(target) || item === watchedEntry(state.status, target)?.key
             )}
@@ -125,14 +124,8 @@ export function WatchCard({ accounts, card, profile }: WatchCardProps) {
         ))}
       </ul>
       {notice ? (
-        <p
-          className={cn(
-            'text-[length:var(--portal-type-meta-size)]',
-            notice.kind === 'error' ? 'text-(--portal-text-danger)' : 'text-(--portal-text-secondary)'
-          )}
-          role={notice.kind === 'error' ? 'alert' : 'status'}
-        >
-          {notice.text}
+        <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-danger)" role="alert">
+          {notice}
         </p>
       ) : null}
     </section>
@@ -142,22 +135,35 @@ export function WatchCard({ accounts, card, profile }: WatchCardProps) {
 interface WatchRowProps {
   entry: ReturnType<typeof watchedEntry>
   onChange: (on: boolean) => void
+  onReconnect?: () => void
   pending: boolean
   target: WatchTarget
 }
 
-function WatchRow({ entry, onChange, pending, target }: WatchRowProps) {
+type WatchEntry = NonNullable<ReturnType<typeof watchedEntry>>
+type WatchCopy = ReturnType<typeof useI18n>['t']['awareness']['watch']
+
+/** The one status line under a switch: "Off", or "Watching · <last check>". */
+export function watchStatusLine(entry: undefined | WatchEntry, copy: WatchCopy, locale: string): string {
+  if (!entry) {
+    return copy.statusOff
+  }
+
+  if (entry.paused) {
+    return copy.statusWatching(copy.paused)
+  }
+
+  return copy.statusWatching(
+    entry.last_check_at
+      ? copy.lastChecked(relativeTime(Date.parse(entry.last_check_at), Date.now(), locale))
+      : copy.notCheckedYet
+  )
+}
+
+function WatchRow({ entry, onChange, onReconnect, pending, target }: WatchRowProps) {
   const { locale, t } = useI18n()
   const copy = t.awareness.watch
   const label = copy.switchLabel(target.name)
-
-  const meta = entry
-    ? entry.paused
-      ? copy.paused
-      : entry.last_check_at
-        ? copy.lastChecked(relativeTime(Date.parse(entry.last_check_at), Date.now(), locale))
-        : copy.notCheckedYet
-    : null
 
   return (
     <li
@@ -168,13 +174,14 @@ function WatchRow({ entry, onChange, pending, target }: WatchRowProps) {
         <p className="truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
           {target.name}
         </p>
-        {meta ? (
-          <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">{meta}</p>
-        ) : null}
+        <p
+          className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)"
+          data-slot="awareness-watch-status"
+        >
+          {watchStatusLine(entry, copy, locale)}
+        </p>
         {entry?.broken ? (
-          <p className="text-[length:var(--portal-type-meta-size)] text-(--portal-badge-warn-ink)" role="alert">
-            {copy.broken(entry.broken)}
-          </p>
+          <BrokenWatchNotice detail={entry.broken} name={target.name} onReconnect={onReconnect} />
         ) : null}
       </div>
       <Switch aria-label={label} checked={entry !== undefined} disabled={pending} onCheckedChange={onChange} />

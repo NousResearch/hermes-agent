@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { I18nProvider } from '@/i18n'
 import { setPrimaryGateway } from '@/store/gateway'
 
-import { $awareness, watchedEntry } from '../data/awareness'
+import { $awareness, formatCostToday, watchedEntry } from '../data/awareness'
 import type { ConnectorCardModel } from '../types'
 
 import { AwarenessPanel } from './awareness-panel'
@@ -36,7 +36,7 @@ const GMAIL = {
 
 const MAILFEED = {
   inCatalog: false,
-  name: 'mailfeed',
+  name: 'Mailfeed',
   residency: 'local',
   slug: 'mailfeed',
   state: 'on',
@@ -60,6 +60,7 @@ function entry(
     queued: 0,
     seen: 0,
     triage_calls: 0,
+    triaged: 0,
     wakes: 0,
     ...partial
   }
@@ -72,11 +73,13 @@ function serveAwareness(initial: AwarenessAccountStatus[] = []) {
 
   const status = (): AwarenessStatusResult => ({
     accounts: [...watched],
+    cost_today_usd: 0.0042,
     in_digest: 2,
     in_quiet_hours: false,
     next_digest_at: '2026-12-08T08:00:00-08:00',
     total_cost_usd: 0.0042,
     triage_calls: 5,
+    triaged_today: 7,
     waiting: 1,
     wakes_today: 3,
     watchable_apps: ['gmail', 'googlecalendar', 'slack'],
@@ -130,8 +133,22 @@ function serveAwareness(initial: AwarenessAccountStatus[] = []) {
   return request
 }
 
+const statusLines = () => screen.queryAllByText(/^(Off|Watching · .*)$/).map(node => node.textContent)
+
 const calls = (request: ReturnType<typeof serveAwareness>, method: string) =>
   request.mock.calls.filter(([name]) => name === method).map(([, params]) => params)
+
+function Watch({
+  accounts,
+  card,
+  onReconnect = () => undefined
+}: {
+  accounts: ConnectorAccountRow[]
+  card: ConnectorCardModel
+  onReconnect?: () => void
+}) {
+  return <WatchCard accounts={accounts} canReconnect={false} card={card} onReconnect={onReconnect} profile={SCOPE} />
+}
 
 function renderWith(node: React.ReactNode) {
   return render(<I18nProvider initialLocale="en">{node}</I18nProvider>)
@@ -150,17 +167,24 @@ describe('Let Hermes watch this', () => {
   it('is off by default and turning it on asks the backend for that exact connection', async () => {
     const request = serveAwareness()
 
-    renderWith(<WatchCard accounts={[ACCOUNT]} card={GMAIL} profile={SCOPE} />)
+    renderWith(<Watch accounts={[ACCOUNT]} card={GMAIL} />)
 
     const toggle = await screen.findByRole('switch', { name: 'Let Hermes watch work' })
     expect(toggle.getAttribute('aria-checked')).toBe('false')
-    expect(screen.getByText(/never sends anything/)).toBeTruthy()
+    expect(
+      screen.getByText(
+        'Hermes reads new mail, events and messages here to tell you what needs your attention. It never sends anything.'
+      )
+    ).toBeTruthy()
+    expect(statusLines()).toEqual(['Off'])
 
     fireEvent.click(toggle)
 
     await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'))
     expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'gmail@conn_1', on: true }])
-    expect(screen.getByRole('status').textContent).toBe('Hermes is watching work')
+    // One status line, no second "now watching" notice.
+    expect(statusLines()).toEqual(['Watching · not checked yet'])
+    expect(screen.queryByRole('status')).toBeNull()
   })
 
   it('turns off by the stored entry and shows a broken watcher', async () => {
@@ -170,15 +194,28 @@ describe('Let Hermes watch this', () => {
         broken: 'Watcher for gmail/work is broken: signed out',
         connection_id: 'conn_1',
         key: 'gmail@conn_1',
-        label: 'gmail/work'
+        label: 'gmail/work',
+        last_check_at: new Date(Date.now() - 3 * 60_000).toISOString()
       })
     ])
+    const onReconnect = vi.fn()
 
-    renderWith(<WatchCard accounts={[ACCOUNT]} card={GMAIL} profile={SCOPE} />)
+    renderWith(<Watch accounts={[ACCOUNT]} card={GMAIL} onReconnect={onReconnect} />)
 
     const toggle = await screen.findByRole('switch', { name: 'Let Hermes watch work' })
     expect(toggle.getAttribute('aria-checked')).toBe('true')
-    expect(screen.getByRole('alert').textContent).toContain('signed out')
+    expect(statusLines()[0]).toMatch(/^Watching · last checked 3 min/)
+
+    const notice = screen.getByRole('alert')
+    expect(notice.querySelector('p')?.textContent).toBe(
+      'Hermes couldn’t check work. It will try again; if this keeps happening, reconnect it.'
+    )
+    // The raw error lives only behind "Details".
+    const details = within(notice).getByText('Details').closest('details') as HTMLElement
+    expect(details.textContent).toContain('Watcher for gmail/work is broken: signed out')
+    expect(notice.textContent?.replace(details.textContent ?? '', '')).not.toContain('gmail/work')
+    fireEvent.click(within(notice).getByRole('button', { name: 'Reconnect' }))
+    expect(onReconnect).toHaveBeenCalledTimes(1)
 
     fireEvent.click(toggle)
 
@@ -189,14 +226,14 @@ describe('Let Hermes watch this', () => {
   it('offers a profile MCP server as mcp:<server> and nothing for an app without a watcher', async () => {
     serveAwareness()
 
-    const { unmount } = renderWith(<WatchCard accounts={[]} card={MAILFEED} profile={SCOPE} />)
+    const { unmount } = renderWith(<Watch accounts={[]} card={MAILFEED} />)
 
-    expect(await screen.findByRole('switch', { name: 'Let Hermes watch mailfeed' })).toBeTruthy()
+    expect(await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' })).toBeTruthy()
+    // A local server without sign-in has no Reconnect to offer.
+    expect(screen.queryByRole('button', { name: 'Reconnect' })).toBeNull()
     unmount()
 
-    renderWith(
-      <WatchCard accounts={[{ ...ACCOUNT, connector: 'notion' }]} card={{ ...GMAIL, slug: 'notion' }} profile={SCOPE} />
-    )
+    renderWith(<Watch accounts={[{ ...ACCOUNT, connector: 'notion' }]} card={{ ...GMAIL, slug: 'notion' }} />)
     await waitFor(() => expect($awareness.get()['local::default']?.status).toBeTruthy())
     expect(screen.queryByRole('switch')).toBeNull()
   })
@@ -216,22 +253,42 @@ describe('watchedEntry', () => {
 })
 
 describe('Awareness panel', () => {
-  it("shows today's numbers and saves the digest time through config.set", async () => {
+  it("shows today's numbers in plain words and saves the digest time through config.set", async () => {
     const request = serveAwareness([
       entry({
         key: 'mcp:mailfeed',
         label: 'mcp:mailfeed',
         last_check_at: new Date().toISOString(),
         mcp_server: 'mailfeed'
+      }),
+      entry({
+        broken: 'Watcher for mcp:brokenfeed could not read',
+        key: 'mcp:brokenfeed',
+        label: 'mcp:brokenfeed',
+        mcp_server: 'brokenfeed'
       })
     ])
 
-    renderWith(<AwarenessPanel profile={SCOPE} />)
+    renderWith(<AwarenessPanel cards={[MAILFEED]} profile={SCOPE} />)
 
-    const stats = await screen.findByText('3 of 12')
-    expect(within(stats.closest('dl') as HTMLElement).getByText('5')).toBeTruthy()
-    expect(screen.getByText('$0.0042')).toBeTruthy()
-    expect(screen.getByText('mailfeed')).toBeTruthy()
+    const today = await screen.findByRole('region', { name: 'Today' })
+    const stat = (label: string) => within(today).getByText(label).nextElementSibling?.textContent
+    expect(stat('Times Hermes stepped in')).toBe('3 of 12 today')
+    // Items, not the 5 model calls that sorted them.
+    expect(stat('Items sorted')).toBe('7')
+    expect(stat('Cost today')).toBe('under $0.01')
+    expect(stat('Saved for your digest')).toBe('2 items')
+    expect(within(today).getByText('Mailfeed')).toBeTruthy()
+    expect(
+      within(today).getByText(
+        'Hermes couldn’t check brokenfeed. It will try again; if this keeps happening, reconnect it.'
+      )
+    ).toBeTruthy()
+
+    const settings = screen.getByRole('region', { name: 'Settings' })
+    expect(within(settings).getByText('Most times per day')).toBeTruthy()
+    expect(within(settings).getByText('Hermes holds anything past this for your digest')).toBeTruthy()
+    expect(within(settings).getByText('Hermes only steps in for important senders')).toBeTruthy()
 
     const digest = screen.getByLabelText('Daily digest')
     fireEvent.change(digest, { target: { value: '09:30' } })
@@ -244,8 +301,16 @@ describe('Awareness panel', () => {
   it('says nothing is watched when the list is empty', async () => {
     serveAwareness()
 
-    renderWith(<AwarenessPanel profile={SCOPE} />)
+    renderWith(<AwarenessPanel cards={[]} profile={SCOPE} />)
 
     expect((await screen.findByText(/not watching any account/)).textContent).toContain('Let Hermes watch this')
+  })
+})
+
+describe('formatCostToday', () => {
+  it('reads under a cent as words and otherwise shows two decimals', () => {
+    expect(formatCostToday(0, 'under $0.01')).toBe('$0.00')
+    expect(formatCostToday(0.0006, 'under $0.01')).toBe('under $0.01')
+    expect(formatCostToday(1.234, 'under $0.01')).toBe('$1.23')
   })
 })

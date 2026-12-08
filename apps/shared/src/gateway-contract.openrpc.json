@@ -6144,6 +6144,10 @@
             "title": "Triage Calls",
             "type": "integer"
           },
+          "triaged": {
+            "title": "Triaged",
+            "type": "integer"
+          },
           "wakes": {
             "title": "Wakes",
             "type": "integer"
@@ -6203,6 +6207,7 @@
           "seen",
           "queued",
           "triage_calls",
+          "triaged",
           "wakes",
           "cap_holds",
           "cost_usd",
@@ -6213,7 +6218,7 @@
       },
       "AwarenessStatusResult": {
         "additionalProperties": false,
-        "description": "Counts cover the last 24 hours except ``wakes_today`` (the local day the cap applies to).",
+        "description": "Counts cover the last 24 hours except the ``*_today`` ones (the profile's local day so far,\nthe day the wake cap applies to).",
         "properties": {
           "accounts": {
             "items": {
@@ -6241,8 +6246,16 @@
             "title": "Triage Calls",
             "type": "integer"
           },
+          "triaged_today": {
+            "title": "Triaged Today",
+            "type": "integer"
+          },
           "total_cost_usd": {
             "title": "Total Cost Usd",
+            "type": "number"
+          },
+          "cost_today_usd": {
+            "title": "Cost Today Usd",
             "type": "number"
           },
           "waiting": {
@@ -6288,7 +6301,9 @@
           "wakes_today",
           "max_wakes_per_day",
           "triage_calls",
+          "triaged_today",
           "total_cost_usd",
+          "cost_today_usd",
           "waiting",
           "in_digest",
           "quiet_start",

@@ -26,10 +26,11 @@ which is how the Desktop addresses it.
 
 In the **Desktop** (the redesigned shell), open **Connections**, then a connected app or an MCP server
 you added: each account has a **Let Hermes watch this** switch, off until you turn it on. The
-**Awareness** panel at the bottom of the Connections page shows today's wakes against the daily cap,
-the sorting (triage) calls, the cost and what waits for the digest over the last 24 hours, each
-watched account's last check and any broken-watcher notice, and lets you change quiet hours, wakes per
-day and the digest time. The switch and the panel run the same code as the commands on this page, in
+**Awareness** panel at the bottom of the Connections page has two groups. **Today** (your local day)
+shows the times Hermes stepped in against the daily cap, the items sorted, today's cost, what is saved
+for your digest, and each watched account's last check with a notice when Hermes could not check it
+(the raw error is under **Details**). **Settings** changes quiet hours, the most times per day
+(`awareness.max_wakes_per_day`) and the daily digest time. The switch and the panel run the same code as the commands on this page, in
 the profile the window shows.
 
 Connecting an account in the CLI (`hermes connectors connect gmail`) asks **"Let Hermes watch this

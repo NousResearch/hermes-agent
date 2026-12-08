@@ -24,6 +24,7 @@ class AccountOverview:
     seen: int
     queued: int
     triage_calls: int
+    triaged: int
     wakes: int
     cap_holds: int
     cost_usd: float
@@ -40,7 +41,9 @@ class AwarenessOverview:
     wakes_today: int
     max_wakes_per_day: int
     triage_calls: int
+    triaged_today: int
     total_cost_usd: float
+    cost_today_usd: float
     waiting: int
     in_digest: int
     quiet_start: str
@@ -66,7 +69,7 @@ def _account(account, row, broken: dict[str, str]) -> AccountOverview:
     return AccountOverview(
         key=account.key, label=account.label, app=account.app, mcp_server=account.mcp_server,
         connection_id=account.connection_id, seen=row.seen if row else 0, queued=row.queued if row else 0,
-        triage_calls=len(row.triage_calls) if row else 0, wakes=len(row.wakes) if row else 0,
+        triage_calls=len(row.triage_calls) if row else 0, triaged=row.triaged if row else 0, wakes=len(row.wakes) if row else 0,
         cap_holds=row.cap_holds if row else 0, cost_usd=row.cost_usd if row else 0.0,
         last_check_at=job.get("last_run_at"), last_status=job.get("last_status"),
         paused=bool(job) and job.get("state") == "paused", broken=broken.get(account.key))
@@ -94,7 +97,8 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
         accounts=tuple(_account(a, rows.get(a.key), broken) for a in accounts),
         watchable_apps=tuple(sorted(DEFINITIONS)),
         wakes_today=report.wakes_today, max_wakes_per_day=settings.max_wakes_per_day,
-        triage_calls=report.triage_calls, total_cost_usd=report.total_cost_usd,
+        triage_calls=report.triage_calls, triaged_today=report.triaged_today,
+        total_cost_usd=report.total_cost_usd, cost_today_usd=report.cost_today_usd,
         waiting=report.waiting, in_digest=report.in_digest,
         quiet_start=f"{settings.quiet_start:%H:%M}", quiet_end=f"{settings.quiet_end:%H:%M}",
         in_quiet_hours=settings.in_quiet_hours(now), digest_at=f"{settings.digest_at:%H:%M}",

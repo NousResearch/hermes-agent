@@ -48,6 +48,8 @@ class AwarenessAccountStatus(Result):
     seen: int
     queued: int
     triage_calls: int
+    # Items handed to triage in the last 24 hours (a call sorts a batch of them).
+    triaged: int
     wakes: int
     cap_holds: int
     cost_usd: float
@@ -59,14 +61,17 @@ class AwarenessAccountStatus(Result):
 
 
 class AwarenessStatusResult(Result):
-    """Counts cover the last 24 hours except ``wakes_today`` (the local day the cap applies to)."""
+    """Counts cover the last 24 hours except the ``*_today`` ones (the profile's local day so far,
+    the day the wake cap applies to)."""
 
     accounts: list[AwarenessAccountStatus]
     watchable_apps: list[str]
     wakes_today: int
     max_wakes_per_day: int
     triage_calls: int
+    triaged_today: int
     total_cost_usd: float
+    cost_today_usd: float
     waiting: int
     in_digest: int
     quiet_start: str

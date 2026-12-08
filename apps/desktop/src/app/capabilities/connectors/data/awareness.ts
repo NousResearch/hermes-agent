@@ -5,6 +5,8 @@ import type { ProfileScope } from '@/hermes'
 import { activeGatewayConnectionId } from '@/store/gateway'
 import { normalizeProfileKey } from '@/store/profile'
 
+import type { ConnectorCardModel } from '../types'
+
 import { awarenessStatus, setAwarenessConfig, setAwarenessWatch } from './rpc'
 
 /**
@@ -135,3 +137,29 @@ export function watchedEntry(
     )
   )
 }
+
+/** What the user calls a watched account: its app's name as the Connections page shows it, never the raw key. */
+export function watchedDisplayName(entry: AwarenessAccountStatus, cards: readonly ConnectorCardModel[]): string {
+  if (entry.mcp_server) {
+    return (
+      cards.find(card => card.plugin === undefined && card.ways.local?.serverName === entry.mcp_server)?.name ??
+      entry.mcp_server
+    )
+  }
+
+  const app = cards.find(card => card.slug === entry.app)?.name ?? entry.app ?? entry.label
+  const alias = entry.label.includes('/') ? entry.label.slice(entry.label.indexOf('/') + 1) : null
+
+  return alias ? `${app} (${alias})` : app
+}
+
+const DOLLARS = new Intl.NumberFormat('en-US', {
+  currency: 'USD',
+  maximumFractionDigits: 2,
+  minimumFractionDigits: 2,
+  style: 'currency'
+})
+
+/** Today's cost: two decimals, or `underCent` for a positive amount below one cent. */
+export const formatCostToday = (usd: number, underCent: string): string =>
+  usd > 0 && usd < 0.01 ? underCent : DOLLARS.format(usd)

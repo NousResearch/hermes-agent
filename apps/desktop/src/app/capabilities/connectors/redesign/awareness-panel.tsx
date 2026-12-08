@@ -1,3 +1,4 @@
+import type { AwarenessAccountStatus } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { type FormEvent, useEffect, useState } from 'react'
 
@@ -7,29 +8,38 @@ import { Input } from '@/components/ui/input'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { WATCHING_ACCOUNTS_DOCS_URL } from '@/lib/docs'
-import { formatDayTime, relativeTime } from '@/lib/time'
+import { formatDayTime } from '@/lib/time'
 
 import { PageCard, PageSection } from '../../../redesign/page-section'
 import {
   $awareness,
   awarenessFor,
   type AwarenessSettingKey,
+  formatCostToday,
   refreshAwareness,
-  saveAwarenessSetting
+  saveAwarenessSetting,
+  watchedDisplayName
 } from '../data/awareness'
+import type { ConnectorCardModel } from '../types'
 
-const USD = new Intl.NumberFormat(undefined, { currency: 'USD', maximumFractionDigits: 4, style: 'currency' })
+import { BrokenWatchNotice } from './broken-watch-notice'
+import { watchStatusLine } from './watch-card'
 
 export interface AwarenessPanelProps {
+  /** The page's app cards, to name each watched account the way the page does. */
+  cards: readonly ConnectorCardModel[]
   profile: ProfileScope
 }
 
+const GROUP_TITLE = 'text-[length:var(--portal-type-meta-size)] font-medium text-(--portal-text-secondary)'
+const META = 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)'
+
 /**
- * The Connections page's Awareness panel: what watching did (the numbers `hermes awareness status`
- * prints), the settings that bound it, and each watched account's last check. Settings save through
- * `config.set`; every number is re-read from the backend after a save.
+ * The Connections page's Awareness panel: "Today" (what watching did, from the same code as
+ * `hermes awareness status`, and each watched account's last check) and "Settings" (the bounds,
+ * saved through `config.set`). Every number is re-read from the backend after a save.
  */
-export function AwarenessPanel({ profile }: AwarenessPanelProps) {
+export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
   const { locale, t } = useI18n()
   const copy = t.awareness.panel
   const state = awarenessFor(useStore($awareness), profile)
@@ -56,10 +66,10 @@ export function AwarenessPanel({ profile }: AwarenessPanelProps) {
   }
 
   const stats: readonly [string, string][] = [
-    [copy.wakes, copy.wakesValue(status.wakes_today, status.max_wakes_per_day)],
-    [copy.triage, String(status.triage_calls)],
-    [copy.cost, USD.format(status.total_cost_usd)],
-    [copy.waiting, String(status.in_digest)]
+    [copy.steppedIn, copy.steppedInValue(status.wakes_today, status.max_wakes_per_day)],
+    [copy.itemsSorted, String(status.triaged_today)],
+    [copy.costToday, formatCostToday(status.cost_today_usd, copy.costUnderCent)],
+    [copy.savedForDigest, copy.items(status.in_digest)]
   ]
 
   return (
@@ -89,101 +99,111 @@ export function AwarenessPanel({ profile }: AwarenessPanelProps) {
             </p>
           ) : null}
 
-          <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-slot="awareness-stats">
-            {stats.map(([label, value]) => (
-              <div className="grid gap-0.5" key={label}>
-                <dt className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">{label}</dt>
-                <dd className="text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)">
-                  {value}
-                </dd>
+          <section aria-label={copy.today} className="grid gap-3" data-slot="awareness-today">
+            <h3 className={GROUP_TITLE}>{copy.today}</h3>
+            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-slot="awareness-stats">
+              {stats.map(([label, value]) => (
+                <div className="grid gap-0.5" key={label}>
+                  <dt className={META}>{label}</dt>
+                  <dd className="text-[length:var(--portal-type-section-size)] font-medium text-(--portal-text-primary)">
+                    {value}
+                  </dd>
+                </div>
+              ))}
+            </dl>
+
+            {status.accounts.length > 0 ? (
+              <div className="grid gap-1" data-slot="awareness-accounts">
+                <h4 className={META}>{copy.accounts}</h4>
+                <ul className="grid">
+                  {status.accounts.map(account => (
+                    <WatchedAccountRow account={account} key={account.key} name={watchedDisplayName(account, cards)} />
+                  ))}
+                </ul>
               </div>
-            ))}
-          </dl>
+            ) : null}
+          </section>
 
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-slot="awareness-settings">
-            <fieldset className="col-span-2 grid grid-cols-2 gap-3">
-              <legend className="sr-only">{copy.quietHours}</legend>
+          <section
+            aria-label={copy.settings}
+            className="grid gap-3 border-t border-(--portal-stroke-divider) pt-4"
+            data-slot="awareness-settings"
+          >
+            <h3 className={GROUP_TITLE}>{copy.settings}</h3>
+            <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+              <fieldset className="col-span-2 grid grid-cols-2 gap-x-3 gap-y-1">
+                <legend className={`${META} mb-1`}>{copy.quietHours}</legend>
+                <SettingField
+                  caption={copy.quietFrom}
+                  label={`${copy.quietHours}: ${copy.quietFrom}`}
+                  profile={profile}
+                  setting="awareness.quiet_hours.start"
+                  type="time"
+                  value={status.quiet_start}
+                />
+                <SettingField
+                  caption={copy.quietTo}
+                  label={`${copy.quietHours}: ${copy.quietTo}`}
+                  profile={profile}
+                  setting="awareness.quiet_hours.end"
+                  type="time"
+                  value={status.quiet_end}
+                />
+                <span className={`${META} col-span-2`}>{copy.quietHint}</span>
+              </fieldset>
               <SettingField
-                caption={`${copy.quietHours}: ${copy.quietFrom}`}
-                label={`${copy.quietHours}: ${copy.quietFrom}`}
+                caption={copy.dailyCap}
+                hint={copy.dailyCapHint}
+                label={copy.dailyCap}
                 profile={profile}
-                setting="awareness.quiet_hours.start"
-                type="time"
-                value={status.quiet_start}
+                setting="awareness.max_wakes_per_day"
+                type="number"
+                value={String(status.max_wakes_per_day)}
               />
               <SettingField
-                caption={`${copy.quietHours}: ${copy.quietTo}`}
-                label={`${copy.quietHours}: ${copy.quietTo}`}
+                caption={copy.digestAt}
+                hint={
+                  status.next_digest_at
+                    ? copy.nextDigest(formatDayTime(new Date(status.next_digest_at), locale))
+                    : undefined
+                }
+                label={copy.digestAt}
                 profile={profile}
-                setting="awareness.quiet_hours.end"
+                setting="awareness.digest_at"
                 type="time"
-                value={status.quiet_end}
+                value={status.digest_at}
               />
-            </fieldset>
-            <SettingField
-              caption={copy.dailyCap}
-              label={copy.dailyCap}
-              profile={profile}
-              setting="awareness.max_wakes_per_day"
-              type="number"
-              value={String(status.max_wakes_per_day)}
-            />
-            <SettingField
-              caption={copy.digestAt}
-              hint={
-                status.next_digest_at
-                  ? copy.nextDigest(formatDayTime(new Date(status.next_digest_at), locale))
-                  : undefined
-              }
-              label={copy.digestAt}
-              profile={profile}
-              setting="awareness.digest_at"
-              type="time"
-              value={status.digest_at}
-            />
-          </div>
-
-          {status.accounts.length > 0 ? (
-            <div className="grid gap-1" data-slot="awareness-accounts">
-              <h3 className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-                {copy.accounts}
-              </h3>
-              <ul className="grid">
-                {status.accounts.map(account => (
-                  <li
-                    className="flex flex-wrap items-baseline gap-x-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0"
-                    data-awareness-account={account.key}
-                    key={account.key}
-                  >
-                    <span className="min-w-0 flex-1 truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
-                      {account.mcp_server ?? account.label}
-                    </span>
-                    <span className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-                      {account.paused
-                        ? t.awareness.watch.paused
-                        : account.last_check_at
-                          ? t.awareness.watch.lastChecked(
-                              relativeTime(Date.parse(account.last_check_at), Date.now(), locale)
-                            )
-                          : t.awareness.watch.notCheckedYet}
-                    </span>
-                    {account.broken ? (
-                      <p
-                        className="w-full text-[length:var(--portal-type-meta-size)] text-(--portal-badge-warn-ink)"
-                        data-slot="awareness-broken"
-                        role="alert"
-                      >
-                        {t.awareness.watch.broken(account.broken)}
-                      </p>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
             </div>
-          ) : null}
+          </section>
         </div>
       </PageCard>
     </PageSection>
+  )
+}
+
+interface WatchedAccountRowProps {
+  account: AwarenessAccountStatus
+  name: string
+}
+
+function WatchedAccountRow({ account, name }: WatchedAccountRowProps) {
+  const { locale, t } = useI18n()
+
+  return (
+    <li
+      className="flex flex-wrap items-baseline gap-x-3 border-t border-(--portal-stroke-divider) py-2 first:border-t-0"
+      data-awareness-account={account.key}
+    >
+      <span className="min-w-0 flex-1 truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
+        {name}
+      </span>
+      <span className={META}>{watchStatusLine(account, t.awareness.watch, locale)}</span>
+      {account.broken ? (
+        <div className="w-full">
+          <BrokenWatchNotice detail={account.broken} name={name} />
+        </div>
+      ) : null}
+    </li>
   )
 }
 

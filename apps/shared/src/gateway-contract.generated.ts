@@ -20,14 +20,16 @@ export interface AwarenessWatchSetResult {
 export interface ProfileParams {
   profile?: string | null
 }
-/** Counts cover the last 24 hours except ``wakes_today`` (the local day the cap applies to). */
+/** Counts cover the last 24 hours except the ``*_today`` ones (the profile's local day so far, the day the wake cap applies to). */
 export interface AwarenessStatusResult {
   accounts: AwarenessAccountStatus[]
   watchable_apps: string[]
   wakes_today: number
   max_wakes_per_day: number
   triage_calls: number
+  triaged_today: number
   total_cost_usd: number
+  cost_today_usd: number
   waiting: number
   in_digest: number
   quiet_start: string
@@ -45,6 +47,7 @@ export interface AwarenessAccountStatus {
   seen: number
   queued: number
   triage_calls: number
+  triaged: number
   wakes: number
   cap_holds: number
   cost_usd: number

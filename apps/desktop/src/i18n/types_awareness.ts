@@ -5,13 +5,14 @@ export interface AwarenessCopy {
     body: string
     learnMore: string
     switchLabel: (name: string) => string
-    turnedOn: (name: string) => string
-    turnedOff: (name: string) => string
     failed: string
-    broken: (error: string) => string
+    statusOff: string
+    statusWatching: (detail: string) => string
     lastChecked: (when: string) => string
     notCheckedYet: string
     paused: string
+    broken: (name: string) => string
+    details: string
   }
   panel: {
     title: string
@@ -19,16 +20,22 @@ export interface AwarenessCopy {
     empty: string
     loadFailed: string
     retry: string
-    wakes: string
-    wakesValue: (used: number, cap: number) => string
-    triage: string
-    cost: string
-    waiting: string
+    today: string
+    settings: string
+    steppedIn: string
+    steppedInValue: (used: number, cap: number) => string
+    itemsSorted: string
+    costToday: string
+    costUnderCent: string
+    savedForDigest: string
+    items: (count: number) => string
     quietHours: string
     quietFrom: string
     quietTo: string
+    quietHint: string
     quietNow: string
     dailyCap: string
+    dailyCapHint: string
     digestAt: string
     nextDigest: (when: string) => string
     accounts: string

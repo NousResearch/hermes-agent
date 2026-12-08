@@ -76,6 +76,60 @@ def test_io_guard_denies_protected_roots_before_mutation(protected_home, operati
         _OPERATIONS[operation](protected_home / "file.txt")
 
 
+def test_payload_manifest_probe_reads_are_exempt_and_writes_are_not(tmp_path, monkeypatch):
+    """A default install lives inside the home, so pm's sealed-payload probe reads
+    ``<home>/manifest.json`` from every test that imports the bootstrap. Only that exact read is
+    exempt: writing it, removing it, or touching any sibling in the home stays refused."""
+    import json
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    manifest = home / "manifest.json"
+    sibling = home / "config.yaml"
+    manifest.write_text('{"repo": "hermes-agent"}', encoding="utf-8")  # before the root is guarded
+    sibling.write_text("model: real", encoding="utf-8")
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr(
+        "tests.home_io_guard._PAYLOAD_MANIFEST_PROBE", os.path.normcase(str(manifest)))
+    try:
+        assert json.loads(manifest.read_text(encoding="utf-8"))["repo"] == "hermes-agent"
+        for change in (lambda: manifest.write_text("clobbered", encoding="utf-8"),
+                       lambda: manifest.unlink(),
+                       lambda: sibling.write_text("clobbered", encoding="utf-8"),
+                       lambda: shutil.rmtree(home)):
+            with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+                change()
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    # Checked with the root unguarded again: any read of a guarded path is itself refused, and the
+    # refusals above must have left both files untouched.
+    assert manifest.is_file() and sibling.read_text(encoding="utf-8") == "model: real"
+
+
+def test_payload_manifest_probe_exemption_does_not_follow_a_symlink(tmp_path, monkeypatch):
+    """The exemption is a path, not a promise: a symlink planted at it must not smuggle home state."""
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    state = home / "sessions.jsonl"
+    state.write_text("user state", encoding="utf-8")
+    manifest = home / "manifest.json"
+    try:
+        manifest.symlink_to(state)
+    except OSError:  # Windows without Developer Mode
+        pytest.skip("platform cannot create symlinks")
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr(
+        "tests.home_io_guard._PAYLOAD_MANIFEST_PROBE", os.path.normcase(str(manifest)))
+    try:
+        with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+            manifest.read_text(encoding="utf-8")
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+
+
 def test_rename_cannot_overwrite_a_protected_destination(protected_home, tmp_path):
     source = tmp_path / "source.txt"
     source.write_text("external", encoding="utf-8")

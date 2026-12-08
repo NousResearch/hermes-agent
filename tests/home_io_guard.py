@@ -59,6 +59,15 @@ _PM_TOOL_STORES = tuple({
     if Path(p).resolve().parent.name == "tools"
 })
 _PM_TOOL_STORE_STRS = tuple(_normcase(os.fspath(p)) for p in _PM_TOOL_STORES)
+# install.sh puts the default checkout INSIDE the home (INSTALL_DIR=$HERMES_HOME/hermes-agent), so
+# pm's sealed-payload probe (pm/environments.py::_payload_manifest, reached from hermes_bootstrap at
+# import time) reads `<checkout parent>/manifest.json` — i.e. a file directly under the guarded home —
+# from every test that imports the bootstrap. That manifest is install metadata (pm's payload manifest,
+# absent on a plain install and tolerated as such), not Hermes user state, so exactly that one
+# read-only path is exempt. Everything else in the home stays refused: writes, removals, siblings, and
+# any path this one is symlinked to.
+_REPO_ROOT = Path(__file__).resolve().parent.parent
+_PAYLOAD_MANIFEST_PROBE = _normcase(os.fspath(_REPO_ROOT.parent / "manifest.json"))
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -171,6 +180,12 @@ class HomeIOGuard:
             for store in _PM_TOOL_STORE_STRS:
                 if _within(absolute, store):
                     return True
+            # pm's payload-manifest read of the checkout's own parent (see _PAYLOAD_MANIFEST_PROBE).
+            # Resolving is safe here and required for honesty: check() holds its own `active` flag, so
+            # this lstat-free realpath does not re-enter the guard, and a symlink planted at that path
+            # resolves elsewhere and therefore stays guarded.
+            if absolute == _PAYLOAD_MANIFEST_PROBE:
+                return _normcase(os.path.realpath(absolute)) == absolute
         return False
 
     @staticmethod

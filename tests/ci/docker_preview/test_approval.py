@@ -47,3 +47,7 @@ def test_an_unreadable_review_history_stops_the_publish(status):
 
     with pytest.raises(RuntimeError, match=f"HTTP {status}"):
         approve(github)
+
+
+def test_an_approval_in_the_environment_names_its_approver():
+    assert approve(api()) == ["octocat"]

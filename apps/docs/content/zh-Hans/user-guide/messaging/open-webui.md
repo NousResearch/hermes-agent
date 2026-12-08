@@ -231,11 +231,11 @@ Hermes Agent 可能在生成最终响应之前执行了多次工具调用（读�
 Open WebUI 在首次启动后会将 OpenAI 兼容连接设置持久化到其自身数据库中。如果你在管理员 UI 中误保存了错误的密钥，仅修改环境变量是不够的——请在 **Admin Settings → Connections** 中更新或删除已保存的连接，或重置 Open WebUI 数据目录/数据库。
 :::
 
-## 多用户设置与智能体 {#多用户设置与-profiles}
+## 多用户设置与智能体 [#多用户设置与-profiles]
 
 要为每个用户运行独立的 Hermes 实例——各自拥有独立的配置、记忆和技能——请使用 [智能体](../profiles.md)。每个智能体在不同端口上运行自己的 API 服务器，并自动将智能体名称作为模型名称公告给 Open WebUI。
 
-### 1. 创建智能体并配置 API 服务器 {#1-创建-profiles-并配置-api-服务器}
+### 1. 创建智能体并配置 API 服务器 [#1-创建-profiles-并配置-api-服务器]
 
 `API_SERVER_*` 是环境变量，而非 YAML 配置键，因此请将它们写入每个智能体的 `.env`。选择默认平台范围之外的端口（`8644` 是 webhook 适配器，`8645` 是 wecom-callback，`8646` 是 msgraph-webhook），例如 `8650+`：
 

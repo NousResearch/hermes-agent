@@ -167,7 +167,7 @@ hermes cron add "Daily AI news summary" "every day at 9am" \
 
 该 cron 任务无人值守运行，调用模型、网页搜索和摘要生成，全部通过你的 Portal 订阅完成。
 
-## 智能体与多用户配置 {#profiles-与多用户配置}
+## 智能体与多用户配置 [#profiles-与多用户配置]
 
 如果你使用 [Hermes 智能体](../user-guide/profiles.md)（例如每个项目单独一套配置），每个智能体都是独立的凭证孤岛：从未登录过 Portal 的智能体会直接失败，而不会采用其他智能体的会话。请在每个智能体上用 `hermes -p <name> portal` 登录一次——如果机器上已有共享的 Portal 会话，它会提示导入且无需再走浏览器流程；此后共享 token 存储会让该智能体的令牌保持最新。参见 [智能体配置](../integrations/nous-portal.md#profile-setup)。
 

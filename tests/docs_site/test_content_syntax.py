@@ -115,6 +115,12 @@ def test_anchor_inside_inline_code_is_untouched(norm):
     assert result == text
     assert flagged == []
 
+def test_non_ascii_anchor_id_is_converted_verbatim(norm):
+    """Upstream keeps renamed Chinese headings reachable with explicit ids."""
+    result, flagged = norm.normalize_fumadocs_syntax("## 什么是智能体？ {#什么是-profile}\n")
+    assert result == "## 什么是智能体？ [#什么是-profile]\n"
+    assert flagged == []
+
 def test_malformed_anchor_is_left_alone_and_flagged(norm):
     text = "## Broken {#not a valid id}\n"
     result, flagged = norm.normalize_fumadocs_syntax(text)

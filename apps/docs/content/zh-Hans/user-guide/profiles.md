@@ -2,17 +2,17 @@
 sidebar_position: 2
 ---
 
-# 智能体：运行多个 Agent {#profiles运行多个-agent}
+# 智能体：运行多个 Agent [#profiles运行多个-agent]
 
 在同一台机器上运行多个独立的 Hermes agent——每个 agent 拥有各自的配置、API 密钥、记忆、会话、技能和 gateway 状态。
 
-## 什么是智能体？ {#什么是-profile}
+## 什么是智能体？ [#什么是-profile]
 
 智能体是一个独立的 Hermes 主目录。每个智能体拥有自己的目录，其中包含各自的 `config.yaml`、`.env`、`SOUL.md`、记忆、会话、技能、cron 任务和状态数据库。智能体让你可以为不同用途运行独立的助手——编程助手、个人机器人、研究 agent——而不会混淆 Hermes 状态。
 
 创建智能体后，它会自动成为独立的命令。创建名为 `coder` 的智能体，你立即就拥有了 `coder chat`、`coder setup`、`coder gateway start` 等命令。
 
-### 智能体、运行中的 agent 与 bot {#profileagent-与-bot}
+### 智能体、运行中的 agent 与 bot [#profileagent-与-bot]
 
 这几个术语描述的是 Hermes 的不同部分：
 
@@ -36,9 +36,9 @@ coder chat                        # 开始对话
 
 就这些。`coder` 现在是拥有独立配置、记忆和状态的 Hermes 智能体。
 
-## 创建智能体 {#创建-profile}
+## 创建智能体 [#创建-profile]
 
-### 空白智能体 {#空白-profile}
+### 空白智能体 [#空白-profile]
 
 ```bash
 hermes profile create mybot
@@ -74,7 +74,7 @@ hermes profile create backup --clone-all
 Anthropic（Claude Pro/Max）、OpenAI Codex 和 xAI 的 OAuth 登录使用**一次性刷新令牌**——复制一份并不会得到第二个凭证，而是同一个凭证有了两个持有者，第一个刷新它的智能体会让其他所有副本失效。因此 `--clone-all`（以及仪表盘的凭证镜像）不会把这些 OAuth 条目复制到克隆中。新智能体继续从根目录的 `~/.hermes/auth.json` 读取登录，任何智能体中执行的令牌刷新都会写回根目录，所有智能体都保持登录状态。静态 API 密钥照常复制。若要让某个智能体拥有自己独立的 OAuth 登录，请在其中运行 `hermes -p <name> auth add <provider>`。该登录保存在这个智能体自己的 `auth.json` 中（即使根目录还没有该提供商的登录也是如此），此后该智能体使用它而不是根目录的登录；根目录的 `auth.json` 不会被修改。如果登录无法保存，命令会报错，而不会打印 `Added`。
 :::
 
-### 从指定智能体克隆 {#从指定-profile-克隆}
+### 从指定智能体克隆 [#从指定-profile-克隆]
 
 ```bash
 hermes profile create work --clone-from coder
@@ -90,7 +90,7 @@ hermes profile create work-backup --clone-from coder --clone-all
 启用 Honcho 后，克隆操作会自动为新智能体创建专属 AI 对等体，同时共享同一用户工作区。每个智能体构建各自的观察记录和身份标识。详见 [Honcho——多智能体](./features/memory-providers.md#honcho)。
 :::
 
-## 使用智能体 {#使用-profile}
+## 使用智能体 [#使用-profile]
 
 ### 命令别名
 
@@ -128,7 +128,7 @@ hermes profile use default    # 切换回默认
 
 设置默认值后，普通 `hermes` 命令将指向该智能体。类似于 `kubectl config use-context`。
 
-### 了解当前所在智能体 {#了解当前所在-profile}
+### 了解当前所在智能体 [#了解当前所在-profile]
 
 CLI 始终显示当前活跃的智能体：
 
@@ -136,7 +136,7 @@ CLI 始终显示当前活跃的智能体：
 - **启动横幅**：启动时显示 `Profile: coder`
 - **`hermes profile`**：显示当前智能体名称、路径、模型、gateway 状态
 
-## 智能体 vs 工作区 vs 沙箱 {#profile-vs-工作区-vs-沙箱}
+## 智能体 vs 工作区 vs 沙箱 [#profile-vs-工作区-vs-沙箱]
 
 智能体常与工作区或沙箱混淆，但它们是不同的概念：
 
@@ -200,7 +200,7 @@ assistant gateway install     # 创建 hermes-gateway-assistant 服务
 各智能体的 gateway 由 [s6-overlay](https://github.com/just-containers/s6-overlay)（容器中的 PID 1）监管，因此 `hermes profile create <name>` 会自动在 `/run/hermes-service/gateway-<name>/` 注册 s6 服务槽。`hermes -p <name> gateway start/stop/restart` 会调度到 `s6-svc` 而非直接启动裸进程——崩溃后自动重启，`docker restart` 会保留之前运行的 gateway 集合。详见 [各智能体 gateway 监管](./docker.md#per-profile-gateway-supervision)。
 :::
 
-## 配置智能体 {#配置-profile}
+## 配置智能体 [#配置-profile]
 
 每个智能体拥有各自的：
 
@@ -231,7 +231,7 @@ hermes update
 
 用户修改过的技能不会被覆盖。
 
-## 管理智能体 {#管理-profile}
+## 管理智能体 [#管理-profile]
 
 ```bash
 hermes profile list           # 显示所有 profile 及其状态
@@ -241,7 +241,7 @@ hermes profile export coder   # 导出为 coder.tar.gz
 hermes profile import coder.tar.gz   # 从归档文件导入
 ```
 
-## 删除智能体 {#删除-profile}
+## 删除智能体 [#删除-profile]
 
 ```bash
 hermes profile delete coder
@@ -275,7 +275,7 @@ eval "$(hermes completion zsh)"
 
 默认智能体就是 `~/.hermes` 本身。无需迁移——现有安装的工作方式完全不变。
 
-## 将智能体作为发行版共享 {#将-profile-作为发行版共享}
+## 将智能体作为发行版共享 [#将-profile-作为发行版共享]
 
 你在一台机器上构建的智能体可以打包为 **git 仓库**，并通过一条命令安装到另一台机器——你自己的工作站、团队成员的笔记本，或社区用户的环境。共享包包含 SOUL、配置、技能、cron 任务和 MCP 连接。凭据、记忆和会话保持各机器独立。
 

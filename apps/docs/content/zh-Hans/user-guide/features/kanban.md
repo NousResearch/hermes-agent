@@ -4,7 +4,7 @@ title: "Kanban（多 Agent 看板）"
 description: "基于 SQLite 的持久化任务看板，用于协调多个 Hermes 智能体"
 ---
 
-# Kanban — 多智能体协作 {#kanban--多-agent-配置文件协作}
+# Kanban — 多智能体协作 [#kanban--多-agent-配置文件协作]
 
 > **想要详细教程？** 请阅读 [Kanban 教程](./kanban-tutorial) —— 包含四个用户故事（独立开发者、批量任务、带重试的角色流水线、熔断器），并附有各场景的仪表盘截图。本页是参考文档，教程是叙述性说明。
 
@@ -742,7 +742,7 @@ hermes kanban notify-unsubscribe t_abcd \
 
 订阅在任务达到 `done` 或 `archived` 后自动移除；无需清理。
 
-### 多智能体部署：投递按智能体归属 {#多-profile-部署投递按-profile-归属}
+### 多智能体部署：投递按智能体归属 [#多-profile-部署投递按-profile-归属]
 
 在每个智能体一个 gateway 的部署中（单一调度器，`writer`、`admin` 等各自
 运行独立的 gateway 进程 —— 参见[多 gateway 指南](./kanban-multi-gateway.md)），

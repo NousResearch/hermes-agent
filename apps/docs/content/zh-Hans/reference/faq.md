@@ -599,17 +599,17 @@ hermes chat
 
 ---
 
-## 智能体 {#profiles配置文件}
+## 智能体 [#profiles配置文件]
 
-### 智能体与直接设置 HERMES_HOME 有何不同？ {#profiles-与直接设置-hermes_home-有何不同}
+### 智能体与直接设置 HERMES_HOME 有何不同？ [#profiles-与直接设置-hermes_home-有何不同]
 
 智能体是构建在 `HERMES_HOME` 之上的托管层。您*可以*在每次命令前手动设置 `HERMES_HOME=/some/path`，但智能体会为您处理所有底层工作：创建目录结构、生成 shell 别名（`hermes-work`）、在 `~/.hermes/active_profile` 中跟踪活动智能体，以及自动跨所有智能体同步技能更新。它们还与 tab 补全集成，让您无需记忆路径。
 
-### 两个智能体可以共享同一个 bot token 吗？ {#两个-profiles-可以共享同一个-bot-token-吗}
+### 两个智能体可以共享同一个 bot token 吗？ [#两个-profiles-可以共享同一个-bot-token-吗]
 
 不可以。每个消息平台（Telegram、Discord 等）都需要对 bot token 的独占访问权。如果两个智能体同时尝试使用同一个 token，第二个网关将无法连接。请为每个智能体创建单独的 bot — 对于 Telegram，请与 [@BotFather](https://t.me/BotFather) 对话以创建额外的 bot。
 
-### 智能体共享记忆或会话吗？ {#profiles-共享记忆或会话吗}
+### 智能体共享记忆或会话吗？ [#profiles-共享记忆或会话吗]
 
 不共享。每个智能体都有自己独立的记忆存储、会话数据库和技能目录，完全隔离。如果您想用现有的记忆和会话创建新智能体，请使用 `hermes profile create newname --clone-all` 从当前智能体复制所有内容，或添加 `--clone-from <profile>` 从指定源智能体复制。
 
@@ -617,7 +617,7 @@ hermes chat
 
 `hermes update` 拉取最新代码并重新安装依赖项**一次**（不是每个智能体各一次）。然后自动将更新的技能同步到所有智能体。您只需运行一次 `hermes update` — 它覆盖机器上的每个智能体。
 
-### 可以运行多少个智能体？ {#可以运行多少个-profiles}
+### 可以运行多少个智能体？ [#可以运行多少个-profiles]
 
 没有硬性限制。每个智能体只是 `~/.hermes/profiles/` 下的一个目录。实际限制取决于您的磁盘空间以及系统能处理多少个并发网关（每个网关是一个轻量级 Python 进程）。运行数十个智能体完全没问题；每个空闲的智能体不占用任何资源。
 
@@ -757,7 +757,7 @@ skills:
 
 4. 在新机器上运行 `hermes setup` 以验证 API key 和提供商配置是否正常工作。
 
-### 将单个智能体迁移到另一台机器 {#将单个-profile-迁移到另一台机器}
+### 将单个智能体迁移到另一台机器 [#将单个-profile-迁移到另一台机器]
 
 **场景：** 您想迁移或共享某个特定智能体，而非整个安装。
 

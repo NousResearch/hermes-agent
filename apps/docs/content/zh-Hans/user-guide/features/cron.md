@@ -122,7 +122,7 @@ cronjob(
 每次 agent 运行都会将其 `workdir` 绑定到该次运行的唯一任务标识。设置了 workdir 的任务因此可使用正常的并行池，不会修改进程全局终端状态，也不会在并发运行之间泄漏路径。如需限制 cron 的总并发量，请设置 `cron.max_parallel_jobs`。
 :::
 
-## 在指定智能体中运行 cron 任务 {#在指定-profile-中运行-cron-任务}
+## 在指定智能体中运行 cron 任务 [#在指定-profile-中运行-cron-任务]
 
 默认情况下，cron 任务继承创建它的 gateway/CLI 所属的 Hermes 智能体。传入 `--profile <name>`（CLI）或 `profile=`（cronjob 工具）可将任务重定向到不同的智能体——调度器会解析该智能体的 `HERMES_HOME`，在运行期间临时切换到该智能体，加载其 `.env` 和 `config.yaml`，并在其中执行任务：
 

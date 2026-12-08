@@ -1,6 +1,8 @@
 """Behaviour contract for the come-back note: a person's first message after being away gets one
 "while you were away" summary of what awareness held, once; the daily digest's text is reused
-without a model call, otherwise one aux call; turns no person sent never get it."""
+without a model call, a code rendering stands in when no digest exists yet or the day's aux calls are
+spent, otherwise one bounded aux call; every third-party word is inside the untrusted block; turns
+no person sent never get it."""
 
 from __future__ import annotations
 
@@ -24,14 +26,21 @@ def waiting(monkeypatch):
     commit_tick("mcp:mail", [Change(app="gmail", item_id="m1", kind="email",
                                     summary={"from": "Dana <dana@acme.example>", "subject": "Invoice due"})], "1")
     queue.set_states([StateChange("mcp:mail", "m1", ChangeState.digest)])
-    calls: list[int] = []
+    calls: list[float] = []
 
-    def compose(data, **_kw):
-        calls.append(len(data.items))
+    def compose(data, *, timeout=None):
+        calls.append(timeout)
         return "Dana: invoice due Friday.", True
 
     monkeypatch.setattr(digest, "compose_digest", compose)
     return calls
+
+
+def _old_digest(monkeypatch) -> None:
+    """A daily digest composed two days ago: stale for this absence, so it is not reused."""
+    with monkeypatch.context() as patch:
+        patch.setattr(queue, "_hermes_now", lambda: hermes_now() - timedelta(days=2))
+        queue.write_state(queue.STATE_LAST_DIGEST, "an old digest")
 
 
 def _outside_block(note: str) -> str:
@@ -42,13 +51,17 @@ def _person(**extra) -> SimpleNamespace:
     return SimpleNamespace(**{"platform": "cli", "session_id": "s1", "_delegate_depth": 0, **extra})
 
 
-def test_the_first_message_after_being_away_gets_one_summary(waiting):
+def test_the_first_message_after_being_away_gets_one_summary(waiting, monkeypatch):
+    from awareness.pipeline import _triage_calls_today
+
+    _old_digest(monkeypatch)
     now = hermes_now()
     assert away_note(_person(), now=now - timedelta(hours=9)) == ""  # first message ever: nothing to compare
     note = away_note(_person(), now=now)
     assert "While you were away" in note and "Dana: invoice due Friday." in note
     assert away_note(_person(), now=now + timedelta(minutes=2)) == ""  # once
-    assert waiting == [1]  # one aux call
+    assert waiting == [10.0]  # one aux call, bounded at 10 s
+    assert _triage_calls_today(now) == 1  # and it counts against the day's triage calls
     assert queue.list_in_states(ChangeState.digest)  # the items still go to the digest
 
 
@@ -74,7 +87,7 @@ def test_every_surface_gets_it_through_the_turn_notes_seam(waiting):
     away_note(_person(), now=hermes_now() - timedelta(hours=9))
     agent = _person()
     messages = [{"role": "user", "content": "morning"}]
-    assert "Dana: invoice due Friday." in _merge_gateway_notes(agent, messages, 0, "")
+    assert "Invoice due" in _merge_gateway_notes(agent, messages, 0, "")
 
 
 def test_a_vetoed_turn_makes_no_summary_call_and_keeps_it_for_the_next_message(waiting):
@@ -82,7 +95,7 @@ def test_a_vetoed_turn_makes_no_summary_call_and_keeps_it_for_the_next_message(w
     messages = [{"role": "user", "content": "morning"}]
     assert _merge_gateway_notes(_person(), messages, 0, "", blocked=True) == ""
     assert waiting == []
-    assert "Dana: invoice due Friday." in _merge_gateway_notes(_person(), messages, 0, "")
+    assert "Invoice due" in _merge_gateway_notes(_person(), messages, 0, "")
 
 
 def test_status_counts_what_the_come_back_summaries_cost(waiting, monkeypatch):
@@ -116,6 +129,19 @@ def test_the_users_own_surfaces_and_direct_messages_get_it(waiting, monkeypatch,
     if source:
         monkeypatch.setenv("HERMES_SESSION_SOURCE", source)
     assert "While you were away" in away_note(_person(platform=platform, _chat_type="dm"), now=hermes_now())
+
+
+def test_no_digest_yet_or_no_calls_left_renders_the_note_in_code(waiting, monkeypatch):
+    from awareness.settings import awareness_settings
+
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    assert "Invoice due" in away_note(_person(), now=hermes_now())  # no digest has ever been composed
+    _old_digest(monkeypatch)
+    for i in range(awareness_settings().max_triage_calls_per_day):
+        queue.record_event("triage", account="mcp:mail", ref=f"t{i}")
+    queue.write_state(queue.STATE_LAST_SEEN, (hermes_now() - timedelta(hours=9)).isoformat())
+    assert "Invoice due" in away_note(_person(), now=hermes_now())  # the day's aux calls are spent
+    assert waiting == []  # neither made an aux call
 
 
 def test_third_party_text_is_only_inside_the_untrusted_block(waiting, monkeypatch):

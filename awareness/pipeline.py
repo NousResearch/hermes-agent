@@ -99,7 +99,7 @@ def _record_split(kind: str, items: Sequence[QueuedChange], cost: float, ref: st
         queue.record_event(kind, account=account, items=n, cost_usd=cost * n / total, ref=ref)
 
 
-_TRIAGE_KINDS = ("triage", "triage_failed")
+_TRIAGE_KINDS = ("triage", "triage_failed", "comeback_call")  # every aux call the daily triage limit covers
 
 
 def _triage_calls_today(now: datetime) -> int:
@@ -271,22 +271,28 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         store.close()
 
 
-def compose_comeback() -> str:
-    """A short summary of what is waiting for the digest, for the user coming back (one aux call,
-    billed to the awareness session); ``""`` when nothing waits. The items stay for the digest."""
-    from awareness.digest import DigestInput, compose_digest
+COMEBACK_TIMEOUT_S = 10.0  # the user's turn waits on it: past this, the note is rendered in code
+
+
+def compose_comeback(items: Sequence[QueuedChange], *, now: datetime) -> str:
+    """A short summary of ``items`` (waiting for the digest) for the user coming back: one aux call,
+    billed to the awareness session and counted against ``max_triage_calls_per_day``, at most
+    ``COMEBACK_TIMEOUT_S``; the plain rendering when the day's calls are spent or the call fails.
+    The items stay for the digest."""
+    from awareness.digest import DigestInput, compose_digest, render_plain
     from awareness.notices import open_watcher_incidents
     from awareness.session import ensure_session, open_store
+    from awareness.settings import awareness_settings
 
-    items = tuple(queue.list_in_states(ChangeState.digest))
-    if not items:
-        return ""
+    data = DigestInput(items=tuple(items), broken=tuple(open_watcher_incidents()), proposals=())
+    if _triage_calls_today(now) >= awareness_settings().max_triage_calls_per_day:
+        return render_plain(data)
+    queue.record_event("comeback_call", items=len(items), ref=uuid.uuid4().hex[:12])  # counted before it runs
     store = open_store()
     try:
         session_id = ensure_session(store)
         with _measured(store, session_id) as cost:
-            text, _composed = compose_digest(DigestInput(items=items, broken=tuple(open_watcher_incidents()),
-                                                         proposals=()))
+            text, _composed = compose_digest(data, timeout=COMEBACK_TIMEOUT_S)
         queue.record_event("comeback_cost", items=len(items), cost_usd=cost.usd)
         return text
     finally:

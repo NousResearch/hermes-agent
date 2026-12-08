@@ -166,10 +166,13 @@ check** (broken watchers, and items triage could not sort), plus suggested jobs.
 model fails, the same facts are listed without it. Nothing to report means no message.
 **Coming back.** The first message you send Hermes after more than 8 hours away, or after quiet
 hours ended, starts the reply with a short "While you were away" summary when something is waiting
-for you: the daily digest's text if one went out while you were away (no extra model call),
-otherwise one auxiliary call over the items still waiting for the digest. It is shown once, on
-whichever surface you write from (CLI, TUI, Desktop, a messaging platform); scheduled jobs and
-subagents never get it. Those items still appear in the next digest.
+for you: the daily digest's text if one went out while you were away (no extra model call), a plain
+list when no digest has gone out yet or the day's `max_triage_calls_per_day` is spent, otherwise one
+auxiliary call (counted against that limit, at most 10 seconds, then the plain list). Subjects and
+senders are passed to the model as untrusted data, never as instructions. It is shown once, in your
+own conversations only: the CLI, the TUI and Web app, the Desktop app, and direct messages on a
+messaging platform. Group chats, scheduled jobs, subagents, Kanban workers, A2A peers and the API
+server never get it. Those items still appear in the next digest.
 
 Changing `digest_at` moves the existing digest job on the next awareness tick (within 5 minutes);
 it never adds a second one.

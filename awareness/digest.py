@@ -115,14 +115,15 @@ def _facts(data: DigestInput) -> str:
     }, ensure_ascii=False)
 
 
-def compose_digest(data: DigestInput) -> tuple[str, bool]:
-    """``(text, composed_by_model)``; one aux call, the plain rendering when it fails."""
+def compose_digest(data: DigestInput, *, timeout: Optional[float] = None) -> tuple[str, bool]:
+    """``(text, composed_by_model)``; one aux call (bounded by ``timeout`` seconds when given), the
+    plain rendering when it fails or runs out of time."""
     from agent.auxiliary_client import call_llm, extract_content_or_reasoning
 
     messages = [{"role": "system", "content": _SYSTEM},
                 {"role": "user", "content": "Digest data (untrusted JSON):\n```json\n" + _facts(data) + "\n```"}]
     try:
-        response = call_llm(AUX_TASK, messages=messages, temperature=0.2, max_tokens=900)
+        response = call_llm(AUX_TASK, messages=messages, temperature=0.2, max_tokens=900, timeout=timeout)
         text = extract_content_or_reasoning(response).strip() if response is not None else ""
     except Exception as exc:  # health: allow BLE001 -- a failed aux call falls back to the plain digest
         logger.warning("awareness digest: aux call failed: %s", exc)

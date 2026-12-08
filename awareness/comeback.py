@@ -24,6 +24,8 @@ from agent.tool_dispatch_helpers import wrap_untrusted
 from awareness import queue
 from awareness.queue import ChangeState
 from awareness.consent import account_labels, watched_accounts
+from awareness.digest import DigestInput, render_plain
+from awareness.notices import open_watcher_incidents
 from awareness.pipeline import compose_comeback
 from awareness.session import AWARENESS_SESSION_ID
 from awareness.settings import AwarenessSettings, awareness_settings
@@ -89,11 +91,15 @@ def _person_turn(agent: Any) -> bool:
     return source in _messaging_labels() and (getattr(agent, "_chat_type", None) or "dm") == "dm"
 
 
-def _summary(previous: datetime) -> str:
+def _summary(items: list[queue.QueuedChange], previous: datetime, now: datetime) -> str:
+    """The daily digest when it was composed while they were away (no call); the plain rendering when
+    no digest exists yet; else one bounded aux call (``compose_comeback``)."""
     digest = queue.read_state(queue.STATE_LAST_DIGEST)
     if digest is not None and datetime.fromisoformat(digest[1]) > previous:
-        return digest[0]  # the daily digest already said it while they were away: no model call
-    return compose_comeback()
+        return digest[0]
+    if digest is None:
+        return render_plain(DigestInput(items=tuple(items), broken=tuple(open_watcher_incidents()), proposals=()))
+    return compose_comeback(items, now=now)
 
 
 def _counts(items: list[queue.QueuedChange]) -> str:
@@ -114,7 +120,7 @@ def away_note(agent: Any, *, now: Optional[datetime] = None) -> str:
     items = queue.list_in_states(ChangeState.digest)
     if not items:
         return ""
-    summary = _summary(datetime.fromisoformat(raw_previous)).strip()
+    summary = _summary(items, datetime.fromisoformat(raw_previous), now).strip()
     queue.record_event("comeback")
     if len(summary) > _MAX_CHARS:
         summary = summary[:_MAX_CHARS] + " [...]"

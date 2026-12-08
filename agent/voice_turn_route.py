@@ -50,9 +50,22 @@ def review_reasoning_scope(agent: Any):
         _REVIEW_REASONING.reset(token)
 
 
-def review_reasoning(agent: Any) -> Any:
+def review_reasoning(agent: Any) -> Optional[dict[str, Any]]:
+    """The last voice turn's reasoning while ``agent`` still runs that turn's runtime, else None. A
+    review scheduled inside ``review_reasoning_scope`` sees only the capture from its scheduling time."""
     captured = _REVIEW_REASONING.get()
-    return captured[1] if captured is not None and captured[0] is agent else getattr(agent, "_voice_review_reasoning", None)
+    voice = captured[1] if captured is not None and captured[0] is agent else getattr(agent, "_voice_review_reasoning", None)
+    return voice if voice and voice["route"] == _runtime_key(agent) else None
+
+
+def _runtime_key(agent: Any) -> tuple[Any, ...]:
+    return (agent.provider, agent.model, agent.base_url, agent.api_mode)
+
+
+# The route's own verdicts decide what goes out for a configured effort (sent, floored or omitted):
+# a fork resending the voice effort on that route needs them, or it repeats a rejected disable.
+_REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required", "_reasoning_effort_rejected",
+                       "_reasoning_effort_levels")
 
 
 def _route_target(agent: Any, cfg: dict[str, Any]) -> Optional[dict[str, Any]]:
@@ -224,10 +237,10 @@ def end_voice_turn_route(agent: Any) -> None:
     state = getattr(agent, "_voice_route_state", None)
     if not state:
         return
-    if getattr(agent, "_turn_received_provider_response", False):
+    if getattr(agent, "_turn_received_provider_response", False) and not getattr(agent, "_fallback_activated", False):
         agent._voice_review_reasoning = {
-            "route": (agent.provider, agent.model, agent.base_url, agent.api_mode),
-            "reasoning_config": copy.deepcopy(agent.reasoning_config),
+            "route": _runtime_key(agent), "reasoning_config": copy.deepcopy(agent.reasoning_config),
+            "verdicts": {name: copy.deepcopy(getattr(agent, name)) for name in _REASONING_VERDICTS if hasattr(agent, name)},
         }
     agent._voice_route_state = None
     agent._turn_route_task = ""

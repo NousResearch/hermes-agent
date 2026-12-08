@@ -4,7 +4,7 @@ import pytest
 
 from agent.background_review import build_cache_parity_fork, release_cache_parity_fork
 from run_agent import AIAgent
-from tests.fakes.fake_llm_provider import FakeLLMServer, write_hermes_home
+from tests.fakes.fake_llm_provider import Error, FakeLLMServer, write_hermes_home
 
 
 @pytest.mark.parametrize("separate_voice_model", [False, True])
@@ -52,7 +52,7 @@ def test_anthropic_review_parity_is_bound_to_the_voice_runtime(changed):
 
     from agent.anthropic_adapter import build_anthropic_kwargs
     from agent.background_review import _same_model_parity_kwargs
-    from agent.voice_turn_route import end_voice_turn_route
+    from agent.voice_turn_route import end_voice_turn_route, review_reasoning
 
     parent = SimpleNamespace(
         provider="anthropic", model="claude-sonnet-5-5", base_url="https://api.anthropic.com",
@@ -65,7 +65,7 @@ def test_anthropic_review_parity_is_bound_to_the_voice_runtime(changed):
     end_voice_turn_route(parent)
     if changed:
         setattr(parent, changed, getattr(parent, changed) + "-different")
-    config = _same_model_parity_kwargs(parent)["reasoning_config"]
+    config = _same_model_parity_kwargs(parent, review_reasoning(parent))["reasoning_config"]
     review = build_anthropic_kwargs("claude-sonnet-5-5", [{"role": "user", "content": "review"}],
                                     None, 4096, config)
     if changed:
@@ -83,6 +83,7 @@ def test_scheduled_review_keeps_effort_after_next_turn(tmp_path, monkeypatch, de
     from agent import background_review as bg
     from agent import review_idle_queue as idle
     from agent.background_review import _same_model_parity_kwargs
+    from agent.voice_turn_route import review_reasoning
 
     with FakeLLMServer(default_text="done") as server:
         home = write_hermes_home(tmp_path / "home", server.base_url)
@@ -115,7 +116,7 @@ def test_scheduled_review_keeps_effort_after_next_turn(tmp_path, monkeypatch, de
         assert parent._voice_review_reasoning is None
 
         def record(agent, *args, review_run=None, **kwargs):
-            observed.append(_same_model_parity_kwargs(agent)["reasoning_config"])
+            observed.append(_same_model_parity_kwargs(agent, review_reasoning(agent))["reasoning_config"])
             bg.finish_background_review_run(agent, review_run)
 
         monkeypatch.setattr(bg, "_run_review_in_thread", record)
@@ -129,3 +130,112 @@ def test_scheduled_review_keeps_effort_after_next_turn(tmp_path, monkeypatch, de
         assert observed == [{"enabled": False}]
         assert parent.reasoning_config == {"enabled": True, "effort": "high"}
         parent.release_clients()
+
+
+_VOICE_OFF = "auxiliary:\n  voice_chat:\n    reasoning_effort: none\n"
+
+
+def _voice_parent(server, tmp_path, monkeypatch):
+    home = write_hermes_home(tmp_path / "home", server.base_url, extra_config=_VOICE_OFF)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    return AIAgent(model="fake-model", provider="custom", base_url=server.base_url, api_key="sk-test-main",
+                   quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["memory"],
+                   reasoning_config={"enabled": True, "effort": "high"})
+
+
+@pytest.mark.parametrize("rejection, accepted", [
+    ("Reasoning is mandatory for this endpoint and cannot be disabled.", "low"),  # stepped up to the floor
+    ("Unrecognized request argument supplied: reasoning_effort", None),  # field omitted
+])
+def test_review_resends_what_the_voice_route_accepted(tmp_path, monkeypatch, rejection, accepted):
+    with FakeLLMServer(default_text="done") as server:
+        parent = _voice_parent(server, tmp_path, monkeypatch)
+        server.push(Error(status=400, message=rejection))
+        parent._voice_turn_pending = True
+        voice = parent.run_conversation("spoken question")
+        assert [r.get("reasoning_effort") for r in server.main_requests()] == ["none", accepted]
+
+        fork, _, _ = build_cache_parity_fork(parent, max_iterations=2)
+        try:
+            fork.run_conversation("review the turn", conversation_history=voice["messages"])
+        finally:
+            release_cache_parity_fork(parent, fork, task="background_review")
+            parent.release_clients()
+        review = server.main_requests()[2:]
+        assert [("reasoning_effort" in r, r.get("reasoning_effort")) for r in review] == [
+            (accepted is not None, accepted)]
+
+
+@pytest.mark.parametrize("turn", ["fallback", "no_response"])
+def test_unmatched_voice_turn_leaves_review_on_session_effort(turn):
+    from types import SimpleNamespace
+
+    from agent.voice_turn_route import end_voice_turn_route, review_reasoning
+
+    parent = SimpleNamespace(
+        provider="custom", model="fallback-model", base_url="http://fallback.invalid/v1",
+        api_mode="chat_completions", reasoning_config={"enabled": False},
+        _voice_route_state={"reasoning_config": {"enabled": True, "effort": "high"}},
+        _turn_received_provider_response=turn != "no_response", _fallback_activated=turn == "fallback",
+    )
+    end_voice_turn_route(parent)
+    assert review_reasoning(parent) is None
+    assert parent.reasoning_config == {"enabled": True, "effort": "high"}
+
+
+def test_deferred_typed_review_ignores_a_later_voice_turn(tmp_path, monkeypatch):
+    import run_agent
+    from agent import background_review as bg
+    from agent import review_idle_queue as idle
+    from agent.voice_turn_route import review_reasoning
+
+    with FakeLLMServer(default_text="done") as server:
+        parent = _voice_parent(server, tmp_path, monkeypatch)
+        typed = parent.run_conversation("typed")
+        queue = idle.ReviewIdleQueue()
+        monkeypatch.setattr(queue, "_ensure_thread", lambda: None)
+        monkeypatch.setattr(idle, "QUEUE", queue)
+        monkeypatch.setattr(run_agent, "_review_should_defer", lambda *_: True)
+        monkeypatch.setattr(bg, "load_background_review_settings", lambda: (True, {}))
+        parent._spawn_background_review(typed["messages"], review_memory=True)
+        parent._voice_turn_pending = True
+        parent.run_conversation("voice", conversation_history=typed["messages"])
+        assert review_reasoning(parent) is not None  # the voice turn's own capture
+
+        observed = []
+
+        def record(agent, *args, review_run=None, **kwargs):
+            observed.append(review_reasoning(agent))
+            bg.finish_background_review_run(agent, review_run)
+
+        class HeldThread:
+            def __init__(self, *, target, **kwargs):
+                self.start = target
+
+        monkeypatch.setattr(bg, "_run_review_in_thread", record)
+        item = next(iter(queue._pending.values()))
+        with monkeypatch.context() as scheduling:
+            scheduling.setattr(run_agent.threading, "Thread", HeldThread)
+            item.context.run(queue._dispatch, item)
+        assert observed == [None]
+        parent.release_clients()
+
+
+def test_routed_review_keeps_its_own_effort_after_a_voice_turn(tmp_path, monkeypatch):
+    with FakeLLMServer(default_text="done") as server:
+        parent = _voice_parent(server, tmp_path, monkeypatch)
+        review_route = {"provider": "custom", "model": "review-model", "base_url": server.base_url,
+                        "api_key": "sk-test-review", "reasoning_effort": "medium"}
+        efforts = []
+        for voice_turn in (False, True):
+            parent._voice_turn_pending = voice_turn
+            turn = parent.run_conversation("question")
+            fork, _, routed = build_cache_parity_fork(parent, review_route, max_iterations=2)
+            try:
+                assert routed
+                fork.run_conversation("review the turn", conversation_history=turn["messages"])
+            finally:
+                release_cache_parity_fork(parent, fork, task="background_review")
+            efforts.append(server.main_requests()[-1].get("reasoning_effort"))
+        parent.release_clients()
+        assert efforts == ["medium", "medium"]

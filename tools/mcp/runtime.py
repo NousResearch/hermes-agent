@@ -741,6 +741,8 @@ def _commit_view_policy_update(name: str, key: Any, srv: Any, new_cfg: dict[str,
             _store.parallel_safe.add(own_key)
         else:
             _store.parallel_safe.discard(own_key)
+        from tools.mcp.manager import _set_reply_delivering  # health: allow PLC0415 -- avoid manager<->runtime cycle
+        _set_reply_delivering(own_key, new_cfg)
     shared_elsewhere = bool(shared_scopes - {scope})
     for stale_tool in dropped:
         registry.deregister(stale_tool, scope=scope)

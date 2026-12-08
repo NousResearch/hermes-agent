@@ -37,6 +37,7 @@ _EXPORTS: dict[str, str] = {
     "get_registered_mcp_server_names": "tools.mcp.manager",
     "has_registered_mcp_tools": "tools.mcp.manager",
     "is_mcp_tool_parallel_safe": "tools.mcp.manager",
+    "is_mcp_tool_reply_delivering": "tools.mcp.manager",
     "mcp_server_reconnecting": "tools.mcp.manager",
     "mcp_servers_awaiting_connect": "tools.mcp.manager",
     "mcp_servers_not_connected": "tools.mcp.manager",

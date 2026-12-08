@@ -217,6 +217,47 @@ def test_same_model_review_fork_preserves_static_cache_breakpoint():
     assert inherited_prefix == parent_prefix
 
 
+def test_same_model_review_fork_keeps_parent_unsplit_system_prompt():
+    """A parent whose static rebuild failed sends its system prompt unsplit; the fork must too.
+
+    ``reconstruct_static_prefix`` memoizes a failed rebuild per stored prompt and the
+    parent then sends the stored bytes with no static/volatile split. A fork that drops
+    the memo rebuilds the tier itself and can place a breakpoint the parent never sent.
+    """
+    import run_agent
+    from agent.background_review import build_cache_parity_fork
+    from agent.conversation_loop import _redecorate_prompt_cache_for_provider
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    agent.provider = "anthropic"
+    rebuilt_prefix = "Stable instructions.\n"
+    agent._cached_system_prompt = rebuilt_prefix + "Session context."
+    agent._cached_system_prompt_static = None
+    agent._static_rebuild_failed_for = agent._cached_system_prompt
+
+    with patch.object(run_agent, "AIAgent", _make_recorder_class()):
+        fork, _rt, routed = build_cache_parity_fork(agent, {}, max_iterations=5)
+    assert not routed
+
+    fork.provider = agent.provider
+    fork.model = agent.model
+    fork._use_prompt_caching = True
+    fork._use_native_cache_layout = True
+    fork._cache_ttl = "5m"
+    messages = [
+        {"role": "system", "content": fork._cached_system_prompt},
+        {"role": "user", "content": "Review this conversation."},
+    ]
+    with patch("agent.system_prompt.build_system_prompt_parts",
+               return_value={"stable": rebuilt_prefix}) as build:
+        decorated, _, _ = _redecorate_prompt_cache_for_provider(fork, messages)
+
+    blocks = decorated[0]["content"]
+    assert [block["text"] for block in blocks] == [agent._cached_system_prompt]
+    assert fork._cached_system_prompt_static is None
+    build.assert_not_called()
+
+
 def test_routed_review_fork_does_not_inherit_static_system_prompt():
     import run_agent
     from agent.background_review import build_cache_parity_fork

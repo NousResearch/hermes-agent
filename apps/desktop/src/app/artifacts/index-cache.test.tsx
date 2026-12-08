@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -72,21 +72,23 @@ it('classic shows a failed index as an empty library at once, without retrying',
   expect(listAllProfileSessions).toHaveBeenCalledTimes(1)
 })
 
+const TWO_SESSIONS = {
+  sessions: [
+    { id: 'first', title: 'First', profile: 'default' },
+    { id: 'second', title: 'Second', profile: 'default' }
+  ]
+}
+
+const transcript = (id: string, timestamp: number) => ({
+  session_id: id,
+  messages: [{ role: 'assistant', timestamp, content: `MEDIA:/workspace/${id}.md` }]
+})
+
 it('shows classic artifact rows and counts while a later transcript is still loading', async () => {
   $shellChoice.set(false)
-  listAllProfileSessions.mockResolvedValueOnce({
-    sessions: [
-      { id: 'first', title: 'First', profile: 'default' },
-      { id: 'second', title: 'Second', profile: 'default' }
-    ]
-  })
+  listAllProfileSessions.mockResolvedValueOnce(TWO_SESSIONS)
   const later = Promise.withResolvers<Awaited<ReturnType<typeof getSessionMessages>>>()
-  getSessionMessages
-    .mockResolvedValueOnce({
-      session_id: 'first',
-      messages: [{ role: 'assistant', timestamp: 1000, content: 'MEDIA:/workspace/first.md' }]
-    })
-    .mockReturnValueOnce(later.promise)
+  getSessionMessages.mockResolvedValueOnce(transcript('first', 1000)).mockReturnValueOnce(later.promise)
   await act(async () => {
     mount()
   })
@@ -94,14 +96,36 @@ it('shows classic artifact rows and counts while a later transcript is still loa
   expect(screen.getByRole('button', { name: 'first.md' })).toBeTruthy()
   expect(screen.getByRole('button', { name: /^Files\s*1$/ })).toBeTruthy()
 
-  later.resolve({
-    session_id: 'second',
-    messages: [{ role: 'assistant', timestamp: 2000, content: 'MEDIA:/workspace/second.md' }]
-  })
+  later.resolve(transcript('second', 2000))
 
   await screen.findByRole('button', { name: /^Files\s*2$/ })
   expect(screen.getAllByRole('button', { name: /^(first|second)\.md$/ }).map(row => row.textContent)).toEqual([
     'second.md',
     'first.md'
   ])
+})
+
+it('classic retries a failed index progressively', async () => {
+  $shellChoice.set(false)
+  listAllProfileSessions.mockRejectedValueOnce(new Error('gateway down')).mockResolvedValueOnce(TWO_SESSIONS)
+  getSessionMessages.mockResolvedValueOnce(transcript('first', 1000)).mockReturnValueOnce(new Promise(() => {}))
+  mount()
+  await screen.findByText('No artifacts found')
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh artifacts' }))
+
+  expect(await screen.findByRole('button', { name: 'first.md' })).toBeTruthy()
+})
+
+it('classic keeps an empty tab, not the loader, during a manual refresh', async () => {
+  $shellChoice.set(false)
+  mount()
+  await screen.findByRole('button', { name: 'cached.md' })
+  fireEvent.click(screen.getByRole('button', { name: /^Links\s*0$/ }))
+  getSessionMessages.mockReturnValueOnce(new Promise(() => {}))
+
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh artifacts' }))
+
+  expect(screen.getByRole('button', { name: 'Refreshing artifacts' })).toBeTruthy()
+  expect(screen.getByText('No artifacts found')).toBeTruthy()
 })

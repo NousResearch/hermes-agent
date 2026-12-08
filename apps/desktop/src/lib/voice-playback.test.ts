@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $voicePlayback } from '@/store/voice-playback'
 
+import { audibleSpeechBetween } from './voice-audible-speech'
 import { playSpeechText, startSpeechStream, stopVoicePlayback } from './voice-playback'
 
 const gateway = vi.hoisted(() => {
@@ -299,5 +300,34 @@ describe('voice-playback teardown (#91991)', () => {
     expect(secondWs.close).toHaveBeenCalled()
     expect(FakeAudioContext.instances[1]?.closed).toBe(true)
     expect($voicePlayback.get().status).toBe('idle')
+  })
+
+  // HADESK-565: the voice echo guard drops a transcript that matches audible
+  // reply text, so text only counts as audible once play() really started. A
+  // rejected output device played nothing: no `speaking`, nothing to echo.
+  it.each<[string, boolean]>([
+    ['resolves', true],
+    ['rejects', false]
+  ])('a data-url play() that %s reports speaking and audible text: %s', async (_label, plays) => {
+    gateway.setNextUrl(null)
+    const text = `deploy to the staging server ${plays}`
+    const statuses: string[] = []
+    const unsubscribe = $voicePlayback.subscribe(state => statuses.push(state.status))
+
+    vi.stubGlobal(
+      'Audio',
+      class extends FakeAudio {
+        play = vi.fn(() => (plays ? Promise.resolve() : Promise.reject(new Error('NotAllowedError'))))
+      }
+    )
+
+    const playback = playSpeechText(text, { messageId: 'm2', source: 'voice-conversation' })
+    playback.catch(() => undefined)
+    await vi.advanceTimersByTimeAsync(0)
+    unsubscribe()
+
+    expect(statuses.includes('speaking')).toBe(plays)
+    expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(plays)
+    stopVoicePlayback()
   })
 })

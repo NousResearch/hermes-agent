@@ -1,5 +1,6 @@
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
 import { closeAgentTerminalByProc } from '@/app/right-sidebar/terminal/terminals'
+import { ensureBackgroundProcessListed } from '@/store/composer-status'
 import { revealDesktopPane } from '@/store/pane-focus'
 import { reactionOverlayScope, recordAgentReaction } from '@/store/reactions-local'
 import { setMessages } from '@/store/session'
@@ -8,9 +9,14 @@ import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
 import type { GatewayEventContext } from './types'
 
 const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void> = {
-  'agent.terminal.output': ({ payload }) => {
+  'agent.terminal.output': ({ payload, sessionId }) => {
+    const processId = payload?.process_id ?? ''
     // Live chunk from a background process → its read-only agent terminal tab.
-    writeAgentTerminalChunk(payload?.process_id ?? '', payload?.chunk ?? '')
+    writeAgentTerminalChunk(processId, payload?.chunk ?? '')
+
+    if (sessionId && processId) {
+      ensureBackgroundProcessListed(sessionId, processId)
+    }
   },
 
   'terminal.close': ({ payload }) => {

@@ -1,5 +1,8 @@
 // Relative, not `@hermes/shared`: esbuild bundles electron/ without tsconfig paths.
+import { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../shared/src/desktop-wait-budgets'
 import { isHermesCloudUrl } from '../../shared/src/hermes-cloud'
+
+import { shellMessages } from './shell-wording'
 
 // A cold backend boot (plugin discovery + route mounting at web_server import
 // time) can take 45-60s on slower hardware. A 45s deadline makes first-boot
@@ -7,7 +10,8 @@ import { isHermesCloudUrl } from '../../shared/src/hermes-cloud'
 // and re-drives boot, which cascades into minutes of "not connected" and
 // orphaned python processes (#63454). The poll returns the moment the backend
 // responds, so fast machines see no change; 180s is deliberately generous.
-export const DEFAULT_BACKEND_READY_TIMEOUT_MS = 180_000
+// The renderer's boot wait is the same shared constant.
+export const DEFAULT_BACKEND_READY_TIMEOUT_MS = BACKEND_BOOT_WAIT_TIMEOUT_MS
 export const DEFAULT_BACKEND_READY_POLL_MS = 500
 // A cold backend can stall its event loop for tens of seconds while Windows
 // scans and byte-compiles the gateway import tree. At the default 15s socket
@@ -56,13 +60,6 @@ export interface HermesReadyOptions {
 export function isConnectionRefusedError(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'ECONNREFUSED'
 }
-
-export const REMOTE_SESSION_EXPIRED_MESSAGE =
-  'Your remote gateway session has expired. Open Settings → Gateway and click "Sign in" again.'
-
-export const REMOTE_UNSIGNED_OAUTH_MESSAGE =
-  'Remote Hermes gateway uses OAuth, but you are not signed in. ' +
-  'Open Settings → Gateway and click "Sign in", or switch back to Local.'
 
 /**
  * True for HTTP 502/503/504 from the backend — a server-side fault, not a
@@ -152,7 +149,7 @@ export function makeNousCloudBackendDownError(baseUrl: string, error: unknown): 
     `Nous Cloud agent ${hostname} is down ` +
       `(HTTP ${serverError.statusCode}: server-side fault). ` +
       'Check https://portal.nousresearch.com for backend status, ' +
-      'or switch to Local mode in Settings → Gateway. ' +
+      shellMessages.switchToLocalMode() +
       'You can also reach out on Discord at discord.gg/NousResearch ' +
       'for immediate assistance. ' +
       `Original detail: ${detail}`
@@ -209,7 +206,7 @@ export function isGatedMissingHealthError(error: unknown): boolean {
 
 /** Tag a terminal reauth failure the main process latches and the overlay keys on. */
 export function makeReauthRequiredError(detail?: string): Error {
-  const error = new Error(REMOTE_SESSION_EXPIRED_MESSAGE) as any
+  const error = new Error(shellMessages.remoteSessionExpired()) as any
   error.needsOauthLogin = true
   error.isReauthRequired = true
 
@@ -228,7 +225,7 @@ export function makeReauthRequiredError(detail?: string): Error {
  * (see gatewayTicketFailure, #95701).
  */
 export function makeUnsignedOauthError(): Error {
-  const error = new Error(REMOTE_UNSIGNED_OAUTH_MESSAGE) as any
+  const error = new Error(shellMessages.remoteUnsignedOauth()) as any
   error.needsOauthLogin = true
   error.isReauthRequired = true
 

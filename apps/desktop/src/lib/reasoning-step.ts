@@ -36,23 +36,31 @@ export function normalizeReasoningStepLevel(
 /** One notch up/down the ladder, clamped at both ends — never wraps, never
  *  reaches past `xhigh` into `max`/`ultra`. The expensive tiers sit ABOVE the
  *  ladder: stepping down rejoins it at `xhigh`; stepping up has nowhere to go,
- *  so the current value is returned unchanged (callers treat that as a no-op). */
+ *  so the current value is returned unchanged (callers treat that as a no-op).
+ *  `levels` (the model's declared `reasoning_efforts`, #164122) narrows the
+ *  ladder to those levels plus `none`; a current level outside it steps to the
+ *  nearest declared one in that direction. */
 export function stepReasoningEffort(
   effort: string,
   direction: ReasoningStepDirection,
-  fallback: string = DEFAULT_REASONING_EFFORT
+  fallback: string = DEFAULT_REASONING_EFFORT,
+  levels?: readonly string[] | null
 ): ReasoningStepLevel | 'max' | 'ultra' {
   const value = normalize(effort || fallback)
 
+  const ladder = levels?.length
+    ? REASONING_STEP_LEVELS.filter(level => level === 'none' || levels.includes(level))
+    : REASONING_STEP_LEVELS
+
   if (value === 'max' || value === 'ultra') {
-    return direction === -1 ? 'xhigh' : value
+    return direction === -1 ? (ladder.at(-1) ?? 'xhigh') : value
   }
 
   const current = normalizeReasoningStepLevel(value)
-  const index = REASONING_STEP_LEVELS.indexOf(current)
-  const next = Math.min(Math.max(index + direction, 0), REASONING_STEP_LEVELS.length - 1)
+  const position = REASONING_STEP_LEVELS.indexOf(current)
+  const ahead = ladder.filter(level => (REASONING_STEP_LEVELS.indexOf(level) - position) * direction > 0)
 
-  return REASONING_STEP_LEVELS[next]
+  return (direction === 1 ? ahead[0] : ahead.at(-1)) ?? current
 }
 
 type RequestGateway = <T>(method: string, params?: Record<string, unknown>) => Promise<T>

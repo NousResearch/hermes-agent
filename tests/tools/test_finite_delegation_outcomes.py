@@ -14,9 +14,9 @@ import pytest
 
 from agent.interrupt_control import InterruptControlMixin
 from gateway import session_context as sc
-from tools import async_delegation, delegate_tool as dt
-from tools.delegate_tool_child_run import _attach_child
-from tools.process_registry import process_registry
+from agent.subagents import background as async_delegation, spawn as dt
+from agent.subagents.child_run import _attach_child
+from terminal_backends.process_registry import process_registry
 
 
 class _Parent(InterruptControlMixin, SimpleNamespace):
@@ -97,11 +97,11 @@ def harness(monkeypatch, tmp_path):
         return child
 
     monkeypatch.setattr(dt, "_build_child_agent", build_child)
-    monkeypatch.setattr(dt, "_load_config", dict)
+    monkeypatch.setattr("agent.subagents.config._load_config", dict)
     monkeypatch.setattr(dt, "_get_max_concurrent_children", lambda: 2)
-    monkeypatch.setattr(dt, "_get_worktree_isolation", lambda: False)
-    monkeypatch.setattr(dt, "_get_child_timeout", lambda: 4)
-    monkeypatch.setattr(dt, "_resolve_delegation_credentials", lambda *_a, **_k: {
+    monkeypatch.setattr("agent.subagents.child_run._get_worktree_isolation", lambda: False)
+    monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 4)
+    monkeypatch.setattr("agent.subagents.routes._resolve_delegation_credentials", lambda *_a, **_k: {
         "model": "test-model", "provider": None, "base_url": None,
         "api_key": None, "api_mode": None, "command": None, "args": None,
     })
@@ -153,7 +153,7 @@ def test_finite_batch_returns_success_and_child_failure(harness, outcome):
 
 def test_finite_batch_returns_timeout_while_child_unwinds(harness, monkeypatch):
     _parent, children, dispatch = harness
-    monkeypatch.setattr(dt, "_get_child_timeout", lambda: 0.5)
+    monkeypatch.setattr("agent.subagents.child_run._get_child_timeout", lambda: 0.5)
     result = dispatch("completed", "slow")
     _joined(result, ["completed", "timeout"])
     assert "timed out" in result["results"][1]["error"]
@@ -174,7 +174,7 @@ def test_finite_batch_returns_parent_interruption(harness, monkeypatch):
     # The child's own close() runs inside its worker before the future resolves, so stopping the
     # parent then can catch the sibling still pending and report it interrupted. Wait until the
     # parent has collected the completed sibling instead.
-    from tools import delegate_tool_dispatch as dispatch_mod
+    from agent.subagents import batch as dispatch_mod
     collected = threading.Event()
     report = dispatch_mod._report_child_done
 
@@ -244,7 +244,7 @@ def test_nonfinite_marker_preserves_background_dispatch(harness, monkeypatch, ma
 def test_owner_finite_scope_overrides_history_without_leaking(harness, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
     from gateway.session_finite import finite_turn_scope, finite_turn_required
-    from tools.delegate_tool_dispatch import _resolve_async_wake_sid
+    from agent.subagents.batch import _resolve_async_wake_sid
 
     monkeypatch.setenv("HERMES_SINGLE_QUERY_SESSION", "1")
     gate = threading.Barrier(2)

@@ -1,0 +1,19 @@
+name: reminders
+repo: https://github.com/MrCrin/hermes-reminders
+sha: 1dabcc051bc4b03a337d2fd015b000ba169e9181
+description: "A simple reminder plugin that won't clutter your cron. Disclosure — `hermes reminders setup` adds a script under your Hermes home and one no-agent cron job that runs every minute; reminders are sent through `hermes send` with your configured platform credentials, to the default target or any target the agent sets when it adds the reminder."
+maintainer: Michael Crinnion
+tier: community
+category: automation
+requires_hermes: ">=0.22.0"
+version: "0.3.2"
+docs_url: https://github.com/MrCrin/hermes-reminders#readme
+title: Reminders
+capabilities:
+  provides_tools:
+    - reminders_add
+    - reminders_list
+    - reminders_cancel
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

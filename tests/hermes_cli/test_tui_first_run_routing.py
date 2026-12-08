@@ -72,3 +72,12 @@ def test_blank_install_tui_skips_classic_guard_and_offer(monkeypatch):
 
 def test_blank_install_classic_cli_still_gets_the_guard(monkeypatch):
     assert _run_chat(monkeypatch, ["chat", "--cli"], provider_configured=False) == ["guard"]
+
+
+def test_a_classic_chat_that_ignores_config_gets_no_setup_offer(monkeypatch):
+    """Under HERMES_IGNORE_USER_CONFIG=1 a provider saved only in config.yaml is invisible, and `hermes setup`
+    is refused: the explicit route (--provider/--model/--base-url) goes on to the launch."""
+    monkeypatch.setenv("HERMES_IGNORE_USER_CONFIG", "1")
+    calls = _run_chat(monkeypatch, ["chat", "--cli", "--provider", "custom", "--base-url", "http://127.0.0.1:9/v1",
+                                    "--api-key", "k", "-m", "m"], provider_configured=False)
+    assert calls == ["classic"]

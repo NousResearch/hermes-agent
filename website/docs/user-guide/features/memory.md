@@ -20,7 +20,7 @@ Two files make up the agent's memory:
 Both are stored in `~/.hermes/memories/` and are injected into the system prompt as a frozen snapshot at session start. The agent manages its own memory via the `memory` tool — it can add, patch, or remove entries.
 
 :::caution One agent per Hermes home
-Don't point two agent processes at the same Hermes home directory. Memory writes are automatic and load back into the system prompt at session start, so two writers sharing one home will compound each other's entries into state neither of them (nor you) authored. Memory is scoped per [profile](../profiles.md) by design — give a second agent its own profile, and if they need shared memory, use an [external memory provider](./memory-providers.md) instead.
+Don't point two agent processes at the same Hermes home directory. Memory writes are automatic and load back into the system prompt at session start, so two writers sharing one home will compound each other's entries into state neither of them (nor you) authored. Memory is scoped per [agent](../profiles.md) by design — give the second process its own agent, and if they need shared memory, use an [external memory provider](./memory-providers.md) instead.
 :::
 
 :::info
@@ -79,7 +79,7 @@ The most common report looks like this: you tell the agent where something lives
 
 2. **Check the write wasn't staged.** With `write_approval: true`, writes outside the interactive CLI are held for review and never reach the file until approved — run `/memory pending` and `/memory approve all`. See [Controlling memory writes](#controlling-memory-writes-write_approval).
 
-3. **Check you are reading the same memory you wrote.** Memory is per [profile](../profiles.md): `hermes -p work` (or `work chat` / `work gateway start`) reads `~/.hermes/profiles/work/memories/`, not `~/.hermes/memories/`. A CLI session in the default profile and a Telegram bot on another profile do not share notes. `hermes profile list` shows what exists.
+3. **Check you are reading the same memory you wrote.** Memory is per [agent](../profiles.md): `hermes -p work` (or `work chat` / `work gateway start`) reads `~/.hermes/profiles/work/memories/`, not `~/.hermes/memories/`. A CLI session in the default agent and a Telegram bot on another agent do not share notes. `hermes profile list` shows what exists.
 
 4. **Check memory is enabled.** `memory.memory_enabled: false` (or `memory` under `agent.disabled_toolsets`) removes the tool entirely — the model cannot save anything, whatever it says. See [Configuration](#configuration).
 
@@ -268,7 +268,7 @@ The learning journey is a timeline view of everything Hermes has learned — sav
 - **TUI** — `/journey` (aliases: `/learning`, `/memory-graph`) opens the timeline as an overlay.
 - **Desktop app** — `/journey` opens the Star Map / memory-graph panel, an interactive visual of the same nodes.
 
-A skill appears on the timeline as soon as it has a learning signal: it was created in this profile (a `/learn` result or a foreground `skill_manage` create), created by the background review, or used at least once. Bundled skills and hand-written skills that have never been used stay out of the timeline.
+A skill appears on the timeline as soon as it has a learning signal: it was created in this agent (a `/learn` result or a foreground `skill_manage` create), created by the background review, or used at least once. Bundled skills and hand-written skills that have never been used stay out of the timeline.
 
 Beyond viewing, the journey is also where you **prune and correct** what Hermes has learned:
 
@@ -314,7 +314,7 @@ External memory providers return their full prefetched context by default,
 up to a safety ceiling of 10× `hooks.output_spill.max_chars` (at least 100,000
 characters); recall above that still spills so a runaway provider can't overflow
 the context window.
-`memory.prefetch_spill_enabled: true` opts the active profile into replacing
+`memory.prefetch_spill_enabled: true` opts the active agent into replacing
 oversized recall with a head/tail preview and a file path. This can reduce
 replayed context, but the relevance-ranked middle is no longer immediately
 visible to the model. Prefer your provider's own recall budget when available.
@@ -352,6 +352,13 @@ Review staged writes from the CLI or any messaging platform:
 This is the answer to "the agent saved a wrong assumption about me": set
 `write_approval: true`, and every save — especially the unprompted background
 ones — waits for your yes/no before it ever enters your profile.
+
+The gate covers writes made through the `memory` tool. It is not a file-system
+lock: in a foreground turn the generic file tools (`write_file`, `patch`) and the
+terminal can still edit `MEMORY.md` / `USER.md` directly. The background review
+cannot by default: its tool whitelist denies those write tools, so its saves
+reach the gate unless you name one in `auxiliary.background_review.extra_tools`
+(see [below](#allowing-a-narrowly-scoped-extra-review-tool-extra_tools)).
 
 A staged `patch` or `remove` (the background review stages these even with the
 gate off) records the full entry it targets, and `/memory pending` shows it.
@@ -465,7 +472,7 @@ and a completion line is written to `agent.log`
 ### Allowing a narrowly scoped extra review tool (`extra_tools`)
 
 Background review can use memory, skill-management, and read-only file tools
-by default. If a profile provides another tool that is safe for unattended
+by default. If an agent provides another tool that is safe for unattended
 review, opt it in by name:
 
 ```yaml
@@ -523,9 +530,11 @@ skills:
   write_approval: false     # false = write freely (default) | true = require approval
 ```
 
-When `write_approval: true`, skill writes (create / edit / patch / write_file /
-delete) always **stage** regardless of origin. You review the one-line gist
-inline, but the full diff stays out-of-band:
+When `write_approval: true`, skill writes (the `skill_manage` actions create / edit / patch / write_file /
+remove_file / delete) always **stage** regardless of origin. Like the memory gate, it covers
+writes made through the `skill_manage` tool, not direct edits of skill files by
+the generic file tools or the terminal. You review the one-line gist inline, but
+the full diff stays out-of-band:
 
 ```
 /skills pending             # list staged skill writes + a one-line gist each
@@ -543,7 +552,7 @@ Full details in [Gating agent skill writes](./skills.md#gating-agent-skill-write
 
 ## External Memory Providers
 
-For deeper, persistent memory that goes beyond MEMORY.md and USER.md, Hermes ships with 2 external memory provider plugins — RetainDB and ByteRover — and more, such as Honcho, Hindsight, Supermemory, Mem0, OpenViking and Holographic, are available from the [plugin catalog](plugins.md) via `hermes plugins install <name>`.
+For deeper, persistent memory that goes beyond MEMORY.md and USER.md, external memory provider plugins such as Honcho, Hindsight, Supermemory, Mem0, OpenViking and Holographic (plus the unsupported Hermes Labs ByteRover and RetainDB plugins) are available from the [plugin catalog](plugins.md) via `hermes plugins install <name>`.
 
 External providers run **alongside** built-in memory (never replacing it) and add capabilities like knowledge graphs, semantic search, automatic fact extraction, and cross-session user modeling.
 

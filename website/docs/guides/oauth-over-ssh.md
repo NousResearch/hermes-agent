@@ -46,9 +46,9 @@ If your provider isn't in the table, you don't need a tunnel.
 ## MCP Servers
 
 **Desktop Skills → MCP:** the native app receives the callback on your computer
-and relays it to the selected connection and profile, so this flow does not need
-an SSH callback tunnel or `dashboard.public_url`. Tokens stay on the owning
-backend profile. Leaving the MCP tab or changing its scope cancels pending
+and relays it to the selected machine and agent, so this flow does not need
+an SSH callback tunnel or `dashboard.public_url`. Tokens stay with the owning
+agent on that machine. Leaving the MCP tab or changing its scope cancels pending
 sign-in. If Desktop asks you to update the backend, update it before retrying;
 it does not fall back to a remote HTTP callback. The terminal workflows below
 are unchanged.

@@ -1,0 +1,25 @@
+name: webgraft
+title: WebGraft
+repo: https://github.com/ElSerda/webgraft
+sha: "0c5899f95bc5bde303c194bc8a1e15f62d47f61e"
+description: "Reads web pages and documents on this machine for web_extract, and ends each answer with the pages it really opened, as clickable sources; once a conversation has read the web, asks before risky tools and before Hermes's keyless rescue sends a page or a search to an outside service. Disclosure — downloads the pages web_extract is asked for, and each site's /llms.txt at most once an hour, from this machine through Hermes's SSRF-safe client; pages, documents and OCR run in capped child processes that never get Hermes's API keys; optional setup installs Crawl4AI and an OCR environment (about 32 MB of models on first use) and writes the web settings and SEARXNG_URL, restored by uninstall; adds a short note with today's date to each user message; replaces a sources list the model writes at the end of an answer with its own list of opened pages, and keeps that list out of what the model reads on later turns; keeps the ids of guarded conversations and Kanban cards and the source lists of its last 20 conversations; no telemetry."
+maintainer: ElSerda
+tier: community
+category: web
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/ElSerda/webgraft#readme
+version: "0.3.5"
+platforms:
+  - linux
+  - windows
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_llm_call
+    - pre_tool_call
+    - post_tool_call
+    - transform_tool_result
+    - transform_llm_output
+  provides_middleware:
+    - llm_request
+  requires_env: []

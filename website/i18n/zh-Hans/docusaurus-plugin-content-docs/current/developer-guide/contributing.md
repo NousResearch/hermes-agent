@@ -112,7 +112,7 @@ scripts/run_tests.sh
 - **注释**：仅在解释非显而易见的意图、权衡取舍或 API 特殊行为时添加
 - **错误处理**：捕获具体异常。对于意外错误，使用 `logger.warning()`/`logger.error()` 并设置 `exc_info=True`
 - **跨平台**：不得假设 Unix 环境（见下文）
-- **Profile 安全路径**：不得硬编码 `~/.hermes` — 代码路径使用 `hermes_constants` 中的 `get_hermes_home()`，面向用户的消息使用 `display_hermes_home()`。完整规则参见 [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support)。
+- **智能体安全路径**：不得硬编码 `~/.hermes` — 代码路径使用 `hermes_constants` 中的 `get_hermes_home()`，面向用户的消息使用 `display_hermes_home()`。完整规则参见 [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support)。
 
 ## 跨平台兼容性
 
@@ -161,7 +161,7 @@ Hermes 拥有终端访问权限，安全至关重要。
 | 层级 | 实现方式 |
 |-------|---------------|
 | **sudo 密码管道** | 使用 `shlex.quote()` 防止 shell 注入 |
-| **危险命令检测** | `tools/approval.py` 中的正则表达式模式，配合用户审批流程 |
+| **危险命令检测** | `approval/gate.py` 中的正则表达式模式，配合用户审批流程 |
 | **Cron prompt 注入** | 扫描器阻断指令覆盖模式 |
 | **写入拒绝列表** | 受保护路径通过 `os.path.realpath()` 解析，防止符号链接绕过 |
 | **Skill 守卫** | 对 hub 安装的 skill 进行安全扫描 |

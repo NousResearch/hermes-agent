@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import time
+from urllib.parse import urlsplit
 
 # The owner's protocol name; session_contract is dependency-free (no config/plugins load).
 from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL as GATEWAY_WS_PROTOCOL
@@ -34,6 +35,10 @@ EVENT_STALL_TIMEOUT = 30
 # queue's only consumer). Bounded: past either cap the reader waits for the consumer again.
 EVENT_OVERFLOW_FRAMES = 16384
 EVENT_OVERFLOW_BYTES = 8 * 1024 * 1024
+# The largest frame a client socket accepts. A ``session.resume`` answer carries the whole history,
+# so this bounds long Bot Chats: any dial that can receive a resume must pass it (``connect_gateway``
+# and ``tui_gateway.owner_forward.connect_owner`` both read it, so the two paths cannot drift).
+DEFAULT_MAX_FRAME_BYTES = 8 * 1024 * 1024
 
 
 def gateway_ws_target(endpoint, ticket):
@@ -43,6 +48,14 @@ def gateway_ws_target(endpoint, ticket):
     latter; callers check ``ws.subprotocol == GATEWAY_WS_PROTOCOL`` after the upgrade."""
     url = endpoint.api_origin.replace("https:", "wss:").replace("http:", "ws:") + "/api/ws"
     return url, [GATEWAY_WS_PROTOCOL, GATEWAY_WS_TICKET_PREFIX + ticket]
+
+
+def gateway_owner_keepalive(url: str) -> dict[str, None]:
+    """Suppress client pings on loopback owner dials, where a busy loop can starve pongs."""
+    from agent.proxy_bypass import is_loopback_host
+
+    host = (urlsplit(url).hostname or "").removesuffix(".")
+    return {"ping_interval": None, "ping_timeout": None} if is_loopback_host(host) else {}
 
 
 class GatewayClientError(ValueError):
@@ -66,25 +79,36 @@ class GatewayRPCError(GatewayClientError):
         self.code = code
         self.data = data or {}
 
+    @property
+    def unknown_method(self) -> bool:
+        """The owner has no such method (it predates this client): ``-32601``, or only the reason
+        name from an owner that sends no code."""
+        return self.code == -32601 or str(self) == "unknown_method"
+
 
 def _bounded_reason(value):
     return value if isinstance(value, str) and value.replace("_", "").isalnum() and len(value) <= 80 else None
+
+
+#: What ``error.data`` keeps: strings up to this long, lists and key counts up to ``ERROR_DATA_ITEMS``.
+ERROR_DATA_TEXT, ERROR_DATA_ITEMS = 200, 16
 
 
 def _bounded_error_data(data):
     """At most 16 short keys whose values are bool/int/None, short strings or short lists of them;
     anything else (nested objects, raw remote diagnostics) is dropped, never forwarded."""
     def scalar(value):
-        return value is None or isinstance(value, (bool, int)) or (isinstance(value, str) and len(value) <= 200)
+        return value is None or isinstance(value, (bool, int)) or (
+            isinstance(value, str) and len(value) <= ERROR_DATA_TEXT)
     if not isinstance(data, dict):
         return {}
     out = {}
     for key, value in data.items():
-        if len(out) >= 16 or not isinstance(key, str) or len(key) > 64:
+        if len(out) >= ERROR_DATA_ITEMS or not isinstance(key, str) or len(key) > 64:
             continue
         if scalar(value):
             out[key] = value
-        elif isinstance(value, list) and len(value) <= 16 and all(scalar(item) for item in value):
+        elif isinstance(value, list) and len(value) <= ERROR_DATA_ITEMS and all(scalar(item) for item in value):
             out[key] = list(value)
     return out
 
@@ -271,7 +295,7 @@ _UNKNOWN_TICKET_PARAMS = "PermissionError: invalid bootstrap parameters"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False) -> str:
+                    refuse_restart_wait=False, via=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
@@ -279,16 +303,18 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     # ``subject`` names the principal a same-user caller acts for (the standalone dashboard's
     # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
+    # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
+    newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
-              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}),
-              **({"restart_wait": "refuse"} if refuse_restart_wait else {})}
+              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
     answer = private_control_query(home, request)
-    refused = json.loads(answer.split(b"\n", 1)[0]) if refuse_restart_wait else None
+    refused = json.loads(answer.split(b"\n", 1)[0]) if newer else None
     if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
         # An owner older than this client (the code on disk was updated under it) cannot hold the
         # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
-        del params["restart_wait"]
+        for name in newer:
+            del params[name]
         answer = private_control_query(home, json.dumps(
             {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
     grant = _identify_response(answer)
@@ -316,7 +342,7 @@ def outside_restart_wait():
 
 
 @asynccontextmanager
-async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 1024):
+async def connect_gateway(endpoint=None, subject=None, *, max_size=DEFAULT_MAX_FRAME_BYTES):
     """Attach to this home's owner. ``endpoint``: an already-discovered ready owner to dial as-is
     (maintenance that must never start a gateway); default ensures one, starting it if needed.
     ``subject``: mint the ticket for this principal (the caller's authenticated dashboard user)
@@ -327,9 +353,9 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
     owner also refuses the socket when the wait opens between discovery and the dial."""
     from websockets.asyncio.client import connect
     from hermes_constants import get_hermes_home
-    from hermes_cli.gateway_runtime import attachable, ensure_gateway_runtime, gateway_profile_home
+    from hermes_cli.gateway_runtime import (attachable, ensure_gateway_runtime, gateway_profile_home,
+                                           run_elsewhere_verdict)
     from hermes_cli.gateway_runtime_discovery import DiscoveryError
-    from urllib.parse import urlsplit
 
     remote = "" if endpoint is not None else os.environ.get("HERMES_TUI_GATEWAY_URL", "").strip()
     protocols = None
@@ -344,10 +370,11 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
         url = remote
     else:
         # A per-task overlay home is served by the profile its symlinked lock names (#138949).
+        refused = run_elsewhere_verdict(get_hermes_home())  # as given: resolving may lead out of the root
         home = gateway_profile_home(get_hermes_home())
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        result = await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
         if not attachable(result) or (_REFUSE_RESTART_WAIT.get() and result.state != "ready"):
             detail = getattr(result, "detail", None)
             if result.reason_code == "runtime_exited" and detail:
@@ -366,12 +393,14 @@ async def connect_gateway(endpoint=None, subject=None, *, max_size=8 * 1024 * 10
             raise GatewayUnavailableError(f"Gateway inaccessible: {exc.reason}" + (f" ({detail})" if detail else ""),
                                           "inaccessible", exc.reason) from exc
         url, protocols = gateway_ws_target(endpoint, ticket)
+    # Explicit URLs can be tunnel entrances even when their address is loopback.
+    keepalive = {} if remote else gateway_owner_keepalive(url)
     try:
         # The gateway is a loopback (or explicitly named) peer, never something to route through the
         # user's HTTP(S) proxy; websockets>=14 reads HTTP_PROXY/HTTPS_PROXY by default and a proxy that
         # cannot reach 127.0.0.1 turns every launch into a 10 s open timeout.
         async with connect(url, subprotocols=protocols, open_timeout=10, max_size=max_size,
-                           proxy=None) as ws:
+                           proxy=None, **keepalive) as ws:
             if protocols and ws.subprotocol != GATEWAY_WS_PROTOCOL:
                 raise GatewayClientError("Gateway protocol mismatch; update/restart required")
             async with GatewayClient(ws) as client:

@@ -625,7 +625,12 @@ describe('JsonRpcGatewayClient event-seq tracking + replay resume', () => {
         const second = client.connect('ws://x')
         sockets[1].open()
         await second
-        const barriers = ['s1', 's2'].map(sid => client.sessionReplayBarrier(sid))
+        const barriers = ['s1', 's2'].map(sid => {
+          const barrier = client.sessionReplayBarrier(sid)
+          expect(barrier).toBeDefined()
+
+          return barrier!
+        })
         const requests = sockets[1].sent.map(text => JSON.parse(text))
         // A fresh live frame parked behind the replay must survive the revoke.
         sockets[1].serverFrame({ jsonrpc: '2.0', method: 'event', params: { type: 'message.delta', session_id: 's1', seq: 1 } })

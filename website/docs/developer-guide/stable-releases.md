@@ -472,7 +472,9 @@ and repository variable `CDN77_CDN_ID` (the CDN Resource id). With either unset
 the command logs a warning and exits 0. The job and the reconciler step are
 `continue-on-error`: the sequencer reads a Stable Release run's conclusion, and
 the bytes in R2 are already correct, so a CDN77 outage must not turn a
-published release red. A failed purge shows as a red job inside a green run.
+published release red. The purge step is `continue-on-error` as well, because
+the waived-release check and the canary red tracker read each job's conclusion:
+a failed purge shows as a failed step inside a green job.
 Purges are batched at CDN77's 2000 paths per request (20 requests per 5
 minutes per account).
 

@@ -19,6 +19,7 @@ from rich.markup import escape as _escape
 
 from agent.i18n import t
 from agent.think_scrubber import THINK_CLOSE_TAGS, THINK_OPEN_TAGS
+from agent.turn_recovery_autorecover import RECOVERY_WAIT_PREFIX
 
 # Model-generated reasoning tags: suppressed during streaming (they'd display as raw XML;
 # the agent strips them from final_response too) unless show_reasoning routes them to the box.
@@ -238,8 +239,8 @@ class CLIStreamMixin:
             return
         modern = getattr(self, "_modern_layout", False)
         if modern:
-            from hermes_cli.cli_modern_layout import separator
-            _cprint("\n" + separator(True))
+            from hermes_cli.cli_modern_layout import print_separator
+            print_separator(_cprint, True)
         else:
             ChatConsole().print(f"[{_accent_hex()}]{'─' * 40}[/]")
         text = str(user_input or "")
@@ -252,8 +253,7 @@ class CLIStreamMixin:
         else:
             ChatConsole().print(f"[bold {_accent_hex()}]●[/] [bold]{_escape(text)}[/]")
         if modern:
-            from hermes_cli.cli_modern_layout import closing_separator
-            _cprint(closing_separator(True))
+            print_separator(_cprint, True, closing=True)
 
     def _stream_reasoning_delta(self, text: str) -> None:
         """Stream reasoning tokens into a dim box above the response.
@@ -269,11 +269,11 @@ class CLIStreamMixin:
         if getattr(self, "_stream_box_opened", False):
             return
         if getattr(self, "_modern_layout", False):
-            from hermes_cli.cli_modern_layout import reasoning_text_line, separator
+            from hermes_cli.cli_modern_layout import print_separator, reasoning_text_line
             if not getattr(self, "_reasoning_box_opened", False):
                 self._reasoning_box_opened, self._reasoning_started_at = True, time.monotonic()
                 self._reasoning_buf = ""
-                _cprint("\n" + separator(False))
+                print_separator(_cprint, False)
             self._reasoning_buf = getattr(self, "_reasoning_buf", "") + text
             # Live, as classic: complete lines now, long partial lines force-flushed.
             while "\n" in self._reasoning_buf:
@@ -307,6 +307,10 @@ class CLIStreamMixin:
         never lands between two paragraphs of the reply. Outside a box they print immediately."""
         from cli import _cprint
         text = kwargs.get("sep", " ").join(str(a) for a in args)
+        if (getattr(self, "_modern_layout", False) and getattr(self, "_cli_live_status", True)
+                and getattr(self, "_app", None)
+                and text.startswith(RECOVERY_WAIT_PREFIX)):
+            return  # The live thinking callback presents the current recovery cycle.
         if getattr(self, "_stream_box_live", False) or getattr(self, "_reasoning_box_opened", False):
             self._held_status_lines = getattr(self, "_held_status_lines", []) + [text]
             return
@@ -325,12 +329,12 @@ class CLIStreamMixin:
         if not getattr(self, "_reasoning_box_opened", False):
             return
         if getattr(self, "_modern_layout", False):
-            from hermes_cli.cli_modern_layout import closing_separator, reasoning_text_line, thought_line
+            from hermes_cli.cli_modern_layout import print_separator, reasoning_text_line, thought_line
             if getattr(self, "_reasoning_buf", ""):
                 _cprint(reasoning_text_line(self._reasoning_buf))
             started = getattr(self, "_reasoning_started_at", 0.0)
             _cprint(thought_line(time.monotonic() - started if started else None))
-            _cprint(closing_separator(False))
+            print_separator(_cprint, False, closing=True)
             self._reasoning_buf, self._reasoning_box_opened = "", False
             if not getattr(self, "_stream_box_live", False):
                 self._release_held_status_lines()
@@ -565,8 +569,8 @@ class CLIStreamMixin:
             self._stream_buf = ""
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):
             if getattr(self, "_modern_layout", False):
-                from hermes_cli.cli_modern_layout import closing_separator
-                _cprint(closing_separator(True))
+                from hermes_cli.cli_modern_layout import print_separator
+                print_separator(_cprint, True, closing=True)
             else:
                 w = self._scrollback_box_width()
                 _cprint(f"{_ACCENT}╰{'─' * (w - 2)}╯{_RST}")

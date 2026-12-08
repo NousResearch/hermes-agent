@@ -1872,6 +1872,14 @@ def prune_quick_snapshots(
     return _prune_quick_snapshots(_quick_snapshot_root(hermes_home), keep=keep)
 
 
+def cmd_backup(args) -> None:
+    """``hermes backup``: a full backup, or ``--quick`` a state snapshot."""
+    if getattr(args, "quick", False):
+        run_quick_backup(args)
+    elif not run_backup(args):
+        raise SystemExit(1)  # archive written but incomplete: never shell-success for a timer
+
+
 def run_quick_backup(args) -> None:
     """CLI entry point for hermes backup --quick."""
     label = getattr(args, "label", None)

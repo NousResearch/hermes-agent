@@ -1801,3 +1801,62 @@ class TestTranscribeOpenaiFiveXxRetry:
         assert result["success"] is False
         assert "503" in result["error"] and "ffmpeg" not in result["error"]
         assert mock_client.audio.transcriptions.create.call_count == 1
+
+
+class TestConfiguredBaseUrlHonoredWithEnvKey:
+    """A configured ``stt.openai.base_url`` must be honored on EVERY rung of the
+    direct-credential ladder. A key from
+    ``VOICE_TOOLS_OPENAI_KEY``/``OPENAI_API_KEY`` paired with an
+    OpenAI-compatible ``base_url`` (Venice, llama.cpp, any proxy) has to hit
+    THAT endpoint — the config-key and keyless-local rungs already do, so the
+    env-key rung silently rewriting it to api.openai.com sends the key to the
+    wrong host and fails with 401/404 on every transcription."""
+
+    # Distinct from any real endpoint: the module reads OPENAI_BASE_URL from
+    # STT_OPENAI_BASE_URL at import time, so an operator host with that env
+    # var set would otherwise make these assertions pass vacuously.
+    SENTINEL_DEFAULT = "https://openai-default.invalid/v1"
+
+    @pytest.fixture(autouse=True)
+    def _pin_openai_default(self, monkeypatch):
+        from speech.transcription import cloud as cloud_mod
+        monkeypatch.setattr(cloud_mod, "OPENAI_BASE_URL", self.SENTINEL_DEFAULT)
+        return self.SENTINEL_DEFAULT
+
+    def test_env_key_uses_configured_base_url(self):
+        from speech.transcription.cloud import _direct_openai_credentials
+        with patch(
+            "tools.tool_backend_helpers.resolve_openai_audio_api_key",
+            return_value="sk-env-key",
+        ):
+            result = _direct_openai_credentials(
+                cfg_api_key="",
+                cfg_base_url="https://api.venice.ai/api/v1",
+            )
+        assert result is not None
+        api_key, base_url = result
+        assert api_key == "sk-env-key"
+        assert base_url == "https://api.venice.ai/api/v1"
+
+    def test_env_key_without_configured_base_url_uses_default(self):
+        from speech.transcription.cloud import _direct_openai_credentials
+        with patch(
+            "tools.tool_backend_helpers.resolve_openai_audio_api_key",
+            return_value="sk-env-key",
+        ):
+            result = _direct_openai_credentials(cfg_api_key="", cfg_base_url="")
+        assert result is not None
+        api_key, base_url = result
+        assert api_key == "sk-env-key"
+        assert base_url == self.SENTINEL_DEFAULT
+
+    def test_config_key_takes_precedence_and_honors_base_url(self):
+        from speech.transcription.cloud import _direct_openai_credentials
+        result = _direct_openai_credentials(
+            cfg_api_key="sk-config-key",
+            cfg_base_url="https://api.venice.ai/api/v1",
+        )
+        assert result is not None
+        api_key, base_url = result
+        assert api_key == "sk-config-key"
+        assert base_url == "https://api.venice.ai/api/v1"

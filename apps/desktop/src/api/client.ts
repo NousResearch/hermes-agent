@@ -42,6 +42,9 @@ import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } 
 // keep the short default so a genuinely-dead backend is still detected fast.
 export const STARTUP_REQUEST_TIMEOUT_MS = 60_000
 const DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS = 30_000
+// A remote attachment carries the entire file as base64. Its transfer can exceed
+// the interactive RPC deadline even while the gateway is healthy.
+const ATTACHMENT_REQUEST_TIMEOUT_MS = 600_000
 // prompt.submit is effectively fire-and-forget: turn completion is signaled by
 // stream / message.complete events, NOT by the RPC return. A long turn (MoA
 // presets running references + aggregator in series, deep reasoning, large tool
@@ -118,6 +121,15 @@ function legacyParams(method: string, params: Record<string, unknown>): Record<s
   }
 
   return Object.fromEntries(Object.entries(params).filter(([key]) => !strip.includes(key)))
+}
+
+function defaultRequestTimeout(method: string, params: Record<string, unknown>): number {
+  const field = { 'file.attach': 'data_url', 'image.attach_bytes': 'content_base64' }[method]
+  const bytes = field ? params[field] : undefined
+
+  return typeof bytes === 'string' && bytes.length > 0
+    ? ATTACHMENT_REQUEST_TIMEOUT_MS
+    : DEFAULT_GATEWAY_REQUEST_TIMEOUT_MS
 }
 
 // A caller timeout of 0 (or less) means no deadline, as in the shared channel, which arms no timer
@@ -601,6 +613,8 @@ export class HermesGateway extends JsonRpcGatewayClient {
     timeoutMs?: number,
     signal?: AbortSignal
   ): Promise<T> {
+    timeoutMs ??= defaultRequestTimeout(method, params)
+
     const generation = this.connectionGeneration
     const deadline = requestDeadline(timeoutMs)
 

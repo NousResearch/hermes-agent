@@ -446,8 +446,8 @@ def _model_flow_qwen_subscription(_config, current_model="", *, args=None):
     from hermes_cli.models import fetch_api_models
     login_args = argparse.Namespace(no_browser=bool(getattr(args, "no_browser", False)), timeout=getattr(args, "timeout", None))
     if not _oauth_gate(
-        bool(get_qwen_subscription_auth_status().get("logged_in")), "Qwen Plus (Qwen CLI login)",
-        _login_qwen_subscription, login_args, PROVIDER_REGISTRY["qwen-subscription"], fresh_name="Qwen Plus"):
+        bool(get_qwen_subscription_auth_status().get("logged_in")), "Qwen Plus/Pro (Qwen CLI login)",
+        _login_qwen_subscription, login_args, PROVIDER_REGISTRY["qwen-subscription"], fresh_name="Qwen Plus/Pro"):
         return
 
     try:

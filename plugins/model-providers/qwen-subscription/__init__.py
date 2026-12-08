@@ -161,8 +161,8 @@ class QwenSubscriptionProfile(ProviderProfile):
 qwen_subscription = QwenSubscriptionProfile(
     name="qwen-subscription",
     aliases=("qwen-plus", "qwen-pro", "qwen-sub", "qwen-cli-subscription"),
-    display_name="Qwen Plus (Qwen CLI login)",
-    description="Qwen Plus subscription via the Qwen Code CLI login (auth.qwen.ai)",
+    display_name="Qwen Plus/Pro (Qwen CLI login)",
+    description="Qwen Plus/Pro subscription via the Qwen Code CLI login (auth.qwen.ai)",
     signup_url="https://chat.qwen.ai",
     base_url=QWEN_SUBSCRIPTION_BASE_URL,
     auth_type="oauth_external",

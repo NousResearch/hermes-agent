@@ -383,7 +383,7 @@ CANONICAL_PROVIDERS: list[ProviderEntry] = [ProviderEntry(*row) for row in (
     ("azure-foundry", "Azure Foundry", "Azure Foundry (OpenAI-style or Anthropic-style endpoint, your Azure AI deployment)"),
     ("ai-gateway", "Vercel AI Gateway", "Vercel AI Gateway (Multi-model aggregator)"),
     ("qwen-oauth", "Qwen OAuth (Portal)", "Qwen OAuth (Discontinued; existing Qwen CLI login only)"),
-    ("qwen-subscription", "Qwen Plus (Qwen CLI login)", "Qwen Plus subscription via the Qwen Code CLI login (auth.qwen.ai)"),
+    ("qwen-subscription", "Qwen Plus/Pro (Qwen CLI login)", "Qwen Plus/Pro subscription via the Qwen Code CLI login (auth.qwen.ai)"),
 )]
 
 

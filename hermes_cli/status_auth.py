@@ -75,7 +75,7 @@ _OAUTH_BLOCKS = (
         ("Auth file:", "auth_file", None, None),
         ("Access exp:", "expires_at_ms", _qwen_expiry, None),
         ("Error:", "error", None, False))),
-    ("Qwen Plus", "get_qwen_subscription_auth_status", "hermes auth add qwen-subscription", (
+    ("Qwen Plus/Pro", "get_qwen_subscription_auth_status", "hermes auth add qwen-subscription", (
         ("Auth file:", "auth_file", None, None),
         ("Access exp:", "expires_at_ms", _qwen_expiry, None),
         ("Error:", "error", None, False))),

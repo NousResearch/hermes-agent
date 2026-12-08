@@ -85,7 +85,7 @@ def _check_auth_providers(should_fix: bool, f: Finding) -> None:
     with warn_on_error(""):  # Qwen Plus separately, under the same isolation as the xAI row
         from hermes_cli.auth import get_qwen_subscription_auth_status
         # Read-only (refresh=False): doctor must never redeem the rotating grant (#68004).
-        _login_row("Qwen Plus (Qwen CLI login)", get_qwen_subscription_auth_status(refresh=False), show_error=True)
+        _login_row("Qwen Plus/Pro (Qwen CLI login)", get_qwen_subscription_auth_status(refresh=False), show_error=True)
 
 
 def _login_row(label: str, status: dict, ok_detail: str = "(logged in)", show_error: bool = False) -> bool:

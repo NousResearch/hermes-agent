@@ -1077,7 +1077,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self._runner: Optional[web.AppRunner] = None
         self._site: Optional[web.TCPSite] = None
         from hermes_constants import get_hermes_home
-        self._response_store = ResponseStore()  # this home's; a /p/<profile>/ route gets its own
+        self._drain_gate = _api_drain.DrainGate()
+        self._response_store = ResponseStore(drain_gate=self._drain_gate)  # this home's; a /p/<profile>/ route gets its own
         self._response_store_home = str(get_hermes_home())
         self._response_stores: dict[str, ResponseStore] = {}
         self._response_store_lock = threading.Lock()
@@ -1682,7 +1683,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         with self._response_store_lock:
             store = self._response_stores.get(str(home))
             if store is None:
-                store = self._response_stores[str(home)] = ResponseStore(db_path=str(home / "response_store.db"))
+                store = self._response_stores[str(home)] = ResponseStore(db_path=str(home / "response_store.db"), drain_gate=_api_drain.drain_gate(self))
             return store
 
     # -- Session DB -------------------------------------------------------------------
@@ -1745,7 +1746,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             with self._session_db_cache_lock:
                 cached = self._home_stores.get(key)
             if cached is not None:
-                await _api_drain.to_thread(cached.ready)
+                await _api_drain.drain_gate(self).to_thread(cached.ready)
                 return cached
             if self._session_db_lock is None:
                 self._session_db_lock = asyncio.Lock()
@@ -1754,7 +1755,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     cached = self._home_stores.get(key)
                 if cached is not None:
                     return cached
-                return await _api_drain.to_thread(self._open_and_cache_session_db, home)
+                return await _api_drain.drain_gate(self).to_thread(self._open_and_cache_session_db, home)
         except Exception as e:
             logger.debug("Session store unavailable for API server: %s", e, exc_info=True)
             return None
@@ -1763,7 +1764,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         """The storage interface handle for ``db``, a store ``_ensure_store*`` answered (without a runtime, the
         cached handle itself); None without one."""
         from gateway.platforms.api_server_store import adapter_persistence
-        return None if db is None else adapter_persistence(self)
+        return None if db is None or (store := adapter_persistence(self)) is None else _api_drain.wrap_store_aio(store, _api_drain.drain_gate(self))
 
     # -- Agent creation ---------------------------------------------------------------
 
@@ -2557,7 +2558,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     stale = store.sessions.get_by_title(title_filter)
                     return bool(stale and stale.archived and store.sessions.unarchive_recoverable(stale.session_id))
 
-                if title_filter == BOT_CHAT_TITLE and await _api_drain.to_thread(_resurrect):
+                if title_filter == BOT_CHAT_TITLE and await _api_drain.drain_gate(self).to_thread(_resurrect):
                     sessions = await _list()
             except Exception:
                 pass  # resolution degrades to today's no-row behavior
@@ -2660,7 +2661,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if "archived" in body:
             change = await sessions.set_archived(session_id, body["archived"])
             from session_retention import emit_session_deleted
-            await _api_drain.to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids,
+            await _api_drain.drain_gate(self).to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids,
                                         reason="archive", primary=session_id)
         for flag, setter in (("hidden", sessions.set_hidden), ("pinned", sessions.set_pinned)):
             if flag in body:
@@ -2692,7 +2693,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             logger.debug("sessions dir unavailable for delete of %s", session_id, exc_info=True)
         from gateway.platforms.api_server_store import delete_session
         try:
-            deleted = await _api_drain.to_thread(delete_session, store, session_id, sessions_dir)
+            deleted = await _api_drain.drain_gate(self).to_thread(delete_session, store, session_id, sessions_dir)
         except SessionWriteGuarded as exc:
             return _error_response(str(exc), 409, code="session_active_turn")
         if deleted:
@@ -2706,7 +2707,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # Retirement erased the chat's image references; bytes nothing else holds go too. Off the
             # loop like every other media release: its holder check and unlink are one write txn.
             from gateway.session_ingress_media import collect_unheld_api_images
-            await _api_drain.to_thread(collect_unheld_api_images, store)
+            await _api_drain.drain_gate(self).to_thread(collect_unheld_api_images, store)
         return web.json_response({"object": "hermes.session.deleted", "id": session_id, "deleted": bool(deleted)})
 
     @_require_auth
@@ -2796,7 +2797,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lock_error = self._runtime_lock_error(runtime_request)
         if lock_error is not None:
             return None, lock_error
-        if not await _api_drain.to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
+        if not await _api_drain.drain_gate(self).to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
             return None, _error_response(
                 "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         lock_active = bool(runtime_request.get("require_model_lock"))
@@ -2910,7 +2911,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 return None
             return deliver_to_live_owner(home, owner, message, author=author)
 
-        record = await _api_drain.to_thread(_admit)
+        record = await _api_drain.drain_gate(self).to_thread(_admit)
         return None if record is None else (home, record)
 
     async def _answer_through_live_bot_chat(self, ctx: dict[str, Any]) -> Optional[web.Response]:
@@ -3220,7 +3221,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lock_error = self._runtime_lock_error(runtime_request)
         if lock_error is not None:
             return lock_error
-        if not await _api_drain.to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
+        if not await _api_drain.drain_gate(self).to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
             return _error_response(
                 "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         requested = runtime_request.get("requested") or {}
@@ -3760,9 +3761,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         started_at = time.perf_counter()
         usage: Optional[dict[str, Any]] = None
         try:
-# Worker-scoped count rides along so the shutdown close gate still sees the thread
-            # after this handler task is cancelled (#116535); released in the worker's finally.
-            result, usage = await _api_runs._submit_api_worker(loop, _run)
+            # Worker-scoped count stays live after handler cancel (#116535); released in worker finally.
+            result, usage = await _api_runs._submit_api_worker(loop, _run, drain_gate=_api_drain.drain_gate(self))
             return result, usage
         finally:
             self._inflight_agent_runs -= 1

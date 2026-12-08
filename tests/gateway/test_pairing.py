@@ -550,6 +550,23 @@ class TestRevoke:
         assert "alice" in final
         assert "carol" not in final
 
+    def test_revoke_pauses_only_the_revoked_users_cron_jobs(self, tmp_path):
+        """A revoked user's chat-scheduled jobs would otherwise keep running and delivering to them."""
+        from cron.jobs import create_job, list_jobs, use_cron_store
+
+        home = tmp_path / "home"
+        with patch("gateway.pairing.PAIRING_DIR", tmp_path / "pairing"), use_cron_store(home), \
+                patch("gateway.pairing.get_hermes_home", return_value=home):
+            store = PairingStore()
+            store.approve_code("telegram", store.generate_code("telegram", "555", "Mallory"))
+            for name, uid in (("mallory", "555"), ("owner", "999")):
+                create_job(prompt="digest", schedule="every 1h", name=name,
+                           origin={"platform": "telegram", "chat_id": uid, "user_id": uid})
+            assert store.revoke("telegram", "555") is True
+            states = {j["name"]: (j["enabled"], j.get("paused_reason")) for j in list_jobs(include_disabled=True)}
+        assert states["mallory"] == (False, "creator's telegram access was revoked")
+        assert states["owner"] == (True, None)
+
     def test_revoke_invalidates_same_user_pending_codes_only(self, tmp_path):
         with patch("gateway.pairing.PAIRING_DIR", tmp_path):
             store = PairingStore()

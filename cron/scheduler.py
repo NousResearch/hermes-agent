@@ -2914,6 +2914,7 @@ class _RunDelivery:
     incident_acked: bool = False
     failure_incident_id: Optional[str] = None
     side_effect_ownership_lost: bool = False
+    held_by: Optional[str] = None  # the plugin whose pre_cron_delivery held the notice
 
 
 def _save_compose_deliver(
@@ -2974,6 +2975,9 @@ def _save_compose_deliver(
 
     if not d.should_deliver:
         return
+    from cron.scheduler_hooks import pre_cron_delivery
+    if (deliver_content := pre_cron_delivery(d, deliver_content, output_file)) is None:
+        return  # a plugin held it; scheduler_hooks recorded who and why
     d.unresolved_origin = _origin_unresolved(job, for_failure=not d.success)
     execution_id = job.get('execution_id')
     if execution_id and not job.get('no_agent'):
@@ -3142,7 +3146,7 @@ def _run_one_job_body(
 
     delivery_attempted = False
     delivery_error = None
-
+    d = None
     _fire_scope_tokens = None
     _terminal_scope_token = None
     _identity_token = None
@@ -3173,6 +3177,8 @@ def _run_one_job_body(
         if _identity_token is None:
             logger.warning("Cron job %s lost execution ownership before start; skipping", job["id"])
             return True
+        from cron.scheduler_hooks import prepare as _prepare_run_hooks
+        _prepare_run_hooks()
 
         # Bind the firing profile's COMPLETE terminal policy for this fire — agent build, run, delivery
         # and bookkeeping (gateway/run.py _profile_runtime_scope does the same per turn) — else the
@@ -3187,12 +3193,7 @@ def _run_one_job_body(
         _deferred_agents: list = []
 
         def _teardown_deferred() -> None:
-            # run_job's finally still hands back the agent when it raises; tear it down here so a failed run
-            # never leaks its async resources (#10200), then re-raise into the outer handler. BaseException
-            # (not just Exception) so a KeyboardInterrupt/SystemExit mid-run still triggers teardown before
-            # propagating.
-            # Tear down the deferred agent(s) now that save + delivery have run (or raised). Must happen on
-            # every path so cron agents never leak their subprocesses/clients (#10200).
+            # Every path, raised or not, so cron agents never leak subprocesses/clients (#10200).
             for _deferred_agent in _deferred_agents:
                 _teardown_cron_agent(_deferred_agent, job["id"])
 
@@ -3277,10 +3278,6 @@ def _run_one_job_body(
             give_up_execution(execution_id, reason=reason)
             logger.error("Cron %s paused with unverified admission: %s", job["id"], e)
             return False
-        # BaseException, not Exception: CancelledError/KeyboardInterrupt/SystemExit propagate here.
-        # Without mark_job_run(False) a finite one-shot is wedged: claim_dispatch consumed
-        # repeat.completed but last_run_at is never written. Record first, then re-raise
-        # non-Exception. Owner fencing still applies.
         # BaseException, not Exception (#73973): the inner run_job handler re-raises CancelledError /
         # KeyboardInterrupt / SystemExit after agent teardown, and none of those are Exception subclasses.
         # If they escape without mark_job_run(False), a finite one-shot is left wedged — claim_dispatch()
@@ -3339,6 +3336,8 @@ def _run_one_job_body(
         # The attempt is over either way, so its cancel marker goes with it — an unread marker
         # would otherwise sit in the cancels dir until the TTL prune.
         clear_cancel(execution_id)
+        from cron.scheduler_hooks import cron_run_finished
+        cron_run_finished(job, execution_id, d)  # a run that never started reports nothing
         exit_cron_execution(_identity_token)
         if _fire_scope_tokens is not None:
             _reset_fire_secret_scope(_fire_scope_tokens)

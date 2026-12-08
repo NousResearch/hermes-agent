@@ -259,5 +259,8 @@ def reconcile_pending(*, allow_connect=True):
                 fail_empty_response(delivery, answer)
             if finish_completed_run(delivery, None, params['request_id'], recovered=True):
                 _lift_pause(params['job_id'], record.get('pause_recorded'))
+                from cron.scheduler_hooks import cron_run_finished
+                with _fire_secret_scope():
+                    cron_run_finished(job, params['request_id'], delivery)
         except Exception:
             logging.getLogger(__name__).warning('Cron receipt recovery deferred: %s', journal, exc_info=True)

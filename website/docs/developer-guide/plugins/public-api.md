@@ -235,3 +235,5 @@ with a name allows that one name only.
 | `tools.schema_sanitizer` | `normalize_type_array` | model-provider-plugin.md § Public helpers for native Gemini reasoning |
 | `hermes_cli.config_effective` | `load_root_config` | plugins/index.md § Read the root Hermes home's config |
 | `hermes_cli.config_effective` | `RootConfigUnavailable` | plugins/index.md § Read the root Hermes home's config |
+| `cron.scheduler_hooks` | `PRE_CRON_DELIVERY` | user-guide/features/hooks.md § pre_cron_delivery / on_cron_run_finished |
+| `cron.scheduler_hooks` | `CRON_RUN_FINISHED` | user-guide/features/hooks.md § pre_cron_delivery / on_cron_run_finished |

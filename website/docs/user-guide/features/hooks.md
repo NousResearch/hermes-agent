@@ -480,6 +480,8 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_session_delete` | Observer | After a session delete or deliberate archive commits (CLI, TUI, Desktop/dashboard, gateway API, sweeps, prune); return ignored. | `session_id`, `reason`, `profile`, optional `deleted_ids` (full set when more than one row went), `sessions_dir` | Session identifiers only; no message content. |
 | `post_compaction` | Observer | Once per committed compaction, on every path: automatic and manual compaction in the agent loop (CLI, TUI, Desktop, gateway hygiene, overflow recovery), the gateway's `/compress` (`session.mutate compress`), Codex app-server compactions, micro-compaction and proactive tool-result pruning. Not fired for attempts that changed nothing (aborted, blocked, refused). Timeout-bounded; return ignored. | `session_id`, `old_session_id`, `kind`, `reason`, `before_tokens`, `after_tokens`, `messages_removed` | Identifiers and counts only. |
 | `post_curator_run` | Observer | After a curator pass wrote its per-run report (`logs/curator/<run>/run.json` + `REPORT.md`), in the process that ran the pass. Return ignored. | `run_dir`, `run_json_path`, `report_md_path`, `dry_run` | Local filesystem paths; the report names skills. |
+| [`pre_cron_delivery`](#pre_cron_delivery) | Directive/control (fail-open) | A cron run's success notice at the scheduler's single send point, for agent and `no_agent` script jobs, under the job's profile. In registration order the first `hold` wins; each `replace` hands its text on. A raise or timeout allows. Failure notices never reach it. | `job_id`, `job_name`, `execution_id`, `profile`, `no_agent`, `outcome`, `text`, `targets` | The notice text is agent or script output. |
+| [`on_cron_run_finished`](#on_cron_run_finished) | Observer | Once per cron run (agent and `no_agent`) after its terminal execution record is written, under the job's profile; return ignored. | `job_id`, `job_name`, `execution_id`, `profile`, `no_agent`, `started_at`, `ended_at`, `outcome`, `error_class`, `delivered`, `held_by`, `targets` | Identifiers, timestamps and delivery targets; no output or raw error text. |
 | `agent_loop_stopped` | Observer | Immediately after a real running agent is interrupted — gateway `_interrupt_and_clear_session` or TUI/desktop `session.interrupt`; return ignored. | `session_key`, `platform`, `reason`, `invalidation_reason` | Session/routing identifiers and interruption reasons; no message body. |
 | `on_skill_lifecycle` | Observer | After an authoritative skill-usage state change; return ignored. | `action`, `skill_name`, `provenance`, `task_id`, `session_id`, `use_count`, `reused`, `reuse_after_patch` | Exposes the local skill name and provenance. |
 | `subagent_start` | Observer | Child constructed and about to run; return ignored. | `parent_session_id`, `parent_turn_id`, `parent_subagent_id`, `child_session_id`, `child_subagent_id`, `child_role`, `child_goal` | Child goal may contain user/project content. |
@@ -1248,6 +1250,60 @@ def my_callback(run_dir: str, run_json_path: str, report_md_path: str, dry_run: 
 **Fires:** in the process that ran the pass (the gateway's scheduled curator tick, or `hermes curator run`), under that agent, after both files are written. A pass whose report directory could not be created fires nothing.
 
 **Return value:** Ignored. A callback that raises is logged and skipped; the curator pass is unaffected.
+
+### `pre_cron_delivery`
+
+Decides what a cron run sends, after the run finished and before anything leaves: allow it, replace the text, or hold it. It fires for every job type, script-only (`no_agent`) jobs included, at the one point where the scheduler sends: after the `[SILENT]` and fire-claim checks, before the notice goes to the delivery queue or straight to the platform.
+
+**Callback signature:**
+
+```python
+def my_callback(job_id: str, job_name: str, execution_id: str, profile: str | None,
+                no_agent: bool, outcome: str, text: str, targets: list[dict], **kwargs):
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `job_id` / `job_name` / `execution_id` | `str` | The job and this run's execution row. |
+| `profile` | `str \| None` | The profile the job belongs to; the callback runs under that profile. |
+| `no_agent` | `bool` | `True` for a script-only job. |
+| `outcome` | `str` | Always `"ok"`: only success notices reach the hook. |
+| `text` | `str` | The final notice, as it would be sent. |
+| `targets` | `list[dict]` | Resolved destinations, `{platform, chat_id, thread_id}` each; `[]` for a local-only job. |
+
+**Return value:**
+
+- `None` or `{"action": "allow"}`: send as is.
+- `{"action": "replace", "text": "..."}`: send this text instead (an empty string is ignored).
+- `{"action": "hold", "reason": "..."}`: send nothing. The run's saved output file (`cron/output/<job_id>/<timestamp>.md` in the profile's home) gets a `## Delivery held` section naming the plugin and the reason, the execution row records `delivery_outcome = "held"`, and the run counts as a silent tick, not a failure.
+
+Callbacks run in registration order: a `replace` becomes the `text` every later callback receives, and the first `hold` ends the chain (later callbacks are not called). A callback that raises or runs past `plugins.hook_callback_timeout` counts as `allow`. Python plugins only: a shell hook cannot return these decisions, so `hooks:` entries for it are refused.
+
+**Never gated:** a failed run's notice (every failure opens a cron incident; `hermes cron incidents`) is sent without calling the hook, so a plugin cannot silence a broken job.
+
+### `on_cron_run_finished`
+
+Fires once per cron run, agent and `no_agent` jobs alike, after the run's terminal execution record is written, in the process that ran it and under the job's profile. A run that never started (a one-shot already spent, a lost claim before start) fires nothing. A run whose result is `unknown` (its admission could not be verified) fires when receipt recovery books the real result, never twice. A run cut short by Ctrl-C or a process exit (`KeyboardInterrupt` / `SystemExit`) fires nothing, so no plugin callback delays shutdown.
+
+**Callback signature:**
+
+```python
+def my_callback(job_id: str, job_name: str, execution_id: str, profile: str | None,
+                no_agent: bool, started_at: str | None, ended_at: str, outcome: str,
+                error_class: str | None, delivered: str, held_by: str | None,
+                targets: list[dict], **kwargs):
+```
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `started_at` / `ended_at` | `str` | ISO timestamps from the execution record. |
+| `outcome` | `str` | `"ok"`, `"silent"` (succeeded with nothing to send: `[SILENT]`, an empty or gated script) or `"failed"`. |
+| `error_class` | `str \| None` | For `"failed"`: `"cancelled"` or the cron-health label (`auth_failed`, `rate_limited`, `timeout`, `network_error`, `dispatch_failed`, `interrupted`, `empty_response`, `invalid_config`, `unknown`). Never raw error text. |
+| `delivered` | `str` | `"yes"`, `"no"` (nothing to send, suppressed, held, or no target), `"failed"`, or `"unknown"` (handed to the delivery queue, not settled yet). |
+| `held_by` | `str \| None` | The plugin whose `pre_cron_delivery` held the notice. |
+| `targets` | `list[dict]` | The destinations of the lane the notice used (failure lane for a failed run). |
+
+**Return value:** Ignored. A callback that raises or times out is logged and skipped; the run's recorded result is unaffected.
 
 ### `agent_loop_stopped`
 

@@ -217,11 +217,15 @@ VALID_HOOKS: set[str] = {
     # post_curator_run: after a curator pass wrote logs/curator/<run>/ (run.json + REPORT.md). Kwargs:
     # run_dir, run_json_path, report_md_path, dry_run. Observer; returns ignored.
     "post_curator_run",
+    # Cron run seams for agent AND no_agent jobs, under the job's profile (cron/scheduler_hooks.py,
+    # hooks.md): pre_cron_delivery decides a success notice (allow / replace text / hold);
+    # on_cron_run_finished observes the terminal outcome and delivery.
+    "pre_cron_delivery", "on_cron_run_finished",
 }
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "pre_cron_delivery"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 
@@ -1158,6 +1162,11 @@ async def ainvoke_hook(hook_name: str, **kwargs: Any) -> list[Any]:
     """:func:`invoke_hook` for callers on an event loop: ``async def`` callbacks are awaited
     there instead of bridged through a helper thread (see ``PluginManager.ainvoke_hook``)."""
     return await _delivery_manager().ainvoke_hook(hook_name, **kwargs)
+
+
+def iter_hook_results_by_plugin(hook_name: str, payload: dict[str, Any]) -> Iterator[tuple[str, Any]]:
+    """``PluginManager.iter_hook_results_by_plugin`` on this profile's manager (lazy-discovers)."""
+    return _delivery_manager().iter_hook_results_by_plugin(hook_name, payload)
 
 
 def render_system_prompt_sections(session_info: Mapping[str, Any]) -> list[RenderedPluginSystemPromptSection]:

@@ -343,6 +343,13 @@
         "hermes_cli.config_effective:load_root_config",
         "hermes_cli.config_effective:RootConfigUnavailable"
       ]
+    },
+    {
+      "source": "user-guide/features/hooks.md § pre_cron_delivery / on_cron_run_finished",
+      "entries": [
+        "cron.scheduler_hooks:PRE_CRON_DELIVERY",
+        "cron.scheduler_hooks:CRON_RUN_FINISHED"
+      ]
     }
   ]
 }

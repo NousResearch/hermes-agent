@@ -469,6 +469,27 @@ _SUMMARY_END_MARKER = "--- END OF CONTEXT SUMMARY — respond to the message bel
 _MERGED_PRIOR_CONTEXT_HEADER = "[PRIOR CONTEXT — for reference only; not a new message]"
 _MERGED_SUMMARY_DELIMITER = "[END OF PRIOR CONTEXT — COMPACTION SUMMARY BELOW]"
 
+
+def _split_after_marker_line(text: str, marker: str) -> str | None:
+    """Text after the first line starting with *marker*, or None when no line matches.
+
+    Markers are emitted on their own lines, so only a line-start match claims the
+    boundary: a marker quoted mid-line (log excerpt, code span) stays data (#165277).
+    """
+    match = re.search(r"^" + re.escape(marker), text, re.MULTILINE)
+    if match is None:
+        return None
+    line_end = text.find("\n", match.start())
+    return "" if line_end == -1 else text[line_end + 1:]
+
+
+def _truncate_before_marker_line(text: str, marker: str) -> str | None:
+    """Text before the first line starting with *marker*, or None when no line matches."""
+    match = re.search(r"^" + re.escape(marker), text, re.MULTILINE)
+    if match is None:
+        return None
+    return text[:match.start()]
+
 # Prefixes the copy of a still-running request that compaction re-states after the handoff boundary
 # (#100818): SUMMARY_PREFIX tells the model to do nothing when no user message follows the summary.
 # The copy is its own user row (flagged INFLIGHT_TASK_RESTATEMENT in display_metadata, so a human

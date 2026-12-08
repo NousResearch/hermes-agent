@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
-from session_rules.turns import _content_text_for_contains, record_absorbed_message
+from session_rules.turns import _content_text_for_contains, _truncate_before_marker_line, record_absorbed_message
 from agent.message_metadata import typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
@@ -375,8 +375,8 @@ class MicroCompactionMixin:
         # rfind: SUMMARY_PREFIX itself mentions the heading, so the first hit is in the preamble.
         idx = content.rfind(cc.HISTORICAL_TASK_HEADING)
         body = content[idx + len(cc.HISTORICAL_TASK_HEADING):] if idx != -1 else content
-        end = body.find(cc._SUMMARY_END_MARKER)
-        return (body[:end] if end != -1 else body).strip()
+        truncated = _truncate_before_marker_line(body, cc._SUMMARY_END_MARKER)
+        return (truncated if truncated is not None else body).strip()
 
     def _cursor_after_splice(self, result: list[dict[str, Any]], fallback: int) -> int:
         """Cursor position just past the summary marker in *result*. Must derive from the SPLICED

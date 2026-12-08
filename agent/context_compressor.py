@@ -3858,18 +3858,20 @@ Write only the summary body. Do not include any preamble or prefix."""
         """Return the summary body without the current, legacy, or any historical prefix."""
         text = (summary or "").strip()
         # Drop merged prior-tail content up to the delimiter so it never leaks into the next prompt.
-        if _MERGED_SUMMARY_DELIMITER in text:
-            text = text.split(_MERGED_SUMMARY_DELIMITER, 1)[1].strip()
+        after_delimiter = _turns._split_after_marker_line(text, _MERGED_SUMMARY_DELIMITER)
+        if after_delimiter is not None:
+            text = after_delimiter.strip()
         # Exact prefixes first; the bare marker last catches an adopted paraphrased echo (#132934).
         for prefix in (SUMMARY_PREFIX, LEGACY_SUMMARY_PREFIX, *_HISTORICAL_SUMMARY_PREFIXES, _HANDOFF_MARKER_PREFIX):
             if text.startswith(prefix):
                 text = text[len(prefix):].lstrip()
                 break
         # Strip the end marker (re-appended on insertion); forced merged summaries may keep
-        # live tail content after it, so truncate at the marker wherever it sits.
-        marker_idx = text.find(_SUMMARY_END_MARKER)
-        if marker_idx >= 0:
-            text = text[:marker_idx].rstrip()
+        # live tail content after it, so truncate at the marker's own line. A marker quoted
+        # mid-line stays data (#165277).
+        truncated = _turns._truncate_before_marker_line(text, _SUMMARY_END_MARKER)
+        if truncated is not None:
+            text = truncated.rstrip()
         return text
 
     @classmethod
@@ -4353,7 +4355,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         carrier_text = _content_text_for_contains(carrier.get("content"))
         if _SUMMARY_END_MARKER not in carrier_text:
             return compressed
-        if carrier_text.split(_SUMMARY_END_MARKER, 1)[1].strip():
+        if carrier_text.rsplit(_SUMMARY_END_MARKER, 1)[1].strip():
             # The _force_user_leading layout keeps the live request on the
             # carrier itself, after the marker. Already actionable.
             return compressed

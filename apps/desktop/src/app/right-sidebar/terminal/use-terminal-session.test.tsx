@@ -11,6 +11,7 @@ import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { $terminalTakeover } from '../store'
 
+import { installManualFrames } from './manual-frames.test-helper'
 import { $terminals, closeAllTerminals, closeOtherTerminals, createTerminal, updateTerminalReviveBuffer } from './terminals'
 import { useTerminalSession } from './use-terminal-session'
 
@@ -613,40 +614,10 @@ it('native Desktop: a removed gateway shows the exited state and never attaches'
   expect($terminals.get().some(tab => tab.id === id)).toBe(true)
 })
 
-// Hold animation frames so the test can see the gap between the DOM mount and WebGL.
-function installManualFrames(): () => void {
-  let nextId = 1
-  const pending = new Map<number, FrameRequestCallback>()
-
-  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-    const id = nextId
-    nextId += 1
-    pending.set(id, callback)
-
-    return id
-  })
-  vi.stubGlobal('cancelAnimationFrame', (id: number) => {
-    pending.delete(id)
-  })
-
-  return () => {
-    for (const id of [...pending.keys()]) {
-      const callback = pending.get(id)
-
-      if (!callback) {
-        continue
-      }
-
-      pending.delete(id)
-      callback(0)
-    }
-  }
-}
-
 // First reveal used to compile WebGL in the same turn as open+fit (p100 892–1133ms).
 // The PTY has to be fitted and accepting input before that compile runs.
 it('fits and accepts input before WebGL attaches on a later frame', async () => {
-  const flush = installManualFrames()
+  const { flush } = installManualFrames()
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
 
@@ -668,7 +639,7 @@ it('fits and accepts input before WebGL attaches on a later frame', async () => 
   }
 
   const id = createTerminal('/work')
-  render(<Harness id={id} />)
+  render(<Harness active id={id} />)
 
   await waitFor(() => {
     act(() => {
@@ -698,8 +669,36 @@ it('fits and accepts input before WebGL attaches on a later frame', async () => 
   expect(emulator.refreshedWithWebgl).toBeGreaterThan(0)
 })
 
+it('defers WebGL for an inactive tab with a box until activation', async () => {
+  const { flush } = installManualFrames()
+  const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
+  nativeTerminalApi(start)
+  const id = createTerminal('/work')
+  const view = render(<Harness active={false} id={id} />)
+
+  await waitFor(() => {
+    act(() => flush())
+    expect(screen.getByText('open')).toBeTruthy()
+  })
+  act(() => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+  expect(start).toHaveBeenCalledTimes(1)
+  expect(emulator.webglLoaded).toBe(0)
+
+  view.rerender(<Harness active id={id} />)
+  act(() => {
+    for (let frame = 0; frame < 6; frame += 1) {
+      flush()
+    }
+  })
+  expect(emulator.webglLoaded).toBe(1)
+})
+
 it('does not attach WebGL when the terminal closes before the next frame', async () => {
-  const flush = installManualFrames()
+  const { flush } = installManualFrames()
   const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
   nativeTerminalApi(start)
   const id = createTerminal('/work')
@@ -720,7 +719,7 @@ it('does not attach WebGL when the terminal closes before the next frame', async
 })
 
 it('does not compile WebGL while the host has no box, then attaches once it is shown', async () => {
-  const flush = installManualFrames()
+  const { flush } = installManualFrames()
   const width = vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(0)
   const height = vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(0)
   const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
@@ -766,7 +765,7 @@ it('does not compile WebGL while the host has no box, then attaches once it is s
 })
 
 it('starts neither the shell nor WebGL before the terminal opens, even when the pane is sized first', async () => {
-  const flush = installManualFrames()
+  const { flush } = installManualFrames()
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
   let releaseFont!: (family: string) => void
@@ -787,7 +786,7 @@ it('starts neither the shell nor WebGL before the terminal opens, even when the 
   )
   const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
   nativeTerminalApi(start)
-  render(<Harness id={createTerminal('/work')} />)
+  render(<Harness active id={createTerminal('/work')} />)
   await waitFor(() => expect(resized.length).toBeGreaterThan(0))
 
   // The pane gets its box while the font is still loading.
@@ -823,14 +822,14 @@ it('starts neither the shell nor WebGL before the terminal opens, even when the 
 })
 
 it('does not compile WebGL while the closed overlay keeps its box, then attaches when the terminal opens', async () => {
-  const flush = installManualFrames()
+  const { flush } = installManualFrames()
   vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(640)
   vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(480)
   const start = vi.fn(async () => ({ id: 'pty-1', shell: 'pwsh.exe' }))
   nativeTerminalApi(start)
   const id = createTerminal('/work')
   // The user went back to the chat: the overlay is aria-hidden but keeps its size.
-  const view = render(<Harness hidden id={id} />)
+  const view = render(<Harness active hidden id={id} />)
 
   try {
     await waitFor(() => {
@@ -847,7 +846,7 @@ it('does not compile WebGL while the closed overlay keeps its box, then attaches
 
     expect(emulator.webgl).toBe(0)
 
-    view.rerender(<Harness id={id} />)
+    view.rerender(<Harness active id={id} />)
     act(() => {
       $terminalTakeover.set(true)
     })

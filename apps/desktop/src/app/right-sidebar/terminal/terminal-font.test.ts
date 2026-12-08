@@ -33,9 +33,7 @@ describe('terminal font resolution', () => {
 describe('terminal font prewarm', () => {
   it('loads the configured family once, and again when the preference changes', async () => {
     const load = vi.fn<(font: string, text?: string) => Promise<FontFace[]>>(async () => [])
-    // Without document.fonts (jsdom), the stand-in's load is the mock itself:
-    // spying on it and pointing the spy at it made it call itself until the
-    // stack overflowed, thousands of calls per face.
+    // Spy only on a real FontFaceSet; the jsdom stand-in already uses the mock.
     const fonts = document.fonts ?? ({ load } as unknown as FontFaceSet)
     const spy = document.fonts ? vi.spyOn(fonts, 'load').mockImplementation(load) : null
     Object.defineProperty(document, 'fonts', { configurable: true, value: fonts })

@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { $backgroundStatusBySession } from '@/store/composer-status'
 
@@ -26,12 +26,16 @@ export function TerminalWorkspace({ onAddSelectionToChat }: TerminalWorkspacePro
   const terminals = useStore($terminals)
   const activeId = useStore($activeTerminalId)
   const background = useStore($backgroundStatusBySession)
-  // The visible shell opens first. Sibling tabs (an agent terminal beside it)
-  // mount on the next frame so their xterm setup is not in the first reveal.
+  // Let the visible shell paint before starting sibling xterms.
   const [restMounted, setRestMounted] = useState(false)
+  const initialId = useRef((terminals.find(term => term.id === activeId) ?? terminals[0])?.id)
 
   useEffect(() => {
-    setRestMounted(true)
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => setRestMounted(true))
+    })
+
+    return () => cancelAnimationFrame(frame)
   }, [])
 
   // Mirror the tab selection into the agent reader (read_terminal reads it).
@@ -58,7 +62,15 @@ export function TerminalWorkspace({ onAddSelectionToChat }: TerminalWorkspacePro
   }, [background])
 
   const first = terminals.find(term => term.id === activeId) ?? terminals[0]
-  const shown = restMounted || !first ? terminals : [first]
+
+  useEffect(() => {
+    if (first && first.id !== initialId.current) {
+      setRestMounted(true)
+    }
+  }, [first])
+
+  // A selection change before the deferred mount must not unmount a live shell.
+  const shown = restMounted || !first || first.id !== initialId.current ? terminals : [first]
 
   return (
     <>

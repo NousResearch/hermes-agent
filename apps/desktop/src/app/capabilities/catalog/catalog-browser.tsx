@@ -393,12 +393,13 @@ function CatalogSearchHeader({
 }) {
   const { t } = useI18n()
   const c = t.catalog
-  const trailing = actions || viewToggle ? (
-    <>
-      {actions}
-      {viewToggle}
-    </>
-  ) : undefined
+  const trailing =
+    actions || viewToggle ? (
+      <>
+        {actions}
+        {viewToggle}
+      </>
+    ) : undefined
 
   return (
     <header className="catalog-search-header shrink-0" data-catalog-header>
@@ -656,9 +657,7 @@ const CatalogCards = memo(function CatalogCards({
   scrollKey: string
 }) {
   const selectedCategories =
-    kind === 'skills'
-      ? distinctCategoryCount(discoveryFacets.categories, grouping)
-      : discoveryFacets.categories.length
+    kind === 'skills' ? distinctCategoryCount(discoveryFacets.categories, grouping) : discoveryFacets.categories.length
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-catalog-cards={kind}>
@@ -708,8 +707,7 @@ const isDiscoverView = (
   sort: CatalogSort,
   grouping: SkillCategoryGrouping | null
 ) => {
-  const categories =
-    kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
+  const categories = kind === 'skills' ? distinctCategoryCount(facets.categories, grouping) : facets.categories.length
 
   return (
     sort === catalogDefaultSort(kind) &&
@@ -911,22 +909,22 @@ function AgentCatalog({
   return (
     <div className="agent-capability-list">
       {installedOnly ? null : (
-      <AgentCapabilityBanner
-        action={
-          <Button asChild variant="outline">
-            <Link to={browse}>{banner.browse}</Link>
-          </Button>
-        }
-        // The count line is held while the feed loads, so the sections below never move down.
-        description={
-          libraryCount ? (
-            banner.bannerBody(libraryCount.toLocaleString(locale))
-          ) : pending ? (
-            <Skeleton className="agent-capability-skeleton-line" />
-          ) : undefined
-        }
-        title={banner.bannerTitle}
-      />
+        <AgentCapabilityBanner
+          action={
+            <Button asChild variant="outline">
+              <Link to={browse}>{banner.browse}</Link>
+            </Button>
+          }
+          // The count line is held while the feed loads, so the sections below never move down.
+          description={
+            libraryCount ? (
+              banner.bannerBody(libraryCount.toLocaleString(locale))
+            ) : pending ? (
+              <Skeleton className="agent-capability-skeleton-line" />
+            ) : undefined
+          }
+          title={banner.bannerTitle}
+        />
       )}
       <CapabilitySearch
         actions={
@@ -1205,7 +1203,16 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   }
 
   const filters = useCatalogFilters(kind, resetSelection)
-  const { chooseCategory, facets, restore, setSort, setSortQuiet, sort: sortChoice, toggleCategory, toggleTag } = filters
+  const {
+    chooseCategory,
+    facets,
+    restore,
+    setSort,
+    setSortQuiet,
+    sort: sortChoice,
+    toggleCategory,
+    toggleTag
+  } = filters
 
   // `auto` follows the query: Relevance while searching, the kind's browse default otherwise. An
   // explicit pick (Name, Newest, …) sticks until the user changes it.
@@ -1308,13 +1315,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     scroller: pageScroller,
     sort: sortChoice
   })
-  const { entries: discoveryEntries, facets: discoveryFacets, key: scrollKey, record } = drillShelf(
-    active,
-    closed,
-    facets,
-    filtered,
-    currentKey
-  )
+  const {
+    entries: discoveryEntries,
+    facets: discoveryFacets,
+    key: scrollKey,
+    record
+  } = drillShelf(active, closed, facets, filtered, currentKey)
   const head = (
     <CatalogDrilldownHead active={active} count={filtered.length} grouping={grouping} kind={kind} onBack={back} />
   )
@@ -1528,7 +1534,9 @@ export const CatalogBrowser = memo(function CatalogBrowser({
               <div
                 className={cn(
                   'h-full min-h-0',
-                  detailOpen ? '[&_aside]:max-sm:hidden' : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
+                  detailOpen
+                    ? '[&_aside]:max-sm:hidden'
+                    : '[&_main]:max-sm:hidden [&>.master-detail>section]:max-sm:hidden'
                 )}
                 data-catalog-list={kind}
               >

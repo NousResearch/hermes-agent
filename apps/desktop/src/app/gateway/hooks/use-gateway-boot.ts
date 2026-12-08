@@ -551,11 +551,7 @@ export function useGatewayBoot({
         const fetchPrimaryConnection = () =>
           fetchPrimaryRouteConnection(desktop, primaryConnection, userWakeOpts(source))
 
-        let conn = await withTimeout(
-          fetchPrimaryConnection(),
-          budget(),
-          'Timed out reconnecting to Hermes backend'
-        )
+        let conn = await withTimeout(fetchPrimaryConnection(), budget(), 'Timed out reconnecting to Hermes backend')
 
         // A boot/connection apply that recorded a newer primary route during
         // the lookup owns the socket; recording, publishing or dialing the old

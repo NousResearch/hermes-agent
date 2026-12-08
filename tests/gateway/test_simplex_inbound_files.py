@@ -409,8 +409,9 @@ async def test_incomplete_status_is_deferred(simplex, tmp_path, status):
     await adapter.disconnect()
 
 
-def _fstatus_stub(adapter, statuses):
-    """Stub the daemon's /fstatus replies: ``statuses`` maps fileId -> (chat item, fileStatus type)."""
+def _fstatus_stub(adapter, statuses, *, named=False):
+    """Stub the daemon's /fstatus replies: ``statuses`` maps fileId -> (chat item, fileStatus type).
+    The real daemon (v7.0.0.12) answers positionally: ``{"type", "data": [user, chat item]}``."""
     queried = []
 
     async def send_command(command, timeout=30.0):
@@ -421,7 +422,9 @@ def _fstatus_stub(adapter, statuses):
         item, status = statuses[file_id]
         item = copy.deepcopy(item)
         item["chatItem"]["file"]["fileStatus"] = {"type": status}
-        return {"type": "fileTransferStatusXFTP", "chatItem": item}
+        if named:
+            return {"type": "fileTransferStatusXFTP", "chatItem": item}
+        return {"type": "fileTransferStatusXFTP", "data": [{"userId": 1}, item]}
     adapter._send_command = send_command
     return queried
 
@@ -459,7 +462,8 @@ async def test_ws_reconnect_re_requests_a_transfer_the_daemon_never_accepted(sim
 
 
 @pytest.mark.asyncio
-async def test_transfer_completed_during_outage_is_delivered_exactly_once(simplex, tmp_path):
+@pytest.mark.parametrize("named", [False, True], ids=["positional-data", "named-chatItem"])
+async def test_transfer_completed_during_outage_is_delivered_exactly_once(simplex, tmp_path, named):
     adapter, _sent, events = simplex
     item = _chat_item(OWNER, file_id=102, file_name="doc.pdf", text="see attached")
     await adapter._handle_event({"resp": {"type": "newChatItems", "chatItems": [copy.deepcopy(item)]}})
@@ -467,7 +471,7 @@ async def test_transfer_completed_during_outage_is_delivered_exactly_once(simple
     pdf.write_bytes(b"%PDF-1.4")
     done = copy.deepcopy(item)
     done["chatItem"]["file"]["fileSource"] = {"filePath": str(pdf)}
-    _fstatus_stub(adapter, {102: (done, "rcvComplete")})
+    _fstatus_stub(adapter, {102: (done, "rcvComplete")}, named=named)
 
     await adapter._recover_pending_files()
     await adapter._recover_pending_files()

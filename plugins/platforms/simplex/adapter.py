@@ -461,6 +461,12 @@ class SimplexAdapter(BasePlatformAdapter):
         still at ``rcvInvitation`` (the only state ``/freceive`` acts on) is requested again.
         Returns True when the file was handed to the completion path."""
         resp = _as_dict(await self._send_command(f"/fstatus {file_id}", timeout=10.0))
+        # ``CRFileTransferStatusXFTP User AChatItem`` has no record fields, so the daemon encodes it
+        # positionally: {"type": "fileTransferStatusXFTP", "data": [user, {"chatInfo", "chatItem"}]}
+        # (observed on SimpleX Chat v7.0.0.12). Accept a named ``chatItem`` too.
+        data = resp.get("data")
+        if "chatItem" not in resp and isinstance(data, list) and len(data) == 2:
+            resp = {"type": resp.get("type"), "user": data[0], "chatItem": data[1]}
         item = _as_dict(resp.get("chatItem"))
         if not isinstance(item.get("chatItem"), dict) or _file_key(item, file_id) != key:
             return False  # error, non-XFTP reply, or another conversation's fileId

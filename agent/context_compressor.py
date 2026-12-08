@@ -4199,20 +4199,20 @@ Write only the summary body. Do not include any preamble or prefix."""
                 return i
         return last_any
 
-    def _ensure_last_assistant_message_in_tail(
-        self, messages: list[dict[str, Any]], cut_idx: int, head_end: int,
-    ) -> int:
-        """Keep the most recent assistant reply in the protected tail, re-aligned back so a tool group is not split."""
+    def _ensure_last_assistant_message_in_tail(self, messages: list[dict[str, Any]], cut_idx: int, head_end: int) -> int:
+        """Keep the latest assistant reply (all visible text rows of the trailing reply turn) in the tail."""
+        from agent.conversation_compression_reply_anchor import _reply_turn_start_index
         last_asst_idx = self._find_last_assistant_message_idx(messages, head_end)
-        if last_asst_idx < 0 or last_asst_idx >= cut_idx:
+        if last_asst_idx < 0:
             return cut_idx
-        new_cut = self._align_boundary_backward(messages, last_asst_idx)
+        anchor_idx = _reply_turn_start_index(
+            messages, last_asst_idx, self._is_context_summary_message, lower_bound=head_end, is_real_user=self._is_real_user_turn,
+        )
+        if anchor_idx >= cut_idx:
+            return cut_idx
+        new_cut = self._align_boundary_backward(messages, anchor_idx)
         if not self.quiet_mode:
-            logger.debug(
-                "Anchoring tail cut to last assistant message at index %d (was %d, aligned to %d) to keep "
-                "the previously-visible reply out of the compaction summary (#29824)",
-                last_asst_idx, cut_idx, new_cut,
-            )
+            logger.debug("Anchoring tail cut to assistant reply %d (was %d, aligned %d)", anchor_idx, cut_idx, new_cut)
         return max(new_cut, head_end + 1)
 
     def _ensure_last_user_message_in_tail(self, messages: list[dict[str, Any]], cut_idx: int, head_end: int) -> int:

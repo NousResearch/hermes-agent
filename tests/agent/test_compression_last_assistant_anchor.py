@@ -110,8 +110,8 @@ def _seed(tmp_path, tail_rows, fold, follower):
     ]
     for i in range(6):
         rows += [("user", f"bulk q {i} " + "q" * 80), ("assistant", f"bulk a {i} " + "a" * 80)]
-    for role, content in [*rows, *tail_rows, ("assistant", REPLY)]:
-        seed_messages(db, session_id, {"role": role, "content": content})
+    for row in [*rows, *tail_rows, ("assistant", REPLY)]:
+        seed_messages(db, session_id, row if isinstance(row, dict) else {"role": row[0], "content": row[1]})
     # Production live dicts carry _row_id + timestamp (session flush stamps both).
     messages = [
         *conversation(db, session_id, ConversationRequest(include_row_ids=True)),
@@ -266,3 +266,111 @@ class TestEngineDropsReplyEndToEnd:
         # precedes the last "ok" that followed it).
         assert _count_reply(live) == 0
         assert live_contents.index("noted") < len(live_contents) - 1 == live_contents.index("ok")
+
+    @pytest.mark.parametrize(
+        "fold_mode",
+        ["kept_later_round", "kept_only_final_text", "dropped_entire_reply"],
+    )
+    def test_multi_row_reply_keeps_earlier_assistant_text_after_commit(self, tmp_path, fold_mode):
+        """#166356: [assistant text A + tool_call][tool][tool round][assistant text B] must not
+        silently fold away text A when compaction splits between A and B or drops the reply."""
+        lead_text = "Part 1 of the delivered answer before checking the file."
+        lead_round = [
+            {
+                "role": "assistant", "content": lead_text,
+                "tool_calls": [{"id": "c_lead", "type": "function", "function": {"name": "read", "arguments": "{}"}}],
+            },
+            {"role": "tool", "content": "file snippet", "tool_call_id": "c_lead"},
+        ]
+        mid_round = _tool_chain("c_mid")
+        kept_tail = (
+            [*mid_round, {"role": "assistant", "content": REPLY}, {"role": "user", "content": FOLLOWER}]
+            if fold_mode == "kept_later_round"
+            else [{"role": "assistant", "content": REPLY}, {"role": "user", "content": FOLLOWER}]
+            if fold_mode == "kept_only_final_text"
+            else []
+        )
+        fold = (
+            [{"role": "user", "content": SUMMARY}, *({**m, "_compaction_tail": True} for m in kept_tail)]
+            if kept_tail
+            else [{"role": "user", "content": SUMMARY}, {"role": "user", "content": FOLLOWER}]
+        )
+
+        db, session_id, messages, agent = _seed(
+            tmp_path, [("user", "Inspect the file and summarize."), *lead_round, *mid_round], fold, FOLLOWER,
+        )
+        live, _ = self._compress_and_read(db, session_id, agent, messages, tail_role="user")
+
+        def _count_text(rows, text):
+            return sum(1 for m in rows if m.get("role") == "assistant" and (m.get("content") or "").strip() == text.strip())
+
+        assert _count_text(live, lead_text) == 1, "leading text row A left the active set"
+        assert _count_reply(live) == 1
+        display = conversation(
+            db, session_id,
+            ConversationRequest(view=TranscriptView.DISPLAY, include_lineage=True, include_row_ids=True),
+        )
+        assert _count_text(display, lead_text) == 1
+        assert _count_reply(display) == 1
+
+
+def test_multi_row_reply_respects_shrink_budget():
+    """When rescuing the whole multi-row reply would prevent compaction from shrinking, fall back
+    to keeping the final reply (or skip the oversized prefix) so compaction still makes progress."""
+    lead = {
+        "role": "assistant", "content": "Part 1 analysis.",
+        "tool_calls": [{"id": "c_big", "type": "function", "function": {"name": "dump", "arguments": "{}"}}],
+    }
+    huge_tool = {"role": "tool", "content": "Z" * 4000, "tool_call_id": "c_big"}
+    final = {"role": "assistant", "content": "Part 2 conclusion."}
+    original = [
+        {"role": "user", "content": "short old q"},
+        {"role": "assistant", "content": "short old a"},
+        {"role": "user", "content": "inspect"},
+        lead, huge_tool, final,
+        {"role": "user", "content": FOLLOWER},
+    ]
+    # Summary is bigger than the old turn, so reinserting huge_tool would exceed rough_in,
+    # while reinserting just `final` still shrinks the transcript.
+    compressed = [{"role": "user", "content": SUMMARY + " " + "s" * 400}, {"role": "user", "content": FOLLOWER}]
+    inserted = _ensure_compressed_keeps_last_assistant_reply(original, compressed)
+    assert inserted is not None
+    assert [m["content"] for m in compressed if m.get("role") == "assistant"] == ["Part 2 conclusion."]
+    _assert_no_same_role_adjacency(compressed)
+
+    # When `final` is already present, an oversized missing prefix must not undo shrinking.
+    compressed_with_final = [
+        {"role": "user", "content": SUMMARY + " " + "s" * 400},
+        {"role": "assistant", "content": "Part 2 conclusion."},
+        {"role": "user", "content": FOLLOWER},
+    ]
+    assert _ensure_compressed_keeps_last_assistant_reply(original, compressed_with_final) is None
+
+
+def test_merged_summary_tail_reply_counts_as_present(caplog):
+    """A reply row carrying ContextCompressor's merged-summary wrapper is still present and must
+    not trigger a false strict-alternation warning."""
+    from agent.context_compressor import (
+        COMPRESSED_SUMMARY_METADATA_KEY,
+        _MERGED_PRIOR_CONTEXT_HEADER,
+        _MERGED_SUMMARY_DELIMITER,
+        _SUMMARY_END_MARKER,
+    )
+
+    original = [
+        {"role": "user", "content": "q1"},
+        {"role": "assistant", "content": REPLY},
+        {"role": "user", "content": FOLLOWER},
+    ]
+    merged_reply = (
+        f"{_MERGED_PRIOR_CONTEXT_HEADER}\n{REPLY}\n\n"
+        f"{_MERGED_SUMMARY_DELIMITER}\n\n{SUMMARY_PREFIX}\nEarlier turns.\n\n{_SUMMARY_END_MARKER}"
+    )
+    compressed = [
+        {"role": "user", "content": "q0"},
+        {"role": "assistant", "content": merged_reply, COMPRESSED_SUMMARY_METADATA_KEY: True},
+        {"role": "user", "content": FOLLOWER},
+    ]
+    with caplog.at_level("WARNING", logger="agent.conversation_compression_reply_anchor"):
+        assert _ensure_compressed_keeps_last_assistant_reply(original, compressed) is None
+    assert not caplog.records

@@ -216,6 +216,8 @@ def title_upgrade_must_wait_for_turn(main_runtime: Optional[dict]) -> bool:
     Hosted providers multiplex requests independently and keep the turn-start timing.
     """
     provider = str((main_runtime or {}).get("provider") or "").strip().lower()
+    if _is_external_process_route(provider):
+        return _title_call_shares_external_process_route(provider)
     if not _is_self_hosted_provider(provider):
         return False
     try:
@@ -229,6 +231,34 @@ def title_upgrade_must_wait_for_turn(main_runtime: Optional[dict]) -> bool:
         return True
     pinned_base_url = str(cfg.get("base_url") or "").strip().rstrip("/")
     return not pinned_base_url or pinned_base_url == main_base_url
+
+
+def _is_external_process_route(provider: str) -> bool:
+    """A subscription-CLI ``external_process`` provider: each request spawns a CLI child on one login.
+
+    Keyed on the provider profile's ``auth_type`` (not a plugin name), so every plugin of this shape
+    (``claude-subscription-directsdk*``, ``antigravity-subscription-directsdk``, ...) is covered (#165684).
+    """
+    try:
+        from hermes_cli.runtime_provider_backends import _is_external_process_provider
+        return _is_external_process_provider(provider)
+    except Exception:
+        logger.debug("external_process provider lookup failed for %r", provider, exc_info=True)
+        return False
+
+
+def _title_call_shares_external_process_route(main_provider: str) -> bool:
+    """True when the title call resolves to the SAME single-slot subscription login as the main turn.
+
+    ``auto``/empty follows the main provider; an explicit pin only shares it when it names the same provider.
+    A hosted or otherwise different pin multiplexes independently and keeps the turn-start timing.
+    """
+    try:
+        pinned = str(_title_config().get("provider") or "").strip().lower()
+    except Exception:
+        logger.debug("Failed to read title_generation.provider", exc_info=True)
+        return True
+    return pinned in ("", "auto") or pinned == main_provider
 
 
 def _is_self_hosted_provider(provider: str) -> bool:

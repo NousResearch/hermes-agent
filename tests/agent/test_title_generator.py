@@ -530,6 +530,35 @@ class TestMaybeAutoTitle:
         })
         assert tg.title_upgrade_must_wait_for_turn(main_runtime) is deferred
 
+    @pytest.mark.parametrize(
+        "title_cfg, deferred",
+        [
+            ({}, True),  # auto: the title call resolves to the same subscription login as the turn
+            ({"provider": "auto"}, True),
+            ({"provider": "subscription-cli-test"}, True),  # pinned to the same provider
+            ({"provider": "openrouter"}, False),  # a hosted pin multiplexes independently
+        ],
+    )
+    def test_external_process_main_provider_defers_title_call_until_turn_settles(
+        self, hermes_home, title_cfg, deferred
+    ):
+        """#165684: a subscription-CLI ``external_process`` provider is a single-slot relay per login. A
+        concurrent title call must not share it with the turn, or ``{"title": ...}`` is delivered as the reply."""
+        from agent import title_generator as tg
+        from providers import register_provider
+        from providers.base import ProviderProfile
+
+        register_provider(ProviderProfile(
+            name="subscription-cli-test",
+            display_name="Subscription CLI (test)",
+            base_url="process://subscription-cli-test",
+            auth_type="external_process",
+            process_command="claude",
+        ))
+        hermes_home.write_config({"auxiliary": {"title_generation": title_cfg}})
+        main_runtime = {"provider": "subscription-cli-test", "base_url": "process://subscription-cli-test"}
+        assert tg.title_upgrade_must_wait_for_turn(main_runtime) is deferred
+
     def test_kanban_worker_is_named_after_its_card_without_the_llm_thread(self, tmp_path, monkeypatch):
         """A worker's session takes the board card's title synchronously; no auxiliary model call (#111166)."""
         from hermes_cli import kanban_db, kanban_db_connect

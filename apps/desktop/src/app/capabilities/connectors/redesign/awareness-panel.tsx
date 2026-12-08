@@ -100,27 +100,25 @@ export function AwarenessPanel({ profile }: AwarenessPanelProps) {
             ))}
           </dl>
 
-          <div className="grid gap-3 sm:grid-cols-3" data-slot="awareness-settings">
-            <fieldset className="grid gap-1">
-              <legend className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
-                {copy.quietHours}
-              </legend>
-              <div className="flex items-center gap-2">
-                <SettingField
-                  label={copy.quietFrom}
-                  profile={profile}
-                  setting="awareness.quiet_hours.start"
-                  type="time"
-                  value={status.quiet_start}
-                />
-                <SettingField
-                  label={copy.quietTo}
-                  profile={profile}
-                  setting="awareness.quiet_hours.end"
-                  type="time"
-                  value={status.quiet_end}
-                />
-              </div>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-slot="awareness-settings">
+            <fieldset className="col-span-2 grid grid-cols-2 gap-3">
+              <legend className="sr-only">{copy.quietHours}</legend>
+              <SettingField
+                caption={`${copy.quietHours}: ${copy.quietFrom}`}
+                label={`${copy.quietHours}: ${copy.quietFrom}`}
+                profile={profile}
+                setting="awareness.quiet_hours.start"
+                type="time"
+                value={status.quiet_start}
+              />
+              <SettingField
+                caption={`${copy.quietHours}: ${copy.quietTo}`}
+                label={`${copy.quietHours}: ${copy.quietTo}`}
+                profile={profile}
+                setting="awareness.quiet_hours.end"
+                type="time"
+                value={status.quiet_end}
+              />
             </fieldset>
             <SettingField
               caption={copy.dailyCap}
@@ -158,7 +156,7 @@ export function AwarenessPanel({ profile }: AwarenessPanelProps) {
                     key={account.key}
                   >
                     <span className="min-w-0 flex-1 truncate text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
-                      {account.label}
+                      {account.mcp_server ?? account.label}
                     </span>
                     <span className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">
                       {account.paused
@@ -190,7 +188,7 @@ export function AwarenessPanel({ profile }: AwarenessPanelProps) {
 }
 
 interface SettingFieldProps {
-  /** A visible caption above the field; quiet hours' pair shares its fieldset legend instead. */
+  /** The visible caption above the field. */
   caption?: string
   hint?: string
   label: string

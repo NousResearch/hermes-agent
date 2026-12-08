@@ -134,6 +134,12 @@ const SITES: Array<[string, string, Record<string, unknown>, string[] | RegExp]>
     ['config.set']
   ],
   [
+    'connectors/data/awareness.ts Awareness panel setting',
+    'config.set',
+    { key: 'awareness.digest_at', value: '09:30', profile: 'default' },
+    ['config.set']
+  ],
+  [
     'yolo-session.ts Shift+click zap',
     'config.set',
     { key: 'yolo', scope: 'global', value: '1' },

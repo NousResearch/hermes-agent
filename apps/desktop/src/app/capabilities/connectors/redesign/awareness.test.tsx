@@ -231,7 +231,7 @@ describe('Awareness panel', () => {
     const stats = await screen.findByText('3 of 12')
     expect(within(stats.closest('dl') as HTMLElement).getByText('5')).toBeTruthy()
     expect(screen.getByText('$0.0042')).toBeTruthy()
-    expect(screen.getByText('mcp:mailfeed')).toBeTruthy()
+    expect(screen.getByText('mailfeed')).toBeTruthy()
 
     const digest = screen.getByLabelText('Daily digest')
     fireEvent.change(digest, { target: { value: '09:30' } })

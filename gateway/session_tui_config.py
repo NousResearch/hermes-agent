@@ -12,6 +12,7 @@ from functools import partial
 from pathlib import Path
 import threading
 
+from awareness.settings import EDITABLE_KEYS as AWARENESS_EDITABLE_KEYS
 from persistence.core.errors import AuthorityRefusal
 
 _SESSION_CONTROL_KEYS = frozenset({'busy', 'verbose', 'yolo', 'show_reasoning', 'service_tier', 'model'})
@@ -210,6 +211,8 @@ async def config_set(connection, ref, params):
     if key in _DISPLAY_TOGGLE_KEYS or key == 'voice.voice_chat_mode':
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
                                                       lambda cfg: _set_profile_leaf(cfg, key, value))}
+    if key in AWARENESS_EDITABLE_KEYS:
+        return {'key': key, **await asyncio.to_thread(_set_awareness, connection, key, value)}
     if key == 'daybreak':
         # Profile-wide like Codex's own switch; every next turn re-reads it (``_load_daybreak``).
         return {'key': key, **await asyncio.to_thread(_write_profile_config, connection,
@@ -335,6 +338,34 @@ def _set_personality(connection, value):
         if not persist_personality(name):
             raise AuthorityRefusal('storage_unavailable')
     return {'key': 'personality', 'value': str(value or 'none'), 'history_reset': False}
+
+
+def _set_awareness(connection, key, value):
+    """The Awareness panel's settings (main's ``methods_config_set._set_awareness``): validated like the
+    runtime reader, so a value it would replace by its default is refused, never saved; a moved
+    ``digest_at`` reschedules the profile's digest job now (the sync the awareness tick runs)."""
+    from awareness.pipeline import sync_digest_schedule
+    from awareness.settings import parse_editable
+    from gateway.run import _profile_runtime_scope
+    parsed = parse_editable(key, value)
+    if parsed is None:
+        raise AuthorityRefusal('invalid_params', field=key)
+
+    def edit(cfg):
+        node = cfg
+        *parents, leaf = key.split('.')
+        for part in parents:
+            if not isinstance(node.get(part), dict):
+                node[part] = {}
+            node = node[part]
+        node[leaf] = parsed
+        return {'value': str(parsed)}, (key,)
+
+    result = _write_profile_config(connection, edit)
+    if key == 'awareness.digest_at':
+        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+            sync_digest_schedule()
+    return result
 
 
 def _set_profile_leaf(cfg, key, value):

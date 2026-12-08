@@ -23,6 +23,8 @@ from approval.detection.patterns import (
 
 logger = logging.getLogger("approval.gate")
 
+_POLICY_UNVERIFIED_DESCRIPTION = "approvals.deny rules could not be read (config.yaml is unreadable or invalid)"
+
 
 def _match_user_deny_rule(command: str) -> str | None:
     """Return the matching ``approvals.deny`` glob, or None. User-defined fnmatch
@@ -30,11 +32,14 @@ def _match_user_deny_rule(command: str) -> str | None:
     BEFORE the yolo / mode=off bypass ("never let the agent run this, even under
     yolo"). Case-insensitive, run over the same normalized/deobfuscated variants
     the dangerous-pattern detector uses so quoting tricks (``r\\m``,
-    ``git st""atus``) can't sidestep a rule."""
+    ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
+    read block every command (:func:`approval.context._approval_policy_unverifiable`)."""
+    if _ctx._approval_policy_unverifiable():
+        return _POLICY_UNVERIFIED_DESCRIPTION
     try:
         deny_patterns = _ctx._get_approval_config().get("deny") or []
     except Exception:
-        return None
+        return _POLICY_UNVERIFIED_DESCRIPTION
     globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]
     if not globs:
         return None
@@ -66,6 +71,11 @@ def _user_deny_block_result(pattern: str) -> dict:
             "BLOCKED: this command is too deeply nested or too large for the approvals.deny rules to be "
             "checked against all of it, so it cannot be executed via the agent — not even with --yolo, /yolo, "
             "or approvals.mode=off. Do NOT retry or rephrase it: run smaller, simpler commands.")}
+    if pattern == _POLICY_UNVERIFIED_DESCRIPTION:
+        return {"approved": False, "user_deny": True, "message": (
+            "BLOCKED: the user's approvals.deny rules could not be read because config.yaml is unreadable or "
+            "has a formatting error, so no command can be checked against them — not even with --yolo, /yolo, "
+            "or approvals.mode=off. Do NOT retry: ask the user to repair config.yaml (`hermes config check`).")}
     return {"approved": False, "user_deny": True, "message": (
         f"BLOCKED: this command matches the user-defined deny rule "
         f"'{pattern}' (approvals.deny in config.yaml). It cannot be "

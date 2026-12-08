@@ -2138,7 +2138,7 @@ def _load_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
                 # Defaults stand in for the unreadable file: never the next last-known-good,
                 # never saveable, and cached like the LKG path.
                 fallback = FailedConfigRead(
-                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e)
+                    _merge_managed_overlay(_expand_env_vars(_canonicalize_config(config)))[0], error=e, fallback="defaults")
                 if cache_sig is not None:
                     _LOAD_CONFIG_CACHE[path_key] = (*cache_sig, fallback, {})
                 return copy.deepcopy(fallback) if want_deepcopy else fallback

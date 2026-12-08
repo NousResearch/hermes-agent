@@ -5,6 +5,7 @@ A match blocks unconditionally â€” BEFORE the --yolo / /yolo / mode=off bypass â
 making it the user-editable counterpart to the code-shipped hardline floor.
 """
 
+import os
 import shlex
 
 import pytest
@@ -43,11 +44,14 @@ class TestMatchUserDenyRule:
         monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual"})
         assert mod._match_user_deny_rule("rm -rf build/") is None
 
-    def test_config_load_failure_fails_open(self, monkeypatch):
-        def boom():
+    def test_config_load_failure_fails_closed(self, monkeypatch):
+        """A deny list that could not be read is not an empty one (#165098)."""
+        def boom(*_a, **_k):
             raise RuntimeError("config unavailable")
-        monkeypatch.setattr(approval_context, "_get_approval_config", boom)
-        assert mod._match_user_deny_rule("git push --force") is None
+        monkeypatch.setattr(approval_context, "_get_approval_config", list)
+        assert mod._match_user_deny_rule("ls -la") == approval_floors._POLICY_UNVERIFIED_DESCRIPTION
+        monkeypatch.setattr(approval_context, "load_config_readonly", boom)
+        assert mod._match_user_deny_rule("ls -la") == approval_floors._POLICY_UNVERIFIED_DESCRIPTION
 
     def test_quote_obfuscation_still_matches(self, deny_config):
         """Deobfuscation variants from the detector also feed deny matching."""
@@ -361,3 +365,69 @@ class TestDenyOrdering:
         deny_config(["git push --force*"])
         result = mod.check_dangerous_command("ls -la", "local")
         assert result["approved"] is True
+
+
+class TestDenyRulesSurviveUnreadableConfig:
+    """#165098: a config.yaml the loader cannot read or parse, with no last-known-good to fall back
+    to, made the loader serve defaults, so every ``approvals.deny`` rule silently read as absent.
+    Drives the real loader against a real file in a temp HERMES_HOME, under yolo."""
+
+    DENY = 'approvals:\n  deny:\n    - "./scripts/deploy.sh*"\n'
+    TYPO = "model: [unclosed\n"
+
+    @pytest.fixture
+    def config_file(self, tmp_path, monkeypatch, clean_env):
+        import hermes_cli.config as hc
+        home = tmp_path / "hermes"
+        home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(mod, "_YOLO_MODE_FROZEN", True)
+        hc._LOAD_CONFIG_CACHE.clear()
+        hc._LAST_EXPANDED_CONFIG_BY_PATH.clear()
+        yield home / "config.yaml"
+        hc._LOAD_CONFIG_CACHE.clear()
+        hc._LAST_EXPANDED_CONFIG_BY_PATH.clear()
+
+    @staticmethod
+    def _verdict(command):
+        return mod.check_all_command_guards(command, "local"), mod.check_preconfirmed_command_guards(command, "local")
+
+    @pytest.mark.parametrize("command", ("./scripts/deploy.sh production", "ls -la"))
+    def test_unparseable_config_declaring_deny_blocks_every_command(self, config_file, command):
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        for result in self._verdict(command):
+            assert result["approved"] is False and result["user_deny"] is True
+            assert "could not be read" in result["message"]
+
+    @pytest.mark.platforms("posix")
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
+    def test_unreadable_config_blocks(self, config_file):
+        config_file.write_text(self.DENY, encoding="utf-8")
+        config_file.chmod(0)
+        try:
+            for result in self._verdict("./scripts/deploy.sh production"):
+                assert result["approved"] is False and result["user_deny"] is True
+        finally:
+            config_file.chmod(0o600)
+
+    def test_unparseable_config_without_deny_stays_usable(self, config_file):
+        config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True
+
+    def test_non_file_backend_cannot_rule_out_rules(self, config_file, monkeypatch):
+        """A local file is not the user layer of a non-file backend, so its text proves nothing."""
+        config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")
+        backend = type("RemoteBackend", (), {"supports_file_tooling": lambda self: False})()
+        monkeypatch.setattr(approval_context, "get_config_backend", lambda: backend)
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
+    def test_last_known_good_keeps_its_rules_and_stays_usable(self, config_file):
+        config_file.write_text(self.DENY, encoding="utf-8")
+        assert mod._match_user_deny_rule("./scripts/deploy.sh x") is not None  # a good load
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        blocked, _ = self._verdict("./scripts/deploy.sh production")
+        assert blocked["user_deny"] is True and "./scripts/deploy.sh*" in blocked["message"]
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is True

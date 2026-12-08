@@ -8,13 +8,16 @@ gate in :mod:`approval.gate`.
 import contextvars
 import logging
 import os
+import re
 from typing import Any
 
 from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
-from hermes_cli.config import cfg_get
+from hermes_cli.config import cfg_get, get_config_path, load_config_readonly
+from hermes_cli.config_backend import get_config_backend
+from hermes_cli.config_read_errors import FailedConfigRead
 from utils import env_var_enabled, is_truthy_value
 
 logger = logging.getLogger("approval.gate")
@@ -345,6 +348,30 @@ def _get_approval_config() -> dict:
     except Exception as e:
         logger.warning("Failed to load approval config: %s", e)
         return {}
+
+
+# A ``deny`` mapping key in any YAML spelling (block, flow, quoted), comments included: a parse
+# failure leaves only the raw text, and a false hit costs a block until the file is fixed.
+_DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
+
+
+def _approval_policy_unverifiable() -> bool:
+    """True when the operator's ``approvals.deny`` rules cannot be known: the config loader failed,
+    or it served defaults for a config.yaml it could not read or parse (no last-known-good) whose
+    text may declare rules. Those rules are documented as never bypassable, so a lost list must not
+    read as an empty one (#165098). A file that cannot declare rules stays usable; one that cannot
+    be read at all (EACCES, EIO) cannot be ruled out."""
+    try:
+        config = load_config_readonly()
+        if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+            return False
+        if not get_config_backend().supports_file_tooling():
+            return True  # a non-file user layer leaves no text to inspect
+        text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
+        return _DENY_KEY_RE.search(text) is not None
+    except Exception as e:
+        logger.warning("approvals.deny rules could not be verified: %s", e, exc_info=True)
+        return True
 
 
 def _get_approval_mode() -> str:

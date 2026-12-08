@@ -1469,7 +1469,12 @@ class SessionAuthority:
                 from gateway.session_local_recovery import reopen_local_session
                 from gateway.session_runtime_workers import tracked_write
                 from gateway.session_completion_notes import noted_completion
-                if not noted_completion(first):  # a note leaves a closed row closed (session_completion_notes)
+                from gateway.session_cron import refuses_input
+                # A note leaves a closed row closed (session_completion_notes); so does input a scheduled
+                # job's session is about to refuse: reopening for it would leave a finished run looking
+                # unfinished, and its Inbox item no longer continuable. Decided on the owner loop (only
+                # reads owner-owned maps, and skips the off-loop write entirely when refused).
+                if not noted_completion(first) and not refuses_input(self, ref, first):
                     await tracked_write(self, partial(reopen_local_session, self, ref))
             if first is not None and 'native_text_v1' in first['payload']:
                 from gateway.session_envelope import check_native_route

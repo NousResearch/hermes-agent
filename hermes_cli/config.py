@@ -1794,43 +1794,39 @@ def _omitted_config_paths(
 
 def _write_config_state(
     config_path: Path, data: dict[str, Any], *, allow_omissions: bool,
-    extra_content_on_create: Optional[str] = None,
+    extra_content_on_create: Optional[str] = None, create_only: bool = False,
 ) -> None:
     """Shared comment-preserving config writer; omission policy is selected by the public wrapper."""
     _refuse_failed_read(config_path, data)
-    from hermes_cli.config_backend import keeping_read_base
+    from hermes_cli.config_backend import create_config_if_absent, keeping_read_base
     refuse_redacted_config_credentials(data, lambda: keeping_read_base(lambda: read_user_config_raw(config_path)))
+    if create_only:
+        if extra_content_on_create is not None:
+            raise ValueError("extra_content_on_create is not supported with create_only=True")
+        if not create_config_if_absent(config_path, data):
+            raise FileExistsError(config_path)
+        return
     if not allow_omissions:
         # A guard read, not the caller's read: *data* came from the caller's own earlier read, so a
         # Remote Config save must still be diffed against THAT read, not a poll that landed since.
         existing = keeping_read_base(lambda: require_readable_config_before_write(config_path))
         omitted = _omitted_config_paths(existing, data)
         if omitted:
-            shown = ", ".join(omitted[:12])
-            if len(omitted) > 12:
-                shown += f", +{len(omitted) - 12} more"
+            shown = ", ".join(omitted[:12]) + (f", +{len(omitted) - 12} more" if len(omitted) > 12 else "")
             exc = ValueError(f"omitted config paths: {shown}")
             raise _refuse_overwrite(
-                config_path,
-                "would lose settings omitted by this write",
-                exc,
-                "Pass the complete current config, or use atomic_config_replace() only when "
-                "deletion by omission is deliberate.",
+                config_path, "would lose settings omitted by this write", exc,
+                "Pass the complete current config, or use atomic_config_replace() only when deletion by omission is deliberate.",
             ) from exc
     write_config_document(config_path, data, extra_content_on_create=extra_content_on_create)
 
 
 def atomic_config_write(
-    config_path: Path, data: dict[str, Any], *, extra_content_on_create: Optional[str] = None,
+    config_path: Path, data: dict[str, Any], *, extra_content_on_create: Optional[str] = None, create_only: bool = False,
 ) -> None:
-    """Persist config without allowing an incomplete mapping to delete existing settings.
-
-    Values explicitly present in *data* may change, but every existing mapping path must remain.
-    Use ``atomic_config_replace`` for a deliberate full-state replacement where omitted keys are
-    meant to be deleted. Both paths retain the unreadable-file guard and ruamel comment preservation.
-    """
+    """Persist config without allowing an incomplete mapping to delete existing settings; ``create_only`` fails with ``FileExistsError`` if already present."""
     _write_config_state(
-        config_path, data, allow_omissions=False, extra_content_on_create=extra_content_on_create)
+        config_path, data, allow_omissions=False, extra_content_on_create=extra_content_on_create, create_only=create_only)
 
 
 def atomic_config_replace(

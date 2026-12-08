@@ -473,6 +473,7 @@ HUB_MIN_IMPORTERS = 25
 _SHARED_HUBS = frozenset({
     "hermes_cli/__init__.py",
     "hermes_cli/config.py",
+    "hermes_cli/config_effective.py",
     "hermes_cli/profiles.py",
     "hermes_cli/version_info.py",
     "utils/__init__.py",
@@ -541,6 +542,8 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/backend_migration_marker.py",
         # The same notice asks whether a plugin runs the profile elsewhere, and prints nothing when one does.
         "hermes_cli/profiles_run_elsewhere.py",
+        # The same notice reads dashboard.sessions through the session relay's switch.
+        "hermes_cli/web_server_session_relay.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,

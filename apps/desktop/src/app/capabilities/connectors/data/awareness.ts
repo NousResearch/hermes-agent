@@ -65,6 +65,55 @@ export async function refreshAwareness(scope: ProfileScope): Promise<void> {
   }
 }
 
+/** How often the Awareness panel re-reads status while it is on screen. */
+export const AWARENESS_POLL_MS = 30_000
+
+/**
+ * Keeps `scope`'s numbers current while the page is visible: the watchers and the awareness tick run
+ * in the background and the gateway emits no event for them, so the panel polls. Stops while the
+ * window is hidden and re-reads at once when it comes back. Returns the stop function.
+ */
+export function pollAwareness(
+  scope: ProfileScope,
+  doc: Document = window.document,
+  intervalMs = AWARENESS_POLL_MS
+): () => void {
+  let timer: null | ReturnType<typeof setInterval> = null
+
+  const stop = () => {
+    if (timer !== null) {
+      clearInterval(timer)
+      timer = null
+    }
+  }
+
+  const start = () => {
+    timer ??= setInterval(() => void refreshAwareness(scope), intervalMs)
+  }
+
+  const onVisibility = () => {
+    if (doc.hidden) {
+      stop()
+
+      return
+    }
+
+    void refreshAwareness(scope)
+    start()
+  }
+
+  doc.addEventListener('visibilitychange', onVisibility)
+
+  if (!doc.hidden) {
+    start()
+  }
+
+  return () => {
+    stop()
+    doc.removeEventListener('visibilitychange', onVisibility)
+  }
+}
+
 /** Turns watching of `target` (an `awareness.watch.set` account spelling) on or off, then re-reads. */
 export async function setWatching(scope: ProfileScope, target: string, on: boolean): Promise<AwarenessWrite> {
   const pending = awarenessFor($awareness.get(), scope).pending

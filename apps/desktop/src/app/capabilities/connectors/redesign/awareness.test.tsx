@@ -299,6 +299,41 @@ describe('Awareness panel', () => {
     await waitFor(() => expect((screen.getByLabelText('Daily digest') as HTMLInputElement).value).toBe('09:30'))
   })
 
+  it('picks up a background tick while it is on screen, and stops polling while hidden', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+
+    try {
+      const request = serveAwareness([entry({ key: 'mcp:mailfeed', label: 'mcp:mailfeed', mcp_server: 'mailfeed' })])
+      const answer = request.getMockImplementation()!
+      let wakes = 3
+
+      request.mockImplementation(async (method: string, params: Record<string, unknown>) =>
+        method === 'awareness.status'
+          ? { ...((await answer(method, params)) as AwarenessStatusResult), wakes_today: wakes }
+          : answer(method, params)
+      )
+
+      renderWith(<AwarenessPanel cards={[MAILFEED]} profile={SCOPE} />)
+
+      const today = await screen.findByRole('region', { name: 'Today' })
+      const stepped = () => within(today).getByText('Times Hermes stepped in').nextElementSibling?.textContent
+      expect(stepped()).toBe('3 of 12 today')
+
+      wakes = 4 // the awareness tick woke Hermes in the background
+      await vi.advanceTimersByTimeAsync(30_000)
+      await waitFor(() => expect(stepped()).toBe('4 of 12 today'))
+
+      Object.defineProperty(window.document, 'hidden', { configurable: true, value: true })
+      window.document.dispatchEvent(new Event('visibilitychange'))
+      const before = calls(request, 'awareness.status').length
+      await vi.advanceTimersByTimeAsync(90_000)
+      expect(calls(request, 'awareness.status').length).toBe(before)
+    } finally {
+      Object.defineProperty(window.document, 'hidden', { configurable: true, value: false })
+      vi.useRealTimers()
+    }
+  })
+
   it('says nothing is watched when the list is empty', async () => {
     serveAwareness()
 

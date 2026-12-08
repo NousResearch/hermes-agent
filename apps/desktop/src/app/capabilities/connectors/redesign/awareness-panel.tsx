@@ -16,6 +16,7 @@ import {
   awarenessFor,
   type AwarenessSettingKey,
   formatCostToday,
+  pollAwareness,
   refreshAwareness,
   saveAwarenessSetting,
   watchedDisplayName
@@ -37,7 +38,8 @@ const META = 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-ter
 /**
  * The Connections page's Awareness panel: "Today" (what watching did, from the same code as
  * `hermes awareness status`, and each watched account's last check) and "Settings" (the bounds,
- * saved through `config.set`). Every number is re-read from the backend after a save.
+ * saved through `config.set`). Every number is re-read from the backend after a save, and every 30 s
+ * while the panel is on screen (a background tick changes them).
  */
 export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
   const { locale, t } = useI18n()
@@ -46,6 +48,8 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
 
   useEffect(() => {
     void refreshAwareness(profile)
+
+    return pollAwareness(profile)
   }, [profile])
 
   const status = state.status

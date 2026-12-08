@@ -249,6 +249,9 @@ if argv[:2] == ["item", "get"]:
         sys.stderr.write("a vault query must be provided when this command is called by a service account\n"); sys.exit(1)
     if "item-c" in argv:  # a revoked/garbled token: op's own wording mentions a session
         sys.stderr.write("error initializing client: Validation: (failed to session.DecodeSACredentials)\n"); sys.exit(1)
+    if "--format=json" in argv:
+        print(json.dumps({"id":argv[2], "category":"LOGIN", "vault":{"id":argv[4]},
+                          "fields":[{"type":"OTP","value":"fixture"}]})); sys.exit(0)
     print("123456" if "--otp" in argv else "dummy-password"); sys.exit(0)
 sys.exit(2)
 '''
@@ -277,16 +280,20 @@ def test_onepassword_service_account_reads_name_the_items_own_vault(fake_op_serv
     assert new_backend().resolve_otp("op:item-a") == "123456"  # a code read on a fresh backend lists once
     calls = [a[:2] if a[:2] == ["item", "list"] else a for a in map(json.loads, log.read_text(encoding="utf-8-sig").splitlines())]
     assert calls == [["item", "list"], ["item", "get", "item-b", "--vault", "vault-b", "--fields", "label=password", "--reveal"],
-                     ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
+                     ["item", "list"], ["item", "get", "item-a", "--vault", "vault-a", "--format=json"],
+                     ["item", "get", "item-a", "--vault", "vault-a", "--otp"]]
 
 
 def test_onepassword_service_account_refusals_name_the_real_cause(fake_op_service_account):
     """A handle no listing returned is refused before any secret read, and a token op rejects
     surfaces op's error rather than an unlock prompt a service account can never satisfy."""
+    from agent.vault_backends.base import LoginBackendUnavailable
+
     new_backend, log = fake_op_service_account
     with pytest.raises(RuntimeError, match="not found"):
         new_backend().resolve_password("op:--help")
-    assert new_backend().resolve_otp("op:ghost") is None
+    with pytest.raises(LoginBackendUnavailable):
+        new_backend().resolve_otp("op:ghost")
     assert all(json.loads(a)[:2] != ["item", "get"] for a in log.read_text(encoding="utf-8-sig").splitlines())
     with pytest.raises(RuntimeError, match="DecodeSACredentials"):
         new_backend().resolve_password("op:item-c")

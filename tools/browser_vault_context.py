@@ -13,16 +13,18 @@ import json
 from functools import wraps
 
 
-def plugin_errors_as_refusal(fn):
-    """A ``PluginBackendError`` raised anywhere in ``fn`` (metadata read, context enter/exit, resolve)
-    becomes the ``backend_unavailable`` refusal."""
+def backend_errors_as_refusal(fn):
+    """Report classified, caller-safe manager failures at the native browser tool boundary."""
     @wraps(fn)
     def wrapped(*args, **kwargs):
+        # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only an actual fill needs it
+        from agent.vault_backends.base import LoginBackendUnavailable
+        # health: allow PLC0415 -- the plugin adapter imports the same vault store
         from agent.vault_backends.plugin import PluginBackendError
 
         try:
             return fn(*args, **kwargs)
-        except PluginBackendError as exc:
+        except (PluginBackendError, LoginBackendUnavailable) as exc:
             return json.dumps({"success": False, "error_type": "backend_unavailable", "error": str(exc)})
     return wrapped
 
@@ -52,6 +54,8 @@ def write_backend_code(backend, handle, meta, origin, write):
     """Mint the backend's one-time code for ``handle`` and ``write`` it, both inside ``fill_context``, as a
     password fill is. The caller has already checked ``origin`` against ``meta``. ``None`` when the backend
     has no code (or failed to give one): the caller asks the user."""
+    # health: allow PLC0415 -- the vault store costs ~30 ms at tool discovery; only a vault call needs it
+    from agent.vault_backends.base import LoginBackendUnavailable, UnlockRequired
     from agent.vault_backends.plugin import PluginBackendError
 
     written = None
@@ -62,6 +66,11 @@ def write_backend_code(backend, handle, meta, origin, write):
                 return json.dumps(refusal)
             try:
                 code = backend.resolve_otp(handle)
+            except LoginBackendUnavailable:
+                raise
+            except UnlockRequired:
+                return json.dumps({"success": False, "error_type": "unlock_required",
+                                   "error": "The saved login is locked. Unlock its manager and try again."})
             except Exception:  # health: allow BLE001 -- no automatic code; the user is asked instead
                 code = None
             if code:

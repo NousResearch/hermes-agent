@@ -256,6 +256,8 @@ def test_a_marked_profiles_password_manager_binary_is_not_run(home, tmp_path):
     for backend in (BitwardenLoginBackend, OnePasswordLoginBackend):
         with pytest.raises(RuntimeError, match="runs elsewhere"):
             backend({"binary_path": str(program)}).unlock("master-password")
+    with pytest.raises(RuntimeError, match="runs elsewhere"):
+        OnePasswordLoginBackend({"authenticated_wrapper_path": str(program)}).list_items()
     assert not ran.exists()
     assert pre.clear_profile_run_elsewhere("ops", PLUGIN, root=home)
     try:

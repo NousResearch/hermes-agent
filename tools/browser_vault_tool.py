@@ -41,7 +41,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Generator, Optional
 
 from agent.vault_store import normalize_origin
-from tools.browser_vault_context import plugin_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
+from tools.browser_vault_context import backend_errors_as_refusal, saved_origins, snapshot_refusal, write_backend_code
 
 logger = logging.getLogger(__name__)
 
@@ -641,7 +641,7 @@ def _saved_login(handle: str) -> tuple[Any, Any]:
         return backend, None
 
 
-@plugin_errors_as_refusal
+@backend_errors_as_refusal
 def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) -> str:
     """Second factor: fill the one-time code the CURRENT page asks for. If the saved login (``handle``) has an
     authenticator seed, the code is minted server-side and nobody is asked; otherwise the user is prompted on
@@ -649,6 +649,9 @@ def browser_vault_enter_code(handle: str = "", task_id: Optional[str] = None) ->
     socket and never enters the conversation. A saved login's code is only minted on its saved origin(s)."""
     effective_task_id = task_id or "default"
     backend, meta = _saved_login(handle)
+    if handle.startswith("op:") and meta is None:
+        return json.dumps({"success": False, "error_type": "backend_unavailable",
+                           "error": "1Password could not verify the selected login."})
     if meta is not None:
         page = _bound_page_origin(effective_task_id, meta, "otp")
         if isinstance(page, dict):
@@ -729,7 +732,7 @@ def _enter_code_on_page(backend: Any, handle: str, meta: Any, origin: str, effec
     return write(code, "user")
 
 
-@plugin_errors_as_refusal
+@backend_errors_as_refusal
 def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_identifier: bool = True) -> str:
     """Fill the current page's login from a vault handle: the identifier and the password.
 

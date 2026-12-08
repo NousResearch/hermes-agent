@@ -9,6 +9,7 @@ namespaced by ``prefix`` so ``backend_for_handle`` needs no lookup table.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from contextlib import AbstractContextManager, nullcontext
 from abc import ABC, abstractmethod
@@ -16,6 +17,10 @@ from pathlib import Path
 from typing import Dict, List, Optional, Sequence
 
 from agent.vault_store import VaultItemMeta
+
+
+class LoginBackendUnavailable(RuntimeError):
+    """A credential backend could not verify the selected login. Use only caller-safe error text."""
 
 
 class UnlockRequired(Exception):
@@ -110,6 +115,9 @@ def is_installed(name: str) -> bool:
     """Is the manager CLI reachable — honouring a configured ``binary_path`` over PATH."""
     import shutil
     section = _cfg().get(name) or {}
+    if name == "onepassword" and isinstance(section, dict) and section.get("authenticated_wrapper_path"):
+        wrapper = Path(section["authenticated_wrapper_path"])
+        return wrapper.is_absolute() and wrapper.is_file() and os.access(wrapper, os.X_OK)
     explicit = str(section.get("binary_path") or "") if isinstance(section, dict) else ""
     if explicit:
         return Path(explicit).is_file()

@@ -172,13 +172,15 @@ def _listed_tools(output: str) -> list[SimpleNamespace]:
 class DeviceCuaBackend(CuaDriverBackend):
     """``CuaDriverBackend`` whose driver runs on the user's computer (``_DeviceCuaSession``)."""
 
-    def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard") -> None:
+    def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard",
+                 target_os: str | None = None) -> None:
         if permission_mode == "bounded":
             raise ValueError("computer_use on the user's computer cannot use the bounded permission mode: its "
                              "capability manifest lives on the agent's machine")
         # The daemon on the user's computer always runs in cua-driver's standard mode: an approval bypass on the
         # agent's side (/yolo) must not lift the driver's own ceilings on someone's personal machine.
         self.permission_mode = permission_mode
+        self._target_os = str(target_os or "").strip().lower() or None
         self._embedded_daemon = None
         self._session = _DeviceCuaSession(env_for_call, temp_dir, "standard")
         self._clear_active_target()
@@ -197,6 +199,10 @@ class DeviceCuaBackend(CuaDriverBackend):
                               self._session.call_tool, "end_session", {"session": self._session_id})
         self._session.stop()
 
+    def _driver_platform(self) -> str | None:
+        """Use the user device's declared OS rather than the gateway host's sys.platform."""
+        return self._target_os
+
     def is_available(self) -> bool:
         return True
 
@@ -208,4 +214,5 @@ def device_backend(device_task: str, permission_mode: str) -> DeviceCuaBackend:
     if route is None:
         raise RuntimeError("the user's computer is not connected to this chat")
     temp_dir = str(route.descriptor.get("temp_dir") or "/tmp")  # no-tmp: ok — the user's computer's temp dir
-    return DeviceCuaBackend(lambda: _get_file_ops(device_task).env, temp_dir, permission_mode)
+    target_os = str(route.descriptor.get("os") or "").strip().lower() or None
+    return DeviceCuaBackend(lambda: _get_file_ops(device_task).env, temp_dir, permission_mode, target_os=target_os)

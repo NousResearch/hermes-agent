@@ -1057,7 +1057,21 @@ class SearchMixin:
         """Matching-line count per file with hidden and gitignored files included (heavyweight
         trees still pruned), from one bounded count-only rg run; None without rg or past the bound.
         A complete result compares it with its own files to say whether the default skip hid
-        anything, the question models otherwise answer by re-running the search with grep."""
+        anything, the question models otherwise answer by re-running the search with grep.
+        The profile's file_search_hidden_probe_seconds setting controls this optional probe,
+        not the primary search or the protected-path read guard."""
+        # Read at call time: a shared Gateway can serve profiles with different budgets.
+        try:
+            from hermes_cli.config import load_config_readonly
+
+            budget = load_config_readonly().get("file_search_hidden_probe_seconds", 30)
+        except Exception:
+            budget = 30
+        # This is a probe budget, not an unbounded timeout: 0 opts out.
+        if isinstance(budget, bool) or not isinstance(budget, int) or not 0 <= budget <= 30:
+            budget = 30
+        if budget == 0:
+            return None
         rg_executable = self._resolve_command('rg')
         if not rg_executable:
             return None
@@ -1067,7 +1081,7 @@ class SearchMixin:
                  f"{glob_expr} {self._search_prune_glob_args()}",
                  "-e", self._escape_shell_arg(pattern, translate_path=False), "--", self._escape_native_tool_arg(path)]
         bound = 1000
-        probe = self._run_rg_bounded(words, bound, timeout=30, shell_prefix="set -o pipefail; ")
+        probe = self._run_rg_bounded(words, bound, timeout=budget, shell_prefix="set -o pipefail; ")
         lines = (probe.stdout or "").splitlines()  # no strip: a name may begin with a space
         if probe.exit_code not in (0, 1) or len(lines) >= bound:
             return None

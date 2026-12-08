@@ -171,7 +171,7 @@ npx gitnexus serve &
 node "$GITNEXUS_DIR/proxy.mjs" "$GITNEXUS_DIR/gitnexus-web/dist" 8888 &
 ```
 
-Verify: `curl -s http://localhost:8888/api/repos` should return the indexed repo(s).
+Verify: `curl -s http://127.0.0.1:8888/api/repos` should return the indexed repo(s).
 
 ### 6. Tunnel with Cloudflare (optional — for remote access)
 

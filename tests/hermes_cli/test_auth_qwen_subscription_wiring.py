@@ -566,7 +566,11 @@ def test_picker_catalog_never_force_refreshes_credentials(sub_path, monkeypatch)
     monkeypatch.setattr(aqs, "resolve_qwen_subscription_runtime_credentials", fake_resolve)
     monkeypatch.setattr("httpx.get", lambda *a, **k: _CatalogResp({"data": [{"id": "qwen4-max"}]}))
     assert prof.picker_catalog(True) == ["qwen4-max"]
-    assert calls == [{"force_refresh": False}]
+    # Both flags, not just force_refresh: `refresh_if_expiring` defaults True, so a catalog open
+    # inside the resolver's expiry skew would POST the refresh token and rewrite the shared CLI
+    # file — reachable from `hermes status` and the stale-while-revalidate warmer, i.e. from
+    # surfaces nobody asked to refresh anything.
+    assert calls == [{"force_refresh": False, "refresh_if_expiring": False}]
 
 
 def test_picker_catalog_probe_failure_uses_cli_cache(sub_path, monkeypatch):

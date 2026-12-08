@@ -393,6 +393,16 @@ def test_doctor_follows_the_live_gateways_served_record(monkeypatch, recorded, r
     assert ("OIDC token via VERCEL_OIDC_TOKEN" in out) is not refused
 
 
+def test_doctor_does_not_count_a_home_outside_the_profile_tree_as_the_default_profile(monkeypatch):
+    """``profile_name_for_home`` is None for a home that is neither the default root nor a named profile of it;
+    a live record naming ``default`` must not make that home look served."""
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: ["default"])
+    monkeypatch.setattr("hermes_cli.vercel_auth.profile_name_for_home", lambda home: None)
+    out = _vercel_doctor_output(monkeypatch, _MUX, "{}\n", "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert "OIDC token via VERCEL_OIDC_TOKEN" in out
+    assert "Vercel auth refused" not in out
+
+
 def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
     """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
     profile is written."""

@@ -40,7 +40,7 @@ def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     recorded = recorded_served_profiles(get_default_hermes_root())
     if recorded is not None:
         # A live default gateway recorded who it serves: that, not the roster it could serve, decides.
-        served = (profile_name_for_home(home) or "default") in recorded
+        served = profile_name_for_home(home) in recorded
     else:
         key = hermes_home_key(home)
         served = default_gateway_multiplexes() and any(

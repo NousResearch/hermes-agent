@@ -1,21 +1,21 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: d78340a8cbaccf6864e427fb44371eb81d5ada17
+sha: b70064d74d4bdd718d1a75032a77bf48744ac938
 subdir: packages/presence
-version: "0.1.1"
+version: "0.1.2"
 description: >-
   Optional agent presence for Hermes: LiveKit/Anam agent-face and Recall.ai
   Zoom/Teams/Google Meet join. Thin HTTP client to the worker control plane
   (IDENTYCLAW_PRESENCE_CONTROL_URL): status → GET /status; start → POST /start
   (channel=livekit|recall; meetingUrl required for recall); stop → POST /stop;
-  speak → POST /speak. Face ≠ proof — QR/MFSK codecs stay in identyclaw-auth;
-  core Passport does not require this plugin. Install only when agent-face or
-  meeting join is wanted. Disclosure — never stores or reads ANAM_*, LiveKit,
-  or RECALL_* secrets (those stay on livekitworker-idc); unset control URL
-  returns the contract stub (channels livekit+recall) until worker TODO item 14
-  + docs/PRESENCE-CONTROL-PLANE.md land real start|stop|speak|status; no
-  telemetry. Monorepo discernible-io/hermes-identyclaw subdir packages/presence.
+  speak → POST /speak. Optional IDENTYCLAW_PRESENCE_CONTROL_TOKEN matches worker
+  PRESENCE_CONTROL_TOKEN (shared gate only — not Recall/Anam/LiveKit). Face ≠
+  proof — QR/MFSK codecs stay in identyclaw-auth; core Passport does not require
+  this plugin. Install only when agent-face or meeting join is wanted. Disclosure
+  — never stores or reads ANAM_*, LiveKit, or RECALL_* secrets (those stay on
+  livekitworker-idc); unset control URL returns the contract stub; no telemetry.
+  Monorepo discernible-io/hermes-identyclaw subdir packages/presence.
 maintainer: discernible-io
 tier: community
 category: tools
@@ -24,9 +24,10 @@ readme: true
 platforms: []
 known_issues:
   - Requires identyclaw-auth for Passport/QR/MFSK proof codecs; presence alone is presentation / meeting join only.
-  - Real control-plane HTTP (LiveKit and Recall) waits on livekitworker-idc TODO item 14; until then leave IDENTYCLAW_PRESENCE_CONTROL_URL unset (contract stub).
+  - Worker control-plane HTTP + Recall channel are landed; agent-hola QR swap on livekitworker-idc item 14 is still open. Reachability may need a private path (allowlist or SSH tunnel) to worker :8787.
 optional_env:
   - IDENTYCLAW_PRESENCE_CONTROL_URL
+  - IDENTYCLAW_PRESENCE_CONTROL_TOKEN
 capabilities:
   provides_tools:
     - identyclaw_presence_status

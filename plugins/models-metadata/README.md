@@ -48,3 +48,29 @@ Captured from production Hermes failures, fixed host-side in NousResearch/hermes
 `x-` members are always accepted. The grammar is `grammar.v0.paths.tsv`, generated from
 `schemas/facts.v0.json`, `schemas/listing.v0.json` and the Arazzo sources by `scripts/grammar.sh`
 in the models-metadata repository.
+
+## Present in Hermes vs new in this change
+
+| Capability | Already in Hermes (unchanged by this PR) | New in this PR |
+| --- | --- | --- |
+| Fetching `/models` catalogs and resolving context length | `agent/model_metadata.py`: config pin, models.dev, custom-provided overrides, persistent cache, endpoint probes, provider-aware tables | Nothing. The plugin fetches nothing; it validates documents handed to it. |
+| Pricing channels (official snapshots, OpenRouter, endpoint `/models`, models.dev) and `estimate_usage_cost` | `agent/usage_pricing.py` | Route-aware cache-write pricing: Anthropic 1h / OpenAI 12h total write rates only from first-party snapshots, OpenRouter/Portal whole-prompt catalog overrides, 4 new Anthropic rows (incl. Haiku's >100K whole-prompt tier). Source matrix: `website/docs/developer-guide/prompt-cache-costs.md`. |
+| Grammar validation of `describedby` / facts documents | — | The `models_metadata` tool: `validate_facts`, `validate_listing`, `grammar`, `capture_check` over the 447-path v0 grammar table. |
+| Pre-empting quota walls, keyless pins, spliced routes | Host-side fixes in #165560 and #165570 (their own PRs) | `capture_check` findings only. The caller decides; the plugin changes no route. |
+
+Accuracy, stated plainly:
+
+- Pricing sources were read 2026-12-02 (Anthropic and OpenAI first-party docs,
+  OpenRouter Models API and pricing-override docs, Nous Portal catalog). Thresholds are
+  whole-prompt and strictly-above; a published zero is a price; an unpublished
+  long-lifetime rate or a time-conditioned override is **unknown**, never borrowed from
+  another route's catalog. No inference A/B or invoice measurement backs these rates:
+  they are cost estimates from controlled usage, and a marker or requested TTL is not
+  proof of a granted cache hit.
+- The grammar table is a v0 snapshot (447 unique paths) generated from the JSON Schemas
+  and Arazzo sources in `0xCopy/models-metadata`. Validation is lenient by design:
+  unknown members and out-of-enum values are warnings, `x-` members always pass, the
+  document is never mutated, and the tool never raises on it. Accuracy is therefore
+  "conforms to grammar v0 as shipped", not "conforms to whatever upstream publishes next".
+- Non-capabilities: no automatic validation of live `/models` responses (the tool is
+  opt-in per call), no fetching, no pricing, no route mutation.

@@ -11,7 +11,7 @@
 import { registry } from '@/contrib/registry'
 import { readJson, writeJson, writeKey } from '@/lib/storage'
 import { asLayoutIntent, type Tiered } from '@/store/interface-mode'
-import { $paneStates } from '@/store/panes'
+import { $paneStates, applyPaneSizes, type PaneSizeOverride } from '@/store/panes'
 
 import { allPaneIds, findGroupOfPane, isLayoutNode, type LayoutNode } from './model'
 import { stripPresetLivePanes, stripPresetResting } from './preset-tree'
@@ -23,7 +23,8 @@ import {
   $userPlacedPanes,
   applyTree,
   markActivePreset,
-  persistTree
+  persistTree,
+  undismissTreePanes
 } from './store'
 
 export const LAYOUTS_AREA = 'layouts'
@@ -40,12 +41,14 @@ export interface LayoutPresetSpec extends Tiered {
   /** `false` keeps a preset off every picker and out of `apply_layout`; only its owner applies it. */
   listed?: false
   order: number
+  /** Sizes this preset declares; panes it does not name keep the user's size. */
+  paneSizes?: Record<string, PaneSizeOverride>
   resting?: readonly string[]
   title: string
   tree: LayoutNode
 }
 
-const specs = new Map<string, Pick<LayoutPresetSpec, 'resting' | 'tier'>>()
+const specs = new Map<string, Pick<LayoutPresetSpec, 'paneSizes' | 'resting' | 'tier'>>()
 
 export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   for (const spec of bundled) {
@@ -64,8 +67,11 @@ export function registerBundledPresets(bundled: readonly LayoutPresetSpec[]) {
   )
 }
 
-function rememberSpec(id: string, { resting, tier }: Pick<LayoutPresetSpec, 'resting' | 'tier'>) {
-  specs.set(id, { resting, tier })
+function rememberSpec(
+  id: string,
+  { paneSizes, resting, tier }: Pick<LayoutPresetSpec, 'paneSizes' | 'resting' | 'tier'>
+) {
+  specs.set(id, { paneSizes, resting, tier })
 }
 
 /** User decks have no tier, so every shelf carries them. */
@@ -86,8 +92,35 @@ writeKey('hermes.desktop.layoutPresets.v1', null)
 
 interface StoredPreset {
   name: string
+  /** Sizes captured when the preset was saved; only panes it names are restored. */
+  paneSizes?: Record<string, PaneSizeOverride>
   resting?: string[]
   tree: LayoutNode
+}
+
+/** Snapshot the drag-resize overrides of the panes a preset places. */
+function capturePaneSizes(tree: LayoutNode): Record<string, PaneSizeOverride> {
+  const states = $paneStates.get()
+  const sizes: Record<string, PaneSizeOverride> = {}
+
+  for (const paneId of allPaneIds(tree)) {
+    const state = states[paneId]
+
+    if (!state) {
+      continue
+    }
+
+    if (state.widthOverride === undefined && state.heightOverride === undefined) {
+      continue
+    }
+
+    sizes[paneId] = {
+      ...(state.widthOverride !== undefined && { width: state.widthOverride }),
+      ...(state.heightOverride !== undefined && { height: state.heightOverride })
+    }
+  }
+
+  return sizes
 }
 
 const userDisposers = new Map<string, () => void>()
@@ -120,7 +153,7 @@ function loadUserPresets(): Record<string, StoredPreset> {
       healed = true
     }
 
-    out[id] = { name: preset.name, resting, tree }
+    out[id] = { ...preset, resting, tree }
     rememberSpec(id, out[id])
   }
 
@@ -150,13 +183,47 @@ for (const [id, preset] of Object.entries(userPresets)) {
   registerUserPreset(id, preset)
 }
 
+/** A preset id that is free: a second preset with the same name gets `-2`,
+ *  `-3`… instead of silently replacing the first. */
+function freshPresetId(name: string): string {
+  const slug =
+    name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '') || Date.now().toString(36)
+  const base = `user-${slug}`
+  const taken = new Set([...Object.keys(userPresets), ...registry.getArea(LAYOUTS_AREA).map(preset => preset.id)])
+
+  if (!taken.has(base)) {
+    return base
+  }
+
+  let suffix = 2
+
+  while (taken.has(`${base}-${suffix}`)) {
+    suffix++
+  }
+
+  return `${base}-${suffix}`
+}
+
+export interface SavePresetOptions {
+  /** Overwrite this preset id explicitly instead of slugging a new one. */
+  id?: string
+}
+
 /** Save any tree as a named user preset (and make it active). A deck saved
- *  from the live layout remembers which of its panes were closed, so applying
- *  it later restores what was on screen, not just where things sat —
- *  but only for the panes a preset can carry: a live tile (session / preview /
- *  route) is a snapshot of conversations open NOW, not layout, and restoring
- *  one remounts a foreign-profile session (#94260). */
-export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: readonly string[] = []): string | null {
+ *  from the live layout remembers which of its panes were closed, and the
+ *  sizes they held, so applying it later restores what was on screen, not just
+ *  where things sat — but only for the panes a preset can carry: a live tile
+ *  (session / preview / route) is a snapshot of conversations open NOW, not
+ *  layout, and restoring one remounts a foreign-profile session (#94260). */
+export function saveLayoutPresetTree(
+  name: string,
+  tree: LayoutNode,
+  resting: readonly string[] = [],
+  options: SavePresetOptions = {}
+): string | null {
   const trimmed = name.trim()
 
   if (!tree || !trimmed) {
@@ -172,17 +239,19 @@ export function saveLayoutPresetTree(name: string, tree: LayoutNode, resting: re
     return null
   }
 
-  const id = `user-${
-    trimmed
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-+|-+$/g, '') || Date.now().toString(36)
-  }`
+  const id = options.id ?? freshPresetId(trimmed)
+  const paneSizes = capturePaneSizes(geometry)
+  const preset: StoredPreset = {
+    name: trimmed,
+    resting: stripPresetResting(resting, geometry),
+    tree: geometry,
+    ...(Object.keys(paneSizes).length > 0 && { paneSizes })
+  }
 
-  userPresets[id] = { name: trimmed, tree: geometry, resting: stripPresetResting(resting, geometry) }
+  userPresets[id] = preset
   persistUserPresets(userPresets)
-  rememberSpec(id, userPresets[id])
-  registerUserPreset(id, userPresets[id])
+  rememberSpec(id, preset)
+  registerUserPreset(id, preset)
   markActivePreset(id)
 
   return id
@@ -213,6 +282,10 @@ export function deleteUserPreset(id: string) {
   persistUserPresets(userPresets)
   userDisposers.get(id)?.()
   userDisposers.delete(id)
+
+  if ($activePresetId.get() === id) {
+    markActivePreset('custom')
+  }
 }
 
 export const isUserPreset = (id: string) => id in userPresets
@@ -233,7 +306,15 @@ export function applyLayoutPreset(id: string, tree: LayoutNode) {
     return
   }
 
-  asLayoutIntent(() => applyTree(geometry, id, specs.get(id)?.resting))
+  const spec = specs.get(id)
+  const declared = allPaneIds(geometry)
+
+  // Restore only the sizes this preset declares, and reopen the panes it
+  // places: a layout that says what is on screen must not leave them hidden.
+  applyPaneSizes(declared, spec?.paneSizes)
+  undismissTreePanes(declared)
+
+  asLayoutIntent(() => applyTree(geometry, id, spec?.resting))
 }
 
 /** Keep a preview through `send` (true once the pick is applied), or restore the prior layout. */
@@ -245,6 +326,7 @@ export interface PreviewUndo {
 /** A preview changes only the arrangement, never the current Simple/Advanced mode. */
 export function snapshotChatLayout(): PreviewUndo {
   const snapshot = {
+    dismissed: $dismissedPanes.get(),
     id: $activePresetId.get(),
     panes: $paneStates.get(),
     placed: $userPlacedPanes.get(),
@@ -256,6 +338,7 @@ export function snapshotChatLayout(): PreviewUndo {
       $layoutTree.set(snapshot.tree)
       $paneStates.set(snapshot.panes)
       $userPlacedPanes.set(snapshot.placed)
+      $dismissedPanes.set(snapshot.dismissed)
       markActivePreset(snapshot.id)
       persistTree()
     }

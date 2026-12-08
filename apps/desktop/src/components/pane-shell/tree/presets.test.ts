@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $paneStates, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+
 import { allPaneIds, group, type LayoutNode, split } from './model'
-import { applyLayoutPreset, deleteUserPreset, saveLayoutPresetTree } from './presets'
-import { $dismissedPanes, $hiddenTreePanes, $layoutTree } from './store'
+import { applyLayoutPreset, deleteUserPreset, saveLayoutPresetTree, snapshotChatLayout } from './presets'
+import { $activePresetId, $dismissedPanes, $hiddenTreePanes, $layoutTree, isPaneVisible } from './store'
 
 // #94260: a named layout preset is GEOMETRY. Saving cloned the live tree, so a
 // preset carried `session-tile:<storedSessionId>` (from ANY profile — the
@@ -44,11 +46,24 @@ beforeEach(() => {
   window.localStorage.clear()
   $dismissedPanes.set(new Set())
   $hiddenTreePanes.set(new Set())
+  $paneStates.set({})
 })
 
 afterEach(() => {
-  deleteUserPreset('user-jrl')
-  deleteUserPreset('user-rest')
+  for (const id of [
+    'user-jrl',
+    'user-rest',
+    'user-review-deck',
+    'user-review-deck-2',
+    'user-sized',
+    'user-twin-deck',
+    'user-twin-deck-2',
+    'user-active-deck'
+  ]) {
+    deleteUserPreset(id)
+  }
+
+  $paneStates.set({})
   vi.resetModules()
 })
 
@@ -120,5 +135,75 @@ describe('user layout presets stay geometry-only (#94260)', () => {
     await import('./presets')
 
     expect(window.localStorage.getItem(USER_KEY)).toBe('{}')
+  })
+})
+
+describe('layout presets preserve sizes, visibility and ids', () => {
+  const row = () =>
+    split(
+      'row',
+      [group(['sessions'], { id: 'grp-sessions' }), group(['workspace'], { id: 'grp-main' })],
+      [1, 3],
+      'spl-deck'
+    )
+
+  it('reopens a pane the preset places after the user dismissed it', () => {
+    saveLayoutPresetTree('Review deck', row())
+    $dismissedPanes.set(new Set(['sessions']))
+
+    applyLayoutPreset('user-review-deck', row())
+
+    expect($dismissedPanes.get().has('sessions')).toBe(false)
+    expect(isPaneVisible('sessions')).toBe(true)
+  })
+
+  it('restores only the sizes the preset declares and keeps later user sizes', () => {
+    setPaneWidthOverride('sessions', 260)
+    setPaneHeightOverride('workspace', 400)
+    const id = saveLayoutPresetTree('Sized', row())!
+
+    // A later resize of a pane the preset names is replaced by the preset's
+    // value; a pane it does not place keeps whatever the user gave it.
+    setPaneWidthOverride('sessions', 310)
+    setPaneWidthOverride('files', 300)
+
+    applyLayoutPreset(id, row())
+
+    expect($paneStates.get().sessions?.widthOverride).toBe(260)
+    expect($paneStates.get().workspace?.heightOverride).toBe(400)
+    expect($paneStates.get().files?.widthOverride).toBe(300)
+  })
+
+  it('restores dismissed panes when a preset preview is cancelled', () => {
+    $layoutTree.set(row())
+    $dismissedPanes.set(new Set(['sessions']))
+    const preview = snapshotChatLayout()
+
+    applyLayoutPreset('preview', row())
+    expect($dismissedPanes.get().has('sessions')).toBe(false)
+
+    preview.revert()
+
+    expect([...$dismissedPanes.get()]).toEqual(['sessions'])
+  })
+
+  it('does not silently replace a preset with the same name', () => {
+    const first = saveLayoutPresetTree('Twin deck', group(['sessions'], { id: 'grp-a' }))
+    const second = saveLayoutPresetTree('Twin deck', group(['workspace'], { id: 'grp-b' }))
+
+    expect(first).toBe('user-twin-deck')
+    expect(second).toBe('user-twin-deck-2')
+    expect(allPaneIds(storedPresets()['user-twin-deck'].tree)).toEqual(['sessions'])
+    expect(allPaneIds(storedPresets()['user-twin-deck-2'].tree)).toEqual(['workspace'])
+  })
+
+  it('clears the active preset when the active preset is deleted', () => {
+    const id = saveLayoutPresetTree('Active deck', group(['workspace'], { id: 'grp-active' }))!
+
+    expect($activePresetId.get()).toBe(id)
+
+    deleteUserPreset(id)
+
+    expect($activePresetId.get()).toBe('custom')
   })
 })

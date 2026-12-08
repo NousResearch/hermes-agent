@@ -2,6 +2,7 @@ import { computed, type ReadableAtom } from 'nanostores'
 
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { Codecs } from '@/lib/persisted'
+import { writeKey } from '@/lib/storage'
 import { modeLayout } from '@/store/interface-mode'
 
 export interface PaneStateSnapshot {
@@ -9,6 +10,12 @@ export interface PaneStateSnapshot {
   widthOverride?: number
   /** Vertical size override (px) for panes that resize on the Y axis (e.g. the bottom-row terminal). */
   heightOverride?: number
+}
+
+/** A captured pane size, used when saving and restoring layout presets. */
+export interface PaneSizeOverride {
+  width?: number
+  height?: number
 }
 
 export interface PaneRegisterDefaults {
@@ -126,26 +133,43 @@ export function setPaneHeightOverride(id: string, height: number | undefined) {
   $paneStates.set({ ...current, [id]: { ...existing, heightOverride: height } })
 }
 
-type PaneWidthResetListener = (id: string | null) => void
+export const clearPaneWidthOverride = (id: string) => setPaneWidthOverride(id, undefined)
+export const clearPaneHeightOverride = (id: string) => setPaneHeightOverride(id, undefined)
 
-const widthResetListeners = new Set<PaneWidthResetListener>()
+/** Apply only the sizes a layout preset declares; panes it does not name keep
+ *  whatever size the user gave them. */
+export function applyPaneSizes(
+  paneIds: Iterable<string>,
+  sizes: Readonly<Record<string, PaneSizeOverride>> | undefined
+) {
+  if (!sizes) {
+    return
+  }
 
-export function onPaneWidthReset(listener: PaneWidthResetListener): () => void {
-  widthResetListeners.add(listener)
+  for (const paneId of paneIds) {
+    const size = sizes[paneId]
 
-  return () => {
-    widthResetListeners.delete(listener)
+    if (typeof size?.width === 'number' && Number.isFinite(size.width)) {
+      setPaneWidthOverride(paneId, size.width)
+    }
+
+    if (typeof size?.height === 'number' && Number.isFinite(size.height)) {
+      setPaneHeightOverride(paneId, size.height)
+    }
   }
 }
 
-export const clearPaneWidthOverride = (id: string) => {
-  setPaneWidthOverride(id, undefined)
-  widthResetListeners.forEach(listener => listener(id))
-}
-export const clearPaneHeightOverride = (id: string) => setPaneHeightOverride(id, undefined)
+const LEGACY_TOOL_PANEL_WIDTH_KEY = 'hermes.desktop.developerToolPanelWidth'
 
-/** Drop every pane's drag-resize override (open state untouched). Layout
- *  reset / preset application: zones return to their declared sizes. */
+/** Older builds stored one shared tool-panel width under this key. Tool panes
+ *  now seed from `--portal-tool-panel-width`, so a stale pixel value must not
+ *  outlive a reset. */
+export function retireDeveloperToolPanelWidth() {
+  writeKey(LEGACY_TOOL_PANEL_WIDTH_KEY, null)
+}
+
+/** Drop every pane's drag-resize override (open state untouched). Layout reset:
+ *  zones return to their declared sizes. */
 export function clearAllPaneSizeOverrides() {
   const current = $paneStates.get()
   let changed = false
@@ -163,8 +187,6 @@ export function clearAllPaneSizeOverrides() {
   if (changed) {
     $paneStates.set(next)
   }
-
-  widthResetListeners.forEach(listener => listener(null))
 }
 
 export const getPaneStateSnapshot = (id: string) => $paneStates.get()[id]

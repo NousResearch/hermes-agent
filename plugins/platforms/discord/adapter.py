@@ -5992,9 +5992,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         reference = getattr(message, "reference", None)
         resolved_reference = getattr(reference, "resolved", None) if reference else None
         referenced_attachments = list(getattr(resolved_reference, "attachments", None) or [])
-        # A file on someone else's replied-to message is not the sender's text: cached with a path note, not inlined.
+        # A file on someone else's replied-to message, or on a forwarded one (a snapshot names no author), is
+        # not the sender's text: cached with a path note, not inlined.
         _replied_author_id = getattr(getattr(resolved_reference, "author", None), "id", None)
-        others_files = [] if _replied_author_id == message.author.id else referenced_attachments
+        others_files = snapshot_attachments + ([] if _replied_author_id == message.author.id else referenced_attachments)
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):
             msg_type = MessageType.COMMAND

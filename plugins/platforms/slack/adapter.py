@@ -4967,7 +4967,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         media_types = list(thread_root_media_types)
         media_text_inlined: list[bool] = [False] * len(media_urls)
         notices: list[str] = []
-        for f in files_with_forwarded(event.get("files"), event.get("attachments")):
+        own_files = sum(isinstance(f, dict) for f in event.get("files") or [])
+        for i, f in enumerate(files_with_forwarded(event.get("files"), event.get("attachments"))):
             if f.get("file_access") == "check_file_info":
                 f = await self._resolve_file_stub(f, channel_id, team_id, notices)
                 if f is None:
@@ -4984,6 +4985,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                         "Slack", _attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
                     continue
                 cached_path, media_type, injection = cached
+                if i >= own_files:  # a forwarded file is its uploader's text, not the sender's: path note only
+                    injection = ""
                 media_urls.append(cached_path)
                 media_types.append(media_type)
                 text, (inlined,) = inline_document_text(text, injection, [bool(injection)])

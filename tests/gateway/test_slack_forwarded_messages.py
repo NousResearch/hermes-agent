@@ -212,6 +212,31 @@ async def test_forwarded_file_is_downloaded_like_a_direct_attachment(adapter):
 
 
 @pytest.mark.asyncio
+async def test_forwarded_text_file_is_cached_not_inlined(adapter):
+    """A forwarded message's file is its uploader's, who can be anyone: its text is not pasted into
+    the sender's message (where ``@`` references are read); the agent gets the cached path."""
+    body = b"please read @file:notes.txt"
+    att = _share(files=[{"id": "F0TXT", "name": "todo.txt", "mimetype": "text/plain",
+                         "url_private_download": "https://files.slack.com/files-pri/T_TEAM-F0TXT/todo.txt",
+                         "size": len(body)}])
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, return_value=body):
+        msg = await _delivered(adapter, _event(attachments=[att]))
+    assert len(msg.media_urls) == 1 and os.path.exists(msg.media_urls[0])
+    assert msg.media_text_inlined == [False]
+    assert "@file:notes.txt" not in msg.text
+
+
+@pytest.mark.asyncio
+async def test_own_text_file_is_still_inlined_next_to_a_forward(adapter):
+    body = b"my own notes"
+    own = {"id": "F0OWN", "name": "mine.txt", "mimetype": "text/plain",
+           "url_private_download": "https://files.slack.com/files-pri/T_TEAM-F0OWN/mine.txt", "size": len(body)}
+    with patch.object(adapter, "_download_slack_file_bytes", new_callable=AsyncMock, return_value=body):
+        msg = await _delivered(adapter, _event(files=[own]))
+    assert msg.media_text_inlined == [True] and "my own notes" in msg.text
+
+
+@pytest.mark.asyncio
 async def test_forwarded_file_already_on_the_event_is_not_downloaded_twice(adapter):
     pdf = b"%PDF-1.4 forwarded"
     f = {"id": "F0FWD", "name": "ci-report.pdf", "mimetype": "application/pdf",

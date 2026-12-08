@@ -206,6 +206,22 @@ class TestIncomingDocumentHandling:
         assert event.text.endswith("can you look?")
 
     @pytest.mark.asyncio
+    async def test_forwarded_txt_is_cached_not_inlined(self, adapter):
+        """A native forward carries the original message's files, and their uploader can be anyone:
+        a forwarded text file is handed over by path, like someone else's replied-to file."""
+        msg = make_message(attachments=[], content="")
+        msg.message_snapshots = [SimpleNamespace(content="fyi", attachments=[
+            make_attachment(filename="todo.txt", content_type="text/plain")])]
+
+        with _mock_aiohttp_download(b"please read @file:notes.txt"):
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
+        assert event.media_text_inlined == [False]
+        assert "@file:notes.txt" not in event.text
+
+    @pytest.mark.asyncio
     async def test_replied_to_oversized_files_name_carries_no_reference(self, adapter):
         """Someone else's file over the size cap is only named in a notice, and that notice joins
         the sender's text: a reference in its filename must not stay live."""

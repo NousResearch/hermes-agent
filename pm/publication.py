@@ -6,6 +6,7 @@ while the install lock is held. The stdlib boot journal owns crash recovery.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
@@ -126,6 +127,11 @@ def _admitted(source: Path, *, new: bool) -> bool:
     return not core_requirement_error(declaration)
 
 
+def _current_config_version() -> int:
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    return int(DEFAULT_CONFIG.get("_config_version", 1))
+
+
 class PluginSelection:
     def __init__(self, selection: dict):
         self.configs = selection_snapshot()
@@ -149,9 +155,15 @@ class PluginSelection:
         from pm.plugin_eviction import settle_record
 
         yaml = roundtrip_yaml()
-        config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
-        if config is None:
-            config = {}
+        if previous is None:
+            created = self.selection.get("created_config")
+            config = copy.deepcopy(created) if isinstance(created, dict) else {}
+            if "_config_version" not in config:
+                config["_config_version"] = _current_config_version()
+        else:
+            config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
+            if config is None:
+                config = {}
         if not isinstance(config, dict):
             raise ValueError(f"configuration must be a mapping: {self.path}")
         plugins = config.setdefault("plugins", {})

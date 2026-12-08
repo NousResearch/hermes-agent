@@ -136,3 +136,28 @@ def test_classic_run_again_still_reopens_without_starting_the_guide(root):
 
     assert onboarding_run.should_run() is True
     assert onboarding_run.guide_progress() == {"step": "preferences", "started": False}
+
+
+def test_latch_first_install_creating_config_stamps_current_version(root):
+    from hermes_cli import post_update
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    from hermes_cli.config_version_stamp import check_config_version
+
+    latest = int(DEFAULT_CONFIG["_config_version"])
+    assert onboarding_run.latch_first_install() is True
+
+    config = read_user_config_raw(root / "config.yaml")
+    assert config["_config_version"] == latest
+    assert config["onboarding"]["run"] is True
+    assert check_config_version() == (latest, latest)
+    assert post_update.step_migrate_config() == {"ok": True, "skipped": "up-to-date"}
+
+
+def test_set_run_on_existing_unstamped_config_leaves_version_untouched(root):
+    (root / "config.yaml").write_text("model:\n  default: some-model\n", encoding="utf-8")
+
+    onboarding_run.set_run(False)
+
+    config = read_user_config_raw(root / "config.yaml")
+    assert "_config_version" not in config
+    assert config["onboarding"]["run"] is False

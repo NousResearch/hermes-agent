@@ -150,7 +150,8 @@ def _record(home: Path, names: set[str]) -> None:
     edit to the rest of *home*'s config (a running gateway, the user) is never overwritten."""
     from hermes_cli.config import atomic_config_write, read_user_config_raw
     from hermes_cli.config_backend import config_exists, write_config_key
-    from hermes_cli.left_core_migration.migrate import _stamp_created
+    from hermes_cli.config_version_stamp import stamp_new_config
+
     path = home / "config.yaml"
     done = _recorded(home, own_only=True)
     marker = sorted(done | names)
@@ -159,7 +160,7 @@ def _record(home: Path, names: set[str]) -> None:
         return
     config = read_user_config_raw(path)
     config[_INSTALLED_KEY] = marker
-    _stamp_created(home, config)
+    stamp_new_config(home, config)
     atomic_config_write(path, config)
 
 

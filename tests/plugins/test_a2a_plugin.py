@@ -1493,7 +1493,12 @@ class TestMultiAgentRouting:
     def test_path_routed_agent_card_uses_prefix_and_canonical_path(self, monkeypatch):
         from plugins.platforms.a2a.adapter import A2AAdapter
         from gateway.config import PlatformConfig
+        from tools.registry import registry
 
+        # The card asks the process-wide tool registry first; an earlier file in a
+        # pooled worker leaves real toolsets there ("web"), which narrows the skills
+        # to {"web"}. Pin the no-registry case so the configured capabilities apply.
+        monkeypatch.setattr(registry, "get_registered_toolset_names", list)
         adapter = A2AAdapter(PlatformConfig(enabled=True, extra={
             "agents": {
                 "research": {

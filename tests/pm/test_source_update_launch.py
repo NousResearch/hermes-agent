@@ -384,6 +384,7 @@ def test_real_bootstrap_reexecs_before_app_imports(source_launch, tmp_path, isol
     entry = root / "launch_probe.py"
     entry.write_text(
         "import launch_test_tools\n"
+        "import sys; sys._hermes_pin_default_home = True\n"  # fixture is a managed launcher
         "import hermes_bootstrap\n"
         "import json, sys\n"
         "from pathlib import Path\n"
@@ -471,6 +472,7 @@ def _bootstrap_entry(root, tmp_path, worker_command, setup=""):
     entry = root / "launch_probe.py"
     entry.write_text(
         "import launch_test_tools\n"
+        "import sys; sys._hermes_pin_default_home = True\n"  # fixture is a managed launcher
         "import hermes_bootstrap\n"
         "import json, sys\n"
         "print(json.dumps({'executable': sys.executable, 'args': sys.argv[1:]}))\n",

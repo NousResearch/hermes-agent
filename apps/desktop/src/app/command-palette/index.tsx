@@ -59,7 +59,7 @@ import {
   Zap
 } from '@/lib/icons'
 import { getServers } from '@/lib/mcp-servers'
-import { normalize } from '@/lib/text'
+import { normalizeSearchQuery, scoreSearchDocument } from '@/lib/search-match'
 import { cn } from '@/lib/utils'
 import { $repoWorktrees } from '@/store/coding-status'
 import {
@@ -160,6 +160,8 @@ function runProjectRow(
 interface PaletteItem {
   /** Keybind action id — its live combo renders as a hotkey hint. */
   action?: string
+  /** Curated natural-language names for search; never rendered. */
+  aliases?: readonly string[]
   /** Renders a trailing check: this row IS the current setting (theme, mode). */
   active?: boolean
   /** Static trailing combo hint for a modifier-variant select (e.g. `mod+enter`). */
@@ -168,6 +170,8 @@ interface PaletteItem {
   description?: string
   /** Short note beside the label — state the row acts on (a version, a count). */
   detail?: string
+  /** Breadcrumb used for search (`Model`, `Settings › Appearance`); `detail` renders it. */
+  context?: string
   /** `state` when the row will change what `detail` says (a toggle's on/off). */
   detailVariant?: keyof typeof HUD_NOTE_VARIANT
   icon: IconComponent
@@ -274,63 +278,24 @@ interface SessionEntry {
 // cmdk still auto-selects the first DOM item whenever the search changes, so
 // rendering best-match-first is what puts the highlight on the best match.
 //
-// AND semantics: every typed word must appear in the label or keywords. The
-// grade rewards matches on the visible label — exact > prefix > whole word >
-// word prefix > substring > scattered terms > keyword-only — so typing "tools"
-// selects the row that says Tools, not a row that hides it in keywords.
-const scoreItem = (item: PaletteItem, needle: string): number => {
-  const label = item.label.toLowerCase()
-  const keys = (item.keywords ?? []).join(' ').toLowerCase()
-  const terms = needle.split(/\s+/).filter(Boolean)
-
-  if (terms.some(term => !label.includes(term) && !keys.includes(term))) {
-    return 0
-  }
-
-  if (label === needle) {
-    return 1
-  }
-
-  if (label.startsWith(needle)) {
-    return 0.9
-  }
-
-  const words = label.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-
-  if (words.includes(needle)) {
-    return 0.85
-  }
-
-  if (words.some(word => word.startsWith(needle))) {
-    return 0.8
-  }
-
-  if (label.includes(needle)) {
-    return 0.7
-  }
-
-  if (terms.every(term => label.includes(term))) {
-    return 0.6
-  }
-
-  // Matched only via keywords — the weakest, generic-row signal.
-  return 0.4
-}
-
+// AND semantics: every typed word must appear in the label, keywords, description or a curated
+// alias. Relevance is graded in `search-match.ts` (exact label > exact alias > prefix > whole
+// word > substring > keyword-only), with typo/abbreviation tolerance for words of 5+ characters.
+//
 // Order items within each group by score, order groups by their best item, and
 // drop everything that doesn't match. Ties keep their original order (stable
 // sort), so curated group/item ordering still breaks even scores.
 const rankGroups = (groups: PaletteGroup[], search: string): PaletteGroup[] => {
-  const needle = normalize(search)
+  const query = normalizeSearchQuery(search)
 
-  if (!needle) {
+  if (!query.needle) {
     return groups
   }
 
   return groups
     .map(group => {
       const scored = group.items
-        .map(item => ({ item, score: scoreItem(item, needle) }))
+        .map(item => ({ item, score: scoreSearchDocument(item, query) }))
         .filter(entry => entry.score > 0)
         .sort((a, b) => b.score - a.score)
 
@@ -455,7 +420,7 @@ const PaletteRow = memo(function PaletteRow({
           {modPreview ? (
             item.modLabel
           ) : (
-            /* Same per-term split as scoreItem's AND matcher, so the emphasis
+            /* Same per-term split as the shared scorer's AND matcher, so the emphasis
                shows exactly which words earned the row its rank. */
             <HighlightMatches query={search.split(/\s+/)} text={item.label} />
           )}
@@ -1173,13 +1138,19 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             portal,
             t
           }).map(entry => ({
+            aliases: entry.aliases,
             icon: entry.icon,
             id: entry.id,
             keywords: entry.keywords,
             label: entry.label,
             run: go(settingsTab(entry.tab))
           })),
-          ...backupPaletteEntries(t).map(entry => ({ ...entry, id: `set-${entry.id}`, run: go(BACKUP_SETTINGS_HREF) }))
+          ...backupPaletteEntries(t).map(entry => ({
+            ...entry,
+            detail: entry.context,
+            id: `set-${entry.id}`,
+            run: go(BACKUP_SETTINGS_HREF)
+          }))
         ]
       }
     ]
@@ -1214,10 +1185,13 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
 
   const settingsEntryItem = useCallback(
     (entry: SettingsSearchEntry): PaletteItem => ({
+      aliases: entry.aliases,
+      context: entry.context,
+      description: entry.description,
       detail: entry.context,
       icon: entry.icon,
       id: `sp-${entry.id}`,
-      keywords: [entry.context, entry.description ?? '', ...entry.keywords],
+      keywords: entry.keywords,
       label: entry.label,
       run: go(`${SETTINGS_ROUTE}?${settingsSearchTargetQuery(entry.target)}`)
     }),
@@ -1501,13 +1475,19 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
             portal,
             t
           }).map(entry => ({
+            aliases: entry.aliases,
             icon: entry.icon,
             id: entry.id,
             keywords: entry.keywords,
             label: entry.label,
             run: go(settingsTab(entry.tab))
           })),
-          ...backupPaletteEntries(t).map(entry => ({ ...entry, id: `sp-${entry.id}`, run: go(BACKUP_SETTINGS_HREF) }))
+          ...backupPaletteEntries(t).map(entry => ({
+            ...entry,
+            detail: entry.context,
+            id: `sp-${entry.id}`,
+            run: go(BACKUP_SETTINGS_HREF)
+          }))
         ]
       }
     ]

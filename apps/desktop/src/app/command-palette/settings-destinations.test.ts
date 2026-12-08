@@ -1,32 +1,48 @@
 import { expect, it } from 'vitest'
 
 import { TRANSLATIONS } from '@/i18n'
-import { normalize } from '@/lib/text'
+import { normalizeSearchQuery, scoreSearchDocument } from '@/lib/search-match'
 
 import { redesignSettingsLabels } from '../settings/redesign-navigation'
 import { redesignNavigationCopy } from '../settings/redesign-navigation-copy'
 
-import { settingsDestinationItems } from './settings-destinations'
+import { type SettingsDestinationItem, settingsDestinationItems } from './settings-destinations'
 
 const copy = redesignNavigationCopy('en')
 const rail = redesignSettingsLabels(TRANSLATIONS.en, copy)
 
+const gatewayKeywords = (portal: boolean) => [
+  ...(portal ? [] : ['connection', 'connections']),
+  'messaging',
+  'remote',
+  'multi',
+  'instances',
+  'ssh',
+  'cloud',
+  'add gateway',
+  'machine',
+  'machines',
+  'add machine',
+  'registry'
+]
+
 const items = (portal: boolean) =>
   settingsDestinationItems({
     copy,
-    gatewayKeywords: ['machine', 'machines', 'connection', 'connections'],
+    gatewayKeywords: gatewayKeywords(portal),
     idPrefix: 'set',
     portal,
     t: TRANSLATIONS.en
   })
 
-/** The palette's AND ranking over a row's visible label and its keywords. */
-const matches = (row: { keywords: string[]; label: string }, query: string) => {
-  const terms = normalize(query).split(/\s+/).filter(Boolean)
-  const haystack = normalize([row.label, ...row.keywords].join(' '))
+const matches = (row: SettingsDestinationItem, query: string) =>
+  scoreSearchDocument(row, normalizeSearchQuery(query)) > 0
 
-  return terms.every(term => haystack.includes(term))
-}
+const topTab = (portal: boolean, query: string): string | undefined =>
+  items(portal)
+    .map(row => ({ row, score: scoreSearchDocument(row, normalizeSearchQuery(query)) }))
+    .filter(entry => entry.score > 0)
+    .sort((a, b) => b.score - a.score)[0]?.row.tab
 
 it('names Settings destinations as the redesign rail does, with classic names still searchable', () => {
   const rows = items(true)
@@ -105,5 +121,55 @@ it('keeps classic free of the redesign-only Usage and System destinations', () =
 
   expect(tabs).not.toContain('usage')
   expect(tabs).not.toContain('system')
+})
+
+it('lands Machines first for machine, gateway, remote, ssh, and cloud', () => {
+  for (const query of ['machine', 'machines', 'gateway', 'remote', 'ssh', 'cloud']) {
+    expect(topTab(true, query), query).toBe('gateway')
+  }
+})
+
+it('does not add a duplicate Backup & Transfer page row', () => {
+  expect(items(true).some(row => row.tab === 'backup')).toBe(false)
+  expect(items(false).some(row => row.tab === 'backup')).toBe(false)
+})
+
+it('leaves saved Connections to the top-level row in the redesign', () => {
+  const connections = {
+    aliases: [],
+    icon: items(true)[0].icon,
+    id: 'nav-connections',
+    keywords: ['connectors', 'apps', 'mcp', 'connections'],
+    label: 'Connections',
+    tab: 'connections'
+  }
+  const ranked = (query: string) =>
+    [connections, ...items(true)]
+      .map(row => ({ row, score: scoreSearchDocument(row, normalizeSearchQuery(query)) }))
+      .filter(entry => entry.score > 0)
+      .sort((a, b) => b.score - a.score)[0]?.row.tab
+
+  expect(ranked('connections')).toBe('connections')
+  expect(ranked('machines')).toBe('gateway')
+  expect(matches(items(true).find(row => row.tab === 'gateway')!, 'connection')).toBe(false)
+  expect(matches(items(false).find(row => row.tab === 'gateway')!, 'connection')).toBe(true)
+})
+
+it('does not let Archived Chats answer for Chats & History’s old word', () => {
+  expect(matches(items(true).find(row => row.tab === 'sessions')!, 'sessions')).toBe(false)
+})
+
+it('lands the right provider, model, billing, and plugin destination first', () => {
+  expect(topTab(true, 'model')).toBe('config:model')
+  expect(topTab(true, 'models')).toBe('config:model')
+  expect(topTab(true, 'provider')).toBe('providers&pview=accounts')
+  expect(topTab(true, 'api key')).toBe('providers&pview=keys')
+  expect(topTab(true, 'billing')).toBe('billing')
+  expect(topTab(true, 'credits')).toBe('billing')
+  expect(topTab(true, 'plan')).toBe('billing')
+
+  for (const query of ['plugin', 'plugins', 'extension', 'extensions']) {
+    expect(topTab(true, query), query).toBe('plugins')
+  }
 })
 

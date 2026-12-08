@@ -16,6 +16,7 @@ import {
   settingSearchTargets
 } from './settings-manifest'
 import { settingsSearchTargetQuery } from './settings-search'
+import { settingsSubpageAliases } from './settings-search-keywords'
 import { resolveSettingsSubpage, settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
@@ -200,6 +201,20 @@ describe('settings subpage routing', () => {
       $shellChoice.set(false)
 
       expect(labels()).toEqual(expect.arrayContaining(NATIVE_ONLY))
+    })
+  })
+
+  describe('the model subpages in search', () => {
+    it('answers to the words users type for them', () => {
+      expect(settingsSubpageAliases('config:model', 'fallbacks')).toEqual(
+        expect.arrayContaining(['fallback', 'backup model', 'rate limit'])
+      )
+      expect(settingsSubpageAliases('config:model', 'auxiliary')).toEqual(
+        expect.arrayContaining(['aux', 'vision model', 'compression model', 'background model'])
+      )
+      expect(settingsSubpageAliases('config:model', 'delegation')).toEqual(
+        expect.arrayContaining(['subagent', 'sub-agent', 'subagent model', 'delegation'])
+      )
     })
   })
 })

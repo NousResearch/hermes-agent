@@ -7,8 +7,10 @@ import {
   buildConfigSearchEntries,
   buildCredentialSearchEntries,
   credentialSettingsView,
-  filterSettingsSearchEntries
+  filterSettingsSearchEntries,
+  mergeDuplicatePageEntries
 } from './settings-search'
+import { configFieldAliases } from './settings-search-keywords'
 import { envVar } from './test-utils'
 
 const searchCopy = {
@@ -126,5 +128,59 @@ describe('settings search index', () => {
     expect(filterSettingsSearchEntries(entries, 'brave tools')[0]?.id).toBe('credential:BRAVE_SEARCH_API_KEY')
     expect(filterSettingsSearchEntries(entries, 'firecrawl extract')[0]?.id).toBe('credential:FIRECRAWL_API_KEY')
     expect(filterSettingsSearchEntries(entries, 'brave extract')).toEqual([])
+  })
+
+  it('ranks the model rows by the words users actually type', () => {
+    const schema: Record<string, ConfigFieldSchema> = {
+      fallback_providers: { type: 'array' },
+      'delegation.model': { type: 'string' },
+      'delegation.provider': { type: 'string' },
+      'delegation.max_iterations': { type: 'integer' }
+    }
+    const config = {
+      fallback_providers: ['provider:model'],
+      delegation: { model: 'provider:model', max_iterations: 2, provider: 'provider' }
+    } as unknown as HermesConfigRecord
+    const entries = buildConfigSearchEntries(schema, config, { ...searchCopy, sections: { ...searchCopy.sections, model: 'Model' } })
+
+    const ids = (query: string) => filterSettingsSearchEntries(entries, query).map(entry => entry.id)
+
+    expect(ids('fallback')[0]).toBe('config-field:fallback_providers')
+    expect(ids('backup model')[0]).toBe('config-field:fallback_providers')
+    expect(ids('rate limit')[0]).toBe('config-field:fallback_providers')
+    expect(ids('subagent model')[0]).toBe('config-field:delegation.model')
+    expect(ids('delegation')[0]).toBe('config-field:delegation.model')
+    expect(ids('fallbk')[0]).toBe('config-field:fallback_providers')
+    expect(configFieldAliases('delegation.model')).toContain('subagent model')
+  })
+
+  it('drops a page row when a field already names the same place and keeps its words', () => {
+    const page = {
+      aliases: ['backup model', 'rate limit'],
+      context: 'Model',
+      icon: Settings2,
+      id: 'settings-page:config:model:fallbacks',
+      keywords: ['Model', 'fallbacks'],
+      label: 'Fallback models',
+      target: { subpage: 'fallbacks', view: 'config:model' }
+    }
+    const field = {
+      ...page,
+      aliases: ['fallback'],
+      id: 'config-field:fallback_providers',
+      keywords: [],
+      label: 'Fallback Models',
+      target: { field: 'fallback_providers', view: 'config:model' }
+    }
+
+    const result = mergeDuplicatePageEntries([page], [field])
+
+    expect(result.pageEntries).toEqual([])
+    expect(result.fieldEntries[0].aliases).toEqual(expect.arrayContaining(['fallback', 'backup model', 'rate limit']))
+    expect(result.fieldEntries[0].keywords).toEqual(expect.arrayContaining(['Model', 'fallbacks']))
+
+    const otherView = mergeDuplicatePageEntries([{ ...page, target: { subpage: 'fallbacks', view: 'config:other' } }], [field])
+
+    expect(otherView.pageEntries).toHaveLength(1)
   })
 })

@@ -16,6 +16,7 @@ import {
 import { SECTIONS } from '../settings/constants'
 import { redesignSettingsLabels, type RedesignSettingsSection } from '../settings/redesign-navigation'
 import type { RedesignNavigationCopy } from '../settings/redesign-navigation-copy'
+import { configSectionAliases, settingsDestinationAliases } from '../settings/settings-search-keywords'
 
 /** Standalone Settings destinations, the ones that are not config sections. */
 type SettingsDestinationKey =
@@ -121,6 +122,7 @@ const REDESIGN_SECTIONS: Partial<Record<SettingsDestinationKey, RedesignSettings
 }
 
 export interface SettingsDestinationItem {
+  aliases: readonly string[]
   icon: IconComponent
   id: string
   keywords: string[]
@@ -156,6 +158,7 @@ export function settingsDestinationItems({
       const label = t.settings.sections[section.id] ?? section.label
 
       return {
+        aliases: configSectionAliases(section.id),
         icon: section.icon,
         id: `${idPrefix}-config-${section.id}`,
         keywords: ['settings', section.label, label],
@@ -168,6 +171,7 @@ export function settingsDestinationItems({
       const redesign = REDESIGN_SECTIONS[entry.key]
 
       return {
+        aliases: settingsDestinationAliases(entry.key),
         icon: entry.icon,
         id: `${idPrefix}-${entry.tab}`,
         keywords: ['settings', classic, ...(entry.key === 'gateway' ? gatewayKeywords : (entry.keywords ?? []))],

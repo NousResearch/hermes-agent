@@ -2715,18 +2715,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
         """Register every PTB handler on ``app`` (initial connect and the transient-init rebuild)."""
         table = getattr(app, "handlers", None)
         prior = {id(h) for hs in table.values() for h in hs} if isinstance(table, dict) else set()
-        app.add_handler(TelegramMessageHandler((filters.TEXT | rich_message_filter(filters)) & ~filters.COMMAND, self._handle_text_message))
-        app.add_handler(TelegramMessageHandler(filters.COMMAND, self._handle_command))
-        app.add_handler(TelegramMessageHandler(filters.LOCATION | getattr(filters, "VENUE", filters.LOCATION), self._handle_location_message))
+        app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & (filters.TEXT | rich_message_filter(filters)) & ~filters.COMMAND, self._handle_text_message))  # PTB puts guest updates in effective_message
+        app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & filters.COMMAND, self._handle_command))
+        app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & (filters.LOCATION | getattr(filters, "VENUE", filters.LOCATION)), self._handle_location_message))
         from plugins.platforms.telegram.telegram_dice import handle_dice_message  # #78719
-        app.add_handler(TelegramMessageHandler(filters.Dice.ALL, lambda u, c: handle_dice_message(self, u, c)))
-        app.add_handler(TelegramMessageHandler(filters.CONTACT, self._handle_contact_message))  # #98598
+        app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & filters.Dice.ALL, lambda u, c: handle_dice_message(self, u, c)))
+        app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & filters.CONTACT, self._handle_contact_message))  # #98598
         media = filters.PHOTO | filters.VIDEO | filters.VIDEO_NOTE | filters.AUDIO | filters.VOICE | filters.Document.ALL | filters.Sticker.ALL
-        app.add_handler(TelegramMessageHandler(media, self._handle_media_message))
+        app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & media, self._handle_media_message))
         # Topic-creation service messages (no text; a routing signal, never a turn): _handle_forum_topic_created.
         created_filter = getattr(getattr(filters, "StatusUpdate", None), "FORUM_TOPIC_CREATED", None)
         if created_filter is not None:
-            app.add_handler(TelegramMessageHandler(created_filter, self._handle_forum_topic_created))
+            app.add_handler(TelegramMessageHandler(~filters.UpdateType.GUEST_MESSAGE & created_filter, self._handle_forum_topic_created))
         app.add_handler(CallbackQueryHandler(self._handle_callback_query))
         # Inline command picker; inert until the owner enables inline mode via BotFather /setinline.
         app.add_handler(InlineQueryHandler(self._handle_inline_query))

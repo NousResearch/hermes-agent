@@ -148,6 +148,19 @@ async def connected(monkeypatch, *, extra=None, bot_id=111, is_reconnect=False):
             store.close_all_db_handles()
 
 
+@pytest.mark.parametrize("kind", ["text", "photo"])
+def test_core_message_handlers_ignore_guest_updates(kind):
+    adapter = TelegramAdapter(PlatformConfig(enabled=True))
+    app = Application.builder().token("111:offline-test").build()
+    adapter._register_handlers(app)
+
+    normal = update(app.bot, kind=kind)
+    guest = Update(update_id=11, guest_message=normal.message)
+
+    assert any(handler.check_update(normal) for handler in app.handlers[0])
+    assert not any(handler.check_update(guest) for handler in app.handlers[0])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind,mode", [
     *[(kind, "normal") for kind in ("text", "command", "location", "media", "photo", "album", "callback", "inline", "reaction")],

@@ -109,7 +109,7 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
     call consumes budget and is logged; refusals are free."""
     tool_name = request.get("tool", "")
     tool_args = request.get("args", {})
-    if tool_name not in allowed_tools or tool_name.startswith(GRANT_PREFIX):
+    if not isinstance(tool_name, str) or tool_name not in allowed_tools or tool_name.startswith(GRANT_PREFIX):
         return tool_error(f"Tool '{tool_name}' is not available in execute_code. "
                           f"Available: {', '.join(sorted(t for t in allowed_tools if not t.startswith(GRANT_PREFIX)))}")
     if tool_call_counter[0] >= max_tool_calls:

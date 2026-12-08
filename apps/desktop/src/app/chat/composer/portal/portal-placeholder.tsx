@@ -1,10 +1,7 @@
-import { useStore } from '@nanostores/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
-import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { en } from '@/i18n/en'
-import { sessionClarifyOther } from '@/store/clarify'
 import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -100,14 +97,10 @@ function portalStarterLines(configured: unknown, name: string): string[] {
 /**
  * The composer's resting headline. Three phrases hold 9.6s each; the outgoing line fades as a
  * whole while the incoming one rises word by word (260ms first-word delay, 45ms stagger), so the
- * crossfade never shows an empty composer. Any interaction pins the first phrase forever. While the
- * composer types a waiting question's "Other" answer, it holds still and asks for that answer.
+ * crossfade never shows an empty composer. Any interaction pins the first phrase forever.
  */
 export function useCyclingPlaceholder({ agent, scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
-  const runtimeId = useStore(useSessionView().$runtimeId)
-  const $clarifyOther = useMemo(() => sessionClarifyOther(runtimeId), [runtimeId])
-  const answeringOther = Boolean(useStore($clarifyOther))
   const redesign = usePortalShell()
   const motionDisabled = useAnimationsDisabled()
   const name = agent.trim() || DEFAULT_AGENT_DISPLAY_NAME
@@ -170,10 +163,6 @@ export function useCyclingPlaceholder({ agent, scopeKey, stopped }: CyclingPlace
       }
     }
   }, [motionDisabled, phrases, redesign, stopped])
-
-  if (answeringOther) {
-    return { animated: false, leaving: null, phrase: t.assistant.clarify.placeholder }
-  }
 
   return {
     animated: !stopped && !motionDisabled && cycled,

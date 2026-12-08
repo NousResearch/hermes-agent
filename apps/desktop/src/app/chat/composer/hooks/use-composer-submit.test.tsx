@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import * as sessionOwnerUtils from '@/app/session/hooks/use-session-actions/utils'
 import { PaneVisibleContext } from '@/components/pane-shell/pane-visibility'
-import { $clarifyOtherTargets, $clarifyRequests, setClarifyOther } from '@/store/clarify'
+import { $clarifyRequests } from '@/store/clarify'
 import {
   clearComposerTerminalSelections,
   type ComposerAttachment,
@@ -920,35 +920,9 @@ describe('useComposerSubmit with a clarify parked on the session', () => {
     respond.mockClear()
     resetServerRequestsForTests()
     $clarifyRequests.set({})
-    $clarifyOtherTargets.set({})
     $gateway.set(null)
     vi.restoreAllMocks()
   })
-
-  it.each(['/compact the logs', '/btw the blue one'])(
-    'answers the picked Other question literally with %s instead of running it as a command',
-    async text => {
-      parkClarify('runtime-session')
-      setClarifyOther('runtime-session', { choices: [], qid: 'q0', requestId: 'req-runtime-session' })
-      const request = vi.fn(async () => ({ status: 'ok', remaining: [] }))
-      setGateway(request)
-      const { hook, onSubmit } = renderSubmitHook({ text })
-
-      act(() => {
-        hook.result.current.submitDraft()
-      })
-
-      await waitFor(() =>
-        expect(request).toHaveBeenCalledWith('clarify.lock', {
-          answer: text,
-          question_id: 'q0',
-          request_id: 'req-runtime-session'
-        })
-      )
-      expect(onSubmit).not.toHaveBeenCalled()
-      expect(respond).not.toHaveBeenCalled()
-    }
-  )
 
   it.each([
     '/btw what is the task?',

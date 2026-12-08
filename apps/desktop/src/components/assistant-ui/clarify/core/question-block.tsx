@@ -1,7 +1,10 @@
 'use client'
 
+import type { KeyboardEvent } from 'react'
+
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
+import { isSubmitEnter } from '@/lib/ime'
 import { cn } from '@/lib/utils'
 import type { ClarifyQuestion } from '@/store/clarify'
 
@@ -13,13 +16,11 @@ interface QuestionBlockProps {
   disabled: boolean
   onActivate: () => void
   onDraft: (value: string) => void
-  /** Picks Other: the main composer takes the typing. */
-  onOther: () => void
-  /** Focus moved into an open-ended question's own answer field. */
+  /** Focus moved into the question's own answer field (Other, or an open-ended question's). */
   onOtherFocus: () => void
+  /** Plain Enter in the Other field: answer it like Enter on a staged row. */
+  onOtherSubmit: () => void
   onPick: (index: number) => void
-  /** The main composer is typing this question's Other answer. */
-  otherTyping: boolean
   question: ClarifyQuestion
   staged: { choices: string[]; draft: string }
 }
@@ -30,10 +31,9 @@ export function QuestionBlock({
   disabled,
   onActivate,
   onDraft,
-  onOther,
   onOtherFocus,
+  onOtherSubmit,
   onPick,
-  otherTyping,
   question,
   staged
 }: QuestionBlockProps) {
@@ -77,30 +77,32 @@ export function QuestionBlock({
               selected={staged.choices.includes(choice)}
             />
           ))}
-          {/* Other hands typing to the main composer (no inline field): its Enter answers this question. */}
-          <button
-            aria-current={otherActive || undefined}
-            aria-keyshortcuts={cursor === null ? undefined : `${letterFor(choices.length)} ${choices.length + 1}`}
-            aria-pressed={otherTyping || Boolean(staged.draft.trim())}
-            className={cn(
-              OPTION_ROW_CLASS,
-              'text-(--ui-text-secondary) hover:bg-(--chrome-action-hover) hover:text-(--ui-text-primary)',
-              (otherActive || otherTyping) && 'bg-(--chrome-action-hover) text-(--ui-text-primary)'
-            )}
-            data-choice
+          <label
+            className={cn(OPTION_ROW_CLASS, 'items-center', otherActive && 'bg-(--chrome-action-hover)')}
             data-clarify-other-row={question.qid}
             data-highlighted={otherActive || undefined}
-            disabled={disabled}
-            onClick={onOther}
-            type="button"
           >
             <KeyBadge
               char={letterFor(choices.length)}
-              preview={otherActive || otherTyping}
+              disabled={disabled}
+              preview={otherActive}
               selected={Boolean(staged.draft.trim())}
             />
-            <span className="flex-1 wrap-anywhere">{staged.draft.trim() || copy.other}</span>
-          </button>
+            {/* The answer is typed here, in the card: the main composer stays the user's own. */}
+            <Textarea
+              aria-current={otherActive || undefined}
+              aria-keyshortcuts={cursor === null ? undefined : `${letterFor(choices.length)} ${choices.length + 1}`}
+              className={CLARIFY_TEXTAREA_CLASS}
+              disabled={disabled}
+              onChange={event => onDraft(event.target.value)}
+              onFocus={onOtherFocus}
+              onKeyDown={event => otherFieldKeyDown(event, onOtherSubmit)}
+              placeholder={copy.other}
+              rows={1}
+              size="sm"
+              value={staged.draft}
+            />
+          </label>
         </div>
       ) : (
         <Textarea
@@ -116,6 +118,17 @@ export function QuestionBlock({
       )}
     </div>
   )
+}
+
+/** Enter (not Shift+Enter, not an IME commit) answers; Esc gives the keyboard back to the choice rows. */
+function otherFieldKeyDown(event: KeyboardEvent<HTMLTextAreaElement>, submit: () => void) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.currentTarget.blur()
+  } else if (isSubmitEnter(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
+    event.preventDefault()
+    submit()
+  }
 }
 
 export const emptyStage = { choices: [] as string[], draft: '' }

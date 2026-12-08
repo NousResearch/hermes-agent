@@ -1,7 +1,6 @@
 import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
-import type { NavigateFunction } from 'react-router'
+import { useCallback, useEffect, useRef } from 'react'
 
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
@@ -108,6 +107,7 @@ import {
   untombstoneSessions
 } from '@/store/session-removal'
 import {
+  isSessionOwnerRoute,
   requestForSessionProfile,
   type SessionOwnerRoute,
   sessionOwnerRouteFromRow,
@@ -156,6 +156,7 @@ import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
+import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
   buildNewSessionTileCreate,
   buildSendSessionCreate,
@@ -216,6 +217,7 @@ import {
   applyRuntimeInfo,
   applyStoredSessionPreviewRuntimeInfo,
   type BranchMessage,
+  busyChangedDuringResume,
   cachedSessionRow,
   chatMessageArraysEquivalent,
   dedupeInflightUserAgainstTranscript,
@@ -239,45 +241,6 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
-
-interface SessionActionsOptions {
-  activeSessionId: string | null
-  activeSessionIdRef: MutableRefObject<string | null>
-  busyRef: MutableRefObject<boolean>
-  creatingSessionRef: MutableRefObject<boolean>
-  ensureSessionState: (sessionId: string, storedSessionId?: string | null) => ClientSessionState
-  getRouteToken: () => string
-  getRoutedStoredSessionId: () => null | string
-  holdSessionTranscriptView?: (runtimeId: string) => () => void
-  navigate: NavigateFunction
-  onFreshDraftRouteIntent?: () => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  resetViewSync: () => void
-  // Live route session id from the router. Used to drop creatingSessionRef only
-  // after navigate to a freshly created/forked stored id has actually landed
-  // (setTimeout(0) cleared the guard before the route caught up — #66057).
-  routedSessionId: string | null
-  runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
-  selectedStoredSessionId: string | null
-  selectedStoredSessionIdRef: MutableRefObject<string | null>
-  sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>>
-  syncSessionStateToView: (sessionId: string, state: ClientSessionState) => void
-  updateSessionState: (
-    sessionId: string,
-    updater: (state: ClientSessionState) => ClientSessionState,
-    storedSessionId?: string | null
-  ) => ClientSessionState
-}
-
-export interface BranchLoadedSessionOptions {
-  busy: boolean
-  contextDrift?: () => null | string
-  cwd?: string
-  messageId?: string
-  messages: ChatMessage[]
-  runtimeId: null | string
-  storedSessionId: null | string
-}
 
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).
@@ -1533,23 +1496,18 @@ export function useSessionActions({
                   ? reconcileAuthoritativeMessages(activated.messages, cachedViewState.messages, activated)
                   : cachedViewState.messages
 
-              // #70449: never let the activate snapshot's stale running:false
-              // rewind a turn that started while the RPC was in flight — read
-              // the freshest cache entry, not the pre-await cachedViewState.
+              // #70449 / #159809: preserve a turn that started while `session.activate`
+              // was in flight, without letting a stale pre-disconnect `busy: true`
+              // override an authoritative `running: false` from the server.
               const latestCachedState = sessionStateByRuntimeIdRef.current.get(cachedRuntimeId)
-
-              const busyChangedWhileActivating = Boolean(
-                latestCachedState?.busy &&
-                (latestCachedState.turnStartedAt !== activateBaselineState.turnStartedAt ||
-                  (latestCachedState.turnLive && !activateBaselineState.turnLive))
-              )
+              const busyChangedWhileActivating = busyChangedDuringResume(latestCachedState, activateBaselineState)
 
               const running =
                 (pendingClarifyState.cleared || staleClarifyAtActivateStart) &&
                 activated.running === false &&
                 !busyChangedWhileActivating
                   ? false
-                  : resolveResumedBusy(activated.running ?? cachedViewState.busy, Boolean(latestCachedState?.busy))
+                  : resolveResumedBusy(activated.running ?? cachedViewState.busy, busyChangedWhileActivating)
 
               restoreSessionTodosFromSnapshot(cachedRuntimeId, activated.todo_state, running)
 
@@ -1591,7 +1549,7 @@ export function useSessionActions({
                   awaitingResponse: running && !pendingClarify,
                   // Resumed onto an already-running turn — that IS backend
                   // proof the turn is live (no message.start will replay).
-                  turnLive: state.turnLive || running,
+                  turnLive: running,
                   needsInput:
                     pendingApproval ||
                     Boolean(pendingClarify) ||
@@ -1600,9 +1558,10 @@ export function useSessionActions({
                   // Adopting someone else's turn: we'll stream its reply
                   // without ever having received its prompt, so the settle
                   // path must not take the "I saw it all" shortcut.
-                  adoptedRunningTurn: state.adoptedRunningTurn || running,
+                  adoptedRunningTurn: running ? state.adoptedRunningTurn || running : false,
                   turnAdmissionId: activatedTurnAdmission(state, activateBaselineState, activated.pending),
                   turnStartedAt: running ? (activatedTurnStartedAt ?? state.turnStartedAt ?? Date.now()) : null,
+                  ...(running ? {} : { streamId: null }),
                   ...(earlyClarifyProjection
                     ? {
                         messages: earlyClarifyMessages ?? state.messages,
@@ -2121,13 +2080,15 @@ export function useSessionActions({
           currentRuntimeMessages
         )
 
-        // #70449: same stale-snapshot guard as the warm path — a turn that
-        // started while the resume RPC was in flight has already marked the
-        // rebound runtime busy via gateway events; the snapshot must not
-        // rewind it to idle just because the user opened the chat.
+        // #70449 / #159809: preserve a turn that started while `session.resume`
+        // was in flight, without letting a stale pre-disconnect `busy: true` on
+        // the same parked runtime override an authoritative `running: false`.
         resumedRunning = resolveResumedBusy(
           (resumed as { running?: boolean }).running,
-          Boolean(sessionStateByRuntimeIdRef.current.get(resumed.session_id)?.busy)
+          busyChangedDuringResume(
+            sessionStateByRuntimeIdRef.current.get(resumed.session_id),
+            statesAtResumeStart.get(resumed.session_id)
+          )
         )
 
         restoreSessionTodosFromSnapshot(resumed.session_id, resumed.todo_state, resumedRunning)
@@ -2265,13 +2226,14 @@ export function useSessionActions({
             busy: resumedRunning,
             awaitingResponse: resumedRunning && !recoveredInFlightTail,
             // Backend reported this turn running at resume time — live proof.
-            turnLive: state.turnLive || resumedRunning,
+            turnLive: resumedRunning,
             needsInput:
               pendingApproval ||
               Boolean(pendingClarify) ||
               Boolean(pendingConnection) ||
               (clarifyAuthoritativelyAbsent ? false : state.needsInput),
-            adoptedRunningTurn: state.adoptedRunningTurn || resumedRunning,
+            adoptedRunningTurn: resumedRunning ? state.adoptedRunningTurn || resumedRunning : false,
+            ...(resumedRunning ? {} : { streamId: null }),
             ...recoveredTurnFields(inFlightRecovery, resumed, resumedRunning, state, statesAtResumeStart),
             ...livePromptStreamId(pendingConnectionProjection, pendingClarifyProjection),
             ...(clearedClarifyProjection
@@ -2794,6 +2756,7 @@ export function useSessionActions({
       cwd,
       messageId,
       messages,
+      owner,
       runtimeId,
       storedSessionId
     }: BranchLoadedSessionOptions) => {
@@ -2814,13 +2777,25 @@ export function useSessionActions({
       // backend reads the durable display projection without materializing it in
       // the renderer.
       let authoritativeMessages: ChatMessage[] | null = null
-      const profile = await resolveSessionProfile(storedSessionId)
 
-      // The open chat's exact owner, when its row carries a connection tag.
-      // Same contract as branchStoredSession: the transcript read and the
-      // branch RPC must both land on the backend that owns the parent, not on
-      // whichever socket is active.
-      const ownerRoute = storedSessionId ? sessionOwnerRouteFromRow(cachedSessionRow(storedSessionId)) : undefined
+      // The parent's exact owner. Same contract as branchStoredSession: the
+      // transcript read and the branch RPC must both land on the backend that
+      // owns the parent, not on whichever socket is active. The initiating
+      // pane's captured owner wins: the same stored id can live on two
+      // machines, and the cached row names only one of them.
+      const ownerRoute = isSessionOwnerRoute(owner)
+        ? owner
+        : storedSessionId
+          ? sessionOwnerRouteFromRow(cachedSessionRow(storedSessionId))
+          : undefined
+
+      // A captured owner also names the profile; the row lookup by a stored id
+      // shared across machines could answer with the other machine's profile.
+      const profile = isSessionOwnerRoute(owner)
+        ? (owner.targetProfile ?? owner.profile)
+        : typeof owner === 'string' && owner
+          ? owner
+          : await resolveSessionProfile(storedSessionId)
 
       if (messageId && storedSessionId) {
         try {
@@ -2869,8 +2844,26 @@ export function useSessionActions({
   )
 
   // Branch the open chat — optionally from a specific message — off its live transcript.
+  // `target` names the chat a composer resolved its command against. A split
+  // tile's `/branch` runs here while the foreground refs name the OTHER visible
+  // chat (often another profile); without it the fork copied the wrong history
+  // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string): Promise<boolean> => {
+    (messageId?: string, target?: BranchTarget): Promise<boolean> => {
+      if (target && target.runtimeId !== activeSessionIdRef.current) {
+        const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
+
+        return branchLoadedSession({
+          busy: state?.busy ?? false,
+          cwd: state?.cwd,
+          messageId,
+          messages: state?.messages ?? [],
+          owner: target.owner,
+          runtimeId: target.runtimeId,
+          storedSessionId: target.storedSessionId ?? state?.storedSessionId ?? null
+        })
+      }
+
       const runtimeId = activeSessionIdRef.current
       const storedSessionId = selectedStoredSessionIdRef.current
       const routeToken = getRouteToken()
@@ -2902,7 +2895,14 @@ export function useSessionActions({
         storedSessionId
       })
     },
-    [activeSessionIdRef, branchLoadedSession, busyRef, getRouteToken, selectedStoredSessionIdRef]
+    [
+      activeSessionIdRef,
+      branchLoadedSession,
+      busyRef,
+      getRouteToken,
+      selectedStoredSessionIdRef,
+      sessionStateByRuntimeIdRef
+    ]
   )
 
   // Branch any listed session, not just the open one. Reads the target's stored

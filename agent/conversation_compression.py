@@ -41,6 +41,7 @@ from agent.conversation_compression_telemetry import (
     _emit_aborted_attempt_telemetry, _emit_blocked_attempt_telemetry, _emit_bypassed_attempt_telemetry,
     _emit_compression_attempt_telemetry, _record_committed_attempt_effect, _snapshot_compression_effect_input,
 )
+from agent.manual_compression_feedback import compression_aborted_warning
 from agent.memory_provider import PRE_COMPRESS_CHECKPOINT_API_VERSION
 from storage_user_copy import error_type_name
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
@@ -3380,11 +3381,7 @@ def _candidate_rejected(
         _err = _summary_error or "unknown error"
         if getattr(agent, "_last_compression_summary_warning", None) != _err:
             agent._last_compression_summary_warning = _err
-            agent._emit_warning(
-                f"⚠ Compression aborted: {_err}. "
-                "No messages were dropped — conversation continues unchanged. "
-                "Run /compress to retry, or /new to start a fresh session."
-            )
+            agent._emit_warning(compression_aborted_warning(_summary_error))
         _emit_aborted_attempt_telemetry(
             agent, attempt.started_at, _summary_error and "summary_generation_aborted", attempt.seed
         )

@@ -714,8 +714,8 @@ describe('active running indicators (HADESK-284)', () => {
       act(() => rowOf('hold-a').rowButton.focus())
       expect(screen.getByRole('tooltip')).toBeTruthy()
 
-      // A twin with the same id drops the row's context menu wrapper: the row element is replaced
-      // while the row component stays mounted.
+      // A genuine twin with the same id drops the row's context menu wrapper: the row element is
+      // replaced while the row component stays mounted.
       act(() => controls.setAmbiguousIds(new Set(['hold-a'])))
 
       expect(screen.queryByRole('tooltip')).toBeNull()

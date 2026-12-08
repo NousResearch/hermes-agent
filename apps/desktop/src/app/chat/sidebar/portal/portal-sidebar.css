@@ -74,12 +74,15 @@
 }
 
 .portal-sidebar-wordmark {
+  overflow: hidden;
   color: var(--ui-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-sidebar-wordmark-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-sidebar-wordmark-tracking);
   line-height: var(--portal-sidebar-wordmark-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .portal-sidebar-brand-caption {
@@ -1091,7 +1094,7 @@ button.portal-section-title:hover {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.25rem;
+  gap: var(--portal-device-heading-gap);
   border-radius: var(--portal-sidebar-row-radius);
   padding-inline-end: 0;
 }
@@ -1314,6 +1317,9 @@ button.portal-section-title:hover {
   }
 
   .portal-machine-status .portal-status-more {
+    inset: 0;
+    width: 100%;
+    height: 100%;
     opacity: 1;
   }
 }
@@ -2150,9 +2156,32 @@ button.portal-section-title:hover {
       .portal-section-title,
       .portal-new-session > button,
       [data-slot='gateway-heading'],
-      [data-slot='agent-heading']
+      [data-slot='agent-heading'],
+      .portal-machine-status
     ) {
     min-height: var(--portal-touch-target);
+  }
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): wrap the header action cluster onto its own row
+   when the sheet is too narrow (e.g. 320px or >100% Webapp UI scale) rather than colliding with
+   the Chats wordmark, and tighten nested project/meta spacing. */
+@media (max-width: 639.98px) {
+  .portal-sidebar-head {
+    align-items: center;
+    flex-wrap: wrap;
+    row-gap: var(--portal-space-tight);
+  }
+
+  .portal-sidebar-head [data-slot='portal-sidebar-head-actions'] {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-inline-start: auto;
+  }
+
+  .portal-agent-sessions .portal-session-meta {
+    margin-inline-start: var(--portal-space-tight);
   }
 }
 
@@ -2282,8 +2311,50 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
+   button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
+@media (hover: none), (pointer: coarse) {
+  .portal-project-actions {
+    opacity: 1;
+  }
+
+  .portal-project-new {
+    display: none;
+  }
+
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
+    opacity: 1;
+  }
+
+  .portal-project-row {
+    padding-inline-end: 2.5rem;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-actions {
+    inset-inline-end: 0;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-menu-trigger {
+    width: var(--portal-touch-target);
+    min-width: var(--portal-touch-target);
+    height: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-row {
+    padding-inline-end: var(--portal-touch-target);
+  }
+}
+
 .portal-project-chats {
   padding-inline-start: 0.75rem;
+}
+
+@media (max-width: 639.98px) {
+  .portal-project-chats {
+    padding-inline-start: var(--portal-space-tight);
+  }
 }
 
 .portal-project-empty-new {

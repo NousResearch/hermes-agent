@@ -333,6 +333,7 @@ function buildAgentChatLimits(params: {
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0
   let projectRowsOverhead = 0
+  let provisionalRowsOverhead = 0
 
   for (const agent of params.agents.agents) {
     const isOpen = params.expanded[agentKey(agent)] ?? true
@@ -342,11 +343,10 @@ function buildAgentChatLimits(params: {
     const validProjectIds = new Set(agentProjects.projects.filter(p => !p.archived).map(project => project.id))
     const backendOwnerMap = backendProjectOwnerMapForAgent(params.projectSessionsCache, owner, validProjectIds)
     backendOwnersByAgent.set(agentKey(agent), backendOwnerMap)
+    const agentRows = params.agents.sessionsByAgent.get(agentKey(agent)) ?? []
     // Open unsent drafts are rendered rows, not chats: they must not take a
     // project slot or move a project's count.
-    const rawAgentSessions = (params.agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(
-      row => !row.provisional
-    )
+    const rawAgentSessions = agentRows.filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
     // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
@@ -362,6 +362,8 @@ function buildAgentChatLimits(params: {
       collapsedAgentCount += 1
       continue
     }
+
+    provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
     const projectCounts = new Map<string, number>()
 
@@ -405,12 +407,13 @@ function buildAgentChatLimits(params: {
   }
 
   const projectPx = projectRowsOverhead * (params.compact ? 32 : 40)
+  const provisionalPx = provisionalRowsOverhead * (params.compact ? 32 : 40)
   const dynamicLimits = computeAgentChatLimits({
     agentsViewportHeight: params.agentsViewportHeight > 0 ? Math.max(0, params.agentsViewportHeight - projectPx) : 0,
     availableHeight: Math.max(0, params.sectionsHeight - projectPx),
     collapsedAgentCount,
     compact: params.compact,
-    extraChromePx: params.screenChromePx,
+    extraChromePx: params.screenChromePx + provisionalPx,
     groupRows: params.groupRows,
     machineCount: machineIds.size,
     openAgents,
@@ -799,7 +802,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               const allAgentSessionIds =
                 allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
-              const looseClusterCount = countPortalTopLevelClusters(looseSessions)
+              // Provisional rows sit outside the stored-chat cap, so Show more / Load more steps
+              // measure stored top-level clusters only.
+              const looseClusterCount = countPortalTopLevelClusters(looseSessions.filter(row => !row.provisional))
 
               return (
                 <div className="portal-agent-sessions">

@@ -142,6 +142,11 @@ Safety guarantees (all modes, any age):
 - Branch deletion is content-gated, not name-gated: any local branch whose
   commits are all on upstream is safe to delete; branches with unique work,
   checked-out branches, and `main`/`master`/`develop` are always kept.
+  The startup pass's worktree-less `hermes/hermes-*` / `pr-*` branches follow
+  the same rule, and even a redundant one waits for its owner: it is deleted
+  once the session that created it is archived (checked in that session's own
+  profile), kept while the session is live or cannot be looked up, and, when
+  no session was recorded, kept until it has been idle for 24 hours.
 
 The same sweep also runs from the cron scheduler (at most once every 6 hours
 per agent, in the background) over every repository the agent created a

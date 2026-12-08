@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "표현을 바꿔 다시 보�
 userMessages.turn.code.contentPolicyBlocked.title: "모델 제공자가 이 요청을 거부했어요 (콘텐츠 정책)"
 userMessages.turn.code.contextOverflow.hint: "/compress 를 실행한 뒤 /retry 하세요."
 userMessages.turn.code.contextOverflow.title: "이 모델에는 대화가 너무 길어요"
+userMessages.turn.code.dataPolicyDenied.hint: "/model 로 학습하지 않는 모델로 전환하거나 /new 로 새 대화를 시작하세요."
+userMessages.turn.code.dataPolicyDenied.title: "이 모델은 데이터로 학습할 수 있고, 이 대화에는 연결된 앱의 결과가 있어요"
 userMessages.turn.code.formatError.hint: "/retry 를 시도하고, 계속되면 /model 로 전환하세요."
 userMessages.turn.code.formatError.hintNoRetry: "/model 로 다른 모델을 선택하고, 계속되면 /model 로 전환하세요."
 userMessages.turn.code.formatError.title: "모델 제공자가 요청 형식을 거부했어요"

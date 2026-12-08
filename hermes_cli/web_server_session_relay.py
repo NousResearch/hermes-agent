@@ -127,6 +127,7 @@ def ticket_subject(identity: dict | None) -> str | None:
 
 
 def _reason_text(text: str) -> str:
+    """Bound a close reason to <=120 UTF-8 bytes (RFC 6455 caps it at 123), dropping a split character."""
     return text.encode("utf-8")[:120].decode("utf-8", "ignore")
 
 

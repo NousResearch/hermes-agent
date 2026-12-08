@@ -37,10 +37,23 @@ Hermes checks that the cloud agent can receive a transfer (one older than this f
 
 **Signing in from the Webapp:** the Webapp uses this install's own Nous Portal sign-in (Settings ▸ Providers). If the browser is on another computer, the sign-in to the cloud agent ends on an address that computer can't open; paste that address into the field the section shows to finish.
 
-**New cloud agent** opens Nous Portal, where you create one. Hermes Desktop cannot create agents yet.
+**New cloud agent** opens Nous Portal, where you create one. Hermes Desktop cannot create agents yet; `hermes cloud transfer --new` can (below).
 
 ## From the command line
 
+On a computer with no screen, such as a VPS, `hermes cloud` does the same transfer over SSH. It uses this install's Nous Portal sign-in. If you signed in before this command existed, sign in once more with `hermes auth add nous` and keep **Open, create and start your Hermes Cloud machines** ticked on the Connect screen.
+
+```bash
+hermes cloud list                          # your Hermes Cloud agents
+hermes cloud transfer                      # pick one to replace, or create a new one
+hermes cloud transfer --agent my-agent     # replace this cloud agent
+hermes cloud transfer --new my-agent       # create a cloud agent and move into it
+hermes cloud undo --agent my-agent --archive <undo point>
+```
+
+What comes over and what the cloud agent keeps are the same as above: bots arrive switched off, routines arrive paused, and the cloud agent backs itself up first. The command prints that undo point and the exact `hermes cloud undo` line when it finishes, or when a restore fails part-way. A stopped or sleeping cloud agent is started first. `--new` checks with Nous Portal that your team can create an agent, says what it costs a day, and waits for the new agent to be running before it copies anything. `--yes` skips the confirmation, for scripts.
+
+To do it by hand instead:
 ```bash
 hermes backup -o my-agent.zip                 # on this computer
 # copy my-agent.zip to the cloud agent, then on it:

@@ -25,5 +25,10 @@ export const esErrorCodes: Partial<ThreadCopy['errorCodes']> = {
     body: 'El servidor de modelos local aún no está en ejecución: puede que todavía se esté iniciando. Reintenta en un momento o cambia a otro modelo.',
     bodyNoRetry:
       'El servidor de modelos local está apagado. Inícialo desde la app de escritorio de Hermes o con `hermes model` en una terminal, o cambia a otro modelo.'
+  },
+  data_policy_denied: {
+    title: 'Este chat necesita un modelo que no se entrene con tus datos',
+    body: (provider, model) =>
+      `Este chat contiene un resultado de una app conectada. ${model || 'Este modelo'} en ${provider} puede entrenarse con tus datos, así que Hermes no lo envió. Elige un modelo que no lo haga o empieza un chat nuevo.`
   }
 }

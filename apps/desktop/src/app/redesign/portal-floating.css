@@ -1,7 +1,8 @@
 /* Floating surfaces in the redesign: dropdown/context menus, selects, popovers, pickers, the command
    palette, dialogs and tooltips. Every one of them is body-portalled, so rules gate on the root alone.
    Figma (Overview 878:*, IA quick win 616:* / 623:*) draws them on the solid floating fill (#0d0d1e on
-   dark, the theme's --ui-bg-elevated), a hairline stroke (menus none, review 2026-11-17), small radii
+   dark, the theme's --ui-bg-elevated), a hairline stroke (menus stayed borderless on light, review
+   2026-11-17; dark menus take the model picker's rim, HADESK-592), small radii
    and one soft drop shadow. No backdrop blur anywhere. Light has no Figma frame: the same stroke over a lighter shadow keeps the
    surface separated from #f2f2f2 pages without looking heavy. Menus are r4 (row/filter menus 878:6044), popovers and dialogs r8
    (616:1685); tokens in tokens/color.css and tokens/shape.css. */
@@ -34,8 +35,9 @@
     [data-slot='context-menu-sub-content'],
     [data-slot='select-content']
   ) {
-  /* Menus draw no stroke (design review 2026-11-17): the solid floating fill and the drop shadow raise
-     them. Popovers, dialogs and toasts hold content and keep their hairline. */
+  /* Menus draw no stroke on light (design review 2026-11-17): the solid floating fill and the drop
+     shadow raise them. The dark rule below restores the model picker's rim (HADESK-592). Popovers,
+     dialogs and toasts hold content and keep their hairline. */
   border-width: 0;
   border-radius: var(--portal-radius-card);
   padding: 4px;
@@ -75,6 +77,28 @@
 
 :root[data-shell='portal'] :is([data-slot='popover-content'], .hermes-floating-surface) {
   border-radius: var(--portal-radius-floating);
+}
+
+/* HADESK-592: on dark the shared menu fill (#0D0D1E) sat on the conversation stage (#0E0E23) with
+   no stroke, so the chat's menus — "Open in this panel", the View dropdown, the side panel's ⋮ and
+   a conversation tab's right-click menu with its submenus — lost their edges over the transcript
+   and the panels. Dark floats them on the model picker's raised fill with its 1px perimeter stroke
+   and drop shadow (the HADESK-532 picker surface below); light keeps the borderless white surface
+   it already had, and classic never matches the gate. */
+:root[data-shell='portal'].dark
+  :is(
+    [data-slot='dropdown-menu-content'],
+    [data-slot='dropdown-menu-sub-content'],
+    [data-slot='context-menu-content'],
+    [data-slot='context-menu-sub-content'],
+    [data-slot='select-content'],
+    [data-slot='popover-content']:not([data-variant='accent'])
+  ) {
+  --popover-surface: var(--portal-surface-floating);
+  border: 1px solid var(--portal-stroke-floating-menu);
+  background-color: var(--portal-surface-floating);
+  box-shadow: var(--portal-shadow-floating);
+  backdrop-filter: none;
 }
 
 /* ── Menu rows (Radix items take real focus; cmdk rows mark data-selected) ── */
@@ -265,6 +289,39 @@
   box-shadow: none;
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* ── Self-drawn window controls over right sheets (Windows/Linux/WSLg) ──────────────────────
+   The - □ × cluster paints above the sheet portal (app/shell/window-controls.tsx, z-index
+   --z-window-controls), so a right sheet keeps its FULL height behind it. Only its content starts
+   below the cluster (34px compact/classic; 6px + 48px = 54px in portal desktop), and its own ×
+   drops to that bottom edge + the 14px top-3.5 inset it already uses, so the two never collide.
+   The side attribute, not data-slot, identifies the sheet: callers replace data-slot with
+   connection-sheet / platform-sheet / catalog-sheet / sidebar. Custom flow headers keep their own
+   close button, so only a direct child × is offset; nested header buttons stay in their header. */
+:root[data-shell='portal'][data-window-controls-end]
+  [data-sheet-side='right']:not(.agent-sheet) {
+  padding-block-start: 2.125rem;
+}
+
+:root[data-shell='portal'][data-window-controls-end]
+  [data-sheet-side='right']:not(.agent-sheet)
+  > :is(.sheet-close-button, [data-slot='sheet-close']) {
+  top: calc(2.125rem + 0.875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: the cluster spans the card's 6px inset + 48px chat bar (54px). */
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-sheet-side='right']:not(.agent-sheet) {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+  }
+
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-sheet-side='right']:not(.agent-sheet)
+    > :is(.sheet-close-button, [data-slot='sheet-close']) {
+    top: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.875rem);
+  }
 }
 
 :root[data-shell='portal']:not(.dark) [data-slot='dialog-overlay'] {

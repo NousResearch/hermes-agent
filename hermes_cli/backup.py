@@ -643,6 +643,16 @@ def _import_member_rel(member: str, prefix: str) -> tuple[str, bool]:
     return rel, _import_skipped(rel)
 
 
+def _archived_record_name(member: str, prefix: str) -> str | None:  # the profile it records as deleted or renamed
+    return archived_tombstone_name(archive_parts_or_empty(member.removeprefix(prefix)))
+
+
+def _records_of_live_profiles(members: list[str], prefix: str, hermes_root: Path) -> set[str]:
+    """Names live here whose record the backup carries: those records are neither checked nor restored."""
+    records = {name for m in members if (name := _archived_record_name(m, prefix))}
+    return {name for name in records if named_profile_is_live(hermes_root / "profiles" / name)}
+
+
 def run_import(args) -> Optional[int]:
     """Restore a Hermes backup; return 1 on damaged archives or incomplete restores."""
     require_file_tooling("`hermes import`")
@@ -694,10 +704,11 @@ def run_import(args) -> Optional[int]:
                 print("Aborted.")
                 return
 
-        # Refuse damaged archives before writing any user files. Runtime and PM-local
-        # members skipped below cannot block restoration of the portable data.
+        # Refuse damaged archives before writing any user files; members the restore skips cannot block it.
         print("\nChecking archive integrity ...")
-        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]])
+        live_records = _records_of_live_profiles(members, prefix, hermes_root)
+        corrupt = _find_corrupt_members(zf, [m for m in members if not _import_member_rel(m, prefix)[1]
+                                             and _archived_record_name(m, prefix) not in live_records])
         if corrupt:
             _print_capped(f"Error: backup archive is damaged ({len(corrupt)} member(s) fail to "
                           f"decompress or fail their CRC); nothing was restored:", corrupt, "  ")
@@ -877,10 +888,7 @@ def _import_members_exclusive(
     # Resolved once: every member is published via a temp file, and mkstemp
     # would otherwise create newly restored files as 0600.
     new_file_mode = _default_new_file_mode()
-    # Profiles live here before the restore: the source's rename or delete record never retires one.
-    records = {name for m in members if ".deleted" in m
-               if (name := archived_tombstone_name(archive_parts_or_empty(m.removeprefix(prefix))))}
-    live_here = {name for name in records if named_profile_is_live(hermes_root / "profiles" / name)}
+    live_here = _records_of_live_profiles(members, prefix, hermes_root)  # read before any member lands
 
     for member in members:
         # External memory-provider state captured under the reserved

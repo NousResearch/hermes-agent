@@ -159,7 +159,9 @@ def _stage_stable_release(
 def test_cache_control_marks_stable_dmg_alias_and_page_no_store():
     assert r2.cache_control_for(STABLE_DMG_KEY) == "no-store"
     assert r2.cache_control_for(STABLE_PAGE_KEY) == "no-store"
-    assert r2.cache_control_for("releases/tag/rc.3-v0.22.0/HermesBundled-0.22.0-mac-arm64.dmg") is None
+    assert r2.cache_control_for("releases/tag/rc.3-v0.22.0/HermesBundled-0.22.0-mac-arm64.dmg") == (
+        "public, max-age=31536000, immutable"
+    )
 
 
 def test_stable_promotion_publishes_unversioned_dmg_and_downloads_page(

@@ -814,28 +814,37 @@ _MUTABLE_WIN_ALIAS_KEYS = frozenset({
     for channel in ("stable", "canary")
     for arch in ("x64", "arm64")
 })
+_MUTABLE_WIN_ALIAS_KEYS_LOWER = frozenset(key.lower() for key in _MUTABLE_WIN_ALIAS_KEYS)
+_IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 
 
 def cache_control_for(key: str) -> str | None:
-    """APT indexes are mutable; by-hash indexes and versioned packages are not."""
+    """Immutable release archives and mirrors cache for a year; mutable pointers stay no-store."""
+    lower = key.lower()
     if key.startswith("ci-cache/"):
         return "private, no-store"
     if key.startswith("releases/channels/"):
         return "no-store"
-    if key.startswith(("releases/channel-builds/", "releases/channel-identities/")):
-        return "public, max-age=31536000, immutable"
+    if key.startswith(("releases/channel-builds/", "releases/channel-identities/", "upstream/sha256/")):
+        return _IMMUTABLE_CACHE_CONTROL
     if (
-        key.endswith((".appinstaller", ".html"))
-        or key.startswith("releases/stable/")
-        or key in _MUTABLE_WIN_ALIAS_KEYS
-        or (key.startswith("releases/darwin/") and key.endswith(("-mac.yml", ".dmg")))
-        or (key.startswith("releases/linux/") and key.endswith(("-linux.yml", "-linux-arm64.yml")))
+        lower.endswith((".appinstaller", ".html"))
+        or key.startswith(("releases/stable/", "releases/canary/"))
+        or lower in _MUTABLE_WIN_ALIAS_KEYS_LOWER
+        or (key.startswith("releases/darwin/") and lower.endswith(("-mac.yml", ".dmg")))
+        or (key.startswith("releases/linux/") and lower.endswith(("-linux.yml", "-linux-arm64.yml")))
     ):
         return "no-store"
+    # Not releases/commit/<sha>/: tagless commit builds are keyed by SHA alone, so a rebuild after the
+    # 90-day prune re-stages different bytes at the same key.
+    if key.startswith("releases/tag/"):
+        return _IMMUTABLE_CACHE_CONTROL
+    if key.startswith("releases/win32/") and lower.endswith((".msixbundle", ".msix")):
+        return _IMMUTABLE_CACHE_CONTROL
     if not key.startswith("releases/termux/"):
         return None
     return (
-        "public, max-age=31536000, immutable"
+        _IMMUTABLE_CACHE_CONTROL
         if "/by-hash/" in key or "/pool/" in key
         else "no-store"
     )

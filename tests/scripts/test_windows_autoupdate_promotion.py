@@ -583,8 +583,12 @@ def test_r2_cache_control_and_pruner_protect_windows_msixbundle_aliases(request)
 
     for alias_key in (STABLE_X64_ALIAS, STABLE_ARM64_ALIAS, CANARY_X64_ALIAS, CANARY_ARM64_ALIAS):
         assert r2.cache_control_for(alias_key) == "no-store"
-    assert r2.cache_control_for("releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle") is None
-    assert r2.cache_control_for("releases/tag/rc.1-v1.2.3/HermesBundled-1.2.3-win-x64.msixbundle") is None
+    assert r2.cache_control_for("releases/win32/canary/HermesBundled-26.1201.2.4413-win.msixbundle") == (
+        "public, max-age=31536000, immutable"
+    )
+    assert r2.cache_control_for("releases/tag/rc.1-v1.2.3/HermesBundled-1.2.3-win-x64.msixbundle") == (
+        "public, max-age=31536000, immutable"
+    )
 
     # Direct stale_feed_bundle_keys check: canary aliases stay even though canary.appinstaller
     # references only the versioned universal bundle, while an old unreferenced versioned bundle is doomed.

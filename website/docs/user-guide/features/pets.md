@@ -17,8 +17,8 @@ the agent's behavior** — the sprite is a display concern only. The feature is
 
 ## How it works
 
-- Pets are installed into your profile's `pets/` directory
-  (`<HERMES_HOME>/pets/<slug>/`), so each [profile](../profiles.md) keeps its
+- Pets are installed into your agent's `pets/` directory
+  (`<HERMES_HOME>/pets/<slug>/`), so each [agent](../profiles.md) keeps its
   own set.
 - Selecting a pet writes `display.pet.slug` and `display.pet.enabled` to
   `config.yaml` — nothing is stored as a secret or env var.
@@ -103,11 +103,11 @@ Inside the CLI and TUI you can manage the pet without leaving the session:
 In the TUI, `/pet list` opens an interactive picker overlay; in the desktop app
 it opens the Cmd+K pet palette.
 
-## Generating a pet (`/hatch`)
+## Generating a pet (`/pet hatch`)
 
 Beyond installing pre-made pets from the gallery, Hermes can **generate a brand-new pet** from a text description — its own AI sprite-generation pipeline.
 
-- CLI/TUI: `/hatch <description>` (alias `/generate-pet`), or `hermes pets` → the generate flow.
+- CLI/TUI: `/pet hatch <description>`, or `hermes pets` → the generate flow.
 - Desktop app: the Pokédex-style **generate** UI — an animated egg, hatch FX, and a draft picker.
 
 How generation works (a two-step, cost-bounded flow):
@@ -227,7 +227,7 @@ Common gotchas:
 - A pet only shows once one is **installed AND selected** (`enabled: true`).
 - Inside a pipe/redirect (no TTY), terminal rendering is disabled by design.
 - The petdex npm CLI installs to `~/.codex/pets`; Hermes uses its own
-  profile-scoped `<HERMES_HOME>/pets/` instead — install through `hermes pets`.
+  agent-scoped `<HERMES_HOME>/pets/` instead — install through `hermes pets`.
 
 ## See also
 

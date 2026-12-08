@@ -1,4 +1,7 @@
-import type { ConnectionRequestPayload, ToolLabel } from '@hermes/shared'
+import type { ConnectionRequestPayload, FreeTierChallengePayload, ToolLabel } from '@hermes/shared'
+
+import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
+import type { ApprovalKindFields } from '@/types/hermes-approval'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
 
@@ -48,6 +51,19 @@ export interface AudioTtsLeaseResponse {
   error?: string
 }
 
+/** `POST /api/audio/stt-lease` — local STT pre-load driven by voice-input sessions. */
+export interface AudioSttLeaseResponse {
+  ok: boolean
+  lease: string
+  active: boolean
+  /** Warm-up outcome: `loaded` | `cached` | `noop` | `error`. Release carries no action. */
+  action?: string
+  /** Whether the configured engine was actually warmed (`noop` for cloud providers carries false). */
+  warmed?: boolean
+  provider?: string
+  error?: string
+}
+
 export interface ElevenLabsVoice {
   label: string
   name: string
@@ -60,9 +76,11 @@ export interface ElevenLabsVoicesResponse {
 }
 
 export interface OAuthProviderStatus {
+  account_email?: null | string
   /** Nous only: the tier name the token resolves to, when the backend knows
    *  one. Null for a free-tier identity and for older backends. */
   account_tier?: null | string
+  email?: null | string
   error?: string
   expires_at?: null | string
   /** Nous only: true when the stored token belongs to a free-tier identity
@@ -70,6 +88,11 @@ export interface OAuthProviderStatus {
    *  token exists — so this is the only way to tell the two apart. */
   free_tier?: boolean
   has_refresh_token?: boolean
+  /** A named profile reads this login from the default profile through its
+   *  root fallback. The default profile owns it: disconnecting here would sign
+   *  every profile out, so the account card offers a per-profile sign-in
+   *  instead of a remove action. */
+  inherited?: boolean
   last_refresh?: null | string
   logged_in: boolean
   source?: null | string
@@ -77,8 +100,20 @@ export interface OAuthProviderStatus {
   token_preview?: null | string
 }
 
+/** External link a provider plugin declares for its account card. */
+export interface OAuthProviderLink {
+  label: string
+  url: string
+}
+
 export interface OAuthProvider {
   cli_command: string
+  /** "I've signed in": `provider` sets this card's provider; `saved_model` keeps what `cli_command` saved. */
+  completion?: 'provider' | 'saved_model'
+  connections_label?: string
+  connections_url?: string
+  disconnect_confirm?: string
+  disconnect_label?: string
   /** Shell command that clears an external provider's credentials, run in the
    *  embedded terminal. Null when Hermes doesn't know how to remove it. */
   disconnect_command?: null | string
@@ -87,8 +122,16 @@ export interface OAuthProvider {
   docs_url: string
   flow: 'device_code' | 'external' | 'pkce'
   id: string
+  links?: OAuthProviderLink[]
   name: string
+  plan_notice?: string
+  sign_in_label?: string
+  sign_out_confirm?: string
+  sign_out_label?: string
+  /** True when the provider separates a local sign-out from a remote disconnect. */
+  split_sign_out?: boolean
   status: OAuthProviderStatus
+  subtitle?: string
 }
 
 export interface OAuthProvidersResponse {
@@ -100,6 +143,7 @@ export type OAuthStartResponse =
       auth_url: string
       expires_in: number
       flow: 'pkce'
+      poll_interval?: number
       session_id: string
     }
   | {
@@ -112,9 +156,10 @@ export type OAuthStartResponse =
     }
 
 export interface OAuthSubmitResponse {
+  account_email?: null | string
   message?: string
   ok: boolean
-  status: 'approved' | 'error'
+  status: 'approved' | 'cancelled' | 'error'
 }
 
 export interface OAuthPollResponse {
@@ -123,22 +168,38 @@ export interface OAuthPollResponse {
   account_email?: null | string
   error_message?: null | string
   expires_at?: null | number
+  /** Approved Nous sign-ins only: the free tier's handoff the sign-in ran
+   *  (what moved, what to reconnect). Null when it replaced no free tier. */
+  handoff_status?: AppHandoffStatus | null
   /** Approved sign-ins only: the default model the backend settled on. Null
    *  when the config already pointed at the user's own model and was left
    *  alone. */
   model?: null | string
-  /** Why a non-approved terminal status ended that way: `user_declined`
-   *  (status `denied`), or `superseded` / `account_retired` /
-   *  `account_not_anonymous` / `account_busy` / `timeout` (status `error`).
-   *  `error_message` carries the matching user-facing text. */
+  /** Why a non-approved terminal status ended that way: `timeout`, or one of
+   *  the account service's `anon_*` verdicts (status `error`). `error_message`
+   *  carries the matching user-facing text. */
   reason?: null | string
-  /** Failed sign-ins over a free-tier identity: the seconds the account service
-   *  asked the client to wait before trying again (0 or absent when none). */
+  /** Failed Nous sign-ins: the seconds the account service asked the client
+   *  to wait before trying again (0 or absent when none). */
   retry_after?: null | number
-  /** Failed sign-ins over a free-tier identity: whether a later attempt can succeed. */
+  /** Failed Nous sign-ins: whether a later attempt can succeed. */
   retryable?: boolean | null
   session_id: string
   status: 'approved' | 'denied' | 'error' | 'expired' | 'pending'
+}
+
+/** The free tier's apps moving to the account that replaced it
+ *  (`hermes_cli/guest_handoff.py`, `wire_status`). `lines` is the backend's
+ *  own copy for this state, the same lines the terminal prints. */
+export interface AppHandoffStatus {
+  account_email?: null | string
+  connectors_kind?: null | string
+  dropped_toolkits?: string[]
+  lines: string[]
+  moved_toolkits?: string[]
+  probably_moved?: boolean
+  state: 'claimed' | 'failed' | 'gone' | 'idle' | 'pending' | 'retrying'
+  updated_at?: null | string
 }
 
 /** Result of the `free_tier.status` RPC. Pull-only: it reads local auth state
@@ -147,7 +208,7 @@ export interface OAuthPollResponse {
 export interface FreeTierStatus {
   /** An identity exists AND the free tier is on: connectors ride on it, and so
    *  does inference when nothing else carries it. Whether inference actually
-   *  runs on it is the ROUTE's answer (`setup.runtime_check.free_tier`). */
+   *  runs on it is the ROUTE's answer (`setup.runtime_check.free_tier_route`). */
   available: boolean
   enabled: boolean
   has_guest: boolean
@@ -164,6 +225,12 @@ export interface FreeTierStatus {
   error_code?: string
   retryable?: boolean
   retry_after?: number
+  /** Present while the backend is waiting on a browser challenge. */
+  challenge?: FreeTierChallengePayload | null
+  /** Seconds until the one-time first-task sign-in offer is due (0 = now); null when none is owed. */
+  nudge_due_in?: number | null
+  /** The same for the connector offer: no trial, and apps connected on the free tier. */
+  connector_nudge_due_in?: number | null
 }
 
 export interface MemoryProviderOAuthStatus {
@@ -189,8 +256,23 @@ export interface EnvVarInfo {
   // desktop-only env-var prefix guesses. Empty for non-provider env vars.
   provider?: string
   provider_label?: string
+  // A credential env var can be shared by multiple built-in routes. The
+  // singular fields above remain for compatibility; this list lets the Keys
+  // tab render every provider card without duplicating credential storage.
+  provider_profiles?: EnvProviderProfile[]
+  // Frontend-only hint copied from a provider profile while grouping a shared
+  // credential. It keeps the provider's first credential ahead of aliases.
+  provider_primary?: boolean
   redacted_value: null | string
   tools: string[]
+  url: null | string
+}
+
+export interface EnvProviderProfile {
+  description: string
+  primary: boolean
+  provider: string
+  provider_label: string
   url: null | string
 }
 
@@ -291,6 +373,8 @@ export interface CustomEndpointValidationResponse {
 export interface MessagingEnvVarInfo {
   advanced: boolean
   description: string
+  /** Comma-separated allowlist rendered one entry per ID (absent on older backends). */
+  is_list?: boolean
   is_password: boolean
   is_set: boolean
   key: string
@@ -298,6 +382,8 @@ export interface MessagingEnvVarInfo {
   redacted_value: null | string
   required: boolean
   url: null | string
+  /** Plain saved value, sent only for allowlists (they are IDs, not secrets). */
+  value?: null | string
 }
 
 export interface MessagingHomeChannel {
@@ -322,11 +408,72 @@ export interface MessagingPlatformInfo {
    *  the client (or vendor console) must call. Null for standalone and default-profile platforms. */
   ingress_url?: null | string
   name: string
+  /** Team Gateway's shared bot carries this platform: setup links a chat account to it. */
+  relay_fronted?: boolean
+  /** The relay owns this platform outright, so a direct bot is switched off at every start. */
+  relay_exclusive?: boolean
+  /** Team Gateway switches this platform's direct connection off at every gateway start. */
+  disabled_by_relay?: boolean
   state?: null | string
   updated_at?: null | string
 }
 
+export interface RelayLinkedAccount {
+  displayName?: string
+  handle?: string
+  platformUserId: string
+}
+
+export interface RelayLinksResponse {
+  /** "portal" when the Nous Portal access setting governs this agent: links are made there. */
+  managed_by?: 'connector' | 'portal'
+  portal_url?: string
+  platforms: { accounts: RelayLinkedAccount[]; bot_url: null | string; platform: string }[]
+}
+
+export interface RelayLinkCode {
+  bot_url: null | string
+  code: string
+  /** The exact message to send the shared bot. */
+  command: string
+  expires_at: null | string
+  platform: string
+}
+
+export interface RelayLinkCodeState {
+  reason?: null | string
+  /** pending = not redeemed yet; inactive = used or expired; refused = see reason. */
+  state: 'inactive' | 'pending' | 'refused'
+}
+
+/** A catalog messaging platform the profile has not installed (`available` on the platforms list):
+ *  picking it installs and enables the plugin, then its own card takes over. */
+export interface MessagingCatalogPlatform {
+  badge: 'official' | 'verified'
+  /** '' when a pick can install it; else a reason code (`lazy_installs_off`). */
+  blocked: string
+  blocked_reason: string
+  disclosure: string
+  /** The one command that installs it into this profile from a terminal. */
+  install_command: string
+  name: string
+  summary: string
+  title: string
+}
+
+export interface MessagingCatalogInstallResponse {
+  error?: string
+  install_command?: string
+  ok: boolean
+  /** Platform ids the installed plugin registered (its card to open). */
+  platforms?: string[]
+  plugin_name?: string
+  warnings?: string[]
+}
+
 export interface MessagingPlatformsResponse {
+  /** Absent on backends that predate catalog installs from this page. */
+  available?: MessagingCatalogPlatform[]
   platforms: MessagingPlatformInfo[]
 }
 
@@ -386,58 +533,6 @@ export interface TelegramOnboardingApplyResponse {
   restart_started?: boolean
 }
 
-// -- Webhooks (subscription CRUD) --------------------------------------------
-// Incoming HTTP event routes served by the webhook gateway platform. Backed by
-// the same JSON store the CLI/dashboard use; per-route HMAC secrets are
-// redacted on read and surfaced exactly once on create.
-
-export interface WebhookRoute {
-  created_at: null | string
-  deliver: string
-  deliver_only: boolean
-  description: string
-  enabled: boolean
-  events: string[]
-  name: string
-  prompt: string
-  secret_set: boolean
-  skills: string[]
-  url: string
-}
-
-export interface WebhooksResponse {
-  base_url: string
-  enabled: boolean
-  subscriptions: WebhookRoute[]
-}
-
-export interface WebhookCreatePayload {
-  deliver?: string
-  deliver_chat_id?: string
-  deliver_only?: boolean
-  description?: string
-  events?: string[]
-  name: string
-  prompt?: string
-  skills?: string[]
-}
-
-// Create echoes the route summary plus the one-time secret.
-export interface WebhookCreateResponse extends WebhookRoute {
-  secret: string
-}
-
-export interface WebhookEnableResponse {
-  enabled: true
-  needs_restart: boolean
-  ok: boolean
-  platform: 'webhook'
-  restart_action?: string
-  restart_error?: string
-  restart_pid?: null | number
-  restart_started?: boolean
-}
-
 export interface HermesConfig {
   agent?: {
     reasoning_effort?: string
@@ -446,10 +541,14 @@ export interface HermesConfig {
   }
   display?: {
     show_reasoning?: boolean | string
+    /** Per-platform overrides; a local session's `/reasoning show|hide` saves `platforms.cli`. */
+    platforms?: Record<string, { show_reasoning?: boolean | string } | undefined>
     personality?: string
     skin?: string
     interim_assistant_messages?: boolean
+    busy_input_mode?: string
     timestamps?: boolean
+    tool_progress?: boolean | string
   }
   desktop?: {
     font_family?: string
@@ -469,6 +568,9 @@ export interface HermesConfig {
     auto_tts?: boolean
     stop_phrases?: unknown
     thinking_sound?: unknown
+    barge_in?: unknown
+    barge_in_threshold_multiplier?: unknown
+    silence_duration?: unknown
   }
 }
 
@@ -496,15 +598,29 @@ export interface PaginatedSessions {
   /** Per-profile read failures from the cross-profile aggregator (e.g. a locked
    *  or corrupt state.db). Present only on `/api/profiles/sessions`. */
   errors?: Array<{ profile: string; error: string }>
+  /** `{profile: 'corrupt'}` for each listed profile whose state.db is structurally damaged. */
+  storage?: Record<string, 'corrupt'>
+  /** The lower-cased search `/api/profiles/sessions` matched these rows against; absent when the
+   *  request had none or the server predates server-side search. */
+  search?: string
+  /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
+   *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
+  uncovered_connections?: string[]
 }
 
 export interface SessionCreateResponse {
   info?: SessionRuntimeInfo
   message_count?: number
   messages?: SessionMessage[]
+  messages_omitted?: boolean
   session_id: string
   stored_session_id?: string
 }
+
+export type ProjectMembershipEdit =
+  | { state: 'assigned'; project_id: string }
+  | { state: 'detached' }
+  | { state: 'auto' }
 
 export interface SessionInfo {
   archived?: boolean
@@ -519,6 +635,10 @@ export interface SessionInfo {
    *  groups by this instead of probing git in the GUI. Null for non-git
    *  workspaces and not-yet-backfilled rows. */
   git_repo_root?: null | string
+  /** Explicit tri-state project membership (`sessions.project_id`):
+   *  `null` = folder-infer, `""` = explicitly detached (loose / Home),
+   *  non-empty string = explicit project id, `undefined` = older backend predating the column. */
+  project_id?: null | string
   ended_at: null | number
   id: string
   /** Original root id of a compression chain, when this entry is a projected
@@ -529,6 +649,13 @@ export interface SessionInfo {
    *  entry is a projected continuation tip. Intermediates matter: a persisted
    *  tile or route can hold a middle segment's id from when IT was the tip. */
   _lineage_ids?: null | string[]
+  /** Provenance of this row when it is a projected continuation tip:
+   *  `'compression'` means the conversation was rotated by automatic context
+   *  compression and this row continues a sealed earlier segment — it is NOT a
+   *  fresh conversation and NOT a user branch (#121148). Surfaced so the
+   *  sidebar can label the lineage; undefined against older backends and for
+   *  plain rows and branches. */
+  continuation_kind?: 'compression'
   input_tokens: number
   /** Spend for the session, straight off the `sessions` row. `actual` is set
    *  when the provider reported a price; `estimated` is our own pricing-table
@@ -537,12 +664,39 @@ export interface SessionInfo {
   actual_cost_usd?: null | number
   estimated_cost_usd?: null | number
   is_active: boolean
+  /** Cron run rows only (`source === 'cron'`): the scheduler still OWNS this
+   *  never-closed run — its in-flight execution is held by a live process.
+   *  Unlike {@link is_active} (a 300s activity window) it stays true through a
+   *  long tool call and is false for a zombie whose process died (#88443).
+   *  Undefined against older backends and for non-cron rows. */
+  scheduler_owned?: boolean
+  /** Cron run rows only: the scheduler execution this run session belongs to. */
+  cron_execution_id?: null | string
   last_active: number
   message_count: number
   model: null | string
   output_tokens: number
-  /** Parent conversation when this row is a /branch fork. */
+  /** Parent conversation id. Written for genuine /branch forks *and* for
+   *  /new / idle / daily resets (durable lineage). Nesting uses
+   *  {@link _branched_from} vs {@link _reset_from}, not this field alone. */
   parent_session_id?: null | string
+  /** Predecessor of a /new or idle/daily reset. Not a fork — the sidebar
+   *  renders these as siblings of the previous topic. */
+  _reset_from?: null | string
+  /** Parent of a genuine /branch fork. The sidebar nests only these. */
+  _branched_from?: null | string
+  /** Durable SQLite message row id of the last inherited message copied when this branch
+   *  was created (0 when forked from an empty parent). Authoritative fork boundary across reloads. */
+  fork_after_row_id?: null | number
+  /** Number of inherited parent messages copied when this branch was created
+   *  (stamped for desktop-created branches; optional on older backends). */
+  fork_message_count?: null | number
+  /** First new user message sent on a branch after forking. */
+  first_branch_message?: null | string
+  /** True for an internal delegate_task child. Exact-id endpoints return these
+   *  rows for direct watch/resume, but ordinary session lists must not surface
+   *  them. Undefined against backends predating the projection. */
+  is_internal_child?: boolean
   /** Durable server-side pin flag (`sessions.pinned`). The list endpoints
    *  back-fill pinned conversations past their LIMIT, so a pinned row is
    *  always present in a page — which makes this authoritative for the
@@ -558,7 +712,7 @@ export interface SessionInfo {
    *  as visible. */
   hidden?: boolean
   /** Derived read state (backend watermark: `last_read_at` vs `last_active`,
-   *  see `SessionDB.session_unread`). True when the conversation was
+   *  see `session_unread` in persistence/sqlite/conversation/_store/sessions.py). True when the conversation was
    *  explicitly marked unread or a response arrived after it was last read.
    *  Undefined against a backend predating the flag; treat as read. */
   unread?: boolean
@@ -566,6 +720,8 @@ export interface SessionInfo {
   source: null | string
   started_at: number
   title: null | string
+  /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
+  title_source?: 'derived' | 'llm' | 'user' | null
   tool_call_count: number
   /** Origin platform when this session was handed off from a messaging
    *  platform (e.g. a Telegram thread continued in the desktop app). The live
@@ -586,6 +742,10 @@ export interface SessionInfo {
    *  rows served by the primary/local backend. Opens must route through the
    *  connection-scoped gateway (`ensureGatewayAgent`) when present. */
   connection_id?: string
+  /** Client-only marker for a new chat that has not had its first prompt sent.
+   *  The sidebar paints it as the muted provisional row under its agent; it is
+   *  never part of session history and disappears with its unsent tab. */
+  provisional?: boolean
 }
 
 export type TimelineDisplayMetadata =
@@ -600,6 +760,8 @@ export type TimelineDisplayMetadata =
     }
   | { display_text: string }
   | { reactions: MessageReaction[] }
+  | { tool_result_metadata: ToolResultMetadata }
+  | { error?: string; error_surface?: unknown }
 
 /** One emoji reaction on a message. One per author, iOS-Tapback style. */
 export interface MessageReaction {
@@ -623,8 +785,19 @@ export interface SessionMessage {
    *  user-visible reply when `content` persisted empty (#68321). */
   codex_message_items?: unknown
   content: unknown
+  /** True when the backend sent a bounded preview of this tool result (`tool_preview_chars`);
+   *  fetch `GET /api/sessions/{id}/messages/{rowId}` on demand for the full body. */
+  content_truncated?: boolean
+  /** Full UTF-8 byte length of the stored content before preview truncation. */
+  content_bytes?: number
+  /** Full character length of the stored content before preview truncation. */
+  content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
+  /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
+  display_commentary?: string[]
+  /** Display-only reasoning after removing exact public commentary; stored reasoning remains unmodified. */
+  display_reasoning?: string
   context?: unknown
   name?: string
   reasoning?: null | string
@@ -633,6 +806,10 @@ export interface SessionMessage {
   display_kind?:
     | 'async_delegation_complete'
     | 'auto_continue'
+    // A safety-refused turn the backend dropped from the model's context but
+    // retained for display (agent/turn_failure_copy.py CONTENT_REFUSED_DISPLAY_KIND).
+    | 'content_refused'
+    | 'failed_turn'
     | 'hidden'
     | 'model_switch'
     | 'personality_switch'
@@ -663,15 +840,27 @@ export interface SessionMessage {
   tool_name?: string
 }
 
+export interface SessionMessageResponse {
+  message: SessionMessage
+  profile?: string
+  session_id: string
+}
+
 export interface SessionMessagesResponse {
   /** Profile the page was read from (the serving process's own when the
    *  request named none). Absent on backends that predate the field. */
   profile?: string
   messages: SessionMessage[]
   pagination?: {
+    has_more?: boolean
     limit: number
+    next_cursor?: null | string
     offset: number
-    order: 'latest' | 'oldest'
+    /** Order the backend actually applied, echoed back from the request.
+     *  Absent on backends that predate the `order` param: they answered from
+     *  the OLDEST row while still returning this object, so a page may only be
+     *  read as a tail when this is `'latest'` (see `pageHonorsLatestOrder`). */
+    order?: 'latest' | 'oldest'
     returned: number
   }
   session_id: string
@@ -720,7 +909,7 @@ export interface SessionResumeResult {
   // The oldest gateway approval still waiting for a response. This is returned
   // on resume so a reconnect can restore a prompt whose original event was
   // emitted while the client transport was detached.
-  pending_approval?: {
+  pending_approval?: ApprovalKindFields & {
     allow_permanent?: boolean
     choices?: string[]
     command?: string
@@ -739,6 +928,10 @@ export interface SessionResumeResult {
   message_count: number
   messages: SessionMessage[]
   messages_omitted?: boolean
+  /** Canonical snapshot only: every admission the owner has not finished (queued, started, or `unknown` after a
+   *  crash). `info.pending_submissions` is derived from it, and a forwarding owner's `session.info` sends a partial
+   *  list under that name. */
+  pending?: unknown
   resumed: string
   running?: boolean
   session_id: string
@@ -756,17 +949,26 @@ export interface SessionResumeResult {
 }
 
 export interface SessionRuntimeInfo {
+  stored_session_id?: string
+  pending_submissions?: unknown
+  /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
+  queue_held?: boolean
+  /** Canonical snapshot only: the session replay epoch and event sequence its pending set reflects. */
+  replay_epoch?: string
+  last_sequence?: number
   approval_mode?: 'manual' | 'off' | 'smart'
   branch?: string
   config_warning?: string
   credential_warning?: string
   cwd?: string
   desktop_contract?: number
+  desktop_protocol?: string
   fast?: boolean
   install_warning?: string
   model?: string
   personality?: string
   provider?: string
+  revision?: number
   reasoning_effort?: string
   /** What the route actually sends for `reasoning_effort` (empty when unset; equal when verbatim). */
   reasoning_effort_wire?: string
@@ -784,7 +986,11 @@ export interface UsageStats {
   avg_tps?: number
   /** Session prompt-cache hit rate, 0–100. Omitted (not 0) when the provider reports no cache reads. */
   cache_hit_pct?: number
+  /** When the prompt cache goes cold, epoch seconds (a past value: cold now); absent while unknown. */
+  cache_warm_until?: number
   calls: number
+  /** Successful context compressions in the current live agent runtime. */
+  compressions?: number
   context_max?: number
   context_percent?: number
   context_estimated?: boolean
@@ -793,6 +999,8 @@ export interface UsageStats {
   cost_usd?: number
   input: number
   output: number
+  /** Window plans only (tui_gateway `_get_usage`): today's allowance (else the binding one), for the status bar. */
+  plan_gauge?: { id: string; label: string; resets_at_ms?: null | number; used_bp: number }
   total: number
 }
 
@@ -827,6 +1035,9 @@ export interface StarmapMemoryCard {
   timestamp?: null | number
   title: string
   body: string
+  /** Digest of the card's text, carried in its node id so an edit names this card and not
+   *  whatever now sits at its index. Absent on an imported or pre-fingerprint graph. */
+  fingerprint?: string
 }
 
 export interface StarmapGraph {
@@ -932,90 +1143,8 @@ export interface AnalyticsTotals {
   total_sessions: number
 }
 
-export interface CronJob {
-  deliver?: null | string
-  enabled: boolean
-  id: string
-  last_error?: null | string
-  last_run_at?: null | string
-  model?: null | string
-  name?: null | string
-  next_run_at?: null | string
-  no_agent?: boolean
-  prompt?: null | string
-  provider?: null | string
-  schedule?: CronJobSchedule
-  schedule_display?: null | string
-  script?: null | string
-  state?: null | string
-}
-
-export interface CronJobCreatePayload {
-  deliver?: string
-  model?: string
-  name?: string
-  prompt: string
-  provider?: string
-  schedule: string
-}
-
-export interface CronJobSchedule {
-  display?: string
-  expr?: string
-  kind?: string
-}
-
-export interface CronJobUpdates {
-  deliver?: string
-  enabled?: boolean
-  model?: null | string
-  name?: string
-  prompt?: string
-  provider?: null | string
-  schedule?: string
-}
-
-// A cron delivery target from GET /api/cron/delivery-targets — the single
-// source of truth (cron.scheduler.cron_delivery_targets) for where a cron job
-// can auto-deliver. Only 'local' plus configured gateway platforms appear; a
-// configured platform without a cron home channel comes back with
-// home_target_set=false so the UI can flag it.
-export interface CronDeliveryTarget {
-  home_env_var: null | string
-  home_target_set: boolean
-  id: string
-  name: string
-}
-
-// Automation Blueprints — parameterized cron templates with typed slots. The
-// backend (cron/blueprint_catalog.py) is the single source of truth; the
-// desktop renders each slot as a form field, then instantiates a real cron job
-// via the same create_job path as everything else. Shapes mirror the JSON from
-// GET /api/cron/blueprints (blueprint_catalog_entry).
-export interface AutomationBlueprintField {
-  name: string
-  type: 'enum' | 'text' | 'time' | 'weekdays'
-  label: string
-  default: null | string
-  options: string[]
-  optional: boolean
-  /** When false, options are suggestions — any value is accepted. */
-  strict?: boolean
-  help: string
-}
-
-export interface AutomationBlueprint {
-  key: string
-  title: string
-  description: string
-  category: string
-  tags: string[]
-  fields: AutomationBlueprintField[]
-  command: string
-  appUrl: string
-}
-
 export interface ProfileCreatePayload {
+  soul?: string
   clone_all?: boolean
   clone_from?: null | string
   clone_from_default?: boolean
@@ -1035,8 +1164,6 @@ export interface ProfileInfo {
   name: string
   path: string
   provider: null | string
-  /** Backend-assigned role from profile.yaml; `setup` marks the onboarding guide's profile. */
-  role?: 'setup' | null
   skill_count: number
 }
 
@@ -1109,8 +1236,11 @@ export interface SkillInfo {
   name: string
   /** Total observed activity (use + view + patch). Absent on older backends. */
   usage?: number
-  /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed. */
-  provenance?: 'agent' | 'bundled' | 'hub'
+  /** 'agent' = learned/local (editable), 'bundled' = ships with Hermes, 'hub' = installed,
+   * 'external' = mounted from skills.external_dirs (externally authored, still editable). */
+  provenance?: 'agent' | 'bundled' | 'external' | 'hub'
+  /** User lock: the AGENT may not change this skill (the user still can). Absent on older backends. */
+  locked?: boolean
 }
 
 /** One entry of the built-in optional-skills catalog (optional-skills/ in the
@@ -1169,6 +1299,9 @@ export interface ToolProvider {
   /** Web toolset only: capabilities this backend can serve. Search-only
    *  providers (ddgs, brave-free) report ['search']. */
   capabilities?: WebCapability[]
+  /** Set on the "Nous Subscription" rows (e.g. 'web'): served through the
+   *  Nous Tool Gateway rather than the user's own key. */
+  managed_nous_feature?: null | string
 }
 
 /** A web toolset capability — the runtime dispatches web_search and
@@ -1186,6 +1319,10 @@ export interface ToolsetConfig {
   active_search_backend?: string | null
   /** Web toolset only: backend the web_extract tool resolves to right now. */
   active_extract_backend?: string | null
+  /** Web toolset only: web_search / web_extract currently go through the Nous
+   *  Tool Gateway (billed to the subscription) instead of the user's own key. */
+  search_via_nous?: boolean
+  extract_via_nous?: boolean
 }
 
 /** Health status of a terminal execution backend row.
@@ -1278,6 +1415,8 @@ export interface ComputerUseStatus {
 }
 
 export interface SessionSearchResult {
+  /** Whether the matched session is archived. Older gateways may omit it. */
+  archived?: boolean
   /** Recency of the matched conversation, straight from the sessions row —
    *  present on hits backed by a rich row (the search endpoint fills it).
    *  Used to order unloaded hits honestly; falls back to session_started. */
@@ -1292,6 +1431,15 @@ export interface SessionSearchResult {
   session_started: number | null
   snippet: string
   source: string | null
+  /** Real session title from the sessions table; the backend enriches every
+   *  search hit with it (web_routers/sessions.py add_lineage_result), absent
+   *  for untitled sessions. The sidebar maps it onto the synthesized row so
+   *  search hits show the actual name, not the matched-message snippet. */
+  title?: string | null
+  /** Profile that served the hit. Search is profile-scoped, so this is the
+   *  owning profile — the one a synthesized row's actions must route to.
+   *  Older gateways omit it; callers fall back to the requested scope. */
+  profile?: string | null
 }
 
 export interface SessionSearchResponse {
@@ -1311,7 +1459,19 @@ export interface PlatformStatus {
 }
 
 export interface StatusResponse {
+  shared_profile_warning?: boolean
   active_sessions: number
+  /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
+   *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
+  config_file_tooling?: boolean
+  /** Config blocks whose entries PUT /api/config can remove (its `unset` field), e.g.
+   *  `personalities`. Absent on an older backend, which keeps a removed entry. */
+  config_unset?: string[]
+  /** Whether server-backed File Browser rename (`POST /api/fs/rename`) is supported for the
+   *  requested profile. Signed-in callers only; absent on an older backend. */
+  fs_rename?: boolean
+  /** True while an SSH profile's asynchronous `fs_rename` capability probe is still in flight. */
+  fs_rename_pending?: boolean
   config_path: string
   config_version: number
   env_path: string
@@ -1330,6 +1490,12 @@ export interface StatusResponse {
   gateway_updated_at: string | null
   hermes_home: string
   latest_config_version: number
+  /** Whether `browser.use_real_profile` can work on the machine running Hermes (a supported default
+   *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
+  real_browser_profile?: boolean
+  /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
+   *  launched and so has no profile to copy yet. Absent when it is true. */
+  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }
@@ -1390,8 +1556,8 @@ export interface LocalCatalogModel {
   native_context_label: string
   recommended: boolean
   /** Why the resolver picked this entry (recommended rows only):
-   *  best-quality-resident | speed-gated-quality | fastest-resident |
-   *  least-painful-spilled. Renders as the Recommended badge's tooltip. */
+   *  product-default | best-quality-resident | speed-gated-quality.
+   *  Renders as the Recommended badge's tooltip. */
   recommended_reason?: string | null
   downloaded: boolean
   downloaded_model_id?: string | null
@@ -1416,13 +1582,28 @@ export interface LocalRuntimeJob {
   kind: 'model-activate' | 'model-download' | 'quickstart' | 'runtime-install'
   target: string
   model_id: string | null
-  status: 'running' | 'done' | 'error'
+  status: 'done' | 'error' | 'paused' | 'running'
   phase: string
   detail: string
   total_bytes: number | null
   done_bytes: number
   percent?: number
+  /** Smoothed transfer rate (bytes/sec) and remaining seconds. Present only
+   * while a download is actually moving — absent when parked or settled, so a
+   * stale speed never reads as the live one. */
+  bytes_per_sec?: number | null
+  eta_seconds?: number | null
   error: string | null
+  /** Which file ranges of the source plan are fetched vs banked — present
+   * while a plan (multi-file or cached+fresh mix) is in flight. */
+  ranges?: Record<string, [number, number][]>
+  /** Control flags: false while the job is in a phase that cannot park
+   * (server start, default assignment, non-download quickstart legs). */
+  can_pause?: boolean
+  can_resume?: boolean
+  /** The backend has accepted a pause request; the status flips when the
+   * downloader actually parks. */
+  pause_requested?: boolean
 }
 
 export interface ActionResponse {
@@ -1431,6 +1612,33 @@ export interface ActionResponse {
   pid: number
   action_id?: string
   already_running?: boolean
+  forced?: boolean
+}
+
+export interface UpdateActiveWorkUnit {
+  kind: 'chat' | 'managed' | 'session' | 'cron' | 'delegation' | 'process' | string
+  session_key?: string | null
+  session_id?: string | null
+  profile?: string | null
+  title?: string | null
+  model?: string | null
+  current_tool?: string | null
+  elapsed_s?: number | null
+  waiting_for_user?: boolean
+  pid?: number | null
+  job_id?: string | null
+  work_id?: string | null
+}
+
+export interface UpdateActiveWorkResponse {
+  active_work: UpdateActiveWorkUnit[]
+  count: number
+}
+
+export interface CancelUpdateResponse {
+  ok: boolean
+  cancelled: boolean
+  pending_exit?: boolean
 }
 
 export interface UpdateReceiptSummary {
@@ -1441,6 +1649,11 @@ export interface UpdateReceiptSummary {
   post_sha: string | null
   post_version: string | null
   fleet_states: string[]
+  /** Post-commit steps a committed (successful) update still owes. */
+  followups?: Array<{ step: string; reason: string }>
+  user_action?: { step: string; reason: string } | null
+  /** Dashboard action that wrote the receipt; null for a CLI-run update. */
+  action_id?: string | null
 }
 
 export interface ActionStatusResponse {
@@ -1455,6 +1668,18 @@ export interface ActionStatusResponse {
    *  the authoritative outcome record, present even when the dashboard
    *  restarted itself mid-action and lost its in-memory registries. */
   receipt?: UpdateReceiptSummary
+  /** hermes-update only: true while waiting on in-flight work before pausing. */
+  waiting_for_idle?: boolean
+  /** hermes-update only: true before checkout/package mutation begins. */
+  can_cancel?: boolean
+  /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
+  cancelling?: boolean
+  /** hermes-update only: true when the finished run ended via cancellation (durable across polls/gate cleanup). */
+  cancelled?: boolean
+  /** hermes-update only: remaining seconds reported in the current wait window. */
+  wait_remaining_s?: number | null
+  /** hermes-update only: structured active work holding the pause. */
+  active_work?: UpdateActiveWorkUnit[]
 }
 
 export interface BackendUpdateCommit {
@@ -1472,6 +1697,18 @@ export interface BackendUpdateCheckResponse {
   current_version: string
   behind: number | null
   update_available: boolean
+  /** A stable release this build already contains: applying it moves back. */
+  rollback_to?: null | string
+  /** A stable release `hermes update` refuses: the backend stays on its build. */
+  held?: 'downgrade' | null
+  /** Resolved update channel (absent/null on main/branch tracks or older backends). */
+  channel?: null | string
+  branch?: null | string
+  /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
+  source_version?: null | string
+  /** True when the checkout is proven ahead of the channel's latest published release; null when
+   *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
+  ahead_of_release?: boolean | null
   can_apply: boolean
   update_command: string | null
   message: string | null
@@ -1480,10 +1717,21 @@ export interface BackendUpdateCheckResponse {
 
 export interface AuxiliaryTaskAssignment {
   base_url: string
+  /** Plugin tasks with `inherit_from` only: the route the task resolves to right now
+   *  (the base slot's while this slot is unpinned). Absent on older backends. */
+  effective?: { base_url: string; model: string; provider: string }
+  /** Set only on plugin-registered tasks (PluginContext.register_auxiliary_task):
+   *  the plugin's display name / description / owning plugin id. Built-in tasks
+   *  are labelled client-side via i18n. Absent on older backends. */
+  hint?: string
+  /** Plugin tasks only: the slot this one follows until it is pinned itself. */
+  inherit_from?: null | string
+  label?: string
   /** Backend verdict (`agent/model_metadata.py::is_local_endpoint`) that `base_url`
    *  is a loopback/LAN/mDNS endpoint. Absent on older backends. */
   local_endpoint?: boolean
   model: string
+  plugin?: string
   provider: string
   /** Task-level effort override (`auxiliary.<task>.reasoning_effort`); null/absent
    *  means the task inherits the main agent's effort. */
@@ -1555,6 +1803,11 @@ export interface ModelAssignmentRequest {
 /** An auxiliary task still pinned to a provider that differs from the
  *  newly-selected main provider after a main-model switch. */
 export interface StaleAuxAssignment {
+  /** Endpoint the pin bills, when the source knows it (the auxiliary config
+   *  read carries it; the switch echo doesn't). Part of the desktop's
+   *  stale-aux dismissal fingerprint so a repointed endpoint re-arms the
+   *  warning. Optional: backend `stale_aux` responses predate the field. */
+  base_url?: string
   task: string
   provider: string
   model: string
@@ -1655,50 +1908,19 @@ export interface McpServerTestResponse {
   tools: { name: string; description: string }[]
 }
 
-/** One Nous-approved MCP catalog entry from `GET /api/mcp/catalog`. */
-export interface McpCatalogEntry {
-  name: string
-  description: string
-  connector_slug?: string | null
-  source: string
-  transport: string
-  auth_type: string
-  required_env: { name: string; prompt: string; required: boolean }[]
-  command: string | null
-  args: string[]
-  url: string | null
-  install_url: string | null
-  install_ref: string | null
-  bootstrap: string[]
-  default_enabled: string[] | null
-  post_install: string
-  /** Composer-suggestion triggers (present when the manifest declares a
-   *  `suggest` block; null/absent on entries without one and on older
-   *  backends that predate the field). */
-  suggest?: {
-    keywords: string[]
-    hosts: string[]
-    applications?: string[]
-    examples?: string[]
-    requires_app?: boolean
-  } | null
-  /** Observed on this entry's backend host, not proof that its MCP is usable. */
-  detected_apps?: string[]
-  needs_install: boolean
-  installed: boolean
-  enabled: boolean
-}
-
-export interface McpCatalogResponse {
-  entries: McpCatalogEntry[]
-  diagnostics: { name: string; kind: string; message: string }[]
-  discovery?: { scope: 'backend'; status: 'ok' | 'unavailable'; platform: string }
-}
+export type MemoryProviderStatus = 'missing' | 'needs_config' | 'ready' | 'unavailable'
 
 /** `GET /api/memory` — active provider + built-in memory file sizes. */
 export interface MemoryStatusResponse {
+  /** Configured external provider; `''` = built-in memory only. */
   active: string
-  providers: { name: string; description: string; configured: boolean }[]
+  providers: {
+    name: string
+    description: string
+    available: boolean
+    configured: boolean
+    status: MemoryProviderStatus
+  }[]
   builtin_files: { memory: number; user: number }
 }
 

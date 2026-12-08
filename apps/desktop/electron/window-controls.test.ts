@@ -2,12 +2,7 @@ import assert from 'node:assert/strict'
 
 import { describe, test } from 'vitest'
 
-import {
-  customWindowControlsEnabled,
-  performWindowControl,
-  registerWindowControlIpc,
-  windowControlState
-} from './window-controls'
+import { customWindowControlsEnabled, performWindowControl, registerWindowControlIpc } from './window-controls'
 
 class FakeWindow {
   closed = false
@@ -87,27 +82,14 @@ describe('performWindowControl', () => {
   })
 })
 
-test('windowControlState exposes the custom-control and maximize state', () => {
-  const win = new FakeWindow()
-  win.maximized = true
-
-  assert.deepEqual(windowControlState(win, true), {
-    customWindowControls: true,
-    isMaximized: true
-  })
+test('custom window controls are the renderer default on Windows, Linux and WSLg', () => {
+  assert.equal(customWindowControlsEnabled('win32'), true)
+  assert.equal(customWindowControlsEnabled('linux'), true)
+  assert.equal(customWindowControlsEnabled(), process.platform !== 'darwin')
 })
 
-test('custom window controls use the same WSL kernel fallback as the main process', () => {
-  assert.equal(
-    customWindowControlsEnabled({ env: {}, kernelRelease: '6.6.87.2-microsoft-standard-WSL2', platform: 'linux' }),
-    true
-  )
-})
-
-test('custom window controls read WSL env vars without touching the filesystem', () => {
-  assert.equal(customWindowControlsEnabled({ env: { WSL_INTEROP: '/run/WSL/1_interop' }, platform: 'linux' }), true)
-  assert.equal(customWindowControlsEnabled({ env: {}, platform: 'linux' }), false)
-  assert.equal(customWindowControlsEnabled({ env: { WSL_DISTRO_NAME: 'Ubuntu' }, platform: 'darwin' }), false)
+test('macOS keeps its native traffic lights', () => {
+  assert.equal(customWindowControlsEnabled('darwin'), false)
 })
 
 describe('registerWindowControlIpc', () => {
@@ -121,14 +103,6 @@ describe('registerWindowControlIpc', () => {
       }
     }
   }
-
-  test('registers the hermes:window-control channel', () => {
-    const ipc = fakeIpc()
-
-    registerWindowControlIpc(ipc as Parameters<typeof registerWindowControlIpc>[0], () => new FakeWindow())
-
-    assert.equal(ipc.handlers.has('hermes:window-control'), true)
-  })
 
   test('dispatches the incoming action to performWindowControl on the resolved window', () => {
     const ipc = fakeIpc()
@@ -160,7 +134,7 @@ describe('registerWindowControlIpc', () => {
     const win = new FakeWindow()
 
     registerWindowControlIpc(ipc as Parameters<typeof registerWindowControlIpc>[0], () => win)
-    ipc.handlers.get('hermes:window-control')({ sender: {} }, { action: 'minimize' })
+    ipc.handlers.get('hermes:window-control')?.({ sender: {} }, { action: 'minimize' })
     assert.equal(win.minimized, false)
   })
 })

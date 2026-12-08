@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import type { ProfileScope } from '@/api/client'
 import { Button } from '@/components/ui/button'
 import { getTerminalBackends, selectTerminalBackend } from '@/hermes'
 import { useI18n } from '@/i18n'
@@ -15,6 +16,8 @@ interface TerminalBackendPanelProps {
   /** Re-read the parent toolset list after a backend change so any derived
    *  pills stay in sync. */
   onConfiguredChange?: () => void
+  /** Capabilities can edit a profile other than the app-wide active one. */
+  profile?: ProfileScope
 }
 
 function StatusPill({ backend }: { backend: TerminalBackendInfo }) {
@@ -38,6 +41,9 @@ function StatusPill({ backend }: { backend: TerminalBackendInfo }) {
   )
 }
 
+/** A backend whose probe says it cannot run on the machine; the one in use stays clickable. */
+const blocked = (backend: TerminalBackendInfo) => backend.status === 'unavailable' && !backend.active
+
 /**
  * Terminal execution backend picker — the Capabilities-tab counterpart of the
  * `terminal.backend` config enum. Each backend row carries a live health probe
@@ -46,9 +52,11 @@ function StatusPill({ backend }: { backend: TerminalBackendInfo }) {
  * dropdown. Selecting a needs-setup backend is still allowed (matching the CLI
  * configurator) but goes through a confirm step first: the write persists
  * immediately and every later session inherits a backend with no terminal or
- * file tools, so one ambient click must not do that silently.
+ * file tools, so one ambient click must not do that silently. An `unavailable` backend cannot run
+ * on that machine at all (Docker inside a container with no engine), so its row is dimmed and not
+ * selectable; the probe detail says why.
  */
-export function TerminalBackendPanel({ onConfiguredChange }: TerminalBackendPanelProps) {
+export function TerminalBackendPanel({ onConfiguredChange, profile }: TerminalBackendPanelProps) {
   const { t } = useI18n()
   const copy = t.settings.toolsets.terminalBackend
   const [data, setData] = useState<TerminalBackendsResponse | null>(null)
@@ -59,20 +67,20 @@ export function TerminalBackendPanel({ onConfiguredChange }: TerminalBackendPane
     setLoading(true)
 
     try {
-      setData(await getTerminalBackends())
+      setData(await getTerminalBackends(profile))
     } catch (err) {
       notifyError(err, copy.failedLoad)
     } finally {
       setLoading(false)
     }
-  }, [copy.failedLoad])
+  }, [copy.failedLoad, profile])
 
   useEffect(() => {
     void refresh()
   }, [refresh])
 
   async function handleSelect(backend: TerminalBackendInfo) {
-    if (backend.active || selecting) {
+    if (backend.active || selecting || blocked(backend)) {
       return
     }
 
@@ -93,7 +101,7 @@ export function TerminalBackendPanel({ onConfiguredChange }: TerminalBackendPane
         }
       }
 
-      await selectTerminalBackend(backend.name)
+      await selectTerminalBackend(backend.name, profile)
       // Mirror the backend write locally so the active highlight tracks the
       // new selection without a refetch (probes are unchanged by a select).
       setData(current =>
@@ -143,9 +151,11 @@ export function TerminalBackendPanel({ onConfiguredChange }: TerminalBackendPane
               'grid gap-0.5 rounded-lg border px-2.5 py-2 text-left transition',
               backend.active
                 ? 'border-(--ui-stroke-secondary) bg-(--ui-bg-tertiary)'
-                : 'border-transparent bg-background/55 hover:bg-accent/40'
+                : blocked(backend)
+                  ? 'cursor-not-allowed border-transparent bg-background/55 opacity-60'
+                  : 'border-transparent bg-background/55 hover:bg-accent/40'
             )}
-            disabled={selecting !== null}
+            disabled={selecting !== null || blocked(backend)}
             key={backend.name}
             onClick={() => void handleSelect(backend)}
             type="button"
@@ -163,7 +173,7 @@ export function TerminalBackendPanel({ onConfiguredChange }: TerminalBackendPane
             </span>
             <span className="text-[0.68rem] text-muted-foreground">{backend.description}</span>
             {backend.status !== 'ready' && backend.detail && (
-              <span className="flex items-start gap-1 text-[0.68rem] text-amber-600 dark:text-amber-300">
+              <span className="flex items-start gap-1 text-[0.68rem] text-ds-warning">
                 <AlertTriangle className="mt-0.5 size-3 shrink-0" />
                 {backend.detail}
                 {backend.active && ` ${copy.needsSetupHint}`}

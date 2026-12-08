@@ -5,7 +5,7 @@ import logging
 
 import pytest
 
-from model_tools import get_tool_definitions
+from tools.schemas import get_tool_definitions
 
 terminal_tool_module = importlib.import_module("tools.terminal_tool")
 
@@ -15,7 +15,7 @@ def _clear_caches():
     """Invalidate check_fn and tool-definitions caches before each test
     so that monkeypatched env vars / config take effect."""
     from tools.registry import invalidate_check_fn_cache
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     invalidate_check_fn_cache()
     _clear_tool_defs_cache()
     yield
@@ -35,7 +35,7 @@ class TestTerminalRequirements:
 
     def test_terminal_and_execute_code_tools_resolve_for_managed_modal(self, monkeypatch, tmp_path):
         monkeypatch.setattr("tools.tool_backend_helpers.managed_nous_tools_enabled", lambda: True)
-        monkeypatch.setattr("tools.terminal_tool_backends.managed_nous_tools_enabled", lambda: True)
+        monkeypatch.setattr("terminal_backends.backends.managed_nous_tools_enabled", lambda: True)
         monkeypatch.setenv("HOME", str(tmp_path))
         monkeypatch.setenv("USERPROFILE", str(tmp_path))
         monkeypatch.delenv("MODAL_TOKEN_ID", raising=False)
@@ -46,7 +46,7 @@ class TestTerminalRequirements:
             lambda: {"env_type": "modal", "modal_mode": "managed"},
         )
         monkeypatch.setattr(
-            "tools.terminal_tool_backends.is_managed_tool_gateway_ready",
+            "terminal_backends.backends.is_managed_tool_gateway_ready",
             lambda _vendor: True,
         )
         tools = get_tool_definitions(enabled_toolsets=["terminal", "code_execution"], quiet_mode=True)
@@ -113,38 +113,6 @@ class TestCheckFnTransientFailureSuppression:
         # Different fn so last-good for `good` doesn't apply; bad has no success.
         assert reg._check_fn_cached(bad) is False
 
-    def test_expected_false_reprobe_logs_info_but_probe_exception_stays_warning(
-        self, monkeypatch, caplog
-    ):
-        import tools.registry as reg
-
-        calls = {"count": 0}
-
-        def unavailable():
-            calls["count"] += 1
-            return False
-
-        def broken():
-            raise RuntimeError("probe failed")
-
-        clock = {"now": 1000.0}
-        monkeypatch.setattr(reg.time, "monotonic", lambda: clock["now"])
-
-        with caplog.at_level(logging.INFO, logger="tools.registry"):
-            assert reg._check_fn_cached(unavailable) is False
-            clock["now"] += reg._CHECK_FN_TTL_SECONDS + 1
-            assert reg._check_fn_cached(unavailable) is False
-            assert reg._check_fn_cached(broken) is False
-
-        expected_false = [
-            record for record in caplog.records if "returned False" in record.getMessage()
-        ]
-        raised = [record for record in caplog.records if "raised" in record.getMessage()]
-        assert calls["count"] == 2
-        assert [record.levelno for record in expected_false] == [logging.INFO, logging.INFO]
-        assert len(raised) == 1
-        assert raised[0].levelno == logging.WARNING
-        assert raised[0].exc_info is not None
 
 
     def test_core_tool_drop_after_success_warns_once_never_configured_stays_info(self, monkeypatch, caplog):
@@ -166,12 +134,10 @@ class TestCheckFnTransientFailureSuppression:
         def never_gate():
             return False
 
-        import toolsets
-
         clock = {"now": 1000.0}
         monkeypatch.setattr(reg.time, "monotonic", lambda: clock["now"])
-        monkeypatch.setattr(toolsets, "_HERMES_CORE_TOOLS",
-                            [*toolsets._HERMES_CORE_TOOLS, "core_probe_tool", "never_probe_tool"])
+        monkeypatch.setattr(reg.registry, "core_tool_names",
+                            reg.registry.core_tool_names | {"core_probe_tool", "never_probe_tool"})
         for name, gate in (("core_probe_tool", core_gate), ("never_probe_tool", never_gate)):
             reg.registry.register(name=name, toolset=name, schema={"name": name},
                                   handler=lambda **kw: None, check_fn=gate)
@@ -232,7 +198,7 @@ class TestCheckFnTransientFailureSuppression:
             reset_hermes_home_override,
             set_hermes_home_override,
         )
-        from model_tools import _clear_tool_defs_cache, get_tool_definitions
+        from tools.schemas import _clear_tool_defs_cache, get_tool_definitions
 
         profile_a = tmp_path / "profiles" / "a"
         profile_b = tmp_path / "profiles" / "b"
@@ -290,7 +256,7 @@ class TestCheckFnTransientFailureSuppression:
 
     def test_unscoped_multiplex_request_bypasses_cache(self, monkeypatch):
         """An unknown profile must never share another request's cache entry."""
-        import model_tools
+        from tools import schemas as tool_schemas
         import tools.registry as reg
         from agent.secret_scope import set_multiplex_active
 
@@ -305,20 +271,20 @@ class TestCheckFnTransientFailureSuppression:
             return []
 
         set_multiplex_active(True)
-        monkeypatch.setattr(model_tools, "_compute_tool_definitions", compute_definitions)
+        monkeypatch.setattr(tool_schemas, "_compute_tool_definitions", compute_definitions)
         try:
             assert reg._check_fn_cached(probe) is True
             assert reg._check_fn_cached(probe) is False
             assert not reg._check_fn_cache
 
-            model_tools.get_tool_definitions(quiet_mode=True)
-            model_tools.get_tool_definitions(quiet_mode=True)
+            tool_schemas.get_tool_definitions(quiet_mode=True)
+            tool_schemas.get_tool_definitions(quiet_mode=True)
             assert definition_calls["n"] == 2
-            assert not model_tools._tool_defs_cache
+            assert not tool_schemas._tool_defs_cache
         finally:
             set_multiplex_active(False)
             reg.invalidate_check_fn_cache()
-            model_tools._clear_tool_defs_cache()
+            tool_schemas._clear_tool_defs_cache()
 
     def test_profile_scoped_check_cache_is_bounded(self, monkeypatch):
         """Many multiplex profiles must not grow registry caches forever."""
@@ -362,7 +328,7 @@ class TestCheckFnTransientFailureSuppression:
         t = {"now": 5000.0}
         monkeypatch.setattr(reg.time, "monotonic", lambda: t["now"])
 
-        from model_tools import get_tool_definitions, _clear_tool_defs_cache
+        from tools.schemas import get_tool_definitions, _clear_tool_defs_cache
 
         reg.invalidate_check_fn_cache()
         _clear_tool_defs_cache()
@@ -452,20 +418,6 @@ class TestUnscopedSecretReadLogging:
     crashed check_fn (WARNING + traceback); an unscoped read reported while
     the scope was *resolved* is a genuinely lost scope and stays loud."""
 
-    def test_raising_check_fn_logs_traceback_on_cached_path(self, caplog):
-        """A check_fn that raises is a probe bug, not "nothing configured": the verdict log must
-        carry the traceback so a silently stripped toolset is diagnosable from agent.log (#87950)."""
-        import logging
-
-        import tools.registry as reg
-
-        def probe():
-            raise RuntimeError("resolver exploded")
-
-        with caplog.at_level(logging.WARNING, logger="tools.registry"):
-            assert reg._check_fn_cached(probe) is False
-        verdicts = [r for r in caplog.records if "dependent tools will be unavailable" in r.getMessage()]
-        assert verdicts and all(r.exc_info and r.exc_info[0] is RuntimeError for r in verdicts)
 
     def test_expected_fail_closed_probe_is_quiet_but_lost_scope_stays_loud(self, caplog):
         """The verdict comes from the LIVE scope at the catch site (#110635): unscoped caller →

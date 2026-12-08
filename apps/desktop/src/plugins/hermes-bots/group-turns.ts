@@ -6,13 +6,18 @@
  * Room-level sequencing lives in group-rounds.ts, which drives these.
  */
 
-import { host } from '@hermes/plugin-sdk'
+import { APPROVAL_RESPOND_TIMEOUT_MS, host, randomUuid } from '@hermes/plugin-sdk'
 
 import { noteBotAttention } from './data'
 import { groupFailureReason, recordGroupActivity } from './group-activity'
 import { $groupChats, $groupClarify, appendGroupChatEntry, updateGroupChat } from './group-chat'
 import type { GroupChatRoom } from './group-chat'
-import { groupTranscriptRowText, mirrorExternalGroupWrites, syntheticGroupUserRow } from './group-external-writes'
+import {
+  failedTurnBoundaryRow,
+  groupTranscriptRowText,
+  mirrorExternalGroupWrites,
+  syntheticGroupUserRow
+} from './group-external-writes'
 import {
   followGroupChat,
   groupMemberAuthor,
@@ -21,7 +26,12 @@ import {
   groupSessionOwner,
   hasThreadScopedGroupSession
 } from './group-membership'
-import { GROUP_PROMPT_HEADER_PREFIX } from './group-round-prompt'
+import {
+  addFreshThreadRoomContext,
+  formatFreshThreadRoomContext,
+  GROUP_PROMPT_HEADER_PREFIX
+} from './group-round-prompt'
+import { retainRouteSocket } from './route-lease'
 import { botConnectionRoute, requestForBot } from './routing'
 import type { Attachment, GroupMember, GroupPrompt, GroupPromptQuestion, ProfileRoute } from './types'
 
@@ -41,9 +51,15 @@ export function isGroupPassText(text: unknown) {
  *  `content` is a plain string on most providers and a part array on the rest. */
 interface GroupTurnTranscriptMessage {
   content?: string | Array<string | { text?: string }>
+  display_kind?: string
   role?: string
   text?: string
 }
+
+/** What a finished turn left behind: the member's reply, or the notice of the
+ *  `failed_turn` row Hermes closed it with (the member never answered), or
+ *  null when no assistant row landed. */
+type GroupTurnPick = { failedNotice: string } | null | string
 
 /** #94376: pick the reply a finished turn should surface among the messages
  *  appended since `before`. Scans newest-first and prefers the last
@@ -52,8 +68,10 @@ interface GroupTurnTranscriptMessage {
  *  synthetic "(pass)" to the nudge itself, which must not hide the answer.
  *  When only pass text exists in range, returns the newest (last
  *  chronological) one rather than the oldest. Returns null only when no
- *  assistant message appears in that range. */
-function pickGroupTurnReply(messages: GroupTurnTranscriptMessage[], before: number): null | string {
+ *  assistant message appears in that range. A failed-turn boundary ends the
+ *  scan: text the member wrote before the tool call that preceded the
+ *  provider failure is not its reply. */
+function pickGroupTurnReply(messages: GroupTurnTranscriptMessage[], before: number): GroupTurnPick {
   let passText: null | string = null
 
   for (let i = messages.length - 1; i >= before; i--) {
@@ -71,6 +89,10 @@ function pickGroupTurnReply(messages: GroupTurnTranscriptMessage[], before: numb
           : msg?.text || ''
 
     const replyText = String(text).trim()
+
+    if (failedTurnBoundaryRow(msg)) {
+      return passText ?? { failedNotice: replyText }
+    }
 
     if (isGroupPassText(replyText)) {
       if (passText === null) {
@@ -91,14 +113,17 @@ function pickGroupTurnReply(messages: GroupTurnTranscriptMessage[], before: numb
  *  stopping where an outside writer takes the session over. Newest-first
  *  (`pickGroupTurnReply`) would post a CLI answer written after the late reply
  *  as the turn reply — and the external-write mirror posts it again. Only
- *  passes in range → the last pass; no anchor row → scan from `before`. */
-function pickStrandedGroupTurnReply(messages: GroupTurnTranscriptMessage[], before: number): null | string {
+ *  passes in range → the last pass; no anchor row → scan from `before`. A
+ *  failed-turn boundary anywhere in the turn makes it a failure, even after
+ *  text the member wrote before its last tool call. */
+function pickStrandedGroupTurnReply(messages: GroupTurnTranscriptMessage[], before: number): GroupTurnPick {
   const anchor = messages.findIndex(
     (msg, i) =>
       i >= before && msg?.role === 'user' && groupTranscriptRowText(msg).startsWith(GROUP_PROMPT_HEADER_PREFIX)
   )
 
   let passText: null | string = null
+  let reply: null | string = null
 
   for (let i = anchor === -1 ? before : anchor; i < messages.length; i++) {
     const msg = messages[i]
@@ -112,6 +137,10 @@ function pickStrandedGroupTurnReply(messages: GroupTurnTranscriptMessage[], befo
       break
     }
 
+    if (failedTurnBoundaryRow(msg)) {
+      return { failedNotice: text }
+    }
+
     if (msg?.role !== 'assistant' || !text) {
       continue
     }
@@ -122,18 +151,15 @@ function pickStrandedGroupTurnReply(messages: GroupTurnTranscriptMessage[], befo
       continue
     }
 
-    return text
+    reply ??= text
   }
 
-  return passText
+  return reply ?? passText
 }
 
 /** A clarify question blocking inside a member's session, as `session.resume`
  *  reports it. Older backends omit the field entirely. */
 interface GroupPendingClarify {
-  choices?: string[]
-  multi_select?: unknown
-  question?: unknown
   questions?: GroupPromptQuestion[]
   request_id?: string
 }
@@ -163,6 +189,8 @@ interface GroupSessionSnapshot {
   running?: boolean
   session_id?: string
   session_key?: string
+  /** Start time of the live or retained turn; the `inflight` snapshot omits it. */
+  turn_started_at?: null | number
 }
 
 /** Group turns are explicit user work. A member may be cold or retired when
@@ -196,6 +224,28 @@ export function retainedGroupTurnError(state: GroupSessionSnapshot | null | unde
   return null
 }
 
+/** Identity of the retained failed turn, else null. The `inflight` snapshot
+ *  carries no start time, so two identical consecutive failures differ only
+ *  by `turn_started_at`. */
+function retainedGroupTurnKey(state: GroupSessionSnapshot | null | undefined): null | string {
+  return retainedGroupTurnError(state) === null
+    ? null
+    : JSON.stringify([state?.turn_started_at ?? null, state?.inflight])
+}
+
+/** Does a user row follow the stranded turn's own prompt? Then a later turn
+ *  ran in the session, and a retained error belongs to that turn, not this one. */
+function laterTurnAfterStranded(messages: GroupTurnTranscriptMessage[], before: number): boolean {
+  const anchor = messages.findIndex(
+    (msg, i) =>
+      i >= before && msg?.role === 'user' && groupTranscriptRowText(msg).startsWith(GROUP_PROMPT_HEADER_PREFIX)
+  )
+
+  return messages.some(
+    (msg, i) => i > (anchor === -1 ? before - 1 : anchor) && msg?.role === 'user' && !syntheticGroupUserRow(msg)
+  )
+}
+
 /** Is the member's session still doing work this turn should wait for?
  *  Reading a retained failure as busy kept a dead turn's deadline sliding to
  *  the hard cap and left its stranded marker harvestable forever
@@ -214,6 +264,8 @@ interface GroupMemberSessionHandle {
   runtime: null | string
   /** Durable id persisted in `room.sessions`; `true` is the legacy sentinel. */
   stored?: null | string | true
+  /** True only when this call minted a genuinely new thread session. */
+  fresh?: boolean
 }
 
 /** Ensure the member's session FOR THIS THREAD exists and return a LIVE
@@ -320,17 +372,18 @@ export async function ensureGroupChatSession(
 
           return {
             runtime: res.session_id,
-            stored
+            stored,
+            fresh: false
           }
         }
       } catch (error: any) {
-        if (error?.code !== 4007) {
+        if (!isSessionAbsentError(error)) {
           const detail = error instanceof Error && error.message ? ` (${error.message})` : ''
           throw new Error(
             `Could not check ${member?.name || 'member'}'s group session${detail} — not starting a new one`
           )
         }
-        /* genuinely doesn't exist (4007) — try the next target / fall through to create */
+        /* genuinely doesn't exist — try the next target / fall through to create */
       }
     }
 
@@ -379,7 +432,8 @@ export async function ensureGroupChatSession(
 
     return {
       runtime: created?.session_id || null,
-      stored
+      stored,
+      fresh: true
     }
   } finally {
     binding.dispose()
@@ -470,6 +524,21 @@ interface GatewayErrorLike {
   message?: unknown
 }
 
+/** "This session does not exist" from either backend: 4007 from a `hermes serve`
+ *  socket, a 4001 refusal whose reason is `not_found` from the gateway that owns
+ *  local sessions (gateway/session_controls.py). Only this answer may lead to
+ *  minting a fresh member session; every other failure fails closed. The
+ *  gateway also answers `not_found` for a row this caller may not read
+ *  (gateway/session_local_title.py folds permission_denied into it); treating that as
+ *  absent is safe, since such a row could not be resumed by this caller anyway. */
+export function isSessionAbsentError(error: GatewayErrorLike | null | undefined): boolean {
+  if (error?.code === 4007) {
+    return true
+  }
+
+  return error?.code === 4001 && (error.data?.reason === 'not_found' || error.message === 'not_found')
+}
+
 /** 4001-class "the runtime session was reaped" failure. Distinct from 4007
  *  ("genuinely never existed"), which must keep flowing to session.create. */
 export function isSessionGoneError(error: GatewayErrorLike | null | undefined): boolean {
@@ -493,26 +562,31 @@ export function isSessionGoneError(error: GatewayErrorLike | null | undefined): 
  *  closes mid-turn) get a no-op release. A failed acquire must not kill the
  *  turn — the catch-retry on submit still covers the race. */
 async function retainGroupTurnRoute(member: GroupMember): Promise<() => void> {
-  const noop = () => undefined
   let route: ProfileRoute | null = null
 
   try {
     route = botConnectionRoute(member)
   } catch {
-    return noop
+    return () => undefined
   }
 
-  if (!route || typeof host.retainProfile !== 'function') {
-    return noop
-  }
+  return (route ? await retainRouteSocket(route, { spawnPriority: 'foreground' }) : null) ?? (() => undefined)
+}
 
-  try {
-    const release = await host.retainProfile(route, { spawnPriority: 'foreground' })
+// Matches gateway/session_ingress_media.py::_ATTACHMENT_LIMIT — canonical
+// `prompt.submit` rejects `attachments` with more than 10 items (invalid_params).
+const MAX_GROUP_IMAGE_ATTACHMENTS = 10
 
-    return typeof release === 'function' ? release : noop
-  } catch {
-    return noop
-  }
+interface StagedImageAttachment {
+  mime: string
+  path: string
+}
+
+interface ImageAttachBytesResult {
+  attached?: boolean
+  message?: string
+  mime?: string
+  path?: string
 }
 
 /** prompt.submit with one belt-and-braces retry: when the runtime session was
@@ -524,13 +598,17 @@ async function submitGroupTurnPrompt(
   member: GroupMember,
   runtime: string,
   stored: null | string | true | undefined,
-  text: string
+  text: string,
+  attachments: StagedImageAttachment[] = []
 ): Promise<string> {
+  const submitParams = (sessionId: string) => ({
+    session_id: sessionId,
+    text,
+    ...(attachments.length ? { attachments } : {})
+  })
+
   try {
-    await requestForBot(member, 'prompt.submit', {
-      session_id: runtime,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(runtime))
 
     return runtime
   } catch (error: any) {
@@ -550,10 +628,7 @@ async function submitGroupTurnPrompt(
       throw error
     }
 
-    await requestForBot(member, 'prompt.submit', {
-      session_id: fresh,
-      text
-    })
+    await requestForBot(member, 'prompt.submit', submitParams(fresh))
 
     return fresh
   }
@@ -652,12 +727,9 @@ export function syncGroupClarify(
       ? {
           ...base,
           kind: 'clarify',
-          question: typeof clarify.question === 'string' ? clarify.question : '',
-          choices: Array.isArray(clarify.choices) ? clarify.choices.filter(c => typeof c === 'string' && c) : [],
-          multiSelect: Boolean(clarify.multi_select),
           // Batch clarifies carry `questions`; the room card answers them
           // one wire call per question, mirroring the 1:1 batch contract.
-          questions: Array.isArray(clarify.questions) ? clarify.questions : null
+          questions: Array.isArray(clarify.questions) ? clarify.questions : []
         }
       : {
           ...base,
@@ -669,9 +741,7 @@ export function syncGroupClarify(
           choices:
             Array.isArray(approval.choices) && approval.choices.length
               ? approval.choices.filter(c => typeof c === 'string' && c)
-              : ['once', 'deny'],
-          multiSelect: false,
-          questions: null
+              : ['once', 'deny']
         }
   })
 
@@ -751,14 +821,13 @@ export function renameGroupClarify(oldName: string, newName: string) {
  *  to the member's OWN source (requestForBot), so cross-connection members work.
  *  - clarify: `clarify.lock` per question, sequentially — the LAST lock
  *    resolves the blocked server request (same contract as the 1:1 batch
- *    card). A single question answers the open request by id through
- *    `request.answer` (the cross-socket proxy for a response frame).
+ *    card).
  *  - approval: `approval.respond` with the choice (once/session/always/deny),
  *    keyed by session + request_id — the queue-level wire every surface shares. */
 export async function answerGroupClarify(
   entry: GroupPrompt,
   member: GroupMember,
-  answers: Record<string, string> | string | undefined
+  answers: Record<string, null | string> | string | undefined
 ) {
   let group = entry.group
 
@@ -768,27 +837,26 @@ export async function answerGroupClarify(
 
   try {
     if (entry.kind === 'approval') {
-      await requestForBot(member, 'approval.respond', {
-        session_id: entry.sessionId || undefined,
-        request_id: entry.requestId,
-        choice: typeof answers === 'string' && answers ? answers : 'deny'
-      })
-    } else if (entry.questions && entry.questions.length) {
+      // Ride the backend's approvals.timeout (300s default), not the generic
+      // request timeout — the user owns the full approval window (#60654).
+      await requestForBot(
+        member,
+        'approval.respond',
+        {
+          session_id: entry.sessionId || undefined,
+          request_id: entry.requestId,
+          choice: typeof answers === 'string' && answers ? answers : 'deny'
+        },
+        { timeoutMs: APPROVAL_RESPOND_TIMEOUT_MS }
+      )
+    } else {
       for (const question of entry.questions) {
-        // Question ids are opaque on the wire (`GroupPrompt.questions` types
-        // them `unknown`); the batch card keys its answer bag by exactly them.
-        const qid = (question?.qid ?? question?.id) as string
         await requestForBot(member, 'clarify.lock', {
           request_id: entry.requestId,
-          question_id: qid,
-          answer: (answers as Record<string, string>)?.[qid] ?? ''
+          question_id: question.qid,
+          answer: (answers as Record<string, null | string>)?.[question.qid] ?? null
         })
       }
-    } else {
-      await requestForBot(member, 'request.answer', {
-        id: entry.requestId,
-        result: { answer: typeof answers === 'string' ? answers : '' }
-      })
     }
 
     if (!binding.isLive()) {
@@ -865,12 +933,17 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
   // Stage this delta's attachments into the member's session so the model
   // receives the actual payload with the prompt — the same attach RPCs the
   // 1:1 chat uses (they also work cross-connection, where the member's
-  // gateway can't see this machine's files). Images queue as vision tiles.
-  // PDFs and other files materialize in the session workspace via file.attach
-  // so file tools can read them; pdf.attach only rasterizes pages and needs
-  // pdftoppm, so a swallowed miss left the member with a filename and no file.
+  // gateway can't see this machine's files). On canonical gateways (including
+  // relayed `hermes serve`), `image.attach_bytes` only writes bytes to the
+  // profile image cache and returns `{ attached: true, path, mime }` for
+  // `prompt.submit`'s `attachments` field; legacy `hermes serve` queues onto
+  // the session directly and omits `mime`. PDFs and other files materialize in
+  // the session workspace via file.attach so file tools can read them;
+  // pdf.attach only rasterizes pages and needs pdftoppm, so a swallowed miss
+  // left the member with a filename and no file.
   const fileRefs: string[] = []
   const failed: string[] = []
+  const imageAttachments: StagedImageAttachment[] = []
 
   for (const img of Array.isArray(images) ? images : []) {
     if (!img || typeof img.data !== 'string' || !img.data) {
@@ -894,11 +967,23 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
           failed.push(label)
         }
       } else {
-        await requestForBot(member, 'image.attach_bytes', {
+        if (imageAttachments.length >= MAX_GROUP_IMAGE_ATTACHMENTS) {
+          failed.push(label)
+
+          continue
+        }
+
+        const res = (await requestForBot(member, 'image.attach_bytes', {
           session_id: runtime,
           content_base64: img.data,
           filename: label
-        })
+        })) as ImageAttachBytesResult | null | undefined
+
+        if (!res?.attached) {
+          failed.push(label)
+        } else if (typeof res.path === 'string' && res.path && typeof res.mime === 'string' && res.mime) {
+          imageAttachments.push({ mime: res.mime, path: res.path })
+        }
       }
     } catch (error) {
       failed.push(label)
@@ -906,7 +991,7 @@ async function stageGroupTurnAttachments(member: GroupMember, runtime: string, i
     }
   }
 
-  return { failed, fileRefs }
+  return { failed, fileRefs, imageAttachments }
 }
 
 interface GroupTurnPollContext {
@@ -1043,26 +1128,33 @@ async function pollGroupMemberTurn(context: GroupTurnPollContext): Promise<null 
     // the transcript, so the tombstone — not the message count — is the only
     // evidence; a tombstone identical to the pre-submit one is an older turn's.
     const failure = retainedGroupTurnError(state)
-    const died = failure !== null && (messages.length > before || JSON.stringify(state?.inflight) !== context.leftover)
+    // Turn start replaces the snapshot and `turn_started_at`, so a retained
+    // error unlike the pre-submit one is THIS turn's: the member did not
+    // finish, and text it wrote before a tool call is not its reply.
+    const failedThisTurn = failure !== null && retainedGroupTurnKey(state) !== context.leftover
+    const died = failedThisTurn || (failure !== null && messages.length > before)
 
     if ((messages.length > before || died) && done) {
-      const replyText = messages.length > before ? pickGroupTurnReply(messages, before) : null
+      const pick = messages.length > before && !failedThisTurn ? pickGroupTurnReply(messages, before) : null
 
-      if (replyText !== null) {
+      if (typeof pick === 'string') {
         recordGroupActivity(context.group, {
-          kind: isGroupPassText(replyText) ? 'passed' : 'replied',
+          kind: isGroupPassText(pick) ? 'passed' : 'replied',
           member: groupMemberKey(member),
           thread
         })
 
-        return replyText
+        return pick
       }
 
       // The turn died on our prompt: surface the gateway's retained error
       // through the failed-turn path (activity row + roster badge) instead of
-      // reading the silence as a pass or sitting out the deadline.
-      if (failure !== null) {
-        throw new Error(failure)
+      // reading the silence as a pass or sitting out the deadline. A failed-turn
+      // row whose error is gone (backend restarted since) still failed.
+      const error = failure ?? pick?.failedNotice ?? null
+
+      if (error !== null) {
+        throw new Error(error)
       }
 
       recordGroupActivity(context.group, {
@@ -1122,7 +1214,7 @@ async function prepareGroupTurnBaseline(
 
     snapshot = pre
     before = Array.isArray(pre?.messages) ? pre.messages.length : pre?.message_count || 0
-    leftover = retainedGroupTurnError(pre) === null ? null : JSON.stringify(pre.inflight)
+    leftover = retainedGroupTurnKey(pre)
 
     if (pre?.session_id) {
       runtimeIds.add(pre.session_id)
@@ -1146,7 +1238,7 @@ async function runGroupChatMemberTurnLeased(
   })
 
   try {
-    const { runtime, stored } = await ensureGroupChatSession(group, member, thread)
+    const { runtime, stored, fresh } = await ensureGroupChatSession(group, member, thread)
 
     if (!runtime || !binding.isLive()) {
       return null
@@ -1172,19 +1264,25 @@ async function runGroupChatMemberTurnLeased(
     // prompt lands after them.
     mirrorExternalGroupWrites(group, member, thread, snapshot?.messages)
 
-    const { failed, fileRefs } = await stageGroupTurnAttachments(member, runtime, images)
+    const { failed, fileRefs, imageAttachments } = await stageGroupTurnAttachments(member, runtime, images)
 
     if (!binding.isLive()) {
       return null
     }
 
+    const roomContext = fresh
+      ? formatFreshThreadRoomContext($groupChats.get()[group]?.log || [], member, thread, group)
+      : []
+
+    const contextualPrompt = addFreshThreadRoomContext(prompt, roomContext)
     const staged = groupTurnAttachmentSuffix(fileRefs, failed)
-    const turnText = staged ? `${prompt}\n\n${staged}` : prompt
+
+    const turnText = staged ? `${contextualPrompt}\n\n${staged}` : contextualPrompt
 
     // #93602: one-shot recovery when the runtime session was reaped between
     // minting and submitting. Tracks the runtime id the submit landed on so
     // the poll fallback below targets a live session.
-    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText)
+    const liveRuntime = await submitGroupTurnPrompt(member, runtime, stored, turnText, imageAttachments)
 
     if (!binding.isLive()) {
       return null
@@ -1193,7 +1291,7 @@ async function runGroupChatMemberTurnLeased(
     runtimeIds.add(liveRuntime)
 
     // A UUID, not a clock+random suffix: a marker persisted by a previous process must never equal a token this one mints.
-    const turn = `${liveRuntime}:${crypto.randomUUID()}`
+    const turn = `${liveRuntime}:${randomUuid()}`
     liveGroupTurns.add(turn)
     markGroupTurnInFlight(group, member, {
       before,
@@ -1278,7 +1376,7 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     } catch (error: any) {
       // A session that genuinely no longer exists has nothing to harvest, and a marker that can
       // never resolve would keep the member out of every round; only unreachability keeps it.
-      if (error?.code === 4007) {
+      if (isSessionAbsentError(error)) {
         updateGroupChat(group, (r: GroupChatRoom) => {
           const next = {
             ...(r.stranded || {})
@@ -1319,12 +1417,23 @@ export async function harvestStrandedGroupReply(group: string, member: GroupMemb
     const messages = Array.isArray(state?.messages) ? state.messages : []
     // A transcript that never grew is not proof of nothing: a turn that dies
     // before its prompt is committed leaves only the retained error behind.
-    const reply = messages.length > strandedBefore ? pickStrandedGroupTurnReply(messages, strandedBefore) : null
+    // The retained error is the stranded turn's own unless a later turn ran
+    // after it; then it is that turn's error and the late reply still posts.
+    // Text written before a failed tool step is no reply.
+    const retained = laterTurnAfterStranded(messages, strandedBefore) ? null : retainedGroupTurnError(state)
+
+    const pick =
+      retained === null && messages.length > strandedBefore
+        ? pickStrandedGroupTurnReply(messages, strandedBefore)
+        : null
+
+    const reply = typeof pick === 'string' ? pick : null
+    const failedNotice = typeof pick === 'string' ? null : (pick?.failedNotice ?? null)
 
     if (reply === null) {
       // The late turn died instead of answering: say so where the user looks
       // (activity row + roster badge) rather than consuming the marker silently.
-      const failure = retainedGroupTurnError(state)
+      const failure = retained ?? failedNotice
 
       if (failure !== null) {
         const reason = groupFailureReason(failure)

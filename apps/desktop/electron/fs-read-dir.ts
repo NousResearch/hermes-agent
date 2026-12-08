@@ -92,7 +92,9 @@ async function readDirForIpc(dirPath, options: any = {}) {
       purpose: 'Directory read'
     }))
   } catch (error) {
-    return { entries: [], error: error?.code || 'read-error' }
+    const code = error instanceof Object && 'code' in error && error.code ? String(error.code) : ''
+
+    return { entries: [], error: code || 'read-error' }
   }
 
   try {
@@ -104,7 +106,9 @@ async function readDirForIpc(dirPath, options: any = {}) {
 
     return { entries }
   } catch (error) {
-    return { entries: [], error: error?.code || 'read-error' }
+    const code = error instanceof Object && 'code' in error && error.code ? String(error.code) : ''
+
+    return { entries: [], error: code || 'read-error' }
   }
 }
 

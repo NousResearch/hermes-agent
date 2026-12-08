@@ -16,44 +16,53 @@
  */
 
 import type * as HermesSdk from '@hermes/plugin-sdk'
-import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, fireEvent, render, screen } from '@testing-library/react'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { BotRow, GroupRow } from './bot-row'
+import { $botMeta, botMetaKey } from './data'
 import { $groupChats } from './group-chat'
 import { translateBotsIn } from './i18n-test-helper'
-import type { GroupMember, RosterRow } from './types'
+import type * as ScreenOpen from './screen-open'
+import type { RosterRow } from './types'
 
-// Which shipped bundle the rendered rows resolve their strings against. `en`
-// matches the literals this file once carried, so a case that has to prove a
-// string comes from the catalog reads the same row under `ja`.
-const locale = vi.hoisted(() => ({ current: 'en' as 'en' | 'ja' | 'zh' }))
-
-const { ensureAgent, ensureBotMetadata, notifyError, openRosterBot, requestProfile, warmAgent, warmProfile } =
-  vi.hoisted(() => ({
-    ensureAgent: vi.fn(),
-    ensureBotMetadata: vi.fn(),
-    notifyError: vi.fn(),
-    openRosterBot: vi.fn(),
-    requestProfile: vi.fn(),
-    warmAgent: vi.fn(),
-    warmProfile: vi.fn()
-  }))
+const {
+  ensureAgent,
+  ensureBotMetadata,
+  notify,
+  notifyError,
+  openRosterBot,
+  requestProfile,
+  toggleBotScreenAutoOpen,
+  warmAgent,
+  warmProfile
+} = vi.hoisted(() => ({
+  ensureAgent: vi.fn(),
+  ensureBotMetadata: vi.fn(),
+  notify: vi.fn(),
+  notifyError: vi.fn(),
+  openRosterBot: vi.fn(),
+  requestProfile: vi.fn(),
+  toggleBotScreenAutoOpen: vi.fn(),
+  warmAgent: vi.fn(),
+  warmProfile: vi.fn()
+}))
 
 vi.mock('@hermes/plugin-sdk', async importOriginal => {
   const sdk = await importOriginal<typeof HermesSdk>()
 
   return {
     ...sdk,
-    host: { ...sdk.host, ensureAgent, notifyError, requestProfile, warmAgent, warmProfile },
+    host: { ...sdk.host, ensureAgent, notify, notifyError, requestProfile, warmAgent, warmProfile },
     // The plugin bundle normally lands via `ctx.i18n.register` at load, so
     // without this every localized label in the row renders empty.
-    usePluginI18n: () => translateBotsIn(locale.current)
+    usePluginI18n: () => translateBotsIn('en')
   }
 })
 
 vi.mock('./canonical-chat', () => ({
   ensureBotMetadata,
+  ensureBotProfile: vi.fn(async (bot: unknown) => bot),
   notifyBotOpenFailure: vi.fn(),
   openBotCanonicalChat: vi.fn(),
   prepareBotSource: vi.fn(),
@@ -61,6 +70,13 @@ vi.mock('./canonical-chat', () => ({
 }))
 
 vi.mock('./roster-actions', () => ({ openRosterBot }))
+
+vi.mock('./screen-open', async importOriginal => {
+  const actual = await importOriginal<typeof ScreenOpen>()
+  toggleBotScreenAutoOpen.mockImplementation((bot: RosterRow) => actual.toggleBotScreenAutoOpen(bot))
+
+  return { ...actual, toggleBotScreenAutoOpen }
+})
 
 const noop = () => undefined
 
@@ -72,9 +88,13 @@ function renderRow(bot: RosterRow) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  $botMeta.set({})
   ensureBotMetadata.mockResolvedValue({ pinned: true })
   openRosterBot.mockResolvedValue(true)
-  requestProfile.mockResolvedValue({})
+  // A save reads the bot's server namespace (profiles.list) before writing it.
+  requestProfile.mockImplementation(async (_route: unknown, method: string) =>
+    method === 'profiles.list' ? { profiles: [{ name: 'backend-worker' }] } : {}
+  )
 })
 
 describe('group-turn presence', () => {
@@ -141,7 +161,15 @@ describe('the row delegates the open and claims no activation authority', () => 
     fireEvent.click(renderRow(bot))
 
     expect(ensureAgent).not.toHaveBeenCalled()
-    expect(openRosterBot.mock.calls).toEqual([[bot]])
+    expect(openRosterBot.mock.calls).toEqual([[bot, { intent: 'in-place' }]])
+  })
+
+  it.each([{ metaKey: true }, { ctrlKey: true }])('modifier click %j opens the Bot Chat as a stacked tab', modifiers => {
+    const bot = { connectionId: 'local', name: 'research' } as RosterRow
+
+    fireEvent.click(renderRow(bot), modifiers)
+
+    expect(openRosterBot.mock.calls).toEqual([[bot, { intent: 'tab' }]])
   })
 
   it('never resolves a remote default into the same-named local bot', async () => {
@@ -166,9 +194,18 @@ describe('the menu opens the same forever-chat a row click does', () => {
     const bot = { name: 'alpha' } as RosterRow
 
     fireEvent.contextMenu(renderRow(bot))
-    fireEvent.click(await screen.findByText('Open Bot Chat'))
+    fireEvent.click(await screen.findByRole('menuitem', { name: translateBotsIn('en')('bot.openBotChat') }))
 
     expect(openRosterBot.mock.calls).toEqual([[bot]])
+  })
+
+  it('"Open Bot Chat in new tab" stacks it beside the current chat', async () => {
+    const bot = { name: 'alpha' } as RosterRow
+
+    fireEvent.contextMenu(renderRow(bot))
+    fireEvent.click(await screen.findByRole('menuitem', { name: translateBotsIn('en')('bot.openBotChatInNewTab') }))
+
+    expect(openRosterBot.mock.calls).toEqual([[bot, { intent: 'tab' }]])
   })
 })
 
@@ -205,77 +242,81 @@ describe('context-menu mutations hydrate the alias first', () => {
   })
 })
 
-describe('the bot row context menu speaks the active language', () => {
-  afterEach(() => {
-    locale.current = 'en'
-  })
+describe('Screen auto-open menu switch shares toggleBotScreenAutoOpen with Redesign', () => {
+  const aliasBot = {
+    connectionId: 'remote-a',
+    name: 'worker',
+    remoteSource: true,
+    route: { connectionId: 'remote-a', mode: 'remote', profile: 'worker', targetProfile: 'backend-worker' },
+    sourceScoped: true
+  } as RosterRow
 
-  it('renders the pin/hide toggles and the groups entry from the catalog, not English literals', async () => {
-    // Regression guard for the roster menu items that stayed hardcoded after
-    // the bundle landed: under `zh` no English label may survive.
-    locale.current = 'zh'
-    fireEvent.contextMenu(renderRow({ name: 'worker', connectionId: 'local' }))
+  it('delegates to toggleBotScreenAutoOpen, persists screenAutoOpen on and off, and shows the matching toasts', async () => {
+    const t = translateBotsIn('en')
+    ensureBotMetadata.mockResolvedValueOnce({ screenAutoOpen: false, title: 'Worker Bot' })
 
-    const menu = await screen.findByRole('menu')
+    const row = renderRow(aliasBot)
+    fireEvent.contextMenu(row)
 
-    expect(within(menu).getByText('置顶')).toBeTruthy()
-    expect(within(menu).getByText('隐藏')).toBeTruthy()
-    expect(within(menu).getByText('管理群聊…')).toBeTruthy()
-    expect(within(menu).queryByText('Pin to top')).toBeNull()
-    expect(within(menu).queryByText('Hide')).toBeNull()
-    expect(within(menu).queryByText('Manage groups…')).toBeNull()
-  })
-})
+    const enableItem = await screen.findByRole('menuitemcheckbox', { name: t('screen.autoOpenMenu') })
+    expect(enableItem.getAttribute('aria-checked')).toBe('false')
 
-describe('a group row', () => {
-  const members = [{ name: 'alpha' }, { name: 'beta' }, { name: 'gamma' }] as GroupMember[]
+    fireEvent.click(enableItem)
 
-  const row = (
-    <GroupRow
-      active={false}
-      group="crew"
-      members={members}
-      needsYou={false}
-      onDisband={noop}
-      onNewSection={noop}
-      onOpen={noop}
-    />
-  )
-
-  beforeEach(() => {
-    locale.current = 'en'
-  })
-
-  it('previews an empty room and describes it to assistive tech in the active language', () => {
-    const english = render(row)
-
-    expect(english.getByText('3 bots')).toBeTruthy()
-    expect(english.getByRole('button', { name: 'crew, 3 bots, 3 of 3 available' })).toBeTruthy()
-    english.unmount()
-
-    locale.current = 'ja'
-    const japanese = render(row)
-
-    expect(japanese.getByText('ボット3体')).toBeTruthy()
-    expect(japanese.getByRole('button', { name: 'crew, ボット3体, 3体中3体が利用可能' })).toBeTruthy()
-  })
-
-  it('names the reader in the active language when their line is the latest, without touching the log marker', () => {
-    // 'You' is the persisted author sentinel on the log entry; only its rendering localizes.
-    act(() =>
-      $groupChats.set({
-        crew: { log: [{ at: 1, from: { kind: 'user', name: 'You' }, text: 'ship it' }], running: false, watermarks: {} }
-      })
+    expect(toggleBotScreenAutoOpen).toHaveBeenCalledExactlyOnceWith(aliasBot)
+    await vi.waitFor(() =>
+      expect(requestProfile.mock.calls.some(([, method]) => method === 'profiles.configure')).toBe(true)
     )
-    locale.current = 'zh'
+    expect($botMeta.get()[botMetaKey(aliasBot)]?.screenAutoOpen).toBe(true)
+    const [, , enableParams] = requestProfile.mock.calls.find(([, method]) => method === 'profiles.configure')!
+    expect(enableParams).toMatchObject({ name: 'backend-worker', ui_meta: { 'hermes-bots': { screenAutoOpen: true } } })
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      kind: 'info',
+      message: t('screen.autoOpenOnToast', 'Worker Bot')
+    })
 
-    const chinese = render(row)
+    toggleBotScreenAutoOpen.mockClear()
+    notify.mockClear()
+    requestProfile.mockClear()
+    ensureBotMetadata.mockResolvedValueOnce({ screenAutoOpen: true, title: 'Worker Bot' })
 
-    expect(chinese.getByText('你: ship it')).toBeTruthy()
-    expect(chinese.queryByText(/^You:/)).toBeNull()
-    expect($groupChats.get().crew.log[0].from.name).toBe('You')
+    fireEvent.contextMenu(row)
 
-    act(() => $groupChats.set({}))
+    const disableItem = await screen.findByRole('menuitemcheckbox', { name: t('screen.autoOpenMenu') })
+    expect(disableItem.getAttribute('aria-checked')).toBe('true')
+
+    fireEvent.click(disableItem)
+
+    expect(toggleBotScreenAutoOpen).toHaveBeenCalledExactlyOnceWith(aliasBot)
+    await vi.waitFor(() =>
+      expect(requestProfile.mock.calls.some(([, method]) => method === 'profiles.configure')).toBe(true)
+    )
+    expect($botMeta.get()[botMetaKey(aliasBot)]?.screenAutoOpen).toBe(false)
+    const [, , disableParams] = requestProfile.mock.calls.find(([, method]) => method === 'profiles.configure')!
+    expect(disableParams).toMatchObject({
+      name: 'backend-worker',
+      ui_meta: { 'hermes-bots': { screenAutoOpen: false } }
+    })
+    expect(notify).toHaveBeenCalledExactlyOnceWith({
+      kind: 'info',
+      message: t('screen.autoOpenOffToast', 'Worker Bot')
+    })
+  })
+
+  it('surfaces metadata load errors without persisting when ensureBotMetadata rejects', async () => {
+    const t = translateBotsIn('en')
+    const failure = new Error('gateway offline')
+    ensureBotMetadata.mockRejectedValueOnce(failure)
+
+    fireEvent.contextMenu(renderRow(aliasBot))
+    fireEvent.click(await screen.findByRole('menuitemcheckbox', { name: t('screen.autoOpenMenu') }))
+
+    expect(toggleBotScreenAutoOpen).toHaveBeenCalledExactlyOnceWith(aliasBot)
+    await vi.waitFor(() => expect(notifyError).toHaveBeenCalledTimes(1))
+    expect(notifyError).toHaveBeenCalledExactlyOnceWith(failure, t('bot.metadataLoadFailed'))
+    expect(notify).not.toHaveBeenCalled()
+    expect($botMeta.get()[botMetaKey(aliasBot)]).toBeUndefined()
+    expect(requestProfile.mock.calls.some(([, method]) => method === 'profiles.configure')).toBe(false)
   })
 })
 
@@ -305,4 +346,14 @@ describe('age label reflects the last worker run, not only the last conversation
 
     expect(screen.getByText('3d')).toBeTruthy()
   })
+})
+
+it('offers Disband for a Desktop-run group chat, matching its header action', async () => {
+  const onDisband = vi.fn()
+  const members = [{ name: 'builder' }]
+  render(<GroupRow active={false} group="Local team" members={members} needsYou={false}
+    onDisband={onDisband} onNewSection={noop} onOpen={noop} />)
+  fireEvent.contextMenu(screen.getByRole('button', { name: /Local team,/ }))
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'Disband' }))
+  expect(onDisband).toHaveBeenCalledExactlyOnceWith({ name: 'Local team', members })
 })

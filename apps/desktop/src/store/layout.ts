@@ -1,21 +1,33 @@
 import { atom, computed, type ReadableAtom, type WritableAtom } from 'nanostores'
 
-import { SIDEBAR_COLLAPSE_MEDIA_QUERY } from '@/app/layout-constants'
-import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
+import { togglePaneReveal } from '@/components/pane-shell'
+import { allPaneIds, type GroupNode } from '@/components/pane-shell/tree/model'
 import {
+  $collapsedTreeSides,
+  $hiddenTreePanes,
+  $layoutTree,
+  isNarrowViewport,
+  layoutHasRootSide,
+  paneRootSide,
   restoreHiddenTreeSideTabs,
   restoreMinimizedTreeSide,
+  restoreTreePane,
+  rootRow,
+  setTreeGroupMinimized,
   setTreeSideCollapsed,
+  shownPanesInGroup,
   type TreeSide
 } from '@/components/pane-shell/tree/store'
-import { matchesQuery } from '@/hooks/use-media-query'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { connectionScopedAtom } from '@/lib/connection-scoped'
 import { LAYOUT_KEYS } from '@/lib/layout-persistence'
 import { type Codec, Codecs, persistentAtom } from '@/lib/persisted'
 import { arraysEqual, insertUniqueId, readKey } from '@/lib/storage'
 import { modeBound, modeLayout } from '@/store/interface-mode'
 
+import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { $pinnedSessionIds } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -35,7 +47,6 @@ export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
 // among the last 50 rows" — so narrowing the view widens the window it reads.
 export const SIDEBAR_FILTERED_PAGE_SIZE = 300
 
-const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 const SIDEBAR_AGENTS_GROUPED_STORAGE_KEY = 'hermes.desktop.agentsGroupedByWorkspace'
 const SIDEBAR_CRON_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarCronOpen'
 const SIDEBAR_MESSAGING_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarMessagingOpen'
@@ -105,19 +116,12 @@ export const $sidebarWidth: ReadableAtom<number> = computed($paneStates, states 
   return typeof override === 'number' ? override : SIDEBAR_DEFAULT_WIDTH
 })
 
-// Pins and the manual session order are CONNECTION-scoped, not global: they
-// are lists of session ids owned by one gateway's state.db, and multiple
-// windows in this app can be connected to different gateways while sharing
-// one localStorage area. A global key here is how one gateway's pins bleed
-// into another window's sidebar (#77318). The local connection keeps the
-// bare legacy key; remote connections get their own namespaced keys.
-//
-// Pins omit the profile from that key: `sessions.pinned` is gateway-wide,
-// and a per-profile localStorage copy is how an unpin in profile A comes
-// back when the window rescopes to B (stale ids flush as pinned=true).
-export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
-  includeProfile: false
-})
+// Re-exported from `./pinned-sessions` so lightweight sync modules can read
+// `$pinnedSessionIds` without pulling in pane-tree layout UI stores.
+export { $pinnedSessionIds }
+
+// Manual session order is CONNECTION-scoped (same gateway-isolation invariant
+// as `$pinnedSessionIds` in `./pinned-sessions`).
 export const $sidebarSessionOrderIds = connectionScopedAtom(
   SIDEBAR_SESSION_ORDER_STORAGE_KEY,
   [] as string[],
@@ -506,6 +510,24 @@ export function filterVisibleProjects<T extends { id: string; isAuto?: boolean }
   return projects.filter(project => !(project.isAuto && dismissed.has(project.id)))
 }
 
+// Reverse a dismiss: un-hide an auto-derived project so its row returns to the
+// overview. Powers the "Undo" affordance on the hide toast (accidental hides
+// were otherwise irreversible — there is no other restore control). Idempotent
+// when the id isn't currently dismissed.
+export function restoreAutoProject(id: string): void {
+  const current = $dismissedAutoProjectIds.get()
+
+  if (current.includes(id)) {
+    $dismissedAutoProjectIds.set(current.filter(projectId => projectId !== id))
+  }
+}
+
+/** The hide/remove key for a linked lane. Another gateway's lane is keyed by that gateway and profile
+ *  too: a local lane at the same path is a different checkout, and hiding one must not hide the other. */
+export function worktreeDismissalId(id: string, owner?: { connectionId: string; profile: string }): string {
+  return owner ? JSON.stringify(['gateway-lane', owner.connectionId, owner.profile, id]) : id
+}
+
 export function dismissWorktree(id: string, { removed = false }: { removed?: boolean } = {}): void {
   const removedIds = $removedWorktreeIds.get().filter(worktreeId => worktreeId !== id)
   $removedWorktreeIds.set(removed ? [...removedIds, id] : removedIds)
@@ -538,11 +560,11 @@ export function setSidebarWidth(width: number) {
 // caller (titlebar, keybinds, session-search, reveal-file) inherits it instead
 // of re-deriving the narrow branch. Returns true when it handled the intent.
 function revealNarrowPane(id: string, mode: 'close' | 'open' | 'toggle'): boolean {
-  if (typeof window === 'undefined' || !matchesQuery(SIDEBAR_COLLAPSE_MEDIA_QUERY)) {
+  if (typeof window === 'undefined' || !isNarrowViewport()) {
     return false
   }
 
-  window.dispatchEvent(new CustomEvent(PANE_TOGGLE_REVEAL_EVENT, { detail: { id, mode } }))
+  togglePaneReveal(id, mode)
 
   return true
 }
@@ -573,6 +595,56 @@ export function toggleSidebarOpen() {
   }
 }
 
+// POSITIONAL left-side toggle — the mirror of toggleRightSide below. ⌘B and the
+// left titlebar button mean "the sessions sidebar" (pane-bound, above) — but
+// the titlebar's POSITIONAL contract (see titlebar-controls.tsx) says the left
+// button folds everything physically left of main. After ⌘\ the sidebar sits
+// right and the file tree left, so the pane-bound button folds the wrong
+// column; resolve the target from the TREE instead, exactly like the right
+// side: the outermost root-row column left of main, then fold/unfold it
+// through the tree's zone minimize (round-trips like the zone chevron).
+export function toggleLeftSide() {
+  if (revealNarrowPane(CHAT_SIDEBAR_PANE_ID, 'toggle')) {
+    return
+  }
+
+  const group = leftSideGroup()
+
+  if (!group) {
+    // No foldable column on the left: fall back to the semantic sidebar
+    // branch, never the right side.
+    toggleSidebarOpen()
+
+    return
+  }
+
+  if (leftSideShown(group)) {
+    setTreeGroupMinimized(group.id, true)
+
+    return
+  }
+
+  // Hidden — minimized, or its side collapsed by the side's owner (the files
+  // toggle when flipped, or the sidebar). Reopen through that owner so the
+  // store the titlebar reads agrees, then restore the zone like its
+  // rail/chevron does.
+  const pane = group.active ?? group.panes[0]
+  const side = paneRootSide(pane)
+
+  if (side && $collapsedTreeSides.get().has(side)) {
+    const openSide = side === sidebarSide() ? setSidebarOpen : setFileBrowserOpen
+
+    openSide(true)
+  }
+
+  restoreTreePane(pane)
+}
+
+/** ⌘-positional-left's dispatch gate: something foldable lives left of main. */
+export function layoutHasLeftSide(): boolean {
+  return leftSideGroup() !== null || layoutHasRootSide('left')
+}
+
 export function toggleFileBrowserOpen() {
   if (revealNarrowPane(FILE_BROWSER_PANE_ID, 'toggle')) {
     return
@@ -581,6 +653,7 @@ export function toggleFileBrowserOpen() {
   const open = restoreMinimizedTreeSide(fileBrowserSide()) || !$fileBrowserOpen.get()
   $fileBrowserOpen.set(open)
   setTreeSideCollapsed(fileBrowserSide(), !open)
+  trackArea('file_pane', open)
 }
 
 export function setFileBrowserOpen(open: boolean) {
@@ -593,6 +666,129 @@ export function setFileBrowserOpen(open: boolean) {
   }
 
   revealNarrowPane(FILE_BROWSER_PANE_ID, open ? 'open' : 'close')
+}
+
+// POSITIONAL right-side toggle. The titlebar button and ⌘J promise
+// "everything on your physical right" — but preview tiles (the Browser) dock
+// beside main with placement 'main', so the SEMANTIC side derivation never
+// classifies their column as a side column, and the pane-bound toggle (files)
+// presses a pane that may have been dragged into the left stack. Resolve the
+// target from the TREE instead: the outermost root-row column right of main,
+// whatever panes live there — then fold/unfold it through the tree's own zone
+// minimize, which keeps its tab on a persistent rail so the toggle round-trips
+// exactly like the zone chevron.
+export function toggleRightSide() {
+  if (revealNarrowPane(FILE_BROWSER_PANE_ID, 'toggle')) {
+    return
+  }
+
+  const group = rightSideGroup()
+
+  if (!group) {
+    // No foldable column on the right (terminal-on-bottom, a nested right
+    // split): fall back to the semantic side collapse, never the left side.
+    toggleFileBrowserOpen()
+
+    return
+  }
+
+  if (rightSideShown(group)) {
+    setTreeGroupMinimized(group.id, true)
+
+    return
+  }
+
+  // Hidden — minimized, or its side collapsed by the side's owner (the files
+  // toggle, or the sidebar when flipped). Reopen through that owner so the
+  // store the titlebar reads agrees (revealTreePane deliberately never writes
+  // it), then restore the zone like its rail/chevron does.
+  const pane = group.active ?? group.panes[0]
+  const side = paneRootSide(pane)
+
+  if (side && $collapsedTreeSides.get().has(side)) {
+    const openSide = side === sidebarSide() ? setSidebarOpen : setFileBrowserOpen
+
+    openSide(true)
+  }
+
+  restoreTreePane(pane)
+}
+
+// ⌘J's dispatch gate, from the same resolution the toggle mutates through
+// (plus the semantic right side it falls back to). False only when nothing
+// lives on the right, so ⌘J can fall to the terminal instead.
+export function layoutHasRightSide(): boolean {
+  return rightSideGroup() !== null || layoutHasRootSide('right')
+}
+
+// The POSITIONAL right side, derived from the live tree: the outermost
+// root-row column, when it is a leaf group physically right of main. Unlike
+// the semantic `paneRootSide` (which sees only placement-tagged side panes),
+// this ALSO catches a preview-tile column (the Browser): its panes register
+// `placement: 'main'`, so the semantic walk classifies their zone as main.
+// Null when main is outermost (never reach past it into the left side) or the
+// right is a nested split (folding one inner zone would strand the rest) —
+// callers fall back to the semantic side collapse there.
+function rightSideGroup(): GroupNode | null {
+  const row = rootRow()
+  const edge = row?.children.at(-1)
+
+  if (!row || edge?.type !== 'group' || edge.panes.some(isMainSurface)) {
+    return null
+  }
+
+  return row.children.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
+}
+
+// The POSITIONAL left side, derived from the live tree — the mirror of
+// rightSideGroup: the outermost root-row column, when it is a leaf group
+// physically LEFT of main. Catches the same "dragged/preview column" cases the
+// right walk does (here: the file tree after a ⌘\ flip). Null when main is
+// leftmost or the left is a nested split — callers fall back to the semantic
+// sidebar toggle.
+function leftSideGroup(): GroupNode | null {
+  const row = rootRow()
+  const edge = row?.children.at(0)
+
+  if (!row || edge?.type !== 'group' || edge.panes.some(isMainSurface)) {
+    return null
+  }
+
+  return row.children.some(child => allPaneIds(child).some(isMainSurface)) ? edge : null
+}
+
+// Shown-state for the positional left column, same shape as rightSideShown.
+function leftSideShown(group: GroupNode): boolean {
+  const side = paneRootSide(allPaneIds(group)[0])
+
+  return !group.minimized && !(side && $collapsedTreeSides.get().has(side)) && shownPanesInGroup(group).length > 0
+}
+
+// The positional LEFT edge's open state, for the titlebar button. Falls back
+// to the semantic sidebar flag whenever no leaf column lives left of main
+// (nested split, main leftmost) — the same fallback toggleLeftSide presses.
+export const $leftSideOpen: ReadableAtom<boolean> = computed(
+  [$layoutTree, $collapsedTreeSides, $hiddenTreePanes, $routeCollapsedPanes, $sidebarOpen],
+  () => {
+    const group = leftSideGroup()
+
+    return group ? leftSideShown(group) : $sidebarOpen.get()
+  }
+)
+
+// Is the zone actually on screen? `minimized` alone isn't the whole state: a
+// side collapse or chrome-hidden panes take it off screen un-minimized.
+function rightSideShown(group: GroupNode): boolean {
+  const side = paneRootSide(allPaneIds(group)[0])
+
+  return !group.minimized && !(side && $collapsedTreeSides.get().has(side)) && shownPanesInGroup(group).length > 0
+}
+
+// Is `paneId` a main surface (the workspace or a session/route tile)? Those
+// mark THE main column; preview tiles share `placement: 'main'` with them but
+// are docked side surfaces, which is exactly why the positional walk exists.
+function isMainSurface(paneId: string): boolean {
+  return paneId === 'workspace' || paneId.startsWith('session-tile:') || paneId.startsWith('route-tile:')
 }
 
 // "Reveal this file in the file-browser tree" — an absolute path the tree

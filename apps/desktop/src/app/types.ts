@@ -2,6 +2,7 @@ import type * as React from 'react'
 
 import type { ChatMessage } from '@/lib/chat-messages'
 import type { Tiered } from '@/store/interface-mode'
+import type { SessionOwnerScope } from '@/store/session-request-router'
 import type { SessionMessage, UsageStats } from '@/types/hermes'
 
 export interface ContextSuggestion {
@@ -75,6 +76,7 @@ export interface SessionCompressResponse {
   status?: string
   summary?: {
     aborted?: boolean
+    blocked_by_data_policy?: boolean
     headline?: string
     noop?: boolean
     note?: null | string
@@ -93,6 +95,8 @@ export interface SessionSteerResponse {
 export interface SessionRedirectResponse {
   status?: 'redirected' | 'queued' | 'rejected'
   text?: string
+  /** TUI-26: the text was a bare stop phrase that ended the LOCAL voice chat; no turn saw it. */
+  voice_stopped?: boolean
 }
 
 export interface SessionTitleResponse {
@@ -124,7 +128,7 @@ export interface HandoffFailResponse {
 }
 
 export type SidebarNavId =
-  'artifacts' | 'capabilities' | 'command-center' | 'cron' | 'messaging' | 'new-session' | 'settings'
+  'artifacts' | 'capabilities' | 'command-center' | 'cron' | 'inbox' | 'messaging' | 'new-session' | 'settings'
 
 export interface SidebarNavItem extends Tiered {
   /** Built-in view id, or a contributed row's namespaced contribution id. */
@@ -148,6 +152,7 @@ export interface PersistedDisplayTranscriptProvenance {
 
 export interface ClientSessionState {
   storedSessionId: string | null
+  owner?: SessionOwnerScope
   transcriptAuthorityEpoch?: number
   transcriptProvenance?: PersistedDisplayTranscriptProvenance
   messages: ChatMessage[]
@@ -155,10 +160,16 @@ export interface ClientSessionState {
   cwd: string
   model: string
   provider: string
+  revision?: number
+  modelRevision?: number
   reasoningEffort: string
   /** Gateway-reported wire level for `reasoningEffort`; '' until the backend
    *  has stamped the current pick (so a clamp is never inferred client-side). */
   reasoningEffortWire?: string
+  /** The runtime has not reported this session's effort yet, so '' above means
+   *  "unknown", not "profile default". A cold resume answers before the agent
+   *  builds, and only the built agent knows the session's own pin (#79807). */
+  reasoningEffortPending?: boolean
   serviceTier: string
   fast: boolean
   yolo: boolean
@@ -177,9 +188,34 @@ export interface ClientSessionState {
   interrupted: boolean
   /** True after message.interim finalized a bubble in the still-running turn. */
   interimBoundaryPending: boolean
+  /** Stream bubble a running=false heartbeat settled before its turn's
+   *  message.complete arrived. The frame can be reordered behind the
+   *  heartbeat (#119569); when it lands it settles onto this bubble instead of
+   *  appending a duplicate. Cleared by the next message.start or complete. */
+  heartbeatSettledStreamId?: null | string
+  /** The turns message.complete ended whose end-of-turn report (session.info
+   *  running=false) is still to come, by when each completed. Core sends that
+   *  report after it releases the session, so a turn started right after the
+   *  completion (a queued send drained at once) can see its message.start first;
+   *  the report then describes a completed turn and must not settle the live
+   *  one. Each message.complete adds one, each running=false report pays one,
+   *  and one nothing paid lapses (gateway-event/turn-end-report.ts). */
+  turnEndReportsOwed?: number[]
+  /** `turn_id` of the newest message.start (tui_gateway/stream_segments.py): a
+   *  re-sent start of the same turn is not a new occurrence. */
+  streamTurnId?: null | string
+  /** The owner admission the live turn executes, from its frames' execution stamp (`admission_id`). The in-flight
+   *  journal stores it so a reopen can ask the owner whether that exact execution is still pending. */
+  turnAdmissionId?: null | string
+  /** Newest row on screen when that message.start arrived: rows above it are
+   *  earlier turns, even when an interim seal left them marked `interim`. */
+  turnAnchorId?: null | string
   /** A blocking clarify prompt is waiting on the user for this session. Drives
    *  the sidebar "needs input" indicator; cleared when the turn resumes/ends. */
   needsInput: boolean
+  /** Epoch ms this renderer attached to the live runtime. Per-runtime so a
+   *  cached session keeps its elapsed anchor when it becomes foreground again. */
+  runtimeStartedAt: number
   /** Epoch ms the current turn started, or null when idle. Per-session so a
    *  background turn's elapsed timer keeps counting while another session is
    *  focused, and switching sessions doesn't zero a still-running turn's clock.

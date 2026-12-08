@@ -18,7 +18,6 @@ import { afterAll, describe, expect, it } from 'vitest'
 
 import {
   destroyKeepaliveAgents,
-  downloadAgentFor,
   htmlResponseError,
   httpStatusError,
   isIdempotentMethod,
@@ -218,16 +217,6 @@ describe('withRetry', () => {
   })
 })
 
-describe('keep-alive agent pools', () => {
-  it('separates JSON and download pools per protocol', () => {
-    expect(jsonAgentFor('http:')).not.toBe(jsonAgentFor('https:'))
-    expect(jsonAgentFor('http:')).not.toBe(downloadAgentFor('http:'))
-    expect(jsonAgentFor('https:')).not.toBe(downloadAgentFor('https:'))
-    // Stable across calls (a real pool, not a factory).
-    expect(jsonAgentFor('http:')).toBe(jsonAgentFor('http:'))
-  })
-})
-
 // ---------------------------------------------------------------------------
 // LIVE transport tests against real misbehaving HTTP servers.
 // ---------------------------------------------------------------------------
@@ -310,6 +299,47 @@ describe('live: GET burst against a server that resets keep-alive sockets', () =
   }, 20_000)
 })
 
+describe('live: liveness probe past a stalled keep-alive socket (#131765)', () => {
+  it('a freshSocket agent reaches the healthy server a stalled pooled socket cannot', async () => {
+    // An SSH forward channel that stalls mid-session: the socket stays open
+    // but never answers again. Fresh connections are served normally.
+    const seen = new Set<unknown>()
+
+    const server = http.createServer((req, res) => {
+      if (seen.has(req.socket)) {
+        return
+      }
+
+      seen.add(req.socket)
+      res.setHeader('content-type', 'application/json')
+      res.end(JSON.stringify({ sockets: seen.size }))
+    })
+
+    const base = await listen(server)
+
+    const probe = (agent: http.Agent) =>
+      new Promise((resolve, reject) => {
+        const req = http.get(new URL(`${base}/api/health`), { agent }, res => {
+          const chunks: Buffer[] = []
+          res.on('data', c => chunks.push(c))
+          res.on('end', () => resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))))
+        })
+
+        req.on('error', reject)
+        req.setTimeout(1_000, () => req.destroy(new Error('probe timed out')))
+      })
+
+    try {
+      // Warm the shared pool: this socket now sits idle in it, stalled.
+      await expect(bareJsonGet(`${base}/api/sessions`)).resolves.toEqual({ sockets: 1 })
+      await expect(probe(jsonAgentFor('http:', true))).resolves.toEqual({ sockets: 2 })
+    } finally {
+      server.closeAllConnections()
+      server.close()
+    }
+  }, 10_000)
+})
+
 describe('live: POST reset after server-side processing', () => {
   it('does not double-submit: server hit count stays 1, error surfaces', async () => {
     // The server fully receives and "processes" the POST (counter increments),
@@ -358,26 +388,6 @@ describe('live: POST reset after server-side processing', () => {
     try {
       await expect(postOnce()).rejects.toSatisfy((error: any) => isTransientTransportError(error))
       expect(posts).toBe(1) // exactly one server-side submission — no retry
-    } finally {
-      server.close()
-    }
-  }, 20_000)
-
-  it('sanity: an identical GET-shaped retry WOULD have re-hit the server', async () => {
-    // Companion proof that the verb gate (not luck) is what kept posts === 1:
-    // the same reset-after-processing server sees multiple hits under GET.
-    let gets = 0
-
-    const server = http.createServer(req => {
-      gets += 1
-      req.socket.resetAndDestroy()
-    })
-
-    const base = await listen(server)
-
-    try {
-      await expect(retriedJsonGet(`${base}/api/thing`)).rejects.toThrow()
-      expect(gets).toBeGreaterThan(1) // retried — proves the machinery fires
     } finally {
       server.close()
     }

@@ -3,7 +3,14 @@ import { afterEach, describe, expect, it } from 'vitest'
 import type { Contribution } from '@/contrib/types'
 import { setTabStripDefault } from '@/store/tabstrip-prefs'
 
-import { resolveTabStripVisible, type StripPane, tabStripVisibleForZone } from './strip-visibility'
+import { rememberActivePane } from '../../workspace-scope'
+
+import {
+  resolveDisplayedGroupPanes,
+  resolveTabStripVisible,
+  type StripPane,
+  tabStripVisibleForZone
+} from './strip-visibility'
 
 const tile = (): StripPane => ({ collapsePane: false, placement: 'main' })
 const workspace = (): StripPane => ({ collapsePane: false, placement: 'main', uncloseable: true })
@@ -11,8 +18,8 @@ const toolPanel = (): StripPane => ({ collapsePane: true, placement: 'bottom' })
 const sideChrome = (): StripPane => ({ collapsePane: false, placement: 'right' })
 
 describe('auto (no stored choice)', () => {
-  it('gives a lone workspace no strip and a stack of two a strip', () => {
-    expect(resolveTabStripVisible({ shown: [workspace()] })).toBe(false)
+  it('gives a lone workspace its strip so the tab and + stay on screen', () => {
+    expect(resolveTabStripVisible({ shown: [workspace()] })).toBe(true)
     expect(resolveTabStripVisible({ shown: [workspace(), sideChrome()] })).toBe(true)
   })
 
@@ -44,11 +51,16 @@ describe('no dead zone', () => {
     expect(resolveTabStripVisible({ mode: 'never', shown: [toolPanel()] })).toBe(true)
   })
 
+  it('keeps the strip for a lone workspace even when the zone says never', () => {
+    // Workspace cannot leave the tree, but Close still empties it to a draft
+    // and + still opens a tab. Chromeless is a dead zone for those handles.
+    expect(resolveTabStripVisible({ mode: 'never', shown: [workspace()] })).toBe(true)
+  })
+
   it('still hides a zone that cannot strand anything', () => {
-    // The workspace is uncloseable, a stack is reachable by tab cycling, and
-    // hide-only chrome (sessions / Bots) keeps its panes + ⌘⌥T — the invariant
-    // protects handles, it does not veto hiding as such.
-    expect(resolveTabStripVisible({ mode: 'never', shown: [workspace()] })).toBe(false)
+    // A stack is reachable by tab cycling, and hide-only chrome (sessions /
+    // Bots) keeps its panes + ⌘⌥T — the invariant protects handles, it does
+    // not veto hiding as such.
     expect(resolveTabStripVisible({ mode: 'never', shown: [toolPanel(), toolPanel()] })).toBe(false)
     expect(resolveTabStripVisible({ mode: 'never', shown: [sideChrome()] })).toBe(false)
     expect(resolveTabStripVisible({ mode: 'never', shown: [sideChrome(), sideChrome()] })).toBe(false)
@@ -85,19 +97,14 @@ describe('a full-page view', () => {
   })
 })
 
-// Dragging a session out of the chat strip into its own zone left main a lone
-// workspace: the tile kept its tab (stranded), main lost its tab and its "+",
-// and the two chats side by side read as "the tabs disappeared". Tiles are a
-// tabbed workflow — a main zone keeps its strip while another main zone exists.
-describe('a lone main tile beside another main zone', () => {
-  it('keeps its strip on auto, and only on auto', () => {
-    expect(resolveTabStripVisible({ shown: [workspace()], siblingMainZone: true })).toBe(true)
-    // The whole-window chat is still chromeless, and standing side chrome
-    // never joins the tabbed workflow.
-    expect(resolveTabStripVisible({ shown: [workspace()], siblingMainZone: false })).toBe(false)
-    expect(resolveTabStripVisible({ shown: [sideChrome()], siblingMainZone: true })).toBe(false)
-    // Hide tabs (menu row / ⌘⌥T) still wins — the workspace strands nothing.
-    expect(resolveTabStripVisible({ mode: 'never', shown: [workspace()], siblingMainZone: true })).toBe(false)
+// Every launch and client update lands on a lone workspace. Chromeless, that
+// layout had no session switcher, no Close and no "+" (#89350).
+describe('a lone workspace', () => {
+  it('keeps its strip whatever the zone says', () => {
+    expect(resolveTabStripVisible({ shown: [workspace()] })).toBe(true)
+    expect(resolveTabStripVisible({ mode: 'never', shown: [workspace()] })).toBe(true)
+    // Standing side chrome never joins the tabbed workflow.
+    expect(resolveTabStripVisible({ shown: [sideChrome()] })).toBe(false)
   })
 })
 
@@ -123,14 +130,14 @@ describe('tabStripVisibleForZone', () => {
       isCollapsePane: id => id === 'terminal',
       mode,
       paneFor: id => contributions[id],
-      shown,
-      siblingMainZone: false
+      shown
     })
 
   afterEach(() => setTabStripDefault('auto'))
 
   it('reads placement, uncloseable and collapse off the contributions', () => {
-    expect(visible(['workspace'])).toBe(false)
+    expect(visible(['workspace'])).toBe(true)
+    expect(visible(['workspace'], 'never')).toBe(true)
     expect(visible(['tile:a'], 'never')).toBe(true)
     expect(visible(['terminal'], 'never')).toBe(true)
   })
@@ -140,14 +147,84 @@ describe('tabStripVisibleForZone', () => {
     expect(visible(['workspace'])).toBe(true)
 
     setTabStripDefault('never')
+    expect(visible(['workspace'])).toBe(true)
     expect(visible(['workspace', 'terminal'])).toBe(false)
   })
 
   it("lets a zone's own choice beat the app default", () => {
     setTabStripDefault('never')
-    expect(visible(['workspace'], 'always')).toBe(true)
+    expect(visible(['workspace', 'terminal'], 'always')).toBe(true)
 
     setTabStripDefault('always')
-    expect(visible(['workspace'], 'never')).toBe(false)
+    expect(visible(['workspace', 'terminal'], 'never')).toBe(false)
+  })
+})
+
+describe('resolveDisplayedGroupPanes', () => {
+  const contributions: Record<string, Contribution> = {
+    files: { area: 'panes', data: { collapsible: true, placement: 'right' }, id: 'files', render: () => null, title: 'Files' },
+    plugin: { area: 'panes', data: { placement: 'main' }, id: 'plugin', render: () => null, title: 'Plugin' },
+    workspace: {
+      area: 'panes',
+      data: { placement: 'main', uncloseable: true },
+      id: 'workspace',
+      render: () => null,
+      title: 'Chat'
+    }
+  }
+  const paneFor = (id: string) => contributions[id]
+
+  it('filters unregistered, hidden, route-collapsed, and narrow-collapsible panes with explicit inputs', () => {
+    const group = { active: 'files', panes: ['workspace', 'files', 'plugin', 'missing'] }
+    const base = { hiddenPanes: new Set(['files']), narrow: false, paneFor }
+
+    // Outside edit mode: toggle-hidden `files` and unregistered `missing` drop out, falling back to `workspace`.
+    expect(resolveDisplayedGroupPanes(group, base)).toEqual({
+      activeId: 'workspace',
+      shown: ['workspace', 'plugin']
+    })
+
+    // Inside Advanced edit mode (`revealsHidden: true`): `files` stays displayed and remains active.
+    expect(resolveDisplayedGroupPanes(group, { ...base, revealsHidden: true })).toEqual({
+      activeId: 'files',
+      shown: ['workspace', 'files', 'plugin']
+    })
+
+    // Narrow viewport drops collapsible panes even when revealed.
+    expect(resolveDisplayedGroupPanes(group, { ...base, narrow: true, revealsHidden: true })).toEqual({
+      activeId: 'workspace',
+      shown: ['workspace', 'plugin']
+    })
+
+    // Callers that omit `routeCollapsed` (TreeGroup) keep route-collapsed panes mounted; callers that pass it drop them.
+    const pluginActive = { ...group, active: 'plugin' }
+    expect(resolveDisplayedGroupPanes(pluginActive, { ...base, hiddenPanes: new Set() })).toEqual({
+      activeId: 'plugin',
+      shown: ['workspace', 'files', 'plugin']
+    })
+    expect(
+      resolveDisplayedGroupPanes(pluginActive, {
+        ...base,
+        hiddenPanes: new Set(),
+        routeCollapsed: new Set(['plugin'])
+      })
+    ).toEqual({
+      activeId: 'workspace',
+      shown: ['workspace', 'files']
+    })
+  })
+
+  it('uses remembered active pane when stored active is not displayed', () => {
+    rememberActivePane('test-scope-display', 'plugin')
+
+    expect(
+      resolveDisplayedGroupPanes(
+        { active: 'missing', panes: ['workspace', 'plugin', 'missing'] },
+        { hiddenPanes: new Set(), memoryKey: 'test-scope-display', narrow: false, paneFor }
+      )
+    ).toEqual({
+      activeId: 'plugin',
+      shown: ['workspace', 'plugin']
+    })
   })
 })

@@ -1,0 +1,26 @@
+name: promise-keeper
+repo: https://github.com/MokiMeow/promise-keeper
+sha: 5a18ec00c5d680827f47388aba82540d818880f9
+title: Promise Keeper
+description: "Tell Hermes a rule once (\"never touch the prod folder\", \"ask before changing migrations\", \"never force push\"). It proposes an exact rule quoting your words; you turn it on with /promise or the Desktop panel. Deterministic checks run in pre_tool_call and again in tool_execution before delegation. Each rule shows what is enforced, best effort and not covered. Standard mode remains the default. Optional /promise strict on permits only trusted built-in read_file and search_files calls, subject to existing rules, and refuses shell, code, writes, patches and unknown tools. Strict mode is read-only enforcement within Hermes, not OS isolation. Disclosure — every tool call is checked by a pre_tool_call hook and tool_execution middleware that can block it, or send it to Hermes' approval prompt, under rules the user confirmed (via /promise or the Desktop Promises panel), and the opt-in /promise strict mode blocks every tool except read_file and search_files; to judge a call it reads the scripts, Makefiles, package.json and Git configuration (the repo's .git/config and ~/.gitconfig, streamed without a size cap) the call refers to and runs `git ls-files` with core.fsmonitor=false in the target folder; rules, history and the enforcement mode are stored locally in plugin-data/promise-keeper/rules.db, with no network I/O, telemetry or credentials."
+maintainer: MokiMeow
+tier: community
+category: tools
+version: "0.2.0"
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/MokiMeow/promise-keeper/blob/5a18ec00c5d680827f47388aba82540d818880f9/README.md
+platforms: []
+image: https://raw.githubusercontent.com/MokiMeow/promise-keeper/5a18ec00c5d680827f47388aba82540d818880f9/docs/banner.png
+screenshots:
+  - https://raw.githubusercontent.com/MokiMeow/promise-keeper/5a18ec00c5d680827f47388aba82540d818880f9/docs/desktop-panel.png
+  - https://raw.githubusercontent.com/MokiMeow/promise-keeper/5a18ec00c5d680827f47388aba82540d818880f9/docs/desktop-revoke.png
+known_issues:
+  - "Standard mode uses preflight checks: opaque binaries and paths retargeted after a check require separate runtime or OS containment."
+  - "Standard mode cannot fully inspect third-party tools that write without a path argument or trusted plugins that change a call after its checks."
+  - "Strict mode blocks unverified execution rather than sandboxing it. It does not stop existing processes, contain trusted runtime/plugin code or support sandboxed writes."
+  - "A process that obtains the dashboard session token is as trusted as the UI (a Hermes-wide limit, not specific to this plugin)."
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_llm_call, transform_llm_output, pre_tool_call]
+  provides_middleware: [tool_execution]
+  requires_env: []

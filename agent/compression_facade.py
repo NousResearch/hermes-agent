@@ -198,6 +198,12 @@ def _mirror_result_onto_live_lists(agent, result, messages, *, direct_path: bool
     if isinstance(session_messages, list) and session_messages is not messages:
         # Durable-parent adoption can leave `_session_messages` on the pre-adoption list.
         _sync_persisted_markers(session_messages, result_messages)
+    if result_messages is not messages:
+        # The token-estimate memo pins message strings; bodies the summary replaced can never hit again,
+        # and close() only sees the compressed history.
+        from agent.model_metadata_token_memo import forget_message_token_memo
+        with contextlib.suppress(Exception):
+            forget_message_token_memo(messages, keep=result_messages)
 
 
 def _rebind_caller_session_context(agent) -> None:
@@ -219,9 +225,10 @@ class CompressionFacadeMixin:
     """``_compress_context`` (see module docstring)."""
 
     def _compress_context(
-        self, messages: list, system_message: str, *, approx_tokens: int = None, task_id: str = "default",
-        focus_topic: str = None, force: bool = False, bypass_cooldown: bool = False,
-        defer_context_engine_notification: bool = False, commit_fence=None,
+        self, messages: list, system_message: str, *, approx_tokens: int | None = None, task_id: str = "default",
+        focus_topic: str | None = None, force: bool = False, bypass_cooldown: bool = False,
+        defer_context_engine_notification: bool = False, commit_fence=None, verbatim_tail: list | None = None,
+        trigger: str | None = None, snapshot_is_current=None, overflow_reason: str | None = None,
     ) -> tuple:
         """Forwarder — see ``agent.conversation_compression.compress_context``.
         ``force=True`` (manual /compress) bypasses the summary-failure cooldown; ``bypass_cooldown=True``
@@ -269,6 +276,8 @@ class CompressionFacadeMixin:
         active_fence = commit_fence or CompressionCommitFence()
         fence_registration_lock = vars(self).setdefault("_compression_commit_fence_lock", threading.RLock())
         registration = _CommitFenceRegistration(active_fence)
+        from agent.message_metadata import data_use_requirement
+        from tools.connectors.data_use import bind_session_data_use
         try:
             with fence_registration_lock:
                 fence_stack = vars(self).setdefault("_compression_commit_fence_stack", [])
@@ -276,12 +285,17 @@ class CompressionFacadeMixin:
                 self._active_compression_commit_fence = active_fence
 
             def _run(fence=None, target_messages=None, same_turn_fallback_recovery=False):
-                return compress_context(
-                    self, target_messages if target_messages is not None else messages, system_message,
-                    approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
-                    bypass_cooldown=bypass_cooldown or same_turn_fallback_recovery,
-                    defer_context_engine_notification=(defer_context_engine_notification), commit_fence=fence,
-                )
+                target = target_messages if target_messages is not None else messages
+                # Out-of-turn compaction (/compress, gateway hygiene) has no turn floor; its summary call needs one.
+                with bind_session_data_use(data_use_requirement(target)):
+                    return compress_context(
+                        self, target, system_message,
+                        approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
+                        bypass_cooldown=bypass_cooldown or same_turn_fallback_recovery,
+                        defer_context_engine_notification=(defer_context_engine_notification), commit_fence=fence,
+                        verbatim_tail=verbatim_tail, trigger=trigger, snapshot_is_current=snapshot_is_current,
+                        overflow_reason=overflow_reason,
+                    )
 
             # Callers that already own a progress-aware wait (gateway session
             # hygiene) pass commit_fence and must not be double-wrapped.
@@ -309,7 +323,7 @@ class CompressionFacadeMixin:
             with fence_registration_lock:
                 # Re-read rather than reuse the try-block local: an early exception before
                 # the append would otherwise raise NameError here and mask the real failure.
-                fence_stack = vars(self).get("_compression_commit_fence_stack") or ()
+                fence_stack = vars(self).get("_compression_commit_fence_stack") or []
                 for idx in range(len(fence_stack) - 1, -1, -1):
                     if fence_stack[idx] is registration:
                         del fence_stack[idx]

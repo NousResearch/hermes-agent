@@ -290,3 +290,14 @@ def test_comment_cli_names_the_approver():
 
     assert ran.returncode == 0, ran.stderr
     assert f"`{NEW_TAG}` was published after approval by octocat." in only_write(github)[2]["body"]
+
+
+@pytest.mark.parametrize("tag,head_sha", [pytest.param(NEW_TAG, NEW, id="the PR head"),
+                                          pytest.param(OLD_TAG, OLD, id="an older commit")])
+def test_a_comment_without_an_approval_in_this_run_names_no_approver(tag, head_sha):
+    # decide found both lists already on Docker Hub: nothing was approved in this run.
+    github = api(NEW)
+
+    post(github, tag, head_sha)
+
+    assert "approval" not in body_after(github)

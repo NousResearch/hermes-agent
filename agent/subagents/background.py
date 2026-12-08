@@ -48,10 +48,10 @@ _records: dict[str, dict[str, Any]] = {}
 _refused: dict[Any, frozenset] = {}
 _refused_by: dict[tuple, set] = {}
 _FENCED_FIELDS = ("session_key", "parent_session_id")
-# Recent session stops (``interrupt_for_session`` / ``interrupt_all``) as ``(sequence, selectors)``; ``None`` selectors
-# mean every session. A caller that detached its children before admission asks ``stop_marker()`` first and passes it
-# as ``stopped_since``, so a stop that landed before the unit had a record (invisible to both the parent fan-out and
-# ``_session_records``) still reaches it. Bounded: only stops inside one admission window matter.
+# Recent session stops (``interrupt_for_session`` / ``interrupt_all``) as ``(sequence, selectors, reason)``.
+# ``None`` selectors mean every session. A caller that detached its children before admission asks ``stop_marker()``
+# first and passes it as ``stopped_since``, so a stop that landed before the unit had a record (invisible to both the
+# parent fan-out and ``_session_records``) still reaches it. Bounded: only stops inside one admission window matter.
 _stop_seq = 0
 _recent_stops: collections.deque = collections.deque(maxlen=64)
 
@@ -741,14 +741,23 @@ def _session_records(statuses, session_key: str, origin_ui_session_id: str, pare
     record — ``origin_ui_session_id`` (TUI tab), ``session_key`` (routing key at
     dispatch), or ``parent_session_id`` (spawner's durable id — the right one for
     gateway chats, whose session_key survives ``/new`` while the session id rotates)."""
-    selectors = [(field, wanted) for field, wanted in (
-        ("origin_ui_session_id", origin_ui_session_id), ("session_key", session_key),
-        ("parent_session_id", parent_session_id)) if wanted]
+    selectors = _session_selectors(session_key, origin_ui_session_id, parent_session_id)
     if not selectors:
         return []
     with _records_lock:
-        return [r for r in _records.values() if r.get("status") in statuses
-                and any(str(r.get(field) or "") == wanted for field, wanted in selectors)]
+        return [r for r in _records.values() if r.get("status") in statuses and _owned_by(r, selectors)]
+
+
+def _session_selectors(session_key: str, origin_ui_session_id: str, parent_session_id: str) -> list[tuple[str, str]]:
+    """The non-empty ``(field, value)`` pairs that name a session (see ``_session_records``)."""
+    return [(field, wanted) for field, wanted in (
+        ("origin_ui_session_id", origin_ui_session_id), ("session_key", session_key),
+        ("parent_session_id", parent_session_id)) if wanted]
+
+
+def _owned_by(record: dict[str, Any], selectors: list[tuple[str, str]]) -> bool:
+    """Whether any selector names *record*'s session."""
+    return any(str(record.get(field) or "") == wanted for field, wanted in selectors)
 
 
 def has_live_for_session(session_key: str = "", origin_ui_session_id: str = "", parent_session_id: str = "") -> bool:
@@ -854,7 +863,7 @@ def _dispatch_admitted(
         if record["slot_key"] not in active_slots and len(active_slots) >= max_async_children:
             return {"status": "rejected", "error": capacity_error}
         _records[delegation_id] = record
-        stopped = stopped_since is not None and _stopped_since_locked(stopped_since, record)
+        stop_reason = _stop_reason_since_locked(stopped_since, record) if stopped_since is not None else None
         live_units = sum(1 for r in _records.values() if r.get("status") in _LIVE_STATES)
     _persist_dispatch(record)
     # Units of one call share a slot, so live units can exceed slots: size the pool by units or a
@@ -913,8 +922,8 @@ def _dispatch_admitted(
         return {"status": "rejected", "error": f"Failed to schedule async delegation{label}: {exc}"}
     if progress_fn is not None:
         _ensure_stale_monitor()
-    if stopped:  # a /stop landed while the caller's children were detached and this unit had no record
-        _interrupt_records([record], "dispatch", "stop_command",
+    if stop_reason is not None:  # a /stop landed while the caller's children were detached and this unit had no record
+        _interrupt_records([record], "dispatch", stop_reason,
                            "Interrupted %d async delegation(s) stopped during admission (%s)")
     return {"status": "dispatched", "delegation_id": delegation_id}
 
@@ -1351,7 +1360,7 @@ def interrupt_all(reason: str = "shutdown", *, resumable: bool = False) -> int:
     if resumable:
         from agent.subagents.resumable import note_gateway_shutdown
         note_gateway_shutdown()
-    _note_stop(None)
+    _note_stop(None, reason)
     with _records_lock:
         targets = [r for r in _records.values() if r.get("status") in _ACTIVE_STATES]
     return _interrupt_records(targets, "interrupt_all", reason, "Interrupted %d async delegation(s) (%s)")
@@ -1363,19 +1372,19 @@ def stop_marker() -> int:
         return _stop_seq
 
 
-def _note_stop(selectors: Optional[list[tuple[str, str]]]) -> None:
+def _note_stop(selectors: Optional[list[tuple[str, str]]], reason: str) -> None:
     """Remember a stop for dispatches already past their detach but not yet registered."""
     global _stop_seq
     with _records_lock:
         _stop_seq += 1
-        _recent_stops.append((_stop_seq, selectors))
+        _recent_stops.append((_stop_seq, selectors, reason))
 
 
-def _stopped_since_locked(marker: int, record: dict[str, Any]) -> bool:
-    """Whether a stop after *marker* covers *record*'s session. Caller holds ``_records_lock``."""
-    return any(seq > marker and (selectors is None or any(
-        str(record.get(field) or "") == wanted for field, wanted in selectors))
-        for seq, selectors in _recent_stops)
+def _stop_reason_since_locked(marker: int, record: dict[str, Any]) -> Optional[str]:
+    """The reason of the first stop after *marker* that covers *record*'s session, or ``None``.
+    Caller holds ``_records_lock``."""
+    return next((reason for seq, selectors, reason in _recent_stops
+                 if seq > marker and (selectors is None or _owned_by(record, selectors))), None)
 
 
 def interrupt_for_session(
@@ -1383,9 +1392,7 @@ def interrupt_for_session(
 ) -> int:
     """Signal running async delegations owned by ONE ending session to stop (any
     selector matches, see ``_session_records``). Returns how many."""
-    _note_stop([(field, wanted) for field, wanted in (
-        ("origin_ui_session_id", origin_ui_session_id), ("session_key", session_key),
-        ("parent_session_id", parent_session_id)) if wanted])
+    _note_stop(_session_selectors(session_key, origin_ui_session_id, parent_session_id), reason)
     targets = _session_records(_ACTIVE_STATES, session_key, origin_ui_session_id, parent_session_id)
     # Its children already waiting to resume must not wake up after the person stopped or closed it.
     from agent.subagents.auto_resume import supersede_for_session

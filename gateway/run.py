@@ -3892,7 +3892,12 @@ class GatewayRunner(
         ("compression", "proactive_prune_min_reclaim_tokens"),
         ("compression", "min_tail_user_messages"), ("agent", "disabled_toolsets"),
         ("memory", "provider"), ("checkpoints", "enabled"), ("checkpoints", "max_snapshots"),
-        ("checkpoints", "max_total_size_mb"), ("checkpoints", "max_file_size_mb"))
+        ("checkpoints", "max_total_size_mb"), ("checkpoints", "max_file_size_mb"),
+        # The retry budget and the post-exhaustion recovery ladder are read when an
+        # AIAgent is built, so a cached agent keeps the OLD values until it is rebuilt.
+        # Both are part of the agent's behaviour, so a change to either must bust the
+        # cache like every other behavioural knob here.
+        ("agent", "api_max_retries"), ("agent", "auto_recovery_cycles"))
 
     @staticmethod
     def _init_cached_agent_for_turn(agent: Any, interrupt_depth: int) -> None:

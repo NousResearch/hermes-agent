@@ -288,7 +288,7 @@ def _suppress_third_party_dotenv() -> Iterator[None]:
     See #62935.
     """
     try:
-        import dotenv as _dotenv
+        import dotenv as _dotenv  # dotenv-reader: ok — #62935 no-op Teams SDK import-time load_dotenv
     except ImportError:
         _dotenv = None
     original = getattr(_dotenv, "load_dotenv", None)

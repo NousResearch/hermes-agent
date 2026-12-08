@@ -366,51 +366,39 @@ def _parse_env_value(raw_value: str) -> str:
 # fails the open and is never cached (a transient EACCES must not become "this profile has no
 # secrets"). ``invalidate_env_file_cache()`` is the explicit knob; ``hermes_cli.config.
 # invalidate_env_cache()`` calls it for Hermes's own .env writers.
-_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
-_ENV_FILE_CACHE_LOCK = threading.Lock()
-_ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
-# Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
-_ENV_FILE_GENERATION = 0
+# Delegate raw-parse cache and lock to ``hermes_cli.dotenv_parser`` so there is one byte-keyed
+# cache across secret_scope, env_loader, profile_channels, and other readers.
+from hermes_cli import dotenv_parser as _dotenv_parser
+
+_ENV_FILE_CACHE_LOCK = _dotenv_parser._RAW_CACHE_LOCK
 
 
 def env_file_generation() -> int:
     """How many times a ``.env`` writer invalidated the memo (``invalidate_env_file_cache``)."""
-    return _ENV_FILE_GENERATION
+    return _dotenv_parser.dotenv_cache_generation()
 
 
 def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
     """Drop one path from the ``load_env_file()`` memo, or all of them."""
-    global _ENV_FILE_GENERATION
-    with _ENV_FILE_CACHE_LOCK:
-        _ENV_FILE_GENERATION += 1
-        if env_path is None:
-            _ENV_FILE_CACHE.clear()
-        else:
-            _ENV_FILE_CACHE.pop(str(env_path), None)
+    _dotenv_parser.invalidate_dotenv_cache(env_path)
 
 
 def _decode_env_bytes(raw: bytes) -> str:
     """BOM stripped; invalid UTF-8 falls back to latin-1 exactly as
     ``env_loader._load_dotenv_with_fallback`` installs it into ``os.environ``."""
-    raw = raw.removeprefix(codecs.BOM_UTF8)
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return raw.decode("latin-1")
+    return _dotenv_parser.decode_dotenv_bytes(raw)
 
 
 def _parse_env_text(text: str) -> dict[str, str]:
     """Tokenize already-read ``.env`` text with the loader's own tokenizer. See :func:`load_env_file`."""
-    from hermes_cli.env_loader import parse_dotenv_text
-
-    return {name: value for name, value in parse_dotenv_text(text) if value is not None}
+    return {name: value for name, value in _dotenv_parser.parse_dotenv_text(text) if value is not None}
 
 
 def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[str, str]:
     """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
     scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
     disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. The text is
-    tokenized by ``env_loader.parse_dotenv_text``, the parser ``load_hermes_dotenv`` publishes through:
+    tokenized by ``dotenv_parser.parse_dotenv_text``, the parser ``load_hermes_dotenv`` publishes through:
     ``export`` prefix, ``#`` comments and quoted or multi-line values read the same in both. ``${VAR}``
     templates stay literal here; ``build_profile_secret_scope`` resolves them. A BOM is stripped so it
     doesn't prefix the first key. Invalid UTF-8 decodes as latin-1, exactly like
@@ -422,36 +410,18 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     *for_overwrite_check* is for a writer that asks what a file holds before it replaces the file: it
     reads a marked home's file too, because "not read here" must not pass for "holds nothing".
 
-    Memoised per path on the file's exact bytes (see the cache comment above). Always
+    Memoised per path on the file's exact bytes in ``hermes_cli.dotenv_parser``. Always
     returns a fresh dict: callers mutate what they get back (``build_profile_secret_scope`` layers
     external secrets over it).
     """
-    key = str(env_path)
     from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
     if not for_overwrite_check and home_runs_elsewhere(Path(env_path).parent):
         return {}
     try:
-        with open(env_path, "rb") as handle:
-            raw = handle.read()
+        assignments = _dotenv_parser.parse_dotenv_file(Path(env_path))
     except OSError:
-        # Gone or unreadable: drop any entry so a stale map cannot outlive the file. A read is no
-        # write, so the invalidation generation stays (a home without .env would bump it per read).
-        with _ENV_FILE_CACHE_LOCK:
-            _ENV_FILE_CACHE.pop(key, None)
         return {}
-
-    with _ENV_FILE_CACHE_LOCK:
-        cached = _ENV_FILE_CACHE.get(key)
-        if cached is not None and cached[0] == raw:
-            _ENV_FILE_CACHE.move_to_end(key)
-            return dict(cached[1])
-    secrets = _parse_env_text(_decode_env_bytes(raw))
-    with _ENV_FILE_CACHE_LOCK:
-        _ENV_FILE_CACHE[key] = (raw, dict(secrets))
-        _ENV_FILE_CACHE.move_to_end(key)
-        while len(_ENV_FILE_CACHE) > _ENV_FILE_CACHE_MAX:
-            _ENV_FILE_CACHE.popitem(last=False)
-    return secrets
+    return {name: value for name, value in assignments if value is not None}
 
 
 def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,

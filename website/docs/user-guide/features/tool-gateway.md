@@ -139,6 +139,9 @@ Manage accounts in any of these places:
 - The desktop app's **Connectors** page.
 - The TUI: `/connectors` (see [Slash Commands](../../reference/slash-commands.md#tools--skills)).
 - The CLI: `hermes connectors` (see [CLI Commands](../../reference/cli-commands.md#hermes-connectors)).
+
+Scripts read connected apps without the model through `hermes connectors call` (read-only tools only),
+for example a [cron watcher](cron.md#watching-a-connected-app) that wakes the agent only on new mail.
 - [Nous Portal](https://portal.nousresearch.com).
 
 ---

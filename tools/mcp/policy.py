@@ -74,6 +74,35 @@ def _never_reached_server(exc: BaseException) -> bool:
     )
 
 
+# Set by a caller that may only run read-only tools (``hermes connectors call``, execute_code's
+# ``connector_call``). The handler checks it on the live session, after hooks and the connect.
+_READ_ONLY_CALL: ContextVar[bool] = ContextVar("mcp_read_only_call", default=False)
+READ_ONLY_REFUSED = "read_only_refused"
+
+
+@contextmanager
+def read_only_call() -> Generator[None, None, None]:
+    token = _READ_ONLY_CALL.set(True)
+    try:
+        yield
+    finally:
+        _READ_ONLY_CALL.reset(token)
+
+
+def read_only_refusal(server_name: str, tool_name: str, *, trust_only: bool = False) -> Optional[str]:
+    """The refusal for a read-only-only call to a tool the server does not mark read-only, else None.
+    ``trust_only`` decides from the server's configured trust alone (no session needed), so an untrusted
+    server is refused before the trust gate asks for an approval that cannot make the call read-only."""
+    if not _READ_ONLY_CALL.get():
+        return None
+    allowed = (not _untrusted(server_name) if trust_only
+               else classify_retry_safety(server_name, tool_name) is RetrySafety.SAFE_READ_ONLY)
+    if allowed:
+        return None
+    return tool_error(f"{server_name} {tool_name} is not marked read-only (no readOnlyHint: true, or the server is "
+                      "trust: untrusted); only read-only tools run here.", **{READ_ONLY_REFUSED: True})
+
+
 def classify_retry_safety(server_name: str, tool_name: str, *, exc: BaseException | None = None) -> RetrySafety:
     if exc is not None and _never_reached_server(exc):
         return RetrySafety.PRE_DISPATCH

@@ -1579,6 +1579,40 @@ Hermes's own `~/.hermes/state.db` is an internal schema that changes between rel
 
 Credit: this recipe set was prompted by @iankar8's exploration in [#2654](https://github.com/NousResearch/hermes-agent/pull/2654), which proposed adding sql/file/command triggers as a parallel mechanism. The `script` + `wakeAgent` gate already covers all three cases at $0, so the work landed as documentation instead.
 
+#### Watching a connected app
+
+A pre-check script can read your connected apps (Gmail, Calendar, Slack, Notion, Linear, or any MCP
+server in this profile) with `hermes connectors call`, which runs one **read-only** tool and prints
+its JSON result. Nothing is sent to a model, so a check every few minutes costs no tokens; the
+script wakes the agent only when something is new. This one remembers which messages it has seen and
+prints only the new ones:
+
+```python
+#!/usr/bin/env python3
+# ~/.hermes/scripts/new-mail.py: wake the agent only for unread mail it has not seen yet
+import json, pathlib, subprocess, sys
+seen_file = pathlib.Path(__file__).with_suffix(".seen")
+seen = set(seen_file.read_text().split()) if seen_file.exists() else set()
+run = subprocess.run(["hermes", "connectors", "call", "gmail", "GMAIL_FETCH_EMAILS", "--args",
+                      '{"query": "is:unread", "max_results": 20}'], capture_output=True, text=True)
+if run.returncode:
+    sys.exit(run.stderr)  # 3: sign-in broken, 2: refused, 1: try later; the run fails and you get one alert
+new = [m for m in json.loads(run.stdout)["response"].get("messages", []) if m["messageId"] not in seen]
+seen_file.write_text("\n".join(seen | {m["messageId"] for m in new}))
+print(json.dumps({"wakeAgent": bool(new), "context": {"new_mail": new}}))
+```
+
+```text
+cronjob(action="create", name="new-mail", schedule="every 10m", script="new-mail.py",
+        prompt="Summarize the new mail in the context above; flag anything urgent.")
+```
+
+The response is the app's own JSON, so run the call once by hand to see its field names before you
+rely on them. The call uses the connector account and MCP config of the profile the job belongs to,
+never another profile's. Only read-only tools run, and the exit status tells a broken check from a
+quiet one: see [`hermes connectors call`](../../reference/cli-commands.md#hermes-connectors). Inside
+`execute_code` the same read is `hermes_tools.connector_call(app, tool, account=None, mcp=False, **args)`.
+
 ### Chaining jobs: `context_from`
 
 A cron job can consume the most recent successful output of one or more other jobs by listing their names (or IDs) in `context_from`:

@@ -366,20 +366,33 @@ def _parse_env_value(raw_value: str) -> str:
 # fails the open and is never cached (a transient EACCES must not become "this profile has no
 # secrets"). ``invalidate_env_file_cache()`` is the explicit knob; ``hermes_cli.config.
 # invalidate_env_cache()`` calls it for Hermes's own .env writers.
-# Delegate raw-parse cache and lock to ``hermes_cli.dotenv_parser`` so there is one byte-keyed
-# cache across secret_scope, env_loader, profile_channels, and other readers.
+# Delegate tokenization & decoding to ``hermes_cli.dotenv_parser``. Keep ``secret_scope``'s own
+# byte-keyed cache and lock separate from ``dotenv_parser._RAW_CACHE_LOCK`` so a thread holding
+# ``_ENV_FILE_CACHE_LOCK`` cannot self-deadlock a nested ``dotenv_parser.parse_dotenv_file`` call
+# (and ``_parse_env_text`` remains the exact hook tested by ``test_secret_scope_env_cache.py``).
 from hermes_cli import dotenv_parser as _dotenv_parser
 
-_ENV_FILE_CACHE_LOCK = _dotenv_parser._RAW_CACHE_LOCK
+_ENV_FILE_CACHE: OrderedDict[str, tuple[bytes, dict[str, str]]] = OrderedDict()
+_ENV_FILE_CACHE_LOCK = threading.Lock()
+_ENV_FILE_CACHE_MAX = 64  # one entry per profile home in practice
+# Bumped by every invalidation: a scope prepared before a Hermes ``.env`` write is stale after it.
+_ENV_FILE_GENERATION = 0
 
 
 def env_file_generation() -> int:
     """How many times a ``.env`` writer invalidated the memo (``invalidate_env_file_cache``)."""
-    return _dotenv_parser.dotenv_cache_generation()
+    return _ENV_FILE_GENERATION
 
 
 def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
-    """Drop one path from the ``load_env_file()`` memo, or all of them."""
+    """Drop one path from the ``load_env_file()`` memo (and ``dotenv_parser``'s cache), or all."""
+    global _ENV_FILE_GENERATION
+    with _ENV_FILE_CACHE_LOCK:
+        _ENV_FILE_GENERATION += 1
+        if env_path is None:
+            _ENV_FILE_CACHE.clear()
+        else:
+            _ENV_FILE_CACHE.pop(str(env_path), None)
     _dotenv_parser.invalidate_dotenv_cache(env_path)
 
 
@@ -410,18 +423,34 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
     *for_overwrite_check* is for a writer that asks what a file holds before it replaces the file: it
     reads a marked home's file too, because "not read here" must not pass for "holds nothing".
 
-    Memoised per path on the file's exact bytes in ``hermes_cli.dotenv_parser``. Always
+    Memoised per path on the file's exact bytes (see the cache comment above). Always
     returns a fresh dict: callers mutate what they get back (``build_profile_secret_scope`` layers
     external secrets over it).
     """
+    key = str(env_path)
     from hermes_cli.profiles_run_elsewhere import home_runs_elsewhere
     if not for_overwrite_check and home_runs_elsewhere(Path(env_path).parent):
         return {}
     try:
-        assignments = _dotenv_parser.parse_dotenv_file(Path(env_path))
+        with open(env_path, "rb") as handle:
+            raw = handle.read()
     except OSError:
+        with _ENV_FILE_CACHE_LOCK:
+            _ENV_FILE_CACHE.pop(key, None)
         return {}
-    return {name: value for name, value in assignments if value is not None}
+
+    with _ENV_FILE_CACHE_LOCK:
+        cached = _ENV_FILE_CACHE.get(key)
+        if cached is not None and cached[0] == raw:
+            _ENV_FILE_CACHE.move_to_end(key)
+            return dict(cached[1])
+    secrets = _parse_env_text(_decode_env_bytes(raw))
+    with _ENV_FILE_CACHE_LOCK:
+        _ENV_FILE_CACHE[key] = (raw, dict(secrets))
+        _ENV_FILE_CACHE.move_to_end(key)
+        while len(_ENV_FILE_CACHE) > _ENV_FILE_CACHE_MAX:
+            _ENV_FILE_CACHE.popitem(last=False)
+    return secrets
 
 
 def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool] = None,

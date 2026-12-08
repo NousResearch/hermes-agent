@@ -736,14 +736,28 @@ class TestNamedProfilePathConfinement:
         assert not hermes_constants.named_profile_is_deleted(traversed)
 
     @pytest.mark.platforms("posix")
-    def test_symlink_escape_is_refused(self, hermes_root, tmp_path):
+    def test_symlinked_profile_dir_is_live_by_lexical_path(self, hermes_root, tmp_path):
+        # An operator-relocated profile home (profiles/<name> -> elsewhere) is a
+        # supported layout: admitted lexically, target identity counts, and the
+        # lexical path (not the resolved target) is what callers get back.
         outside = self._seed(tmp_path / "rogue")
         link = hermes_root / "profiles" / "linked"
         link.symlink_to(outside, target_is_directory=True)
 
-        assert not hermes_constants.named_profile_is_live(link)
-        assert not hermes_constants.named_profile_has_identity(link)
+        assert hermes_constants.named_profile_is_live(link)
+        assert hermes_constants.named_profile_has_identity(link)
         assert not hermes_constants.named_profile_is_deleted(link)
+        assert hermes_constants.assert_named_profile_home_live(link) == link
+
+    @pytest.mark.platforms("posix")
+    def test_symlink_intermediate_escape_is_refused(self, hermes_root, tmp_path):
+        # Only the final component may be the relocated-profile symlink; a path
+        # reaching through a symlinked intermediate into outside dirs stays refused.
+        self._seed(tmp_path / "rogue" / "alpha")
+        link = hermes_root / "profiles" / "linked"
+        link.symlink_to(tmp_path / "rogue", target_is_directory=True)
+
+        assert not hermes_constants.named_profile_is_live(link / "alpha")
 
     def test_marker_in_unrelated_profiles_dir_is_not_ownership(self, hermes_root, tmp_path):
         fake_root = tmp_path / "unrelated"

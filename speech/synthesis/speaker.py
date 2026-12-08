@@ -23,7 +23,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from typing import Callable, Iterable, Iterator, List, Optional
 
 from agent.memory_provider import ctx_bound, spawn_context_thread
-from speech.synthesis.text_normalize import _strip_markdown_for_tts
+from speech.synthesis.text_normalize import prepare_spoken_text
 from speech.synthesis.delivery import _origin, _remove_quietly as _unlink_quietly
 
 logger = logging.getLogger("tools.tts_tool")
@@ -363,7 +363,7 @@ def stream_tts_to_speaker(
         def _speak_sentence(sentence: str) -> None:
             if stop_event.is_set():
                 return
-            cleaned = _strip_markdown_for_tts(sentence).strip()
+            cleaned = prepare_spoken_text(sentence, max_chars=None, tts_config=tts_config)
             if not cleaned:
                 return
             cleaned_lower = cleaned.lower().rstrip(".!,")

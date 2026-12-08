@@ -50,6 +50,7 @@ from speech.synthesis.plugins import (
     _dispatch_to_plugin_provider, _plugin_provider_is_available,
     _plugin_provider_is_voice_compatible)
 from speech.synthesis.openai_compatible import _generate_deepinfra_tts, _generate_openai_tts, _has_openai_audio_backend
+from speech.synthesis.text_normalize import prepare_spoken_text
 
 
 # Providers whose SDK pm installs on first use: provider -> (pm extra, the credential it needs
@@ -483,14 +484,14 @@ def text_to_speech_tool(
         return _find_voices(find_voices)
     if not text or not text.strip():
         return tool_error("Text is required", success=False)
+    tts_config = _load_tts_config()
     try:  # shared cleaner: markdown, emoji, think blocks, verifier footer, units, newlines
-        from speech.synthesis.text_normalize import prepare_spoken_text
-        text = prepare_spoken_text(text, max_chars=None)
+        text = prepare_spoken_text(text, max_chars=None, tts_config=tts_config)
     except Exception:
         text = text.strip()
     if not text:
         return tool_error("Text is empty after TTS cleanup", success=False)
-    tts_config, provider = _apply_call_overrides(_load_tts_config(), speed)
+    tts_config, provider = _apply_call_overrides(tts_config, speed)
     tts_config, error = _apply_voice_override(tts_config, provider, voice_id)
     if error:
         return error

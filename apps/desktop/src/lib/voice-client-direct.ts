@@ -1,6 +1,8 @@
 import { hermesApiAs, type OwnerScope, ownerScoped, type ResolvedOwner } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/hermes'
 
+import type { SpeechPreprocessingOptions } from './speech-text'
+
 /**
  * Client-direct voice: call the active profile's STT/TTS providers straight
  * from the desktop, cutting the audio relay hop through the gateway.
@@ -47,6 +49,7 @@ export interface DirectTtsConfig {
   min_len?: null | number
   /** Optional tts.openai fields the server forwards verbatim (lang_code, consent_attestation). */
   extra_body?: Record<string, unknown>
+  preprocessing?: SpeechPreprocessingOptions
 }
 
 interface RelayConfig {
@@ -57,7 +60,7 @@ interface RelayConfig {
 export interface VoiceClientConfig {
   /** `streaming`: the host serves live dictation over /api/audio/transcribe-stream (stt.streaming). */
   stt: (DirectSttConfig | RelayConfig) & { streaming?: boolean }
-  tts: DirectTtsConfig | RelayConfig
+  tts: DirectTtsConfig | (RelayConfig & { preprocessing?: SpeechPreprocessingOptions })
 }
 
 // ---------------------------------------------------------------------------
@@ -389,13 +392,6 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
 // TTS — text → audio bytes, provider-direct. One call per sentence/segment;
 // the playback queue in voice-playback.ts owns ordering and barge-in.
 // ---------------------------------------------------------------------------
-
-/** Resolve the profile's TTS config when it is client-callable, else null. */
-export async function directTtsConfig(owner?: OwnerScope): Promise<DirectTtsConfig | null> {
-  const config = await fetchVoiceClientConfig(owner)
-
-  return config?.tts && config.tts.mode === 'direct' ? config.tts : null
-}
 
 /** Synthesize one text segment to audio bytes (mp3). Throws on provider rejection. */
 export async function synthesizeSpeechClientDirect(tts: DirectTtsConfig, text: string): Promise<ArrayBuffer> {

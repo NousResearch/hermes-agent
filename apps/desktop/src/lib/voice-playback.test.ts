@@ -7,6 +7,8 @@
 import type * as SharedTypes from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { hermesApi, speakText } from '@/hermes'
+import { clearVoiceClientConfigCache } from '@/lib/voice-client-direct'
 import { $voicePlayback } from '@/store/voice-playback'
 
 import { audibleSpeechBetween } from './voice-audible-speech'
@@ -35,6 +37,7 @@ vi.mock('@hermes/shared', async importOriginal => {
 vi.mock('@/hermes', () => ({
   getApiRequestProfile: () => null,
   getApiRequestConnection: () => null,
+  hermesApi: vi.fn(),
   speakText: vi.fn(async () => ({
     data_url: 'data:audio/mpeg;base64,AAAA',
     mime_type: 'audio/mpeg',
@@ -156,6 +159,7 @@ async function liveSession() {
 
 describe('voice-playback teardown (#91991)', () => {
   beforeEach(() => {
+    clearVoiceClientConfigCache()
     vi.useFakeTimers()
     FakeSocket.instances = []
     FakeAudioContext.instances = []
@@ -265,6 +269,28 @@ describe('voice-playback teardown (#91991)', () => {
     await expect(playback).resolves.toBe(false)
   })
 
+  it('preserves identifiers on whole-file relay with pruning disabled for the owner', async () => {
+    vi.mocked(hermesApi).mockResolvedValueOnce({
+      ok: true,
+      stt: { mode: 'relay' },
+      tts: { mode: 'relay', preprocessing: { prune_identifiers: false } }
+    })
+    const text = '速度 80% `~/my_project/config.yaml` を確認'
+    const playback = playSpeechText(text, { profile: 'japanese', source: 'read-aloud', syncOnly: true })
+
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(hermesApi).toHaveBeenCalledWith(
+      expect.objectContaining({
+        path: '/api/audio/voice-config',
+        profile: 'japanese'
+      })
+    )
+    expect(speakText).toHaveBeenCalledWith('速度 80% ~/my_project/config.yaml を確認', expect.anything())
+    stopVoicePlayback()
+    await expect(playback).resolves.toBe(false)
+  })
+
   it('one stop drains BOTH of two overlapping streaming sessions (#91991)', async () => {
     // The reported overlap: session A is live with an open AudioContext;
     // session B starts (its stopVoicePlayback drains A under the Set
@@ -357,5 +383,26 @@ describe('voice-playback teardown (#91991)', () => {
 
     await expect(session.done).resolves.toBe('done')
     expect(audibleSpeechBetween(0, Date.now()).includes(text)).toBe(completes)
+  })
+
+  it('includes preserved identifiers in echo detection after the relay drains', async () => {
+    vi.mocked(hermesApi).mockResolvedValueOnce({
+      ok: true,
+      stt: { mode: 'relay' },
+      tts: { mode: 'relay', preprocessing: { prune_identifiers: false } }
+    })
+    const session = await liveSession()
+    const ws = FakeSocket.instances[0]
+
+    ws.serverOpen()
+    session.append('Check `~/my_project/config.yaml` first.')
+    session.finish()
+    ws.serverFrame({ type: 'start', sample_rate: 24_000 })
+    ws.serverPcm(64)
+    ws.serverFrame({ type: 'end' })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    await expect(session.done).resolves.toBe('done')
+    expect(audibleSpeechBetween(0, Date.now())).toContain('Check ~/my_project/config.yaml first.')
   })
 })

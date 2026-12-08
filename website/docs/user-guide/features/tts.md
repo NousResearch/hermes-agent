@@ -124,6 +124,28 @@ MiniMax TTS selects its region, endpoint, and credential together:
 
 **Speed control**: The global `tts.speed` value applies to all providers by default. Each provider can override it with its own `speed` setting (e.g., `tts.openai.speed: 1.5`). Provider-specific speed takes precedence over the global value. Default is `1.0` (normal speed).
 
+### Text preprocessing
+
+Both TTS preprocessing options default to `true`. Use YAML booleans in the speaking
+profile's `config.yaml` to turn them off independently:
+
+```yaml
+tts:
+  preprocessing:
+    normalize_symbols: false
+    prune_identifiers: false
+```
+
+- `tts.preprocessing.normalize_symbols` controls Hermes's English symbol and unit
+  expansion in backend synthesis. Disable it to send inputs such as `80%` and `20 °C`
+  to your TTS engine or external text normalizer. Desktop client-direct playback
+  already leaves symbol expansion to the provider.
+- `tts.preprocessing.prune_identifiers` controls identifier removal in the backend
+  and Desktop, including filenames such as `config.yaml`, file paths, and hashes.
+
+Hermes still cleans up presentation markup, including fenced code blocks, URLs, and
+attachment links.
+
 ### Gemini Persona Prompts
 
 Gemini TTS can follow natural-language performance direction. Set `tts.gemini.persona_prompt_file` to a local Markdown or text file that describes the voice persona. The file can include Gemini-style sections such as `AUDIO PROFILE`, `SCENE`, `DIRECTOR'S NOTES`, `SAMPLE CONTEXT`, and `TRANSCRIPT`.

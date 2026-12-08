@@ -15,6 +15,8 @@ from __future__ import annotations
 import logging
 from typing import Any, Dict, Optional
 
+from speech.synthesis.text_normalize import tts_preprocessing_options
+
 logger = logging.getLogger(__name__)
 
 # Wire shapes the desktop knows how to speak. Anything else → relay.
@@ -166,11 +168,10 @@ def _resolve_stt_client_config() -> dict[str, Any]:
 
 
 # ── TTS ──
-def _resolve_tts_client_config() -> dict[str, Any]:
+def _resolve_tts_client_config(tts_config: dict[str, Any]) -> dict[str, Any]:
     from tools import tts_tool as tts
     from speech.synthesis import openai_compatible as tts_tool_openai, providers as tts_tool_providers
 
-    tts_config = tts._load_tts_config()
     provider = tts._get_provider(tts_config)
     if provider not in tts.BUILTIN_TTS_PROVIDERS:
         return _relay("command/plugin provider")
@@ -237,18 +238,24 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
     ``client_direct=False`` is the serving surface's verdict (a browser tab):
     both directions relay and no key is resolved.
     """
+    from tools.tts_tool import _load_tts_config
+
+    tts_config = _load_tts_config()
     out: dict[str, Any] = {}
     if not client_direct:
         out = {"stt": _relay("browser surface"), "tts": _relay("browser surface")}
     elif not _client_direct_enabled():
         out = {"stt": _relay("voice.client_direct disabled"), "tts": _relay("voice.client_direct disabled")}
     else:
-        for key, resolver in (("stt", _resolve_stt_client_config), ("tts", _resolve_tts_client_config)):
+        for key, resolver in (
+            ("stt", _resolve_stt_client_config), ("tts", lambda: _resolve_tts_client_config(tts_config)),
+        ):
             try:
                 out[key] = resolver()
             except Exception:
                 logger.exception("client voice-config %s resolution failed", key.upper())
                 out[key] = _relay("resolution error")
+    out["tts"]["preprocessing"] = tts_preprocessing_options(tts_config)
     # Live dictation always goes through the host's /api/audio/transcribe-stream socket (keys stay
     # server-side), independent of client_direct; the verdict above remains the blob fallback.
     from speech.transcription.streaming import streaming_available

@@ -2,7 +2,8 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { sanitizeTextForSpeech } from '@/lib/speech-text'
+import { sanitizeTextForSpeech, type SpeechPreprocessingOptions } from '@/lib/speech-text'
+import { fetchVoiceClientConfig } from '@/lib/voice-client-direct'
 import { type LiveHistoryMessage, type LiveTranscriptFragment, VoiceLiveSession } from '@/lib/voice-live'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
@@ -137,6 +138,7 @@ export function useVoiceLiveConversation({
   const { connectionId: ownerConnectionId, profile: ownerProfile } = useComposerScope()
   const ownerRef = useRef({ connectionId: ownerConnectionId, profile: ownerProfile })
   ownerRef.current = { connectionId: ownerConnectionId, profile: ownerProfile }
+  const preprocessingRef = useRef<SpeechPreprocessingOptions | undefined>(undefined)
   // Bumped by every start/end so an in-flight start() that lost the race
   // (StrictMode double-effect, quick toggle) closes its session instead of
   // leaving a second billed one running.
@@ -241,12 +243,16 @@ export function useVoiceLiveConversation({
 
     startingRef.current = true
     const epoch = ++startEpochRef.current
+    const owner = ownerRef.current
+    const voiceConfig = fetchVoiceClientConfig(owner)
 
     try {
       await latest.current.beforeMicOpen?.()
     } catch {
       // A wake-pause failure must not block an explicit start.
     }
+
+    const preprocessing = (await voiceConfig)?.tts.preprocessing
 
     if (!enabledRef.current || startEpochRef.current !== epoch) {
       startingRef.current = false
@@ -344,9 +350,10 @@ export function useVoiceLiveConversation({
           refreshStatus()
         }
       },
-      ownerRef.current
+      owner
     )
 
+    preprocessingRef.current = preprocessing
     sessionRef.current = session
     startingRef.current = false
     setMuted(false)
@@ -420,7 +427,7 @@ export function useVoiceLiveConversation({
           spokenLengthRef.current = 0
         }
 
-        const spoken = sanitizeTextForSpeech(response.text)
+        const spoken = sanitizeTextForSpeech(response.text, preprocessingRef.current)
 
         // Append only completed sentences while streaming; the tail lands on settle.
         if (response.pending || busyRef.current) {

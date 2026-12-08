@@ -8,6 +8,7 @@ voice turn moves the mic; a take already tripped finishes under the owner it beg
 import os
 import sys
 import threading
+import traceback
 import types
 
 import pytest
@@ -192,6 +193,28 @@ def test_a_claim_landing_while_a_listener_fails_to_start_still_gets_the_mic(mic,
     _arm_as(a)
     wait_until(lambda: len(mic.listens) == 1, what="B's listener to start after A's failed")
     assert mic.listens[0]["home"] == b.home and server._fd_owner["session"] is b.record
+
+
+def test_failed_starts_each_followed_by_a_new_claim_do_not_recurse(mic, tmp_path, monkeypatch):
+    turns = [_session(tmp_path, f"sid-{i}", f"p{i}") for i in range(60)]
+    real_thread, starts = server.threading.Thread, []
+
+    class _FailUntilLast(real_thread):
+        def start(self):
+            starts.append(True)
+            if len(starts) < len(turns):
+                _arm_as(turns[len(starts)])
+                raise RuntimeError("can't start new thread")
+            super().start()
+    monkeypatch.setattr(server.threading, "Thread", _FailUntilLast)
+    limit = sys.getrecursionlimit()
+    sys.setrecursionlimit(len(traceback.extract_stack()) + 40)  # a frame per retry runs out well before 60
+    try:
+        _arm_as(turns[0])
+    finally:
+        sys.setrecursionlimit(limit)
+    wait_until(lambda: len(mic.listens) == 1)
+    assert mic.listens[0]["home"] == turns[-1].home
 
 
 def test_the_owner_is_dropped_when_its_turn_ends_while_another_runs(mic, tmp_path):

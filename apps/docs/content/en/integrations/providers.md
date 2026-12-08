@@ -400,7 +400,7 @@ hermes chat --provider nearai --model anthropic/claude-sonnet-5
 # Requires: NEAR_AI_API_KEY in ~/.hermes/.env
 
 # Short aliases
-hermes chat --provider near-ai --model qwen/qwen3.7-max
+hermes chat --provider near-ai --model Qwen/Qwen3.8-27B
 ```
 
 Or set it permanently in `config.yaml`:

@@ -3,7 +3,7 @@
 The generic suites in this directory enumerate every registered profile, so the
 offline tests here cover only what is specific to nearai: the alias set, the
 catalog wiring, and the ``_is_chat_model`` filter that keeps NEAR AI's non-chat
-products (image generator, ASR, embedding, reranker, prompt filter) out of the
+products (image generator, ASR, embedding, reranker, PII filter) out of the
 ``hermes model`` picker.
 
 Claims that can only be settled against the live catalog — is the curated list
@@ -78,20 +78,25 @@ def test_catalog_splits_base_url_off_the_credential_list():
 # change shows up here rather than as a diffusion model in the picker.
 
 
-def _entry(mid, inputs=("text",), outputs=("text",), ctx=131072):
-    return {
+def _entry(mid, inputs=("text",), outputs=("text",), ctx=131072, max_out=None):
+    entry = {
         "id": mid,
         "input_modalities": list(inputs),
         "output_modalities": list(outputs),
         "context_length": ctx,
     }
+    if max_out is not None:
+        entry["max_output_length"] = max_out
+    return entry
 
 
 @pytest.mark.parametrize(
     "entry",
     [
-        _entry("google/gemini-2.5-flash", ("text", "image"), ctx=1000000),
-        _entry("anthropic/claude-sonnet-5", ("text", "image"), ctx=1000000),
+        _entry("google/gemini-3.8-flash", ("text", "image"), ctx=1000000),
+        _entry("anthropic/claude-sonnet-5", ("text", "image"), ctx=1000000, max_out=128000),
+        # smallest declared output ceiling on a chat model
+        _entry("moonshotai/kimi-k2.6", ("text", "image"), ctx=262144, max_out=8192),
         _entry("openai/gpt-oss-120b"),
         _entry("qwen/qwen3-32b", ctx=128000),
     ],
@@ -110,9 +115,13 @@ def test_chat_models_are_kept(entry):
         _entry("openai/whisper-large-v3", ("audio",), ctx=448),
         # embedding — text in, vector out
         _entry("Qwen/Qwen3-Embedding-0.6B", outputs=("embedding",), ctx=32768),
-        # prompt filter — text/text but a 512-token window
-        _entry("openai/privacy-filter", ctx=512),
-        # reranker — indistinguishable by metadata, caught by id
+        # PII filter — text/text with a chat-sized window, but a 1024-token ceiling
+        _entry("openai/privacy-filter", ctx=128000, max_out=1024),
+        # decision classifier — text in, decisions out
+        _entry("levanto/sage2", outputs=("decisions",), ctx=32768),
+        # reranker — caught by its output ceiling
+        _entry("Qwen/Qwen3-Reranker-0.6B", ctx=40960, max_out=1024),
+        # reranker without max_output_length — caught by id
         _entry("Qwen/Qwen3-Reranker-0.6B", ctx=40960),
     ],
     ids=lambda e: e["id"],

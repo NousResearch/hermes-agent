@@ -5,9 +5,10 @@ inside TEEs for verifiable private inference, fronting both frontier
 (Anthropic, OpenAI, Gemini) and open (Qwen, GLM, DeepSeek, Kimi) models.
 The live catalog at ``https://cloud-api.near.ai/v1/models`` is public (no
 key required) and follows the standard ``{"data": [{"id": ...}]}`` shape,
-but it is a *product* catalog rather than a chat catalog: alongside 42 chat
+but it is a *product* catalog rather than a chat catalog: alongside the chat
 models it lists an image generator, an ASR model, an embedding model, a
-reranker, and a 512-token prompt filter. The base ``fetch_models`` keeps only
+reranker, a PII filter, and classifiers that emit decisions rather than text.
+The base ``fetch_models`` keeps only
 ``m["id"]`` and so cannot tell them apart, which puts a diffusion model in the
 ``hermes model`` picker — hence the override below.
 """
@@ -24,9 +25,16 @@ logger = logging.getLogger(__name__)
 _MODELS_URL = "https://cloud-api.near.ai/v1/models"
 
 # Below this, an entry is a utility rather than something you can hold a
-# conversation with (openai/privacy-filter is 512, whisper-large-v3 is 448).
-# The smallest real chat model in the catalog has 16384.
+# conversation with (whisper-large-v3 is 448). The smallest real chat model in
+# the catalog has 16384.
 _MIN_CHAT_CONTEXT = 8192
+
+# A declared output ceiling below this marks a utility too. openai/privacy-filter
+# advertises text→text with a 128000 window, so the context floor misses it, but
+# like the ASR, embedding and reranker entries it caps output at 1024. The
+# smallest declared ceiling on a real chat model is 8192. Entries that omit
+# ``max_output_length`` are not judged by it.
+_MIN_CHAT_OUTPUT = 4096
 
 
 def _is_chat_model(m: dict) -> bool:
@@ -35,8 +43,8 @@ def _is_chat_model(m: dict) -> bool:
     Driven by the catalog's own per-model metadata rather than an id denylist,
     so new non-chat products are excluded the day they appear:
     ``input_modalities`` drops audio-only ASR, ``output_modalities`` drops the
-    image generator and the embedding model, and the context floor drops the
-    prompt filter.
+    image generator, the embedding model and the decision classifiers, and the
+    context and output floors drop the remaining utilities.
     """
     inputs = m.get("input_modalities") or []
     outputs = m.get("output_modalities") or []
@@ -44,10 +52,13 @@ def _is_chat_model(m: dict) -> bool:
         return False
     if (m.get("context_length") or 0) < _MIN_CHAT_CONTEXT:
         return False
-    # ponytail: rerankers are the one product the metadata cannot distinguish —
-    # they advertise text→text like a chat model and carry a normal context
-    # window, so only the id gives them away. Widen if NEAR AI ships another
-    # scoring model that this misses.
+    max_output = m.get("max_output_length")
+    if isinstance(max_output, int) and max_output < _MIN_CHAT_OUTPUT:
+        return False
+    # ponytail: rerankers advertise text→text like a chat model and carry a
+    # normal context window. The output floor catches the current one, but
+    # ``max_output_length`` is optional in the catalog, so the id check stays.
+    # Widen if NEAR AI ships another scoring model that this misses.
     return "reranker" not in m.get("id", "").lower()
 
 
@@ -115,17 +126,17 @@ nearai = NearAIProfile(
     #   - 1M context: context compaction feeds a whole conversation through
     #     this model, and a mid-tier ceiling turns compaction into truncation.
     #
-    # Eight catalog ids clear both bars, and this is NOT the cheapest —
-    # openai/gpt-4.1-nano beats it on every measurable axis ($0.10 vs $0.30/M
-    # in, $0.40 vs $2.50/M out, 16384 vs 8192 max output, same 1M context).
+    # Several catalog ids clear both bars, and this is NOT the cheapest —
+    # z-ai/glm-5.3-flash and anthropic/claude-haiku-5-5 cost less per token.
     # The pick is a deliberate quality-over-cost call on faithfulness when
     # compacting a long conversation, the one axis the catalog does not expose:
     # a bad compaction silently drops session state instead of merely looking
     # sloppy, and it runs a handful of times per session rather than per turn.
     # ai-gateway, the other multi-upstream gateway here, defaults to a Gemini
-    # flash for the same reason. Switch to gpt-4.1-nano if the cost or the
-    # 8192-token output ceiling shows up in practice.
-    default_aux_model="google/gemini-2.5-flash",
+    # flash for the same reason. Re-check against the live catalog when it
+    # rotates: NEAR AI retires model ids (google/gemini-2.5-flash was
+    # dropped in December 2026).
+    default_aux_model="google/gemini-3.8-flash",
     # Not fallback-only despite the field name: nearai is absent from
     # models.py::_LIVE_FIRST_PICKER_PROVIDERS, so these are merged *ahead* of
     # the live catalog and lead the `hermes model` picker even on a successful
@@ -135,11 +146,11 @@ nearai = NearAIProfile(
     fallback_models=(
         "anthropic/claude-sonnet-5",
         "openai/gpt-5.4",
-        "google/gemini-3.5-flash",
+        "google/gemini-3.8-flash",
         "moonshotai/kimi-k2.6",
-        "z-ai/glm-5.2",
-        "qwen/qwen3.7-max",
-        "deepseek-ai/DeepSeek-V4-Flash",
+        "z-ai/glm-5.3",
+        "Qwen/Qwen3.8-27B",
+        "deepseek/deepseek-v4.1-flash",
     ),
 )
 

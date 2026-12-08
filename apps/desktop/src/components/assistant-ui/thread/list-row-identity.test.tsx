@@ -176,7 +176,9 @@ describe('transcript row identity', () => {
 
     // Distinct block key from the case above: the disclosure memory is per block.
     const turn = (phase: 'live' | 'bound' | 'stored') =>
-      settlingTurn(phase).map(message => (message.role === 'assistant' ? { ...message, id: `${message.id}-closed` } : message))
+      settlingTurn(phase).map(message =>
+        message.role === 'assistant' ? { ...message, id: `${message.id}-closed` } : message
+      )
 
     const { container, rerender } = render(<Harness isRunning messages={turn('live')} />)
     await settle()
@@ -193,7 +195,7 @@ describe('transcript row identity', () => {
     expect(container.textContent).toContain('Dawn comes up over the East River')
   })
 
-  it('keeps a reader\'s reasoning choice to the session that made it', async () => {
+  it("keeps a reader's reasoning choice to the session that made it", async () => {
     // Row ids are per profile database: another session can hold the same row.
     const settle = async () =>
       act(async () => {

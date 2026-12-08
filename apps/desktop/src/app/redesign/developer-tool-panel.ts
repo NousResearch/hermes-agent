@@ -73,9 +73,7 @@ const BUILT_IN_TOOLS = [OVERVIEW_PANE_ID, ...TOOLS]
 
 // The chat's overview, items, browser tabs, and tool-panel plugin panes share one side panel.
 export const isTool = (paneId: string) =>
-  BUILT_IN_TOOLS.includes(paneId) ||
-  paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) ||
-  isRegisteredToolPanelPane(paneId)
+  BUILT_IN_TOOLS.includes(paneId) || paneId.startsWith(`${PREVIEW_TILE_PREFIX}:`) || isRegisteredToolPanelPane(paneId)
 
 /** True when a layout zone is the consolidated right-hand side panel (never workspace or sessions). */
 export const isSidePanelZone = (panes: readonly string[]) =>
@@ -204,7 +202,9 @@ function replaceRowIn(node: LayoutNode, row: SplitNode, nextRow: SplitNode): Lay
     return nextRow
   }
 
-  return node.type === 'split' ? { ...node, children: node.children.map(child => replaceRowIn(child, row, nextRow)) } : node
+  return node.type === 'split'
+    ? { ...node, children: node.children.map(child => replaceRowIn(child, row, nextRow)) }
+    : node
 }
 
 /** Dock a block as ONE new column beside the ROW that holds the chat. The group-targeted
@@ -524,15 +524,13 @@ export function toggleDeveloperToolPanel(): boolean {
 /** Whether the Portal Overview tab is currently visible in the right side panel (or narrow sheet). */
 export const $overviewPaneVisible = computed(
   [$portalShell, $paneVisible(OVERVIEW_PANE_ID), $narrowViewport, $narrowOverlayPaneIds],
-  (portal, dockedVisible, narrow, overlays) =>
-    portal && (narrow ? overlays.has(OVERVIEW_PANE_ID) : dockedVisible)
+  (portal, dockedVisible, narrow, overlays) => portal && (narrow ? overlays.has(OVERVIEW_PANE_ID) : dockedVisible)
 )
 
 /** Key of the contribution currently displayed in the open Overview pane, or null when Overview is
  *  closed or showing the built-in single-agent view. */
-export const $activeOverviewKey = computed(
-  [$overviewPaneVisible, $activeOverviewContribution],
-  (open, active) => (open ? (active?.key ?? null) : null)
+export const $activeOverviewKey = computed([$overviewPaneVisible, $activeOverviewContribution], (open, active) =>
+  open ? (active?.key ?? null) : null
 )
 
 /** Focus a main-area pane in the layout tree and point Overview's active-content tracker at it. */

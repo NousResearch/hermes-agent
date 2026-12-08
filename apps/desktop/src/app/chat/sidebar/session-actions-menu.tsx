@@ -149,8 +149,7 @@ export async function renameSessionPreferringRpc(
   const requestedProfile = (profile ?? '').trim()
   const matchedRow = ownerLookupSessionRows().find(
     s =>
-      sessionMatchesStoredId(s, storedSessionId) &&
-      (!requestedProfile || (s.profile || 'default') === requestedProfile)
+      sessionMatchesStoredId(s, storedSessionId) && (!requestedProfile || (s.profile || 'default') === requestedProfile)
   )
   const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
   const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
@@ -339,7 +338,11 @@ function PortalMoveToProjectItems({
 
   const agentLabel = owner.profile
   const entry = agentPortalProjectsFor(allProjects, owner)
-  const backendSupportsProjectId = ownerSupportsProjectMembership(owner, session ? [session] : undefined, backendSupport)
+  const backendSupportsProjectId = ownerSupportsProjectMembership(
+    owner,
+    session ? [session] : undefined,
+    backendSupport
+  )
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
@@ -1046,7 +1049,9 @@ function RenameSessionDialog({
       // Same all-slices resolution as above: a messaging row's rename must
       // carry its owning bot profile, not the ambient gateway profile.
       const targetProfile =
-        (profile ?? '').trim() || ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile || undefined
+        (profile ?? '').trim() ||
+        ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))?.profile ||
+        undefined
 
       const result = await renameSessionPreferringRpc(sessionId, next, targetProfile, ownerRoute)
       const finalTitle = result.title || next || ''

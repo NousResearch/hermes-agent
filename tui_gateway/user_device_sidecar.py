@@ -30,6 +30,7 @@ class _SidecarOwner:
 
 
 _OWNER = _SidecarOwner()
+_ENABLED_MODES = frozenset({"ask", "always"})
 logger = logging.getLogger(__name__)
 
 
@@ -53,9 +54,15 @@ def _peers(transport: Any) -> list:
     return transport.transports() if isinstance(transport, FanoutTransport) else [transport]
 
 
+def _declared(peer: Any) -> Optional[Mapping[str, Any]]:
+    device = getattr(peer, "user_device", None)
+    return device if isinstance(device, Mapping) else None
+
+
 def declares_device(transport: Any) -> bool:
-    """True when *transport* (or a fanout peer) is a Desktop connection that declared the user's computer."""
-    return any(isinstance(getattr(peer, "user_device", None), Mapping) for peer in _peers(transport))
+    """True when *transport* (or a fanout peer) is a Desktop connection with Execution on this computer
+    enabled (a ``mode: "off"`` declaration offers nothing)."""
+    return any((d := _declared(peer)) is not None and d.get("mode") in _ENABLED_MODES for peer in _peers(transport))
 
 
 def note(sid: str, transport: Any) -> Optional[Mapping[str, Any]]:

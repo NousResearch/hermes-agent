@@ -165,3 +165,6 @@ def test_a_chat_whose_desktop_declared_the_computer_never_moves_to_a_compute_wor
     apply_client_capabilities(desktop, {"device": _descriptor(tmp_path, tmp_path)})
     assert server._session_uses_compute_host({**lazy, "transport": desktop}, cfg) is False
     assert server._session_uses_compute_host({**lazy, "transport": FanoutTransport(viewer, desktop)}, cfg) is False
+    off = _DesktopSocket()  # the setting Off (the default): nothing to keep in-process for, the worker runs it
+    apply_client_capabilities(off, {"device": {"device_id": "testdevice02", "mode": "off"}})
+    assert server._session_uses_compute_host({**lazy, "transport": off}, cfg) is True

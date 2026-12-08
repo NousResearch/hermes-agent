@@ -109,7 +109,7 @@ def test_corrupt_projection_fields_never_echo_private_values(operator):
 
 @pytest.mark.asyncio
 async def test_mcp_list_readback_is_limited_to_this_servers_routes(operator, monkeypatch):
-    import tools.mcp.events as events
+    from tools.mcp import events
     import hermes_cli.webhook as wh
     home, _, _ = operator
     wh._mutate_subscriptions(lambda subs: subs.update({'fixture': dict(deliver='bot-chat:recipient',
@@ -186,17 +186,23 @@ def test_scoped_implicit_route_profile_and_empty_inspection_do_not_create_a_data
 @pytest.mark.parametrize('target', ['bot-chat', 'bot-chat:recipient'])
 async def test_mcp_creation_and_readback_use_the_same_target(operator, monkeypatch, target):
     import hermes_cli.webhook as wh
-    import tools.mcp.events as events
-    from tests.tools.mcp.test_mcp_events import FakeSession, _grant
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamablehttp_client
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer
+    from tools.mcp import events
     monkeypatch.setattr(events, '_callback_base', lambda: 'https://fixture.example')
-    session = FakeSession(_grant(), {'events': []})
-    args = {'name': 'changed', 'deliver': target}
-    assert events._subscribe_args_error(args) is None
-    result = await events._subscribe_event(session, args, 'fixture-server')
-    assert result['subscribed']['deliver'] == target
-    route, = wh._load_subscriptions().values()
-    assert route['deliver'] == target and route['profile'] == 'default'
-    listed = await events._list_event_types(session, {}, 'fixture-server')
-    assert listed['subscriptions'][0]['deliver'] == target
-    assert listed['subscriptions'][0]['profile'] == 'default'
-    assert route['secret'] not in json.dumps(listed)
+    with RunningFakeHttpMcpServer() as server:
+        server.faults.handle_events_rpc = True
+        async with streamablehttp_client(server.url) as (read, write, _):
+            async with ClientSession(read, write) as session:
+                await session.initialize()
+                args = {'name': 'issue.opened', 'deliver': target}
+                assert events._subscribe_args_error(args) is None
+                result = await events._subscribe_event(session, args, 'fixture-server')
+                assert result['subscribed']['deliver'] == target
+                route, = wh._load_subscriptions().values()
+                assert route['deliver'] == target and route['profile'] == 'default'
+                listed = await events._list_event_types(session, {}, 'fixture-server')
+                assert listed['subscriptions'][0]['deliver'] == target
+                assert listed['subscriptions'][0]['profile'] == 'default'
+                assert route['secret'] not in json.dumps(listed)

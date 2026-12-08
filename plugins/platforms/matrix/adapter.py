@@ -648,6 +648,10 @@ class MatrixAdapter(BasePlatformAdapter):
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.MATRIX)
+        # YAML parses an unquoted `off` as False.
+        raw_reply_mode = getattr(config, "reply_to_mode", "first")
+        reply_to_mode = "off" if raw_reply_mode is False else str(raw_reply_mode or "first").strip().lower()
+        self._reply_to_mode = reply_to_mode if reply_to_mode in {"off", "first", "all"} else "first"
         self.max_message_length = _resolve_max_message_length(config)
         self.MAX_MESSAGE_LENGTH = self.max_message_length  # mirrors other adapters for tooling
         # A chunk near the outbound limit almost certainly has a continuation.
@@ -1232,10 +1236,14 @@ class MatrixAdapter(BasePlatformAdapter):
         if not content:
             return SendResult(success=True)
         last_event_id = None
-        for chunk in self.truncate_message(
-                self.format_message(content), self.max_message_length, len_fn=self.message_len_fn):
+        chunks = self.truncate_message(
+            self.format_message(content), self.max_message_length, len_fn=self.message_len_fn)
+        for i, chunk in enumerate(chunks):
             msg_content = self._build_text_message_content(chunk)
-            self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
+            # Default to one quote; explicit modes change fallback, not thread routing.
+            self._apply_relation_metadata(
+                msg_content, reply_to=reply_to, metadata=metadata,
+                include_reply_fallback=self._chunk_include_reply_fallback(i))
             try:
                 last_event_id = await self._send_room_message(chat_id, msg_content)
                 logger.info("Matrix: sent event %s to %s", last_event_id, chat_id)
@@ -1640,7 +1648,9 @@ class MatrixAdapter(BasePlatformAdapter):
                 msg_content["info"]["duration"] = audio_metadata["duration"]
             if audio_metadata:
                 msg_content["org.matrix.msc1767.audio"] = audio_metadata
-        self._apply_relation_metadata(msg_content, reply_to=reply_to, metadata=metadata)
+        self._apply_relation_metadata(
+            msg_content, reply_to=reply_to, metadata=metadata,
+            include_reply_fallback=self._chunk_include_reply_fallback(0))
         return await self._send_content_event(room_id, msg_content)
 
     async def _room_needs_encrypted_upload(self, room_id: str) -> bool:
@@ -2755,20 +2765,33 @@ class MatrixAdapter(BasePlatformAdapter):
                 del msg_content["format"], msg_content["formatted_body"]
         return msg_content
 
+    def _chunk_include_reply_fallback(self, index: int) -> bool:
+        """Whether chunk *index* (0 = first) should carry reply fallback."""
+        mode = getattr(self, "_reply_to_mode", "first")
+        if mode == "off":
+            return False
+        if mode == "all":
+            return True
+        return index == 0
+
     def _apply_relation_metadata(
         self, msg_content: dict[str, Any], *, reply_to: Optional[str] = None,
-        metadata: Optional[dict[str, Any]] = None) -> None:
+        metadata: Optional[dict[str, Any]] = None, include_reply_fallback: bool = True) -> None:
         """Apply Matrix reply/thread relation metadata to an outbound payload."""
+        include_reply_fallback = include_reply_fallback and getattr(self, "_reply_to_mode", "first") != "off"
         thread_id = str((metadata or {}).get("thread_id") or "")
-        if reply_to:
+        if reply_to and include_reply_fallback:
             msg_content["m.relates_to"] = {"m.in_reply_to": {"event_id": reply_to}}
         if thread_id:
             relates_to = msg_content.get("m.relates_to", {})
             relates_to["rel_type"] = "m.thread"
             relates_to["event_id"] = thread_id
+            # MSC3440: every thread event keeps is_falling_back + m.in_reply_to so
+            # thread-unaware clients anchor continuations to the thread root.
+            # reply_to_mode suppresses the explicit reply quote on continuation chunks,
+            # falling back to thread_id instead of stripping the thread fallback.
             relates_to["is_falling_back"] = True
-            # Non-thread clients render the reply fallback; default it to the thread root.
-            relates_to.setdefault("m.in_reply_to", {"event_id": reply_to or thread_id})
+            relates_to.setdefault("m.in_reply_to", {"event_id": thread_id})
             msg_content["m.relates_to"] = relates_to
 
     def _extract_outbound_mentions(self, text: str) -> list[str]:
@@ -3108,7 +3131,15 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge
 def _apply_yaml_config(yaml_cfg: dict, matrix_cfg: dict) -> dict | None:
     """``apply_yaml_config_fn`` (#24849): config.yaml matrix: keys → MATRIX_* env (env wins; skipped under a
     multiplexed secondary profile's scope) + ``PlatformConfig.extra`` (extra-first readers)."""
-    return _apply_yaml_bridge(matrix_cfg, _YAML_BRIDGE)
+    seeded = _apply_yaml_bridge(matrix_cfg, _YAML_BRIDGE)
+    # reply_to_mode: top-level preferred, falls back to extra; YAML 1.1 parses bare 'off' as False.
+    raw_extra = matrix_cfg.get("extra")
+    matrix_extra = raw_extra if isinstance(raw_extra, dict) else {}
+    rtm = matrix_cfg["reply_to_mode"] if "reply_to_mode" in matrix_cfg else matrix_extra.get("reply_to_mode")
+    if rtm is not None:
+        from gateway.platforms._shared import yaml_env_setter
+        yaml_env_setter()("MATRIX_REPLY_TO_MODE", "off" if rtm is False else str(rtm).lower())
+    return seeded
 
 
 def _is_connected(config) -> bool:

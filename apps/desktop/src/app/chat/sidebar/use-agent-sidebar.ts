@@ -416,8 +416,9 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
   // the registry recorded. Two connections to one gateway share it.
-  const installIdOf = useMemo(() => {
+  const gateway = useMemo(() => {
     const ids = new Map<string, string>()
+    const unreachable = new Set<string>()
 
     for (const connection of connectionsRegistry?.connections ?? []) {
       if (connection.installId) {
@@ -429,17 +430,25 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       if (source.installId) {
         ids.set(source.connectionId, source.installId)
       }
+
+      if (!source.reachable) {
+        unreachable.add(source.connectionId)
+      }
     }
 
-    return (connectionId: string) => ids.get(connectionId)
+    return { installIdOf: (connectionId: string) => ids.get(connectionId), unreachable }
   }, [connectionsRegistry, fleetRoster])
 
+  // Hidden agents drop out before the copies collapse, so a chat whose kept copy would sit under a
+  // hidden agent still shows through its visible one.
   const pinned = useMemo(
     () =>
-      onePinnedRowPerChat(pinnedBase, installIdOf, owner)
-        .filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner))))
-        .map(row => (isSearching ? withReportedActivity(row, search.reportedActivity) : row)),
-    [hiddenAgents, installIdOf, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
+      onePinnedRowPerChat(
+        pinnedBase.filter(row => matches(row) && (query.trim() || !hiddenAgents.includes(sessionAgentKey(row, owner)))),
+        gateway,
+        owner
+      ).map(row => (isSearching ? withReportedActivity(row, search.reportedActivity) : row)),
+    [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
   )
 
   return {

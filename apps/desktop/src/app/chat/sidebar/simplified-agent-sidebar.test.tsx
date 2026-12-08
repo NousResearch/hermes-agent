@@ -465,6 +465,39 @@ describe('Portal sidebar', () => {
     expect(pinned.getAllByText('Studio plan')).toHaveLength(1)
   })
 
+  it('keeps a pinned chat whose first copy sits under a hidden agent', () => {
+    const source = (connectionId: string) =>
+      ({ connectionId, installId: 'gw-lan', kind: 'remote', label: connectionId, reachable: true }) as const
+    $fleetRoster.set({ sources: [source('lan-direct'), source('lan-ssh')], agents: [] })
+    $hiddenSidebarAgents.set([agentSidebarKey({ connectionId: 'lan-direct', profile: 'default' })])
+    $sessions.set(
+      ['lan-direct', 'lan-ssh'].map(connection_id =>
+        makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title: 'Release plan' })
+      )
+    )
+    mount()
+
+    expect(within(screen.getByRole('region', { name: 'Pinned' })).getAllByText('Release plan')).toHaveLength(1)
+  })
+
+  it('lists the reachable copy of a pinned chat when its other connection is offline', () => {
+    $fleetRoster.set({
+      sources: [
+        { connectionId: 'lan-direct', installId: 'gw-lan', kind: 'remote', label: 'direct', reachable: false },
+        { connectionId: 'lan-ssh', installId: 'gw-lan', kind: 'remote', label: 'ssh', reachable: true }
+      ],
+      agents: []
+    })
+    const copy = (connection_id: string, title: string) =>
+      makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title })
+    $sessions.set([copy('lan-direct', 'Stale copy'), copy('lan-ssh', 'Live copy')])
+    mount()
+
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pinned.getByText('Live copy')).toBeTruthy()
+    expect(pinned.queryByText('Stale copy')).toBeNull()
+  })
+
   it('hides only the chosen machine’s agent, preserves its chats in search, and restores it after remount', async () => {
     vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
     $sessions.set([

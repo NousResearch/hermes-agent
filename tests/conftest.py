@@ -498,7 +498,7 @@ def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
         return
     from hermes_cli import web_server_session_relay
 
-    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda: web_server_session_relay.LEGACY)
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda load=None: web_server_session_relay.LEGACY)
 
 
 # Backward-compat alias — old tests reference this fixture name. Keep it

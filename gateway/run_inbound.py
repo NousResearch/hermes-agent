@@ -28,7 +28,7 @@ from gateway.run_inbound_media import record_vision_note, rehome_inbound_media
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
 from gateway.run_inbound_hooks import GatewayInboundHooksMixin
 from gateway.run_inbound_moa import GatewayInboundMoaMixin
-from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin
+from gateway.run_inbound_transcription import GatewayInboundTranscriptionMixin, format_stt_echo
 from gateway.run_plugin_injection import GatewayPluginInjectionMixin
 from gateway.run_turn_setup_guard import cancel_preagent_setup, pending_setup_busy_notice
 from gateway.run_inbound_unauthorized import (
@@ -1589,8 +1589,7 @@ class GatewayInboundMixin(
         accepted = 0
         for tx in transcripts if automatic_notices_allowed(source) else ():
             try:
-                result = await adapter.send(
-                    source.chat_id, t("gateway.voice.transcript_echo_short", text=tx), metadata=metadata)
+                result = await adapter.send(source.chat_id, format_stt_echo(tx), metadata=metadata)
             except Exception as echo_exc:
                 logger.debug("%s echo failed (non-fatal): %s", log_context, echo_exc)
                 continue
@@ -1838,6 +1837,13 @@ class GatewayInboundMixin(
         if not self._pending_event_audio_paths(event):
             return (event.text or "").strip()
         _, successful_transcripts = await self._transcribe_pending_audio_event_once(event, "")
+        source = getattr(event, "source", None)
+        if successful_transcripts and source is not None and self._should_echo_stt_transcripts():
+            metadata = self._thread_metadata_for_source(source, self._reply_anchor_for_event(event))
+            await self._echo_pending_stt_transcripts_once(
+                event, self._delivery_adapter_for(source), source, successful_transcripts,
+                metadata={**(metadata or {}), "_interim_send": True}, log_context="Clarify transcript",
+            )
         return "\n\n".join(t.strip() for t in successful_transcripts if t.strip())
 
     def _consume_pending_native_image_paths(self, session_key: str) -> list[str]:

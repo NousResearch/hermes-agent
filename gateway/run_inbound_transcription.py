@@ -10,10 +10,33 @@ import threading
 from collections import OrderedDict
 from typing import Optional
 
+from agent.i18n import t
 from gateway.run_common import _UNSET
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
+
+
+class _STTTranscript(str):
+    """Only the in-memory echo and handoff caches retain fallback provenance."""
+
+    fallback_from: str
+    provider_used: str
+
+    def __new__(cls, text: str, *, fallback_from: str, provider_used: str):
+        value = super().__new__(cls, text)
+        value.fallback_from = fallback_from
+        value.provider_used = provider_used
+        return value
+
+
+def format_stt_echo(transcript: str) -> str:
+    echo = t("gateway.voice.transcript_echo_short", text=transcript)
+    if not isinstance(transcript, _STTTranscript):
+        return echo
+    notice = t("gateway.voice.stt_fallback_notice", fallback_from=transcript.fallback_from,
+               provider_used=transcript.provider_used)
+    return f"{echo}\n\n{notice}"
 
 
 def _dedupe_audio_paths(audio_paths: list[str]) -> list[str]:
@@ -351,13 +374,14 @@ async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio
     if transcribe_audio is None:
         from speech.transcription.transcriber import transcribe_audio, transcribe_audio_local_fallback
     result = await asyncio.to_thread(transcribe_audio, path, None, "gateway")
-    if not result.get("success"):
+    if not result.get("success") and not result.get("fallback_from"):
         fallback = await asyncio.to_thread(transcribe_audio_local_fallback, path)
         if fallback.get("success"):
             logger.info("Configured STT failed for %s; recovered with local STT", path)
             result = fallback
     if not result["success"]:
-        logger.info("Voice transcription failed for %s: %s", path, result.get("error", "unknown error"))
+        logger.info("Voice transcription failed for %s", path)
+        logger.debug("Voice transcription failure details: %s", result.get("error", "unknown error"))
         return None, GatewayInboundTranscriptionMixin._untranscribed_audio_note(path)
     transcript = result["transcript"]
     # STT may return success=True with an empty/whitespace transcript (silence, cut-off);
@@ -370,4 +394,8 @@ async def transcribe_one_clip(path: str, transcribe_audio=None, transcribe_audio
             "words. Do not guess at the content; ask the user "
             "to resend or type it out.]"
         )
-    return transcript, transcript_note(transcript, path)
+    note = transcript_note(transcript, path)
+    if fallback_from := result.get("fallback_from"):
+        transcript = _STTTranscript(transcript, fallback_from=fallback_from,
+                                    provider_used=result.get("provider") or "local")
+    return transcript, note

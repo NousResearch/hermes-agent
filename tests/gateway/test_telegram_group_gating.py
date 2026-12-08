@@ -868,6 +868,7 @@ def test_captioned_own_audio_still_answers_a_clarify_with_its_transcript():
         text="answer attached", message_type=MessageType.TEXT, media_urls=["cache/audio/a.ogg"], media_types=["audio/ogg"],
         source=SessionSource(platform=Platform.TELEGRAM, chat_id="-100", chat_type="group", user_id="111"))
     runner = object.__new__(GatewayRunner)
+    runner.config = GatewayConfig(stt_echo_transcripts=False)
     runner._transcribe_pending_audio_event_once = AsyncMock(return_value=("", ["2"]))
 
     assert asyncio.run(runner._prepare_clarify_reply_text(event)) == "2"

@@ -1,6 +1,7 @@
 import { useAui, useAuiState } from '@assistant-ui/react'
 import { createContext, type ReactNode, use } from 'react'
 
+import { cronUndoJobs } from '@/components/assistant-ui/tool/cron-undo'
 import { ranOnUserDevice, UserDeviceMark } from '@/components/assistant-ui/tool/user-device-badge'
 import { SCAFFOLD_LABEL_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
@@ -217,10 +218,12 @@ export function FoldedMessageMark(): ReactNode {
   const messageId = useAuiState(s => s.message.id)
   const whole = cutoffFor(use(TurnWorkFoldContext), messageId) === ALL_PARTS
 
+  // A job Hermes saved without a card keeps its bubble: the Undo under it must stay in sight.
   const keepsSomething = useAuiState(
     s =>
       s.message.status?.type === 'incomplete' ||
-      s.message.content.some(part => part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName))
+      s.message.content.some(part => part.type === 'tool-call' && isVisibleWhenWorkFolded(part.toolName)) ||
+      cronUndoJobs(s.message.content).length > 0
   )
 
   return whole && !keepsSomething ? <span aria-hidden className="hidden" data-slot="aui_work-folded-message" /> : null

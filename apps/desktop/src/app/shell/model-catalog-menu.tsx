@@ -815,7 +815,7 @@ export function ModelCatalogMenu({
           {copy.noModels}
         </DropdownMenuItem>
       ) : hasList ? (
-        <div className="overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
+        <div className="max-h-[max(150px,30dvh)] overflow-y-auto py-0.5" data-slot="model-catalog-menu" ref={listRef}>
           {expired.map(provider => (
             <DropdownMenuItem
               key={provider.slug}

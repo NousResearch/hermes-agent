@@ -8,21 +8,26 @@ import { createRoot } from 'react-dom/client'
 import { ModelPill } from '@/app/chat/composer/model-pill'
 import { dropdownMenuRow, ModelCatalogMenu, type ModelMenuController } from '@/app/shell/model-catalog-menu'
 import { DropdownMenuItem } from '@/components/ui/dropdown-menu'
+import { createBrowserZoom } from '@/lib/browser-zoom'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $shellChoice } from '@/store/shell-variant'
 import { portalTheme } from '@/themes/portal'
 
 /**
  * Geometry fixture for the composer model menu: the real `ModelPill` opens the
- * real `ModelCatalogMenu` (the production DropdownMenuContent class and footer
- * rows included), with a fake catalog request instead of a gateway. The spec
- * reads painted heights, so this must stay the real components — a copy of the
- * menu markup would test the fixture, not the app.
+ * real `ModelCatalogMenu` in its production `DropdownMenuContent`, with a fake
+ * catalog request instead of a gateway. The spec reads painted geometry, so
+ * these must stay the real components: a copy of the menu markup would test
+ * the fixture, not the app.
+ *
+ * `?shell=classic|portal` picks the shell; `?providers=N&models=M` sizes the
+ * catalog.
  */
 
 const params = new URLSearchParams(window.location.search)
 const shell = params.get('shell') === 'classic' ? 'classic' : 'portal'
-const rowCount = Number(params.get('rows') ?? '60')
+const providerCount = Number(params.get('providers') ?? '2')
+const modelCount = Number(params.get('models') ?? '50')
 
 if (shell === 'portal') {
   document.documentElement.dataset.shell = 'portal'
@@ -33,9 +38,9 @@ if (shell === 'portal') {
 }
 
 document.documentElement.classList.add('dark')
-document.documentElement.dataset.hermesDesktopHost = 'browser'
 $localModelsEnabled.set(false)
 
+// A failure screenshot is only readable with the theme painted.
 const palette = portalTheme.darkColors ?? portalTheme.colors
 const rootStyle = document.documentElement.style
 rootStyle.setProperty('--theme-foreground', palette.foreground)
@@ -60,13 +65,30 @@ rootStyle.setProperty('--ui-text-tertiary', palette.mutedForeground)
 rootStyle.setProperty('--ui-stroke-tertiary', palette.border)
 rootStyle.setProperty('--ui-stroke-secondary', palette.border)
 
-const models = Array.from({ length: rowCount }, (_, index) => `fixture/model-${String(index + 1).padStart(2, '0')}`)
+// The web app's UI scale (a `zoom` on the page), so the spec can drive it.
+const zoom = createBrowserZoom('/model-menu-height-test')
+Object.assign(window, { setTestZoom: zoom.setPercent })
 
-const catalog = { providers: [{ models, name: 'Aurora Labs', slug: 'fixture' }] }
+const PROVIDER_NAMES = ['Aurora Labs', 'Borealis', 'Cascade', 'Delta Works']
+
+const providers = Array.from({ length: providerCount }, (_, providerIndex) => {
+  const slug = `fixture-${providerIndex + 1}`
+
+  return {
+    models: Array.from(
+      { length: modelCount },
+      (_, modelIndex) => `${slug}/model-${String(modelIndex + 1).padStart(2, '0')}`
+    ),
+    name: PROVIDER_NAMES[providerIndex] ?? `Provider ${providerIndex + 1}`,
+    slug
+  }
+})
+
+const current = { model: providers[0]!.models[0]!, provider: providers[0]!.slug }
 
 const request = async <T,>(method: string): Promise<T> => {
   if (method === 'model.options') {
-    return catalog as T
+    return { providers } as T
   }
 
   throw new Error(`unexpected request: ${method}`)
@@ -74,12 +96,13 @@ const request = async <T,>(method: string): Promise<T> => {
 
 const controller: ModelMenuController = {
   applyPreset: () => {},
-  current: { effort: '', fast: false, model: models[0]!, provider: 'fixture' },
+  current: { effort: '', fast: false, ...current },
   presetFor: () => ({}),
   select: () => {},
   setOptions: () => {}
 }
 
+// The composer's own footer rows (Follow default model, Refresh Models).
 const footer = (
   <>
     <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
@@ -96,20 +119,11 @@ const client = new QueryClient({ defaultOptions: { queries: { retry: false } } }
 function Fixture() {
   return (
     <QueryClientProvider client={client}>
-      <div
-        style={{
-          alignItems: 'flex-end',
-          display: 'flex',
-          height: '100vh',
-          justifyContent: 'flex-end',
-          padding: 16
-        }}
-      >
+      <div className="flex h-full items-end justify-end p-4">
         <ModelPill
           disabled={false}
           model={{
             canSwitch: true,
-            model: models[0]!,
             modelMenuContent: (
               <ModelCatalogMenu
                 controller={controller}
@@ -119,7 +133,7 @@ function Fixture() {
                 sessionId={null}
               />
             ),
-            provider: 'fixture'
+            ...current
           }}
         />
       </div>

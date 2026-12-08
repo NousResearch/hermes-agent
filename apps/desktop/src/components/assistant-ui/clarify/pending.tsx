@@ -21,14 +21,14 @@ import { reconnectAction } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
 
 import { ClarifyConfirmBar } from './core/confirm-bar'
-import { emptyStage, QuestionBlock } from './core/question-block'
+import { type ClarifyStage, emptyStage, QuestionBlock } from './core/question-block'
 import { CLARIFY_ICON_CLASS, ClarifyShell } from './core/shell'
 import { useClarifyKeys } from './core/use-clarify-keys'
 import type { ClarifyArgs } from './parse'
 import { handleClarifySubmitShortcut } from './submit-shortcut'
 import { UndeliveredNotice } from './undelivered-notice'
 
-type Stage = Record<string, { choices: string[]; draft: string }>
+type Stage = Record<string, ClarifyStage>
 
 /** The answer a question's staged picks and typed text make, or null when nothing is staged. */
 function answerFromStage(question: ClarifyQuestion, stage: Stage[string] = emptyStage): null | string {
@@ -45,7 +45,7 @@ function answerFromStage(question: ClarifyQuestion, stage: Stage[string] = empty
     return bareChoice(stage.choices[0])
   }
 
-  return draft ? draft : null
+  return stage.other && draft ? draft : null
 }
 
 /** The composer's answer that leaves nothing open completes the request with what this card staged. */
@@ -176,7 +176,7 @@ export function ClarifyToolPending({
         const matchedChoices = options.filter(choice => replayedAnswers.includes(bareChoice(choice)))
         // Words that name no choice (typed in the composer) go to the free-text field as words, not JSON.
         const draft = replayedAnswers.filter(value => !options.some(choice => bareChoice(choice) === value)).join(', ')
-        next[question.qid] = { choices: matchedChoices, draft }
+        next[question.qid] = { choices: matchedChoices, draft, other: Boolean(draft) }
       }
 
       return next
@@ -234,9 +234,9 @@ export function ClarifyToolPending({
           : [...stage.choices, choice]
         : [choice]
 
-      // Multi-select keeps the typed text alongside the toggled choices;
-      // single-select stays mutually exclusive.
-      return { ...current, [question.qid]: { choices: next, draft: question.multiSelect ? stage.draft : '' } }
+      // Multi-select keeps the typed text alongside the toggled choices; a
+      // single-select pick replaces Other as the answer but keeps its text.
+      return { ...current, [question.qid]: { ...stage, choices: next, other: Boolean(question.multiSelect) } }
     })
   }, [])
 
@@ -246,7 +246,10 @@ export function ClarifyToolPending({
 
       // Multi-select keeps the staged choices while the free-text field is
       // edited; single-select stays mutually exclusive.
-      return { ...current, [question.qid]: { choices: question.multiSelect ? stage.choices : [], draft: value } }
+      return {
+        ...current,
+        [question.qid]: { choices: question.multiSelect ? stage.choices : [], draft: value, other: true }
+      }
     })
   }, [])
 
@@ -271,8 +274,25 @@ export function ClarifyToolPending({
     [canConfirm, confirmAll, ready]
   )
 
+  // Moving the cursor un-picks a single-select; the typed Other text is kept, never wiped.
   const clearStage = useCallback((question: ClarifyQuestion) => {
-    setStaged(current => ({ ...current, [question.qid]: emptyStage }))
+    setStaged(current => ({
+      ...current,
+      [question.qid]: { ...(current[question.qid] ?? emptyStage), choices: [], other: false }
+    }))
+  }, [])
+
+  // Choosing a single-select's Other field (focus, its letter, Enter on its row) makes the
+  // typed text the answer again and drops the earlier pick, as on a choice row.
+  const chooseOther = useCallback((question: ClarifyQuestion) => {
+    if (question.multiSelect) {
+      return
+    }
+
+    setStaged(current => ({
+      ...current,
+      [question.qid]: { ...(current[question.qid] ?? emptyStage), choices: [], other: true }
+    }))
   }, [])
 
   const isStaged = useCallback((question: ClarifyQuestion) => stagedAnswer(question) !== null, [stagedAnswer])
@@ -332,7 +352,10 @@ export function ClarifyToolPending({
             key={question.qid}
             onActivate={() => keys.focusQuestion(index)}
             onDraft={value => draftFor(question, value)}
-            onOtherFocus={() => keys.onOtherFocus(index)}
+            onOtherFocus={() => {
+              keys.onOtherFocus(index)
+              chooseOther(question)
+            }}
             onOtherSubmit={() => keys.submitOther(index)}
             onPick={choiceIndex => keys.pick(index, choiceIndex)}
             question={question}

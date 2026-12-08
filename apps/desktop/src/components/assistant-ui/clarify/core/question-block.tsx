@@ -22,7 +22,7 @@ interface QuestionBlockProps {
   onOtherSubmit: () => void
   onPick: (index: number) => void
   question: ClarifyQuestion
-  staged: { choices: string[]; draft: string }
+  staged: ClarifyStage
 }
 
 /** One question's interactive block inside the live batch card. */
@@ -41,6 +41,8 @@ export function QuestionBlock({
   const copy = t.assistant.clarify
   const choices = question.choices ?? []
   const otherActive = cursor === choices.length
+  // A single-select's kept draft only counts once Other is the pick again.
+  const otherSelected = Boolean(staged.draft.trim()) && (question.multiSelect || staged.other)
 
   return (
     <div
@@ -86,7 +88,7 @@ export function QuestionBlock({
               char={letterFor(choices.length)}
               disabled={disabled}
               preview={otherActive}
-              selected={Boolean(staged.draft.trim())}
+              selected={otherSelected}
             />
             {/* The answer is typed here, in the card: the main composer stays the user's own. */}
             <Textarea
@@ -120,15 +122,28 @@ export function QuestionBlock({
   )
 }
 
-/** Enter (not Shift+Enter, not an IME commit) answers; Esc gives the keyboard back to the choice rows. */
+/** Enter (not Shift+Enter, not an IME commit) answers; Esc gives the keyboard back to the choice rows.
+ *  Enter in an empty field sends nothing: it must never submit a different, earlier pick. */
 function otherFieldKeyDown(event: KeyboardEvent<HTMLTextAreaElement>, submit: () => void) {
   if (event.key === 'Escape') {
     event.preventDefault()
     event.currentTarget.blur()
   } else if (isSubmitEnter(event) && !event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
     event.preventDefault()
-    submit()
+
+    if (event.currentTarget.value.trim()) {
+      submit()
+    }
   }
 }
 
-export const emptyStage = { choices: [] as string[], draft: '' }
+/** A question's staged picks and typed text. `other` says whether a single-select's answer is the
+ *  typed text: picking a choice or moving the cursor turns it off but keeps the text, so choosing
+ *  Other again brings the draft back. A multi-select always counts its text. */
+export interface ClarifyStage {
+  choices: string[]
+  draft: string
+  other: boolean
+}
+
+export const emptyStage: ClarifyStage = { choices: [], draft: '', other: false }

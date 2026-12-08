@@ -119,14 +119,21 @@ def table_rows(
 
 
 def filter_names_for_version(names: list[str], version: str) -> list[str]:
-    """Table-shaped names whose embedded version equals `version` (exact, not prefix)."""
+    """Table-shaped names whose embedded version matches `version` (exact, not prefix).
+
+    Accepts both the canonical filename-safe form (``+`` -> ``_``) and legacy
+    ``+`` filenames so historical canary/commit archives render cleanly.
+    """
+    from hermes_cli.update_channel import artifact_version
+
+    accepted = {version, artifact_version(version)}
     out = []
     for name in names:
         base = name.rsplit("/", 1)[-1]
         match = _ASSET_RE.match(base)
         if (
             match
-            and match.group("version") == version
+            and match.group("version") in accepted
             and (match.group("os"), match.group("arch"), match.group("ext")) in _VALID_ASSETS
         ):
             out.append(name)

@@ -10,6 +10,7 @@ import {
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
+import type { DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -64,6 +65,8 @@ import { canOpenBrowserWindow, isBrowserWindow, openBrowserInNewWindow, windowBr
 export type PreviewRenderMode = 'preview' | 'source'
 
 export interface PreviewTarget {
+  /** Owning chat for remote filesystem reads and preview reloads. */
+  fileScope?: DesktopFsSessionScope
   binary?: boolean
   byteSize?: number
   /** Inline image bytes (a `data:` URL) when the renderer already holds them —
@@ -893,8 +896,13 @@ function canonicalFileKey(target: Pick<PreviewTarget, 'path' | 'url'>): string {
 /** The tab already showing `target`'s file in `tabs` (a session's visible set). */
 function fileTabFor(tabs: readonly PreviewTab[], target: PreviewTarget): PreviewTab | undefined {
   const key = canonicalFileKey(target)
+  const owner = target.fileScope?.owner?.connectionId
 
-  return tabs.find(tab => tab.target.kind === 'file' && canonicalFileKey(tab.target) === key)
+  return tabs.find(tab => {
+    const tabOwner = tab.target.fileScope?.owner?.connectionId
+
+    return tab.target.kind === 'file' && canonicalFileKey(tab.target) === key && (!owner || !tabOwner || owner === tabOwner)
+  })
 }
 
 /** `base`, suffixed until no tab holds it: a file's owner-derived id can be

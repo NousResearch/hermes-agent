@@ -24,7 +24,7 @@ import { usePortalShell } from '@/store/shell-variant'
 import { SidebarPanelLabel } from '../shell/sidebar-label'
 
 import { ProjectTree } from './files/tree'
-import { useProjectTree } from './files/use-project-tree'
+import { focusedProjectFileScope, useProjectTree } from './files/use-project-tree'
 
 interface RightSidebarPaneProps {
   onActivateFile: (path: string) => void
@@ -82,13 +82,14 @@ export function RightSidebarPane({ onActivateFile, onActivateFolder }: RightSide
 
   const previewFile = async (path: string) => {
     try {
-      const preview = await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined)
+      const scope = focusedProjectFileScope()
+      const preview = await normalizeOrLocalPreviewTarget(path, effectiveCwd || undefined, scope)
 
       if (!preview) {
         throw new Error(r.couldNotPreview(path))
       }
 
-      openPreview(preview)
+      openPreview(preview, scope?.sessionId)
     } catch (error) {
       notifyError(error, r.previewUnavailable)
     }

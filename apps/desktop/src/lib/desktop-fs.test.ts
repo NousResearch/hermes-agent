@@ -12,6 +12,7 @@ import {
   desktopFileDiff,
   DesktopFileMissingError,
   desktopFsCacheKey,
+  desktopFsRequestRouteKey,
   desktopGitRoot,
   readDesktopDir,
   readDesktopFileDataUrl,
@@ -111,6 +112,30 @@ describe('desktop filesystem facade', () => {
     expect(gitRoot).toHaveBeenCalledWith('/work')
     expect(selectPaths).toHaveBeenCalledWith({ directories: true, profile: 'team-local' })
     expect(api).not.toHaveBeenCalled()
+  })
+
+  it('uses the chat owner for the project tree, git root and file preview', async () => {
+    $connection.set({ mode: 'local', connectionId: 'local', profile: 'default' } as never)
+    const path = '/srv/workspaces/example-site'
+    const scope = { owner: { connectionId: 'gateway-a', profile: 'editor' }, sessionId: 'example-session' }
+
+    await expect(readDesktopDir(path, scope)).resolves.toMatchObject({ entries: [{ name: 'remote' }] })
+    await expect(desktopGitRoot(path, scope)).resolves.toBe('/remote')
+    await expect(readDesktopFileText(`${path}/notes.md`, scope)).resolves.toMatchObject({ text: 'remote' })
+    await expect(readDesktopFileDataUrl(`${path}/notes.md`, scope)).resolves.toBe('data:text/plain;base64,cmVtb3Rl')
+    expect(readDir).not.toHaveBeenCalled()
+    expect(gitRoot).not.toHaveBeenCalled()
+    expect(readFileText).not.toHaveBeenCalled()
+    expect(api.mock.calls.map(([options]) => options)).toEqual([
+      { ...scope.owner, path: `/api/fs/list?path=${encodeURIComponent(path)}` },
+      { ...scope.owner, path: `/api/fs/git-root?path=${encodeURIComponent(path)}` },
+      { ...scope.owner, path: `/api/fs/read-text?path=${encodeURIComponent(`${path}/notes.md`)}&session_id=example-session` },
+      { ...scope.owner, path: `/api/fs/read-data-url?path=${encodeURIComponent(`${path}/notes.md`)}&session_id=example-session` }
+    ])
+    const other = { ...scope, owner: { ...scope.owner, connectionId: 'gateway-b' } }
+    expect(desktopFsCacheKey(undefined, scope)).not.toBe(desktopFsCacheKey(undefined, other))
+    expect(desktopFsRequestRouteKey({ sessionScope: scope })).not.toBe('local')
+    expect(desktopFsRequestRouteKey({ sessionScope: scope })).not.toBe(desktopFsRequestRouteKey({ sessionScope: other }))
   })
 
   it('treats browser-hosted local Desktop as backend filesystem mode', async () => {

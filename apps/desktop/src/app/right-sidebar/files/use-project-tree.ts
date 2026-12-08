@@ -2,8 +2,10 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { useCallback, useEffect, useMemo } from 'react'
 
-import { desktopFsCacheKey } from '@/lib/desktop-fs'
+import { sessionFileOwnerScope } from '@/api/client'
+import { desktopFsCacheKey, type DesktopFsSessionScope, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { $connection } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $workspaceChangeTick, consumeWorkspaceChange } from '@/store/workspace-events'
 
 import { clearProjectDirCache, type ProjectTreeEntry, readProjectDir } from './ipc'
@@ -144,6 +146,22 @@ const $projectTree = atom<ProjectTreeState>(initialState)
 let nextRootRequestId = 0
 let lastConnectionKey = ''
 
+export function focusedProjectFileScope(): DesktopFsSessionScope | undefined {
+  const sessionId = $focusedStoredSessionId.get()
+  const owner = sessionId ? sessionFileOwnerScope(sessionId) : null
+
+  if (!sessionId || !owner) {
+    return undefined
+  }
+
+  const connection = $connection.get()
+  const connectionId = owner.connectionId || connection?.connectionId || (connection?.mode === 'remote' ? undefined : 'local')
+
+  return { sessionId, owner: { ...owner, connectionId } }
+}
+
+const projectTreeKey = () => desktopFsCacheKey(undefined, focusedProjectFileScope())
+
 // While the root is errored (ENOENT during a session's cwd race, a folder that
 // reappears after a checkout, a remote that wasn't ready), keep retrying on a
 // slow cadence so the tree self-heals instead of staying "UNREADABLE" forever.
@@ -187,7 +205,7 @@ async function fallbackRootFor(cwd: string, sourceIsRemote: boolean): Promise<st
 async function loadRoot(
   cwd: string,
   {
-    connectionKey = desktopFsCacheKey(),
+    connectionKey = projectTreeKey(),
     force = false,
     reset = false
   }: { connectionKey?: string; force?: boolean; reset?: boolean } = {}
@@ -208,8 +226,9 @@ async function loadRoot(
   nextRootRequestId = requestId
   inflight.clear()
 
+  const scope = focusedProjectFileScope()
   if (force || current.cwd !== cwd) {
-    clearProjectDirCache(cwd)
+    clearProjectDirCache(cwd, scope)
   }
 
   // Re-reading the SAME root — the error retry below, the refresh button, a
@@ -234,19 +253,19 @@ async function loadRoot(
     rootLoading: true
   })
 
-  const sourceIsRemote = $connection.get()?.mode === 'remote'
+  const sourceIsRemote = isDesktopFsRemoteMode(scope)
   let resolvedCwd = cwd
   let entries: ProjectTreeEntry[] = []
   let error: string | undefined
 
   try {
-    ;({ entries, error } = await readProjectDir(cwd, cwd))
+    ;({ entries, error } = await readProjectDir(cwd, cwd, scope))
 
-    if (error && desktopFsCacheKey() === connectionKey) {
+    if (error && projectTreeKey() === connectionKey) {
       const fallback = await fallbackRootFor(cwd, sourceIsRemote)
 
       if (fallback) {
-        const retry = await readProjectDir(fallback, fallback)
+        const retry = await readProjectDir(fallback, fallback, scope)
 
         if (!retry.error) {
           resolvedCwd = fallback
@@ -260,7 +279,7 @@ async function loadRoot(
   }
 
   setProjectTree(latest => {
-    if (latest.cwd !== cwd || latest.requestId !== requestId || desktopFsCacheKey() !== connectionKey) {
+    if (latest.cwd !== cwd || latest.requestId !== requestId || projectTreeKey() !== connectionKey) {
       return latest
     }
 
@@ -301,11 +320,12 @@ async function revalidateTree(
     state.cwd !== cwd ||
     !state.loaded ||
     lastConnectionKey !== connectionKey ||
-    desktopFsCacheKey() !== connectionKey
+    projectTreeKey() !== connectionKey
   ) {
     return
   }
 
+  const scope = focusedProjectFileScope()
   const rootPath = state.resolvedCwd || cwd
   // The gitignore filter is user-switchable, so a listing read under the old
   // preference must not be committed after a toggle flipped it — it would
@@ -322,14 +342,14 @@ async function revalidateTree(
       return
     }
 
-    const reads = await Promise.all(targets.map(async dir => ({ dir, ...(await readProjectDir(dir, rootPath)) })))
+    const reads = await Promise.all(targets.map(async dir => ({ dir, ...(await readProjectDir(dir, rootPath, scope)) })))
 
     setProjectTree(latest => {
       if (
         latest.cwd !== cwd ||
         latest.requestId !== state.requestId ||
         !latest.loaded ||
-        desktopFsCacheKey() !== connectionKey ||
+        projectTreeKey() !== connectionKey ||
         showsIgnoredFiles(rootPath) !== filterAtRead
       ) {
         return latest
@@ -359,7 +379,7 @@ async function revalidateTree(
   // Opaque fallback: reconcile every loaded dir. Siblings read concurrently
   // (Promise.all keeps order); loaded subfolders recurse.
   const reconcile = async (dirPath: string, existing: TreeNode[]): Promise<TreeNode[]> => {
-    const { entries, error } = await readProjectDir(dirPath, rootPath)
+    const { entries, error } = await readProjectDir(dirPath, rootPath, scope)
 
     if (error) {
       return existing
@@ -386,7 +406,7 @@ async function revalidateTree(
     latest.cwd === cwd &&
     latest.requestId === state.requestId &&
     latest.loaded &&
-    desktopFsCacheKey() === connectionKey &&
+    projectTreeKey() === connectionKey &&
     showsIgnoredFiles(rootPath) === filterAtRead
       ? { ...latest, data: nextData }
       : latest
@@ -404,7 +424,8 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
   const state = useStore($projectTree)
   const connection = useStore($connection)
   const workspaceTick = useStore($workspaceChangeTick)
-  const connectionKey = desktopFsCacheKey(connection)
+  useStore($focusedStoredSessionId)
+  const connectionKey = desktopFsCacheKey(connection, focusedProjectFileScope())
   // Subscribed so a toggle re-renders the header; the roots list itself is read
   // through showsIgnoredFiles so every caller shares one resolver.
   useStore($showIgnoredRoots)
@@ -478,7 +499,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       inflight.add(inflightKey)
 
       setProjectTree(current => {
-        if (current.cwd !== cwd || desktopFsCacheKey() !== connectionKey) {
+        if (current.cwd !== cwd || projectTreeKey() !== connectionKey) {
           return current
         }
 
@@ -494,7 +515,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
       let error: string | undefined
 
       try {
-        ;({ entries, error } = await readProjectDir(id, rootPath))
+        ;({ entries, error } = await readProjectDir(id, rootPath, focusedProjectFileScope()))
       } catch (cause) {
         error = readError(cause)
       } finally {
@@ -507,7 +528,7 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
         if (
           current.cwd !== cwd ||
           current.requestId !== requestId ||
-          desktopFsCacheKey() !== connectionKey ||
+          projectTreeKey() !== connectionKey ||
           showsIgnoredFiles(rootPath) !== filterAtRead
         ) {
           return current
@@ -577,9 +598,9 @@ export function useProjectTree(cwd: string): UseProjectTreeResult {
     let cancelled = false
 
     const timer = window.setInterval(() => {
-      void readProjectDir(cwd, cwd)
+      void readProjectDir(cwd, cwd, focusedProjectFileScope())
         .then(({ error }) => {
-          if (!cancelled && !error && desktopFsCacheKey() === connectionKey) {
+          if (!cancelled && !error && projectTreeKey() === connectionKey) {
             void loadRoot(cwd, { connectionKey, force: true })
           }
         })

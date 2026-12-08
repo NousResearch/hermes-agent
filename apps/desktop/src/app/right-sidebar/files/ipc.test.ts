@@ -55,6 +55,33 @@ describe('readProjectDir', () => {
     await expect(readProjectDir('/repo')).resolves.toEqual({ entries: [], error: 'no-bridge' })
   })
 
+  it('keeps identical project paths and their ignore rules separate across chat owners', async () => {
+    const folder = '/workspace'
+    const entries = ['.gitignore', 'first.ts', 'second.ts'].map(name => ({
+      name,
+      path: `${folder}/${name}`,
+      isDirectory: false
+    }))
+    const api = vi.fn(async ({ connectionId, path }: { connectionId: string; path: string }) => {
+      if (path.startsWith('/api/fs/git-root?')) return { root: folder }
+      if (path.startsWith('/api/fs/list?')) return ok(entries)
+      if (path.startsWith('/api/fs/read-data-url?')) {
+        return dataUrl(connectionId === 'gateway-a' ? 'second.ts\n' : 'first.ts\n')
+      }
+      throw new Error(`unexpected route ${path}`)
+    })
+    Object.assign(window.hermesDesktop!, { api })
+    const owner = (connectionId: string) => ({ owner: { connectionId, profile: 'default' }, sessionId: `${connectionId}-chat` })
+
+    const firstGateway = await readProjectDir(folder, folder, owner('gateway-a'))
+    const secondGateway = await readProjectDir(folder, folder, owner('gateway-b'))
+
+    expect(firstGateway.entries.map(entry => entry.name).filter(name => name.endsWith('.ts'))).toEqual(['first.ts'])
+    expect(secondGateway.entries.map(entry => entry.name).filter(name => name.endsWith('.ts'))).toEqual(['second.ts'])
+    expect(api.mock.calls.filter(([request]) => request.path.startsWith('/api/fs/read-data-url?')).map(([request]) => request.connectionId)).toEqual(['gateway-a', 'gateway-b'])
+    expect(readDir).not.toHaveBeenCalled()
+  })
+
   it('filters gitignored entries when readDir returns Windows-style paths', async () => {
     gitRoot.mockResolvedValue('C:\\repo')
     readDir.mockImplementation(async path => {

@@ -42,6 +42,42 @@ describe('PortalDictationStrip', () => {
     expect(cancel).toHaveBeenCalledTimes(1)
   })
 
+  it('shows the live STT partial in the lane instead of the waveform', () => {
+    const { rerender } = render(
+      <PortalDictationStrip
+        activity={{ elapsedSeconds: 3, levelStore: atom(0.2), partial: '', status: 'recording' }}
+        cancel={vi.fn()}
+        onStop={vi.fn()}
+        onStopAndSend={vi.fn()}
+      />,
+      { wrapper }
+    )
+
+    expect(window.document.querySelector('[data-slot="portal-dictation-waveform"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-slot="portal-dictation-partial"]')).toBeNull()
+
+    rerender(
+      <I18nProvider configClient={null} initialLocale="en">
+        <PortalDictationStrip
+          activity={{
+            elapsedSeconds: 8,
+            levelStore: atom(0.2),
+            partial: 'This is my longer and more deliberate time.',
+            status: 'recording'
+          }}
+          cancel={vi.fn()}
+          onStop={vi.fn()}
+          onStopAndSend={vi.fn()}
+        />
+      </I18nProvider>
+    )
+
+    const lane = window.document.querySelector('[data-slot="portal-dictation-partial"]')
+
+    expect(lane?.textContent).toBe('This is my longer and more deliberate time.')
+    expect(window.document.querySelector('[data-slot="portal-dictation-waveform"]')).toBeNull()
+  })
+
   it('leaves Escape to an open tooltip or menu first', () => {
     const cancel = vi.fn()
     const view = render(

@@ -1376,6 +1376,20 @@
 
 /* Dense, retrograde waveform: 76 fixed 3px bars hugging the right edge, the
    oldest scrolling out of the left. */
+/* Live STT partial: the words decoded so far, one line, tail-ellipsised. Same box as the
+   waveform so the row never reflows when the first chunk lands. */
+:root[data-shell='portal'] [data-portal-composer] .portal-dictation-partial {
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  padding: 0 6px;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-meta-size);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 :root[data-shell='portal'] [data-portal-composer] .portal-dictation-waveform {
   display: flex;
   align-items: center;

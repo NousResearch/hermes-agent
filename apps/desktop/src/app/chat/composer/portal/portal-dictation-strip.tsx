@@ -76,6 +76,8 @@ export function PortalDictationStrip({ activity, cancel, onStop, onStopAndSend }
   const { t } = useI18n()
   const c = t.composer
   const transcribing = activity.status === 'transcribing'
+  // Live STT partial (stt.streaming): the words decoded so far, empty until the first chunk.
+  const partial = (activity.partial ?? '').trim()
 
   useEffect(() => {
     // Bubble phase, and only while a take is actually recording: Escape belongs to any open
@@ -130,6 +132,18 @@ export function PortalDictationStrip({ activity, cancel, onStop, onStopAndSend }
         >
           <Loader2 aria-hidden className={cn('animate-spin', iconSize.sm)} />
           <span className="portal-dictation-processing-label">{c.transcribing}</span>
+        </span>
+      ) : partial ? (
+        /* The words beat the waveform once there are any: a take that is being transcribed live
+           shows what Whisper heard, which is the whole point of the streaming path. The lane
+           keeps its geometry, so the timer and the trailing actions do not move. */
+        <span
+          aria-live="polite"
+          className="portal-dictation-lane portal-dictation-partial"
+          data-slot="portal-dictation-partial"
+          title={partial}
+        >
+          {partial}
         </span>
       ) : (
         <DictationWaveform levelStore={activity.levelStore} />

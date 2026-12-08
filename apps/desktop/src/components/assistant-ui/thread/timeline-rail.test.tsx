@@ -44,7 +44,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
-  document.documentElement.style.fontSize = ''
+  globalThis.document.documentElement.style.fontSize = ''
 })
 
 const entries = Array.from({ length: 5000 }, (_, index) => ({ id: `message-${index}`, preview: `Message ${index}` }))
@@ -70,7 +70,7 @@ describe('TimelineRail', () => {
 
   it('scrolls the active tick into view on initial mount before any index change', async () => {
     vi.resetModules()
-    document.documentElement.style.fontSize = '16px'
+    globalThis.document.documentElement.style.fontSize = '16px'
     const { TimelineRail: FreshRail } = await import('./timeline-rail')
     const { container } = render(
       <FreshRail activeIndex={400} entries={entries.slice(0, 500)} loadingId={null} onJump={vi.fn()} />
@@ -89,7 +89,7 @@ describe('TimelineRail', () => {
 
   it('recomputes tick pitch on root font-size changes even when rail height stays clamped at 50%', async () => {
     vi.resetModules()
-    document.documentElement.style.fontSize = '16px'
+    globalThis.document.documentElement.style.fontSize = '16px'
     const { TimelineRail: FreshRail } = await import('./timeline-rail')
     const { container } = render(
       <FreshRail activeIndex={0} entries={entries.slice(0, 500)} loadingId={null} onJump={vi.fn()} />
@@ -98,7 +98,7 @@ describe('TimelineRail', () => {
     const track = container.querySelector<HTMLElement>('.thread-timeline-track')!
     expect(track.style.height).toBe(`${500 * 7}px`)
 
-    document.documentElement.style.fontSize = '24px'
+    globalThis.document.documentElement.style.fontSize = '24px'
 
     act(() => {
       for (const cb of roCallbacks) {
@@ -111,7 +111,7 @@ describe('TimelineRail', () => {
 
   it('expands hovered bars on pointermove even when CSS :hover does not match', async () => {
     vi.resetModules()
-    document.documentElement.style.fontSize = '16px'
+    globalThis.document.documentElement.style.fontSize = '16px'
     const rafs: FrameRequestCallback[] = []
     vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
       rafs.push(cb)

@@ -237,6 +237,7 @@ def _smart_verdict(command: str, description: str, pattern_key: str,
             "pattern_key": pattern_key, "pattern_keys": list(pattern_keys),
             "session_key": session_key, "surface": "smart",
         }
+        payload.update(_ctx.approval_hook_identity(payload))
     except Exception as exc:
         logger.debug("Smart approval hook redaction failed: %s", exc)
         payload = None

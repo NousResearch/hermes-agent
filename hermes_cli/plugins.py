@@ -149,9 +149,9 @@ VALID_HOOKS: set[str] = {
     # fast-path of /new; see gateway/run.py::_interrupt_and_clear_session). Kwargs: session_key,
     # platform, reason, invalidation_reason. Return values are ignored.
     "agent_loop_stopped",
-    # Approval observers (returns ignored; veto via pre_tool_call). Kwargs: command, description, pattern_key,
-    # pattern_keys, session_key, surface ("cli"|"gateway"|"smart"|"mcp-elicitation/<server>"|"mcp-trust/<server>"|
-    # "vault-payment"); post_approval_response adds choice/decided_by. on_human_input_*: approval/human_input_hooks.py.
+    # Approval observers (returns ignored): command, description, pattern_key, pattern_keys, session_key,
+    # request_id, request_digest, surface ("cli"|"gateway"|"smart"|"mcp-elicitation/<server>"|
+    # "mcp-trust/<server>"|"vault-payment"|"transport:<name>"); post adds choice/decided_by; veto via pre_tool_call.
     "pre_approval_request", "post_approval_response", "on_human_input_request", "on_human_input_resolved",
     # on_session_prompt*: a gateway session owner opened / closed a prompt a person answers for its viewers
     # (approval, clarify, sudo, secret, vault.*), with the prompt_id that answers it; observer, off-thread,

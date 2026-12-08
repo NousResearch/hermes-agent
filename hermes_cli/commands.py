@@ -652,6 +652,33 @@ def _iter_plugin_command_entries() -> list[tuple[str, str, str]]:
             for name, meta in commands.items() if isinstance(name, str) and isinstance(meta, dict)]
 
 
+def gateway_command_catalog(allowed: Optional[Iterable[str]] = None) -> list[dict]:
+    """The slash commands the gateway dispatches, as plain data, for platform plugins that draw
+    their own command menu (a native picker, buttons, a grid).
+
+    One dict per command: ``name`` (canonical, no slash), ``description`` (in the active
+    language), ``args_hint`` (verbatim, or stripped of ``folded_hints`` alternatives the caller
+    lacks when ``allowed`` is passed; ``""`` when none), ``aliases`` (a list), ``category`` (the
+    registry's English category; ``"Plugins"`` for plugin commands) and ``source`` (``"builtin"``
+    or ``"plugin"``). Built-ins come first in registry order, filtered as /help filters them (a
+    ``cli_only`` command appears only when its config gate is on), then the commands plugins
+    registered with ``ctx.register_command``. ``allowed`` (canonical names and folded permission
+    keys) restricts both, as in :func:`gateway_help_lines` (folded permission-key forms without a
+    canonical parent and skill commands are not included). Read-only; each call builds a new list.
+    """
+    overrides = _resolve_config_gates()
+    allowed_set = None if allowed is None else set(allowed)
+    catalog = [{"name": cmd.name, "description": cmd.describe(), "args_hint": _hint_for(cmd, allowed_set),
+                "aliases": list(cmd.aliases), "category": cmd.category, "source": "builtin"}
+               for cmd in COMMAND_REGISTRY
+               if _is_gateway_available(cmd, overrides) and (allowed_set is None or cmd.name in allowed_set)]
+    catalog += [{"name": name, "description": desc, "args_hint": hint, "aliases": [],
+                 "category": "Plugins", "source": "plugin"}
+                for name, desc, hint in _iter_plugin_command_entries()
+                if allowed_set is None or name in allowed_set]
+    return catalog
+
+
 def __getattr__(name):  # PEP 562 — COMMANDS / COMMANDS_BY_CATEGORY are built per call so labels follow the active language
     localized = _LAZY_LOCALIZED_TABLES.get(name)
     if localized is None:

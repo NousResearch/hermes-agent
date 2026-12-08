@@ -15,6 +15,7 @@ import base64
 import binascii
 import shlex
 import threading
+from functools import partial
 import uuid
 from pathlib import Path
 
@@ -56,7 +57,9 @@ class DeviceEnvironment(BaseEnvironment):
         call_grant = call.current() if call is not None else None
         # A grant the app forgot (it restarted) is asked for again: by the call itself, or outside any call (a
         # background command's poll) as the route's standing grant.
-        renew = call.reauthorize if call is not None and call_grant else (lambda: renew_standing_grant(route))
+        renew = call.reauthorize if call is not None and call_grant else partial(renew_standing_grant, route)
+        # Asked here, before the command's timer starts (a poll allows seconds, a card waits for the person).
+        first_grant = call_grant or route.grants.standing() or renew()
         timeout_s = max(1, min(int(timeout or self.timeout), _MAX_TIMEOUT_S))
         params = {"device_id": device_id, "exec_id": exec_id, "command": cmd_string, "login": bool(login),
                   "timeout_s": timeout_s}
@@ -64,20 +67,22 @@ class DeviceEnvironment(BaseEnvironment):
             params["stdin"] = stdin_data
 
         def exec_fn() -> tuple[str, int]:
-            grant = call_grant or route.grants.standing()
+            grant = first_grant
             for last in (False, True):
-                grant = grant or renew()
+                if stopped.is_set():  # checked before anything is sent: a stopped command never starts late
+                    return f"{NOT_RUN_PREFIX}: it was stopped before it started]", _NOT_RUN_EXIT
                 if not grant:
                     return f"{NOT_RUN_PREFIX}: it has not allowed this action]", _NOT_RUN_EXIT
                 try:
                     answer = route.request("device.exec", {**params, "grant": grant}, timeout=timeout_s + _EXEC_GRACE_S,
                                            cancelled=stopped.is_set)
                 except DeviceRequestError as exc:
+                    if exc.code == 4403 and not last:
+                        route.grants.drop(grant)  # the app forgot it (a restart, a setting change): ask once more,
+                        grant = renew(stopped.is_set)  # withdrawn if the command times out or is stopped meanwhile
+                        continue
                     if exc.code == 4403:
-                        route.grants.drop(grant)  # the app forgot it (a restart, a setting change)
-                        grant = None
-                        if not last:
-                            continue  # ask once more
+                        route.grants.drop(grant)
                     return f"{NOT_RUN_PREFIX}: {exc.message}]", _NOT_RUN_EXIT
                 output = str(answer.get("output") or "")
                 if answer.get("truncated"):

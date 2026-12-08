@@ -32,6 +32,9 @@ class _DesktopDevice:
         self.loop = loop
         self.env = env  # the environment the "app" runs commands with (None: this process's)
         self.output_cap = None  # chars of output kept (the app keeps the last ~1 MiB)
+        self.forget_on = None  # an exec whose command contains this finds its grant forgotten (an app restart), once
+        self.hold_card = None  # an Event: a card asked after the grant was forgotten waits for it (a slow person)
+        self.late_answered = threading.Event()  # set once such a held card's answer was delivered
         self.deny = deny
         self.scope = scope
         self.frames = []
@@ -69,8 +72,12 @@ class _DesktopDevice:
             with owner_scope(self.connection.authority):
                 await self.connection.dispatch(response)
         asyncio.run_coroutine_threadsafe(settle(), self.loop).result(10)
+        if frame["method"] == "device.authorize" and self.hold_card is not None and self.hold_card.is_set():
+            self.late_answered.set()
 
     def _authorize(self, params):
+        if self.forget_on is None and self.hold_card is not None:
+            self.hold_card.wait(30)
         if self.deny:
             return {"result": {"denied": True, "reason": "user"}}
         grant = f"g-{uuid.uuid4().hex}"
@@ -78,6 +85,9 @@ class _DesktopDevice:
         return {"result": {"grant": grant, "scope": self.scope}}
 
     def _exec(self, params):
+        if self.forget_on is not None and self.forget_on in params["command"]:
+            self.forget_on = None
+            self.grants.clear()
         if params["grant"] not in self.grants:
             return {"error": {"code": 4403, "message": "no such grant"}}
         argv = ["bash", "-lc" if params.get("login") else "-c", params["command"]]

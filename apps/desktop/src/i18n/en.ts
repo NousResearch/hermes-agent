@@ -14,8 +14,8 @@ import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
 import { enCronControl } from './en_cron_control'
 import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
+import { enErrorCard } from './en_error_card'
 import { enErrorCodes } from './en_error_codes'
-import { enErrorLayers } from './en_error_layers'
 import { enExternalOpenFailed } from './en_external_open'
 import { enFirstRun } from './en_first_run'
 import { enGatewayAutostart } from './en_gateway_autostart'
@@ -4717,6 +4717,8 @@ export const en: Translations = {
       thought: 'Thought',
       thoughtBriefly: 'Thought briefly',
       thoughtFor: duration => `Thought for ${duration}`,
+      worked: 'Worked',
+      workedFor: duration => `Worked for ${duration}`,
       turnDuration: duration => `This turn took ${duration}`,
       today: time => `Today, ${time}`,
       yesterday: time => `Yesterday, ${time}`,
@@ -4734,7 +4736,7 @@ export const en: Translations = {
         action: 'Send it again',
         after: ' if you still want me to carry it out.'
       },
-      ...enErrorLayers,
+      ...enErrorCard,
       errorCodes: enErrorCodes,
       errorAuthKinds: {
         api_key: {

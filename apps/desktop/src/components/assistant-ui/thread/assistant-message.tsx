@@ -38,6 +38,7 @@ import { useResponseHover } from '@/components/assistant-ui/thread/response-hove
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
 import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
 import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
@@ -367,6 +368,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
           turn on its summary rather than burying it above the controls. */}
           <SettledChangedFiles />
           <StreamingMarker />
+          <FoldedMessageMark />
         </>
       )}
     </MessagePrimitive.Root>
@@ -1170,6 +1172,7 @@ const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) =>
     return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
   },
   use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
   open_billing: ({ className, copy, surface }) => (
     <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
   ),

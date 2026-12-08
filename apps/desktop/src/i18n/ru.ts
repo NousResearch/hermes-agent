@@ -13,7 +13,7 @@ import { ruCloudSignIn } from './ru_cloud_sign_in'
 import { ruConnectorAccounts } from './ru_connector_accounts'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
-import { ruErrorCodes } from './ru_error_codes'
+import { ruErrorCard } from './ru_error_codes'
 import { ruErrorLayers } from './ru_error_layers'
 import { ruFirstRun } from './ru_first_run'
 import { ruGatewayAutostart } from './ru_gateway_autostart'
@@ -4928,6 +4928,8 @@ export const ruOverrides = {
       thought: 'Подумал',
       thoughtBriefly: 'Кратко подумал',
       thoughtFor: duration => `Думал ${duration}`,
+      worked: 'Работал',
+      workedFor: duration => `Работал ${duration}`,
       turnDuration: duration => `Этот ход занял ${duration}`,
       today: time => `Сегодня, ${time}`,
       yesterday: time => `Вчера, ${time}`,
@@ -4938,7 +4940,7 @@ export const ruOverrides = {
       react: 'Реакция',
       dismissError: 'Скрыть ошибку',
       responseStopped: 'Ответ остановлен',
-      errorCodes: ruErrorCodes,
+      ...ruErrorCard,
       errorAuthKinds: {
         api_key: {
           title: provider => `${provider}: API-ключ отклонён`,

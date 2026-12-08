@@ -1088,7 +1088,7 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
         continue
       }
 
-      if (!matchesReconnectScope(sessionScopeByRuntimeId.get(runtimeId), scope)) {
+      if (!matchesReconnectScope(sessionScopeByRuntimeId.get(runtimeId), scope, runtimeId === focusedRuntimeId)) {
         continue
       }
 

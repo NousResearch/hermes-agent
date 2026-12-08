@@ -9,8 +9,8 @@ import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
 import { jaClarify } from './ja_clarify'
 import { jaConnectors } from './ja_connectors'
 import { jaCronControl } from './ja_cron_control'
+import { jaErrorCard } from './ja_error_card'
 import { jaErrorCodes } from './ja_error_codes'
-import { jaErrorLayers } from './ja_error_layers'
 import { jaFirstRun } from './ja_first_run'
 import { jaGatewayHost } from './ja_gateway_host'
 import { jaInbox } from './ja_inbox'
@@ -3597,6 +3597,8 @@ export const jaOverrides = {
       thought: '思考済み',
       thoughtBriefly: '少し思考',
       thoughtFor: duration => `${duration} 思考`,
+      worked: '作業しました',
+      workedFor: duration => `${duration} 作業`,
       turnDuration: duration => `このターンの所要時間: ${duration}`,
       today: time => `今日 ${time}`,
       yesterday: time => `昨日 ${time}`,
@@ -3607,7 +3609,7 @@ export const jaOverrides = {
       react: 'リアクション',
       dismissError: 'エラーを閉じる',
       errorGenericProvider: 'AI サービス',
-      ...jaErrorLayers,
+      ...jaErrorCard,
       errorCodes: {
         ...jaErrorCodes,
         provider_policy_blocked: {

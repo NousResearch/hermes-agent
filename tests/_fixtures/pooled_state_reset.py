@@ -113,7 +113,9 @@ def _reset_web_server() -> None:
         state_dict = getattr(getattr(app, "state", None), "_state", None)
         if isinstance(state_dict, dict):
             state_dict.clear()
-        for attr in ("_SSH_OWNER_NONCE", "_SSH_RUNTIME_PURELIB", "_SSH_RUNTIME_MARKER"):
+        # ``_LAST_GATEWAY_RESTART``: a file's fake restart child (no ``poll()``) would answer the next
+        # file's restart-failure reads and coalesce its restarts.
+        for attr in ("_SSH_OWNER_NONCE", "_SSH_RUNTIME_PURELIB", "_SSH_RUNTIME_MARKER", "_LAST_GATEWAY_RESTART"):
             if hasattr(ws, attr):
                 setattr(ws, attr, None)
     da = sys.modules.get("hermes_cli.dashboard_auth")

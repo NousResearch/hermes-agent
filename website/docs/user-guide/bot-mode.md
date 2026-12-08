@@ -345,7 +345,9 @@ not need `room_link.enabled` itself.
 **On the member gateway**, `groups.capabilities` must report `room_link.enabled: true`
 and list `groups.peer.invite` in `methods`.
 That needs the `api_server` platform with durable run storage, an advertised
-endpoint (`gateway.room_link_url`, reachable from the home), and approvals not
+endpoint (`gateway.room_link_url`, reachable from the home; HTTPS, or plain HTTP
+to a private-network IP when both gateways set `gateway.room_link_allow_plaintext_lan: true`,
+reported as transport `lan-plaintext`), and approvals not
 turned off (`approvals.mode: off` is refused; `manual` asks a person, `smart` may
 approve on its own). Otherwise `room_link.reason` names the first missing piece.
 Keep its `room_link.catalog`; the home pins it, endpoint included.

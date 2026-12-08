@@ -1139,10 +1139,16 @@ hosted_rooms:
 # Network access should still be limited to the peer gateways (for example with
 # your VPN or firewall).
 # Plain HTTP is accepted only for loopback testing; every reachable peer URL
-# must use HTTPS.
+# must use HTTPS, unless both gateways opt in to plain HTTP on a trusted
+# private network with room_link_allow_plaintext_lan. That accepts only
+# private-network IP addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x, IPv6 ULA,
+# link-local), never hostnames, and reports the link as "lan-plaintext":
+# traffic, including the peer credentials, is unencrypted on that network.
 #
 # gateway:
 #   room_link_url: "https://hermes.example.net"
+#   # room_link_url: "http://192.168.1.20:8642"
+#   # room_link_allow_plaintext_lan: true
 #
 # The equivalent environment override is HERMES_ROOM_LINK_URL. After changing
 # it, restart the gateway and reopen New Group Chat > Advanced; Hermes will

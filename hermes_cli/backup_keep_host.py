@@ -392,7 +392,7 @@ class KeepHostImport:
             except ValueError:
                 continue  # reported by the import as a blocked traversal
             self.rels.add("/".join(parts))
-            if len(parts) >= 3 and parts[0] == "profiles" and not self.skips(tuple(parts)):
+            if len(parts) >= 3 and parts[0] == "profiles" and not parts[1].startswith(".") and not self.skips(tuple(parts)):
                 self.profiles.add(parts[1])
         # Restoring an undo point: a profile the agent did not have then came with the transfer.
         self.created = (_profile_names(root) - had_profiles - self.profiles) if had_profiles is not None else set()

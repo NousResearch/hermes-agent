@@ -106,7 +106,7 @@ per variant and a name → variant table (`terminal_backends/`, its table still 
 - **Size and complexity are ratcheted per unit:** new functions CC ≤ 20, ≤ 300 lines, nesting ≤ 6;
   files ≤ 2,000 lines; units already over may only go down (move code into `<stem>/`).
 - **Shape:** code imports on 3.11 (no PEP 695 syntax); import has no side effect but tool registration
-  (no I/O, threads, config or env reads); input is parsed where it enters into a frozen dataclass, `Enum`,
+  and `hermes_constants`' retired-profile-home audit hook (no I/O, threads, config or env reads); input is parsed where it enters into a frozen dataclass, `Enum`,
   `Literal` or the area's wire model (Pydantic in `tui_gateway`); one return shape per function;
   dispatch by table, not `if name ==` ladders; collaborators are objects, not mixins; no module
   constant kept only for tests to patch.

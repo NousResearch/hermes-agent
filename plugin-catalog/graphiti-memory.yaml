@@ -1,11 +1,11 @@
 name: graphiti-memory
 repo: https://github.com/xiaoyaner-home/hermes-graphiti-memory
-sha: a71eea0fdee0c7f8d1e91d2b9c221133e2ba2aa0
-description: "Graphiti-backed long-term memory provider with graphiti_memory operations and a unified recall tool for Graphiti facts/nodes and Hermes session history. Disclosure — when configured, it sends memory writes and recall queries to the user's own Graphiti MCP endpoint (Streamable HTTP, MCP 2.x); the optional API key is read through Hermes's secret route (GRAPHITI_API_KEY). Session recall opens Hermes state.db read-only. It can spool failed writes locally for explicit replay. No telemetry."
+sha: 350d5f67b19e0a62b45b653bd9dd5c0d14173f58
+description: "Graphiti-backed long-term memory provider with graphiti_memory operations and a unified recall tool for Graphiti facts/nodes and Hermes session history. Each profile uses its own Graphiti group (hermes-<profile>) unless group_id is set. Disclosure — when configured, it sends memory writes and recall queries to the Graphiti MCP endpoint in the profile's config.yaml (Streamable HTTP, MCP 2.x); the optional API key is read through Hermes's secret route (GRAPHITI_API_KEY). Session recall opens Hermes state.db read-only. It can spool failed writes locally for explicit replay. No telemetry."
 maintainer: xiaoyaner0201
 tier: community
 category: memory
-version: "0.2.0"
+version: "0.3.0"
 requires_hermes: ">=0.23.0"
 docs_url: https://github.com/xiaoyaner-home/hermes-graphiti-memory
 readme: true

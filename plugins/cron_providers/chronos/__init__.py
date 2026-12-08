@@ -168,7 +168,7 @@ class ChronosCronScheduler(CronScheduler):
                 return
             logger.warning("Chronos failed to %s: %s", what, e)
 
-    def _cancel(self, job_id: str) -> None:
+    def unregister_job(self, job_id: str) -> None:
         try:
             self._get_client().cancel(job_id=job_id)
         finally:
@@ -203,7 +203,7 @@ class ChronosCronScheduler(CronScheduler):
                 self._arm_logged(job, f"arm job {job_id}")
         for job_id in observed.keys() - desired.keys():
             try:
-                self._cancel(job_id)
+                self.unregister_job(job_id)
             except Exception as e:
                 logger.warning("Chronos failed to cancel orphan %s: %s", job_id, e)
 

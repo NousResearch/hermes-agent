@@ -1,0 +1,23 @@
+name: offline-dict
+title: Offline Dictionaries
+repo: https://github.com/nftpoetrist/hermes-offline-dict
+sha: 3f301ca8eb6d79be597763620aaf27b74d002c06
+description: "Lets the agent look words up in dictionaries on this machine without internet access, in the two open formats offline dictionaries ship in: dictd (.index + .dict/.dict.dz, the DICT protocol's format: FreeDict, GCIDE, WordNet and Linux dict-* packages) and StarDict (.ifo + .idx + .dict.dz, with .syn alternate spellings). FreeDict alone publishes about 300 bilingual dictionaries in both. dict_list lists the dictionaries found under plugins.entries.offline-dict.settings.paths, dict_define returns every definition of a word as plain text (case ignored; when nothing matches exactly, headwords that differ only in accents, punctuation or spaces, marked loose; otherwise suggestions one typing slip away), in parts, and dict_match finds headwords by prefix, exact, substring, suffix, word or lev (one typing slip off) matching, like the DICT protocol's MATCH. Standard library only; dictzip files are read by chunk. Not affiliated with the DICT Development Group, StarDict, FreeDict or GNU. Disclosure — reads only the dictionary files under the paths you configure (folders are listed to find .index and .ifo files); writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands. Definitions are returned as the dictionary's authors wrote them, with HTML and other markup reduced to text."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-offline-dict#readme
+readme: true
+known_issues:
+  - "Nothing is indexed: each call reads the index files again, about 0.7 s for a 500,000-entry dictionary; pass dictionary to look in one only."
+  - "Text only: sound and pictures in StarDict dictionaries are not returned, and regular-expression and Soundex matching are not offered."
+capabilities:
+  provides_tools:
+    - dict_list
+    - dict_define
+    - dict_match
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -1,5 +1,6 @@
 import { makeNousCloudBackendDownError } from './backend-health'
-import { gatewayTicketFailure } from './connection-config'
+import { isCloudMachineNotRunning, isCloudSignInRequired } from './cloud-auth-errors'
+import { gatewayTicketFailure, gatewayTicketTransportMessage } from './connection-config'
 import { oauthTicketFailureAuthMessage } from './native-auth-decisions'
 
 interface RemoteOauthTicketDeps {
@@ -27,13 +28,20 @@ export async function resolveRemoteOauthTicket(
   try {
     return await deps.mintGatewayWsTicket(baseUrl, headers)
   } catch (error) {
+    // A Cloud machine's refused Nous login reaches the renderer as itself (the one sign-in prompt),
+    // never reworded as a hand-added gateway's own "not signed in"; a stopped one, never as a
+    // "could not reach" the renderer would wait out as a cold start.
+    if (isCloudSignInRequired(error) || isCloudMachineNotRunning(error)) {
+      throw error
+    }
+
+    // Transport faults keep one headline ("could not reach") but the copy now
+    // names the actual failure class — timeout/DNS vs connection refused vs
+    // an HTTP fault — so fleet logs stop hiding three different upstream
+    // causes behind one sentence (#98647).
     throw (
       makeNousCloudBackendDownError(baseUrl, error) ??
-      gatewayTicketFailure(
-        error,
-        oauthTicketFailureAuthMessage(hadNativeSession),
-        'Could not reach the remote Hermes gateway while refreshing its WebSocket ticket. Try reconnecting.'
-      )
+      gatewayTicketFailure(error, oauthTicketFailureAuthMessage(hadNativeSession), gatewayTicketTransportMessage(error))
     )
   }
 }

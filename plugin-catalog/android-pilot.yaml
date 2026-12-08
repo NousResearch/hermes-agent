@@ -1,0 +1,21 @@
+name: android-pilot
+title: Android Pilot
+repo: https://github.com/Santrionlinecom/hermes-android-pilot
+sha: f30a3d85ab15cc2a69f5eab80f213292c57ba982
+description: "Owner-only, one-step-at-a-time control of the visible screen of ONE pinned physical Android device over USB ADB (optionally the same pinned device over private Wi-Fi/Tailscale ADB, opt-in): private screenshot, tap, long press, swipe/scroll, home/back/recents and short validated text. Unarmed and hidden from the model by default; the owner pins and arms it from a local terminal (TTY plus a typed 4-letter code, TTL 1-30 min, hard cap 60), and the commands refuse to run inside agent sessions or their terminal children. Only the local interactive CLI or the owner's private Telegram DM (owner_telegram_id, empty by default = Telegram disabled) may drive it; 1 gesture and 2 screenshots per user message; cron, background, subagents and other platforms refused. Locked screens, sensitive apps (settings, messaging, banking, payment, gallery, password managers) and password fields are refused except home/back; emulators refused. Disclosure — runs the user's own adb binary (allowlisted argv, shell=False; no shell, intents, install, file push/pull, pairing or tcpip), and that adb process inherits the Hermes environment; no other network calls, no credentials, no background processes. Screenshots stay in memory and go into the model context only. Writes HMAC-signed pin/arm records, a signing key and an audit log (no text or images) under $HERMES_HOME/android-pilot/."
+maintainer: Santrionlinecom
+tier: community
+category: tools
+requires_hermes: ">=0.21.5"
+docs_url: https://github.com/Santrionlinecom/hermes-android-pilot#readme
+version: "0.1.2"
+platforms: [linux, macos]
+known_issues:
+  - "Needs Android SDK Platform-Tools (adb) and a physical device with USB debugging; emulators are refused by design."
+  - "Developed on Linux (WSL2 with Windows adb.exe) and tested with a fake ADB runner; real-device testing is limited and macOS is untested. Unfamiliar vendor dumpsys output errs on the strict side (actions refused as sensitive)."
+  - "Not a sandbox: an agent with an unrestricted terminal on the same OS user could run adb directly; that path is governed by Hermes command approvals."
+capabilities:
+  provides_tools: [android_pilot]
+  provides_hooks: [pre_llm_call]
+  provides_middleware: []
+  requires_env: []

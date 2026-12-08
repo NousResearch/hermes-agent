@@ -1,62 +1,106 @@
+import { useActionBarReload } from '@assistant-ui/core/react'
 import {
   ActionBarPrimitive,
   BranchPickerPrimitive,
   ErrorPrimitive,
   MessagePrimitive,
+  useAui,
   useAuiState,
   useMessageRuntime,
   useThreadRuntime
 } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, type ReactNode, useCallback, useMemo, useState } from 'react'
+import { type FC, type ReactNode, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { useInRouterContext, useNavigate } from 'react-router'
 
+import {
+  type ComposerTarget,
+  requestComposerInsert,
+  requestComposerSubmit,
+  requestModelMenuToggle
+} from '@/app/chat/composer/focus'
+import { useComposerScope } from '@/app/chat/composer/scope'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
+import { useBillingApi } from '@/app/settings/billing/api'
+import { dispatchedTo } from '@/components/assistant-ui/thread/agent-delivery'
 import { ChangedFilesCard } from '@/components/assistant-ui/thread/changed-files-card'
 import {
   contentHasVisibleText,
   messageContentText,
   pickPrimaryPreviewTarget
 } from '@/components/assistant-ui/thread/content'
+import { MessageHoverTime } from '@/components/assistant-ui/thread/message-hover-time'
 import { MESSAGE_PARTS_COMPONENTS } from '@/components/assistant-ui/thread/message-parts'
 import { ReactionPicker } from '@/components/assistant-ui/thread/message-reactions'
+import { ResponseMessageIds } from '@/components/assistant-ui/thread/response-group'
+import { useResponseHover } from '@/components/assistant-ui/thread/response-hover'
 import { ResponseLoadingIndicator, TurnActivityIndicator } from '@/components/assistant-ui/thread/status'
+import { threadMessageIndex } from '@/components/assistant-ui/thread/thread-message-index'
 import { MessageTimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
+import { FoldedMessageMark } from '@/components/assistant-ui/thread/turn-work-fold'
 import { useMessageReactions, useTapbackDoubleClick } from '@/components/assistant-ui/thread/use-message-reactions'
 import { AGENT_MESSAGE_RE } from '@/components/assistant-ui/thread/user-message'
+import { isApprovalActivity, isCurrentTurnMessage } from '@/components/assistant-ui/tool/approval-activity'
+import { ToolDrawerAutoRetract } from '@/components/assistant-ui/tool/tool-step'
 import { TooltipIconButton } from '@/components/assistant-ui/tooltip-icon-button'
 import { formatElapsed } from '@/components/chat/activity-timer'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { FreePlanLimitCard } from '@/components/free-tier/plan-limit'
+import { ActionsMenu, renderActionItem } from '@/components/ui/actions-menu'
+import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
+import { SquareAlertIcon } from '@/components/ui/square-alert'
 import { useI18n } from '@/i18n'
-import { errorRecoveryPlan, type ErrorSurface, formatErrorDiagnostics, isOAuthReauthSurface } from '@/lib/error-surface'
-import { errorCardText } from '@/lib/error-surface-copy'
+import type { Translations } from '@/i18n/types'
+import {
+  ERROR_SETUP_GUIDE_URLS,
+  type ErrorActionId,
+  errorCardActions,
+  errorCardSeverity,
+  errorCardShowsDiagnostics,
+  type ErrorSurface,
+  formatCountdown,
+  formatErrorDiagnostics,
+  formatResetClock,
+  isOAuthReauthSurface,
+  providerSettingsUrl,
+  resolveAuthErrorSurface,
+  scheduledRetryDelayMs,
+  type UsageLimitSuggestion
+} from '@/lib/error-surface'
+import { errorCardText, errorProviderName } from '@/lib/error-surface-copy'
+import { openExternalLink } from '@/lib/external-link'
 import { triggerHaptic } from '@/lib/haptics'
 import {
   AudioLines,
   GitForkIcon,
-  KeyRound,
   Loader2Icon,
+  MoreHorizontal,
   RefreshCwIcon,
   SmilePlusIcon,
-  Upload,
   VolumeXIcon,
   XIcon
 } from '@/lib/icons'
 import { extractPreviewTargets } from '@/lib/preview-targets'
 import { markAssistantIdSpoken } from '@/lib/spoken-reply'
+import { $touchPointer } from '@/lib/touch-interaction'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
 import { cn } from '@/lib/utils'
 import { playSpeechText, stopVoicePlayback } from '@/lib/voice-playback'
+import { $billingBlock, requestBillingSettings, runBillingRecovery } from '@/store/billing-block'
+import { DESKTOP_BUTTON_ACTIONS, recordAction } from '@/store/desktop-metrics'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 import { notifyError } from '@/store/notifications'
 import { startManualProviderOAuth } from '@/store/onboarding'
+import { useReplyAwaitingContinuation } from '@/store/paused-replies'
 import { $activeGatewayProfile, normalizeProfileKey, requestFreshSession } from '@/store/profile'
+import { sessionCommandApprovalPending } from '@/store/prompts'
 import { requestSendDiagnostics } from '@/store/send-diagnostics'
 import { $connection, $currentModel, setModelPickerOpen } from '@/store/session'
 import { sessionTileDelegate } from '@/store/session-states'
+import { setSettingsScope } from '@/store/settings-scope'
 import { notifyThreadEditOpen } from '@/store/thread-scroll'
 import { $voicePlayback } from '@/store/voice-playback'
 
@@ -79,6 +123,13 @@ interface MessageActionProps {
    *  streaming delta flush (the text changes ~30×/s), which profiling showed
    *  was a large slice of per-token script time on long transcripts. */
   getMessageText: () => string
+  /** Lazy accessor for the whole response group's blank-line-joined text — the
+   *  explicit full-response copy/read-aloud scope (#118864). Identical to
+   *  `getMessageText` on a solo reply. */
+  getFullResponseText: () => string
+  /** True when the response group carries more than one text-bearing reply, so
+   *  the current-reply and full-response scopes actually differ. */
+  fullResponseAvailable: boolean
   onBranchInNewChat?: (messageId: string) => void
 }
 
@@ -93,30 +144,35 @@ export const AssistantMessage: FC<AssistantMessageProps> = props => {
   // <sender>", expandable), mirroring the sender-side notice the previous
   // user message already renders as. Grok-bots parity: the transcript shows
   // events; the texts are one click away. Detection: the immediately
-  // preceding user message matches AGENT_MESSAGE_RE.
+  // preceding user message matches AGENT_MESSAGE_RE — UNLESS that delivery
+  // answers a `message_agent` dispatch this bot itself sent to the sender
+  // earlier in the thread. Seen from the dispatching bot, the inbound row is
+  // the teammate's answer and the next assistant message is the report to
+  // the human (#114629); folding it hid the substance of the turn behind a
+  // "Replied to" row nothing was ever sent through.
   const interAgentSender = useAuiState(s => {
     const messages = s.thread.messages
 
-    for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].id !== s.message.id) {
-        continue
+    // Shared id->index map: a per-row scan for its own position was
+    // mounted-rows x transcript-length on every streamed chunk (#126486).
+    for (let j = threadMessageIndex(messages, s.message.id) - 1; j >= 0; j--) {
+      const prev = messages[j] as { content?: unknown; role?: string }
+
+      if (prev.role === 'assistant') {
+        return null
       }
 
-      for (let j = i - 1; j >= 0; j--) {
-        const prev = messages[j] as { content?: unknown; role?: string }
+      if (prev.role === 'user') {
+        const match = AGENT_MESSAGE_RE.exec(messageContentText(prev.content as never).trim())
 
-        if (prev.role === 'assistant') {
+        if (!match) {
           return null
         }
 
-        if (prev.role === 'user') {
-          const match = AGENT_MESSAGE_RE.exec(messageContentText(prev.content as never).trim())
+        const sender = (match[1] || match[3] || 'agent').trim()
 
-          return match ? (match[1] || match[3] || 'agent').trim() : null
-        }
+        return dispatchedTo(messages.slice(0, j), [match[1], match[2], match[3]]) ? null : sender
       }
-
-      return null
     }
 
     return null
@@ -136,13 +192,13 @@ export const AssistantMessage: FC<AssistantMessageProps> = props => {
 /** The compact stand-in a settled inter-agent reply collapses to (Grok-bots
  *  parity — the transcript shows the event; the text is one click away). */
 const InterAgentCollapsedNotice: FC<{ sender: string }> = ({ sender }) => (
-  <div className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-[0.6875rem] leading-5 text-muted-foreground/60">
+  <div className="flex max-w-[min(86%,44rem)] flex-col gap-0.5 self-center px-2 py-0.5 text-xs leading-5 text-muted-foreground">
     <span className="flex items-center justify-center gap-1.5">
-      <Codicon className="shrink-0 text-muted-foreground/55" name="arrow-small-right" size="0.8125rem" />
+      <Codicon className="shrink-0 text-muted-foreground" name="arrow-small-right" size="0.8125rem" />
       <span className="wrap-anywhere">Replied to {sender}</span>
     </span>
     <details className="self-center">
-      <summary className="cursor-pointer select-none text-center text-muted-foreground/45 hover:text-muted-foreground/70">
+      <summary className="cursor-pointer select-none text-center text-muted-foreground hover:text-foreground">
         show reply
       </summary>
       <div className="mt-1 max-w-[36rem] rounded-lg border border-(--ui-stroke-tertiary) px-3 py-2 text-left text-[0.75rem] leading-5 text-foreground/85">
@@ -184,7 +240,13 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   onDismissError
 }) => {
   const messageId = useAuiState(s => s.message.id)
+  // Tool drawers retract when this message's agent moves on, and a message
+  // mounted out of history rests with every drawer closed (HADESK-328).
+  // Subscribed in a leaf so status/step flips never re-render this root.
   const messageRuntime = useMessageRuntime()
+  const threadRuntime = useThreadRuntime()
+  const responseIds = useContext(ResponseMessageIds)
+  const responseTail = responseIds.length === 0 || responseIds.at(-1) === messageId
   const { t } = useI18n()
 
   // PERF: this component must NOT subscribe to the streaming text, and no
@@ -194,6 +256,19 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // the markdown part and the tiny status leaves — not the footer, the
   // preview block, or this root.
   const hasVisibleText = useAuiState(s => contentHasVisibleText(s.message.content))
+  const sessionId = useStore(useSessionView().$runtimeId)
+  // A folder or site card never collapses the turn's terminal rows.
+  const approval = useStore(useMemo(() => sessionCommandApprovalPending(sessionId), [sessionId]))
+
+  const activityOnly = useAuiState(
+    state =>
+      isCurrentTurnMessage(state.thread.messages, state.message.id) &&
+      state.message.content.some(part => part.type === 'tool-call' && isApprovalActivity(part)) &&
+      state.message.content.every(
+        part => (part.type === 'tool-call' && isApprovalActivity(part)) || (part.type === 'text' && !part.text.trim())
+      )
+  )
+
   // Sealed mid-turn commentary keeps its text but not the footer, so a
   // tool-heavy turn doesn't grow a copy/refresh bar per paragraph (see
   // ChatMessage.interim).
@@ -203,7 +278,27 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   // stable across the 30 Hz delta stream, so this adds no per-token renders).
   const turnDurationS = useAuiState(s => s.message.metadata?.custom?.durationS as number | undefined)
 
+  // Response-scope text accessors (#118864). The DEFAULT copy/read-aloud reads
+  // only THIS message's text: joining the whole response group mixed sealed
+  // interim narration and mid-turn commentary into the final reply's clipboard
+  // and speech. The whole-turn semantic survives as an explicit second scope
+  // (Copy full response / Shift-click Read aloud) — the live-view counterpart
+  // of the rehydrated single bubble for the background-continuation grouping
+  // 3bdd4cc5fd delivered.
   const getMessageText = useCallback(() => messageContentText(messageRuntime.getState().content), [messageRuntime])
+
+  const getFullResponseText = useCallback(
+    () =>
+      responseIds.length
+        ? responseIds
+            .map(id => messageContentText(threadRuntime.getMessageById(id).getState().content))
+            .filter(Boolean)
+            .join('\n\n')
+        : messageContentText(messageRuntime.getState().content),
+    [messageRuntime, responseIds, threadRuntime]
+  )
+
+  const fullResponseAvailable = responseIds.length > 1
 
   // useEnterAnimation consults `enabled` ONLY when its callback ref fires,
   // i.e. at mount: the hook parks the value in a ref and returns a
@@ -223,9 +318,10 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
   return (
     <MessagePrimitive.Root
       className={cn(
-        'group flex w-full min-w-0 max-w-full flex-col gap-0 self-start overflow-hidden',
+        'flex w-full min-w-0 max-w-full flex-col gap-0 self-start overflow-hidden',
         collapsedNotice && 'pb-(--conversation-turn-gap)'
       )}
+      data-approval-activity-only={approval && activityOnly ? '' : undefined}
       data-role="assistant"
       data-slot="aui_assistant-message-root"
       // Collapsed inter-agent rows never carried the tapback listener; keeping
@@ -234,6 +330,7 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
       onDoubleClick={collapsedNotice ? undefined : onDoubleClick}
       ref={enterRef}
     >
+      <ToolDrawerAutoRetract messageId={messageId} />
       {collapsedNotice ?? (
         <>
           <div
@@ -242,48 +339,76 @@ const AssistantMessageBody: FC<AssistantMessageProps & { collapsedNotice?: null 
           >
             {/* Todos render in the composer status stack now, not inline. */}
             {MESSAGE_PARTS}
+            <StoppedNotice />
             <AssistantStatusSlot />
             <AssistantPreviewEmbeds />
             <MessagePrimitive.Error>
-              <ErrorPrimitive.Root
-                className="mt-1.5 flex flex-col gap-1.5 rounded-lg border border-[color-mix(in_srgb,var(--dt-destructive)_35%,transparent)] bg-[color-mix(in_srgb,var(--dt-destructive)_7%,transparent)] px-3 py-2 text-[0.78rem] leading-5 text-[color-mix(in_srgb,var(--dt-destructive)_78%,var(--ui-text-secondary))]"
-                role="alert"
-              >
-                <div className="flex items-start gap-1.5">
-                  <div className="min-w-0 flex-1">
-                    <ErrorCardHeadline />
-                  </div>
-                  {onDismissError && (
-                    <TooltipIconButton
-                      className="-my-0.5 shrink-0 text-current opacity-70 hover:opacity-100"
-                      onClick={() => onDismissError(messageId)}
-                      side="top"
-                      tooltip={t.assistant.thread.dismissError}
-                    >
-                      <XIcon className="size-3.5" />
-                    </TooltipIconButton>
-                  )}
-                </div>
-                <ErrorRecoveryActions />
-              </ErrorPrimitive.Root>
+              <ErrorCard onDismiss={onDismissError ? () => onDismissError(messageId) : undefined} />
             </MessagePrimitive.Error>
           </div>
           <MessageTimelineTimestamp className="px-(--message-text-indent) pt-0.5" suppressIfDuplicatePart />
-          {hasVisibleText && !isInterim && (
-            <AssistantFooter
-              durationS={turnDurationS}
-              getMessageText={getMessageText}
-              messageId={messageId}
-              onBranchInNewChat={onBranchInNewChat}
-            />
-          )}
+          {/* Sealed interims skip the footer so a tool-heavy turn doesn't grow a
+              copy bar per paragraph (72dd01c553) — EXCEPT when the interim is the
+              group's last text-bearing row (the turn ended on a tool-only bubble):
+              without the bar that turn has no copy/branch affordance at all
+              (#118864). */}
+          {hasVisibleText &&
+            responseTail &&
+            (!isInterim || (responseIds.length > 0 && responseIds.at(-1) === messageId)) && (
+              <AssistantFooter
+                durationS={turnDurationS}
+                fullResponseAvailable={fullResponseAvailable}
+                getFullResponseText={getFullResponseText}
+                getMessageText={getMessageText}
+                messageId={messageId}
+                onBranchInNewChat={onBranchInNewChat}
+              />
+            )}
           {/* Last thing in the turn — under the action bar, the way Cursor ends a
           turn on its summary rather than burying it above the controls. */}
           <SettledChangedFiles />
           <StreamingMarker />
+          <FoldedMessageMark />
         </>
       )}
     </MessagePrimitive.Root>
+  )
+}
+
+const StoppedNotice: FC = () => {
+  const { t } = useI18n()
+  const view = useSessionView()
+  // The chat's newest reply was stopped only to be continued (store/paused-replies.ts): it goes on by itself.
+  const paused = useReplyAwaitingContinuation(useStore(view.$storedId), useStore(view.$runtimeId))
+
+  const mark = useAuiState(s => {
+    if (s.message.status?.type === 'running') {
+      return null
+    }
+
+    if (paused && s.thread.messages.findLast(message => message.role === 'assistant')?.id === s.message.id) {
+      return 'continuing'
+    }
+
+    return s.message.metadata?.custom?.interrupted === true ? 'stopped' : null
+  })
+
+  if (!mark) {
+    return null
+  }
+
+  return (
+    <div
+      className="flex items-center gap-1 px-(--message-text-indent) pt-1 text-xs text-(--ui-text-tertiary)"
+      data-slot={mark === 'stopped' ? 'aui_assistant-message-stopped' : 'aui_assistant-message-continuing'}
+    >
+      {mark === 'stopped' ? (
+        <Codicon className="size-3" name="debug-stop" />
+      ) : (
+        <Loader2Icon aria-hidden className="size-3 animate-spin motion-reduce:animate-none" />
+      )}
+      {mark === 'stopped' ? t.assistant.thread.responseStopped : t.assistant.thread.responseContinuing}
+    </div>
   )
 }
 
@@ -324,14 +449,26 @@ const AssistantStatusSlot: FC = () => {
       return 'none'
     }
 
-    return s.message.status?.type === 'running' && s.message.content.length === 0 ? 'placeholder' : 'activity'
+    if (s.message.status?.type !== 'running') {
+      return 'activity'
+    }
+
+    if (s.message.content.length === 0) {
+      return 'placeholder'
+    }
+
+    return s.message.content.every(part => part.type === 'reasoning') ? 'thinking' : 'activity'
   })
 
   if (slot === 'none') {
     return null
   }
 
-  return slot === 'placeholder' ? <ResponseLoadingIndicator /> : <TurnActivityIndicator />
+  return slot === 'placeholder' ? (
+    <ResponseLoadingIndicator />
+  ) : (
+    <TurnActivityIndicator thinking={slot === 'thinking'} />
+  )
 }
 
 /**
@@ -375,7 +512,7 @@ const AssistantPreviewEmbeds: FC = () => {
   return (
     <div className="mt-3 flex flex-wrap gap-2">
       {previewTargets.map(target => (
-        <PreviewAttachment key={target} source="explicit-link" target={target} />
+        <PreviewAttachment key={target} target={target} />
       ))}
     </div>
   )
@@ -480,46 +617,76 @@ const useErrorText = () =>
     return status?.type === 'incomplete' && typeof status.error === 'string' ? status.error : ''
   })
 
-const ErrorCardHeadline: FC = () => {
-  const { t } = useI18n()
-  const surface = useErrorSurface()
-  const errorText = useErrorText()
-  const { body, title } = errorCardText(t.assistant.thread, surface)
+// When the failure was recorded: the settled bubble's completion (the terminal frame's time), else the
+// row's own timestamp for a hydrated card. Never `createdAt`, whose fallback is render time.
+const useErrorFailedAt = () =>
+  useAuiState(s => {
+    const custom = s.message.metadata?.custom as { timelineCompletedAt?: unknown; timelineTimestamp?: unknown }
+    const at = custom?.timelineCompletedAt ?? custom?.timelineTimestamp
 
-  return (
-    <>
-      <div className="font-medium">{title}</div>
-      <div>{body}</div>
-      {errorText && (
-        <details className="mt-0.5 min-w-0 text-[0.72rem] opacity-70">
-          <summary className="cursor-pointer select-none">{t.assistant.thread.errorDetails}</summary>
-          <div className="wrap-anywhere mt-0.5 whitespace-pre-wrap font-mono">{errorText}</div>
-        </details>
-      )}
-    </>
-  )
-}
+    return typeof at === 'number' && Number.isFinite(at) && at > 0 ? at : undefined
+  })
 
 // Isolated because useNavigate() THROWS outside a <Router> (bare test
 // harnesses, embedded panes render threads router-free). The parent gates
 // these children's mount on useInRouterContext(), which is safe anywhere.
-const SettingsLinkAction: FC<{ icon?: ReactNode; label: string; to: string }> = ({ icon, label, to }) => {
+// `scopeProfile` is the chat's owning profile: Settings then edits THAT profile, not whichever one the
+// settings scope last pointed at, so a key or account added here unblocks this chat.
+const SettingsLinkAction: FC<{ className: string; label: string; scopeProfile?: null | string; to: string }> = ({
+  className,
+  label,
+  scopeProfile,
+  to
+}) => {
   const navigate = useNavigate()
 
+  const open = () => {
+    if (scopeProfile) {
+      setSettingsScope(scopeProfile)
+    }
+
+    void navigate(to)
+  }
+
   return (
-    <button className="aui-error-action" onClick={() => navigate(to)} type="button">
-      {icon}
+    <button className={className} onClick={open} type="button">
       {label}
     </button>
   )
 }
 
-// Settings → Keys deep link for a rejected API key: `?tab=keys` plus
-// `&key=<ENV>` when the descriptor names the env var (keys-settings.tsx
-// scrolls to and expands that row). Older backends omit `api_key_env`; the
-// tab alone is still the right place.
+// "Switch provider" for a provider/endpoint/auth/billing failure: opens the
+// composer pill's LIVE model menu, whose picks go through `model.switch` on
+// this session (use-model-menu-controller.ts) — the same menu the
+// `composer.modelPicker` hotkey toggles. Settings → Models only changes the
+// default for NEW sessions, so it is the fallback for when no chat surface is
+// on screen (requestModelMenuToggle returns false), not the first stop.
+// Targeting follows requestModelMenuToggle: the pane under the pointer, else
+// the active composer — a click on this card puts the pointer in its own pane.
+const SwitchProviderAction: FC<{ className: string; label: string }> = ({ className, label }) => {
+  const navigate = useNavigate()
+
+  const switchProvider = useCallback(() => {
+    triggerHaptic('selection')
+
+    if (!requestModelMenuToggle()) {
+      navigate(`${SETTINGS_ROUTE}?tab=config:model`)
+    }
+  }, [navigate])
+
+  return (
+    <button className={className} onClick={switchProvider} type="button">
+      {label}
+    </button>
+  )
+}
+
+// Settings → Providers → API keys deep link for a rejected API key, plus
+// `&key=<ENV>` when the descriptor names the env var (providers-settings.tsx
+// scrolls to and expands that provider). Older backends omit `api_key_env`;
+// the API-keys list alone is still the right place.
 const updateApiKeyRoute = (surface: ErrorSurface | undefined) => {
-  const params = new URLSearchParams({ tab: 'keys' })
+  const params = new URLSearchParams({ tab: 'providers', pview: 'keys' })
 
   if (surface?.apiKeyEnv) {
     params.set('key', surface.apiKeyEnv)
@@ -532,7 +699,7 @@ const updateApiKeyRoute = (surface: ErrorSurface | undefined) => {
 // the edit composer, the same runtime call the bubble's own click performs
 // (user-message.tsx ActionBarPrimitive.Edit). Retry would reproduce the
 // refusal; changing the words is the only way forward.
-const EditPreviousMessageAction: FC<{ label: string }> = ({ label }) => {
+const EditPreviousMessageAction: FC<{ className: string; label: string }> = ({ className, label }) => {
   const threadRuntime = useThreadRuntime()
 
   const previousUserMessageId = useAuiState(s => {
@@ -563,7 +730,7 @@ const EditPreviousMessageAction: FC<{ label: string }> = ({ label }) => {
   }
 
   return (
-    <button className="aui-error-action" onClick={beginEdit} type="button">
+    <button className={className} onClick={beginEdit} type="button">
       {label}
     </button>
   )
@@ -574,7 +741,7 @@ const EditPreviousMessageAction: FC<{ label: string }> = ({ label }) => {
 // session.compress RPC path the typed command takes — slash.ts `compress`),
 // so it inherits the stale-runtime recovery, transcript replacement and
 // progress notice instead of re-implementing them here.
-const CompressConversationAction: FC<{ label: string }> = ({ label }) => {
+const CompressConversationAction: FC<{ className: string; label: string }> = ({ className, label }) => {
   const { t } = useI18n()
   const view = useSessionView()
   const sessionId = useStore(view.$runtimeId)
@@ -589,198 +756,665 @@ const CompressConversationAction: FC<{ label: string }> = ({ label }) => {
     }
 
     triggerHaptic('submit')
-    void delegate.executeSlash('/compress', sessionId).catch(error => {
+    // A button, not a typed command: kept out of the slash-command usage count.
+    void delegate.executeSlash('/compress', sessionId, { typed: false }).catch(error => {
       notifyError(error, t.assistant.thread.errorCompressFailed)
     })
   }, [sessionId, t.assistant.thread.errorCompressFailed])
 
   return (
-    <button className="aui-error-action" onClick={compress} type="button">
+    <button className={className} onClick={compress} type="button">
       {label}
     </button>
   )
 }
 
-const ErrorRecoveryActions: FC = () => {
+// usage_window: "Switch to Model A" — the plan's recommended model that
+// still works past the limit (agent/plan_limits.py picked it). Switches THIS
+// session (session.info repaints the composer), then re-runs the refused turn
+// only once the switch applied: a guarded target waits for the user's answer,
+// and keeping the current model re-runs nothing. Session-only on purpose: the
+// user's default stays put.
+const SwitchToModelAction: FC<{ className: string; suggestion: UsageLimitSuggestion }> = ({
+  className,
+  suggestion
+}) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const surface = useErrorSurface()
-  const errorText = useErrorText()
+  const aui = useAui()
+  const view = useSessionView()
+  const sessionId = useStore(view.$runtimeId)
+  const [busy, setBusy] = useState(false)
 
-  // useNavigate() would throw here when no Router is above us; the deep-link
-  // children mount only when one is (see SettingsLinkAction).
-  const inRouter = useInRouterContext()
-  const model = useStore($currentModel)
-  const connection = useStore($connection)
+  const switchAndRetry = useCallback(async () => {
+    const switchSessionModel = sessionTileDelegate()?.switchSessionModel
 
-  // Open Logs reveals the LOCAL Electron profile's HERMES_HOME/logs. On a
-  // remote/cloud connection the failed turn's gateway+agent logs live on the
-  // remote box — the local folder only holds Desktop-side transport logs, so
-  // the label says "Open Desktop logs" there instead of implying it opens the
-  // runtime's logs.
-  const remoteConnection = connection?.mode === 'remote'
+    if (!sessionId || !switchSessionModel) {
+      notifyError(new Error('session delegate unavailable'), copy.errorSwitchModelFailed)
 
-  // One table decides which buttons this failure gets (lib/error-surface.ts).
-  const plan = errorRecoveryPlan(surface)
-
-  // An expired/revoked OAuth grant (HTTP 401 on nous / openai-codex / ...):
-  // the one-click fix is re-running that provider's sign-in, which the
-  // onboarding overlay already owns end to end (device code → poll →
-  // reload.env → model confirm). Scoped to the gateway profile the failed
-  // session runs on, so a Bot profile's grant is renewed, not the primary's.
-  const gatewayProfile = useStore($activeGatewayProfile)
-
-  const signInAgain = useCallback(() => {
-    if (!isOAuthReauthSurface(surface)) {
       return
     }
 
     triggerHaptic('submit')
-    const key = normalizeProfileKey(gatewayProfile)
-    startManualProviderOAuth(surface.provider, key === 'default' ? undefined : key)
-  }, [gatewayProfile, surface])
+    setBusy(true)
 
-  // The free tier's door: the same dialog the status-bar chip and the first-launch
-  // intro open. Signing in is free and lifts every free-tier refusal.
-  const signInFreeTier = useCallback(() => {
-    triggerHaptic('submit')
-    openFreeTierSignIn()
-  }, [])
-
-  // Reveal a local folder through Electron; `logsRoot` is the profile's
-  // HERMES_HOME/logs, and its parent is the Hermes data folder itself (what
-  // the user needs to see to free space after a disk-full failure).
-  const openLocalDir = useCallback(async (resolve: (logsRoot: string) => string, failedMessage: string) => {
     try {
-      const root = await window.hermesDesktop?.logsRoot?.()
-
-      if (!root) {
-        notifyError(new Error('logs root unavailable'), failedMessage)
-
-        return
-      }
-
-      const result = await window.hermesDesktop?.openDir?.(resolve(root))
-
-      if (result && !result.ok) {
-        notifyError(new Error(result.error || 'open failed'), failedMessage)
+      if (await switchSessionModel(sessionId, suggestion.model, suggestion.provider)) {
+        aui.message().reload()
       }
     } catch (error) {
-      notifyError(error, failedMessage)
+      notifyError(error, copy.errorSwitchModelFailed)
+    } finally {
+      setBusy(false)
     }
-  }, [])
-
-  const openLogs = useCallback(
-    () => openLocalDir(root => root, copy.errorOpenLogsFailed),
-    [copy.errorOpenLogsFailed, openLocalDir]
-  )
-
-  const openHermesFolder = useCallback(
-    () => openLocalDir(root => root.replace(/[\\/]+logs[\\/]*$/, ''), copy.errorOpenHermesFolderFailed),
-    [copy.errorOpenHermesFolderFailed, openLocalDir]
-  )
-
-  const diagnosticsText = useCallback(
-    () =>
-      formatErrorDiagnostics({
-        errorText,
-        model: model || undefined,
-        surface
-      }),
-    [errorText, model, surface]
-  )
-
-  const startNewSession = useCallback(() => {
-    triggerHaptic('submit')
-    requestFreshSession()
-  }, [])
-
-  const chooseModel = useCallback(() => {
-    triggerHaptic('selection')
-    setModelPickerOpen(true)
-  }, [])
-
-  const localFolders = Boolean(window.hermesDesktop?.logsRoot)
+  }, [aui, copy.errorSwitchModelFailed, sessionId, suggestion.model, suggestion.provider])
 
   return (
-    <div className="flex flex-wrap items-center gap-1.5">
-      {plan.editMessage && <EditPreviousMessageAction label={copy.editMessage} />}
-      {plan.compress && <CompressConversationAction label={copy.errorCompressConversation} />}
-      {plan.chooseModel && (
-        <button className="aui-error-action" onClick={chooseModel} type="button">
-          {copy.errorChooseModel}
+    <button className={className} disabled={busy} onClick={() => void switchAndRetry()} type="button">
+      {busy && <Loader2Icon className="size-3 animate-spin" />}
+      {copy.errorSwitchToModel(suggestion.label, suggestion.note)}
+    </button>
+  )
+}
+
+// usage_window, Keep going off with a balance: "Use credits" turns the account
+// setting on (the same call as Settings → Billing's switch), then re-runs the
+// turn. A refusal (remote spending not allowed yet, step-up) opens Billing, which
+// explains and fixes it.
+const UseCreditsAction: FC<{ className: string }> = ({ className }) => {
+  const { t } = useI18n()
+  const copy = t.assistant.thread
+  const aui = useAui()
+  const api = useBillingApi()
+  const [busy, setBusy] = useState(false)
+
+  const turnOnCredits = useCallback(async () => {
+    triggerHaptic('submit')
+    setBusy(true)
+
+    try {
+      const result = await api.updateKeepGoingOnCredits(true)
+
+      if (result.ok) {
+        aui.message().reload()
+      } else {
+        requestBillingSettings()
+      }
+    } catch (error) {
+      notifyError(error, copy.errorUseCreditsFailed)
+    } finally {
+      setBusy(false)
+    }
+  }, [api, aui, copy.errorUseCreditsFailed])
+
+  return (
+    <button className={className} disabled={busy} onClick={() => void turnOnCredits()} type="button">
+      {busy && <Loader2Icon className="size-3 animate-spin" />}
+      {copy.errorUseCredits}
+    </button>
+  )
+}
+
+// One client-side retry of THIS turn at the provider's own reset moment (#98852,
+// option B): arm → visible countdown + Cancel → fires `message().reload()` — the
+// exact call behind the Retry button — exactly once. Nothing persists: closing
+// the app, switching sessions or unmounting the card drops the timer, and a
+// retry that 429s again just shows the card (and this button) again.
+const ScheduledRetryAction: FC<{ className: string; resetsAt: number }> = ({ className, resetsAt }) => {
+  const { t } = useI18n()
+  const copy = t.assistant.thread
+  const aui = useAui()
+
+  // Armed once the user clicks; `fireAt` is the wall-clock ms the timer targets.
+  const [fireAt, setFireAt] = useState<null | number>(null)
+  const [now, setNow] = useState(() => Date.now())
+
+  // A manual Retry, a new message, or a later turn all make firing wrong: the
+  // reload would regenerate a message that is no longer the tail. Same gate
+  // `useActionBarReload` applies to the Retry button itself.
+  const stale = useAuiState(s => s.thread.isRunning || s.thread.isDisabled || !s.message.isLast)
+
+  useEffect(() => {
+    if (fireAt === null || stale) {
+      return
+    }
+
+    const timer = window.setTimeout(
+      () => {
+        setFireAt(null)
+        aui.message().reload()
+      },
+      Math.max(0, fireAt - Date.now())
+    )
+
+    const tick = window.setInterval(() => setNow(Date.now()), 1000)
+
+    return () => {
+      window.clearTimeout(timer)
+      window.clearInterval(tick)
+    }
+  }, [aui, fireAt, stale])
+
+  useEffect(() => {
+    if (stale) {
+      setFireAt(null)
+    }
+  }, [stale])
+
+  const delay = scheduledRetryDelayMs(resetsAt, now)
+
+  if (fireAt !== null) {
+    return (
+      <span className="inline-flex items-center gap-1.5" data-testid="error-retry-scheduled">
+        <span className="px-1 text-xs text-muted-foreground">
+          {copy.errorRetryScheduled(formatResetClock(resetsAt), formatCountdown(fireAt - now))}
+        </span>
+        <button className="aui-error-btn aui-error-btn-ghost" onClick={() => setFireAt(null)} type="button">
+          {copy.errorRetryScheduledCancel}
         </button>
-      )}
-      {plan.startNewSession && (
-        <button className="aui-error-action" onClick={startNewSession} type="button">
-          {copy.errorStartNewSession}
-        </button>
-      )}
-      {plan.signInAgain && isOAuthReauthSurface(surface) && (
-        <button className="aui-error-action" onClick={signInAgain} type="button">
-          <KeyRound className="size-3" />
-          {copy.errorSignInAgain(surface.providerLabel || surface.provider)}
-        </button>
-      )}
-      {plan.signInFreeTier && (
-        <button className="aui-error-action" onClick={signInFreeTier} type="button">
-          <KeyRound className="size-3" />
-          {copy.errorSignInFreeTier}
-        </button>
-      )}
-      {plan.updateApiKey && inRouter && (
-        <SettingsLinkAction
-          icon={<KeyRound className="size-3" />}
-          label={copy.errorUpdateApiKey}
-          to={updateApiKeyRoute(surface)}
-        />
-      )}
-      {plan.openHermesFolder && localFolders && (
-        <button className="aui-error-action" onClick={() => void openHermesFolder()} type="button">
-          {copy.errorOpenHermesFolder}
-        </button>
-      )}
-      {plan.retry && (
-        <ActionBarPrimitive.Reload asChild>
-          <button className="aui-error-action" onClick={() => triggerHaptic('submit')} type="button">
-            <RefreshCwIcon className="size-3" />
-            {copy.errorRetry}
+      </span>
+    )
+  }
+
+  if (delay === null || stale) {
+    return null
+  }
+
+  return (
+    <button
+      className={className}
+      onClick={() => {
+        triggerHaptic('submit')
+        setNow(Date.now())
+        setFireAt(resetsAt * 1000)
+      }}
+      type="button"
+    >
+      {copy.errorRetryAtResetShort(formatResetClock(resetsAt))}
+    </button>
+  )
+}
+
+// One error card (Error System Overhaul, Figma "Error handling" frame): icon + title +
+// body, then one row with the single action on the left and the details toggle on the
+// right. The details open into a dark block with the raw error and the diagnostics as
+// text links. Severity changes only the tint, the icon colour and the button fill.
+const withHaptic = (fn: () => void) => () => {
+  triggerHaptic('submit')
+  fn()
+}
+
+// The profile whose Hermes home this chat runs in (a Bot chat owns its own).
+function useOwnerProfile(): string | null | undefined {
+  const gatewayProfile = useStore($activeGatewayProfile)
+
+  return useComposerScope().profile || gatewayProfile
+}
+
+// Open a folder under the profile's Hermes home in the OS file manager (via its logs root).
+async function openProfileDir(
+  profile: string | null | undefined,
+  resolve: (logsRoot: string) => string,
+  failedMessage: string
+): Promise<void> {
+  try {
+    const root = await window.hermesDesktop?.logsRoot?.(normalizeProfileKey(profile))
+
+    if (!root) {
+      notifyError(new Error('logs root unavailable'), failedMessage)
+
+      return
+    }
+
+    const result = await window.hermesDesktop?.openDir?.(resolve(root))
+
+    if (result && !result.ok) {
+      notifyError(new Error(result.error || 'open failed'), failedMessage)
+    }
+  } catch (error) {
+    notifyError(error, failedMessage)
+  }
+}
+
+const ErrorCard: FC<{ onDismiss?: () => void }> = ({ onDismiss }) => {
+  const surface = useErrorSurface()
+
+  return surface?.code === 'free_plan_limit' ? (
+    <FreePlanLimitCard surface={surface} />
+  ) : (
+    <TurnErrorCard onDismiss={onDismiss} surface={surface} />
+  )
+}
+
+const TurnErrorCard: FC<{ onDismiss?: () => void; surface?: ErrorSurface }> = ({ onDismiss, surface }) => {
+  const { t } = useI18n()
+  const copy = t.assistant.thread
+  const errorText = useErrorText()
+  const effectiveSurface = resolveAuthErrorSurface(surface, errorText)
+  const [detailsOpen, setDetailsOpen] = useState(false)
+  const detailsId = useId()
+  const { body, title } = errorCardText(copy, effectiveSurface)
+  const severity = errorCardSeverity(effectiveSurface)
+  // A plan limit is not a fault: no diagnostics to bury the actions that fix it.
+  const diagnostics = errorCardShowsDiagnostics(effectiveSurface)
+
+  return (
+    <ErrorPrimitive.Root className="aui-error-card" data-severity={severity} data-slot="aui_error-card" role="alert">
+      <div className="aui-error-card-head">
+        <SquareAlertIcon className="aui-error-card-icon" />
+        <div className="aui-error-card-text">
+          <div className="aui-error-card-title">{title}</div>
+          <div className="aui-error-card-body">{body}</div>
+        </div>
+      </div>
+      <div className="aui-error-card-row">
+        <ErrorCardActionRow surface={effectiveSurface} />
+        {diagnostics && (
+          <button
+            aria-controls={detailsId}
+            aria-expanded={detailsOpen}
+            className="aui-error-card-toggle"
+            onClick={() => setDetailsOpen(open => !open)}
+            type="button"
+          >
+            {detailsOpen ? copy.errorHideDetails : copy.errorDetails}
           </button>
-        </ActionBarPrimitive.Reload>
+        )}
+      </div>
+      {diagnostics && (
+        <ErrorDetailsBlock errorText={errorText} hidden={!detailsOpen} id={detailsId} surface={effectiveSurface} />
       )}
-      {plan.switchProvider && inRouter && (
-        <SettingsLinkAction label={copy.errorSwitchProvider} to={`${SETTINGS_ROUTE}?tab=config:model`} />
-      )}
-      {localFolders && (
-        <button className="aui-error-action" onClick={() => void openLogs()} type="button">
-          {remoteConnection ? copy.errorOpenDesktopLogs : copy.errorOpenLogs}
+      {severity === 'degraded' && onDismiss && (
+        <button aria-label={copy.dismissError} className="aui-error-card-close" onClick={onDismiss} type="button">
+          <XIcon aria-hidden className="size-4" />
         </button>
       )}
-      <button className="aui-error-action" onClick={() => requestSendDiagnostics(diagnosticsText())} type="button">
-        <Upload className="size-3" />
-        {copy.errorSendDiagnostics}
-      </button>
-      <CopyButton
-        appearance="inline"
-        className="aui-error-action"
-        label={copy.errorCopyDiagnostics}
-        text={diagnosticsText}
-      />
+    </ErrorPrimitive.Root>
+  )
+}
+
+// Dark block: the raw error, then Copy / Open logs / Send diagnostics as text links.
+const ErrorDetailsBlock: FC<{ errorText: string; hidden: boolean; id: string; surface?: ErrorSurface }> = ({
+  errorText,
+  hidden,
+  id,
+  surface
+}) => {
+  const { t } = useI18n()
+  const copy = t.assistant.thread
+  const model = useStore($currentModel)
+  const connection = useStore($connection)
+  const ownerProfile = useOwnerProfile()
+  const remoteConnection = connection?.mode === 'remote'
+
+  const failedAt = useErrorFailedAt()
+
+  const diagnosticsText = useCallback(
+    () => formatErrorDiagnostics({ errorText, failedAt, model: model || undefined, surface }),
+    [errorText, failedAt, model, surface]
+  )
+
+  return (
+    <div className="aui-error-details" data-slot="aui_error-details" hidden={hidden} id={id}>
+      {/* Nous DS Copy (portal /ds/components/copy, CommandBlock): the raw error on
+          the dark code slab with the copy glyph at its end. */}
+      {errorText && (
+        <div className="aui-error-details-slab">
+          <code className="aui-error-details-raw" data-selectable-text="true">
+            {errorText}
+          </code>
+          <CopyButton appearance="icon" className="aui-error-copy-glyph" label={copy.errorCopyRaw} text={errorText} />
+        </div>
+      )}
+      <div className="aui-error-details-links">
+        <CopyButton
+          appearance="inline"
+          className="aui-error-details-link"
+          iconClassName="hidden"
+          label={copy.errorDetailsCopy}
+          text={diagnosticsText}
+        />
+        {window.hermesDesktop?.logsRoot && (
+          <button
+            className="aui-error-details-link"
+            onClick={() => void openProfileDir(ownerProfile, root => root, copy.errorOpenLogsFailed)}
+            type="button"
+          >
+            {remoteConnection ? copy.errorOpenDesktopLogs : copy.errorOpenLogs}
+          </button>
+        )}
+        <button
+          className="aui-error-details-link"
+          onClick={() => requestSendDiagnostics(diagnosticsText())}
+          type="button"
+        >
+          {copy.errorSendDiagnostics}
+        </button>
+      </div>
     </div>
   )
 }
 
+const ErrorCardActionRow: FC<{ surface?: ErrorSurface }> = ({ surface }) => {
+  const inRouter = useInRouterContext()
+  const { primary, secondary } = errorCardActions(surface)
+
+  return (
+    <div className="aui-error-card-actions">
+      {primary && <ErrorActionControl action={primary} inRouter={inRouter} surface={surface} variant="primary" />}
+      {secondary && <ErrorActionControl action={secondary} inRouter={inRouter} surface={surface} variant="link" />}
+    </div>
+  )
+}
+
+interface ErrorActionContext {
+  className: string
+  copy: Translations['assistant']['thread']
+  inRouter: boolean
+  link: boolean
+  ownerConnectionId?: null | string
+  ownerProfile: string | null | undefined
+  surface?: ErrorSurface
+  target: ComposerTarget
+}
+
+// Continue a cut-off reply: send "continue" through this chat's composer as if typed. When no
+// composer can take a submit right now, leave the word in the input for the user to send.
+function continueCutOffReply(target: ComposerTarget) {
+  if (!requestComposerSubmit('continue', { target })) {
+    requestComposerInsert('continue', { target })
+  }
+}
+
+const textButton = (className: string, onClick: () => void, label: ReactNode) => (
+  <button className={className} onClick={withHaptic(onClick)} type="button">
+    {label}
+  </button>
+)
+
+// Out of credits runs the same recovery as the banner and toast: the failing provider's own
+// billing page (Nous → Settings → Billing). A plan limit is Nous billing. Without this chat's
+// billing descriptor Hermes doesn't know where a third-party provider bills, so no button.
+const sameProvider = (a?: string | null, b?: string | null) =>
+  Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase())
+
+const OpenBillingAction: FC<{ className: string; label: string; surface?: ErrorSurface }> = ({
+  className,
+  label,
+  surface
+}) => {
+  const runtimeId = useStore(useSessionView().$runtimeId)
+  const wall = useStore($billingBlock)
+
+  // This chat's wall, and only for the provider this card failed on: a later wall from another
+  // provider in the same chat must not retarget an older card.
+  const block =
+    surface?.code !== 'usage_window' &&
+    wall?.sessionId === runtimeId &&
+    sameProvider(wall.block.provider, surface?.provider)
+      ? wall.block
+      : null
+
+  const nousBilling = surface?.code === 'usage_window' || (surface?.provider || 'nous').toLowerCase() === 'nous'
+
+  if (!block && !nousBilling) {
+    return null
+  }
+
+  return textButton(className, () => (block ? runBillingRecovery(block) : requestBillingSettings()), label)
+}
+
+// One renderer per action (Error System Overhaul action table → the app's existing handlers).
+const ERROR_ACTION_RENDERERS: Record<ErrorActionId, (ctx: ErrorActionContext) => ReactNode> = {
+  switch_to_model: ({ className, surface }) => {
+    const suggestion = surface?.usageLimit?.suggestions[0]
+
+    return suggestion ? <SwitchToModelAction className={className} suggestion={suggestion} /> : null
+  },
+  use_credits: ({ className }) => <UseCreditsAction className={className} />,
+  upgrade_plan: ({ className, copy }) => textButton(className, requestBillingSettings, copy.errorUpgradePlan),
+  open_billing: ({ className, copy, surface }) => (
+    <OpenBillingAction className={className} label={copy.errorOpenBillingSettings} surface={surface} />
+  ),
+  retry: ({ className, copy }) => (
+    <ActionBarPrimitive.Reload asChild>
+      <button
+        className={className}
+        onClick={() => {
+          triggerHaptic('submit')
+          recordAction(DESKTOP_BUTTON_ACTIONS.messageRetry, 'click')
+        }}
+        type="button"
+      >
+        {copy.errorRetry}
+      </button>
+    </ActionBarPrimitive.Reload>
+  ),
+  retry_at_reset: ({ className, surface }) =>
+    surface?.resetsAt !== undefined ? <ScheduledRetryAction className={className} resetsAt={surface.resetsAt} /> : null,
+  update_api_key: ({ className, copy, inRouter, ownerProfile, surface }) =>
+    inRouter ? (
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorUpdateApiKey}
+        scopeProfile={ownerProfile}
+        to={updateApiKeyRoute(surface)}
+      />
+    ) : null,
+  sign_in_again: ({ className, copy, ownerConnectionId, ownerProfile, surface }) => {
+    if (!isOAuthReauthSurface(surface)) {
+      return null
+    }
+
+    const key = normalizeProfileKey(ownerProfile)
+    const profile = key === 'default' ? undefined : key
+    const scope =
+      ownerConnectionId !== undefined ? { connectionId: ownerConnectionId, profile: profile ?? null } : profile
+
+    return textButton(
+      className,
+      () => startManualProviderOAuth(surface.provider, scope),
+      copy.errorSignInAgain(surface.providerLabel || surface.provider)
+    )
+  },
+  sign_in_free_tier: ({ className, copy }) => textButton(className, openFreeTierSignIn, copy.errorSignInFreeTier),
+  connect_provider: ({ className, copy, inRouter, ownerProfile }) =>
+    inRouter ? (
+      <SettingsLinkAction
+        className={className}
+        label={copy.errorConnectProvider}
+        scopeProfile={ownerProfile}
+        to={`${SETTINGS_ROUTE}?tab=providers`}
+      />
+    ) : null,
+  switch_provider: ({ className, copy, inRouter }) =>
+    inRouter ? <SwitchProviderAction className={className} label={copy.errorSwitchProvider} /> : null,
+  open_model_settings: ({ className, copy, inRouter }) =>
+    inRouter ? <SwitchProviderAction className={className} label={copy.errorOpenModelSettings} /> : null,
+  choose_model: ({ className, copy, link }) =>
+    textButton(className, () => setModelPickerOpen(true), link ? copy.errorChooseModelLink : copy.errorChooseModel),
+  compress: ({ className, copy }) => (
+    <CompressConversationAction className={className} label={copy.errorCompressConversation} />
+  ),
+  start_new_session: ({ className, copy, link }) =>
+    textButton(className, requestFreshSession, link ? copy.errorStartNewChatLink : copy.errorStartNewSession),
+  edit_message: ({ className, copy }) => <EditPreviousMessageAction className={className} label={copy.editMessage} />,
+  open_hermes_folder: ({ className, copy, ownerProfile }) =>
+    window.hermesDesktop?.logsRoot
+      ? textButton(
+          className,
+          () =>
+            void openProfileDir(
+              ownerProfile,
+              root => root.replace(/[\\/]+logs[\\/]*$/, ''),
+              copy.errorOpenHermesFolderFailed
+            ),
+          copy.errorOpenHermesFolder
+        )
+      : null,
+  continue: ({ className, copy, target }) =>
+    textButton(className, () => continueCutOffReply(target), copy.errorContinue),
+  open_provider_settings: ({ className, copy, surface }) => {
+    const url = providerSettingsUrl(surface)
+
+    return url
+      ? textButton(
+          className,
+          () => openExternalLink(url),
+          copy.errorOpenProviderSettings(errorProviderName(copy, surface))
+        )
+      : null
+  },
+  open_setup_guide_tls: ({ className, copy, link }) =>
+    textButton(
+      className,
+      () => openExternalLink(ERROR_SETUP_GUIDE_URLS.tls),
+      link ? copy.errorSetupGuideLink : copy.errorOpenSetupGuide
+    ),
+  open_setup_guide_local: ({ className, copy, link }) =>
+    textButton(
+      className,
+      () => openExternalLink(ERROR_SETUP_GUIDE_URLS.local),
+      link ? copy.errorSetupGuideLink : copy.errorOpenSetupGuide
+    )
+}
+
+const ErrorActionControl: FC<{
+  action: ErrorActionId
+  inRouter: boolean
+  surface?: ErrorSurface
+  variant: 'link' | 'primary'
+}> = ({ action, inRouter, surface, variant }) => {
+  const { t } = useI18n()
+  const { connectionId: ownerConnectionId, target } = useComposerScope()
+  const ownerProfile = useOwnerProfile()
+  const link = variant === 'link'
+
+  return ERROR_ACTION_RENDERERS[action]({
+    // Nous DS Button (portal /ds/components/button): the one action is `secondary`,
+    // the optional second one is `ghost`.
+    className: link ? 'aui-error-btn aui-error-btn-ghost' : 'aui-error-btn aui-error-btn-secondary',
+    copy: t.assistant.thread,
+    inRouter,
+    link,
+    ownerConnectionId,
+    ownerProfile,
+    surface,
+    target
+  })
+}
+
+interface ReadAloudActionState {
+  disabled: boolean
+  isPreparing: boolean
+  isSpeaking: boolean
+  menuLabel: string
+  onActivate: (event?: { shiftKey?: boolean }) => void
+  tooltip: string
+}
+
+function useReadAloudAction({
+  fullResponseAvailable,
+  getFullText,
+  getText,
+  messageId
+}: {
+  fullResponseAvailable: boolean
+  getFullText: () => string
+  getText: () => string
+  messageId: string
+}): ReadAloudActionState {
+  const { t } = useI18n()
+  const copy = t.assistant.thread
+  const voicePlayback = useStore($voicePlayback)
+  const view = useSessionView()
+  const sessionId = useStore(view.$runtimeId)
+  // A Bot chat's session owns its own (connection, profile) → its own TTS voice.
+  const { connectionId, profile } = useComposerScope()
+
+  const readAloudStatus =
+    voicePlayback.source === 'read-aloud' && voicePlayback.messageId === messageId ? voicePlayback.status : 'idle'
+
+  const isPreparing = readAloudStatus === 'preparing'
+  const isSpeaking = readAloudStatus === 'speaking'
+  const anyPlaybackActive = voicePlayback.status !== 'idle'
+
+  // Default reads the current reply only; Shift-click reads the whole response
+  // group — the read-aloud mirror of the two copy scopes (#118864).
+  const read = useCallback(
+    async (full: boolean) => {
+      const text = full ? getFullText() : getText()
+
+      if (!text || $voicePlayback.get().status !== 'idle') {
+        return
+      }
+
+      try {
+        await playSpeechText(text, { connectionId, messageId, profile, source: 'read-aloud' })
+        markAssistantIdSpoken(sessionId, view.$messages.get(), messageId)
+      } catch (error) {
+        notifyError(error, copy.readAloudFailed)
+      }
+    },
+    [connectionId, copy.readAloudFailed, getFullText, getText, messageId, profile, sessionId, view.$messages]
+  )
+
+  const onActivate = useCallback(
+    (event?: { shiftKey?: boolean }) => {
+      triggerHaptic('selection')
+      void (isSpeaking ? stopVoicePlayback() : read(Boolean(event?.shiftKey)))
+    },
+    [isSpeaking, read]
+  )
+
+  return {
+    disabled: isPreparing || (!isSpeaking && anyPlaybackActive),
+    isPreparing,
+    isSpeaking,
+    menuLabel: isSpeaking ? copy.stopReading : copy.readAloud,
+    onActivate,
+    tooltip: isPreparing
+      ? copy.preparingAudio
+      : isSpeaking
+        ? copy.stopReading
+        : fullResponseAvailable
+          ? `${copy.readAloud} (${copy.readAloudFullResponseHint})`
+          : copy.readAloud
+  }
+}
+
 const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   durationS,
+  fullResponseAvailable,
+  getFullResponseText,
   messageId,
   getMessageText,
   onBranchInNewChat
 }) => {
   const { t } = useI18n()
   const copy = t.assistant.thread
+  const { reload: reloadMessage, disabled: reloadDisabled } = useActionBarReload()
+  const touch = useStore($touchPointer)
 
   const [pickerOpen, setPickerOpen] = useState(false)
   const { enabled: reactionsEnabled, react, reactions: shownReactions } = useMessageReactions(messageId, 'assistant')
+
+  const readAloud = useReadAloudAction({
+    fullResponseAvailable,
+    getFullText: getFullResponseText,
+    getText: getMessageText,
+    messageId
+  })
+
+  const reload = useCallback(() => {
+    if (reloadDisabled) {
+      return
+    }
+
+    triggerHaptic('submit')
+    recordAction(DESKTOP_BUTTON_ACTIONS.messageRetry, 'click')
+    reloadMessage()
+  }, [reloadDisabled, reloadMessage])
 
   const pickEmoji = useCallback(
     (emoji: null | string) => {
@@ -790,11 +1424,28 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
     [react]
   )
 
+  const branchInNewChat = onBranchInNewChat
+    ? () => {
+        triggerHaptic('selection')
+        onBranchInNewChat(messageId)
+      }
+    : undefined
+
+  const copyButton = (
+    <CopyButton
+      appearance="icon"
+      buttonSize="icon"
+      label={copy.copy}
+      onCopied={() => recordAction(DESKTOP_BUTTON_ACTIONS.messageCopy, 'click')}
+      text={getMessageText}
+    />
+  )
+
   return (
     <div className="relative flex w-full shrink-0 items-center justify-end gap-1.5">
       {durationS !== undefined && (
         <span
-          className="mr-auto select-none px-0.5 text-[0.6875rem] leading-5 tabular-nums text-muted-foreground"
+          className="mr-auto select-none px-0.5 text-xs leading-5 tabular-nums text-muted-foreground"
           data-slot="aui_turn-duration"
           title={t.assistant.thread.turnDuration(formatElapsed(durationS))}
         >
@@ -809,29 +1460,74 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
           // whole conversation when the turn resolves. The bar is already
           // invisible by default (opacity-0 + pointer-events-none, reveals on
           // hover), so keeping it mounted reserves stable layout height with
-          // no visual change during streaming.
-          'relative flex flex-row items-center justify-end gap-1.5 py-1.5 opacity-0 pointer-events-none group-hover:pointer-events-auto group-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
+          // no visual change during streaming. The footer carries the hover
+          // state (response-hover.ts), not a `group` on the whole turn.
+          'relative flex flex-row items-center justify-end gap-1.5 py-1.5 opacity-0 pointer-events-none in-data-response-hover:pointer-events-auto in-data-response-hover:opacity-100 focus-within:pointer-events-auto focus-within:opacity-100'
         }
         data-slot="aui_msg-actions"
       >
-        {onBranchInNewChat && (
-          <TooltipIconButton
-            onClick={() => {
-              triggerHaptic('selection')
-              onBranchInNewChat(messageId)
-            }}
-            tooltip={copy.branchNewChat}
-          >
-            <GitForkIcon className="size-3.5" />
-          </TooltipIconButton>
-        )}
-        <CopyButton appearance="icon" buttonSize="icon" label={copy.copy} text={getMessageText} />
-        <ReadAloudButton getText={getMessageText} messageId={messageId} />
-        <ActionBarPrimitive.Reload asChild>
-          <TooltipIconButton onClick={() => triggerHaptic('submit')} tooltip={copy.refresh}>
+        <div className="aui-message-actions-desktop flex items-center justify-end gap-1.5">
+          <MessageHoverTime className="mr-1 px-0.5" />
+          {branchInNewChat && (
+            <TooltipIconButton onClick={branchInNewChat} tooltip={copy.branchNewChat}>
+              <GitForkIcon className="size-3.5" />
+            </TooltipIconButton>
+          )}
+          {copyButton}
+          {fullResponseAvailable && (
+            <CopyButton appearance="icon" buttonSize="icon" label={copy.copyFullResponse} text={getFullResponseText} />
+          )}
+          <ReadAloudButton action={readAloud} />
+          <TooltipIconButton disabled={reloadDisabled} onClick={reload} tooltip={copy.refresh}>
             <RefreshCwIcon className="size-3.5" />
           </TooltipIconButton>
-        </ActionBarPrimitive.Reload>
+        </div>
+        {/* Mounted only on touch: each Radix menu root adds a document key
+            listener, and the CSS already hides this cluster everywhere else. */}
+        {touch && (
+          <div className="aui-message-actions-touch items-center justify-end gap-1">
+            {copyButton}
+            <ActionsMenu
+              ariaLabel={copy.moreActions}
+              items={kit => (
+                <>
+                  {branchInNewChat &&
+                    renderActionItem(kit, {
+                      icon: 'git-branch',
+                      key: 'branch',
+                      label: copy.branchNewChat,
+                      onSelect: branchInNewChat
+                    })}
+                  {fullResponseAvailable && (
+                    <CopyButton
+                      appearance={kit.copyAppearance}
+                      label={copy.copyFullResponse}
+                      text={getFullResponseText}
+                    />
+                  )}
+                  {renderActionItem(kit, {
+                    iconNode: <AudioLines className="size-3.5" />,
+                    key: 'read-aloud',
+                    label: readAloud.menuLabel,
+                    onSelect: () => readAloud.onActivate(),
+                    disabled: readAloud.disabled
+                  })}
+                  {renderActionItem(kit, {
+                    iconNode: <RefreshCwIcon className="size-3.5" />,
+                    key: 'refresh',
+                    label: copy.refresh,
+                    disabled: reloadDisabled,
+                    onSelect: reload
+                  })}
+                </>
+              )}
+            >
+              <Button aria-label={copy.moreActions} size="icon" type="button" variant="ghost">
+                <MoreHorizontal className="size-3.5" />
+              </Button>
+            </ActionsMenu>
+          </div>
+        )}
       </ActionBarPrimitive.Root>
       {/* ONE slot, Slack-style: the picker trigger and the landed reaction are
           the same element, so reacting never shifts layout. Empty → ☺, hidden
@@ -873,54 +1569,26 @@ const AssistantActionBar: FC<MessageActionProps & { durationS?: number }> = ({
   )
 }
 
-const ReadAloudButton: FC<{ getText: () => string; messageId: string }> = ({ getText, messageId }) => {
-  const { t } = useI18n()
-  const copy = t.assistant.thread
-  const voicePlayback = useStore($voicePlayback)
-  const view = useSessionView()
-  const sessionId = useStore(view.$runtimeId)
-
-  const readAloudStatus =
-    voicePlayback.source === 'read-aloud' && voicePlayback.messageId === messageId ? voicePlayback.status : 'idle'
-
-  const isPreparing = readAloudStatus === 'preparing'
-  const isSpeaking = readAloudStatus === 'speaking'
-  const anyPlaybackActive = voicePlayback.status !== 'idle'
-  const Icon = isPreparing ? Loader2Icon : isSpeaking ? VolumeXIcon : AudioLines
-  const tooltip = isPreparing ? copy.preparingAudio : isSpeaking ? copy.stopReading : copy.readAloud
-
-  const read = useCallback(async () => {
-    const text = getText()
-
-    if (!text || $voicePlayback.get().status !== 'idle') {
-      return
-    }
-
-    try {
-      await playSpeechText(text, { messageId, source: 'read-aloud' })
-      markAssistantIdSpoken(sessionId, view.$messages.get(), messageId)
-    } catch (error) {
-      notifyError(error, copy.readAloudFailed)
-    }
-  }, [copy.readAloudFailed, getText, messageId, sessionId, view.$messages])
+const ReadAloudButton: FC<{ action: ReadAloudActionState }> = ({ action }) => {
+  const Icon = action.isPreparing ? Loader2Icon : action.isSpeaking ? VolumeXIcon : AudioLines
 
   return (
-    <TooltipIconButton
-      disabled={isPreparing || (!isSpeaking && anyPlaybackActive)}
-      onClick={() => {
-        triggerHaptic('selection')
-        void (isSpeaking ? stopVoicePlayback() : read())
-      }}
-      tooltip={tooltip}
-    >
-      <Icon className={cn('size-3.5', isPreparing && 'animate-spin')} />
+    <TooltipIconButton disabled={action.disabled} onClick={action.onActivate} tooltip={action.tooltip}>
+      <Icon className={cn('size-3.5', action.isPreparing && 'animate-spin')} />
     </TooltipIconButton>
   )
 }
 
 const AssistantFooter: FC<MessageActionProps & { durationS?: number }> = ({ durationS, ...props }) => {
+  const footerRef = useRef<HTMLDivElement>(null)
+  useResponseHover(footerRef)
+
   return (
-    <div className="flex min-h-6 flex-col items-end gap-1 pr-(--message-text-indent) pl-(--message-text-indent)">
+    <div
+      className="flex min-h-6 flex-col items-end gap-1 pr-(--message-text-indent) pl-(--message-text-indent)"
+      data-slot="aui_msg-footer"
+      ref={footerRef}
+    >
       <BranchPickerPrimitive.Root
         className="inline-flex h-6 items-center gap-1 text-xs text-muted-foreground"
         hideWhenSingleBranch

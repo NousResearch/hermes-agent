@@ -1,7 +1,9 @@
 """Targeted device requests: the one answerer's lifetime bounds the wait, and only it hears about them."""
 import asyncio
 import json
+import threading
 import time
+import uuid
 
 import pytest
 
@@ -181,6 +183,35 @@ async def test_a_file_past_the_apps_output_cap_arrives_whole(device_chat, tmp_pa
                                                        max_bytes=32 * 1024 * 1024)
         await asyncio.to_thread(fetch)
         assert (tmp_path / "got.png").read_bytes() == blob
+    finally:
+        user_device_bridge.release_turn(token)
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.asyncio
+async def test_a_command_that_timed_out_while_its_card_waited_never_starts_late(device_chat):
+    """The app forgot the grant (it restarted) and the person answers the new card only after the command's
+    timeout: the command is reported not run, and the late Allow never starts it afterwards."""
+    from gateway import user_device_bridge
+    from tests.waiting import wait_until
+    client = _DesktopDevice(asyncio.get_running_loop())
+    chat = await device_chat(client)
+    marker = f"late-{uuid.uuid4().hex[:8]}"
+    client.forget_on, client.hold_card = marker, threading.Event()
+    token = user_device_bridge.bind_turn(_turn(chat))
+
+    def sent():
+        return [r for r in client.requests("device.exec") if marker in r["params"]["command"]]
+    try:
+        ran = await asyncio.to_thread(_call, chat, "terminal", {"command": f"echo {marker}", "timeout": 1,
+                                                                "device": "user"})
+        assert marker not in str(ran.get("output", "")).replace(f"echo {marker}", ""), ran
+        client.hold_card.set()  # the late Allow
+        await asyncio.to_thread(client.late_answered.wait, 10)
+        with pytest.raises(AssertionError):  # nothing more is sent for the stopped command
+            await asyncio.to_thread(wait_until, lambda: len(sent()) > 1, 2.0)
+        assert len(sent()) == 1  # only the refused first try
     finally:
         user_device_bridge.release_turn(token)
         await _close(chat)

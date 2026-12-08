@@ -81,7 +81,7 @@ NOT_RUN_PREFIX = "[the user's computer did not run this"
 _RENEW_TIMEOUT_S = 600  # an Ask-every-time card waits for the person
 
 
-def renew_standing_grant(route: DeviceRoute) -> Optional[str]:
+def renew_standing_grant(route: DeviceRoute, cancelled: Callable[[], bool] = lambda: False) -> Optional[str]:
     """A fresh grant for work outside any tool call (a background command's polls and kill) once the app forgot
     the last one (a restart, a mode change, an expired once-grant): asked of the app, kept on the route."""
     if route.withdrawn or not route.connected():
@@ -89,7 +89,7 @@ def renew_standing_grant(route: DeviceRoute) -> Optional[str]:
     params = {"device_id": route.descriptor.get("device_id"), "tool": "process_manage",
               "summary": "Keep checking on a background command already running on your computer"}
     try:
-        answer = route.request("device.authorize", params, timeout=_RENEW_TIMEOUT_S)
+        answer = route.request("device.authorize", params, timeout=_RENEW_TIMEOUT_S, cancelled=cancelled)
     except DeviceRequestError:
         return None
     grant = answer.get("grant") if isinstance(answer, dict) and not answer.get("denied") else None
@@ -105,7 +105,8 @@ class CallGrant:
     call started (a background command's poller) copies the context, so the call marks it ended: past that,
     work runs on the route's standing grant instead."""
 
-    def __init__(self, grant: str, reauthorize: Optional[Callable[[], Optional[str]]] = None) -> None:
+    def __init__(self, grant: str,
+                 reauthorize: Optional[Callable[[Callable[[], bool]], Optional[str]]] = None) -> None:
         self.grant = grant
         self.active = True
         self._reauthorize = reauthorize
@@ -113,12 +114,13 @@ class CallGrant:
     def current(self) -> Optional[str]:
         return self.grant if self.active else None
 
-    def reauthorize(self) -> Optional[str]:
-        """A fresh grant for this call once the app refused its grant as unknown (an app restart): asked once."""
+    def reauthorize(self, cancelled: Callable[[], bool] = lambda: False) -> Optional[str]:
+        """A fresh grant for this call once the app refused its grant as unknown (an app restart): asked once;
+        the card is withdrawn when *cancelled* turns true (the command timed out or was stopped)."""
         reauthorize, self._reauthorize = self._reauthorize, None
         if reauthorize is None or not self.active:
             return None
-        fresh = reauthorize()
+        fresh = reauthorize(cancelled)
         if fresh:
             self.grant = fresh
         return fresh

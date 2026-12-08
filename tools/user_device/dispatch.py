@@ -85,7 +85,7 @@ def _failure(message: str) -> str:
     return json.dumps({"success": False, "error": message}, ensure_ascii=False)
 
 
-def _authorize(route, name: str, args: dict, tool_call_id) -> tuple[str, bool]:
+def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted) -> tuple[str, bool]:
     """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise."""
     grant = route.grants.session_grant()
     if grant:
@@ -95,7 +95,7 @@ def _authorize(route, name: str, args: dict, tool_call_id) -> tuple[str, bool]:
     if tool_call_id:
         params["tool_call_id"] = str(tool_call_id)[:200]
     try:
-        answer = route.request("device.authorize", params, timeout=_AUTHORIZE_TIMEOUT_S, cancelled=is_interrupted)
+        answer = route.request("device.authorize", params, timeout=_AUTHORIZE_TIMEOUT_S, cancelled=cancelled)
     except DeviceRequestError as exc:
         if exc.code == 0 and not route.connected():
             raise _Refused(_failure(NOT_CONNECTED_ERROR)) from exc
@@ -150,9 +150,10 @@ def device_dispatch(name: str, args: Any, kwargs: dict, tool_call_id, call: Call
         return refused.result
     renewed: list[str] = []
 
-    def reauthorize() -> str | None:
+    def reauthorize(cancelled) -> str | None:
         try:
-            fresh, fresh_once = _authorize(route, name, args, tool_call_id)
+            fresh, fresh_once = _authorize(route, name, args, tool_call_id,
+                                           cancelled=lambda: is_interrupted() or cancelled())
         except _Refused:
             return None
         if fresh_once:

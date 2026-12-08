@@ -622,7 +622,7 @@ describe('ConnectionSheet', () => {
 })
 
 function shopifyOperation(
-  state: 'failed' | 'pending',
+  state: 'expired' | 'failed' | 'pending',
   { connectUrl = null, detail = '' }: { connectUrl?: null | string; detail?: string } = {}
 ): AccountOperation {
   return {
@@ -689,6 +689,15 @@ describe('ConnectionSheet sign-in that could not start', () => {
     expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
     expect(screen.getByText('The sign-in did not finish.')).toBeTruthy()
     expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('shows the reason an expired sign-in gave instead of the generic text', () => {
+    renderShopify(shopifyOperation('expired', { detail: 'The authorization window expired' }))
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The authorization window expired')).toBeTruthy()
+    expect(screen.queryByText('The sign-in did not finish.')).toBeNull()
+    expect(screen.queryByText('Waiting for Shopify…')).toBeNull()
   })
 
   it('offers reopen only once a pending sign-in has a link to reopen', () => {

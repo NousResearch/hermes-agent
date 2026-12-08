@@ -882,9 +882,13 @@ export function WaitingCard({
   )
 }
 
-/** The vendor's own reason a sign-in could not start, from the first failed app that gave one. */
+/** The vendor's own reason a sign-in could not start or ran out, from the first failed or expired app that gave one. */
 export function signInFailure(operation: AccountOperation): null | string {
-  return operation.targets.find(target => target.state === 'failed' && target.detail.trim())?.detail.trim() ?? null
+  return (
+    operation.targets
+      .find(target => (target.state === 'failed' || target.state === 'expired') && target.detail.trim())
+      ?.detail.trim() ?? null
+  )
 }
 
 /** A sign-in that could not start (or whose link expired): no browser is waiting, so the card says why. */

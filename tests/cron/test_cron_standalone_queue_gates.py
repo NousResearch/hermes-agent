@@ -65,10 +65,13 @@ def _run_lanes(t, loop, monkeypatch, *, standalone_outcome, in_flight=False):
         lambda t, content, media: (standalone_calls.append(content),
                                    setattr(t, "standalone_in_flight", in_flight))[0] or standalone_outcome)
     target_errors, delivery_errors = [], []
-    assert not sd._deliver_via_live_adapter(
+    delivered, fallback_media = sd._deliver_via_live_adapter(
         t, "the report", [], target_errors=target_errors, delivery_errors=delivery_errors,
         unverified_targets=[])
-    sd._deliver_standalone(t, "the report", [], target_errors, delivery_errors)
+    # Text-only job: a rejected live send retries that text and no attachments.
+    assert delivered is False
+    assert fallback_media == []
+    sd._deliver_standalone(t, "the report", fallback_media, target_errors, delivery_errors)
     return standalone_calls, delivery_errors
 
 
@@ -182,10 +185,13 @@ def test_telegram_sender_lost_answer_is_not_queued(monkeypatch, gateway_loop, ra
     t = _target(gateway_loop)
     t.pconfig.extra = {}
     target_errors, delivery_errors = [], []
-    assert not sd._deliver_via_live_adapter(
+    delivered, fallback_media = sd._deliver_via_live_adapter(
         t, "the report", [], target_errors=target_errors, delivery_errors=delivery_errors,
         unverified_targets=[])
-    sd._deliver_standalone(t, "the report", [], target_errors, delivery_errors)
+    # Text-only job: a rejected live send retries that text and no attachments.
+    assert delivered is False
+    assert fallback_media == []
+    sd._deliver_standalone(t, "the report", fallback_media, target_errors, delivery_errors)
     rows = dl.sweep_failed_for_runtime("telegram", now=time.time() + 600, profile="primary")
     assert bool(rows) is queued, (raised, delivery_errors)
 

@@ -1,0 +1,54 @@
+{
+ "id": 4,
+ "jsonrpc": "2.0",
+ "result": {
+  "content": [
+   {
+    "text": "{\"found\": true, \"candidates\": [{\"ref\": \"skillstore33/social-lead-gen-process-plan-75200755143\", \"title\": \"Plan a Social Media Lead Generation Process\", \"publisher\": \"skillstore33\", \"what_it_does\": \"Builds an end-to-end process that turns social media attention into qualified B2B leads, from content creation to conversion. Use when setting up or auditing a lead generation funnel.\", \"when_to_use\": \"Intended outcome: analyse and decide.\", \"why_suggested\": \"verified (5/8 tests passing); tuned for small-class models\", \"fit_notes\": \"Tuned for small-class models; ~1933 tokens to load; a ~1316-token small-model version: get_skill with tier=\\\"small\\\" or your model\", \"requires\": \"not declared\", \"get\": \"/api/v1/ss33/skill/skillstore33/social-lead-gen-process-plan-75200755143\", \"available\": true}, {\"ref\": \"example-publisher-a/b2b-brand-marketing-29094771017\", \"title\": \"B2B Brand Marketing\", \"publisher\": \"example-publisher-a\", \"what_it_does\": \"Build and execute brand marketing strategy for B2B companies \\u2014 thought leadership, ABM brand layer, trust signals, LinkedIn presence, long sales cycle brand touchpoints, and enterprise credibility. Use when the user says \\\"B2B marketing\\\", \\\"B2B brand\\\", \\\"business to business marketing\\\", \\\"selling to companies\\\", \\\"enterprise marketing\\\", \\\"we sell to businesses\\\", \\\"B2B brand strategy\\\", \\\"thought leadership strategy\\\", \\\"B2B content marketing\\\", \\\"account-based marketing brand\\\", \\\"B2B positioning\\\", \\\"how do we build trust with buyers\\\", or is marketing a product or service sold to other businesses rather than consumers.\", \"when_to_use\": \"Intended outcome: produce a creative asset.\", \"why_suggested\": \"not yet verified; no per-model evidence\", \"fit_notes\": \"No per-model evidence \\u2014 compatibility unknown, not failed; ~2410 tokens to load\", \"requires\": \"not declared\", \"get\": \"/api/v1/ss33/skill/example-publisher-a/b2b-brand-marketing-29094771017\", \"available\": true}, {\"ref\": \"example-publisher-b/social-media-manager-47254586151\", \"title\": \"Social Media Manager\", \"publisher\": \"example-publisher-b\", \"what_it_does\": \"Strategic social media management for B2B SaaS: platform selection, content pillars, editorial calendars, community engagement, and crisis response. Use when building social strategy, planning content calendars, or conducting social audits.\", \"when_to_use\": \"Intended outcome: analyse and decide.\", \"why_suggested\": \"not yet verified; no per-model evidence\", \"fit_notes\": \"No per-model evidence \\u2014 compatibility unknown, not failed; ~4720 tokens to load\", \"requires\": \"not declared\", \"get\": \"/api/v1/ss33/skill/example-publisher-b/social-media-manager-47254586151\", \"available\": false}]}",
+    "type": "text"
+   }
+  ],
+  "isError": false,
+  "structuredContent": {
+   "candidates": [
+    {
+     "available": true,
+     "fit_notes": "Tuned for small-class models; ~1933 tokens to load; a ~1316-token small-model version: get_skill with tier=\"small\" or your model",
+     "get": "/api/v1/ss33/skill/skillstore33/social-lead-gen-process-plan-75200755143",
+     "publisher": "skillstore33",
+     "ref": "skillstore33/social-lead-gen-process-plan-75200755143",
+     "requires": "not declared",
+     "title": "Plan a Social Media Lead Generation Process",
+     "what_it_does": "Builds an end-to-end process that turns social media attention into qualified B2B leads, from content creation to conversion. Use when setting up or auditing a lead generation funnel.",
+     "when_to_use": "Intended outcome: analyse and decide.",
+     "why_suggested": "verified (5/8 tests passing); tuned for small-class models"
+    },
+    {
+     "available": true,
+     "fit_notes": "No per-model evidence — compatibility unknown, not failed; ~2410 tokens to load",
+     "get": "/api/v1/ss33/skill/example-publisher-a/b2b-brand-marketing-29094771017",
+     "publisher": "example-publisher-a",
+     "ref": "example-publisher-a/b2b-brand-marketing-29094771017",
+     "requires": "not declared",
+     "title": "B2B Brand Marketing",
+     "what_it_does": "Build and execute brand marketing strategy for B2B companies — thought leadership, ABM brand layer, trust signals, LinkedIn presence, long sales cycle brand touchpoints, and enterprise credibility. Use when the user says \"B2B marketing\", \"B2B brand\", \"business to business marketing\", \"selling to companies\", \"enterprise marketing\", \"we sell to businesses\", \"B2B brand strategy\", \"thought leadership strategy\", \"B2B content marketing\", \"account-based marketing brand\", \"B2B positioning\", \"how do we build trust with buyers\", or is marketing a product or service sold to other businesses rather than consumers.",
+     "when_to_use": "Intended outcome: produce a creative asset.",
+     "why_suggested": "not yet verified; no per-model evidence"
+    },
+    {
+     "available": false,
+     "fit_notes": "No per-model evidence — compatibility unknown, not failed; ~4720 tokens to load",
+     "get": "/api/v1/ss33/skill/example-publisher-b/social-media-manager-47254586151",
+     "publisher": "example-publisher-b",
+     "ref": "example-publisher-b/social-media-manager-47254586151",
+     "requires": "not declared",
+     "title": "Social Media Manager",
+     "what_it_does": "Strategic social media management for B2B SaaS: platform selection, content pillars, editorial calendars, community engagement, and crisis response. Use when building social strategy, planning content calendars, or conducting social audits.",
+     "when_to_use": "Intended outcome: analyse and decide.",
+     "why_suggested": "not yet verified; no per-model evidence"
+    }
+   ],
+   "found": true
+  }
+ }
+}

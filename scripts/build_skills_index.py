@@ -38,6 +38,7 @@ from tools.skills_hub_models import SkillMeta
 from tools.skills_hub_official import OptionalSkillSource
 from tools.skills_hub_skillssh import SkillsShSource
 from tools.skills_hub_sources import BrowseShSource, LobeHubSource, WellKnownSkillSource
+from tools.skills_hub_ss33 import SS33Source
 import httpx
 
 OUTPUT_PATH = os.path.join(REPO_ROOT, "website", "static", "api", "skills-index.json")
@@ -282,6 +283,7 @@ def main():
         "clawhub": ClawHubSource(),
         "lobehub": LobeHubSource(),
         "browse-sh": BrowseShSource(),
+        "ss33": SS33Source(),
     }
 
     all_skills: list[dict] = []
@@ -305,6 +307,7 @@ def main():
         "github": 5_000,
         "well-known": 5_000,
         "official": 5_000,
+        "ss33": 5_000,
     }
     DEFAULT_SOURCE_LIMIT = 500
 

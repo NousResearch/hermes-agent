@@ -106,10 +106,22 @@ def _apply_to_held_row(data: dict, mutate) -> Optional[dict]:
 class SessionPersistenceMixin:
     """SessionStore storage plumbing: storage interface handle resolution and routing-index load/save."""
 
+    if TYPE_CHECKING:
+        sessions_dir: Path
+        _lock: Any
+        _entries: dict[str, Any]
+        _loaded: bool
+        _routing_db_loaded: bool
+        _routing_fallback_baseline: Optional[dict[str, Any]]
+        _session_owner_hints: dict[str, Any]
+        def _lazy(self, name: str, factory: Any) -> Any: ...
+
     def retire_runtime_sessions(self, session_ids):
         """Publish committed retirement; durable fences reject delayed saves."""
         with self._lock:
             targets = set(session_ids)
+            if not self._loaded:
+                self._lazy("_retired_during_load", set).update(targets)
             self._drop_routes_locked(self._route_keys_for_sessions_locked(targets))
             for sid in targets:
                 self._session_owner_hints.pop(sid, None)
@@ -389,6 +401,13 @@ class SessionPersistenceMixin:
         db_had_entries = db_load_succeeded and bool(loaded_entries)
         mirror_retired = self._import_legacy_sessions_json_into(loaded_entries, loaded_held, db_had_entries)
         self._heal_missing_origins(loaded_entries.values())
+        # Capture fallback baseline BEFORE stale pruning/recovery so pruned or repointed fallback
+        # routes still read as local edits if state.db recovers later (#162131).
+        pre_prune_baseline = (
+            None
+            if db_load_succeeded
+            else {**loaded_held, **{key: entry.to_dict() for key, entry in loaded_entries.items()}}
+        )
         stale_keys, recovered_keys = self._prune_stale_entries_dict(loaded_entries, loaded_held)
         needs_save = bool((mirror_retired and db_load_succeeded) or stale_keys or recovered_keys)
         save_data = None
@@ -397,15 +416,19 @@ class SessionPersistenceMixin:
             if self._loaded:
                 self._promote_held_routes_locked()
                 return
+            retired_ids = getattr(self, "_retired_during_load", None) or set()
             held = self._lazy("_unparsed_routes", dict)
             for key, entry in loaded_entries.items():
-                self._entries.setdefault(key, entry)
+                if entry.session_id not in retired_ids:
+                    self._entries.setdefault(key, entry)
             for key, data in loaded_held.items():
-                if key not in self._entries:
+                if data.get("session_id") not in retired_ids and key not in self._entries:
                     held.setdefault(key, data)
+            if retired_ids:
+                retired_ids.clear()
             self._loaded = True
             self._routing_db_loaded = db_load_succeeded
-            self._routing_fallback_baseline = None if db_load_succeeded else self._routing_data_locked()
+            self._routing_fallback_baseline = pre_prune_baseline
             self._promote_held_routes_locked()
             if needs_save:
                 save_data = self._routing_data_locked()
@@ -438,28 +461,33 @@ class SessionPersistenceMixin:
                 parsed_entries.append(durable_entry)
         self._heal_missing_origins(parsed_entries)
         with self._lock:
-            baseline = getattr(self, "_routing_fallback_baseline", None)
-            if getattr(self, "_routing_db_loaded", False) or baseline is None:
-                self._promote_held_routes_locked()
-                return
-            current = self._routing_data_locked()
-            held = self._lazy("_unparsed_routes", dict)
-            for key, durable_entry, entry_json in parsed:
-                if durable_entry is None:
-                    if key not in self._entries and (
-                            key not in baseline or (key in held and held[key] == baseline[key])):
-                        self._keep_unparsed_route(key, entry_json, held=held)
-                    continue
-                if key not in baseline:
-                    self._entries.setdefault(key, durable_entry)
-                elif key not in current:
-                    continue
-                elif current[key] == baseline[key]:
-                    self._entries[key] = durable_entry
-                    held.pop(key, None)
-            self._routing_db_loaded = True
-            self._routing_fallback_baseline = None
+            self._merge_recovered_routing_locked(parsed)
             self._promote_held_routes_locked()
+
+    def _merge_recovered_routing_locked(self, parsed: list[tuple[str, Any, str]]) -> bool:
+        """Apply already-parsed durable rows against the fallback baseline. Lock held. Returns
+        True when reconciliation ran."""
+        baseline = getattr(self, "_routing_fallback_baseline", None)
+        if getattr(self, "_routing_db_loaded", False) or baseline is None:
+            return False
+        current = self._routing_data_locked()
+        held = self._lazy("_unparsed_routes", dict)
+        for key, durable_entry, entry_json in parsed:
+            if durable_entry is None:
+                if key not in self._entries and (
+                        key not in baseline or (key in held and held[key] == baseline[key])):
+                    self._keep_unparsed_route(key, entry_json, held=held)
+                continue
+            if key not in baseline:
+                self._entries.setdefault(key, durable_entry)
+            elif key not in current:
+                continue
+            elif current[key] == baseline[key]:
+                self._entries[key] = durable_entry
+                held.pop(key, None)
+        self._routing_db_loaded = True
+        self._routing_fallback_baseline = None
+        return True
 
     def _entry_locked(self, session_key: str) -> Optional[SessionEntry]:
         """Load the index and return the entry for *session_key*. Lock held."""
@@ -819,29 +847,9 @@ class SessionPersistenceMixin:
         except Exception as exc:
             logger.warning("gateway.session: recovered state.db routing load failed: %s", exc, exc_info=True)
             return
-        current = self._routing_data_locked()  # a held row counts as loaded too (its plugin may register meanwhile)
-        held = self._lazy("_unparsed_routes", dict)
-        for key, entry_json in durable.items():
-            durable_entry = self._routing_entry_from_json(key, entry_json)
-            if durable_entry is None:
-                if key not in self._entries and (
-                        key not in baseline or (key in held and held[key] == baseline[key])):
-                    # A DB-only row is held; an unchanged held mirror copy yields to the DB copy, a changed
-                    # one (a boot marker verdict) or a removed one stays as it is.
-                    self._keep_unparsed_route(key, entry_json)
-                continue
-            if key not in baseline:
-                # A key created while on fallback wins over a DB-only key; otherwise restore the
-                # authoritative row that fallback never saw.
-                self._entries.setdefault(key, durable_entry)
-            elif key not in current:
-                continue  # loaded from fallback and deliberately removed
-            elif current[key] == baseline[key]:
-                self._entries[key] = durable_entry  # unchanged fallback data yields to the DB copy
-                held.pop(key, None)
-        self._heal_missing_origins(self._entries.values())
-        self._routing_db_loaded = True
-        self._routing_fallback_baseline = None
+        parsed = [(key, self._routing_entry_from_json(key, entry_json), entry_json) for key, entry_json in durable.items()]
+        if self._merge_recovered_routing_locked(parsed):
+            self._heal_missing_origins(self._entries.values())
 
     def _snapshot_routing_locked(self) -> tuple[dict[str, Any], int]:
         """Capture immutable routing data and a monotonic generation."""

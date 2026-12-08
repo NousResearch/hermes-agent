@@ -77,3 +77,37 @@ def test_cold_load_preserves_entry_written_concurrently_before_publish(tmp_path,
         loader.join(5.0)
 
     assert store.peek_session_id(key) == "new-concurrent-sid"
+
+
+def test_cold_load_does_not_resurrect_concurrently_retired_live_or_held_route(tmp_path, monkeypatch):
+    """If ``retire_runtime_sessions`` removes a session while cold loading reads older rows
+    outside ``SessionStore._lock``, cold publication must not resurrect either a live or held route."""
+    store = _make_store(tmp_path)
+    in_db_read = threading.Event()
+    release_db_read = threading.Event()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
+    live_key = "agent:main:telegram:dm:42"
+    held_key = "agent:main:unregistered_plugin:dm:99"
+    now = datetime.now(UTC)
+    live_entry = SessionEntry(session_key=live_key, session_id="retired-live-sid", created_at=now, updated_at=now, origin=source)
+    held_row = {"session_key": held_key, "session_id": "retired-held-sid", "origin": {"platform": "unregistered_plugin"}}
+
+    def slow_load(entries, held):
+        entries[live_key] = live_entry
+        held[held_key] = held_row
+        in_db_read.set()
+        assert release_db_read.wait(5.0)
+        return True
+
+    monkeypatch.setattr(store, "_load_routing_rows_into", slow_load)
+    loader = threading.Thread(target=store.list_sessions, daemon=True)
+    loader.start()
+    try:
+        assert in_db_read.wait(5.0)
+        store.retire_runtime_sessions(["retired-live-sid", "retired-held-sid"])
+    finally:
+        release_db_read.set()
+        loader.join(5.0)
+
+    assert store.lookup_by_session_key(live_key) is None
+    assert held_key not in (getattr(store, "_unparsed_routes", None) or {})

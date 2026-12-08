@@ -34,6 +34,17 @@ def interrupt_issuer(agent) -> Optional[str]:
     return str(reason).strip().replace(" ", "_")
 
 
+def is_user_stop(agent) -> bool:
+    """True when the pending interrupt is the user's own Stop: a hard cancel with no system issuer.
+    An incoming message (soft) and system producers (watchdogs, timeouts, shutdown, a lost lease)
+    are not a Stop, so they never drop an acknowledged steer."""
+    hard = getattr(agent, "_hard_interrupt_requested", None)
+    return (
+        callable(getattr(hard, "is_set", None)) and hard.is_set()
+        and getattr(agent, "_tool_interrupt_reason", None) == _REASON_HARD_STOP
+    )
+
+
 def interrupt_skip_wording(agent) -> str:
     """Reason a tool call was skipped/cancelled, in words safe for tool output.
 

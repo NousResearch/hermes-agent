@@ -5130,6 +5130,8 @@ export const esOverrides = {
       thought: 'Pensamiento',
       thoughtBriefly: 'Pensó brevemente',
       thoughtFor: duration => `Pensó durante ${duration}`,
+      worked: 'Trabajó',
+      workedFor: duration => `Trabajó durante ${duration}`,
       turnDuration: duration => `Este turno tomó ${duration}`,
       today: time => `Hoy, ${time}`,
       yesterday: time => `Ayer, ${time}`,

@@ -2,6 +2,7 @@ import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime }
 import { act, fireEvent, render, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
+import { $reasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
 import { $activeSessionId } from '@/store/session'
 
 import { stubThreadEnvironment, stubThreadViewportSize } from '../test-utils'
@@ -178,19 +179,24 @@ describe('transcript row identity', () => {
     const turn = (phase: 'live' | 'bound' | 'stored') =>
       settlingTurn(phase).map(message => (message.role === 'assistant' ? { ...message, id: `${message.id}-closed` } : message))
 
+    // The reader who keeps live reasoning previews on, then closes one.
+    $reasoningCollapsedByDefault.set(false)
+    // The collapsed row keeps a one-line snippet of the thought; the body is what the reader closed.
+    const body = () => container.querySelector('[data-slot="aui_thinking-body"]')
     const { container, rerender } = render(<Harness isRunning messages={turn('live')} />)
     await settle()
 
     fireEvent.click(within(container).getByRole('button', { name: /thinking/i }))
-    expect(container.textContent).not.toContain('Stanzas about the river first.')
+    expect(body()).toBeNull()
 
     rerender(<Harness messages={turn('bound')} />)
     await settle()
     rerender(<Harness messages={turn('stored')} />)
     await settle()
 
-    expect(container.textContent).not.toContain('Stanzas about the river first.')
+    expect(body()).toBeNull()
     expect(container.textContent).toContain('Dawn comes up over the East River')
+    $reasoningCollapsedByDefault.set(true)
   })
 
   it('keeps a reader\'s reasoning choice to the session that made it', async () => {
@@ -200,7 +206,8 @@ describe('transcript row identity', () => {
         await new Promise<void>(resolve => window.setTimeout(resolve, 0))
       })
 
-    const reasoningShown = (container: HTMLElement) => container.textContent?.includes('Stanzas about the river first.')
+    const reasoningShown = (container: HTMLElement) =>
+      Boolean(container.querySelector('[data-slot="aui_thinking-body"]'))
 
     $activeSessionId.set('profile-a-session')
     const first = render(<Harness messages={settlingTurn('stored')} />)

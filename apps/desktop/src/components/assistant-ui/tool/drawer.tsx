@@ -169,11 +169,6 @@ export interface ToolDrawerBodyProps {
    * focus moves here before the body is made inert and unmounted.
    */
   focusRef?: RefObject<HTMLButtonElement | null>
-  /**
-   * Force this drawer's motion to land instantly. Used when the collapse is a
-   * layout hand-off (a run growing into its ticker), not a user-facing close.
-   */
-  instant?: boolean
   /** True while the drawer is open. Collapsed content is never rendered. */
   open: boolean
 }
@@ -188,8 +183,8 @@ export interface ToolDrawerBodyProps {
  * instead of snapping. The focused-inside case hands focus back to the header
  * toggle synchronously, before the content turns inert.
  */
-export function ToolDrawerBody({ children, focusRef, instant: forceInstant, open }: ToolDrawerBodyProps) {
-  const instant = useDrawerMotionInstant() || Boolean(forceInstant)
+export function ToolDrawerBody({ children, focusRef, open }: ToolDrawerBodyProps) {
+  const instant = useDrawerMotionInstant()
   const outerRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   const wasOpen = useRef(open)

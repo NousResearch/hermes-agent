@@ -203,8 +203,20 @@ class SessionLifecycleMixin:
             entry = self._entries.get(session_key)
             if entry is None or mutate(entry) is False:
                 return False
-            data = self._routing_data_locked()
-            generation = self._next_routing_generation_locked()
+            needs_reconcile = (
+                not getattr(self, "_routing_db_loaded", False)
+                and getattr(self, "_routing_fallback_baseline", None) is not None
+            )
+            data = None if needs_reconcile else self._routing_data_locked()
+            generation = 0 if needs_reconcile else self._next_routing_generation_locked()
+        if needs_reconcile:
+            # Reconcile recovered state.db off-lock before a full-index write so DB-only routes
+            # are never erased if state.db recovered after startup fallback.
+            self._ensure_loaded()
+            with self._lock:
+                data = self._routing_data_locked()
+                generation = self._next_routing_generation_locked()
+        assert data is not None
         self._persist_routing_data(data, generation)
         return True
 

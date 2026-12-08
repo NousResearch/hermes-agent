@@ -137,9 +137,12 @@ class SessionPersistenceMixin:
         """Drop *keys* from the live index AND the held rows: a held copy left behind is written back by
         the next full save, so the route outlives its removal. Lock held."""
         held = getattr(self, "_unparsed_routes", None) or {}
+        key_revs = getattr(self, "_key_revisions", None)
         for key in keys:
             self._entries.pop(key, None)
             held.pop(key, None)
+            if key_revs is not None:
+                key_revs.pop(key, None)
 
     def fence_retired_routes(self, session_ids, *, namespace, expiring=()) -> None:
         """Durably retire *session_ids* in the routing index's own database (fences + route
@@ -408,6 +411,10 @@ class SessionPersistenceMixin:
             if db_load_succeeded
             else {**loaded_held, **{key: entry.to_dict() for key, entry in loaded_entries.items()}}
         )
+        with self._lock:
+            if self._loaded:
+                self._promote_held_routes_locked()
+                return
         stale_keys, recovered_keys = self._prune_stale_entries_dict(loaded_entries, loaded_held)
         needs_save = bool((mirror_retired and db_load_succeeded) or stale_keys or recovered_keys)
         save_data = None
@@ -461,8 +468,11 @@ class SessionPersistenceMixin:
                 parsed_entries.append(durable_entry)
         self._heal_missing_origins(parsed_entries)
         with self._lock:
-            self._merge_recovered_routing_locked(parsed)
+            reconciled = self._merge_recovered_routing_locked(parsed)
             self._promote_held_routes_locked()
+            missing_origins = [e for e in self._entries.values() if e.origin is None] if reconciled else []
+        if missing_origins:
+            self._heal_missing_origins(missing_origins)
 
     def _merge_recovered_routing_locked(self, parsed: list[tuple[str, Any, str]]) -> bool:
         """Apply already-parsed durable rows against the fallback baseline. Lock held. Returns
@@ -977,9 +987,10 @@ class SessionPersistenceMixin:
         return True
 
     def _key_write_lock(self, session_key: str) -> threading.Lock:
-        """Per-key lock serializing durable-before-publish candidate writes without blocking other sessions."""
-        with self._lock:
-            return self._lazy("_entry_write_locks", dict).setdefault(session_key, threading.Lock())
+        """Fixed-size striped lock (32 stripes) serializing durable-before-publish candidate writes
+        for *session_key* without unbounded per-key lock growth or blocking unrelated sessions."""
+        stripes = self._lazy("_entry_write_stripes", lambda: tuple(threading.Lock() for _ in range(32)))
+        return stripes[hash(session_key) % len(stripes)]
 
     def _bump_key_revision_locked(self, session_key: str) -> int:
         """Allocate the next routing generation and record it as *session_key*'s current revision. Lock held."""
@@ -987,22 +998,26 @@ class SessionPersistenceMixin:
         self._lazy("_key_revisions", dict)[session_key] = rev
         return rev
 
-    def _fence_key_persistence(self, session_key: str, revision: int) -> None:
+    def _fence_key_persistence(self, session_key: str, revision: int, entry_json: str) -> None:
         """Advance *session_key*'s fast-persistence watermark under ``_save_lock`` (never holding ``_lock``)
-        so any in-flight older candidate save for *session_key* skips its SQLite UPSERT."""
+        with valid serialized JSON so older candidates skip their SQLite UPSERT and delayed full
+        saves fold in the authoritative row without JSON decode errors."""
         with self._lazy("_save_lock", threading.Lock):
             fast_persisted = self._lazy("_fast_persisted_entries", dict)
             persisted = fast_persisted.get(session_key)
             if persisted is None or persisted[0] < revision:
-                fast_persisted[session_key] = (revision, "")
+                fast_persisted[session_key] = (revision, entry_json)
 
     def publish_external_route(self, entry: SessionEntry) -> None:
         """Publish an independently committed route (reset/compress/API restore) into memory and
-        advance its persistence watermark so older off-lock candidates cannot overwrite it on disk."""
-        with self._lock:
-            self._entries[entry.session_key] = entry
-            rev = self._bump_key_revision_locked(entry.session_key)
-        self._fence_key_persistence(entry.session_key, rev)
+        advance its persistence watermark while holding the key's write stripe so no in-flight
+        candidate save can overwrite it on disk."""
+        entry_json = json.dumps(entry.to_dict())
+        with self._key_write_lock(entry.session_key):
+            with self._lock:
+                self._entries[entry.session_key] = entry
+                rev = self._bump_key_revision_locked(entry.session_key)
+            self._fence_key_persistence(entry.session_key, rev, entry_json)
 
     def _persist_entry_candidate(self, session_key: str, prepare_locked, publish_locked) -> bool:
         """Shared durable-before-publish protocol for per-entry candidate writes (turn markers,

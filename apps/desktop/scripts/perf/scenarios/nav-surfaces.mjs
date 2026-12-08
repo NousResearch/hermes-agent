@@ -181,21 +181,7 @@ export default {
         }
         try { window.__PERF_DRIVE__.rightPaneReset() } catch {}
 
-        const pick = label => samples.filter(sample => sample.label === label).map(sample => sample.ms)
-        return { samples, summary: {
-          newSession: summarizeLike(pick('new-session-tab')),
-          tabSwitch: summarizeLike(pick('tab-switch')),
-          terminalOpen: summarizeLike(pick('terminal-open')),
-          terminal: summarizeLike(pick('terminal-reveal')),
-          chatReturn: summarizeLike(pick('chat-return'))
-        } }
-
-        function summarizeLike(values) {
-          if (!values.length) return { n: 0, p50: 0, p95: 0, p99: 0, max: 0 }
-          const sorted = [...values].sort((a, b) => a - b)
-          const at = p => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))]
-          return { n: values.length, p50: at(0.5), p95: at(0.95), p99: at(0.99), max: sorted[sorted.length - 1] }
-        }
+        return { samples }
       })()
     `)
 
@@ -223,6 +209,14 @@ export default {
     const terminal = summarize(pick('terminal-reveal'))
     const back = summarize(pick('chat-return'))
     const longtaskMax = Math.max(0, ...result.samples.map(sample => sample.longtaskMax || 0))
+    const summaryFields = ({ n, p50, p95, p99, max }) => ({ n, p50, p95, p99, max })
+    result.summary = {
+      newSession: summaryFields(created),
+      tabSwitch: summaryFields(tab),
+      terminalOpen: summaryFields(firstOpen),
+      terminal: summaryFields(terminal),
+      chatReturn: summaryFields(back)
+    }
 
     return {
       metrics: {

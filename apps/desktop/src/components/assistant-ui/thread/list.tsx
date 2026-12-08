@@ -1149,6 +1149,8 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
         return
       }
 
+      // Prepending shifts the visible rows; restore their anchor in the same
+      // commit. With nothing hidden, an unconsumed anchor would pin a later append.
       if (hiddenCount > 0) {
         anchorBeforePrepend()
       }

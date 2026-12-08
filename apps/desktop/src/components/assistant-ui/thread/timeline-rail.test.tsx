@@ -68,14 +68,26 @@ describe('TimelineRail', () => {
     expect(onJump).toHaveBeenCalledWith('message-0')
   })
 
-  it('scrolls the active tick into view on initial mount before any index change', async () => {
+  it('scrolls the active tick into view on a cached-pitch remount after the first resize', async () => {
     vi.resetModules()
     globalThis.document.documentElement.style.fontSize = '16px'
     const { TimelineRail: FreshRail } = await import('./timeline-rail')
+    const first = render(
+      <FreshRail activeIndex={0} entries={entries.slice(0, 500)} loadingId={null} onJump={vi.fn()} />
+    )
+
+    act(() => {
+      for (const cb of roCallbacks) {
+        cb([{ contentRect: { height: 200, width: 48 } }])
+      }
+    })
+    first.unmount()
+    roCallbacks = []
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(0)
+
     const { container } = render(
       <FreshRail activeIndex={400} entries={entries.slice(0, 500)} loadingId={null} onJump={vi.fn()} />
     )
-
     const scroller = container.querySelector<HTMLElement>('[data-slot="thread-timeline-ticks"]')!
 
     act(() => {
@@ -84,7 +96,7 @@ describe('TimelineRail', () => {
       }
     })
 
-    expect(scroller.scrollTop).toBeGreaterThan(2000)
+    expect(scroller.scrollTop).toBe(2607)
   })
 
   it('recomputes tick pitch on root font-size changes even when rail height stays clamped at 50%', async () => {

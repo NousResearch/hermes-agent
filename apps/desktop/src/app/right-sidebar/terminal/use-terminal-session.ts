@@ -3,7 +3,7 @@ import { SerializeAddon } from '@xterm/addon-serialize'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { WebglAddon } from '@xterm/addon-webgl'
 import { Terminal } from '@xterm/xterm'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
@@ -126,6 +126,16 @@ export function useTerminalSession({
   // hides the pane before that frame runs has to resume it from here.
   const scheduleWebglRef = useRef<(() => void) | null>(null)
   const webglPendingRef = useRef(false)
+  const activeRef = useRef(active)
+
+  useLayoutEffect(() => {
+    activeRef.current = active
+
+    if (active && webglPendingRef.current) {
+      scheduleWebglRef.current?.()
+    }
+  }, [active])
+
   const { latestFontFamilyRef, mountedRef } = useTerminalFontController({ fitRef, termRef, webglRef })
   const [status, setStatus] = useState<TerminalStatus>('starting')
   const [selection, setSelection] = useState('')
@@ -401,7 +411,7 @@ export function useTerminalSession({
       // left; that compile was landing on the chat-return frame. A collapsed
       // pane has no box, but the closed terminal overlay keeps its box and
       // hides with visibility/opacity under aria-hidden. Resume on reveal.
-      if (hostHidden()) {
+      if (!activeRef.current || hostHidden()) {
         webglPending = true
         webglPendingRef.current = true
 

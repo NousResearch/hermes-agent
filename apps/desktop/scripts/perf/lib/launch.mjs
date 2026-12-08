@@ -165,13 +165,24 @@ const ELECTRON_SHORTCUT =
 // (hermes_cli/gateway_runtime_start.py). Killing Electron leaves it running on
 // the temp home: one leaked gateway, and a home rmSync cannot fully remove, per
 // run. The home's gateway.pid record names it.
-function stopIsolatedGateway(home) {
+function stopIsolatedGateway(home, mayHaveStarted) {
   let record
+  const deadline = Date.now() + (mayHaveStarted ? 5000 : 0)
+  const pause = new Int32Array(new SharedArrayBuffer(4))
 
-  try {
-    record = JSON.parse(readFileSync(join(home, 'gateway.pid'), 'utf8'))
-  } catch {
-    return // no gateway started on this home
+  while (true) {
+    try {
+      record = JSON.parse(readFileSync(join(home, 'gateway.pid'), 'utf8'))
+      break
+    } catch (err) {
+      if (err.code === 'ENOENT' && !mayHaveStarted) return true
+      if (Date.now() < deadline) {
+        Atomics.wait(pause, 0, 0, Math.min(100, deadline - Date.now()))
+        continue
+      }
+      console.warn(`[perf] cannot read gateway PID record (${err.code || err.message}); preserving home: ${home}`)
+      return false
+    }
   }
 
   const pid = record?.pid
@@ -289,6 +300,7 @@ export async function startIsolatedInstance({
   const children = []
   const tempDirs = []
   let electronShortcutPreexisted = true
+  let electronStarted = false
 
   const mkTemp = prefix => {
     const dir = mkdtempSync(join(tmpdir(), prefix))
@@ -325,11 +337,10 @@ export async function startIsolatedInstance({
 
     // A caller's home (serve.mjs PERF_HERMES_HOME, coldStartSamples) may be
     // shared or real: only the home this instance made has its gateway stopped.
-    if (tempDirs.includes(home)) {
-      stopIsolatedGateway(home)
-    }
+    const preserveHome = tempDirs.includes(home) && stopIsolatedGateway(home, electronStarted) === false
 
     for (const dir of tempDirs) {
+      if (dir === home && preserveHome) continue
       try {
         rmSync(dir, REMOVE_HOME)
       } catch {
@@ -388,6 +399,7 @@ export async function startIsolatedInstance({
       env
     })
     children.push(electron)
+    electronStarted = Boolean(electron.pid)
 
     // Wait for the renderer + perf driver. In prod the target URL is file://,
     // so don't match on the dev port.
@@ -499,9 +511,10 @@ export async function coldStartSamples({ runs = 3, port = 9222, devPort = 5174, 
         await sleep(2500) // let the single-instance lock release before reuse
       }
     } finally {
-      stopIsolatedGateway(home)
+      const preserveHome = stopIsolatedGateway(home, true) === false
 
       for (const dir of [home, userDataDir]) {
+        if (dir === home && preserveHome) continue
         try {
           rmSync(dir, REMOVE_HOME)
         } catch {

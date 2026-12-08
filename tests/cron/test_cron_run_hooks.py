@@ -6,6 +6,8 @@ import sys
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 from tests.fixtures.child_env import hermes_child_env
 
 _PLUGIN = '''
@@ -127,3 +129,27 @@ def test_script_job_reports_run_finished_with_outcome_and_delivery(tmp_path):
     assert finished["broken"]["outcome"] == "failed"
     assert finished["broken"]["delivered"] == "yes"
     assert isinstance(finished["broken"]["error_class"], str)
+
+
+@pytest.mark.parametrize("raised, fires", [(KeyboardInterrupt, False), (SystemExit, False), (RuntimeError, True)])
+def test_run_finished_never_delays_a_shutdown(monkeypatch, raised, fires):
+    """The run body's finally reports the run, except while an interrupt or exit is in flight:
+    a slow plugin must not hold up shutdown by a hook timeout per callback."""
+    from cron import scheduler_hooks
+    from hermes_cli import lifecycle
+
+    calls = []
+    monkeypatch.setattr(lifecycle, "has_hook", lambda name: True)
+    monkeypatch.setattr(lifecycle, "invoke_hook", lambda name, **kw: calls.append(name))
+    monkeypatch.setattr(scheduler_hooks, "get_execution", lambda _eid: {
+        "status": "failed", "started_at": "2026-12-07T10:00:00", "finished_at": "2026-12-07T10:00:05"})
+
+    def run_body():
+        try:
+            raise raised()
+        finally:
+            scheduler_hooks.cron_run_finished({"id": "j1"}, "e1", None)
+
+    with pytest.raises(raised):
+        run_body()
+    assert calls == (["on_cron_run_finished"] if fires else [])

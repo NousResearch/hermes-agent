@@ -21,6 +21,7 @@ from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
 from hermes_cli.web_routers._common import config_scoped_to_thread
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers.files import _is_sensitive_path
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
     GitBranchSwitchBody,
@@ -170,23 +171,30 @@ async def git_review_list_route(path: str, scope: str = "uncommitted", base: Opt
     return await _git_op(_web_git.review_list, _git_path(path), scope, base)
 
 
+def _diff_target(file: str, cwd: str, request: Request) -> str:
+    """A diff reads the file, so it follows the /api/fs read policy for credential paths."""
+    target = _fs_path(file, cwd=cwd)
+    _hosted_fs_read_guard(target, request)
+    if _is_sensitive_path(target):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    return str(target)
+
+
 @router.get("/api/git/review/diff")
 async def git_review_diff_route(
     path: str, file: str, request: Request,
     scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
 ):
     cwd = _git_path(path)
-    target = _fs_path(file, cwd=cwd)
-    _hosted_fs_read_guard(target, request)
-    return {"diff": await _git_op(_web_git.review_diff, cwd, str(target), scope, base, staged)}
+    target = _diff_target(file, cwd, request)
+    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 
 @router.get("/api/git/file-diff")
 async def git_file_diff_route(path: str, file: str, request: Request):
     cwd = _git_path(path)
-    target = _fs_path(file, cwd=cwd)
-    _hosted_fs_read_guard(target, request)
-    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, str(target))}
+    target = _diff_target(file, cwd, request)
+    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target)}
 
 
 @router.get("/api/git/review/commit-context")

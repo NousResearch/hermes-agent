@@ -506,9 +506,9 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
   try {
     await page.goto(url)
 
-    for (const [rootFontSize, expected] of [
-      [16, 12],
-      [20, 15]
+    for (const [rootFontSize, expected, expectedSquare] of [
+      [16, 12, 10],
+      [20, 15, 12.5]
     ] as const) {
       await setState(page, { mode: 'advanced', panelOpen: false, rootFontSize, wcoWidth: 144 })
       const sizes = await page.evaluate(() =>
@@ -517,7 +517,7 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
         )
       )
 
-      expect(sizes).toEqual([`${expected}px`, `${expected}px`, `${expected}px`])
+      expect(sizes).toEqual([`${expected}px`, `${expectedSquare}px`, `${expected}px`])
     }
   } finally {
     await page.close()

@@ -63,7 +63,8 @@ export function WindowControls({ isFullscreen, isMaximized }: WindowControlsProp
         onPointerDown={stopTitlebarDrag}
         type="button"
       >
-        <Codicon name={isMaximized ? 'chrome-restore' : 'chrome-maximize'} size="0.75rem" />
+        {/* Optically step the hollow square down (10px vs 12px) so its closed perimeter matches − and ×. */}
+        <Codicon name={isMaximized ? 'chrome-restore' : 'chrome-maximize'} size="0.625rem" />
       </button>
       <button
         aria-label="Close window"

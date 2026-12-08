@@ -96,7 +96,7 @@ def test_continuity_caveat_survives_a_long_quiet_stretch(tmp_path, monkeypatch):
 def test_continuity_note_survives_braces_in_the_delivery_error(monkeypatch):
     """Platform errors often carry JSON; the note must substitute brace-safely,
     never via str.format over the raw error text."""
-    import cron.delivery_outcome as delivery_outcome
+    from cron import delivery_outcome
 
     monkeypatch.setattr(delivery_outcome, "_last_message_outcome", lambda job_id: "failed")
     note = delivery_outcome.previous_output_delivery_note(

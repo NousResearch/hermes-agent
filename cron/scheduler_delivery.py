@@ -1974,9 +1974,8 @@ def _deliver_result(
         t.force_document = "[[as_document]]" in content  # the job output, never the wrapped job name
         t.run_session_id = None if for_failure else job.get("_run_session_id")  # a notice is not the run's text
         target_errors: list = []
-        delivered = t.live_adapter_ready and _deliver_via_live_adapter(
-            t, cleaned_delivery_content, media_files, target_errors=target_errors,
-            delivery_errors=delivery_errors, unverified_targets=unverified_targets)
+        delivered = t.live_adapter_ready and _deliver_via_live_adapter(t, cleaned_delivery_content, media_files,
+            target_errors=target_errors, delivery_errors=delivery_errors, unverified_targets=unverified_targets)
         reached += bool(delivered or _deliver_standalone(t, cleaned_delivery_content, media_files, target_errors, delivery_errors))
 
     # Filter-time drops apply to every target; report them once. A run whose every target was

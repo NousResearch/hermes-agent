@@ -224,8 +224,7 @@ _PAYLOAD_TOO_LARGE_PATTERNS = (
 # complaints ("tools[0].description content length exceeds maximum allowed") stay out; a
 # response-scoped subject never matches, because shrinking the request cannot fix a large response.
 _BYTE_SIZE_SUBJECT = re.compile(
-    # The overflow verb must follow "... size" directly, so a parameter named there ("request size
-    # parameter page_size exceeds the maximum of 100") is not the body.
+    # Verb must follow "... size" directly (a parameter named there is not the body).
     r"(?<!response )\b(?:(?:request ?size|(?:request )?(?:body|payload) size)(?: is)? (?:exceed|too large|too big)"
     r"|request body(?: is)? too large|(?:request )?payload(?: is)? too large"
     # OpenCode Go's request cap, "decoded body exceeds 50331648 bytes" (a bare "body exceeds" also reads a response limit).
@@ -312,10 +311,8 @@ _MEMORY_CEILING_PATTERNS = (
     "prefill would require", "predicted peak would", "prefill safety cap", "metal_cap",
 )
 
-# ``error.code`` naming an overflow (OpenAI; Consus/Mesh gateways): decides even under generic/INVALID_REQUEST_BODY wording.
-_CONTEXT_OVERFLOW_ERROR_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})
-# Structured codes identifying the same rejection at the source, before an
-# OpenAI-compatible proxy flattens the body and drops the wording.
+_CONTEXT_OVERFLOW_ERROR_CODES = frozenset({"context_length_exceeded", "context_window_exceeded"})  # error.code overflow: decides under generic wording
+# Structured codes for the same rejection, before a proxy flattens the body.
 _MEMORY_CEILING_ERROR_CODES = frozenset({
     "prefill_memory_exceeded", "prefill_memory_aborted", "omlx_prefill_memory_exceeded",
 })
@@ -1606,8 +1603,7 @@ def _classify_400(c: _Ctx) -> Verdict:
     # Before overflow: GPT-5's "Unsupported parameter: 'max_tokens'" contains it.
     if any(p in msg for p in _400_VALIDATION_PATTERNS) or code in _400_VALIDATION_CODES:
         return _V_FORMAT_ERROR
-    if code in _CONTEXT_OVERFLOW_ERROR_CODES:
-        return _V_CONTEXT_OVERFLOW
+    if code in _CONTEXT_OVERFLOW_ERROR_CODES: return _V_CONTEXT_OVERFLOW
     # Malformed message array (litellm/Bedrock errorCode=INVALID_REQUEST_BODY): tiny input, compression can't fix it.
     if any(p in msg for p in _INVALID_MESSAGE_BODY_PATTERNS) or code == "invalid_request_body":
         logger.warning(

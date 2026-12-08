@@ -12,6 +12,7 @@ import {
   enumOptionsFor,
   getNested,
   isExternalMemoryProvider,
+  mergeConfig,
   providerGroup,
   sectionFieldEntries,
   setConfigField,
@@ -524,6 +525,21 @@ describe('settings helpers', () => {
 
       expect(diffConfig(baseline, draft)).toEqual({ toolsets: ['memory'] })
     })
+  })
+})
+
+describe('mergeConfig', () => {
+  it('ignores prototype-polluting keys', () => {
+    const overlay = JSON.parse(
+      '{"__proto__":{"polluted":true},"constructor":{"prototype":{"polluted":true}},"a":1}'
+    ) as HermesConfigRecord
+
+    const merged = mergeConfig({ existing: true }, overlay)
+
+    expect(merged).toEqual({ existing: true, a: 1 })
+    expect(Object.prototype.hasOwnProperty.call(merged, '__proto__')).toBe(false)
+    expect(Object.prototype).not.toHaveProperty('polluted')
+    expect(Object.getPrototypeOf(merged)).toBe(Object.prototype)
   })
 })
 

@@ -211,6 +211,10 @@ export const enRedesign: RedesignOverlay = {
     }
   },
   settings: {
+    config: {
+      importConfirmBody:
+        "The imported keys are applied over this agent's saved settings. Fields missing from the file are left unchanged."
+    },
     subpages: {
       gatewayConnection: 'Primary machine'
     },

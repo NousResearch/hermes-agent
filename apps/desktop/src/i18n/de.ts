@@ -1613,6 +1613,10 @@ export const deOverrides = {
       autosaveFailed: 'Autospeichern fehlgeschlagen',
       imported: 'Konfiguration importiert',
       invalidJson: 'Ungültige Konfigurations-JSON',
+      importMustBeObject: 'Die Konfigurationsdatei muss ein JSON-Objekt sein',
+      importConfirmTitle: 'Diese Konfiguration importieren?',
+      importConfirmBody:
+        'Die importierten Schlüssel werden auf die gespeicherten Einstellungen dieses Profils angewendet. Felder, die in der Datei fehlen, bleiben unverändert.',
       toolsetsWipeConfirm:
         'Alle aktivierten Toolsets entfernen? Das deaktiviert Speicher, Terminal, Websuche, Delegation und die meisten anderen Tools, bis Sie sie wieder aktivieren.',
       keepAwakeTitle: 'Computer wach halten',

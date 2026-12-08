@@ -6,8 +6,9 @@ import { MemoryRouter, useLocation, useSearchParams } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import { confirmInScope } from '@/store/confirm'
 import type * as Notifications from '@/store/notifications'
-import { notifyError } from '@/store/notifications'
+import { notify, notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
@@ -51,7 +52,10 @@ vi.mock('@/hermes', async () => ({
 }))
 
 // Deleting a personality asks first; answer yes without mounting the shared dialog.
-vi.mock('@/store/confirm', () => ({ confirm: vi.fn().mockResolvedValue(true) }))
+vi.mock('@/store/confirm', () => ({
+  confirm: vi.fn().mockResolvedValue(true),
+  confirmInScope: vi.fn()
+}))
 
 vi.mock('../hooks/use-on-profile-switch', () => ({
   useOnProfileSwitch: () => {}
@@ -59,6 +63,7 @@ vi.mock('../hooks/use-on-profile-switch', () => ({
 
 vi.mock('@/store/notifications', async importOriginal => ({
   ...(await importOriginal<typeof Notifications>()),
+  notify: vi.fn(),
   notifyError: vi.fn()
 }))
 
@@ -101,6 +106,7 @@ beforeEach(() => {
   getHermesConfigSchema.mockResolvedValue({ fields: {} })
   saveHermesConfig.mockResolvedValue({ ok: true })
   getStatus.mockResolvedValue({ config_unset: ['personalities', 'agent.personalities'] })
+  vi.mocked(confirmInScope).mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -383,10 +389,13 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
         type: 'application/json'
       })
       fireEvent.change(importInputRef.current!, { target: { files: [file] } })
-      await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Edit' })).toBeNull())
+      await vi.waitFor(() => expect(confirmInScope).toHaveBeenCalled())
       await vi.advanceTimersByTimeAsync(700)
 
       await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
+      // The import merges over the seeded record, so the personality block the file omits
+      // survives in the draft as well as on disk.
+      expect(screen.getByRole('button', { name: 'Edit' })).toBeTruthy()
       expect(saveHermesConfig.mock.calls[0]).toEqual([{ checkpoints: { enabled: true } }, 'research'])
     } finally {
       vi.useRealTimers()
@@ -888,5 +897,72 @@ describe('Advanced sub-view tabs', () => {
     renderConfigSettings('safety')
     expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
     expect(screen.queryByRole('tablist')).toBeNull()
+  })
+})
+
+describe('Config import', () => {
+  function importFile(input: HTMLInputElement, contents: string) {
+    fireEvent.change(input, {
+      target: { files: [new File([contents], 'hermes-config.json', { type: 'application/json' })] }
+    })
+  }
+
+  async function waitForInput() {
+    const refs = renderConfigSettings()
+
+    await vi.waitFor(() => expect(refs.importInputRef.current).not.toBeNull())
+
+    return refs.importInputRef
+  }
+
+  beforeEach(() => {
+    getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })
+  })
+
+  it('rejects a non-object JSON root without touching the draft', async () => {
+    const importInputRef = await waitForInput()
+
+    importFile(importInputRef.current!, '[1,2,3]')
+
+    await vi.waitFor(() =>
+      expect(notify).toHaveBeenCalledWith(
+        expect.objectContaining({ kind: 'error', message: expect.stringContaining('JSON object') })
+      )
+    )
+    expect(confirmInScope).not.toHaveBeenCalled()
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('leaves the config untouched when the import confirmation is cancelled', async () => {
+    const pending = Promise.withResolvers<boolean>()
+    vi.mocked(confirmInScope).mockReturnValueOnce(pending.promise)
+    const importInputRef = await waitForInput()
+
+    importFile(importInputRef.current!, JSON.stringify({ agent: { max_turns: 7 } }))
+    await vi.waitFor(() => expect(confirmInScope).toHaveBeenCalled())
+    expect(vi.mocked(confirmInScope).mock.calls[0][0]).toMatchObject({
+      destructive: true,
+      title: expect.stringContaining('Import')
+    })
+
+    pending.resolve(false)
+    await new Promise(resolve => setTimeout(resolve, 650))
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+  })
+
+  it('applies an imported config only after the confirmation is accepted', async () => {
+    const importInputRef = await waitForInput()
+
+    importFile(importInputRef.current!, JSON.stringify({ agent: { max_turns: 7 } }))
+    await vi.waitFor(() => expect(confirmInScope).toHaveBeenCalled())
+    expect(saveHermesConfig).not.toHaveBeenCalled()
+
+    await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
+    expect(saveHermesConfig.mock.calls[0][0]).toMatchObject({ agent: { max_turns: 7 } })
+    // A sparse export must merge over the seeded defaulted record, not replace it: the seeded
+    // checkpoints toggle survives and is not part of the save patch.
+    expect(screen.getByRole('switch', CHECKPOINTS)).toBeTruthy()
+    expect(saveHermesConfig.mock.calls[0][0]).not.toHaveProperty('checkpoints')
   })
 })

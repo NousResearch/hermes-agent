@@ -116,6 +116,28 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 
 /**
+ * Deep-merge a partial config record over a base record. Plain-object sections merge key by
+ * key (so importing a sparse export keeps defaults the file never mentioned); arrays and
+ * scalars replace. Mirrors ``PUT /api/config``'s server-side merge.
+ */
+export function mergeConfig(base: HermesConfigRecord, overlay: HermesConfigRecord): HermesConfigRecord {
+  const merged: HermesConfigRecord = { ...base }
+
+  for (const key of Object.keys(overlay)) {
+    if (POLLUTING_PATH_PARTS.has(key)) {
+      continue
+    }
+
+    const baseValue = Object.prototype.hasOwnProperty.call(merged, key) ? merged[key] : undefined
+    const overlayValue = overlay[key]
+    merged[key] =
+      isPlainObject(baseValue) && isPlainObject(overlayValue) ? mergeConfig(baseValue, overlayValue) : overlayValue
+  }
+
+  return merged
+}
+
+/**
  * Structural diff between two config snapshots: an object holding only the
  * branches of `next` that changed relative to `base`. Plain-object values are
  * compared key by key so editing one field doesn't drag its untouched

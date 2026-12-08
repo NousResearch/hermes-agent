@@ -1622,6 +1622,10 @@ export const frOverrides = {
       autosaveFailed: "Échec de l'enregistrement automatique",
       imported: 'Configuration importée',
       invalidJson: 'JSON de configuration invalide',
+      importMustBeObject: 'Le fichier de configuration doit être un objet JSON',
+      importConfirmTitle: 'Importer cette configuration ?',
+      importConfirmBody:
+        'Les clés importées sont appliquées aux réglages enregistrés de ce profil. Les champs absents du fichier restent inchangés.',
       toolsetsWipeConfirm:
         "Retirer tous les ensembles d'outils activés ? Cela désactive la mémoire, le terminal, la recherche web, la délégation et la plupart des autres outils jusqu'à leur réactivation.",
       keepAwakeTitle: "Garder l'ordinateur éveillé",

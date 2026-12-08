@@ -3,9 +3,10 @@ scope (home + secrets) and never mutate the dashboard process environment.
 
 Regression for the cross-profile leak class in ``hermes dashboard`` / ``hermes serve``:
 ``_config_profile_scope`` bound only HERMES_HOME, so ``GET /api/config?profile=B`` expanded B's
-``${VAR}`` refs to the DEFAULT profile's plaintext credentials (its ``os.environ``), and console
-``send`` for B (``send_cmd._load_hermes_env``) copied B's ``.env`` into the shared process env with
-``override=True``, so every later default-profile read saw B's tokens.
+``${VAR}`` refs against the DEFAULT profile's plaintext credentials (its ``os.environ``), and
+console ``send`` for B (``send_cmd._load_hermes_env``) copied B's ``.env`` into the shared
+process env with ``override=True``, so every later default-profile read saw B's tokens. The
+endpoint now serves unexpanded references and never resolves either profile's secrets.
 """
 
 from __future__ import annotations
@@ -56,21 +57,27 @@ def client(two_homes):
     return c
 
 
-def test_get_config_for_named_profile_expands_only_its_own_secrets(client, two_homes):
+def test_get_config_for_named_profile_returns_unexpanded_secret_refs(client, two_homes):
+    """GET /api/config never expands ``${VAR}`` refs, whichever profile it reads.
+
+    Profile scoping still matters here (the request must not touch the dashboard process env),
+    but the response now keeps indirection verbatim for both profiles instead of resolving it.
+    """
     from agent.secret_scope import is_multiplex_active
 
     resp = client.get("/api/config?profile=b")
     assert resp.status_code == 200, resp.text
     probe = resp.json()["custom_probe"]
-    assert probe["b_ref"] == B_VAL
-    assert probe["a_ref"] == "${A_ONLY_TOKEN}"  # not the dashboard profile's value
+    assert probe["b_ref"] == "${B_ONLY_TOKEN}"
+    assert probe["a_ref"] == "${A_ONLY_TOKEN}"
+    assert B_VAL not in resp.text and A_VAL not in resp.text
     # Hosting a second profile flipped the process to fail-closed; environ is untouched.
     assert is_multiplex_active()
     assert os.environ["A_ONLY_TOKEN"] == A_VAL and "B_ONLY_TOKEN" not in os.environ
 
-    # The dashboard's own profile still resolves its own value (frozen launch env).
+    # The dashboard's own profile is unexpanded too.
     probe_a = client.get("/api/config").json()["custom_probe"]
-    assert probe_a["a_ref"] == A_VAL and probe_a["b_ref"] == "${B_ONLY_TOKEN}"
+    assert probe_a["a_ref"] == "${A_ONLY_TOKEN}" and probe_a["b_ref"] == "${B_ONLY_TOKEN}"
 
 
 def test_console_send_for_named_profile_does_not_write_process_env(two_homes, monkeypatch):

@@ -1044,6 +1044,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       autosaveFailed: string
       imported: string
       invalidJson: string
+      importMustBeObject: string
+      importConfirmTitle: string
+      importConfirmBody: string
       toolsetsWipeConfirm: string
       keepAwakeTitle: string
       keepAwakeDesc: string

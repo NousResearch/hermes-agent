@@ -861,6 +861,9 @@ export const zhHantSettings = {
       autosaveFailed: '自動儲存失敗',
       imported: '設定已匯入',
       invalidJson: '設定 JSON 無效',
+      importMustBeObject: '設定檔必須是 JSON 物件',
+      importConfirmTitle: '匯入此設定？',
+      importConfirmBody: '匯入的鍵會套用到此設定檔現有的設定上。檔案中未包含的欄位保持不變。',
       keepAwakeTitle: '保持電腦喚醒',
       keepAwakeDesc:
         '阻止本機睡眠。「執行期間」僅在有回合進行時生效，整夜執行得以持續，又不會讓筆電整週保持喚醒。螢幕仍可變暗。',

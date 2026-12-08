@@ -1328,6 +1328,9 @@ export const zhOverrides = {
       autosaveFailed: '自动保存失败',
       imported: '配置已导入',
       invalidJson: '配置 JSON 无效',
+      importMustBeObject: '配置文件必须是 JSON 对象',
+      importConfirmTitle: '导入此配置？',
+      importConfirmBody: '导入的键会应用到此配置的现有设置上。文件中未包含的字段保持不变。',
       toolsetsWipeConfirm:
         '确定移除所有已启用的工具集吗？这将禁用记忆、终端、网络搜索、委派以及大多数其他工具，直到你重新启用它们。',
       keepAwakeTitle: '保持电脑唤醒',

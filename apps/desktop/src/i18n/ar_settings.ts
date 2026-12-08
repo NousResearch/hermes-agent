@@ -645,6 +645,10 @@ export const arSettings = {
       autosaveFailed: 'فشل الحفظ التلقائي',
       imported: 'تم استيراد الإعدادات',
       invalidJson: 'JSON غير صالح',
+      importMustBeObject: 'يجب أن يكون ملف الإعدادات كائن JSON',
+      importConfirmTitle: 'استيراد هذه الإعدادات؟',
+      importConfirmBody:
+        'تُطبَّق المفاتيح المستوردة فوق الإعدادات المحفوظة لهذا الملف الشخصي. تبقى الحقول غير الموجودة في الملف دون تغيير.',
       voiceShortcutHintTitle: 'اختصار تسجيل الصوت',
       voiceShortcutHintDesc:
         'اضبط اختصار تسجيل الصوت من الإعدادات ← اختصارات لوحة المفاتيح («بدء / إيقاف المحادثة الصوتية»). قيمة voice.record_key مخصصة لـ CLI وTUI فقط.',

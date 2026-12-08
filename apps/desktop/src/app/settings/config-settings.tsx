@@ -12,7 +12,7 @@ import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
 import { asText } from '@/lib/text'
-import { confirm } from '@/store/confirm'
+import { confirm, confirmInScope } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
 import {
   $dataUrlReadMaxMb,
@@ -57,6 +57,7 @@ import {
   enumOptionsFor,
   getNested,
   isExternalMemoryProvider,
+  mergeConfig,
   sectionFieldEntries,
   setConfigField,
   voiceFieldVisible
@@ -575,14 +576,43 @@ function ConfigSettingsInner({
     const reader = new FileReader()
 
     reader.onload = () => {
+      let parsed: unknown
+
       try {
-        updateConfig(JSON.parse(String(reader.result)))
-        notify({ kind: 'success', title: c.imported, message: t.common.saving })
+        parsed = JSON.parse(String(reader.result))
       } catch (err) {
         notifyError(err, c.invalidJson)
-      }
-    }
 
+        return
+      }
+
+      // The config record is a mapping. An array (or scalar/null root) would be spread into
+      // the draft and corrupt the save, so reject it before anything touches live state.
+      if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        notify({ kind: 'error', message: c.importMustBeObject })
+
+        return
+      }
+
+      void (async () => {
+        const ok = await confirmInScope({
+          confirmLabel: t.settings.importConfig,
+          description: c.importConfirmBody,
+          destructive: true,
+          title: c.importConfirmTitle
+        })
+
+        if (!ok) {
+          return
+        }
+
+        // The exported record is intentionally default-less. Merge it over the defaulted
+        // record this page seeded so the draft and the shared config cache keep every field
+        // the file did not mention; the autosave diff then sends only the imported keys.
+        updateConfig(mergeConfig(config ?? {}, parsed as HermesConfigRecord))
+        notify({ kind: 'success', title: c.imported, message: t.common.saving })
+      })()
+    }
     reader.readAsText(file)
     e.target.value = ''
   }

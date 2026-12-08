@@ -110,6 +110,22 @@ async def test_a_running_turns_held_lock_does_not_stall_the_loop(listing, monkey
     assert rows['chat']['status'] == 'working'
 
 
+@pytest.mark.asyncio
+async def test_the_status_read_never_settles_a_successor_turns_prompt(listing, monkeypatch):
+    """The listing's generation can be a turn behind by the time the status worker reads it: the poll
+    reports the open question and leaves it to the viewer, never pruning it or publishing it settled."""
+    from types import SimpleNamespace
+    await listing.submit('hi')
+    live = listing.authority.sessions['chat']
+    published = []
+    monkeypatch.setattr(live.event_stream, 'publish', lambda *args, **kwargs: published.append(kwargs))
+    prompt = {'kind': 'clarify', 'prompt_id': 'ask-1', 'execution_generation': 10**6}  # a successor turn's
+    live.controls.pending['ask-1'] = (SimpleNamespace(event=threading.Event()), prompt)
+    rows = await listing.active()
+    assert rows['chat']['status'] == 'waiting'
+    assert 'ask-1' in live.controls.pending and published == []
+
+
 def _mount(listing, sid, subject, *, install=True):
     """Seed an imported row whose binding names *subject*; the read-only mount, installed unless asked not to."""
     from gateway.session_authority import LiveSession

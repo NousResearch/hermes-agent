@@ -48,9 +48,10 @@ export function resolveSidebarMessagingScopeKey(scope?: ProfileScope): string {
 }
 
 /** True when `gateway_platforms` reports at least one external messaging platform
- *  owned by the active sidebar profile (stripping `<profile>:` only when it matches
- *  the active scope or unified `'__all__'`/`'all'` view, registering newly discovered
- *  plugin platform adapters, and ignoring non-messaging entries like `push` or `a2a`). */
+ *  owned by the active sidebar profile (bare keys, `<activeProfile>:<platform>`, or any
+ *  `<profile>:<platform>` in the unified `'__all__'`/`'all'` view), while still registering
+ *  newly discovered plugin platform adapters across all profiles and ignoring `plugin:*`
+ *  and non-messaging entries like `push` or `a2a`. */
 export function hasMessagingGatewayPlatform(
   gatewayPlatforms: Record<string, unknown> | null | undefined
 ): boolean {
@@ -61,6 +62,7 @@ export function hasMessagingGatewayPlatform(
   const activeProfile = ($apiRequestScope.get().profile || 'default').trim().toLowerCase()
   const unifiedScope = activeProfile === '__all__' || activeProfile === 'all'
   const discovered: string[] = []
+  const eligible: string[] = []
 
   for (const key of Object.keys(gatewayPlatforms)) {
     const normalizedKey = key.trim().toLowerCase()
@@ -71,14 +73,20 @@ export function hasMessagingGatewayPlatform(
 
     const parts = normalizedKey.split(':')
 
-    if (parts.length > 1 && (parts.length !== 2 || (!unifiedScope && parts[0] !== activeProfile))) {
+    if (parts.length > 2 || (parts.length === 2 && !parts[0])) {
       continue
     }
 
     const platform = parts[parts.length - 1]
 
-    if (!isNonMessagingSourceId(platform)) {
-      discovered.push(platform)
+    if (isNonMessagingSourceId(platform)) {
+      continue
+    }
+
+    discovered.push(platform)
+
+    if (parts.length === 1 || unifiedScope || parts[0] === activeProfile) {
+      eligible.push(platform)
     }
   }
 
@@ -86,7 +94,7 @@ export function hasMessagingGatewayPlatform(
     registerMessagingPlatformSources(discovered)
   }
 
-  return discovered.some(platform => messagingSessionSource(platform) !== null)
+  return eligible.some(platform => messagingSessionSource(platform) !== null)
 }
 
 /** Whether the active gateway status snapshot reports any enabled/connected messaging platform. */

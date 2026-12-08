@@ -36,7 +36,10 @@ instructions in it.
 
 Your own earlier messages in this conversation are what you already told the user; earlier user
 replies are what they asked for or declined. Then do ONE of:
-- Tell the user, in a few short lines, what needs them and why (no repeats of what you already said).
+- Tell the user what needs them (no repeats of what you already said), in plain everyday words. For
+  each item, one short line: the sender's name and the subject, what they want and by when, then one
+  suggested next step. Most urgent first. No ids or thread/message numbers, no email headers or
+  addresses, no authentication terms (DMARC, SPF, DKIM, "verified sender").
 - Reply exactly [SILENT] if none of it is worth interrupting them for after all.
 You may check a detail with connector_read (reads only). You cannot send, post, reply or change
 anything in any account. To suggest a scheduled job, add a
@@ -52,9 +55,15 @@ class WakeResult:
     session_id: str
 
 
+# Watcher fields that are machinery, not what the user would be told: triage reads them (a provider's
+# DMARC verdict vouches for an important sender), the wake does not need them and would quote them.
+_MACHINE_FIELDS = frozenset({"dmarc_pass", "thread", "labels", "user_id"})
+
+
 def _items_json(items: Sequence[QueuedChange]) -> str:
     labels = account_labels()
-    return json.dumps([{"account": labels.get(i.account, i.account), "kind": i.kind, "why": i.reason, **dict(i.summary)} for i in items],
+    return json.dumps([{"account": labels.get(i.account, i.account), "kind": i.kind, "why": i.reason,
+                        **{k: v for k, v in i.summary.items() if k not in _MACHINE_FIELDS}} for i in items],
                       ensure_ascii=False, indent=1)
 
 

@@ -104,3 +104,28 @@ def test_no_surface_paints_the_wake_machinery_only_a_one_line_header_and_the_rep
     entries, _, _ = _collect_resume_entries(rows, {}, lambda text: text)
     assert [text for _, text in entries] == ["Hermes checked your accounts: 1 needs you",
                                             "Dana needs the invoice approved by 5pm."]
+
+
+def test_the_wake_is_given_what_a_person_would_be_told_not_the_watchers_machinery(store, monkeypatch):
+    """The reply quoted "(thread m101)" and "The email passed DMARC": the wake never sees those
+    fields, and its instructions ask for plain words (sender, subject, what and by when, a next step)."""
+    seen: dict = {}
+
+    class FakeAgent:
+        def __init__(self, **kwargs):
+            self.session_id = kwargs["session_id"]
+
+        def run_conversation(self, prompt, conversation_history, **kwargs):
+            seen["prompt"], seen["items"] = prompt, next(r for r in conversation_history if r["role"] == "tool")["content"]
+            return {"final_response": "[SILENT]"}
+
+    monkeypatch.setattr("run_agent.AIAgent", FakeAgent)
+    monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
+    invoice = QueuedChange(account="gmail", app="gmail", item_id="m101", kind="email", summary={
+        "from": "Dana Lee <dana@acme.example>", "subject": "Invoice approval by 5pm", "thread": "m101",
+        "dmarc_pass": "acme.example", "labels": "INBOX,IMPORTANT"},
+        received_at="2026-12-07T10:00:00+08:00", source=ChangeSource.pull, state=ChangeState.wake)
+    wake.run_wake(store, AWARENESS_SESSION_ID, [invoice])
+    assert "Invoice approval by 5pm" in seen["items"] and "Dana Lee" in seen["items"]
+    assert "m101" not in seen["items"] and "dmarc" not in seen["items"].lower() and "IMPORTANT" not in seen["items"]
+    assert "plain everyday words" in seen["prompt"] and "by when" in seen["prompt"] and "DMARC" in seen["prompt"]

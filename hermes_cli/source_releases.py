@@ -5,9 +5,12 @@ from dataclasses import dataclass
 from html.parser import HTMLParser
 import json
 import logging
+import os
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 import urllib.error
+from urllib.parse import urljoin, urlsplit
 import urllib.request
 
 from hermes_cli.update_channel import STABLE_TAG_RE, is_canary_tag
@@ -151,7 +154,31 @@ def _head_containing(git_cmd, cwd, commit: str, repository: str) -> tuple[str, b
         if shallow is not None and shallow.stdout.strip() == "false":
             return None
     status = (_github_compare(commit, head, repository) or {}).get("status")
-    return None if status in ("behind", "diverged") else (head, status in ("ahead", "identical"))
+    if status in ("behind", "diverged"):
+        return None
+    # A new release object may be absent locally even though all of HEAD's
+    # ancestry is available. Prove non-containment without fetching when the
+    # comparison API cannot answer. A partial walk is not proof.
+    if status is None and _local_history_excludes(git_cmd, cwd, head, commit):
+        return None
+    return head, status in ("ahead", "identical")
+
+
+def _local_history_excludes(git_cmd, cwd, head: str, target: str) -> bool:
+    from hermes_cli.source_check import _guard_probe_run, source_git_env
+
+    env = source_git_env()
+    # Traverse actual parents, not local history replacements or the shallow
+    # boundary mask. If a parent is missing, git must fail instead of fetching it.
+    env.update(GIT_ALLOW_PROTOCOL="", GIT_GRAFT_FILE=os.devnull, GIT_SHALLOW_FILE=os.devnull)
+    limit = 250_001  # Keep captured stdout below about 10 MiB.
+    argv = [*git_cmd, "--no-replace-objects", "-c", "core.commitGraph=false", "rev-list",
+            "--missing=error", f"--max-count={limit}", head]
+    result = _guard_probe_run(argv, cwd=cwd, timeout=5, env=env)
+    if result is None or result.returncode != 0:
+        return False
+    walked = result.stdout.splitlines()
+    return bool(walked and walked[0] == head and len(walked) < limit and target not in walked)
 
 
 def _resolve_source_target(channel: str, git_cmd=None, cwd=None, *, repository=None) -> SourceTarget:
@@ -209,9 +236,75 @@ def _resolve_stable(repository: str, git_cmd=None, cwd=None) -> SourceTarget:
     try:
         tag, commit = _resolve_release("stable", git_cmd, cwd, repository=repository, pointer=False)
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
-        logger.warning("Could not resolve the stable source release: %s", exc)
-        raise ValueError(_describe_release_failure(exc)) from exc
+        tag, commit = _recover_stable(repository, git_cmd, cwd, exc)
     return SourceTarget("stable", "stable", repository, commit=commit, version=str(tag).removeprefix("v"))
+
+
+def _recover_stable(repository: str, git_cmd, cwd, failure: BaseException) -> tuple[str, str]:
+    reason = _describe_release_failure(failure)
+    if (repository.lower() == OFFICIAL_REPOSITORY.lower() and git_cmd and cwd is not None
+            and isinstance(failure, urllib.error.HTTPError) and failure.code in (403, 429)
+            and failure.headers is not None and failure.headers.get("x-ratelimit-remaining") == "0"
+            and not getattr(failure, "hermes_authenticated", False)):
+        try:
+            return _resolve_public_stable(git_cmd, cwd)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            reason += f" Public stable lookup failed: {exc}"
+    logger.warning("Could not resolve the stable source release: %s", reason)
+    raise ValueError(reason) from failure
+
+
+class _NoReleaseRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _public_stable_tag() -> str:
+    # GitHub documents /releases/latest as its public link to the latest release.
+    # Inspect the redirect before contacting its destination; do not scrape HTML,
+    # treat a candidate manifest as published, or pick the greatest Git tag.
+    url = f"https://github.com/{OFFICIAL_REPOSITORY}/releases/latest"
+    request = urllib.request.Request(url, method="HEAD", headers={
+        "User-Agent": "hermes-update", "Cache-Control": "no-cache",
+    })
+    try:
+        with urllib.request.build_opener(_NoReleaseRedirect()).open(request, timeout=6):
+            raise ValueError("GitHub did not redirect to a published stable release")
+    except urllib.error.HTTPError as exc:
+        with exc:
+            location = (exc.headers or {}).get("Location")
+            if exc.code not in (301, 302, 303, 307, 308) or not location:
+                raise ValueError("GitHub did not redirect to a published stable release") from exc
+    target = urlsplit(urljoin(url, location))
+    prefix = f"/{OFFICIAL_REPOSITORY}/releases/tag/"
+    tag = target.path[len(prefix):]
+    if (target.scheme != "https" or target.netloc.lower() != "github.com"
+            or not target.path.lower().startswith(prefix.lower()) or target.query or target.fragment
+            or not _valid_tag(tag, "stable")):
+        raise ValueError("GitHub returned an invalid stable release redirect")
+    return tag
+
+
+def _resolve_public_stable(git_cmd, cwd) -> tuple[str, str]:
+    tag = _public_stable_tag()
+    # The canonical Git tag replaces the API's commit lookup, not the origin
+    # check. Resolve it outside this checkout so url.insteadOf, an extra auth
+    # header or TLS overrides in Git config cannot affect the canonical probe.
+    env = {key: value for key, value in os.environ.items()
+           if not key.upper().startswith("GIT_") and key.upper() not in ("SSH_ASKPASS", "NETRC")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+    with TemporaryDirectory(prefix="hermes-stable-") as work:
+        env.update(HOME=work, USERPROFILE=work,
+                   GIT_CEILING_DIRECTORIES=os.path.dirname(os.path.realpath(work)))
+        sha = _remote_tag_sha(
+            [*git_cmd, "-c", "http.followRedirects=false"], work, tag,
+            remote=f"https://github.com/{OFFICIAL_REPOSITORY}.git", timeout=10, env=env,
+        )
+    if not isinstance(sha, str) or not _SHA.fullmatch(sha):
+        raise ValueError(f"No official Git commit for release {tag}")
+    if _remote_tag_sha(git_cmd, cwd, tag, timeout=10) != sha:
+        raise ValueError(f"Origin tag {tag} does not match the published release commit")
+    return tag, sha
 
 
 def _refuse_retirement_downgrade(request: dict, terminal: dict, git_cmd, cwd) -> None:
@@ -370,23 +463,28 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
     sha = commit.get("sha") if isinstance(commit, dict) else None
     if not isinstance(sha, str) or not _SHA.fullmatch(sha):
         raise ValueError(f"No published commit for release {tag}")
-    if git_cmd is not None:
-        from hermes_cli.source_check import remote_git_run
-
-        ref = f"refs/tags/{tag}"
-        argv = [*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"]
-        result = remote_git_run(argv, cwd=cwd, timeout=60)
-        if result is None:
-            raise subprocess.TimeoutExpired(argv, 60)
-        if result.returncode:
-            raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
-        refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
-                    if len(parts := line.split()) == 2)
-        if refs.get(ref + "^{}", refs.get(ref)) != sha:
-            raise ValueError(f"Origin tag {tag} does not match the published release commit")
+    if git_cmd is not None and _remote_tag_sha(git_cmd, cwd, tag) != sha:
+        raise ValueError(f"Origin tag {tag} does not match the published release commit")
     if pinned_sha is not None and sha != pinned_sha:
         raise ValueError(f"Release {tag} no longer matches its published commit")
     return tag, sha
+
+
+def _remote_tag_sha(git_cmd, cwd, tag: str, *, remote: str = "origin", timeout: float = 60,
+                    env: dict[str, str] | None = None) -> str | None:
+    from hermes_cli.source_check import remote_git_run
+
+    ref = f"refs/tags/{tag}"
+    argv = [*git_cmd, "ls-remote", "--tags", remote, ref, ref + "^{}"]
+    kwargs = {"env": env} if env is not None else {}
+    result = remote_git_run(argv, cwd=cwd, timeout=timeout, **kwargs)
+    if result is None:
+        raise subprocess.TimeoutExpired(argv, timeout)
+    if result.returncode:
+        raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)
+    refs = dict((parts[1], parts[0]) for line in result.stdout.splitlines()
+                if len(parts := line.split()) == 2)
+    return refs.get(ref + "^{}", refs.get(ref))
 
 
 def resolve_source_release(channel: str, git_cmd=None, cwd=None, *, repository=None,

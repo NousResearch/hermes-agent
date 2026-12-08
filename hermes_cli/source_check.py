@@ -97,7 +97,8 @@ def _git_run(args: list[str], *, cwd: Optional[Path] = None, timeout: float = 5,
         return None
 
 
-def remote_git_run(argv: list[str], *, cwd, timeout: float) -> Optional[subprocess.CompletedProcess]:
+def remote_git_run(argv: list[str], *, cwd, timeout: float,
+                   env: Optional[dict[str, str]] = None) -> Optional[subprocess.CompletedProcess]:
     """A git command that talks to a remote, or None when it timed out (spawn failure raises).
 
     ``ls-remote`` forks ``git remote-https``. The passive update check runs it from a daemon
@@ -108,7 +109,8 @@ def remote_git_run(argv: list[str], *, cwd, timeout: float) -> Optional[subproce
     from hermes_cli._subprocess_compat import bounded_probe_run
 
     return bounded_probe_run(argv, timeout=timeout, cwd=str(cwd) if cwd is not None else None,
-                             env=source_git_env(), raise_on_spawn_failure=True, owned=True)
+                             env=source_git_env() if env is None else env,
+                             raise_on_spawn_failure=True, owned=True)
 
 
 def _git_stdout(args: list[str], *, cwd: Path, timeout: int = 5, git: str = "git") -> Optional[str]:

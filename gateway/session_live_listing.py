@@ -90,10 +90,9 @@ def _readable(authority, actor, session_id) -> bool:
     return True
 
 
-def _mount_bindings(store, session_ids):
-    """Worker thread: each history mount's stored binding, the one store read ``authorize`` makes for a
-    session already in memory (``require_history_access``)."""
-    return {sid: store.bindings.history_binding(sid) for sid in session_ids}
+def _masks(lives, pending, shown):
+    """Worker thread: each session's pending admissions masked by its stream state (takes the stream lock)."""
+    return {sid: masked_pending(live, pending.get(sid, []), shown[sid]) for sid, live in lives.items()}
 
 
 def _read_batch(store, lives):
@@ -101,13 +100,18 @@ def _read_batch(store, lives):
     stream state (both masks take the stream lock)."""
     shown = {sid: shown_before_read(live) for sid, live in lives.items()}
     rows, pending = _store_facts(store, list(lives))
-    masked = {sid: masked_pending(live, pending.get(sid, []), shown[sid]) for sid, live in lives.items()}
-    return rows, pending, shown, masked
+    return rows, pending, shown, _masks(lives, pending, shown)
+
+
+def _mounts(authority, chunk, read):
+    from gateway.session_history_mount import is_history_mount
+    return [sid for sid in chunk
+            if sid not in read and (live := authority.sessions.get(sid)) is not None and is_history_mount(live)]
 
 
 async def live_entries(authority, actor) -> list[LiveEntry]:
     """Every live session *actor* may read, with its handle, picker row and closed-and-unviewed verdict."""
-    from gateway.session_history_mount import LISTED_BINDINGS, is_history_mount
+    from gateway.session_history_mount import LISTED_BINDINGS
     from gateway.session_local_close import closed_idle_unviewed
     from gateway.session_persistence import authority_persistence
     entries = []
@@ -115,10 +119,11 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
     snapshot = tuple(authority.sessions)
     for start in range(0, len(snapshot), LISTING_BATCH):
         chunk = snapshot[start:start + LISTING_BATCH]
-        mounts = [sid for sid in chunk if (live := authority.sessions.get(sid)) is not None and is_history_mount(live)]
         bindings = {}
-        if mounts:
-            bindings = await asyncio.to_thread(_mount_bindings, store, mounts)
+        # A retired authority skips the read: ``authorize`` refuses it (``runtime_retired``) as before. A
+        # session mounted during a hop is read in the next one, so no binding is read on the loop.
+        while not authority.retired and (mounts := _mounts(authority, chunk, bindings)):
+            bindings |= await asyncio.to_thread(store.bindings.history_bindings, mounts)
             if authority.retiring or authority.retired:
                 return []
         token = LISTED_BINDINGS.set(bindings)
@@ -132,12 +137,19 @@ async def live_entries(authority, actor) -> list[LiveEntry]:
         rows, pending, shown, masked_by_sid = await asyncio.to_thread(_read_batch, store, lives)
         if authority.retiring or authority.retired:
             return []  # parked or unserved during the read: nothing here is this profile's to list any more
+        # Retired and restored anew during the read: mask by the new entry's stream, as before the hop.
+        renewed = {sid: live for sid in batch
+                   if (live := authority.sessions.get(sid)) is not None and live is not lives[sid]}
+        if renewed:
+            masked_by_sid |= await asyncio.to_thread(_masks, renewed, pending, shown)
+            if authority.retiring or authority.retired:
+                return []
+            lives |= renewed
         for sid in batch:
             live, row = authority.sessions.get(sid), rows.get(sid)
-            if live is None or row is None:
-                continue  # retired during the read, or its row was deleted (``_handle``'s not_found)
-            # Retired and restored anew during the read: mask by the new entry's stream, as before the hop.
-            masked = masked_by_sid[sid] if live is lives[sid] else masked_pending(live, pending.get(sid, []), shown[sid])
+            if live is not lives[sid] or row is None:
+                continue  # retired (or replaced again) during the read, or its row was deleted (``_handle``'s not_found)
+            masked = masked_by_sid[sid]
             state = _execution_state(masked)
             handle = SessionHandle(SessionRef(authority.profile_id, sid), authority.instance_id, authority.epoch,
                                    row['runtime_revision'], row['runtime_generation'], state)

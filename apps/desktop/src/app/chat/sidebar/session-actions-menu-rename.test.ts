@@ -244,3 +244,25 @@ it('renames an untagged non-ambient-profile FTS hit by ITS profile, never by the
     mutate.mockRestore()
   }
 })
+
+it('does not match an unrouted local tile when renaming an untagged non-ambient-profile hit', async () => {
+  const mutate = vi.spyOn(sessionApi, 'mutateSessionHttp').mockResolvedValue({ title: 'Research name' })
+  const owned = vi.spyOn(sessionStates, 'requestForOwnedSession').mockResolvedValue({ title: 'wrong runtime' } as never)
+  $apiRequestScope.set({ connectionId: null, profile: 'default' })
+  $sessionTiles.set([
+    {
+      storedSessionId: 'twin-id',
+      runtimeId: 'unrouted-default-runtime'
+    }
+  ])
+
+  try {
+    await renameSessionPreferringRpc('twin-id', 'Research name', 'research')
+
+    expect(owned).not.toHaveBeenCalled()
+    expect(renameSession).toHaveBeenCalledWith('twin-id', 'Research name', 'research')
+  } finally {
+    owned.mockRestore()
+    mutate.mockRestore()
+  }
+})

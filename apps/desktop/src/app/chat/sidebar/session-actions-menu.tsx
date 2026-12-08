@@ -160,14 +160,16 @@ export async function renameSessionPreferringRpc(
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
-    : $sessionTiles
-        .get()
-        .find(
-          tile =>
-            tile.storedSessionId === storedSessionId &&
-            tile.ownerRoute?.connectionId === resolvedOwner?.connectionId &&
-            tile.ownerRoute?.profile === resolvedOwner?.profile
-        )?.runtimeId
+    : resolvedOwner
+      ? $sessionTiles
+          .get()
+          .find(
+            tile =>
+              tile.storedSessionId === storedSessionId &&
+              tile.ownerRoute?.connectionId === resolvedOwner.connectionId &&
+              tile.ownerRoute?.profile === resolvedOwner.profile
+          )?.runtimeId
+      : undefined
 
   const gateway = activeGateway()
 

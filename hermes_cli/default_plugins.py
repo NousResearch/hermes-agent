@@ -474,6 +474,23 @@ def installer_lock(wait: float):
                       "another default plugin install is running")
 
 
+def wait_out_other_pass(wait: float, *, on_wait: Callable[[], object] = lambda: None) -> bool:
+    """Wait up to *wait* seconds for an unattended installer pass another process runs (it holds
+    :func:`installer_lock`) to end, calling *on_wait* first when one does. A pass enables what it installs,
+    so a user's selection write read before one of those enables is refused as raced; the write waits here
+    before reading instead. This process's own pass is never waited on (an installer's own enable runs
+    under it). True once none runs."""
+    from pm.environments import dependency_home_root
+    if not _pass_in_flight(Path(dependency_home_root())):
+        return True
+    on_wait()
+    try:
+        with installer_lock(wait):
+            return True
+    except TimeoutError:
+        return False
+
+
 @contextmanager
 def _pass_record(homes: list[Path], entries: list):
     """While a pass holds :func:`installer_lock`: which defaults it owes in which home, so a start that timed
@@ -790,7 +807,7 @@ __all__ = [
     "fetch_allowed", "fetch_policy", "install_and_record", "install_defaults",
     "install_defaults_all_homes", "installer_lock", "installing_in_background", "main", "refresh_in_background",
     "spawn_install", "start_waits_for",
-    "step_install_default_plugins",
+    "step_install_default_plugins", "wait_out_other_pass",
 ]
 
 

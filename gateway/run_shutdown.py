@@ -155,6 +155,17 @@ def _notice_target_key(platform_value: str, chat_id, thread_id) -> tuple:
     return (platform_value, str(chat_id), str(thread_id) if thread_id else None)
 
 
+def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_id, thread_id) -> tuple:
+    """Notice-dedupe key for one SERVED profile's home channel.
+
+    A secondary uses the ``<profile>:<platform>`` key convention the runtime status already
+    stamps in ``gateway_state.json``; the launch profile keeps the bare platform value so a
+    marker written before this change still matches its delivered targets.
+    """
+    return _notice_target_key(
+        platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
+
+
 def _delivery_target_key(platform_value: str, chat_id, thread_id, *, profile: Optional[str] = None) -> tuple:
     """Dedupe key for one DELIVERED chat: profile-independent, except Telegram private chats.
 

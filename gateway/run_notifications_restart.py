@@ -25,7 +25,7 @@ from typing import Optional
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.run_shutdown import _send_error, _send_failed
+from gateway.run_shutdown import _send_error, _send_failed, _served_notice_target_key
 
 logger = logging.getLogger("gateway.run")
 
@@ -109,8 +109,8 @@ class GatewayRestartNoticeMixin:
             return None, False
         # Relay-aware transport over the REQUESTER'S profile adapter map; ``self.adapters`` is the
         # default profile's, so a secondary's "restarted" notice would leave through the wrong bot.
-        transport = resolve_delivery_transport(
-            platform, self.config, self._adapters_for_profile(self._marker_profile(data)))
+        profile = self._marker_profile(data)
+        transport = resolve_delivery_transport(platform, self.config, self._adapters_for_profile(profile))
         if transport is None:
             logger.info("Restart notification pending: no live transport for %s yet", platform_str)
             return None, True
@@ -137,11 +137,11 @@ class GatewayRestartNoticeMixin:
             )
             return None, keep
         logger.info("Sent restart notification to %s:%s", platform_str, chat_id)
-        return (str(platform_str), str(chat_id), str(thread_id) if thread_id else None), False
+        return _served_notice_target_key(profile, str(platform_str), chat_id, thread_id), False
 
     async def _replay_restart_notices(self) -> None:
-        await self._send_restart_notification(replay=True)
-        await self._replay_pending_planned_restart_notification()
+        delivered = await self._send_restart_notification(replay=True)
+        await self._replay_pending_planned_restart_notification(delivered_requester=delivered)
 
     def _schedule_restart_notice_replay(self) -> None:
         """Replay the owed restart notices (requester + planned-restart home channels) in the

@@ -24,24 +24,13 @@ from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
 from gateway.run_profile_home import completion_event_scope_or_refuse
-from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
+from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _served_notice_target_key, _send_error, _send_failed
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
 from gateway.run_notifications_restart import GatewayRestartNoticeMixin
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
-
-
-def _served_notice_target_key(profile: Optional[str], platform_value: str, chat_id, thread_id) -> tuple:
-    """Notice-dedupe key for one SERVED profile's home channel.
-
-    A secondary uses the ``<profile>:<platform>`` key convention the runtime status already
-    stamps in ``gateway_state.json``; the launch profile keeps the bare platform value so a
-    marker written before this change still matches its delivered targets.
-    """
-    return _notice_target_key(
-        platform_value if profile is None else f"{profile}:{platform_value}", chat_id, thread_id)
 
 
 def _safe_delivery_transport(platform, config, adapters, *, profile: Optional[str] = None):
@@ -490,7 +479,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     _planned_restart_notice_lock: Optional[asyncio.Lock] = None
 
-    async def _replay_pending_planned_restart_notification(self) -> None:
+    async def _replay_pending_planned_restart_notification(
+        self, *, delivered_requester: tuple[str, str, Optional[str]] | None = None,
+    ) -> None:
         """Send the planned-restart online notice to every home channel still owed one; clear
         ``.restart_pending.json`` only once all of them were reached.
 
@@ -513,6 +504,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             try:
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 delivered = {tuple(target) for target in data.get("delivered_targets", [])}
+                if delivered_requester is not None:
+                    delivered.add(delivered_requester)
                 # Owed targets come from config, not live transports: a removed home or an opt-out
                 # (gateway_restart_notification=false) must not keep the marker alive forever.
                 owed = {
@@ -572,6 +565,46 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 delivered.add(target)
                 logger.info("Sent home-channel startup notification to %s:%s", platform.value, home.chat_id)
         return delivered
+
+    async def _send_ordinary_start_notice(
+        self, *, skip_targets: Optional[set[tuple]] = None
+    ) -> None:
+        """Owe the online notice on an ORDINARY start — the no-marker path (#27870).
+
+        The planned-restart marker only exists when the previous process went down *for a restart*,
+        so a cold boot, a supervisor/crash recovery and a CLI ``stop`` + ``start`` (all of Windows)
+        reached the boot pass with nothing owed and stayed silent. Rather than send once here, this
+        stamps the same marker the restart path uses, so the existing replay discharges it: now for
+        every live home channel, and again from ``_schedule_restart_notice_replay`` when a platform
+        that was offline at boot comes back (#112109). The throttle keeps a crash loop from owing —
+        and therefore paging — on every attempt (#60438).
+
+        Owner check first, throttle second: a process that attached to a live gateway announces
+        nothing AND must not burn the throttle window the owner's next real start needs.
+
+        ``skip_targets`` are chats a more specific notice already reached on this boot (the chat that
+        ran ``/restart``); seeding them into the marker keeps them out of this notice and its replay.
+        """
+        from gateway.restart_notice import write_planned_restart_marker
+        from gateway.run import _planned_restart_notification_path
+        from gateway.startup_notice import (
+            another_gateway_owns_this_home,
+            should_send_startup_notice,
+            stamp_startup_notice,
+        )
+
+        if another_gateway_owns_this_home():
+            logger.info("Ordinary-start home-channel notification skipped: another gateway owns this home")
+            return
+        if not should_send_startup_notice():
+            logger.info("Ordinary-start home-channel notification throttled")
+            return
+        write_planned_restart_marker(delivered_targets=skip_targets)
+        await self._replay_pending_planned_restart_notification()
+        # Still on disk: some home channel is unreached and still owed, so leave the window open
+        # for the next boot or the reconnect replay instead of burning the throttle.
+        if not _planned_restart_notification_path().exists():
+            stamp_startup_notice()
 
     async def _send_session_db_warning_notifications(self) -> None:
         """Broadcast a state.db failure warning to all home channels.

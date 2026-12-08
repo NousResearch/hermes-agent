@@ -126,7 +126,7 @@ def _stream_range_into(
             output.write(chunk)
         write_pos += len(chunk)
     if received != expected_len:
-        raise r2._TransferMismatch(f"Ranged part truncated: {path}")
+        raise r2._RangedPartTruncated(f"Ranged part truncated: {path}")
 
 
 def _fetch_chunk_zero(

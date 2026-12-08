@@ -109,6 +109,7 @@
     position: fixed;
     z-index: 1;
     inset: 0 0 auto;
+    right: var(--window-controls-right, 0px);
     block-size: var(--portal-workspace-inset-top);
     -webkit-app-region: drag;
   }
@@ -1752,6 +1753,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     position: fixed;
     z-index: 1;
     inset: 0 0 auto;
+    right: var(--window-controls-right, 0px);
     block-size: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
     -webkit-app-region: drag;
   }

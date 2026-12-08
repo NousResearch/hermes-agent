@@ -178,3 +178,14 @@ it('marks the classic titlebar as drag chrome and carves its floating badge out'
   expect(badge.className).toContain('[-webkit-app-region:no-drag]')
   expect(band!.contains(badge)).toBe(false)
 })
+
+it('stops the classic overlay drag strip before the trailing Windows/Linux window controls', () => {
+  $shellChoice.set(false)
+  withNativeControls(144)
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const band = container.querySelector<HTMLElement>('[data-window-drag]')!
+
+  expect(band.className).toContain('[-webkit-app-region:drag]')
+  expect(band.className).toContain('right-[var(--window-controls-right,0px)]')
+  expect(band.className).not.toContain('inset-x-0')
+})

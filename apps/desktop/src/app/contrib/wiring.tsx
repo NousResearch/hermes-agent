@@ -1353,12 +1353,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           )}
           {children}
           {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
-          {!isHudWindow() && customWindowControls && (
-            <WindowControls
-              isFullscreen={Boolean(connection?.isFullscreen)}
-              isMaximized={Boolean(connection?.isMaximized)}
-            />
-          )}
         </div>
 
         {/* The full real overlay set (mirrors DesktopController's `overlays`). */}
@@ -1497,6 +1491,13 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           to point at, and nothing at all once they're off or all retired. The
           HUD and browser windows have none of the surfaces a tip talks about. */}
         {!isHudWindow() && !isBrowserWindow() && <TipHost />}
+
+        {!isHudWindow() && customWindowControls && (
+          <WindowControls
+            isFullscreen={Boolean(connection?.isFullscreen)}
+            isMaximized={Boolean(connection?.isMaximized)}
+          />
+        )}
       </ContribWiringContext.Provider>
     </StableNavigateContext>
   )

@@ -22,6 +22,12 @@
   padding-block: var(--portal-page-top) var(--portal-page-end-space);
 }
 
+/* A routine's detail opens with its breadcrumb, which sits inside the page top band: the stage
+   gives that band back so the H1 lands at the same y as the list's (HADESK-387). */
+.routines-stage:has(.routines-detail > .portal-page-header[data-breadcrumb]) {
+  padding-block-start: var(--portal-page-top-breadcrumb);
+}
+
 .routines-detail {
   display: flex;
   min-width: 0;
@@ -59,71 +65,34 @@
   display: flex;
   flex-direction: column;
   gap: 2.1875rem;
-  margin-top: var(--portal-page-header-gap);
 }
 
 .routines-section {
+  min-width: 0;
+}
+
+.routines-surface-card {
   display: flex;
   flex-direction: column;
-  gap: 0.75rem;
-  content-visibility: auto;
-  contain-intrinsic-size: auto 14rem;
-}
-.routines-section-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-inline: 0.25rem;
-}
-
-.routines-section-head h2 {
-  margin: 0;
-  color: var(--portal-nav-ink-active);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-semibold);
-  line-height: 1.4286;
-}
-
-.routines-section-count {
-  color: var(--portal-nav-count-ink);
-  font-size: var(--portal-type-body-size);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.4286;
-}
-
-.routines-surface {
-  display: flex;
-  flex-direction: column;
-  padding: 0.5rem 2rem;
-  border-radius: var(--portal-radius-settings-card);
-  background: var(--portal-settings-card);
 }
 
 .routines-row {
   display: flex;
   width: 100%;
   min-width: 0;
-  min-height: 3.5rem;
+  min-height: 0;
   align-items: center;
   justify-content: space-between;
   gap: 1rem;
-  padding: 0.75rem 0.5rem;
-  margin-inline: -0.5rem;
-  border-radius: var(--portal-radius-control);
+  padding: var(--portal-settings-row-pad) 0;
+  margin-inline: 0;
+  border-radius: 0;
   text-align: start;
   cursor: pointer;
-  transition: background-color var(--portal-motion-fast) var(--portal-ease);
 }
 
 .routines-row + .routines-row {
   border-top: 1px solid var(--portal-stroke-divider);
-  border-start-start-radius: 0;
-  border-start-end-radius: 0;
-}
-
-.routines-row:hover {
-  background-color: var(--portal-nav-fill-hover);
 }
 
 .routines-row:focus-visible {
@@ -202,7 +171,7 @@
   flex-shrink: 0;
   overflow: hidden;
   color: var(--portal-text-quaternary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);
@@ -220,8 +189,8 @@
   gap: 0.5rem;
   margin-bottom: 0.75rem;
   padding: 0.25rem 0.25rem 0.25rem 0.75rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
+  border: 0;
+  border-radius: var(--portal-radius-card);
   background: color-mix(in srgb, var(--portal-status-online) 14%, transparent);
   color: var(--ui-text-primary);
   font-size: var(--portal-type-ui-size);
@@ -297,7 +266,7 @@
   gap: 1.5rem;
   padding: 1rem 1.5rem;
   border: 1px solid var(--portal-stroke-danger);
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-card);
   background: var(--portal-surface-card);
 }
 .routines-banner-text {
@@ -321,7 +290,7 @@
 
 .routines-banner-detail {
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.4;
@@ -353,16 +322,13 @@
   user-select: text;
 }
 
-/* One surface card (1383:21029): 15px radius, 32px inset, prompt on the left, facts on the right. */
+/* One surface card (HADESK-379): inherits shared borderless PageCard bleed & inset. */
 .routines-summary {
   display: grid;
   min-width: 0;
   grid-template-columns: minmax(0, 1fr) minmax(13rem, 16.5rem);
   gap: 1.5rem 3rem;
-  padding: 1.5rem 2rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
+  padding-block: 1.25rem;
 }
 .routines-summary-instruction {
   display: grid;
@@ -389,7 +355,7 @@
 /* An agent's own words are mono 14px (1383:21029). A long one folds at eight lines with Expand. */
 .routines-summary-instruction > p {
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.55;
@@ -415,37 +381,29 @@
 .routines-summary-facts dd {
   margin: 0.125rem 0 0;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.45;
   overflow-wrap: anywhere;
 }
 
-/* ── Run history (1383:21029): 15px card, 32px inset, one divider only under the header ── */
+/* ── Run history (HADESK-379): sits inside shared borderless PageCard, columns flush on text edges ── */
 
-.routines-section-title {
-  margin-bottom: 0.75rem;
-  padding-inline: 0;
-  color: var(--portal-text-secondary);
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-semibold);
-  line-height: 1.4;
+.routines-runs-table-card {
+  overflow-x: auto;
 }
+
 .routines-runs-table {
   width: 100%;
   border-collapse: separate;
   border-spacing: 0;
-  overflow: hidden;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
 }
 .routines-runs-table th {
-  padding: 1rem 1rem 0.75rem;
+  padding: 0.75rem 1rem 0.5rem;
   border-bottom: 1px solid var(--portal-stroke-divider);
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
@@ -456,8 +414,7 @@
 }
 
 .routines-runs-table td {
-  height: 2.75rem;
-  padding: 0.4375rem 1rem;
+  padding: var(--portal-settings-row-pad) 1rem;
   color: var(--ui-text-primary);
   font-size: var(--portal-type-body-size);
   line-height: 1.4;
@@ -465,11 +422,11 @@
 }
 
 .routines-runs-table :is(th, td):first-child {
-  padding-inline-start: 2rem;
+  padding-inline-start: 0;
 }
 
 .routines-runs-table :is(th, td):last-child {
-  padding-inline-end: 2rem;
+  padding-inline-end: 0;
 }
 
 .routines-runs-table thead td {
@@ -523,7 +480,7 @@
 .routines-runs-reason td {
   border-top: 0;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   overflow-wrap: anywhere;
@@ -537,10 +494,7 @@
 }
 
 .routines-runs-empty {
-  padding: 1.25rem 2rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
+  padding-block: var(--portal-settings-row-pad);
 }
 .routines-runs-note {
   padding-top: 0.75rem;
@@ -549,9 +503,6 @@
 
 .routines-runs-skeleton {
   display: grid;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
-  background: var(--portal-surface-card);
 }
 
 .routines-runs-skeleton-row {
@@ -559,7 +510,7 @@
   height: 3rem;
   grid-template-columns: 2fr 1fr 1fr;
   align-items: center;
-  padding-inline: 1rem;
+  padding-inline: 0;
   border-top: 1px solid var(--portal-stroke-divider);
 }
 
@@ -653,7 +604,7 @@
   justify-content: flex-end;
   gap: 0.375rem;
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.4;
@@ -770,7 +721,7 @@
 .routines-tile-hint {
   overflow: hidden;
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.4;
@@ -882,7 +833,7 @@ button.routines-template:focus-visible {
 
 .routines-readback {
   color: var(--ui-text-secondary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.4;
@@ -990,13 +941,9 @@ button.routines-template:focus-visible {
 
 /* ── Compact (breakpoints.ts: max-width 639.98px) ── */
 @media (max-width: 639.98px) {
-  .routines-section-title {
-    padding-inline: 0;
-  }
-
   .routines-summary {
     grid-template-columns: minmax(0, 1fr);
-    padding: 1rem;
+    padding-block: 1rem;
   }
 
   .routines-banner {
@@ -1008,10 +955,16 @@ button.routines-template:focus-visible {
     flex-basis: 100%;
   }
 
-  .routines-runs-table :is(th, td),
-  .routines-runs-table :is(th, td):first-child,
-  .routines-runs-table :is(th, td):last-child {
+  .routines-runs-table :is(th, td) {
     padding-inline: 0.75rem;
+  }
+
+  .routines-runs-table :is(th, td):first-child {
+    padding-inline-start: 0;
+  }
+
+  .routines-runs-table :is(th, td):last-child {
+    padding-inline-end: 0;
   }
   .routines-sheet-scroll {
     padding: 3.5rem 1rem 1.5rem;

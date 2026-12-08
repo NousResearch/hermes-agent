@@ -615,6 +615,27 @@ def _usage_window_reset_context(agent) -> dict[str, float]:
     return {"reset_at": resets_ms / 1000} if isinstance(resets_ms, (int, float)) and resets_ms > 0 else {}
 
 
+def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
+    """The rejected request carried an ENABLED config: the route refuses that reasoning level
+    (#100536: ``reasoning.effort: max`` on a Responses relay). A rejection listing the levels it
+    accepts (llama-server's chat template, #164122) gets the nearest one for this route; otherwise
+    the reasoning fields are omitted (route default), since resending would 400 identically."""
+    from agent.reasoning_effort import chat_endpoint_efforts, clamp_config_to_levels, rejection_listed_efforts
+
+    # Only listed levels the request builder's entry clamp also keeps: one it remaps (a model's
+    # declared or catalog list lacks it) would go out as the rejected level again.
+    entry = chat_endpoint_efforts(agent.model, agent.base_url)
+    levels = tuple(lv for lv in rejection_listed_efforts(str(api_error)) if lv in entry)
+    clamped = clamp_config_to_levels(sent, levels)
+    if clamped is not None and clamped is not sent:
+        agent._reasoning_effort_levels = levels
+        _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
+        return
+    agent._reasoning_effort_rejected = True
+    _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
+    logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
+
+
 def recover_after_classification(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *,
     status_code: Optional[int], error_context: Any, messages: list[dict[str, Any]],
@@ -709,12 +730,7 @@ def recover_after_classification(
         _retry.reasoning_mandatory_retry_visit = route_visit(agent)
         sent = getattr(agent, "_wire_reasoning_config", None)
         if isinstance(sent, dict) and sent.get("enabled") is not False and sent.get("effort") not in (None, "none"):
-            # The rejected request carried an ENABLED config: the route refuses that reasoning
-            # level (#100536: ``reasoning.effort: max`` on a Responses relay). Dropping a disable
-            # would resend the identical request; omit the reasoning fields instead (route default).
-            agent._reasoning_effort_rejected = True
-            _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
-            logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
+            _recover_rejected_effort(agent, api_error, sent)
             return True, recovered_with_pool
         agent._reasoning_disable_rejected = True
         # "Reasoning is mandatory ... cannot be disabled" understands the field and refuses only the
@@ -1301,7 +1317,9 @@ def max_retries_exhausted_result(
     if _keep_partial:
         result["final_response"] = _final_response
         result["partial"] = True
-    _stamp_limit_reset(result, agent, api_error, classified)
+    # A used-up free allowance is several limits at once: the soonest reset is no promise.
+    if _free_tier_kind != "rate_limited":
+        _stamp_limit_reset(result, agent, api_error, classified)
     if _free_tier_kind:
         _stamp_free_tier(result, _free_tier_kind, (
             _welcome_tier_guidance(classified, model=model, in_chat=True, door=False)

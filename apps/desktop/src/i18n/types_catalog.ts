@@ -9,6 +9,7 @@ export interface CatalogTranslations {
   newest: string
   recentlyUpdated: string
   mostUsed: string
+  relevance: string
   updateAvailable: string
   updatesAvailable: (count: number) => string
   alphabetical: string
@@ -29,6 +30,10 @@ export interface CatalogTranslations {
   install: string
   installed: string
   searchSkills: string
+  searchCategories: string
+  noCategoryMatches: (query: string) => string
+  clearSearch: string
+  showAllCategories: (count: number) => string
   searchPlugins: string
   allSources: string
   allCategories: string

@@ -238,8 +238,8 @@ settled call, in that order.
 
 Calls are queued and run in order on one worker thread, never under the
 session's locks, on the agent thread or on the event loop, and always in the
-scope of the profile that owns the session, so on a multi-profile gateway only
-that profile's plugins see them. A slow callback delays later calls of these
+scope of the agent that owns the session, so on a multi-agent gateway only
+that agent's plugins see them. A slow callback delays later calls of these
 two hooks, nothing else.
 
 Use these hooks when you need to answer or track a specific prompt of a

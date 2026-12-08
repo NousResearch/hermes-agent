@@ -305,7 +305,7 @@ from gateway.platforms.helpers import (
     MessageDeduplicator, ThreadParticipationTracker, convert_table_to_bullets, is_discord_channel_obfuscated,
     numbered_clarify_choices, tag_safe_display_name,
 )
-from gateway.platforms.helpers import cancel_task, inline_document_text
+from gateway.platforms.helpers import cancel_task, inline_document_text, skipped_attachment_notice
 from utils import atomic_json_write, env_float
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
@@ -5775,6 +5775,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         media_types = []
         media_text_inlined: list = []
         pending_text_injection: Optional[str] = None
+        notices: list[str] = []
         for att in all_attachments:
             content_type = att.content_type or "unknown"
             if content_type.startswith("image/"):
@@ -5803,6 +5804,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                         "[Discord] Document too large (%s bytes > cap %s), skipping: %s",
                         att.size, max_doc_bytes, att.filename,
                     )
+                    notices.append(skipped_attachment_notice(
+                        "Discord", att.filename or "this attachment", att.size, max_doc_bytes, content_type))
                     continue
                 try:
                     raw_bytes = await self._cache_discord_document(att, ext)
@@ -5840,6 +5843,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             pass
                 except Exception as e:
                     logger.warning("[Discord] Failed to cache document %s: %s", att.filename, e, exc_info=True)
+        if notices:
+            notice_block = "[Discord attachment notice]\n" + "\n".join(f"- {n}" for n in notices)
+            pending_text_injection = (
+                f"{notice_block}\n\n{pending_text_injection}" if pending_text_injection else notice_block)
         return media_urls, media_types, media_text_inlined, pending_text_injection
 
     def _attachment_message_type(self, att: Any) -> MessageType:
@@ -6232,8 +6239,8 @@ def _define_discord_view_classes() -> None:
                 t("platform.discord.approval.by_user", label=t(label_key), user=interaction.user.display_name))
             # A returned follow-up message is posted in the same channel.
             try:
-                from approval import slash_confirm as _slash_confirm_mod
-                result_text = await _slash_confirm_mod.resolve(self.session_key, self.confirm_id, choice)
+                from approval.slash_confirm import resolve as resolve_slash_confirm
+                result_text = await resolve_slash_confirm(self.session_key, self.confirm_id, choice)
                 if result_text:
                     await interaction.followup.send(result_text)
                 logger.info(

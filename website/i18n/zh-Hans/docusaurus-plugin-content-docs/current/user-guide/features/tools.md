@@ -154,6 +154,8 @@ VERCEL_OIDC_TOKEN="$(vc project token)" hermes chat
 
 `container_disk` 保持未设置或使用共享默认值 `51200`；Vercel Sandbox 不支持自定义磁盘大小，设置后将导致诊断/后端创建失败。
 
+Vercel 沙箱的规格由 `container_cpu` 决定（每个 vCPU 2048 MB 内存），因此只有 `container_cpu` 为 `0` 时才使用 `container_memory`。当一个 Hermes 进程服务多个配置档（多配置档网关）时，每个配置档都需要自己的 `VERCEL_TOKEN`、`VERCEL_PROJECT_ID` 和 `VERCEL_TEAM_ID`，且不会使用 `VERCEL_OIDC_TOKEN`。详见 [Vercel Sandbox 后端](../configuration.md#vercel-sandbox-backend)。
+
 ### 容器资源
 
 为所有容器后端配置 CPU、内存、磁盘和持久化：
@@ -203,14 +205,14 @@ PTY 模式（`pty=true`）可启用 Codex 和 Claude Code 等交互式 CLI 工�
 
 ## 已完成后台进程的结果
 
-后台命令完成后，其退出状态和捕获的输出会保留在当前配置档案中。
+后台命令完成后，其退出状态和捕获的输出会保留在当前智能体中。
 无头父进程退出或 Hermes 重启后，请恢复启动该命令的会话（或其上下文压缩后的
 延续会话），再使用原始 `session_id` 调用 `process(action="log")` 读取输出、
 调用 `process(action="poll")` 查看退出状态。即使知道完整进程标识，其他会话
 或未绑定所属会话的请求也不能读取保留的结果。`process(action="list")`
 也会列出当前任务或会话的保留结果。
 
-每个配置档案在 `logs/process-results/` 下最多保留最近 **64 个已完成结果**，
+每个智能体在 `logs/process-results/` 下最多保留最近 **64 个已完成结果**，
 自完成起保存不超过 **7 天**。每份记录最多包含滚动输出末尾的 **200,000 个字符**，
 始终使用终端的敏感信息脱敏规则，即使实时输出的脱敏功能已关闭。
 后续读取或写入结果时会清理过期记录。

@@ -31,6 +31,9 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
     model: result.model ?? null,
     output_tokens: 0,
     preview: stripFtsMarkers(result.snippet ?? '').trim() || null,
+    // The profile that served the hit owns every action the synthesized row offers. Older
+    // gateways omit it; the caller then keeps the requested scope (or the ambient owner).
+    ...(result.profile?.trim() ? { profile: result.profile.trim() } : {}),
     source: result.source ?? null,
     started_at: ts,
     title: result.title?.trim() || null,

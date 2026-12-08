@@ -34,6 +34,7 @@ from persistence.authority.runtime import Delete
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.conversation.sessions import NewSession
 from persistence.workers.executions import WorkerExecutionId, WorkerKind
+from session_rules.turns import STEER_DISPLAY_KIND
 from tests.contracts._reference.authority.admissions import (
     CLAIM_FAILPOINT,
     SETTLE_FAILPOINT,
@@ -773,3 +774,32 @@ def test_admission_state_is_scope_isolated(backend, scope_a, scope_b):
     assert claimed_b is not None
     row_a = store_a.admissions.get(admission_id=record_a.admission_id)
     assert row_a is not None and row_a.status == AdmissionStatus.QUEUED
+
+
+def test_settled_result_compaction_never_anchors_on_mid_turn_steer(backend, scope_a):
+    """Both SQLite and the reference authority keep pre-steer tool work in a settled result."""
+    store_a = backend.open(scope_a)
+    _require(backend)
+    epoch = _seed(backend, scope_a)
+    prompt = "the opening prompt"
+    record = _admit(backend, scope_a, epoch, payload={"text": prompt})
+    claimed = store_a.admissions.claim(epoch=epoch, session_id=SESSION)
+    assert claimed is not None
+    messages = [
+        {"role": "user", "content": "[System: model changed]\n\n" + prompt},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "t", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "out"},
+        {"role": "user", "content": "keep going", "display_kind": STEER_DISPLAY_KIND},
+        {"role": "assistant", "content": "done"},
+    ]
+    store_a.admissions.settle(
+        epoch=epoch, admission_id=record.admission_id, generation=claimed.generation,
+        outcome=AdmissionOutcome.COMPLETED,
+        result={"result": {"final_response": "done", "messages": messages}},
+    )
+    found = store_a.admissions.settled_result(admission_id=record.admission_id)
+    assert found is not None and found.result is not None
+    assert [m["role"] for m in found.result["result"]["messages"]] == [
+        "assistant", "tool", "user", "assistant",
+    ]

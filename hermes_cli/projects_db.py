@@ -453,19 +453,27 @@ def clear_discovered_repos(conn: sqlite3.Connection, *, policy_key: Optional[str
         _clear_repos_locked(conn, True, policy_key)
 
 
+class DiscoveryPolicyChanged(RuntimeError):
+    """The discovery cache was reconciled to another policy while a scan for this one ran."""
+
+
 def record_discovered_repos(
     conn: sqlite3.Connection, repos: Iterable[tuple[str, Optional[str]]], *, replace: bool = False,
-    policy_key: Optional[str] = None,
+    policy_key: Optional[str] = None, only_if_current_policy: bool = False,
 ) -> int:
     """Persist scanned ``(root, label)`` repo roots (normalized; label falls back to basename) and
     return the row count. ``replace`` = authoritative fresh scan: stale rows are deleted first so old
-    eval/worktree noise doesn't live forever."""
+    eval/worktree noise doesn't live forever. ``only_if_current_policy``: the rows come from a scan
+    of ``policy_key``, so raise :class:`DiscoveryPolicyChanged` and write nothing when the cache was
+    reconciled to another policy meanwhile (checked inside the write transaction)."""
     now = _now()
     rows = [
         (norm, label or os.path.basename(norm) or norm, now)
         for norm, label in ((_normalize_path(root), label) for root, label in repos) if norm
     ]
     with write_txn(conn):
+        if only_if_current_policy and get_discovery_policy_key(conn) not in (None, policy_key):
+            raise DiscoveryPolicyChanged(policy_key)
         if replace:
             conn.execute("DELETE FROM discovered_repos")
         if rows:

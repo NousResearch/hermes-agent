@@ -51,11 +51,10 @@ interface TranscriptEdgePagingOptions {
   loadSettledRef: MutableRefObject<boolean>
   restoreFromBottomRef: MutableRefObject<number | null>
   cancelRestoreRef: MutableRefObject<(() => void) | null>
-  jumpRestoreRef: MutableRefObject<(() => void) | null>
   stopScroll: () => void
   showEarlier: () => void
   expandNewerWindow: () => void | Promise<boolean>
-  returnToLatest: () => void
+  requestToLatest: () => void
   /** Called before a newer page is requested: pin the rows the reader has mounted. */
   onNewerRequested: () => void
 }
@@ -93,13 +92,7 @@ interface NewerPagePinOptions {
  * actually mounted: while the pin holds more rows than the budget covers, a
  * page grown from the budget alone would reveal nothing.
  */
-export function useNewerPagePin({
-  budgetCut,
-  groupKeys,
-  groups,
-  mode,
-  sessionKey
-}: NewerPagePinOptions) {
+export function useNewerPagePin({ budgetCut, groupKeys, groups, mode, sessionKey }: NewerPagePinOptions) {
   const [pin, setPin] = useState<{ key: string; released: boolean; sessionKey: string | null | undefined } | null>(null)
   const owned = pin !== null && pin.sessionKey === sessionKey
 
@@ -151,11 +144,10 @@ export function useTranscriptEdgePaging({
   loadSettledRef,
   restoreFromBottomRef,
   cancelRestoreRef,
-  jumpRestoreRef,
   stopScroll,
   showEarlier,
   expandNewerWindow,
-  returnToLatest,
+  requestToLatest,
   onNewerRequested
 }: TranscriptEdgePagingOptions) {
   const newerRequestRef = useRef<object | null>(null)
@@ -212,12 +204,11 @@ export function useTranscriptEdgePaging({
         return false
       }
 
-      returnToLatest()
-      jumpRestoreRef.current?.()
+      requestToLatest()
 
       return true
     },
-    [isHistorical, jumpRestoreRef, newerAvailable, returnToLatest]
+    [isHistorical, newerAvailable, requestToLatest]
   )
 
   // Page the focused transcript explicitly. Browser-default PageUp/PageDown
@@ -315,7 +306,23 @@ export function useTranscriptEdgePaging({
       return
     }
 
-    let previousScrollTop = el.scrollTop
+    // Do not read scrollTop in this effect. The transcript commit is still
+    // dirty, and that read was a full layout (about a second across a switch
+    // pass). The next frame, or the first scroll, records the baseline after
+    // that layout has already happened.
+    let previousScrollTop = 0
+    let seeded = false
+
+    const seedFrom = (top: number) => {
+      previousScrollTop = top
+      seeded = true
+    }
+
+    const seedFrame = window.requestAnimationFrame(() => {
+      if (!seeded) {
+        seedFrom(el.scrollTop)
+      }
+    })
 
     const tryShowEarlier = (wheelDeltaY?: number) => {
       if (el.hasAttribute('data-timeline-jumping')) {
@@ -363,13 +370,22 @@ export function useTranscriptEdgePaging({
     }
 
     const onScroll = () => {
-      if (el.hasAttribute('data-timeline-jumping')) {
-        previousScrollTop = el.scrollTop
+      const nextScrollTop = el.scrollTop
+
+      if (el.hasAttribute('data-timeline-jumping') || !seeded) {
+        seedFrom(nextScrollTop)
+
+        // A scroll before the deferred baseline can still land at either edge.
+        // The paging helpers ignore timeline jumps and unsettled restores.
+        if (nextScrollTop <= TOP_EDGE_PX) {
+          tryShowEarlier()
+        } else if (isHistorical) {
+          tryShowNewer()
+        }
 
         return
       }
 
-      const nextScrollTop = el.scrollTop
       const movedUp = nextScrollTop < previousScrollTop
       const movedDown = nextScrollTop > previousScrollTop
       previousScrollTop = nextScrollTop
@@ -424,6 +440,7 @@ export function useTranscriptEdgePaging({
     el.addEventListener('touchmove', onTouchMove, { passive: true })
 
     return () => {
+      window.cancelAnimationFrame(seedFrame)
       el.removeEventListener('scroll', onScroll)
       el.removeEventListener('wheel', onWheel)
       el.removeEventListener('touchstart', onTouchStart)

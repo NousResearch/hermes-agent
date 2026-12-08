@@ -181,20 +181,31 @@ def listener_auth_required(host: str, trusted_public_hosts: frozenset[str]) -> b
 
 _GATEWAY_WS_PROTOCOL = "hermes-gateway-v1"
 _GATEWAY_WS_TICKET_PROTOCOL_PREFIX = "hermes-gateway-ticket."
+_PLUGIN_WS_PROTOCOL = "hermes-plugin-v1"
+_PLUGIN_WS_TICKET_PROTOCOL_PREFIX = "hermes-plugin-ticket."
+
+
+def _ws_subprotocol_ticket(ws, base_protocol: str, ticket_prefix: str) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous ``Sec-WebSocket-Protocol`` set."""
+    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
+    protocols = [value.strip() for value in raw.split(",") if value.strip()]
+    ticket_protocols = [value for value in protocols if value.startswith(ticket_prefix)]
+    if not ticket_protocols:
+        return "", "none"
+    if base_protocol not in protocols or len(ticket_protocols) != 1:
+        return "", "invalid"
+    ticket = ticket_protocols[0][len(ticket_prefix):]
+    return (ticket, "ok") if ticket else ("", "invalid")
 
 
 def _gateway_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
     """Return ``(ticket, reason)`` from an unambiguous gateway protocol set."""
-    raw = str(ws.headers.get("sec-websocket-protocol", "") or "")
-    protocols = [value.strip() for value in raw.split(",") if value.strip()]
-    ticket_protocols = [
-        value for value in protocols if value.startswith(_GATEWAY_WS_TICKET_PROTOCOL_PREFIX)]
-    if not ticket_protocols:
-        return "", "none"
-    if _GATEWAY_WS_PROTOCOL not in protocols or len(ticket_protocols) != 1:
-        return "", "invalid"
-    ticket = ticket_protocols[0][len(_GATEWAY_WS_TICKET_PROTOCOL_PREFIX):]
-    return (ticket, "ok") if ticket else ("", "invalid")
+    return _ws_subprotocol_ticket(ws, _GATEWAY_WS_PROTOCOL, _GATEWAY_WS_TICKET_PROTOCOL_PREFIX)
+
+
+def _plugin_ws_ticket_from_subprotocol(ws) -> tuple[str, str]:
+    """Return ``(ticket, reason)`` from an unambiguous plugin WebSocket protocol set."""
+    return _ws_subprotocol_ticket(ws, _PLUGIN_WS_PROTOCOL, _PLUGIN_WS_TICKET_PROTOCOL_PREFIX)
 
 
 def ws_client_reason(ws, state) -> Optional[str]:
@@ -238,7 +249,7 @@ def _loopback_origin(origin: str) -> Optional[tuple[str, str, int]]:
         port = parsed.port or {"http": 80, "https": 443}.get(parsed.scheme)
     except ValueError:  # malformed authority, out-of-range / non-numeric port
         return None
-    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES:
+    if parsed.scheme not in {"http", "https"} or parsed.hostname not in _LOOPBACK_HOST_VALUES or parsed.hostname is None or port is None:
         return None
     return parsed.scheme, parsed.hostname, port
 

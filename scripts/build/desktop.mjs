@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, readdirSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { bundleElectronMain, electronOutputs } from '../../apps/desktop/scripts/bundle-electron-main.mjs'
+import { bundleElectronMain, isElectronOutput } from '../../apps/desktop/scripts/bundle-electron-main.mjs'
 import { checkDistBuilt } from '../../apps/desktop/scripts/assert-dist-built.mjs'
 import { classifyNativeBinary } from '../../apps/desktop/scripts/stage-native-deps.mjs'
 import { copyNativeTree } from '../../apps/desktop/scripts/prepared-native-deps.mjs'
@@ -34,7 +34,8 @@ function validateNativeTree(nativeDeps, platform) {
 // leaves the published renderer valid: reuse it when the receipt proves those inputs and the
 // output bytes are unchanged, and rebuild only what carries the stamp. The native trees are
 // recopied from nativeDeps below either way.
-const notReused = new Set([...Object.values(electronOutputs), 'node_modules', 'native'])
+const notReusedDirs = new Set(['node_modules', 'native'])
+const isReusedRendererEntry = name => !notReusedDirs.has(name) && !isElectronOutput(name)
 
 /** Pure desktop compilation. out is the dist directory, not the source app. */
 export async function buildDesktop({ source, out, icons, stamp, nativeDeps, typecheck = false, platform = process.platform }) {
@@ -56,7 +57,7 @@ export async function buildDesktop({ source, out, icons, stamp, nativeDeps, type
   const reuse = !typecheck && rendererCurrent(out, inputs)
   await withProduct(out, async (product, scratch) => {
     if (reuse) {
-      cpSync(out, product, { recursive: true, filter: file => !notReused.has(relative(out, file).split(sep)[0]) })
+      cpSync(out, product, { recursive: true, filter: file => isReusedRendererEntry(relative(out, file).split(sep)[0]) })
     } else await compileRenderer(product, scratch)
     // The receipt must carry the clock this output BAKED, not whatever the live
     // stamp says by now: electron-builder copies that live file into the bundle

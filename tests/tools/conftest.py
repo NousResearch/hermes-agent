@@ -92,7 +92,7 @@ def _materialize_mcp_sdk_symbols():
     can never clobber a patched flag mid-test (it no-ops once attempted).
     """
     try:
-        from tools.mcp import client as mcp_tool
+        from tools.mcp import connection as mcp_tool
         mcp_tool._ensure_mcp_sdk()
     except Exception:
         pass

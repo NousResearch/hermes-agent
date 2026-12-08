@@ -1,0 +1,71 @@
+name: Plugin catalog trusted tier
+
+# Merge gate: a PR that adds a plugin-catalog entry at `tier: official` or `tier: verified`, or
+# moves an entry onto one of those tiers, or newly sets `default: true` (installed in every home),
+# or adds/changes `reviewed_scan_findings` (or moves the pin of an entry carrying it),
+# needs an approval from teknium1 or unsupportedpastels.
+# scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
+# "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
+# it is posted on EVERY PR (success at once when no entry changes tier).
+#
+# It runs only on workflow_run, which always executes this file and the script from the default
+# branch, never from the PR, and the script reads the PR only through the API: a PR cannot rewrite
+# the gate that judges it. plugin-catalog-review-relay.yml (no logic, no permissions) completes on
+# every PR push and every review and so wakes it. pull_request_target would also run from the
+# default branch, but it ends in startup_failure in this organisation before any job starts.
+#
+# Pushes after an approval dismiss it (dismiss_stale_reviews_on_push), so a new head needs a
+# fresh approval.
+
+on:
+  workflow_run:
+    workflows: [Plugin catalog review relay]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: read
+  statuses: write
+
+# The newest run for a head reads the newest reviews; an older one must not post after it.
+concurrency:
+  group: catalog-trusted-tier-${{ github.event.workflow_run.head_sha }}
+  cancel-in-progress: true
+
+jobs:
+  decide:
+    name: Decide trusted-tier approval
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      # The default branch, never the PR head: only the gate's own script is needed.
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/retry
+            scripts/ci/catalog_trusted_tier_approval.py
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      - name: Install ruamel.yaml
+        uses: ./.github/actions/retry
+        with:
+          command: pip install ruamel.yaml==0.18.17
+
+      - name: Post the verdict for the relayed head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # PR-controlled strings (the relay sets its own title): passed as env, never spliced
+          # into the script, and only a lookup hint there.
+          RELAY_TITLE: ${{ github.event.workflow_run.display_title }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE: ${{ github.event.repository.default_branch }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: >-
+          python3 -I scripts/ci/catalog_trusted_tier_approval.py
+          --sha "$HEAD_SHA" --base "$BASE" --relay-title "$RELAY_TITLE"

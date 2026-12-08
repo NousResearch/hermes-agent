@@ -126,3 +126,23 @@ test('fails closed for malformed config and traversal-like skin names', () => {
     fs.rmSync(home, { recursive: true, force: true })
   }
 })
+
+test('handles alias-heavy YAML without expanding exponentially', () => {
+  const home = makeHome()
+
+  try {
+    const aliasHeavy = [
+      'a: &a ["x","x","x","x","x","x","x","x"]',
+      'b: &b [*a,*a,*a,*a,*a,*a,*a,*a]',
+      'c: &c [*b,*b,*b,*b,*b,*b,*b,*b]',
+      'd: &d [*c,*c,*c,*c,*c,*c,*c,*c]',
+      'display:',
+      '  skin: mono'
+    ].join('\n')
+
+    fs.writeFileSync(path.join(home, 'config.yaml'), aliasHeavy)
+    assert.deepEqual(readLocalDisplaySkin(home, null), { name: 'mono' })
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true })
+  }
+})

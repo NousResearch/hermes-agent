@@ -1250,8 +1250,14 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
     expect(within(toolsRow).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
     expect(within(toolsRow).getByRole('button', { name: 'Show more' })).toBeTruthy()
-    // Plugins has no sort options of its own: the control stays out of its row.
-    expect(within(toolsRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
+    // Plugins sorts too, beside Filters; the `···` menu is the row's last control, after the scope.
+    const sort = within(toolsRow).getByRole('button', { name: 'Sort by' })
+    expect(within(toolsRow).getByRole('button', { name: 'Filters' }).parentElement?.nextElementSibling?.contains(sort)).toBe(
+      true
+    )
+    const trailing = toolsRow.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary-trailing"]')!
+    expect(trailing.contains(within(toolsRow).getByRole('button', { name: 'Show more' }))).toBe(true)
+    expect(toolsRow.querySelector('.portal-page-sticky-controls-secondary')?.lastElementChild).toBe(trailing)
   })
 
   it('changes only the tools row when the tab changes, leaving the tab row alone', async () => {

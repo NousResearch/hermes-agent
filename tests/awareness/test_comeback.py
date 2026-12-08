@@ -87,3 +87,28 @@ def test_status_counts_what_the_come_back_summaries_cost(waiting, monkeypatch):
     queue.record_event("comeback_cost", items=1, cost_usd=0.002)
     report = status_report()
     assert report.comeback_cost_usd == 0.002 and report.total_cost_usd >= 0.002
+
+
+@pytest.mark.parametrize("platform, source, chat_type", [
+    ("a2a", None, None),             # a remote peer agent
+    ("cli", "kanban", None),         # a Kanban worker: its transport looks like the CLI, its source does not
+    ("api_server", None, None),      # the OpenAI-compatible API
+    ("webhook", None, None),
+    ("cron", None, None),
+    ("telegram", None, "group"),     # a group chat: everyone in it would read the summary
+])
+def test_only_the_users_own_conversations_get_the_note(waiting, monkeypatch, platform, source, chat_type):
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    if source:
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", source)
+    assert away_note(_person(platform=platform, _chat_type=chat_type), now=hermes_now()) == ""
+    monkeypatch.delenv("HERMES_SESSION_SOURCE", raising=False)
+    assert "While you were away" in away_note(_person(), now=hermes_now())  # not used up by them
+
+
+@pytest.mark.parametrize("platform, source", [("cli", None), ("tui", None), ("cli", "desktop"), ("telegram", None)])
+def test_the_users_own_surfaces_and_direct_messages_get_it(waiting, monkeypatch, platform, source):
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    if source:
+        monkeypatch.setenv("HERMES_SESSION_SOURCE", source)
+    assert "While you were away" in away_note(_person(platform=platform, _chat_type="dm"), now=hermes_now())

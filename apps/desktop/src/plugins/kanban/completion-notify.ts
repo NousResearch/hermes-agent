@@ -25,6 +25,14 @@
  * mixes cursors; returning reuses prior cursor (never reset to current MAX).
  * Fail-closed: while a board's baseline is unknown, no event can be
  * classified so none is notified. Empty slug ('') suppressed.
+ *
+ * Kind filter: `dashboard.kanban.desktop_notify_kinds` (GET /config) narrows
+ * which terminal kinds notify — e.g. a board whose completions an
+ * orchestrator agent reports keeps blocks but drops `completed`.
+ * `dashboard.kanban.boards.<slug>.desktop_notify_kinds` wins for that board,
+ * so an agent-run project board can be silent while a personal one keeps its
+ * toasts. Unset, an older backend or a failed read keep every kind. A
+ * filtered event still advances the cursor.
  */
 
 import { host, type PluginOs, type PluginRestOptions, type PluginTranslate } from '@hermes/plugin-sdk'
@@ -61,6 +69,17 @@ let rest: Rest | null = null
 let translate: PluginTranslate | null = null
 let osDoor: PluginOs | null = null
 
+/** `dashboard.kanban.desktop_notify_kinds` from GET /config: the kinds that
+ *  may notify. `null` = unset, an older backend, or a failed read — every
+ *  terminal kind notifies (today's behaviour). Read once per bind; a failed
+ *  read is retried on the next frame. */
+let allowedKinds: KindSet = null
+let allowedKindsByBoard: ReadonlyMap<string, KindSet> | null = null
+let allowedKindsLoaded = false
+
+/** A configured list of kinds, or `null` when the field is not a list. */
+type KindSet = ReadonlySet<string> | null
+
 /** Resolve a dot-path against the plugin's own English bundle — the same
  *  last-rung fallback the plugin i18n registry applies, usable before (or
  *  without) a bound translator. */
@@ -89,6 +108,56 @@ export function bindCompletionNotify(r: Rest, pluginTranslate?: PluginTranslate,
   rest = r
   translate = pluginTranslate ?? null
   osDoor = os ?? null
+  allowedKinds = null
+  allowedKindsByBoard = null
+  allowedKindsLoaded = false
+}
+
+function kindSet(value: unknown): KindSet {
+  return Array.isArray(value) ? new Set(value.filter((k): k is string => typeof k === 'string')) : null
+}
+
+async function ensureAllowedKinds(): Promise<void> {
+  if (allowedKindsLoaded) {
+    return
+  }
+
+  try {
+    const config = await rest!<{
+      desktop_notify_kinds?: unknown
+      desktop_notify_kinds_by_board?: unknown
+    }>('/config')
+
+    allowedKinds = kindSet(config?.desktop_notify_kinds)
+    allowedKindsByBoard = new Map()
+    const byBoard = config?.desktop_notify_kinds_by_board
+
+    if (byBoard && typeof byBoard === 'object' && !Array.isArray(byBoard)) {
+      for (const [slug, value] of Object.entries(byBoard as Record<string, unknown>)) {
+        const set = kindSet(value)
+
+        // An empty list is a real choice — silence for this board — so only a
+        // non-list value leaves the board on the dashboard-wide preference.
+        if (set !== null) {
+          (allowedKindsByBoard as Map<string, KindSet>).set(slug, set)
+        }
+      }
+    }
+
+    allowedKindsLoaded = true
+  } catch {
+    // Keep the feature: an unreadable preference notifies every terminal kind.
+    allowedKinds = null
+    allowedKindsByBoard = null
+  }
+}
+
+/** The kinds that may notify on `slug`: the board's own list wins over the
+ *  dashboard-wide one. `null` = no filter. */
+function notifyKindsFor(slug: string): KindSet {
+  const board = allowedKindsByBoard?.get(slug)
+
+  return board !== undefined ? board : allowedKinds
 }
 
 async function ensureBaseline(slug: string): Promise<void> {
@@ -190,6 +259,8 @@ export async function onKanbanEventsFrame(slug: string, events?: CompletionEvent
   }
 
   await ensureBaseline(slug)
+  await ensureAllowedKinds()
+  const allowed = notifyKindsFor(slug)
   const seen = seenEventIdByBoard.get(slug)
 
   if (seen === undefined) {
@@ -208,7 +279,8 @@ export async function onKanbanEventsFrame(slug: string, events?: CompletionEvent
     seenEventIdByBoard.set(slug, cursor)
     const spec = TERMINAL_NOTIFY.get(ev.kind ?? '')
 
-    if (spec) {
+    // A filtered kind still advanced the cursor above, so it never fires later.
+    if (spec && (allowed === null || allowed.has(ev.kind!))) {
       try {
         notifyOne(ev.kind!, spec, ev)
         fired = true

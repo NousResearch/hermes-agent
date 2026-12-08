@@ -890,7 +890,7 @@ All routes are mounted under `/api/plugins/kanban/` and protected by the dashboa
 | `POST` | `/links` | Add a dependency (`parent_id` → `child_id`) |
 | `DELETE` | `/links?parent_id=…&child_id=…` | Remove a dependency |
 | `POST` | `/dispatch?max=…&dry_run=…` | Nudge the dispatcher — skip the 60 s wait |
-| `GET` | `/config` | Read `dashboard.kanban` preferences from `config.yaml` — `default_tenant`, `lane_by_profile`, `include_archived_by_default`, `render_markdown` |
+| `GET` | `/config` | Read `dashboard.kanban` preferences from `config.yaml` — `default_tenant`, `lane_by_profile`, `include_archived_by_default`, `render_markdown`, `desktop_notify_kinds` (and its per-board overrides) |
 | `WS` | `/events?since=<event_id>` | Live stream of `task_events` rows. Without `since` the stream starts at the board's current tail (the `/board` snapshot already holds the past); pass `since=<latest_event_id>` to catch up from there, or `since=0` to replay history |
 
 Every handler is a thin wrapper — the plugin is ~700 lines of Python (router + WebSocket tail + bulk batcher + config reader) and adds no new business logic. A tiny `_conn()` helper opens `kanban.db` through `connect()`, which initializes it on the first read or write in each process and skips the schema pass and integrity probe after that, so a fresh install works whether the user opened the dashboard first, hit the REST API directly, or ran `hermes kanban init`.
@@ -906,9 +906,17 @@ dashboard:
     lane_by_profile: true             # default for the "lanes by profile" toggle
     include_archived_by_default: false
     render_markdown: true             # set false for plain <pre> rendering
+    desktop_notify_kinds:             # which terminal events raise a Desktop toast
+      [blocked, block_loop_detected, gave_up, crashed, timed_out]
+    boards:                           # per-board overrides of the list above
+      agent-run:
+        desktop_notify_kinds: []      # a board whose completions its orchestrator reports
 ```
 
-Each key is optional and falls back to the shown default.
+Each key is optional and falls back to the shown default. For `desktop_notify_kinds`, unset
+means every terminal kind (`completed`, `blocked`, `block_loop_detected`, `gave_up`, `crashed`,
+`timed_out`) notifies as before; an **empty list** silences the Desktop Kanban notifications
+entirely, and a board's own list replaces the dashboard-wide one for that slug only.
 
 ### Security model
 
@@ -1284,6 +1292,13 @@ Workers receive `$HERMES_TENANT` and namespace their memory writes by prefix. Th
 ## Desktop notifications
 
 The Desktop app's Kanban plugin surfaces the same terminal events natively — no gateway platform required. While the Kanban board's live event socket is connected, each `completed`, `blocked`, `gave_up`, `crashed`, `timed_out`, or routed-to-triage (`block_loop_detected`) event raises an in-app toast with the worker's handoff (summary, block reason, or error) and an "Open Kanban" action. When you're away from the Hermes window, the same event also fires a native OS notification (gated by **Settings ▸ Notifications ▸ Plugin notifications**), so a task hitting a blocker while you're in another app still reaches you.
+
+On a board where an orchestrator agent already reports each worker's outcome in its own words,
+the toast for every `completed` is noise while the blockers are the part you need:
+`dashboard.kanban.desktop_notify_kinds` narrows the set (unset keeps every kind, `[]` silences
+them), and `dashboard.kanban.boards.<slug>.desktop_notify_kinds` overrides it for one board. The
+filter is read once per connection from `GET /config`; an older backend without the key, or a
+failed read, keeps every kind — Desktop and the backend update on separate clocks.
 
 Coverage window: desktop notifications ride the live event stream, so they fire only while the app is running with the Kanban plugin enabled. Events that land while the app is closed are not replayed as notifications on next launch — use a gateway subscription (below) for delivery that must survive the app being closed.
 

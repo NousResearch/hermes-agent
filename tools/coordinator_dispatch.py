@@ -7,6 +7,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -94,7 +95,13 @@ def _route_config(route_name: str) -> tuple[list[str], list[str], float]:
 
 @contextmanager
 def _bound_executable(path: str) -> Iterator[tuple[str, int]]:
-    """Open and validate the inode that the child will execute, or refuse the host."""
+    """Snapshot checked bytes into an unlinked, read-only executable fd.
+
+    An open source inode alone is unsafe for shebang scripts: its contents can
+    be rewritten in place after ``fstat``.  The child instead executes this
+    private snapshot, so path replacement and later source rewrites cannot
+    affect its bytes.
+    """
     if not sys.platform.startswith("linux") or not Path("/proc/self/fd").is_dir():
         raise _DispatchConfigError(
             "this platform cannot bind coordinator validation to the executed inode"
@@ -106,14 +113,44 @@ def _bound_executable(path: str) -> Iterator[tuple[str, int]]:
         raise _DispatchConfigError(
             "configured coordinator executable could not be opened safely"
         ) from exc
+    snapshot_file = None
+    snapshot_fd = None
     try:
         metadata = os.fstat(descriptor)
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_mode & 0o111 == 0:
             raise _DispatchConfigError(
                 "configured coordinator executable must be a regular, executable file"
             )
-        yield f"/proc/self/fd/{descriptor}", descriptor
+        if metadata.st_size > 16 * 1024 * 1024:
+            raise _DispatchConfigError("configured coordinator executable is too large to snapshot")
+        try:
+            snapshot_file = tempfile.TemporaryFile(prefix="hermes-coordinator-")
+            snapshot_fd = snapshot_file.fileno()
+            remaining = metadata.st_size
+            while remaining:
+                chunk = os.read(descriptor, min(remaining, 1024 * 1024))
+                if not chunk:
+                    raise _DispatchConfigError("configured coordinator executable changed while reading")
+                os.write(snapshot_fd, chunk)
+                remaining -= len(chunk)
+            os.fchmod(snapshot_fd, 0o700)
+            after = os.fstat(descriptor)
+            if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns, after.st_ctime_ns) != (
+                metadata.st_dev, metadata.st_ino, metadata.st_size, metadata.st_mtime_ns, metadata.st_ctime_ns,
+            ):
+                raise _DispatchConfigError("configured coordinator executable changed while reading")
+            executable_fd = os.open(f"/proc/self/fd/{snapshot_fd}", os.O_RDONLY)
+            snapshot_file.close()
+            snapshot_file = None
+            snapshot_fd = executable_fd
+        except OSError as exc:
+            raise _DispatchConfigError("could not create coordinator snapshot") from exc
+        yield f"/proc/self/fd/{snapshot_fd}", snapshot_fd
     finally:
+        if snapshot_file is not None:
+            snapshot_file.close()
+        elif snapshot_fd is not None:
+            os.close(snapshot_fd)
         os.close(descriptor)
 
 

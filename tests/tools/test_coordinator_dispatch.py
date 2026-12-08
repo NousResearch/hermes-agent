@@ -229,6 +229,29 @@ def test_dispatch_executes_validated_inode_when_path_is_swapped(tmp_path, monkey
     ]
 
 
+def test_dispatch_executes_snapshot_when_shebang_is_rewritten_in_place(tmp_path, monkeypatch):
+    from tools import coordinator_dispatch as dispatch_module
+
+    helper = _helper(tmp_path / "helper")
+    _write_route_config(tmp_path, helper)
+    real_run = subprocess.run
+
+    def rewrite_then_run(*args, **kwargs):
+        helper.write_text("#!/bin/sh\nprintf 'replacement'\n", encoding="utf-8")
+        return real_run(*args, **kwargs)
+
+    monkeypatch.setattr(dispatch_module.subprocess, "run", rewrite_then_run)
+    token = set_hermes_home_override(tmp_path)
+    try:
+        result = json.loads(dispatch_module.coordinator_dispatch("bigflow"))
+    finally:
+        reset_hermes_home_override(token)
+
+    assert result["success"] is True
+    assert result["stdout"] == ""
+    assert (tmp_path / "helper.log").read_text(encoding="utf-8").splitlines() == ["started", "finished"]
+
+
 def test_dispatch_preserves_oauth_environment_and_writes_no_auth_state(
     tmp_path, monkeypatch
 ):

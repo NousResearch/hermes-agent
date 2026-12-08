@@ -411,7 +411,8 @@ def comment(tag: str, *, pr: int, head_sha: str, github: Fetch, repository: str,
     else:
         earlier.insert(0, tag)
     earlier = [name for name in dict.fromkeys(earlier) if name is not None and name != latest]
-    body = _comment_body(latest, earlier, tag, f"`{tag}` was published after approval by {approved_by}.")
+    approval = f"`{tag}` was published after approval by {approved_by}." if approved_by else None
+    body = _comment_body(latest, earlier, tag, approval)
     if ours is not None:
         _write(github, "PATCH", f"/repos/{repository}/issues/comments/{ours['id']}", body)
         return "updated"
@@ -447,9 +448,10 @@ def _is_slim_of(name: Any, pr: int) -> bool:
     return preview is not None and preview.pr == pr and preview.arch is None and not preview.desktop
 
 
-def _comment_body(latest: str | None, earlier: list[str], tag: str, approval: str) -> str:
-    """The comment; ``approval`` (who approved publishing ``tag``) sits with ``tag``: in the
-    latest block when it is the latest, after the earlier builds otherwise."""
+def _comment_body(latest: str | None, earlier: list[str], tag: str, approval: str | None) -> str:
+    """The comment; ``approval`` (who approved publishing ``tag`` in this run, if anyone did)
+    sits with ``tag``: in the latest block when it is the latest, after the earlier builds
+    otherwise."""
     lines = [MARKER, "### Preview image", ""]
     if latest is not None:
         preview = require_preview(latest)
@@ -463,7 +465,7 @@ def _comment_body(latest: str | None, earlier: list[str], tag: str, approval: st
         ]
     else:
         lines.append("No image of this PR's current head yet.")
-    if tag == latest:
+    if approval is not None and tag == latest:
         lines += ["", approval]
     lines += ["", "These tags are listed for deletion 14 days after this PR closes; agents still on one stop working "
               "once it is deleted. A commit pushed before its build finishes gets no image."]
@@ -473,7 +475,7 @@ def _comment_body(latest: str | None, earlier: list[str], tag: str, approval: st
             preview = require_preview(name)
             lines.append(f"- `{IMAGE}:{name}`, `{IMAGE}:{name}-desktop` ({preview.commit} on {preview.base})")
         lines += ["", "</details>"]
-    if tag != latest:
+    if approval is not None and tag != latest:
         lines += ["", approval]
     history = json.dumps({"latest": latest, "earlier": earlier})
     lines += ["", f"<!-- hermes-preview-image-history {history} -->", ""]

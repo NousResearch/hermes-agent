@@ -136,6 +136,25 @@ async def test_a_v1_run_is_watched_from_its_commit(api, owner):
 
 
 @pytest.mark.asyncio
+async def test_a_watched_request_cancelled_while_queued_drops_its_mark(api, owner):
+    """A queued admission cancelled before it runs (a /v1/runs Stop, prompt.cancel) never reaches the execution
+    end that forgets the mark, and its observer may be gone or never attached: the cancel settles it."""
+    from gateway import session_api_turn as S
+    from gateway.platforms import api_server_authority_runs, api_server_runs
+
+    launch = SimpleNamespace(request_profile=None, user_message="hi", conversation_history=[], turn_author=None,
+                             walked_from=None, agent_kwargs={}, admission=None)
+    api._run_owners["run_1"] = "0" * 64
+    owner._schedule = lambda ref: None  # no drain: the row stays queued until the Stop
+    assert await api_server_runs._admit_run_to_authority(api, launch, "run_1", False, False, None, None,
+                                                         lambda *a, **k: None) is None
+    admission_id = launch.admission[2]["admission_id"]
+    assert admission_id in S._watched_admissions
+    await api_server_authority_runs.stop_run(api, "run_1")
+    assert admission_id not in S._watched_admissions
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("watched", [False, True, "disconnected"])
 @pytest.mark.parametrize("successor", [False, True])
 async def test_a_background_child_keeps_its_parents_answer(api, owner, gate, watched, successor):

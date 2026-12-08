@@ -509,6 +509,8 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     cron_thread = None if runner_sessions_only(runner) else _start_cron_ticker(
         runner, cron_provider, cron_stop, cron_profile_homes)
     if cron_thread is not None and cron_provider is not configured:
+        logger.warning("cron.provider '%s' does not support multiplex_profiles; using built-in ticker",
+                       configured.name)
         # The ticker runs these jobs now; cancel their external triggers (network calls, so off the loop).
         threading.Thread(target=disarm_external_schedules, args=(configured, cron_profile_homes),
                          daemon=True, name="cron-disarm-external").start()

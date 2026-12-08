@@ -220,7 +220,14 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         # Legacy single shape.
         if not str(args.get("name") or "").strip():
             return [], "tool_call requires 'calls' (an array of {name, arguments})"
-        raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
+        entry: dict[str, Any] = {"name": args.get("name"), "arguments": args.get("arguments")}
+        # Keep any other top-level keys on the synthetic entry so the
+        # per-entry check below can refuse them instead of dropping them
+        # silently (#165836).
+        for key, value in args.items():
+            if key not in ("name", "arguments"):
+                entry[key] = value
+        raw_calls = [entry]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
         # mirror the per-entry `arguments` handling below (#114484). strict=False at
@@ -257,6 +264,22 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
                 return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
+        stray = sorted(set(raw) - {"name", "arguments"})
+        if stray:
+            # #165836: parameters written next to 'name' instead of inside
+            # 'arguments' were silently discarded and the call ran with {} —
+            # for tools with all-optional parameters that is a successful
+            # no-arg call unrelated to what the model asked for. Refuse with
+            # the corrected shape instead of running it; existing arguments
+            # win on a key clash, since they are the explicit ones.
+            corrected = {key: raw[key] for key in stray}
+            corrected.update(raw_args)
+            retry = json.dumps(
+                {"name": name, "arguments": corrected}, ensure_ascii=False
+            )
+            return [], (
+                f"tool_call calls[{position}] has keys {stray} outside 'arguments'; "
+                f'put the tool\'s parameters inside "arguments": {retry}')
         entries.append({"name": name, "arguments": raw_args})
     return entries, None
 

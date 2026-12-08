@@ -139,11 +139,9 @@ describe('WindowControls', () => {
 
     expect(icons).toHaveLength(3)
 
-    // A numeric size renders `font-size: 12px`; rem keeps the glyph in step with the rem-sized
-    // 2.875rem buttons when the root font size (not just page zoom) changes.
-    for (const icon of icons) {
-      expect(icon.style.fontSize).toBe('0.75rem')
-    }
+    // rem keeps every glyph in step with the 2.875rem buttons when the root font size changes;
+    // the closed maximize/restore square steps down optically to 0.625rem to match − and ×.
+    expect(Array.from(icons, icon => icon.style.fontSize)).toEqual(['0.75rem', '0.625rem', '0.75rem'])
   })
 
   it('stays clickable over an open modal Sheet without dismissing it', () => {

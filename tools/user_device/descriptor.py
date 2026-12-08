@@ -10,10 +10,9 @@ import contextlib
 import contextvars
 import hashlib
 import json
-import platform
-import sys
 from typing import Any, Iterator, Mapping, Optional
 
+from hermes_platform.host.summary import os_label
 from terminal_backends.config import _tenv
 
 # Tools whose schema gains ``device`` and whose ``device="user"`` call runs on the user's computer.
@@ -60,10 +59,7 @@ def agent_host_summary() -> str:
     backend = (_tenv("TERMINAL_ENV", "local") or "local").strip().lower()
     if backend != "local":
         return f"the {backend} terminal backend"
-    names = {"darwin": "macOS", "win32": "Windows"}
-    system = names.get(sys.platform, platform.system() or sys.platform)
-    release = platform.mac_ver()[0] if sys.platform == "darwin" else platform.release()
-    return f"{system} {release}".strip()
+    return os_label()
 
 
 def current_build_device() -> Optional[Mapping[str, Any]]:

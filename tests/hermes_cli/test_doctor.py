@@ -403,6 +403,28 @@ def test_doctor_does_not_count_a_home_outside_the_profile_tree_as_the_default_pr
     assert "Vercel auth refused" not in out
 
 
+def test_doctor_reads_the_default_home_under_any_spelling_the_same_way(monkeypatch):
+    """A context-bound path to the default home that differs only by case (case-insensitive volume) is the
+    default profile in all three places the verdict compares homes: the live record, the roster fallback and
+    the credential resolver, which must be handed the default root, not the variant."""
+    import hermes_cli.vercel_auth as va
+    root = hermes_constants.get_default_hermes_root()
+    root.mkdir(parents=True, exist_ok=True)
+    variant = root.parent / root.name.swapcase()
+    if variant == root or not variant.exists():
+        pytest.skip("case-sensitive filesystem: a case variant is a different directory")
+    seen = []
+    monkeypatch.setattr(va, "get_hermes_home", lambda: variant)
+    monkeypatch.setattr(va, "multiplexed_gateway_credentials", lambda home: seen.append(home) or {})
+    monkeypatch.setattr(va, "default_gateway_multiplexes", lambda *a, **kw: True)
+    monkeypatch.setattr(va, "profiles_to_serve", lambda multiplex: [("default", root)])
+    for recorded in (["default"], None):
+        monkeypatch.setattr(va, "recorded_served_profiles", lambda *a, _r=recorded, **kw: _r)
+        seen.clear()
+        assert va._gateway_missing_token_vars() == ()
+        assert seen == [root]
+
+
 def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
     """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
     profile is written."""

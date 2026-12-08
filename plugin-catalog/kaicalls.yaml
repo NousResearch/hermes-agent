@@ -17,7 +17,7 @@ description: |
 
   Agent Plugins v1 package (plugin.json + mcp.json + skills/kaicalls + skills/callmcp), configuration only.
 
-  Disclosures
+  Disclosure —
   - Hosted-only connectors with no local code: every tool call, with its arguments, goes to www.kaicalls.com or callmcp.ai (Streamable HTTP, API key auth). Both are run by KaiCalls.
   - Call audio, transcripts, voicemails, texts, meeting notes, caller details and phone numbers are handled by KaiCalls; the business line needs a paid KaiCalls plan, and callmcp use after the free first call counts toward one.
   - The package marks both servers untrusted, so Hermes asks before every call, text, meeting or change.
@@ -26,7 +26,7 @@ description: |
 maintainer: KaiCalls
 tier: community
 category: tools
-docs_url: https://github.com/KaiCalls/kaicalls-mcp/tree/main/integrations/hermes
+docs_url: https://github.com/KaiCalls/kaicalls-mcp/tree/c0fa1b90f0839f5497f4a8eef70dde3e988ec18d/integrations/hermes
 requires_hermes: ">=0.21.6"
 readme: true
 platforms: []

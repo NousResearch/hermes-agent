@@ -1349,14 +1349,14 @@ export function ContribWiring({ children }: { children: ReactNode }) {
               tools={rightTitlebarTools}
             />
           )}
+          {children}
+          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
           {!isHudWindow() && customWindowControls && (
             <WindowControls
               isFullscreen={Boolean(connection?.isFullscreen)}
               isMaximized={Boolean(connection?.isMaximized)}
             />
           )}
-          {children}
-          {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
         </div>
 
         {/* The full real overlay set (mirrors DesktopController's `overlays`). */}

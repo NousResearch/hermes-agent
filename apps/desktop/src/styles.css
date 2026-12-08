@@ -1454,6 +1454,16 @@
   -webkit-app-region: no-drag;
 }
 
+/* The self-drawn caption cluster (- □ ×) is a real interactive surface, never chrome. On
+   Windows/Linux the OS hit-tests window-drag regions BEFORE the page, so every layer of the
+   cluster is its own no-drag rect: a surrounding band's `drag` can then never swallow a hover
+   or press. `data-window-controls` is `position: fixed` at --z-window-controls and mounts after
+   the wired shell (wiring.tsx), so its rect is also painted last. */
+[data-window-controls],
+[data-window-controls] button {
+  -webkit-app-region: no-drag;
+}
+
 /* A modal layer (a context menu, a dropdown, a dialog) owns the pointer until
    it closes; Radix's scroll lock marks the body for exactly that span. The OS
    hit-tests window-drag regions before the page sees the click, so a press on

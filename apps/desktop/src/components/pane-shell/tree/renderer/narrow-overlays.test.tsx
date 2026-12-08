@@ -4,6 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished,
 import { PANE_TOGGLE_REVEAL_EVENT } from '@/components/pane-shell'
 import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { registry } from '@/contrib/registry'
+import type { HermesConnection } from '@/global'
 import { $paneStates, setPaneWidthOverride } from '@/store/panes'
 import { $connection } from '@/store/session'
 import { _resetUserSessionOpenForTests, noteUserSessionOpen } from '@/store/session-open-intent'
@@ -461,5 +462,50 @@ describe('narrow overlay and an explicit session open', () => {
     })
 
     expect(queryByTestId('sessions-body')).toBeTruthy()
+  })
+})
+
+// A revealed sheet spans the full viewport height, including the top-right corner the Windows/
+// Linux renderer-drawn - □ × cluster occupies. That cluster is a live DOM target: a drag spacer
+// here would make the OS swallow its hover/press before the page ever sees it.
+describe('narrow overlay window-controls drag spacer', () => {
+  const VIEWPORT = { bottom: 768, height: 768, left: 0, right: 1024, top: 0, width: 1024, x: 0, y: 0 } as DOMRect
+
+  function revealWithSpacer() {
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(() => VIEWPORT)
+    render(<NarrowOverlays />)
+    revealPane('sessions')
+
+    return globalThis.document.querySelector<HTMLElement>('[data-narrow-overlay="sessions"]')!
+  }
+
+  it('keeps the renderer-drawn cluster free of a drag spacer', () => {
+    asNativeDesktop()
+    $connection.set({
+      customWindowControls: true,
+      isFullscreen: false,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144,
+      windowButtonPosition: null
+    } as unknown as HermesConnection)
+
+    const overlay = revealWithSpacer()
+
+    expect(overlay.querySelector('[data-window-controls-drag]')).toBeNull()
+  })
+
+  it('keeps the drag spacer under native macOS traffic lights', () => {
+    asNativeDesktop()
+    $connection.set({
+      customWindowControls: false,
+      isFullscreen: false,
+      nativeChrome: null,
+      nativeOverlayWidth: 0,
+      windowButtonPosition: { x: 11, y: 23 }
+    } as unknown as HermesConnection)
+
+    const overlay = revealWithSpacer()
+
+    expect(overlay.querySelector('[data-window-controls-drag]')).not.toBeNull()
   })
 })

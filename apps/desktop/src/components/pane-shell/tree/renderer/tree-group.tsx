@@ -49,7 +49,7 @@ import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-st
 import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
-import { useWindowControlsOverlap } from '../../geometry'
+import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
 import {
   hiddenPaneProps,
@@ -899,10 +899,10 @@ export function TreeGroup({
       ref={ref}
       style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
-      {wcOverlap && (
+      {windowControlsDragOverlap(wcOverlap) && (
         <div
           aria-hidden="true"
-          className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
+          className="pointer-events-none absolute z-10 [-webkit-app-region:drag]" data-window-controls-drag=""
           style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
         />
       )}

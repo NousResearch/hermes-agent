@@ -113,6 +113,7 @@ from gateway.config import Platform, PlatformConfig
 from gateway.display_config import resolve_display_setting
 from gateway.platforms import (
     api_server_room_dispatch as _room_dispatch, api_server_room_grants as _room_grants, api_server_runs as _api_runs)
+from gateway.platforms import api_server_drain as _api_drain
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
 from gateway.platforms.api_server_bot_chat import reset_local_title_owner
@@ -1744,7 +1745,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             with self._session_db_cache_lock:
                 cached = self._home_stores.get(key)
             if cached is not None:
-                await asyncio.to_thread(cached.ready)
+                await _api_drain.to_thread(cached.ready)
                 return cached
             if self._session_db_lock is None:
                 self._session_db_lock = asyncio.Lock()
@@ -1753,7 +1754,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     cached = self._home_stores.get(key)
                 if cached is not None:
                     return cached
-                return await asyncio.to_thread(self._open_and_cache_session_db, home)
+                return await _api_drain.to_thread(self._open_and_cache_session_db, home)
         except Exception as e:
             logger.debug("Session store unavailable for API server: %s", e, exc_info=True)
             return None
@@ -2556,7 +2557,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     stale = store.sessions.get_by_title(title_filter)
                     return bool(stale and stale.archived and store.sessions.unarchive_recoverable(stale.session_id))
 
-                if title_filter == BOT_CHAT_TITLE and await asyncio.to_thread(_resurrect):
+                if title_filter == BOT_CHAT_TITLE and await _api_drain.to_thread(_resurrect):
                     sessions = await _list()
             except Exception:
                 pass  # resolution degrades to today's no-row behavior
@@ -2659,8 +2660,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if "archived" in body:
             change = await sessions.set_archived(session_id, body["archived"])
             from session_retention import emit_session_deleted
-            await asyncio.to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids,
-                                    reason="archive", primary=session_id)
+            await _api_drain.to_thread(emit_session_deleted, store.scope.profile_dir, change.archived_ids,
+                                        reason="archive", primary=session_id)
         for flag, setter in (("hidden", sessions.set_hidden), ("pinned", sessions.set_pinned)):
             if flag in body:
                 await setter(session_id, body[flag])
@@ -2691,7 +2692,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             logger.debug("sessions dir unavailable for delete of %s", session_id, exc_info=True)
         from gateway.platforms.api_server_store import delete_session
         try:
-            deleted = await asyncio.to_thread(delete_session, store, session_id, sessions_dir)
+            deleted = await _api_drain.to_thread(delete_session, store, session_id, sessions_dir)
         except SessionWriteGuarded as exc:
             return _error_response(str(exc), 409, code="session_active_turn")
         if deleted:
@@ -2705,7 +2706,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             # Retirement erased the chat's image references; bytes nothing else holds go too. Off the
             # loop like every other media release: its holder check and unlink are one write txn.
             from gateway.session_ingress_media import collect_unheld_api_images
-            await asyncio.to_thread(collect_unheld_api_images, store)
+            await _api_drain.to_thread(collect_unheld_api_images, store)
         return web.json_response({"object": "hermes.session.deleted", "id": session_id, "deleted": bool(deleted)})
 
     @_require_auth
@@ -2795,7 +2796,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lock_error = self._runtime_lock_error(runtime_request)
         if lock_error is not None:
             return None, lock_error
-        if not await asyncio.to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
+        if not await _api_drain.to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
             return None, _error_response(
                 "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         lock_active = bool(runtime_request.get("require_model_lock"))
@@ -2909,7 +2910,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 return None
             return deliver_to_live_owner(home, owner, message, author=author)
 
-        record = await asyncio.to_thread(_admit)
+        record = await _api_drain.to_thread(_admit)
         return None if record is None else (home, record)
 
     async def _answer_through_live_bot_chat(self, ctx: dict[str, Any]) -> Optional[web.Response]:
@@ -3219,7 +3220,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         lock_error = self._runtime_lock_error(runtime_request)
         if lock_error is not None:
             return lock_error
-        if not await asyncio.to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
+        if not await _api_drain.to_thread(self._persist_session_runtime_lock, session_id, runtime_request):
             return _error_response(
                 "Could not persist the requested session model lock", 500, code="model_lock_persistence_failed")
         requested = runtime_request.get("requested") or {}
@@ -4003,18 +4004,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         files, #37011).
         """
         self._mark_disconnected()
-        # getattr: disconnect() tolerates bare __new__ fixtures (pinned in test_api_server_run_idempotency).
-        routed = getattr(self, "_response_stores", {})
-        stores = [s for s in (getattr(self, "_response_store", None), *list(routed.values())) if s is not None]
-        routed.clear()
-        for store in stores:
-            try:
-                await asyncio.to_thread(store.close)  # a persistence worker may hold its lock
-            except Exception:
-                logger.debug("Failed to close response store for %s", self.name, exc_info=True)
-        with suppress(Exception):
-            await asyncio.to_thread(self._memory_sessions.close_all)
         try:
+            # Stop admission first: no new request can reach a store closed below (#165801).
             if self._site:
                 await self._site.stop()
                 self._site = None
@@ -4022,9 +4013,9 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 await self._runner.cleanup()
                 self._runner = None
         finally:
-            _api_runs._close_run_state(self)  # after site.stop(): no late request re-mints the executor
-            self._close_cached_session_dbs()
+            _api_runs.retire_api_turn_executor()  # after site.stop(): no late request re-mints the executor
             self._app = None
+            await _api_drain.close_stores_after_drain(self)  # seals memory sessions; waits for admitted work
         logger.info("[%s] API server stopped", self.name)
 
     async def send(

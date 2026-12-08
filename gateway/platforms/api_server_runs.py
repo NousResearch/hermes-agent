@@ -29,6 +29,7 @@ except ImportError:
     # would reset the already-imported ``web`` to None (500 on POST /v1/runs).
     RequestKey = None  # type: ignore[assignment,misc]
 
+from gateway.platforms import api_server_drain
 from gateway.platforms.api_server_room_grants import _json_error, _room_grant_error_response, room_run_claims
 from gateway.turn_executor import _UnboundedThreadExecutor
 from gateway.platforms.api_server_run_idempotency import TERMINAL_STATUSES
@@ -43,14 +44,14 @@ logger = logging.getLogger("gateway.platforms.api_server")
 # ``run_in_executor`` keeps running -- so the shutdown close gate cannot rely on it. This
 # module-level count is taken on the submitting thread before ``run_in_executor`` and released
 # in the worker thread's own ``finally``, which also keeps it visible past ``adapters.clear()``.
-_API_WORKER_LOCK = threading.Lock()
+_API_WORKER_LOCK = threading.Condition()  # notified as the count falls (``wait_api_workers_idle``)
 _API_WORKER_LIVE = 0
 # API-server agent turns and cron fires run on their own executor, as Desktop and messaging turns
 # do (``GatewayRunner._get_executor``). asyncio's default pool is ``min(32, cpu_count + 4)`` threads
 # shared with every ``asyncio.to_thread`` SessionDB read in the session handlers, so once live
 # turns filled it each /api/sessions read queued behind a whole turn (#144362). Turn concurrency is
 # bounded where it is refused: ``gateway.api_server.max_concurrent_runs`` (429 past the cap).
-# Created on first use and retired at adapter disconnect (``_close_run_state``), so its parked
+# Created on first use and retired at adapter disconnect (``APIServerAdapter.disconnect``), so its parked
 # threads do not outlive the adapter that used them; the loop's default executor this replaced
 # went away with its loop the same way.
 _API_TURN_EXECUTOR: _UnboundedThreadExecutor | None = None
@@ -85,6 +86,12 @@ def api_worker_live_count() -> int:
     """Executor threads still inside an API-server agent turn (``_run_agent`` and ``/v1/runs``)."""
     with _API_WORKER_LOCK:
         return _API_WORKER_LIVE
+
+
+def wait_api_workers_idle(timeout: float | None = None) -> bool:
+    """Block until no API-server agent turn is inside its executor thread (or ``timeout``); True when idle."""
+    with _API_WORKER_LOCK:
+        return _API_WORKER_LOCK.wait_for(lambda: _API_WORKER_LIVE <= 0, timeout)
 
 
 async def on_turn_executor(fn, /, *args, **kwargs):
@@ -128,6 +135,7 @@ def _submit_api_worker(loop, fn):
         global _API_WORKER_LIVE
         with _API_WORKER_LOCK:
             _API_WORKER_LIVE -= 1
+            _API_WORKER_LOCK.notify_all()
 
     def _counted():
         ran.append(True)
@@ -326,8 +334,7 @@ def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
         "retention_seconds": store_type.RETENTION_SECONDS}
 
 
-def _close_run_state(self) -> None:
-    retire_api_turn_executor()
+def _close_run_idempotency_store(self) -> None:
     try:
         if getattr(self, "_run_idempotency_store", None) is not None:
             self._run_idempotency_store.close()
@@ -564,7 +571,7 @@ async def _resolve_chained_history(self, body: dict, raw_input: Any, *, _openai_
     stored session the chain moved past (``walked_from``), else None."""
     from gateway.platforms.api_server_authority_runs import continued_session
     # Off the loop: a previous_response_id chain reads (and json-decodes) the stored history.
-    history, instructions, chain_root, error = await asyncio.to_thread(
+    history, instructions, chain_root, error = await api_server_drain.to_thread(
         _resolve_conversation_history, self, body, raw_input, _openai_error=_openai_error)
     stored_session_id = chain_root
     if error is None:
@@ -857,7 +864,7 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # An explicit or chained session owns its routing key and is never rebound to the header.
     _declared_selected = not session_id and bool(gateway_session_key)
     selected_session_id = session_id or (
-        await asyncio.to_thread(self._declared_conversation_session, gateway_session_key)
+        await api_server_drain.to_thread(self._declared_conversation_session, gateway_session_key)
         if _declared_selected else None)
     # A client-addressed id from before a compression rotation must adopt the live tip (#98619):
     # history loads from it, the turn writes to it, and a detached delivery row persisted to it

@@ -158,10 +158,9 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                         ),
                         "fork": _p(
                             "boolean",
-                            "true: the child starts from this conversation as it stands now (no re-briefing; leave out "
-                            "'context' already said here) and, on your own model, reuses your prompt cache. Use it for "
-                            "workers continuing your current work. Default false: a blank child, for independent tasks, "
-                            "smaller prompts, and reviewers/verifiers who must not inherit your framing.",
+                            "true: start from this conversation (omit 'context' already said here; on your model it "
+                            "reuses your prompt cache). For continuing your own work; false (default) for independent "
+                            "tasks and unbiased reviewers.",
                         ),
                         "output_schema": _p(
                             "object",

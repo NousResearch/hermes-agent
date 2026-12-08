@@ -3,6 +3,11 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+# The type-check gate intentionally runs without third-party test dependencies.
+import pytest  # ty: ignore[import-not-found]
+
+from hermes_cli.config import get_config_path
+
 
 class RecordingMemoryProvider:
     name = "recording"
@@ -23,6 +28,71 @@ class RecordingMemoryProvider:
 
     def shutdown(self):
         pass
+
+    def on_session_end(self, messages):
+        pass
+
+
+def _configured_memory_manager(monkeypatch, timeout_yaml):
+    from run_agent import AIAgent
+
+    config = "memory:\n  provider: recording\n"
+    if timeout_yaml is not None:
+        config += f"  external_prefetch_timeout: {timeout_yaml}\n"
+    get_config_path().write_text(config, encoding="utf-8")
+    provider = RecordingMemoryProvider()
+    monkeypatch.setattr("plugins.memory.load_memory_provider", lambda name: provider)
+    agent = AIAgent(
+        api_key="test-key",
+        base_url="https://api.openai.com/v1",
+        provider="openai",
+        model="gpt-4o",
+        quiet_mode=True,
+        skip_context_files=True,
+        enabled_toolsets=[],
+    )
+    manager = getattr(agent, "_memory_manager", None)
+    assert manager is not None
+    return agent, manager, provider
+
+
+def _background_stall_seconds(manager, provider):
+    key = manager._registry_key(provider)
+    deadlines = []
+
+    def record_deadline():
+        start, deadline = next(iter(manager._BACKGROUND_GATE.calls[key].values()))
+        deadlines.append(deadline - start)
+
+    manager._call_unless_stalled(provider, record_deadline)
+    (seconds,) = deadlines
+    return seconds
+
+
+def test_external_prefetch_default_preserves_existing_deadlines(monkeypatch):
+    agent, manager, provider = _configured_memory_manager(monkeypatch, None)
+    try:
+        assert manager._external_prefetch_timeout == 8.0
+        assert _background_stall_seconds(manager, provider) == 30.0
+    finally:
+        agent.close()
+
+
+@pytest.mark.parametrize("timeout_yaml, expected", [
+    ("250.5", 250.5), ("0", 8.0), ("-1", 8.0), (".nan", 8.0), (".inf", 8.0),
+    ("1.0e+300", 8.0), ("typo", 8.0), ("true", 8.0), ("null", 8.0),
+])
+def test_external_prefetch_timeout_from_profile_config(monkeypatch, caplog, timeout_yaml, expected):
+    agent, manager, provider = _configured_memory_manager(monkeypatch, timeout_yaml)
+    try:
+        assert manager._external_prefetch_timeout == expected
+        if expected == 8.0:
+            assert "memory.external_prefetch_timeout" in caplog.text
+            assert _background_stall_seconds(manager, provider) == 30.0
+        else:
+            assert _background_stall_seconds(manager, provider) >= expected + 5.0
+    finally:
+        agent.close()
 
 
 def test_shutdown_memory_provider_is_idempotent():

@@ -492,9 +492,9 @@ _RESTORING = contextvars.ContextVar("_RESTORING", default=False)
 
 @contextlib.contextmanager
 def restoring_profile_homes():
-    """A backup restore in this context writes into retired homes as it did before the guard below: it
-    does not bring them back (their record stays), and the guard does not refuse it. Other threads
-    and processes are still guarded."""
+    """A backup restore in this context writes into retired homes as it did before the guard below: the
+    guard does not refuse it and clears no record (which records the restore extracts is up to the
+    restore). Other threads and processes are still guarded."""
     token = _RESTORING.set(True)
     try:
         yield
@@ -507,17 +507,18 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     process's root whose delete or rename left its record in ``profiles/.deleted/``. ``Path.mkdir``,
     ``os.makedirs``, ``shutil.copytree`` and ``make_user_dir`` all end in ``os.mkdir``, so a writer still
     bound to the old home gets ``FileNotFoundError`` for an absolute or cwd-relative path, within the
-    limits below. Best effort, not a security boundary: when this root cannot be read it allows the mkdir. Create, import and distribution install clear the
-    record when they bring a name back, as before this guard. A backup restore runs with the guard off
+    limits below. Best effort, not a security boundary: when this root cannot be read it allows the
+    mkdir. Create, import and distribution install clear the record when they bring a name back, as
+    before this guard. A backup restore runs with the guard off
     (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
     covered: a ``dir_fd``-relative mkdir, a path with a ``..`` component, a path through a symlink to
     ``profiles/`` under another name, a process that never imports this module, and a delete that lands
     between this check and the mkdir. A home one of those makes keeps its record: list and serve skip
     it, and create replaces it (or names it as an unfinished delete when it holds identity files).
 
-    Installed at import, the one side effect besides tool registration that AGENTS.md allows: Hermes
-    entry points that reach a profile home import this module, and an explicit install per entry point
-    would leave each entry point that misses it unguarded."""
+    Installed at import, the one side effect besides tool registration that AGENTS.md allows: it guards
+    every process that imports this module, where an explicit install per entry point would leave each
+    entry point that misses it unguarded."""
     if event != "os.mkdir" or _RESTORING.get():
         return
     try:

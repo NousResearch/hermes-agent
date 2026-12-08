@@ -14,7 +14,7 @@ import sqlite3
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-from hermes_cli.kanban_worker_lanes import NOT_HANDLED, KanbanWorkerLane, WorkerLaneClaim
+from hermes_cli.kanban_worker_lanes import NOT_HANDLED, KanbanWorkerLane, WorkerLaneClaim, _NotHandled
 
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Task
@@ -90,7 +90,7 @@ def spawn(conn: sqlite3.Connection, claimed: Task, workspace: str, *, board: Opt
                                 db_path=_main_db_file(conn))
         with _lane_scope(scope):
             pid = worker_lane.spawn(claim)
-        if pid is NOT_HANDLED:
+        if isinstance(pid, _NotHandled):  # narrows for ty; NOT_HANDLED is the only instance
             continue
         logger.info("kanban dispatcher: %s %s ran by worker lane %r", lane, claimed.id, worker_lane.name)
         return pid

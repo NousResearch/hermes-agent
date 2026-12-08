@@ -50,7 +50,8 @@ async function messages() {
     applyConfig: await rejection(() => BROWSER_BRIDGE_STUBS.applyConnectionConfig()),
     attachTooLarge: friendlyRemoteAttachError(capError(), 'pic.png').message,
     browserManage: remoteBrowserManageRefusal('connect'),
-    cronAction: cronView({ action: 'pause' }, { ok: true }).subtitle,
+    // pause/create/update/remove/resume read as what happened (cronRowTitle); other actions keep this subtitle.
+    cronAction: cronView({ action: 'run' }, { ok: true }).subtitle,
     cronList: cronView({ action: 'list' }, { jobs: [{ id: '' }, { name: 'Digest' }] }),
     cronNone: cronView({ action: 'list' }, { jobs: [] }),
     jobFallback: jobTitle({ id: '' } as CronJob),
@@ -75,7 +76,7 @@ describe('hardcoded copy per shell', () => {
       attachTooLarge: 'pic.png is too large to upload to the remote gateway (max 256 MB).',
       browserManage:
         '/browser connect manages a Chromium-family browser on the gateway host — only available when connected to a local gateway.',
-      cronAction: 'Cron pause',
+      cronAction: 'Cron run',
       cronList: { detail: '- job\n- Digest', subtitle: '2 cron jobs' },
       cronNone: { detail: 'No cron jobs scheduled', subtitle: 'No cron jobs' },
       jobFallback: 'Cron job',
@@ -95,7 +96,7 @@ describe('hardcoded copy per shell', () => {
       attachTooLarge: 'pic.png is too large to upload to the remote machine (max 256 MB).',
       browserManage:
         '/browser connect manages a Chromium-family browser on the machine running Hermes — only available when connected to the local machine.',
-      cronAction: 'Routines · pause',
+      cronAction: 'Routines · run',
       cronList: { detail: '- Routine\n- Digest', subtitle: '2 routines' },
       cronNone: { detail: 'No routines yet', subtitle: 'No routines yet' },
       jobFallback: 'Routine',

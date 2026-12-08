@@ -23,12 +23,15 @@ import logging
 import threading
 import time
 from collections import OrderedDict, deque
-from typing import Any, Deque, Dict
+from typing import Any, Callable, Coroutine, Deque, Dict
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunparse
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
-from pydantic import BaseModel, Field
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 
 from hermes_cli import webapp_sign_in
@@ -53,7 +56,35 @@ from hermes_cli.web_server_surface import private_launch, surface
 
 _log = logging.getLogger(__name__)
 
-router = APIRouter()
+
+class _NoEchoAPIRoute(APIRoute):
+    """An ``APIRoute`` whose 422 responses never echo the submitted request body.
+
+    FastAPI's default ``RequestValidationError`` handler serialises every error with its
+    ``input`` (the offending value) and ``ctx``. On these auth routes the input is the
+    request body itself, so a partial sign-in body used to come back with the password in
+    it. Strip both keys here: ``type``/``loc``/``msg`` and the 422 status stay intact for
+    clients that need to know what was wrong, but no submitted value is ever quoted back.
+    """
+
+    def get_route_handler(self) -> Callable[[Request], Coroutine[Any, Any, Response]]:
+        handler = super().get_route_handler()
+
+        async def no_echo_route(request: Request) -> Response:
+            try:
+                return await handler(request)
+            except RequestValidationError as exc:
+                # Same envelope as FastAPI's handler, minus the request-body echo.
+                errors = [
+                    {key: value for key, value in err.items() if key not in ("input", "ctx")}
+                    for err in exc.errors()
+                ]
+                return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
+
+        return no_echo_route
+
+
+router = APIRouter(route_class=_NoEchoAPIRoute)
 
 _NO_STORE = {"Cache-Control": "no-store, no-cache, must-revalidate"}
 _NATIVE_EXPIRED_DETAIL = "Native login expired or unknown; restart sign-in."
@@ -558,6 +589,10 @@ def _reset_password_rate_limit() -> None:
 
 
 class _PasswordLoginBody(BaseModel):
+    # Belt and braces with ``_NoEchoAPIRoute``: a validation error must never quote the
+    # submitted body back, because that body is the password (SEC-1).
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     # Providers use short stable IDs, not display names or URLs.
     provider: str = Field(max_length=128)
     username: str
@@ -701,6 +736,9 @@ async def api_auth_ws_ticket(request: Request):
 # --- Public: RFC 8252 native-app token exchange + refresh ------------------
 
 class _NativeTokenBody(BaseModel):
+    # ``code`` and ``code_verifier`` are credentials: never echo them on a 422 (SEC-1).
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     code: str
     code_verifier: str
 
@@ -722,6 +760,9 @@ async def auth_native_token(request: Request, body: _NativeTokenBody):
 
 
 class _NativeRefreshBody(BaseModel):
+    # ``refresh_token`` is a credential: never echo it on a 422 (SEC-1).
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     refresh_token: str
     provider: str = ""
 

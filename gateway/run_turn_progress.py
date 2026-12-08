@@ -1100,8 +1100,9 @@ class GatewayTurnProgressMixin:
         # prev_tools may be list[str] or list[dict] with "name"/"result" keys. Normalise so
         # "tool_names" stays backward-compatible for user hooks that do ', '.join(tool_names).
         names = [(t.get("name") or "") if isinstance(t, dict) else str(t) for t in (prev_tools or [])]
+        from gateway import hooks as gateway_hooks
         self._schedule(
-            ctx._hooks_ref.emit("agent:step", {
+            gateway_hooks.fire("agent:step", {
                 "platform": ctx.source.platform.value if ctx.source.platform else "",
                 "user_id": ctx.source.user_id, "session_id": ctx.session_id,
                 "iteration": iteration, "tool_names": names, "tools": prev_tools,
@@ -1112,7 +1113,8 @@ class GatewayTurnProgressMixin:
     def _event_callback_sync(self, event_type: str, context: dict) -> None:
         ctx = self._ctx
         try:
-            asyncio.run_coroutine_threadsafe(ctx._hooks_ref.emit(event_type, context), ctx._loop_for_step)
+            from gateway import hooks as gateway_hooks
+            asyncio.run_coroutine_threadsafe(gateway_hooks.fire(event_type, context), ctx._loop_for_step)
         except Exception as e:
             logger.debug("event_callback hook error: %s", e)
 

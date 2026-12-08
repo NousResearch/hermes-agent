@@ -1,7 +1,9 @@
-"""Event hook system: fires handlers at gateway lifecycle points.
+"""Gateway event hooks: a config adapter from ``HOOK.yaml`` directories onto the plugin hook bus.
 
 Hooks live in ~/.hermes/hooks/<name>/ with HOOK.yaml (name, description, events) and
-handler.py (``def handle(event_type, context)``, sync or async); errors never block
+handler.py (``def handle(event_type, context)``, sync or async); each declared event
+becomes a callback on the active profile's plugin manager, keyed by the event name, and
+:func:`fire` dispatches through ``PluginManager.ainvoke_hook``. Errors never block
 the pipeline.  Events: gateway:startup, session:start/end/reset, agent:start,
 agent:step (each tool-loop turn), agent:end, command:* (wildcard).  agent:* context:
 platform, user_id, chat_id, thread_id ("" outside a thread), chat_type
@@ -9,8 +11,8 @@ platform, user_id, chat_id, thread_id ("" outside a thread), chat_type
 model, provider.  Forum follow-ups pass ``message_thread_id=int(thread_id)``.
 """
 
-import asyncio
 import threading
+import weakref
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -18,7 +20,6 @@ import hermes_yaml as yaml
 
 from hermes_cli.config import get_hermes_home
 from hermes_cli.plugin_isolation import import_user_code
-from hermes_constants import hermes_home_key
 
 
 HOOKS_DIR = get_hermes_home() / "hooks"
@@ -63,11 +64,22 @@ def _load_hook_dir(hook_dir: Path) -> Optional[tuple]:
     return hook_name, events, handle_fn, manifest.get("description", "")
 
 
+def _bus_callback(event: str, handle_fn: Callable) -> Callable:
+    """``handle(event_type, context)`` as a plugin-bus callback (the bus calls with keywords)."""
+    def callback(*, event_type: str, context: dict, **_extra: Any) -> Any:
+        return handle_fn(event_type, context)  # a coroutine is awaited by ainvoke_hook
+
+    name = getattr(handle_fn, "__name__", "handle")
+    callback.__name__, callback.__qualname__ = name, f"{event}:{name}"
+    callback.__module__ = getattr(handle_fn, "__module__", __name__)
+    return callback
+
+
 class HookRegistry:
-    """Discovers, loads, and fires event hooks."""
+    """One profile's ``HOOK.yaml`` directories, loaded as plugin-bus callbacks."""
 
     def __init__(self):
-        self._handlers: dict[str, list[Callable]] = {}  # event_type -> handlers
+        self._registrations: list[tuple[str, Callable]] = []  # (event, bus callback), load order
         self._loaded_hooks: list[dict] = []  # metadata for listing
 
     @property
@@ -91,67 +103,77 @@ class HookRegistry:
                 continue
             hook_name, events, handle_fn, description = loaded
             for event in events:
-                self._handlers.setdefault(event, []).append(handle_fn)
+                self._registrations.append((event, _bus_callback(event, handle_fn)))
             self._loaded_hooks.append(
                 {"name": hook_name, "description": description, "events": events, "path": str(hook_dir)}
             )
             print(f"[hooks] Loaded hook '{hook_name}' for events: {events}", flush=True)
 
-    def _resolve_handlers(self, event_type: str) -> list[Callable]:
-        """Exact-match handlers first, then ``<base>:*`` wildcards.  A bare base type
-        ("agent") does NOT fire for "agent:start" — only exact matches and explicit wildcards."""
-        handlers = list(self._handlers.get(event_type, []))
-        if ":" in event_type:
-            handlers.extend(self._handlers.get(f"{event_type.split(':')[0]}:*", []))
-        return handlers
+    def wire(self, manager: Any) -> None:
+        """Put each callback on ``manager``'s hook bus unless it is there already. Idempotent, so it
+        also restores them after a forced plugin reload cleared the manager's hooks."""
+        for event, callback in self._registrations:
+            callbacks = manager._hooks.setdefault(event, [])
+            if not any(existing is callback for existing in callbacks):
+                callbacks.append(callback)
 
-    async def emit(self, event_type: str, context: Optional[dict[str, Any]] = None) -> None:
-        """Fire all handlers for an event, discarding return values."""
-        await self.emit_collect(event_type, context)
 
-    async def emit_collect(self, event_type: str, context: Optional[dict[str, Any]] = None) -> list[Any]:
-        """Fire handlers and return their non-None return values in order (decision-style
-        hooks, e.g. ``command:<name>`` policies).  A failing handler is logged, not fatal."""
-        if context is None:
-            context = {}
-        results: list[Any] = []
-        for fn in self._resolve_handlers(event_type):
-            try:
-                result = fn(event_type, context)
-                result = await result if asyncio.iscoroutine(result) else result  # sync or async handlers
-                if result is not None:
-                    results.append(result)
-            except Exception as e:
-                print(f"[hooks] Error in handler for '{event_type}': {e}", flush=True)
-        return results
+# The plugin manager is per profile home, so keying on it gives each served profile its own
+# ``hooks/``; a rebuilt manager (tests, a dropped profile) loads afresh.
+_by_manager: "weakref.WeakKeyDictionary[Any, HookRegistry]" = weakref.WeakKeyDictionary()
+_lock = threading.Lock()
+
+
+def _active_manager() -> Any:
+    from hermes_cli.plugins import get_plugin_manager  # lazy: hermes_cli.plugins is heavy
+    return get_plugin_manager()
+
+
+def _registry_for(manager: Any) -> HookRegistry:
+    """The manager's registry, loaded on first use inside the active profile's scope (so handler
+    imports see its HERMES_HOME) and wired onto its bus."""
+    with _lock:
+        registry = _by_manager.get(manager)
+        if registry is None:
+            registry = HookRegistry()
+            registry.discover_and_load()
+            _by_manager[manager] = registry
+        registry.wire(manager)
+    return registry
+
+
+async def fire(event_type: str, context: Optional[dict[str, Any]] = None) -> list[Any]:
+    """Dispatch a gateway event through the active profile's plugin hook bus: exact-match callbacks
+    first, then ``<base>:*`` wildcards (a bare base type, "agent", never fires for "agent:start").
+    Returns the non-None results in order (``command:<name>`` decisions); a failing handler is
+    logged by the bus, never raised."""
+    if context is None:
+        context = {}
+    wildcard = f"{event_type.split(':')[0]}:*" if ":" in event_type else None
+    names = [event_type] + ([wildcard] if wildcard and wildcard != event_type else [])
+    results: list[Any] = []
+    try:
+        manager = _active_manager()
+        _registry_for(manager)
+        for name in names:
+            if manager._hooks.get(name):
+                results.extend(await manager.ainvoke_hook(name, event_type=event_type, context=context))
+    except Exception as e:  # health: allow BLE001 -- gateway hooks never block the pipeline (as before)
+        print(f"[hooks] Error dispatching '{event_type}': {e}", flush=True)
+    return results
 
 
 class ProfileHookRegistries:
-    """``HookRegistry`` per served profile home, picked at emit time from the active HERMES_HOME.
+    """The gateway's view of the active profile's ``HOOK.yaml`` hooks (``runner.hooks``).
 
-    The gateway holds ONE of these. Every hook emit already runs inside the routed profile's
-    ``_profile_runtime_scope`` (message handlers, /new, turn wiring), so resolving the registry by
-    ``get_hermes_home()`` there gives each profile its own ``hooks/`` and keeps the default
-    profile's handlers from seeing other profiles' messages. Each home's registry is loaded on its
-    first emit, i.e. inside that profile's scope (handler imports see its HERMES_HOME); multiplexing off
-    means a single entry for the launch home, i.e. exactly the old behaviour.
+    Every gateway event already fires inside the routed profile's ``_profile_runtime_scope``
+    (message handlers, /new, turn wiring), so resolving by the active home's plugin manager gives
+    each profile its own ``hooks/`` and keeps the default profile's handlers from seeing other
+    profiles' messages; multiplexing off means a single entry for the launch home.
     """
 
-    def __init__(self):
-        self._by_home: dict[str, HookRegistry] = {}
-        self._lock = threading.Lock()
-
     def _active(self) -> HookRegistry:
-        key = hermes_home_key(get_hermes_home())
-        registry = self._by_home.get(key)
-        if registry is None:
-            with self._lock:
-                registry = self._by_home.get(key)
-                if registry is None:
-                    registry = HookRegistry()
-                    registry.discover_and_load()
-                    self._by_home[key] = registry
-        return registry
+        return _registry_for(_active_manager())
 
     @property
     def loaded_hooks(self) -> list[dict]:
@@ -160,9 +182,3 @@ class ProfileHookRegistries:
     def discover_and_load(self) -> None:
         """Load the active home's hooks now (startup, or a secondary profile's scoped startup)."""
         self._active()
-
-    async def emit(self, event_type: str, context: Optional[dict[str, Any]] = None) -> None:
-        await self._active().emit(event_type, context)
-
-    async def emit_collect(self, event_type: str, context: Optional[dict[str, Any]] = None) -> list[Any]:
-        return await self._active().emit_collect(event_type, context)

@@ -266,8 +266,9 @@ class GatewaySessionCommandsMixin:
         store = getattr(self, "session_store", None)
         owner = store._profile_home_for_key(session_key) if store is not None else None
         async with _async_profile_runtime_scope(owner) if owner else self._async_profile_scope_for_source(source):
-            await self.hooks.emit("session:end", dict(hook_payload))
-            await self.hooks.emit("session:reset", dict(hook_payload))
+            from gateway import hooks as gateway_hooks
+            await gateway_hooks.fire("session:end", dict(hook_payload))
+            await gateway_hooks.fire("session:reset", dict(hook_payload))
 
     async def _fire_plugin_session_reset(self, source: SessionSource, session_key: str, old_sid, new_sid) -> None:
         """Plugin ``on_session_reset`` for the session /new opened: off-loop, bounded, and under the

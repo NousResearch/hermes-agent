@@ -88,15 +88,15 @@ async def test_gateway_hooks_fire_per_routed_profile(two_homes):
     a, b = two_homes
     _write_hook(a, "hook-a")
     _write_hook(b, "hook-b")
-    from gateway.hooks import ProfileHookRegistries
+    from gateway.hooks import ProfileHookRegistries, fire
 
     hooks = ProfileHookRegistries()
     ctx_a: dict = {}
-    await hooks.emit("agent:start", ctx_a)
+    await fire("agent:start", ctx_a)
     token = set_hermes_home_override(str(b))
     try:
         ctx_b: dict = {}
-        await hooks.emit("agent:start", ctx_b)
+        await fire("agent:start", ctx_b)
         assert [h["name"] for h in hooks.loaded_hooks] == ["hook-b"]
     finally:
         reset_hermes_home_override(token)

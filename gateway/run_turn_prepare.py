@@ -598,7 +598,8 @@ class GatewayTurnPrepareMixin:
             # See #6508.
             session_entry.is_fresh_reset = False
         if _is_new_session:
-            await self.hooks.emit("session:start", {
+            from gateway import hooks as gateway_hooks
+            await gateway_hooks.fire("session:start", {
                 "platform": source.platform.value if source.platform else "",
                 "user_id": source.user_id,
                 "session_id": session_entry.session_id,

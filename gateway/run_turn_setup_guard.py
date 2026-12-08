@@ -141,7 +141,8 @@ async def run_preagent_setup(runner, event, source, quick_key: str, run_generati
                 "session_id": session_entry.session_id,
                 "message": prepared.message_text[:500],
             }
-            await runner.hooks.emit("agent:start", hook_ctx)
+            from gateway import hooks as gateway_hooks
+            await gateway_hooks.fire("agent:start", hook_ctx)
             from gateway.run_heartbeat_acceptance import heartbeat_owner_is_current
             if not heartbeat_owner_is_current(runner, event, session_key):
                 return (source, session_entry, session_key, prepared, env_tokens, None, None), None

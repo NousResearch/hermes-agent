@@ -79,7 +79,7 @@ async def test_typing_stops_once_a_silent_turn_returns(monkeypatch, tmp_path, an
             await release_hook.wait()
 
     runner._run_agent = AsyncMock(side_effect=run_agent)
-    runner.hooks.emit = AsyncMock(side_effect=agent_end_hook)
+    monkeypatch.setattr("gateway.hooks.fire", AsyncMock(side_effect=agent_end_hook))
     adapter._message_handler = lambda ev: runner._handle_message_with_agent(ev, _source(), KEY, 1)
     adapter._active_sessions[KEY] = asyncio.Event()
     turn = asyncio.create_task(adapter._process_message_background(_event(reply_expected=False), KEY))
@@ -125,7 +125,7 @@ async def test_a_silent_topic_leaves_another_topics_typing_on(monkeypatch, tmp_p
             await release_hook.wait()
 
     runner._run_agent = AsyncMock(side_effect=run_agent)
-    runner.hooks.emit = AsyncMock(side_effect=agent_end_hook)
+    monkeypatch.setattr("gateway.hooks.fire", AsyncMock(side_effect=agent_end_hook))
     working_done = asyncio.Event()
 
     async def handler(ev):

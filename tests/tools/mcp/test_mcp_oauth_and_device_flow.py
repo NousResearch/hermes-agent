@@ -375,6 +375,10 @@ class _MovingAuthServer:
             data.pop(key, None)
             path.write_text(json.dumps(data))
 
+    def expire_tokens(self) -> None:
+        tokens = HermesTokenStorage(self.name)._tokens_path()
+        tokens.write_text(json.dumps({**json.loads(tokens.read_text()), "expires_at": 0, "expires_in": 0}))
+
     def secret_posts_outside(self, allowed: str) -> list[tuple[str, str, bool]]:
         return [post for post in self.token_posts if post[2] and post[0] != allowed]
 
@@ -623,6 +627,42 @@ def test_configured_client_device_login_after_a_move_survives_the_login_probe(he
         srv.login_wipe()
         srv.connect()
         assert srv.secret_posts_outside(as1) == [], name
+
+    # The same holds for a provider that loads such a registration from disk: a long-running one whose
+    # stored state another process's `hermes mcp login` changed (the disk watch re-reads it), or one
+    # built before another provider in this process registered.
+    for name, reload in (("echoed_public_client_id_reloaded", True), ("echoed_public_client_id_built_before", False)):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
+        srv.configured_secret = None
+        srv.device_login()
+        srv.forget_binding_as_before_the_fix()
+        held = srv.provider()
+        if reload:
+            srv.connect(held)
+        srv.current, srv.registered_client_id = as2, "configured"
+        srv.login_wipe()
+        srv.connect()
+        srv.expire_tokens()
+        held._initialized = False  # what the disk watch does when the token file changes
+        srv.connect(held)
+        srv.configured_secret, srv.registered_client_id = srv.SECRET, None
+        srv.login_wipe()
+        srv.connect()
+        assert srv.secret_posts_outside(as1) == [], name
+
+    # A provider that registered at the new server and then re-reads the configured record another
+    # process's `hermes mcp login` just wrote still presents it only to the server its evidence names.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="registered_then_reloads_configured")
+    srv.device_login()
+    srv.forget_binding_as_before_the_fix()
+    srv.current = as2
+    held = srv.provider()
+    srv.connect(held)
+    srv.login_wipe()
+    srv.provider()  # another process's login: its provider build writes the configured record back
+    held._initialized = False
+    srv.connect(held)
+    assert srv.secret_posts_outside(as1) == []
 
 
 def test_oauth_forged_redirect_iss_rejected_and_live_flow_cancel(hermes_home) -> None:

@@ -882,7 +882,7 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
         "token_endpoint_auth_method": client_metadata.token_endpoint_auth_method,
         **{key: cfg[key] for key in ("client_secret", "client_name", "scope") if cfg.get(key)},
         **({"issuer": bound} if bound else {})}
-    _write_json(storage._client_info_path(), _model_json(info_cls.model_validate(info_dict)))
+    storage.write_configured_client_info(info_cls.model_validate(info_dict))
     logger.debug("Pre-registered client_id=%s for '%s'", client_id, storage._server_name)
 
 

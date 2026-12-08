@@ -322,7 +322,7 @@ def bind_configured_client(context: Any, client_id: str | None, issuer: str | No
     storage.bind_configured_client(client_id, str(issuer))
     if info.issuer is None:
         context.client_info = info.model_copy(update={"issuer": storage.configured_client_issuer(client_id)})
-        _write_json(storage._client_info_path(), _model_json(context.client_info))
+        storage.write_configured_client_info(context.client_info)
 
 
 def settle_configured_client_evidence(storage: Any, client_id: str | None, advertised: str | None) -> str | None:
@@ -472,9 +472,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # oauth.client_id from config: its first successful sign-in binds it to that authorization server.
         self._hermes_configured_client_id = configured_client_id
         self._hermes_configured_client_secret = configured_client_secret
-        # Set once the configured registration leaves the live context (the SDK refused it for this
-        # server, or the device flow registered instead): every record after that is a registration of
-        # its own, whatever client_id it was handed, and never binds the configured client.
+        # Set once the live record is not the configured registration: the SDK refused it for this
+        # server, the device flow registered instead, or a (re)load read a record Hermes did not write
+        # from config. Whatever client_id such a record was handed, it never binds the configured client.
         self._hermes_configured_client_refused = False
 
     def _hermes_storage(self):
@@ -486,6 +486,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
     async def _initialize(self) -> None:
         await super()._initialize()
         storage = self._hermes_storage()
+        # The SDK re-reads the record whenever the provider re-initializes (the disk watch, a failed
+        # refresh), so another provider's registration at another server can arrive here too.
+        if not (storage is not None and storage.loaded_client_configured):
+            self._hermes_configured_client_refused = True
         if storage is not None and self.context.oauth_metadata is None:
             meta = storage.load_oauth_metadata()
             if meta is not None:
@@ -513,11 +517,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         expected = super()._expected_issuer()
         storage, client_id = self._hermes_storage(), self._hermes_configured_client_id
         settled, info = settle_configured_client_evidence(storage, client_id, expected), self.context.client_info
-        if self._hermes_configured_client_refused or not settled:
-            return expected
-        if settled == expected:
+        if settled == expected and not self._hermes_configured_client_refused:
             bind_configured_client(self.context, client_id, settled, secret=self._hermes_configured_client_secret)
-        elif info is not None and info.client_id == client_id and info.issuer is None:
+        elif settled and settled != expected and info is not None and info.client_id == client_id and info.issuer is None:
+            # Stamped even on a record that may not be the configured one: refusing it here costs a new
+            # registration at most, presenting it could cost the secret.
             self.context.client_info = info.model_copy(update={"issuer": settled})
         return expected
 
@@ -1165,9 +1169,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                         if discovery_failures and self.context.oauth_metadata is None:
                             raise _with_discovery_context(exc, discovery_failures) from exc
                         raise
-                    # The SDK loads the configured record before its first request and only ever
-                    # replaces it through None (refused for this server, then registered): a request
+                    # Within a flow the SDK replaces the loaded record only through None (refused for
+                    # this server, then registered; rediscovery sends a request in between), so a request
                     # sent while there is none means whatever comes next is not the configured client.
+                    # A reload from disk is judged in _initialize.
                     if self.context.client_info is None:
                         self._hermes_configured_client_refused = True
                     if out is not request:

@@ -41,6 +41,9 @@ _SDK_CLASSES: dict[str, Any] = {}
 _REFRESH_FENCE_TIMEOUT_SECONDS = 60.0
 _FENCE_CONTENTION_ERRNOS = frozenset({errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EDEADLK})
 _TOKEN_DIR_NAME = "mcp-tokens"
+# Marks a client record Hermes wrote from ``oauth.client_id``. A registration response cannot carry it:
+# the SDK validates it into its model, which drops unknown keys, and ``set_client_info`` writes that.
+_CONFIGURED_CLIENT_MARK = "hermes_configured"
 
 class RefreshFenceTimeout(RuntimeError):
     """The refresh fence could not be acquired within its bound.
@@ -249,6 +252,9 @@ class HermesTokenStorage:
         self._server_name = _safe_filename(server_name)
         self._hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.loaded_issuer: str | None = None
+        # Whether the client record ``get_client_info`` last returned is the configured client
+        # (``write_configured_client_info``), read in the same load: never a registration of its own.
+        self.loaded_client_configured = False
         self._bound_issuer: str | None = None
 
     def _path(self, suffix: str) -> Path:
@@ -374,12 +380,24 @@ class HermesTokenStorage:
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         coerced: list[bool] = []
-        info = self._load_model(
-            self._client_info_path(), "OAuthClientInformationFull", "client info",
-            lambda data: coerced.append(self._coerce_secret_auth_method(data)))
+        configured: list[bool] = []
+
+        def fixup(data: dict) -> None:
+            configured.append(data.pop(_CONFIGURED_CLIENT_MARK, None) is True)
+            coerced.append(self._coerce_secret_auth_method(data))
+        info = self._load_model(self._client_info_path(), "OAuthClientInformationFull", "client info", fixup)
+        self.loaded_client_configured = info is not None and configured[0]
         if info is not None and coerced[0]:
-            _write_json(self._client_info_path(), _model_json(info))
+            if self.loaded_client_configured:
+                self.write_configured_client_info(info)
+            else:
+                _write_json(self._client_info_path(), _model_json(info))
         return info
+
+    def write_configured_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        """Store the client record built from ``oauth.client_id``, marked as such: only that record may
+        bind the configured client to a server (``coordinator.bind_configured_client``)."""
+        _write_json(self._client_info_path(), {**_model_json(client_info), _CONFIGURED_CLIENT_MARK: True})
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         data = _model_json(client_info)

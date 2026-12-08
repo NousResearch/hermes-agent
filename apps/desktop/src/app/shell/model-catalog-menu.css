@@ -1,0 +1,19 @@
+/* Model picker menu: pinned chrome, flexible list.
+   The content is a flex column, so the search/filter row and the footer keep
+   their natural height while the model list takes whatever is left. Before
+   this, the list was capped at 30dvh, which left a tall window using a third
+   of its height for rows and the rest empty. Scoped to the catalog surface
+   marker so no other dropdown changes shape. */
+[data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] > :not([data-slot='model-catalog-menu']) {
+  flex: 0 0 auto;
+}
+
+[data-slot='dropdown-menu-content'][data-model-catalog-surface='true'] > [data-slot='model-catalog-menu'] {
+  flex: 1 1 auto;
+  min-height: 0;
+}

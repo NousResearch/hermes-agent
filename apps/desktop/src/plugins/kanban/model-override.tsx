@@ -136,7 +136,7 @@ export function ModelOverrideField({
           </span>
         </Button>
       </DropdownMenuTrigger>
-      <DropdownMenuContent align="start" className="w-72 p-0">
+      <DropdownMenuContent align="start" className="w-72 p-0" data-model-catalog-surface="true">
         <ModelMenuCloseContext.Provider value={() => setOpen(false)}>
           <ModelCatalogMenu controller={controller} />
         </ModelMenuCloseContext.Provider>

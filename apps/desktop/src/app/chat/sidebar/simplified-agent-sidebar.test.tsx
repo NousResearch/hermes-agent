@@ -29,6 +29,7 @@ import {
   agentSidebarKey,
   setSidebarAgentHidden
 } from '@/store/agent-sidebar-preferences'
+import * as confirmStore from '@/store/confirm'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
@@ -1243,7 +1244,7 @@ describe('Portal sidebar', () => {
     }
   })
 
-  it('withholds bare-ID actions for search-only owner collisions and restores them when search clears', async () => {
+  it('withholds actions for a genuine search-only twin and restores the loaded row when search clears', async () => {
     vi.spyOn(apiClient, 'hermesApi')
       .mockResolvedValueOnce({ results: [] })
       .mockResolvedValue({
@@ -1252,11 +1253,183 @@ describe('Portal sidebar', () => {
     mount()
     searchFor('other')
     await screen.findByText('Other owner chat')
+
+    // The research-only hit shares a stored id with the loaded default chat: two real owners, so the
+    // bare-id verbs stand down rather than risk mutating the wrong profile's twin.
     expect(screen.queryByRole('button', { name: 'Session actions: Other owner chat' })).toBeNull()
+    fireEvent.contextMenu(screen.getByText('Other owner chat'))
+    expect(screen.queryByRole('menu')).toBeNull()
+
     fireEvent.click(screen.getByText('Other owner chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'research' }))
+
     searchFor('')
     expect(screen.getByRole('button', { name: 'Session actions: Regular chat' })).toBeTruthy()
+  })
+
+  it('treats an untagged ambient row and its `local`-tagged copy as one owner, not a twin', async () => {
+    // The loaded list may stamp local as `local` while the search hit arrives bare; the same chat
+    // must not look like its own twin and lose its menus (HADESK-608).
+    $sessions.set([
+      makeSessionInfo({ connection_id: 'local', id: 'ambient-local', profile: 'default', title: 'Ambient local chat' })
+    ])
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        { profile: 'default', session_id: 'ambient-local', snippet: 'ambient', session_started: 1, title: 'Ambient local chat' }
+      ]
+    })
+    mount()
+    searchFor('ambient')
+    await screen.findByText('Ambient local chat')
+
+    // One row: the hit collapses onto the loaded chat despite the two owner spellings.
+    expect(screen.getAllByText('Ambient local chat')).toHaveLength(1)
+    expect(screen.getByRole('button', { name: 'Session actions: Ambient local chat' })).toBeTruthy()
+    fireEvent.contextMenu(screen.getByText('Ambient local chat'))
+    expect(await screen.findByRole('menu')).toBeTruthy()
+    fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+
+    searchFor('')
+    expect(screen.getByRole('button', { name: 'Session actions: Ambient local chat' })).toBeTruthy()
+  })
+
+  it('still withholds actions when a search hit is a genuine same-ID twin on another machine', async () => {
+    $sessions.set([makeSessionInfo({ id: 'twin-chat', profile: 'default', title: 'Twin chat' })])
+    $fleetRoster.set({
+      primaryConnectionId: 'local',
+      sources: [{ connectionId: 'remote-b', kind: 'remote', label: 'Beta', reachable: true }],
+      agents: [
+        {
+          connectionId: 'remote-b',
+          connectionKind: 'remote',
+          connectionLabel: 'Beta',
+          profile: 'research',
+          handle: 'research'
+        }
+      ]
+    })
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => ({
+      // Only the remote machine has this id; the local scopes see nothing.
+      results:
+        request.connectionId === 'remote-b'
+          ? [{ profile: 'research', session_id: 'twin-chat', snippet: 'twin', session_started: 1, title: 'Twin chat' }]
+          : []
+    }))
+    const { container } = mount()
+    searchFor('twin')
+    // The loaded row matches instantly; wait for the remote hit to land as the second row.
+    await waitFor(() => expect(screen.getAllByText('Twin chat')).toHaveLength(2))
+
+    // The local loaded row and the remote-only hit are different chats that share an id.
+    expect(screen.queryAllByRole('button', { name: 'Session actions: Twin chat' })).toHaveLength(0)
+    expect(container.querySelectorAll('.portal-session-item[data-actions]')).toHaveLength(0)
+
+    searchFor('')
+    expect(screen.getAllByRole('button', { name: 'Session actions: Twin chat' })).toHaveLength(1)
+  })
+
+  it('keeps an untagged remote-ambient row distinct from an explicit local hit with the same id', async () => {
+    $apiRequestScope.set({ connectionId: 'remote-a', profile: 'default' })
+    $sessions.set([makeSessionInfo({ id: 'twin-switch', profile: 'default', title: 'Cross machine chat' })])
+    $fleetRoster.set({
+      primaryConnectionId: 'remote-a',
+      sources: [
+        { connectionId: 'remote-a', kind: 'remote', label: 'Alpha', reachable: true },
+        { connectionId: 'local', kind: 'local', label: 'This device', reachable: true }
+      ],
+      agents: [
+        {
+          connectionId: 'local',
+          connectionKind: 'local',
+          connectionLabel: 'This device',
+          profile: 'default',
+          handle: 'default'
+        }
+      ]
+    })
+    vi.spyOn(apiClient, 'hermesApi').mockImplementation(async request => ({
+      // Only THIS machine has the chat; the remote ambient scopes see nothing.
+      results:
+        request.connectionId === 'local'
+          ? [{ profile: 'default', session_id: 'twin-switch', snippet: 'twin', session_started: 1, title: 'Cross machine chat' }]
+          : []
+    }))
+    mount()
+    searchFor('cross')
+    await waitFor(() => expect(screen.getAllByText('Cross machine chat')).toHaveLength(2))
+
+    // The loaded bare row belongs to remote-a; the hit explicitly belongs to local. Same stored id,
+    // different machines → both rows stand down, so neither can delete the other's chat.
+    expect(screen.queryAllByRole('button', { name: 'Session actions: Cross machine chat' })).toHaveLength(0)
+  })
+
+  it('re-derives the twin guard when the ambient request moves in an owner-pinned window', () => {
+    // A secondary window pins `owner` from its URL, so the session list identity does not change on
+    // a connection switch. The twin guard reads the ambient request and must recompute from it.
+    window.history.replaceState({}, '', '/?win=secondary&connectionId=local&profile=default')
+
+    try {
+      $apiRequestScope.set({ connectionId: null, profile: 'default' })
+      $sessions.set([
+        makeSessionInfo({ id: 'ambient-switch', profile: 'default', title: 'Ambient switch' }),
+        makeSessionInfo({ connection_id: 'local', id: 'ambient-switch', profile: 'default', title: 'Ambient switch' })
+      ])
+      mount()
+      // Local ambient: the bare row IS the local row, so the pair is one chat and both offer actions.
+      expect(screen.getAllByRole('button', { name: 'Session actions: Ambient switch' })).toHaveLength(2)
+
+      act(() => $apiRequestScope.set({ connectionId: 'remote-a', profile: 'default' }))
+
+      // The bare row now answers remote-a; local is a genuine twin → both stand down at once.
+      expect(screen.queryAllByRole('button', { name: 'Session actions: Ambient switch' })).toHaveLength(0)
+    } finally {
+      window.history.replaceState({}, '', '/')
+    }
+  })
+
+  it('gives an older FTS-only hit its full menu and routes each verb through the serving owner', async () => {
+    const branch = vi.fn()
+    const archive = vi.fn()
+    const remove = vi.fn()
+    // The backend names the serving profile on every hit; both scopes answer with the same chat.
+    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
+      results: [
+        { session_id: 'older-only', title: 'Older FTS chat', snippet: 'older', session_started: 1, profile: 'research' }
+      ]
+    })
+    mount({ onArchiveSession: archive, onBranchSession: branch, onDeleteSession: remove })
+    searchFor('older')
+    await screen.findByText('Older FTS chat')
+
+    // One row, not one per requested scope: the backend's profile collapses the duplicate answer.
+    expect(screen.getAllByText('Older FTS chat')).toHaveLength(1)
+    expect($sessions.get().some(row => row.id === 'older-only')).toBe(false)
+
+    const trigger = screen.getByRole('button', { name: 'Session actions: Older FTS chat' })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Branch' }))
+    expect(branch).toHaveBeenCalledWith(
+      'older-only',
+      'research',
+      expect.objectContaining({ id: 'older-only', profile: 'research' })
+    )
+
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Archive' }))
+    expect(archive).toHaveBeenCalledWith('older-only', expect.objectContaining({ profile: 'research' }))
+
+    // Delete keeps its explicit confirm; answering it removes the hit's own owner.
+    const confirm = vi.spyOn(confirmStore, 'confirm').mockImplementation(async request => {
+      await request.onConfirm?.()
+
+      return true
+    })
+    fireEvent.keyDown(trigger, { key: 'Enter' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+    await waitFor(() =>
+      expect(remove).toHaveBeenCalledWith('older-only', expect.objectContaining({ profile: 'research' }))
+    )
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'Delete session?' }))
   })
 
   it('keeps a newly pinned search result visible after clearing search, before the list refreshes', async () => {

@@ -46,7 +46,7 @@ import { messagingPageOwners } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
-import { sessionRowKey } from './simplified-session-identity'
+import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
 import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
@@ -68,6 +68,9 @@ function withReportedActivity(row: SessionInfo, reportedActivity: ReadonlyMap<st
 export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const { t } = useI18n()
   const owner = useSimplifiedOwner()
+  // The twin guard and the merged search rows read the ambient owner at render; subscribing
+  // here keys their memos on it, so a connection switch cannot leave them on the old machine.
+  const ambientOwner = useAmbientOwnerConnectionId()
   const pinWrites = useSimplifiedPinWrites(owner, props.onRetrySessions)
   const sessions = useStore($sessions)
   const messaging = useStore($messagingSessions)
@@ -232,12 +235,13 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
                 ...(showArchived ? archivedCandidates : allCandidates)
                   .filter(matches)
                   .map(row => withReportedActivity(row, search.reportedActivity))
-              ].map(row => [sessionRowKey(row), row])
+              ].map(row => [sessionOwnerKey(row, row.id, ambientOwner), row])
             ).values()
           ]
         : restingPool,
     [
       allCandidates,
+      ambientOwner,
       archivedCandidates,
       isSearching,
       matches,
@@ -287,11 +291,14 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       showArchived
         ? []
-        : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value), statusFilter, dotStates),
-    [all, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+        : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner), statusFilter, dotStates),
+    [all, ambientOwner, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
-  const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows]), [all, rows])
+  const ambiguousIds = useMemo(
+    () => ambiguousSessionIds([...all, ...rows], ambientOwner),
+    [all, ambientOwner, rows]
+  )
   const shared = {
     contextSessions: all,
     searching: Boolean(query.trim()),

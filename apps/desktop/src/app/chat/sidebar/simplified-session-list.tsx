@@ -605,9 +605,10 @@ function StoredSessionRow({
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
-  // whose id is live in two profiles has no single owner to open: its menu stands down too.
-  // A provisional new-chat row only fronts its own draft tab: it has no stored chat to drag,
-  // pin, label or delete until the first send promotes it.
+  // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
+  // and its menus stand down (see the twin guard below). A provisional new-chat row only fronts its
+  // own draft tab: it has no stored chat to drag, pin, label or delete until the first send
+  // promotes it.
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
@@ -806,7 +807,10 @@ function StoredSessionRow({
     </div>
   )
 
-  // shortcut: legacy actions accept bare IDs; restore menus for twins when those actions accept owners.
+  // A genuine twin (the same stored id under two DIFFERENT owners) keeps its menu closed: most verbs
+  // still resolve the id into that owner before mutating, so offering them could delete/rename the
+  // wrong machine's twin. `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner,
+  // so a search hit for the local row it shadows is never miscast as a twin (HADESK-608).
   return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
 }
 

@@ -212,8 +212,8 @@ def _prefix_too_large(child: Any, parent_agent: Any) -> bool:
     """The parent's last prompt is over 128K tokens or over half the child's compaction trigger."""
     size = getattr(getattr(parent_agent, "context_compressor", None), "last_prompt_tokens", 0)
     try:
-        trigger = int(getattr(child.context_compressor, "threshold_tokens"))
-    except Exception:  # an unresolvable window: the absolute cap alone
+        trigger = int(child.context_compressor.threshold_tokens)
+    except (AttributeError, TypeError, ValueError):  # an unresolvable window: the absolute cap alone
         trigger = 0
     limit = min(_MAX_PREFIX_TOKENS, trigger // 2) if trigger > 0 else _MAX_PREFIX_TOKENS
     return isinstance(size, int) and size > limit

@@ -469,12 +469,18 @@ describe('HADESK-611: consent-gated product analytics', () => {
     await settleMetrics()
     expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use')).toEqual([])
 
-    expect(
-      hasMessagingGatewayPlatform({ push: { state: 'connected' }, 'work:telegram': { state: 'connected' } })
-    ).toBe(true)
-    setMessagingGatewayPlatformsEnabled(
-      hasMessagingGatewayPlatform({ push: { state: 'connected' }, 'work:telegram': { state: 'connected' } })
-    )
+    const workStatus = { push: { state: 'connected' }, 'work:telegram': { state: 'connected' } }
+    // Another profile's prefixed gateway platform must NOT qualify a history-free default sidebar.
+    expect(hasMessagingGatewayPlatform(workStatus)).toBe(false)
+    expect(hasMessagingGatewayPlatform({ telegram: { state: 'connected' } })).toBe(true)
+
+    // Unified ('__all__') and matching ('work') scopes DO accept 'work:telegram'.
+    $apiRequestScope.set({ connectionId: 'local', profile: '__all__' })
+    expect(hasMessagingGatewayPlatform(workStatus)).toBe(true)
+
+    $apiRequestScope.set({ connectionId: 'local', profile: 'work' })
+    expect(hasMessagingGatewayPlatform(workStatus)).toBe(true)
+    setMessagingGatewayPlatformsEnabled(hasMessagingGatewayPlatform(workStatus))
     expect($sidebarMessagingEligible.get()).toBe(true)
   })
 

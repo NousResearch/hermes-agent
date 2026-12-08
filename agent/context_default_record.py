@@ -21,10 +21,13 @@ _RECORDS: dict[tuple[str, str, str], int] = {}  # (profile home, model, base_url
 # The calling context's last resolution: its defaulted window, or None when a source knew it. A compressor reads this
 # right after its own lookup and keeps it, so a later lookup on the same route cannot relabel its window.
 _LAST_DEFAULTED: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("last_context_defaulted", default=None)
-# Likewise for a window no source confirmed for the route (a custom endpoint's model matched by name in the built-in
-# catalog): the turn still uses it, but nothing may save it as the endpoint's own window.
+# Set while a recorded resolution runs; flipped where the answer is a guess no source confirmed for the route (a custom
+# endpoint's model matched by name in the built-in catalog): the turn still uses it, but nothing may save it as the
+# endpoint's own window.
 _UNCONFIRMED: contextvars.ContextVar[Optional[list]] = contextvars.ContextVar("context_unconfirmed", default=None)
-_LAST_UNCONFIRMED: contextvars.ContextVar[Optional[int]] = contextvars.ContextVar("last_context_unconfirmed", default=None)
+# (profile home, model, base_url) -> the window a source confirmed on the route's last resolution. Keyed by route, so a
+# model switch, fallback or primary restore reads the route the compressor is on now, never the one it started on.
+_CONFIRMED: dict[tuple[str, str, str], int] = {}
 _MAX_RECORDS = 512
 
 
@@ -66,7 +69,6 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
         if guess[0] and outer_guess is not None:
             outer_guess[0] = True
         _LAST_DEFAULTED.set(context_length if flag[0] else None)
-        _LAST_UNCONFIRMED.set(context_length if flag[0] or guess[0] else None)
         if is_offline():  # an offline read reports to its caller only: it never relabels a route
             return context_length
         call = signature.bind_partial(*args, **kwargs).arguments
@@ -77,6 +79,12 @@ def records_context_defaults(resolve: Callable[..., int]) -> Callable[..., int]:
             _RECORDS[key] = context_length
         else:
             _RECORDS.pop(key, None)
+        if flag[0] or guess[0]:
+            _CONFIRMED.pop(key, None)
+        else:
+            if len(_CONFIRMED) >= _MAX_RECORDS:
+                _CONFIRMED.clear()
+            _CONFIRMED[key] = context_length
         return context_length
     return wrapper
 
@@ -86,9 +94,10 @@ def last_defaulted_context_length() -> Optional[int]:
     return _LAST_DEFAULTED.get()
 
 
-def last_unconfirmed_context_length() -> Optional[int]:
-    """The window this context's most recent resolution defaulted or guessed (no source confirmed it), else None."""
-    return _LAST_UNCONFIRMED.get()
+def was_context_confirmed(context_length, model, base_url="") -> bool:
+    """True when the last resolution of ``model`` on ``base_url`` in this profile came from a source (no default, no
+    catalog guess) and returned ``context_length``."""
+    return _CONFIRMED.get(_key(model, base_url)) == context_length
 
 
 def was_context_defaulted(context_length, model, base_url="") -> bool:

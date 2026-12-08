@@ -432,3 +432,72 @@ def test_a_custom_endpoint_listing_the_model_without_a_window_saves_no_built_in_
     route = patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
     assert route['base_url'] == url and 'context_length' not in route
     assert _idle_lookup(config, model, SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: route})) == 0
+
+
+def test_a_switch_to_an_endpoint_that_only_matches_the_catalog_saves_no_window(tmp_path, monkeypatch):
+    """A session that confirmed its window on one endpoint, then switched (``/model``, fallback) to one
+    whose ``/models`` lists the model without a window: the switched turn runs on the built-in name
+    match, which is never saved as the new endpoint's window. Switching back without a new lookup (a
+    primary restore) saves the first endpoint's confirmed window again."""
+    from agent import model_metadata
+    from agent.context_compressor import ContextCompressor
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY, persist_usage_anchor
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model, confirmed, guessing = 'gpt-6-sol', 'https://gateway.example/v1', 'https://other.example/v1'
+    listings = {confirmed: {model: {'context_length': 500_000}}, guessing: {model: {'id': model}}}
+    monkeypatch.setattr(model_metadata, 'fetch_endpoint_model_metadata',
+                        lambda base_url, *a, **k: listings[base_url.rstrip('/')])
+    monkeypatch.setattr(model_metadata, '_query_ollama_api_show', lambda *a, **k: None, raising=False)
+    compressor = ContextCompressor(model=model, base_url=confirmed, provider='custom', quiet_mode=True)
+    assert compressor.context_length == 500_000
+
+    patches = []
+    agent = SimpleNamespace(session_id='s1', model=model, provider='custom', base_url=confirmed,
+                            context_compressor=compressor, _persist_disabled=False,
+                            _session_db=SimpleNamespace(patch_session_model_config=lambda sid, p: patches.append(p)))
+    anchor = {'prompt_tokens': 40_000, 'completion_tokens': 10, 'base_count': 2, 'base_last_role': 'assistant',
+              'base_last_fp': 'fp', 'base_prefix_fp': 'pfp'}
+    monkeypatch.setattr('agent.agent_init_session.agent_interface', lambda agent: None)
+
+    def saved_route():
+        persist_usage_anchor(agent, anchor)
+        return patches[-1][CONTEXT_ROUTE_MODEL_CONFIG_KEY]
+
+    assert saved_route()['context_length'] == 500_000
+    # The switch resolves the new endpoint's window as the model switch / fallback paths do.
+    guess = model_metadata.get_model_context_length(model, base_url=guessing, provider='custom')
+    assert guess == 1_050_000
+    compressor.update_model(model, guess, base_url=guessing, provider='custom')
+    agent.base_url = guessing
+    route = saved_route()
+    assert route['base_url'] == guessing and 'context_length' not in route
+    # Restored to the first endpoint from its snapshot (no new lookup): its confirmed window is saved again.
+    compressor.update_model(model, 500_000, base_url=confirmed, provider='custom')
+    agent.base_url = confirmed
+    assert saved_route()['context_length'] == 500_000
+
+
+def test_an_idle_named_provider_compares_its_saved_window_with_the_entry_url(tmp_path, monkeypatch):
+    """A named custom provider routes to ``providers.<name>.base_url`` (the turn's own resolver), even where
+    a model pick also wrote ``model.base_url``: editing only the entry's URL drops the old server's window,
+    and the entry's URL (not the stale ``model.base_url``) keeps it."""
+    from agent.usage_anchor import CONTEXT_ROUTE_MODEL_CONFIG_KEY
+    from gateway.session_tui_reads import _configured_url, _saved_window
+
+    monkeypatch.setenv('HERMES_HOME', str(tmp_path))
+    model, old, new = 'gpt-6-sol', 'https://gateway.example/v1', 'https://moved.example/v1'
+    row = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        'model': model, 'provider': 'mygw', 'base_url': old, 'context_length': 500_000}})
+
+    def config(entry_url):
+        return {'model': {'default': model, 'provider': 'mygw', 'base_url': old},
+                'providers': {'mygw': {'name': 'mygw', 'base_url': entry_url, 'api_key': 'none'}}}
+
+    assert _configured_url(config(old), 'mygw') == old
+    assert _saved_window(row, model, _configured_url(config(old), 'mygw')) == 500_000
+    assert _configured_url(config(new), 'mygw') == new
+    assert _saved_window(row, model, _configured_url(config(new), 'mygw')) == 0
+    moved = SimpleNamespace(model_config={CONTEXT_ROUTE_MODEL_CONFIG_KEY: {
+        **row.model_config[CONTEXT_ROUTE_MODEL_CONFIG_KEY], 'base_url': new}})
+    assert _saved_window(moved, model, _configured_url(config(new), 'mygw')) == 500_000

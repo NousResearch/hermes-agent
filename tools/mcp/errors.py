@@ -281,7 +281,7 @@ def _unwrap_exception_group(exc: BaseException) -> BaseException:
     ``KeyboardInterrupt``/``SystemExit`` leaf anywhere is re-raised, never flattened into a loggable
     error; a non-cancellation leaf is preferred over the ``CancelledError`` noise anyio sprays on siblings."""
     while isinstance(exc, BaseExceptionGroup) and exc.exceptions:
-        leaf: BaseException = exc.split((KeyboardInterrupt, SystemExit))[0]
+        leaf = exc.split((KeyboardInterrupt, SystemExit))[0]
         if leaf is not None:
             while isinstance(leaf, BaseExceptionGroup) and leaf.exceptions:
                 leaf = leaf.exceptions[0]
@@ -387,6 +387,13 @@ def _resolve_client_cert(server_name: str, config: dict):
     return (*pair, raw_cert[2])
 
 
+def _build_http_ssl_verify(ssl_verify: Any, client_cert: Any) -> Any:
+    """Delegate HTTP/mTLS verification context construction to canonical ``agent.ssl_verify``."""
+    from agent.ssl_verify import build_client_ssl_context  # health: allow PLC0415 -- keep agent.ssl_verify lazy on startup
+
+    return build_client_ssl_context(ssl_verify=ssl_verify, client_cert=client_cert)
+
+
 def _resolve_identity_header(server_name: str, config: dict):
     """``identity_header`` ``{name, value_from: "static"|"profile", value}`` → ``(name, value)`` or
     None. Invalid configs warn and are ignored — an identity header must never break the connection.
@@ -448,6 +455,11 @@ def _make_redirect_header_stripper(httpx_mod, original_url, *, strict: bool = Fa
     def _build_client(**kwargs):
         client = httpx_mod.AsyncClient(**kwargs)
         base_build = getattr(type(client), "_build_redirect_request", None)
+        if base_build is None:
+            raise RuntimeError(
+                "httpx AsyncClient has no _build_redirect_request hook; "
+                "refusing to return client without redirect credential stripping"
+            )
 
         def _build_redirect_request(request, response):
             next_request = base_build(client, request, response)
@@ -652,6 +664,13 @@ _SESSION_EXPIRED_MARKERS: tuple = (
     "unknown session", "session terminated", "closedresourceerror", "closed resource",
     "transport is closed", "connection closed", "broken pipe", "end of file")
 
+# The TS SDK's Streamable-HTTP session gate answers a session id a restarted server no longer knows
+# (README session example) or never initialized (its transport) with HTTP 400 and exactly these JSON-RPC
+# errors. Matched on code AND whole message: the same words inside another error (an -32602 whose text
+# quotes them) are an application answer, and stdio has no session gate at all.
+_TS_SESSION_GATE_CODE = -32000
+_TS_SESSION_GATE_MESSAGES = frozenset({"bad request: no valid session id provided", "bad request: server not initialized"})
+
 
 def _is_session_expired_error(exc: BaseException) -> bool:
     """True if ``exc`` looks like a transport session expiry (Streamable-HTTP servers GC session state on idle TTL /
@@ -675,6 +694,17 @@ def _is_session_expired_error(exc: BaseException) -> bool:
             or any(m in msg for m in _SESSION_EXPIRED_MARKERS)
         )
     return found
+
+
+def _is_ts_session_gate_error(exc: BaseException) -> bool:
+    """True if ``exc`` carries the TS SDK's HTTP session-gate rejection (see ``_TS_SESSION_GATE_MESSAGES``).
+    Only meaningful for an HTTP transport; the caller checks that."""
+    for current in _iter_exception_nodes(exc):
+        error = getattr(current, "error", None)
+        if (getattr(error, "code", None) == _TS_SESSION_GATE_CODE
+                and str(getattr(error, "message", "")).strip().lower() in _TS_SESSION_GATE_MESSAGES):
+            return True
+    return False
 
 
 LivenessKind = _Literal["static", "server_json", "interactive_session"]

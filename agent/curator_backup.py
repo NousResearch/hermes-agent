@@ -18,7 +18,7 @@ import shutil
 import tarfile
 from datetime import datetime, timezone, UTC
 from itertools import chain, count
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
@@ -479,9 +479,10 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
 
     try:
         with tarfile.open(archive, "r:gz") as tf:
-            # Reject absolute paths and ".." defensively; interpreters with tar filters also get filter='data'.
+            # Reject absolute paths (POSIX or Windows: drive, UNC, root) and ".." defensively; interpreters with tar
+            # filters also get filter='data'.
             for member in tf.getmembers():
-                if member.name.startswith("/") or ".." in Path(member.name).parts:
+                if member.name.startswith("/") or PureWindowsPath(member.name).anchor or ".." in Path(member.name).parts:
                     raise tarfile.TarError(f"refusing to extract unsafe path: {member.name!r}")
             try:
                 tf.extractall(str(skills), filter="data")  # type: ignore[call-arg]
@@ -491,7 +492,7 @@ def rollback(backup_id: Optional[str] = None) -> tuple[bool, str, Optional[Path]
                 for member in tf.getmembers():
                     if not (member.isfile() or member.isdir()):
                         raise tarfile.TarError(f"refusing to extract non-file member: {member.name!r}")
-                tf.extractall(str(skills))
+                tf.extractall(str(skills))  # noqa: S202 -- members validated above: regular files and dirs only, no absolute (POSIX or Windows) or .. paths
     except (OSError, tarfile.TarError) as e:
         # A partial extract can leave entries the original tree never had; drop those first or the "restored" tree is skills + a slice of snapshot.
         keep = _EXCLUDE_TOP_LEVEL | {orig.name for orig, _ in moved}

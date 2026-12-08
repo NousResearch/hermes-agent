@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple
+from typing import Any, Dict, Generator, List, Mapping, Optional, Set, Tuple
 
 from agent.runtime_scope import bind_profile_scope
 from hermes_constants import get_hermes_home, hermes_home_key
@@ -32,6 +33,7 @@ from tools.mcp.models import (
     get_runtime_store,
     mcp_server_enabled,
 )
+from tools.mcp.policy import _check_circuit_breaker
 from tools.mcp.schema import MCP_TOOL_NAME_PREFIX
 
 logger = logging.getLogger("tools.mcp.client")
@@ -442,6 +444,20 @@ async def _discover_all(new_servers: dict[str, dict]) -> None:
     unbounded gather turns a config with many servers into a simultaneous
     N-process spawn burst (RAM/CPU spike, EMFILE risk) on every backend boot.
     """
+    stdio_specs = [
+        (cfg["command"], cfg.get("args", []))
+        for cfg in new_servers.values()
+        if isinstance(cfg, dict) and cfg.get("command")
+    ]
+    if len(stdio_specs) > 1:
+        try:
+            await asyncio.wait_for(
+                asyncio.to_thread(_config.prefetch_packages_for_malware, stdio_specs),
+                timeout=_conn._OSV_MALWARE_CHECK_TIMEOUT_S,
+            )
+        except Exception:
+            logger.debug("OSV batch prefetch failed (per-server preflight will handle it)", exc_info=True)
+
     cap = _discovery_connect_concurrency()
     semaphore = asyncio.Semaphore(cap) if cap > 0 else None
 
@@ -820,6 +836,135 @@ def get_mcp_status(configured: Optional[dict[str, dict]] = None, *, include_runt
     return result
 
 
+def _parked_tool_refusal(server_name: str, server: _conn.MCPServerTask) -> Optional[str]:
+    if isinstance(getattr(server, "_auth_park", None), tuple):
+        return (
+            f"MCP server '{server_name}' is disconnected and requires re-authentication. "
+            f"Run `hermes mcp login {server_name}` to re-authenticate. "
+            f"Do NOT retry this tool — ask the user to re-authenticate."
+        )
+    if isinstance(getattr(server, "_header_auth_park", None), str):
+        return (
+            f"MCP server '{server_name}' is disconnected because its configured credentials were rejected. "
+            f"Do NOT retry this tool — ask the user to check the credentials for `mcp_servers.{server_name}`."
+        )
+    park_reason = getattr(server, "_park_reason", None)
+    if isinstance(park_reason, str) and "permanent" in park_reason:
+        return (
+            f"MCP server '{server_name}' is disconnected after a permanent error and cannot be revived automatically. "
+            f"Do NOT retry this tool — ask the user to check the server configuration and logs."
+        )
+    if getattr(server, "_park_quiet", False) is True:
+        return (
+            f"MCP server '{server_name}' is parked due to a single-instance resource conflict. "
+            f"Run an explicit MCP refresh or reconnect once the other instance releases it."
+        )
+    shutdown_ev = getattr(server, "_shutdown_event", None)
+    task = getattr(server, "_task", None)
+    if (isinstance(shutdown_ev, asyncio.Event) and shutdown_ev.is_set()) or (task is not None and task.done()):
+        return f"MCP server '{server_name}' is not connected."
+    return None
+
+
+def _unwrap_tool_error_message(raw: str) -> str:
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, dict) and parsed.get("error"):
+            return str(parsed["error"])
+    except (json.JSONDecodeError, TypeError, ValueError):
+        pass
+    return raw
+
+
+def _find_parked_mcp_server(tool_name: str) -> Optional[tuple[Any, str, _conn.MCPServerTask]]:
+    if not isinstance(tool_name, str) or not tool_name.startswith(MCP_TOOL_NAME_PREFIX):
+        return None
+    current_scope = _models._mcp_registry_scope()
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+    missing_in_registry = registry.get_entry(tool_name) is None
+    with _store.lock:
+        for key, srv in _store.servers.items():
+            if not _models._server_visible_in_scope(key, current_scope):
+                continue
+            parked_names = getattr(srv, "_parked_tool_names", None)
+            in_parked = isinstance(parked_names, (set, frozenset)) and tool_name in parked_names
+            if current_scope is None or _store.scope_keys.get(key) == current_scope:
+                if in_parked:
+                    return key, _key_name(key), srv
+                continue
+            if missing_in_registry and current_scope in _store.tool_scopes.get(key, ()):
+                adopter_tools = getattr(srv, "_adopter_tool_names", None)
+                in_adopter = isinstance(adopter_tools, dict) and tool_name in adopter_tools.get(current_scope, ())
+                if in_adopter or in_parked:
+                    return key, _key_name(key), srv
+    return None
+
+
+def lookup_parked_mcp_tool(tool_name: str) -> Optional[str]:
+    """Read-only lookup returning the owning MCP server name for a parked tool in scope, or None."""
+    match = _find_parked_mcp_server(tool_name)
+    return match[1] if match is not None else None
+
+
+def try_revive_parked_tool(tool_name: str, *, timeout: float = 5.0) -> Optional[str]:
+    """Revive a transiently parked MCP server on demand when *tool_name* belonged to it.
+
+    Returns ``None`` if *tool_name* does not match a parked server visible in the active scope
+    OR if revival succeeded and re-registered *tool_name*; otherwise returns a truthful error
+    message describing why the tool is unavailable.
+    """
+    current_scope = _models._mcp_registry_scope()
+    match = _find_parked_mcp_server(tool_name)
+    if match is None:
+        return None
+    key, server_name, server = match
+    with _store.lock:
+        owner_scope = _store.scope_keys.get(key)
+    is_adopter = current_scope is not None and owner_scope != current_scope
+    already_live = getattr(server, "session", None) is not None and _loop._server_is_ready(server)
+    if not already_live:
+        if is_adopter and current_scope is not None:
+            grant_status = _registration.check_adopter_pre_wake_grant(key, server_name, server, current_scope)
+            if grant_status == "unavailable":
+                return (
+                    f"MCP server '{server_name}' connection identity could not be resolved right now. "
+                    f"Retry once the endpoint or secret source is reachable."
+                )
+            if grant_status != "allow":
+                return f"MCP server '{server_name}' is not enabled or configured for this session."
+        refusal = _parked_tool_refusal(server_name, server)
+        if refusal is not None:
+            return refusal
+        breaker = _check_circuit_breaker(server_name)
+        if breaker is not None:
+            return _unwrap_tool_error_message(breaker)
+        reconnected = _loop._wake_if_disconnected_and_wait(
+            server_name,
+            server,
+            op_description=f"on-demand revival for {tool_name}",
+            timeout=timeout,
+            stop_on_failure=True,
+        )
+        if not reconnected:
+            refusal = _parked_tool_refusal(server_name, server)
+            if refusal is not None:
+                return refusal
+            _models._bump_server_error(server_name)
+            return (
+                f"MCP server '{server_name}' is temporarily disconnected (parked) and did not reconnect. "
+                f"Do NOT retry this tool immediately — wait a few seconds or ask the user to check the server."
+            )
+        _models._reset_server_error(server_name)
+    from tools.registry import registry  # health: allow PLC0415 -- avoid registry<->mcp cycle
+    if registry.get_entry(tool_name) is None and is_adopter and current_scope is not None:
+        _registration.restore_adopter_overlay_for_server(key, server_name, server, current_scope)
+    if registry.get_entry(tool_name) is None:
+        return (
+            f"MCP server '{server_name}' reconnected, but tool '{tool_name}' is not registered in this session."
+        )
+    return None
+
+
 def mcp_server_reconnecting(name: str) -> bool:
     """True when this profile's connection to *name* connected once in this process and is now
     between sessions (degraded/parked) after a transient failure: the run task is alive and
@@ -856,7 +1001,7 @@ def probe_mcp_server_tools() -> dict[str, list[tuple]]:
                  for name, cfg in enabled.items()]
         outcomes = await asyncio.gather(*coros, return_exceptions=True)
         for name, outcome in zip(enabled, outcomes):
-            if isinstance(outcome, Exception):
+            if isinstance(outcome, BaseException):
                 logger.debug("Probe: failed to connect to '%s': %s", name, outcome)
                 continue
             probed_servers.append(outcome)
@@ -898,7 +1043,7 @@ class MCPManager:
         self.store: MCPRuntimeStore = _store
 
     @contextmanager
-    def _bound_home(self) -> Iterator[None]:
+    def _bound_home(self) -> Generator[None, None, None]:
         if hermes_home_key(get_hermes_home()) == self.scope_key:
             yield
             return

@@ -59,6 +59,7 @@ export interface ConnectionSheetProps {
   onDisconnectApp: () => Promise<WriteOutcome>
   /** The tools page opened the drawer's confirmation; clearing it keeps the parent key in sync. */
   onDisconnectDismiss?: () => void
+  onExitComplete?: () => void
   onGiveUp: (opId: string) => void
   onOpenPlugins?: (plugin: string) => void
   onOpenToolsPage: (card: ConnectorCardModel) => void
@@ -69,6 +70,7 @@ export interface ConnectionSheetProps {
   onRenameOpened?: () => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   onToggleForMe?: (next: boolean) => void
+  open?: boolean
   pendingRename?: PendingRename | null
   profile: ProfileScope
   togglePending: boolean
@@ -84,6 +86,7 @@ export function ConnectionSheet({
   onConnect,
   onDisconnectApp,
   onDisconnectDismiss,
+  onExitComplete,
   onGiveUp,
   onOpenPlugins,
   onOpenToolsPage,
@@ -94,6 +97,7 @@ export function ConnectionSheet({
   onRenameOpened,
   onStopWaiting,
   onToggleForMe,
+  open = true,
   pendingRename = null,
   profile,
   togglePending
@@ -291,7 +295,7 @@ export function ConnectionSheet({
           onClose()
         }
       }}
-      open
+      open={open}
     >
       <SheetContent
         aria-describedby={undefined}
@@ -305,6 +309,7 @@ export function ConnectionSheet({
             closeDisconnect()
           }
         }}
+        onExitComplete={onExitComplete}
         ref={sheet}
         showCloseButton={false}
         side="right"
@@ -312,10 +317,10 @@ export function ConnectionSheet({
         <div aria-hidden={disconnectOpen || undefined} className="flex min-h-0 flex-1 flex-col" inert={disconnectOpen}>
           <SheetHeader card={card} connected={connected} menu={menu} onClose={onClose} />
 
-          <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+          <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
             {banner ? <SheetBanner banner={banner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
 
-            <div className="grid grid-cols-[minmax(0,1fr)] gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-3" data-sheet-reveal="children">
               <AvailabilitySection
                 agentControls={agentControls}
                 hostedWay={hostedWay}

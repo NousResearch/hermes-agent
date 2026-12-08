@@ -210,8 +210,9 @@ class CLIInfoMixin:
         # Tool discovery is deferred on the Termux bare prompt path (warnings show once tools
         # init). On the snapshot fast path the check walks every check_fn (~180ms) — run it in
         # the background and let its output land above the prompt (patch_stdout-safe).
-        if isinstance((gateway_inventory or {}).get("tool_availability_warnings"), list):
-            self._print_gateway_tool_warnings(gateway_inventory["tool_availability_warnings"])
+        tool_warnings = (gateway_inventory or {}).get("tool_availability_warnings")
+        if isinstance(tool_warnings, list):
+            self._print_gateway_tool_warnings(tool_warnings)
         elif not on_gateway and os.environ.get("HERMES_DEFER_AGENT_STARTUP") != "1":
             if getattr(self, "_defer_tool_warnings", False):
                 threading.Thread(

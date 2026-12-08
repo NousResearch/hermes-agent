@@ -6,12 +6,12 @@ import asyncio
 import contextvars
 import importlib
 import importlib.util
-import inspect
 import json
 import logging
 import os
 import threading
 import time
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set
 
@@ -21,14 +21,29 @@ from agent.secret_scope import reset_secret_scope
 from hermes_constants import get_hermes_home
 from tools.mcp import elicitation as _sampling
 from tools.mcp import errors as _errors
+from tools.mcp import events as _events
 from tools.mcp import handlers as _registration
 from tools.mcp import models as _models
+from tools.mcp import runtime as _lifecycle
 from tools.mcp import transport as _mcp_config
 from tools.mcp import transport as _transport
 from tools.mcp.auth import HermesTokenStorage, _oauth_interactive_enabled
 from tools.mcp.auth.flows import contextvar_set
 from tools.mcp.elicitation import ElicitationHandler, SamplingHandler
-from tools.mcp.errors import _is_method_not_found_error, liveness_for
+from tools.mcp.structured_output import install_lenient_output_validation
+from tools.mcp.errors import (
+    _MCP_HTTP_MAX_BODY_BYTES,
+    McpCredentialsRejectedError,
+    _credentials_rejected_error,
+    _describe_http_failure,
+    _handshake_answered_with_unsupported_version,
+    _is_method_not_found_error,
+    _is_streamable_http_rejection,
+    _resolve_client_cert,
+    _unwrap_exception_group,
+    liveness_for,
+    node_abi_error,
+)
 from tools.mcp.models import (
     _DEFAULT_CONNECT_TIMEOUT,
     _DEFAULT_KEEPALIVE_INTERVAL,
@@ -52,7 +67,21 @@ from tools.mcp.models import (
     mcp_server_enabled,
 )
 from tools.mcp.schema import mcp_prefixed_tool_name
-from tools.mcp.transport import MCPServerTransportMixin, _npx_cached_bin, _packaged_npx_entry
+from tools.mcp.transport import (
+    _MCP_CONTENT_TYPES,
+    _StderrTee,
+    _build_mcp_http_client,
+    _connect_inputs,
+    _get_mcp_stderr_log,
+    _npx_cached_bin,
+    _packaged_npx_entry,
+    _preflight_content_type_url,
+    _present,
+    _release_spawned_children,
+    _resolve_http_read_timeout,
+    _track_spawned_children,
+    _write_stderr_log_header,
+)
 
 logger = logging.getLogger("tools.mcp.client")
 _store = get_runtime_store()
@@ -76,8 +105,71 @@ def _header_auth_park_key(identity: Optional[str], config: dict) -> str:
     ])
 
 
-class MCPConnectionLifecycle:
+class MCPServerTask:
+    _MCP_CONTENT_TYPES = _MCP_CONTENT_TYPES
     _REMOTE_REBIND_KEYS = ("url", "auth", "oauth", "headers", "transport", "client_cert", "client_key")
+
+    def __init__(self, name: str):
+        self.name = name
+        self._generation: int = 0
+        self._oauth_suppressed_for_revival: bool = False
+        self.session: Optional[Any] = None
+        self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
+        self._task: Optional[asyncio.Task] = None
+        self._ready = asyncio.Event()
+        self._shutdown_event = asyncio.Event()
+        self._reconnect_event = asyncio.Event()
+        self._tools: list = []
+        self._registered_tool_names: list[str] = []
+        self._parked_tool_names: set[str] = set()
+        self._adopter_tool_names: dict[str, set[str]] = {}
+        self._in_connect_attempt: bool = False
+        self._connect_failure_seq: int = 0
+        self._config: dict = {}
+        self._error: Optional[BaseException] = None
+        self._editor_frozen_manifest: Optional[str] = None
+        self._sampling: Optional[SamplingHandler] = None
+        self._elicitation: Optional[ElicitationHandler] = None
+        self._reconnect_retries: int = 0
+        self._session_proven: bool = False
+        self._ever_connected: bool = False
+        self._sse_fallback: bool = False
+        # Status/URL/body of the last HTTP rejection the Streamable HTTP client saw; names the real
+        # cause when the SDK reports only ``Server returned an error response``.
+        self._http_rejection: dict = {}
+        self._was_parked: bool = False
+        self._park_reason: Optional[str] = None
+        self._last_park_line: Optional[str] = None
+        self._auth_park: Optional[tuple] = None
+        self._header_auth_park: Optional[str] = None
+        self._sends_header_credentials = False
+        self._resolved_identity: Optional[str] = None
+        self._single_instance: bool = False
+        self._parked_probe_failures: int = 0
+        self._park_quiet: bool = False
+        self._inflight_tasks: set = set()
+        self._teardown_reasons: dict = {}
+        self._reconnecting: bool = False
+        self._suspect_reason: Optional[str] = None
+        self._teardown_race: bool = False
+        self._permanent_grace_used: bool = False
+        self._stdio_child_pids: set[int] = set()
+        self._auth_type: str = ""
+        self._refresh_lock = asyncio.Lock()
+        self._rpc_lock = asyncio.Lock()
+        self._pending_refresh_tasks: set[asyncio.Task] = set()
+        # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
+        # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
+        self._pending_call_context: Optional[contextvars.Context] = None
+        self._pending_call_callbacks: tuple = ()
+        self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
+        self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
+        self.initialize_result: Optional[Any] = None
+        # SEP-2549 cache hints from the last tools/list (ttl_ms, cache_scope).
+        self._list_cache_meta: dict = {}
+        self._ping_unsupported: bool = False
+
+
 
     def _is_http(self) -> bool:
         return "url" in self._config
@@ -226,12 +318,16 @@ class MCPConnectionLifecycle:
                 )
 
     async def _keepalive_probe(self) -> None:
+        session = self.session
+        if session is None:
+            raise RuntimeError(f"MCP server '{self.name}' has no active session")
+
         async def list_tools():
-            await asyncio.wait_for(self.session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+            await asyncio.wait_for(session.list_tools(), timeout=_KEEPALIVE_RPC_TIMEOUT)
 
         if not self._ping_unsupported:
             try:
-                await asyncio.wait_for(self.session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
+                await asyncio.wait_for(session.send_ping(), timeout=_KEEPALIVE_RPC_TIMEOUT)
                 return
             except Exception as exc:
                 if _is_method_not_found_error(exc):
@@ -308,7 +404,7 @@ class MCPConnectionLifecycle:
             await asyncio.sleep(0.25)
 
     @staticmethod
-    async def _cancel_waiters(*tasks: asyncio.Task) -> None:
+    async def _cancel_waiters(*tasks: asyncio.Future[Any]) -> None:
         pending = [t for t in tasks if not t.done()]
         for t in pending:
             t.cancel()
@@ -439,6 +535,11 @@ class MCPConnectionLifecycle:
         self._park_reason = revival_reason
         self._park_quiet = quiet
         self._advance_generation()
+        self.session = None
+        if self._error is None:
+            self._ready.clear()
+        if self._registered_tool_names:
+            self._parked_tool_names.update(self._registered_tool_names)
         self._deregister_tools()
         self._reconnect_event.clear()
         paused = False
@@ -594,12 +695,18 @@ class MCPConnectionLifecycle:
                 self._header_auth_park = None
                 run_transport = self._run_http if self._is_http() else self._run_stdio
                 self._resolved_identity = None
-                lifecycle_reason = await self._run_attempt(config, run_transport)
+                self._reconnect_event.clear()
+                self._in_connect_attempt = True
+                try:
+                    lifecycle_reason = await self._run_attempt(config, run_transport)
+                finally:
+                    self._in_connect_attempt = False
                 if not await self._on_clean_return(lifecycle_reason, budget):
                     break
             except asyncio.CancelledError:
                 self._advance_generation()
                 self.session = None
+                self._ready.clear()
                 raise
             except Exception as exc:  # health: allow BLE001 -- top-level reconnect supervisor classifies every transport error
                 self.session = None
@@ -666,10 +773,14 @@ class MCPConnectionLifecycle:
         return True
 
     async def _backoff_sleep(self, budget: _RetryBudget) -> None:
-        await asyncio.sleep(_jittered(budget.backoff))
-        budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
+        outcome = await self._wait_for_reconnect_or_shutdown(timeout=_jittered(budget.backoff))
+        if outcome == "reconnect":
+            budget.backoff = 1.0
+        elif outcome == "self-probe":
+            budget.backoff = min(budget.backoff * 2, _models._MAX_BACKOFF_SECONDS)
 
     async def _on_transport_error(self, exc: Exception, budget: _RetryBudget) -> bool:
+        self._connect_failure_seq += 1
         root = _errors._unwrap_exception_group(exc)
         failure_class = _errors._classify_mcp_failure(root)
         if self._is_recycled_stdio():
@@ -682,6 +793,7 @@ class MCPConnectionLifecycle:
             self._recycled_reason = None
         if not self._ever_connected:
             return await self._on_initial_connect_error(exc, root, failure_class, budget)
+        self._ready.clear()
         if self._shutdown_event.is_set():
             logger.debug("MCP server '%s' disconnected during shutdown: %s: %s", self.name, type(root).__name__, root)
             return False
@@ -873,8 +985,11 @@ class MCPConnectionLifecycle:
                 task.cancel()
             await asyncio.gather(*self._pending_refresh_tasks, return_exceptions=True)
             self._pending_refresh_tasks.clear()
+        self._parked_tool_names.clear()
+        self._adopter_tool_names.clear()
         self._deregister_tools()
         self.session = None
+        self._ready.clear()
 
     def _deregister_tools(self) -> None:
         for tool_name in list(getattr(self, "_registered_tool_names", [])):
@@ -882,7 +997,355 @@ class MCPConnectionLifecycle:
         self._registered_tool_names = []
 
 
-_OSV_MALWARE_CHECK_TIMEOUT_S = 12.0
+
+    def _advertises_tools(self) -> bool:
+        caps = getattr(self.initialize_result, "capabilities", None)
+        return caps is None or getattr(caps, "tools", None) is not None
+
+    def _session_kwargs(self) -> dict:
+        from hermes_cli.version_info import get_version_info  # health: allow PLC0415 -- avoid startup import of CLI version helper
+        from mcp.types import Implementation  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+        kwargs: dict = {
+            "client_info": Implementation(name="hermes-agent", version=get_version_info().base_version),
+            "message_handler": self._make_message_handler(),
+            "logging_callback": self._make_logging_callback(),
+        }
+        for handler in (self._sampling, self._elicitation):
+            if handler:
+                kwargs.update(handler.session_kwargs())
+        return kwargs
+
+    async def _negotiate_session(self, session, connect_timeout: float):
+        def call(method: str):
+            return asyncio.wait_for(getattr(session, method)(), timeout=connect_timeout)
+
+        mode = str((self._config or {}).get("protocol", "auto")).lower().strip()
+        if mode in ("legacy", "handshake"):
+            return await call("initialize")
+        if mode not in ("auto", "stateless", "modern", "2026-07-28"):
+            logger.warning("MCP server '%s': unknown protocol=%r — treating as 'auto'", self.name, mode)
+        if not hasattr(session, "discover"):
+            return await call("initialize")
+        try:
+            return await call("discover")
+        except Exception as exc:
+            if isinstance(exc, asyncio.TimeoutError) or self._credentials_rejection_recorded():
+                raise
+            logger.info("MCP server '%s': server/discover rejected (%s) under protocol=%s — falling back to legacy initialize", self.name, exc, mode)
+            try:
+                return await call("initialize")
+            except Exception as fallback_exc:
+                if isinstance(fallback_exc, asyncio.TimeoutError) or not _handshake_answered_with_unsupported_version(fallback_exc):
+                    raise
+                logger.info("MCP server '%s': completing handshake at %s", self.name, LATEST_HANDSHAKE_VERSION)
+                return await asyncio.wait_for(self._complete_handshake_at_offered_version(session), timeout=connect_timeout)
+
+    async def _complete_handshake_at_offered_version(self, session):
+        from mcp import types  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+        offered = LATEST_HANDSHAKE_VERSION
+        build_caps = getattr(session, "_build_capabilities", None)
+        capabilities = build_caps(offered) if callable(build_caps) else types.ClientCapabilities()
+        client_info = getattr(session, "_client_info", None) or types.Implementation(name="hermes-agent", version="0")
+        result = await session.send_request(
+            types.InitializeRequest(params=types.InitializeRequestParams.model_validate({
+                "protocolVersion": offered, "capabilities": capabilities, "clientInfo": client_info,
+            })),
+            types.InitializeResult,
+        )
+        session.adopt(result.model_copy(update={"protocol_version": offered}))
+        await session.send_notification(types.InitializedNotification())
+        return result
+
+    async def _serve_session(self, session, connect_timeout: float, label: str = "", mark_lifecycle: bool = False) -> str:
+        # Before any tools/call: an outputSchema mismatch is a reachable server answering, so it must
+        # serve the result's content, not raise a RuntimeError that strikes the breaker (#101330).
+        install_lenient_output_validation(session, self.name)
+        self.initialize_result = await self._negotiate_session(session, connect_timeout)
+        self._reconnecting = False
+        self.session = session
+        if mark_lifecycle:
+            self._mark_lifecycle_started()
+        await self._discover_tools()
+        self._in_connect_attempt = False
+        self._reconnect_event.clear()
+        self._ready.set()
+        self._ever_connected = True
+        _models._reset_server_error(self.name)
+        self._session_proven = False
+        events_task = _events.start_refresh_task(self)
+        try:
+            reason = await self._wait_for_lifecycle_event()
+        finally:
+            if events_task is not None:
+                events_task.cancel()
+        if reason in ("reconnect", "shutdown"):
+            self.session = None
+            self._ready.clear()
+        if label and reason == "reconnect":
+            logger.info("MCP server '%s': reconnect requested — tearing down %s session", self.name, label)
+        return reason
+
+    async def _serve_transport(self, transport_cm, label: str, connect_timeout: float) -> str:
+        try:
+            async with transport_cm as streams:
+                async with ClientSession(streams[0], streams[1], **self._session_kwargs()) as session:
+                    return await self._serve_session(session, connect_timeout, label)
+        except BaseExceptionGroup as eg:
+            return self._reconnect_or_reraise_group(eg)
+
+    def _reconnect_or_reraise_group(self, eg: BaseExceptionGroup) -> str:
+        if (
+            self._shutdown_event.is_set()
+            or eg.split((KeyboardInterrupt, SystemExit))[0] is not None
+            or eg.split(asyncio.CancelledError)[0] is not None
+            or not self._ready.is_set()
+        ):
+            raise eg
+        logger.debug("MCP server '%s': transport TaskGroup exited after live session (%r) — reconnecting", self.name, eg)
+        self.session = None
+        self._ready.clear()
+        return "reconnect"
+
+    def _build_oauth_auth(self, url: str, config: dict):
+        if self._auth_type != "oauth":
+            return None
+        try:
+            from tools.mcp.auth.coordinator import get_manager  # health: allow PLC0415 -- keep OAuth coordinator lazy
+            return get_manager().get_or_build_provider(self.name, url, config.get("oauth"))
+        except Exception as exc:
+            logger.warning("MCP OAuth setup failed for '%s': %s", self.name, exc)
+            raise
+
+    def _sse_transport(self, url: str, headers: dict, connect_timeout: float,
+                       ssl_verify, client_cert, oauth_auth, strict_cfg_headers: bool,
+                       *, read_timeout: Optional[float] = None):
+        if strict_cfg_headers:
+            raise ValueError(f"MCP server '{self.name}': strict_redirect_headers is not supported on the SSE transport.")
+        effective_read = _resolve_http_read_timeout(getattr(self, "_config", None)) if read_timeout is None else read_timeout
+        httpx_mod = sdk_httpx()
+
+        def _sse_client_factory(headers=None, timeout=None, auth=None):
+            return _build_mcp_http_client(
+                httpx_mod,
+                url,
+                headers=headers,
+                timeout=timeout if timeout is not None else httpx_mod.Timeout(30.0, read=effective_read),
+                ssl_verify=ssl_verify,
+                client_cert=client_cert,
+                oauth_auth=auth,
+                rejection_sink=self._http_rejection,
+                server_name=self.name,
+            )
+
+        return sse_client(
+            url=url,
+            headers=headers or None,
+            timeout=float(connect_timeout),
+            sse_read_timeout=effective_read,
+            httpx_client_factory=_sse_client_factory,
+            **_present(auth=oauth_auth),
+        )
+
+    def _streamable_http_transport(self, url: str, headers: dict, connect_timeout: float,
+                                   ssl_verify, client_cert, oauth_auth,
+                                   strict_cfg_headers: bool, configured_header_names: set,
+                                   *, read_timeout: Optional[float] = None):
+        httpx_mod = sdk_httpx()
+        effective_read = _resolve_http_read_timeout(getattr(self, "_config", None)) if read_timeout is None else read_timeout
+
+        @asynccontextmanager
+        async def _owned_client_streams():
+            async with _build_mcp_http_client(
+                httpx_mod,
+                url,
+                headers=headers,
+                timeout=httpx_mod.Timeout(float(connect_timeout), read=effective_read),
+                ssl_verify=ssl_verify,
+                client_cert=client_cert,
+                oauth_auth=oauth_auth,
+                strict_redirect_headers=strict_cfg_headers,
+                configured_header_names=configured_header_names,
+                rejection_sink=self._http_rejection,
+                server_name=self.name,
+            ) as http_client:
+                async with streamable_http_client(
+                    url,
+                    http_client=http_client,
+                    max_sse_event_size=_MCP_HTTP_MAX_BODY_BYTES,
+                ) as streams:
+                    yield streams
+
+        return _owned_client_streams()
+
+    def _credentials_rejection_recorded(self) -> bool:
+        return (
+            self._auth_type != "oauth"
+            and self._sends_header_credentials
+            and self._http_rejection.get("status") in (401, 403)
+        )
+
+    def _credentials_rejection(self, handshake_before) -> Optional[McpCredentialsRejectedError]:
+        if not self._credentials_rejection_recorded() or self.initialize_result is not handshake_before:
+            return None
+        return _credentials_rejected_error(self.name, self._http_rejection)
+
+    async def _serve_sse(self, common: tuple, connect_timeout: float, handshake_before, *, read_timeout: Optional[float] = None):
+        try:
+            return await self._serve_transport(self._sse_transport(*common, read_timeout=read_timeout), "SSE", connect_timeout)
+        except Exception as exc:
+            rejected = self._credentials_rejection(handshake_before)
+            if rejected is not None:
+                raise rejected from exc
+            raise
+
+    async def _preflight_content_type(self, url: str, *, headers: Optional[dict] = None,
+                                      ssl_verify: Any = True, client_cert=None, timeout: float = 5.0,
+                                      strict_redirect_headers: bool = False) -> None:
+        await _preflight_content_type_url(
+            self.name,
+            url,
+            headers=headers,
+            ssl_verify=ssl_verify,
+            client_cert=client_cert,
+            timeout=timeout,
+            strict_redirect_headers=strict_redirect_headers,
+        )
+
+    async def _run_stdio(self, config: dict):
+        from tools.context import require_host_feature  # health: allow PLC0415 -- avoid tools.context cycle
+
+        require_host_feature("mcp_stdio", f"MCP server '{self.name}' (stdio)")
+        if config.get("identity_header") is not None:
+            logger.warning("MCP server '%s': identity_header is only supported on HTTP/SSE transports — ignored", self.name)
+        if not _ensure_mcp_sdk():
+            raise _sdk_unavailable_error(self.name)
+        command = config.get("command")
+        if not command:
+            raise ValueError(f"MCP server '{self.name}' has no 'command' in config")
+        inputs, _ = _connect_inputs(self.name, config)
+        self._resolved_identity = _registration._identity_digest(inputs)
+        command, safe_env, stdio_cwd = inputs
+        command, args = await _preflight_stdio_command(self.name, command, config.get("args", []))
+        server_params = StdioServerParameters(
+            command=command, args=args, env=safe_env or None, cwd=stdio_cwd, encoding_error_handler="replace",
+        )
+        try:
+            from hermes_cli.process_identity import attach_self_to_kill_on_close_job  # health: allow PLC0415 -- Windows-only lazy helper
+            attach_self_to_kill_on_close_job()
+        except Exception:
+            logger.debug("job-object self-attach failed before stdio spawn", exc_info=True)
+        await asyncio.to_thread(_lifecycle._kill_orphaned_mcp_children)
+        pids_before = _lifecycle._snapshot_child_pids()
+        new_pids: set = set()
+        _write_stderr_log_header(self.name)
+        stderr = _StderrTee(_get_mcp_stderr_log())
+        try:
+            async with stdio_client(server_params, errlog=stderr.sink) as (read_stream, write_stream):
+                new_pids = _lifecycle._filter_mcp_children(_lifecycle._snapshot_child_pids() - pids_before)
+                if new_pids:
+                    _track_spawned_children(self.name, new_pids)
+                self._stdio_child_pids = set(new_pids)
+                async with ClientSession(read_stream, write_stream, **self._session_kwargs()) as session:
+                    connect_timeout = float(config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT))
+                    return await self._serve_session(session, connect_timeout, mark_lifecycle=True)
+        except Exception as exc:
+            abi_error = node_abi_error(self.name, await asyncio.to_thread(stderr.close))
+            if abi_error is not None:
+                raise abi_error from exc
+            raise
+        finally:
+            stderr.close(timeout=0)
+            if new_pids:
+                _release_spawned_children(self.name, new_pids)
+
+    async def _run_http(self, config: dict):
+        if not _ensure_mcp_sdk():
+            raise _sdk_unavailable_error(self.name)
+        inputs, configured_header_names = _connect_inputs(self.name, config)
+        self._resolved_identity = _registration._identity_digest(inputs)
+        self._sends_header_credentials = bool(configured_header_names)
+        url, headers = inputs
+        logger.debug("MCP server '%s': connecting to %s", self.name, url)
+        self._http_rejection = {}
+        mode = str(config.get("protocol", "auto")).lower().strip()
+        if mode in ("legacy", "handshake") and not any(key.lower() == "mcp-protocol-version" for key in headers):
+            headers["mcp-protocol-version"] = LATEST_HANDSHAKE_VERSION
+        connect_timeout = config.get("connect_timeout", _DEFAULT_CONNECT_TIMEOUT)
+        read_timeout = _resolve_http_read_timeout(config)
+        common = (
+            url, headers, connect_timeout, config.get("ssl_verify", True),
+            _resolve_client_cert(self.name, config), self._build_oauth_auth(url, config),
+            bool(config.get("strict_redirect_headers")),
+        )
+        handshake_before = self.initialize_result
+        if config.get("transport") == "sse":
+            return await self._serve_sse(common, float(connect_timeout), handshake_before, read_timeout=read_timeout)
+        if self._sse_fallback:
+            logger.info("MCP server '%s': using latched SSE fallback transport", self.name)
+            return await self._serve_sse(common, float(connect_timeout), handshake_before, read_timeout=read_timeout)
+        transport_cm = self._streamable_http_transport(*common, configured_header_names, read_timeout=read_timeout)
+        try:
+            return await self._serve_transport(transport_cm, "HTTP", float(connect_timeout))
+        except Exception as exc:
+            rejected = self._credentials_rejection(handshake_before)
+            if rejected is not None:
+                raise rejected from exc
+            http_detail = _describe_http_failure(exc, self._http_rejection)
+            if self._ever_connected or common[-1] or not _is_streamable_http_rejection(exc):
+                if http_detail != str(_unwrap_exception_group(exc)):
+                    raise ConnectionError(f"MCP server '{self.name}': Streamable HTTP connect failed ({http_detail})") from exc
+                raise
+            logger.warning("MCP server '%s': Streamable HTTP rejected (%s) — retrying over SSE", self.name, http_detail)
+            try:
+                self._sse_fallback = True
+                return await self._serve_transport(self._sse_transport(*common, read_timeout=read_timeout), "SSE", float(connect_timeout))
+            except Exception as sse_exc:
+                if self._ever_connected:
+                    raise
+                self._sse_fallback = False
+                rejected = self._credentials_rejection(handshake_before)
+                if rejected is not None:
+                    raise rejected from sse_exc
+                raise ConnectionError(
+                    f"MCP server '{self.name}': both Streamable HTTP and SSE transports failed "
+                    f"(Streamable HTTP: {http_detail}; SSE: {_unwrap_exception_group(sse_exc)})."
+                ) from sse_exc
+
+    async def _discover_tools(self):
+        self._ping_unsupported = False
+        if self.session is None:
+            return
+        if not self._advertises_tools():
+            logger.info("MCP server '%s': does not advertise 'tools' capability — skipping tools/list", self.name)
+            self._tools = []
+        else:
+            async with self._rpc_lock:
+                self._list_cache_meta = {}
+                self._tools = await _paginate_full_list(
+                    self.session.list_tools, "tools", self.name, cache_meta_out=self._list_cache_meta)
+        self._register_discovered_tools_if_needed()
+
+    def _register_discovered_tools_if_needed(self) -> None:
+        with _store.lock:
+            owned = [key for key, live in _store.servers.items() if live is self]
+        if self._registered_tool_names:
+            self._parked_tool_names.clear()
+            for key in owned:
+                _registration._record_tool_trust_metadata(self.name, self._config, self._tools, key)
+            return
+        if not owned and not self._ready.is_set():
+            return
+        self._registered_tool_names = _registration._register_server_tools(self.name, self, self._config)
+        self._parked_tool_names.clear()
+        with _store.lock:
+            for key in owned:
+                if _store.servers.get(key) is self:
+                    _store.connect_errors.pop(key, None)
+
+
+_OSV_MALWARE_CHECK_TIMEOUT_S = 5.0
 
 
 async def _preflight_stdio_command(server_name: str, command: str, args: list) -> tuple[str, list]:
@@ -920,224 +1383,137 @@ async def _preflight_stdio_command(server_name: str, command: str, args: list) -
     return command, args
 
 
-_MCP_AVAILABLE = _MCP_HTTP_AVAILABLE = _MCP_NEW_HTTP = _MCP_LEGACY_HTTP = False
+_MCP_AVAILABLE = False
 _MCP_SAMPLING_TYPES = _MCP_NOTIFICATION_TYPES = _MCP_ELICITATION_TYPES = False
-_MCP_MESSAGE_HANDLER_SUPPORTED = _MCP_LOGGING_CALLBACK_SUPPORTED = False
-sse_client = None
-# Fallback for SDKs without LATEST_PROTOCOL_VERSION (Streamable HTTP arrived with 2025-03-26).
+sse_client: Any = None
+ClientSession: Any = None
+StdioServerParameters: Any = None
+stdio_client: Any = None
+streamable_http_client: Any = None
 LATEST_PROTOCOL_VERSION = "2025-03-26"
-# Newest revision ``ClientSession.initialize()`` speaks; from 2026-07-28 the handshake is a
-# per-request envelope so this can be OLDER than LATEST_PROTOCOL_VERSION, and the
-# MCP-Protocol-Version header must be seeded from THIS one.
 LATEST_HANDSHAKE_VERSION = LATEST_PROTOCOL_VERSION
 
-# Importing ``mcp`` costs ~260ms, so it is deferred to first use (_ensure_mcp_sdk); availability
-# is decided now via find_spec so every ``if not _MCP_AVAILABLE`` gate / patch / skipif holds.
 try:
     _MCP_AVAILABLE = importlib.util.find_spec("mcp") is not None
 except Exception:
     _MCP_AVAILABLE = False
-if not _MCP_AVAILABLE:
-    logger.debug("mcp package not installed -- MCP tool support disabled")
 
-ClientSession: Any = None
 _MCP_SDK_IMPORT_ATTEMPTED = False
 _MCP_SDK_IMPORT_LOCK = threading.Lock()
 _MCP_SDK_PROBED_SESSION: Any = None
-_MCP_HTTP_IMPORT_ERROR: Optional[str] = None
 _MCP_SDK_IMPORT_ERROR: Optional[str] = None
-# CPython raises this (a RuntimeError, not an ImportError) when two threads import modules of a
-# circular package such as ``mcp.client`` at once. It clears once the other thread finishes, so
-# the probe retries it in place a few times before treating the import as failed for this call.
 _DeadlockError = getattr(getattr(importlib, "_bootstrap", None), "_DeadlockError", RuntimeError)
-_SDK_DEADLOCK_RETRIES, _SDK_DEADLOCK_RETRY_DELAY = 5, 0.02
+_SDK_HTTPX_MOD: Any = None
 
-_OPTIONAL_TYPE_FAMILIES = (
-    ("mcp.types", ("CreateMessageResult", "CreateMessageResultWithTools", "ErrorData", "SamplingCapability",
-                   "SamplingToolsCapability", "TextContent", "ToolUseContent"),
-     "MCP sampling types not available -- sampling disabled"),
-    ("mcp.types", ("ElicitRequestParams", "ElicitResult"),
-     "MCP elicitation types not available -- elicitation disabled"),
-    ("mcp.types", ("ServerNotification", "ToolListChangedNotification", "PromptListChangedNotification",
-                   "ResourceListChangedNotification"),
-     "MCP notification types not available -- dynamic tool discovery disabled"),
+_MCP_TYPE_EXPORTS = (
+    "CreateMessageResult", "CreateMessageResultWithTools", "ErrorData",
+    "SamplingCapability", "SamplingToolsCapability", "TextContent", "ToolUseContent",
+    "ElicitRequestParams", "ElicitResult",
+    "ServerNotification", "ToolListChangedNotification",
+    "PromptListChangedNotification", "ResourceListChangedNotification",
 )
-_MCP_SDK_LAZY_SYMBOLS = frozenset(
-    {"StdioServerParameters", "stdio_client", "streamablehttp_client", "streamable_http_client"}
-    | {n for _mod, names, _msg in _OPTIONAL_TYPE_FAMILIES for n in names})
+_MCP_SDK_LAZY_SYMBOLS = frozenset(_MCP_TYPE_EXPORTS)
 
 
 def __getattr__(name: str):
     if name in _MCP_SDK_LAZY_SYMBOLS:
         _ensure_mcp_sdk()
-        try:
+        if name in globals():
             return globals()[name]
-        except KeyError:
-            pass
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
-def _load_sdk_names(module: str, names: tuple) -> tuple[Optional[dict], Optional[BaseException], bool]:
-    """``(values, None, _)`` for ``names`` from SDK ``module``, else ``(None, error, definitive)``.
-    ``definitive`` means this SDK build lacks the module or name (safe to remember); anything
-    else -- a dependency missing mid-update, a partially initialized module -- is retried by the
-    next probe. Nothing is published: the probe binds every value at once after its flags, so a
-    concurrent caller never observes a half-probed SDK. A racing import's ``_DeadlockError`` is
-    retried briefly in place, since it clears as soon as the other thread finishes the module."""
-    for attempt in range(_SDK_DEADLOCK_RETRIES + 1):
-        partial = None
+def _sdk_unavailable_error(server_name: str) -> ImportError:
+    if _MCP_SDK_IMPORT_ERROR:
+        return ImportError(
+            f"MCP server '{server_name}' requires the 'mcp' Python SDK, but importing it "
+            f"failed ({_MCP_SDK_IMPORT_ERROR}). It is retried on the next connect; if this persists, "
+            "run `hermes pm repair`."
+        )
+    return ImportError(
+        f"MCP server '{server_name}' requires the 'mcp' Python SDK, but it is not "
+        "installed. Run `hermes setup` to install MCP support, then retry."
+    )
+
+
+def _import_with_deadlock_retry(module_name: str):
+    for attempt in range(6):
         try:
-            mod = importlib.import_module(module)
-            # Read before the lookups: a module still initializing may not have bound the name yet,
-            # and the other thread can finish it before the failure is classified.
-            partial = bool(getattr(getattr(mod, "__spec__", None), "_initializing", False))
-            return {n: getattr(mod, n) for n in names}, None, True
-        except _DeadlockError as exc:
-            if attempt == _SDK_DEADLOCK_RETRIES:
-                return None, exc, False
-            time.sleep(_SDK_DEADLOCK_RETRY_DELAY * (attempt + 1))
-        except ModuleNotFoundError as exc:
-            missing = exc.name
-            return None, exc, missing is not None and (module == missing or module.startswith(missing + "."))
-        except AttributeError as exc:
-            return None, exc, partial is False
-        except ImportError as exc:
-            return None, exc, False
-    return None, None, False  # pragma: no cover — the loop always returns
-
-
-def _describe_import_error(exc: Optional[BaseException]) -> Optional[str]:
-    return f"{type(exc).__name__}: {exc}" if exc is not None else None
+            return importlib.import_module(module_name)
+        except _DeadlockError:
+            if attempt == 5:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 def _ensure_mcp_sdk() -> bool:
-    """Import the optional ``mcp`` SDK on first use; return availability. Thread-safe: callers
-    block on the lock until the holder has published every flag. A transient import failure is
-    reported for that call and retried on the next one; only a definitive outcome is remembered.
-    Honors a test-patched ``_MCP_AVAILABLE=False`` (no import) and pre-installed mocks (a
-    ``ClientSession`` the probe did not bind means no re-import)."""
-    global _MCP_SDK_IMPORT_ATTEMPTED, _MCP_AVAILABLE, _MCP_HTTP_AVAILABLE, _MCP_NEW_HTTP, _MCP_LEGACY_HTTP
-    global _MCP_SAMPLING_TYPES, _MCP_NOTIFICATION_TYPES, _MCP_ELICITATION_TYPES, sse_client
-    global _MCP_MESSAGE_HANDLER_SUPPORTED, _MCP_LOGGING_CALLBACK_SUPPORTED, LATEST_HANDSHAKE_VERSION
-    global _JSONRPC_METHOD_NOT_FOUND, _MCP_SDK_PROBED_SESSION, _MCP_HTTP_IMPORT_ERROR, _MCP_SDK_IMPORT_ERROR
+    """Lazily import pinned mcp 2.x SDK on first use (keeps CLI startup import free)."""
+    global _MCP_SDK_IMPORT_ATTEMPTED, _MCP_AVAILABLE
+    global _MCP_SAMPLING_TYPES, _MCP_NOTIFICATION_TYPES, _MCP_ELICITATION_TYPES
+    global ClientSession, StdioServerParameters, stdio_client, streamable_http_client, sse_client
+    global LATEST_PROTOCOL_VERSION, LATEST_HANDSHAKE_VERSION, _JSONRPC_METHOD_NOT_FOUND
+    global _MCP_SDK_IMPORT_ERROR, _MCP_SDK_PROBED_SESSION
+
     if not _MCP_AVAILABLE:
         return False
-    if _MCP_SDK_IMPORT_ATTEMPTED or (ClientSession is not None and ClientSession is not _MCP_SDK_PROBED_SESSION):
+    if _MCP_SDK_IMPORT_ATTEMPTED:
         return _MCP_AVAILABLE
     with _MCP_SDK_IMPORT_LOCK:
-        if _MCP_SDK_IMPORT_ATTEMPTED or (ClientSession is not None and ClientSession is not _MCP_SDK_PROBED_SESSION):
+        if _MCP_SDK_IMPORT_ATTEMPTED:
             return _MCP_AVAILABLE
-        reprobe = ClientSession is not None
-        settled = True
-        bound: dict = {}
-        errors: dict = {}
-
-        def load(module: str, names: tuple, missing_msg: Optional[str] = None) -> bool:
-            nonlocal settled
-            values, exc, definitive = _load_sdk_names(module, names)
-            if values is not None:
-                bound.update(values)
-                return True
-            errors.setdefault(module, exc)
-            if not definitive:
-                settled = False
-                logger.debug("MCP SDK import of %s failed transiently (%s) -- will retry",
-                             module, _describe_import_error(exc))
-            elif missing_msg:
-                logger.debug(missing_msg)
-            return False
-
-        if not (load("mcp", ("ClientSession", "StdioServerParameters"))
-                and load("mcp.client.stdio", ("stdio_client",))):
-            if reprobe:
-                return True
-            _MCP_SDK_IMPORT_ERROR = _describe_import_error(errors.get("mcp") or errors.get("mcp.client.stdio"))
-            if settled:
-                logger.debug("mcp package not installed -- MCP tool support disabled")
+        try:
+            mcp_mod = _import_with_deadlock_retry("mcp")
+            stdio_mod = _import_with_deadlock_retry("mcp.client.stdio")
+            http_mod = _import_with_deadlock_retry("mcp.client.streamable_http")
+            sse_mod = _import_with_deadlock_retry("mcp.client.sse")
+            session_mod = _import_with_deadlock_retry("mcp.client.session")
+            types_mod = _import_with_deadlock_retry("mcp.types")
+        except ModuleNotFoundError as exc:
+            _MCP_SDK_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+            if exc.name == "mcp" or (exc.name or "").startswith("mcp."):
                 _MCP_AVAILABLE = False
                 _MCP_SDK_IMPORT_ATTEMPTED = True
-            else:
-                logger.warning("MCP SDK import failed (%s) -- MCP servers are unavailable until it "
-                               "imports; retrying on the next connect", _MCP_SDK_IMPORT_ERROR)
             return False
-        # mcp >= 1.24 ships streamable_http_client; 2.0 dropped the deprecated
-        # streamablehttp_client alias. Either one gives HTTP.
-        new_http = load("mcp.client.streamable_http", ("streamable_http_client",)) or (reprobe and _MCP_NEW_HTTP)
-        legacy_http = (load("mcp.client.streamable_http", ("streamablehttp_client",))
-                       or (reprobe and _MCP_LEGACY_HTTP))
-        http_error = None
-        if not (new_http or legacy_http):
-            http_error = (_describe_import_error(errors.get("mcp.client.streamable_http"))
-                          or "the SDK exports no streamable HTTP client")
-        load("mcp.types", ("LATEST_PROTOCOL_VERSION",),
-             "mcp.types.LATEST_PROTOCOL_VERSION not available -- using fallback protocol version")
-        has_handshake = load("mcp.client.session", ("LATEST_HANDSHAKE_VERSION",))
-        has_sse = load("mcp.client.sse", ("sse_client",),
-                       "mcp.client.sse.sse_client not available -- SSE transport disabled")
-        type_families = [load(*family) or (reprobe and bool(previous)) for family, previous in
-                         zip(_OPTIONAL_TYPE_FAMILIES,
-                             (_MCP_SAMPLING_TYPES, _MCP_ELICITATION_TYPES, _MCP_NOTIFICATION_TYPES))]
-        values, _exc, _definitive = _load_sdk_names("mcp.types", ("METHOD_NOT_FOUND",))
+        except Exception as exc:
+            _MCP_SDK_IMPORT_ERROR = f"{type(exc).__name__}: {exc}"
+            logger.warning("MCP SDK import failed (%s) -- retrying on next connect", _MCP_SDK_IMPORT_ERROR, exc_info=True)
+            return False
 
-        _MCP_NEW_HTTP, _MCP_LEGACY_HTTP = new_http, legacy_http
-        _MCP_HTTP_AVAILABLE, _MCP_HTTP_IMPORT_ERROR = new_http or legacy_http, http_error
-        _MCP_SAMPLING_TYPES, _MCP_ELICITATION_TYPES, _MCP_NOTIFICATION_TYPES = type_families
+        if ClientSession is None or ClientSession is _MCP_SDK_PROBED_SESSION:
+            ClientSession = mcp_mod.ClientSession
+            _MCP_SDK_PROBED_SESSION = ClientSession
+        if StdioServerParameters is None:
+            StdioServerParameters = mcp_mod.StdioServerParameters
+        if stdio_client is None:
+            stdio_client = stdio_mod.stdio_client
+        if streamable_http_client is None:
+            streamable_http_client = http_mod.streamable_http_client
+        if sse_client is None:
+            sse_client = sse_mod.sse_client
+        LATEST_PROTOCOL_VERSION = getattr(types_mod, "LATEST_PROTOCOL_VERSION", LATEST_PROTOCOL_VERSION)
+        LATEST_HANDSHAKE_VERSION = getattr(session_mod, "LATEST_HANDSHAKE_VERSION", LATEST_PROTOCOL_VERSION)
+        _JSONRPC_METHOD_NOT_FOUND = getattr(types_mod, "METHOD_NOT_FOUND", _JSONRPC_METHOD_NOT_FOUND)
+        for sym in _MCP_TYPE_EXPORTS:
+            if hasattr(types_mod, sym):
+                globals()[sym] = getattr(types_mod, sym)
+        _MCP_SAMPLING_TYPES = _MCP_ELICITATION_TYPES = _MCP_NOTIFICATION_TYPES = True
         _MCP_SDK_IMPORT_ERROR = None
-        if values is not None:
-            _JSONRPC_METHOD_NOT_FOUND = values["METHOD_NOT_FOUND"]
-        session = bound.pop("ClientSession")
-        globals().update(bound)
-        if not has_handshake and not reprobe:
-            # Pre-2.x SDKs: newest revision IS the handshake revision.
-            LATEST_HANDSHAKE_VERSION = LATEST_PROTOCOL_VERSION
-        if not has_sse and not reprobe:
-            sse_client = None
-        _MCP_SDK_PROBED_SESSION = session
-        globals()["ClientSession"] = session
-        _MCP_MESSAGE_HANDLER_SUPPORTED = _client_session_accepts("message_handler")
-        if not _MCP_MESSAGE_HANDLER_SUPPORTED:
-            logger.debug("MCP SDK does not support message_handler -- dynamic tool discovery disabled")
-        _MCP_LOGGING_CALLBACK_SUPPORTED = _client_session_accepts("logging_callback")
-        _MCP_SDK_IMPORT_ATTEMPTED = settled
+        _MCP_SDK_IMPORT_ATTEMPTED = True
         return True
 
 
-_SDK_HTTPX_MOD = None
-
-
 def sdk_httpx():
-    """The httpx module the *installed* MCP SDK is built against (mcp 2.0 moved to ``httpx2``).
-    Every object crossing the SDK boundary (AsyncClient, OAuth Request, exception classes) must
-    come from the module the SDK itself imports or it fails at the transport layer. Resolved
-    from the SDK's transport module, else the newest present; ``None`` if neither imports."""
+    """Return the httpx module used by mcp 2.x (httpx2), falling back to httpx if absent."""
     global _SDK_HTTPX_MOD
     if _SDK_HTTPX_MOD is not None:
         return _SDK_HTTPX_MOD
-    try:
-        _transport = importlib.import_module("mcp.client.streamable_http")
-        found = getattr(_transport, "httpx2", None) or getattr(_transport, "httpx", None)
-    except (ImportError, _DeadlockError):
-        found = None
-    if found is not None:
-        _SDK_HTTPX_MOD = found
-        return found
-    for fallback in ("httpx2", "httpx"):
+    for name in ("httpx2", "httpx"):
         try:
-            return importlib.import_module(fallback)
+            _SDK_HTTPX_MOD = importlib.import_module(name)
+            return _SDK_HTTPX_MOD
         except ImportError:
-            pass
+            continue
     return None
-
-
-def _client_session_accepts(kwarg: str) -> bool:
-    """Whether this SDK's ``ClientSession.__init__`` takes ``kwarg`` (older SDKs lack
-    ``message_handler`` and ``logging_callback``)."""
-    if not _MCP_AVAILABLE:
-        return False
-    try:
-        return kwarg in inspect.signature(ClientSession).parameters
-    except (TypeError, ValueError):
-        return False
 
 
 async def _paginate_full_list(list_method, items_attr: str, server_name: str,
@@ -1185,66 +1561,5 @@ async def _paginate_full_list(list_method, items_attr: str, server_name: str,
         logger.warning("MCP server '%s': %s pagination exceeded %d pages; truncating at %d items",
                        server_name, items_attr, _MCP_LIST_MAX_PAGES, len(items))
     return items
-
-
-class MCPServerTask(MCPConnectionLifecycle, MCPServerTransportMixin):
-    def __init__(self, name: str):
-        self.name = name
-        self._generation: int = 0
-        self._oauth_suppressed_for_revival: bool = False
-        self.session: Optional[Any] = None
-        self.tool_timeout: float = _DEFAULT_TOOL_TIMEOUT
-        self._task: Optional[asyncio.Task] = None
-        self._ready = asyncio.Event()
-        self._shutdown_event = asyncio.Event()
-        self._reconnect_event = asyncio.Event()
-        self._tools: list = []
-        self._registered_tool_names: list[str] = []
-        self._config: dict = {}
-        self._error: Optional[Exception] = None
-        self._sampling: Optional[SamplingHandler] = None
-        self._elicitation: Optional[ElicitationHandler] = None
-        self._reconnect_retries: int = 0
-        self._session_proven: bool = False
-        self._ever_connected: bool = False
-        self._sse_fallback: bool = False
-        # Status/URL/body of the last HTTP rejection the Streamable HTTP client saw; names the real
-        # cause when the SDK reports only ``Server returned an error response``.
-        self._http_rejection: dict = {}
-        self._was_parked: bool = False
-        self._park_reason: Optional[str] = None
-        self._last_park_line: Optional[str] = None
-        self._auth_park: Optional[tuple] = None
-        self._header_auth_park: Optional[str] = None
-        self._sends_header_credentials = False
-        self._resolved_identity: Optional[str] = None
-        self._single_instance: bool = False
-        self._parked_probe_failures: int = 0
-        self._park_quiet: bool = False
-        self._inflight_tasks: set = set()
-        self._teardown_reasons: dict = {}
-        self._reconnecting: bool = False
-        self._suspect_reason: Optional[str] = None
-        self._teardown_race: bool = False
-        self._permanent_grace_used: bool = False
-        self._stdio_child_pids: set[int] = set()
-        self._auth_type: str = ""
-        self._refresh_lock = asyncio.Lock()
-        self._rpc_lock = asyncio.Lock()
-        self._pending_refresh_tasks: set[asyncio.Task] = set()
-        # contextvars snapshot inside session.call_tool(): the SDK runs elicitation/create on a
-        # task that does not inherit HERMES_SESSION_PLATFORM, so the callback replays this.
-        self._pending_call_context: Optional[contextvars.Context] = None
-        self._pending_call_callbacks: tuple = ()
-        self._lifecycle_started_at = self._last_tool_call_at = time.monotonic()
-        self._idle_timeout_seconds = self._max_lifetime_seconds = self._recycled_reason = None
-        self.initialize_result: Optional[Any] = None
-        # SEP-2549 cache hints from the last tools/list (ttl_ms, cache_scope).
-        self._list_cache_meta: dict = {}
-        self._ping_unsupported: bool = False
-
-    # Content types a real Streamable-HTTP endpoint may return on the initial POST/GET;
-    # anything else on a 2xx means the URL is not an MCP endpoint.
-    _MCP_CONTENT_TYPES = ("application/json", "text/event-stream")
 
 

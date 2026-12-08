@@ -123,6 +123,29 @@ describe('capAgentChats', () => {
       })
     ).toEqual([1, 2, 3, 4, 5])
   })
+
+  it('does not spend limit slots on uncounted rows such as open provisional drafts', () => {
+    const rows = [
+      { id: 'draft-1', provisional: true },
+      { id: 'chat-0', provisional: false },
+      { id: 'chat-1', provisional: false },
+      { id: 'chat-2', provisional: false },
+      { id: 'chat-3', provisional: false }
+    ]
+
+    expect(
+      capAgentChats(rows, 3, row => row.provisional, {
+        uncounted: row => row.provisional
+      }).map(row => row.id)
+    ).toEqual(['draft-1', 'chat-0', 'chat-1', 'chat-2'])
+
+    // An uncounted row that is not kept is omitted without advancing the stored-chat count.
+    expect(
+      capAgentChats(rows, 3, () => false, {
+        uncounted: row => row.provisional
+      }).map(row => row.id)
+    ).toEqual(['chat-0', 'chat-1', 'chat-2'])
+  })
 })
 
 describe('computeAgentChatLimits', () => {

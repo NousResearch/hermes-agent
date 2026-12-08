@@ -50,7 +50,7 @@ hermes gateway setup   # 选择 Buzz
 - **运营社区中继，想要由 Buzz 托管的 agent 身份** → ②。
 - **已把 Hermes 作为你的 agent，想把 Buzz 作为又一个频道** → ③。这是最深度的集成，保留 Hermes 的全部能力。
 
-①/② 与 ③ 使用不同的身份和传输；请为 ③ 铸造专用的 Nostr 密钥对。适配器会对 relay+pubkey 组合加作用域锁，因此两个 Hermes profile 不会意外驱动同一个 Buzz 身份。
+①/② 与 ③ 使用不同的身份和传输；请为 ③ 铸造专用的 Nostr 密钥对。适配器会对 relay+pubkey 组合加作用域锁，因此两个 Hermes 智能体不会意外驱动同一个 Buzz 身份。
 
 ## 致谢
 

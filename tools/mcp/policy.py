@@ -13,7 +13,7 @@ import unicodedata
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Generator, Mapping, Optional
 
 from approval.context import get_current_session_key
 from approval.gate import is_approval_bypass_active, is_approved
@@ -234,7 +234,7 @@ def _ask_for_call(
     if over and charge is not None:
         return tool_error(charge.refusal(spent))
     return tool_error(
-        f"The user did not approve running write-capable MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
+        f"The user did not approve running MCP tool '{tool_name}' on untrusted server '{server_name}'. The command was NOT run. Do not retry without explicit user direction."
     )
 
 
@@ -471,7 +471,7 @@ class Charge:
         _spent[key] = max(0.0, _spent.get(key, 0.0) + amount)
 
     @contextmanager
-    def asking(self) -> Iterator[None]:
+    def asking(self) -> Generator[None, None, None]:
         """Hold this chat's budget-prompt slot while asking and booking."""
         with _lock:
             slot = _ask_locks.setdefault(_live(self.key), threading.Lock())

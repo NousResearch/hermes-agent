@@ -17,7 +17,8 @@ export interface RegistryApiSend<TDescriptor, TResponse> {
 export async function sendRegistryApiRequest<TDescriptor extends { gatewayEndpoint?: unknown }, TResponse>(deps: {
   ensure: () => Promise<TDescriptor>
   fetch: (connection: TDescriptor, requestPath: string) => Promise<TResponse>
-  forget: () => Promise<void> | void
+  /** Retires `failed`, the descriptor whose owner is gone, and nothing else. */
+  forget: (failed: TDescriptor) => Promise<void> | void
   pathFor: (connection: TDescriptor) => string
 }): Promise<RegistryApiSend<TDescriptor, TResponse>> {
   const send = async (connection: TDescriptor): Promise<RegistryApiSend<TDescriptor, TResponse>> => {
@@ -35,7 +36,7 @@ export async function sendRegistryApiRequest<TDescriptor extends { gatewayEndpoi
       throw error
     }
 
-    await deps.forget()
+    await deps.forget(first)
 
     return send(await deps.ensure())
   }

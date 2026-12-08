@@ -1,0 +1,24 @@
+name: ereader-highlights
+title: E-reader Highlights
+repo: https://github.com/nftpoetrist/hermes-ereader-highlights
+sha: 0ee2fe9302098114ee7f228f84d548b9329dd53d
+description: "Lets the agent read the highlights, notes and bookmarks you made on an e-reader, offline and read-only: a Kindle's My Clippings.txt and KOReader's book sidecars (metadata.<ext>.lua, beside the books or in KOReader's docsettings folders), from the files and folders listed in plugins.entries.ereader-highlights.settings.sources. highlights_books lists the books with counts, the last date and KOReader's status, rating and progress; highlights_search searches highlighted text, notes and chapters across books (case and accents ignored) by book, author, kind, color and date; highlights_book gives one book's entries in reading order. Kindle files are read in any of the Kindle languages seen in real files, and highlights the Kindle rewrote when they were extended or merged count once. KOReader sidecars are chosen and converted by KOReader's own rules (newest file, backups, the 2024 annotations format and the older bookmarks format). Their Lua is read by the plugin's own data parser and never run. Checked on 74 real clippings files (11,466 clippings) and 76 KOReader sidecars. Standard library only. Not affiliated with Amazon or the KOReader project. Disclosure — reads only the sources you configure (folders are listed for My Clippings.txt and metadata.*.lua files; hidden folders and links are skipped, and reading is bounded in size and depth). Writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands."
+maintainer: nftpoetrist
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+version: "0.1.0"
+docs_url: https://github.com/nftpoetrist/hermes-ereader-highlights#readme
+readme: true
+known_issues:
+  - "Only Kindle's My Clippings.txt and KOReader: highlights kept only in Amazon's cloud, Kobo's own reader (KoboReader.sqlite) and Apple Books are not read."
+  - "Kindle's clippings file keeps highlights deleted on the device, so they are still listed."
+  - "Nothing is cached: each call reads the files again (about 0.4 s for a search over 74 clippings files and 76 sidecars)."
+capabilities:
+  provides_tools:
+    - highlights_books
+    - highlights_search
+    - highlights_book
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

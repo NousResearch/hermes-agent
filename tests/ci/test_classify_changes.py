@@ -347,8 +347,8 @@ CASES = {
         ["apps/bootstrap-installer/oxlint.config.ts"],
         _lanes(frontend=True, bootstrap=True),
     ),
-    "prettier config → python": (
-        [".prettierrc"],
+    "oxfmt config → python": (
+        [".oxfmtrc.json"],
         _lanes(python=True),
     ),
     "workflow yml → fail-open all": (

@@ -177,7 +177,9 @@ class GatewayTopicThreadsMixin:
         if not self._is_telegram_topic_lane(source):
             return
         try:
-            self._record_telegram_topic_binding(source, session_entry)
+            # Only while the route still names the entry, under the lock /resume's own bind takes: a
+            # /resume landing while a compaction committed owns the topic.
+            self._bind_telegram_topic_if_route_holds(source, session_entry, reason=reason)
         except Exception:
             # Not silent: a stale binding makes the next message's heal switch the topic back.
             logger.warning("telegram topic binding refresh failed (%s)", reason, exc_info=True)

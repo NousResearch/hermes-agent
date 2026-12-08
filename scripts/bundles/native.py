@@ -22,8 +22,8 @@ from pm.registry import get_package, walk
 from pm.store import current_target
 from pm.testenv import DEVELOPER_TOOLS
 
-# The browser tool installs it on first use; Squirrel.Mac before Electron 44.7 can't download a 1 GiB update ZIP.
-_FIRST_USE_ON_MACOS = frozenset({"chromium"})
+# The browser tool installs Chromium into the writable store on first use; omitting it trims every desktop payload and keeps macOS below Squirrel.Mac's pre-Electron 44.7 1 GiB cap.
+_FIRST_USE_TOOLS = frozenset({"chromium"})
 # Non-excluded extension (MakeAppx skips DEFLATE on .zip/.tar/.gz/.cab): storing
 # members uncompressed inside .hpkg lets MakeAppx compress 64 KiB blocks natively
 # while collapsing ~33k loose Windows uv-cache entries into one MSIX entry.
@@ -32,13 +32,11 @@ _DETERMINISTIC_ZIP_TIME = (2026, 1, 1, 0, 0, 0)
 
 
 def _bundle_package_names(target: str | None = None) -> list[str]:
-    target = current_target() if target is None else target
-    left_out = _FIRST_USE_ON_MACOS if target.startswith("darwin-") else frozenset()
     names = [
         n
         for n in _lockfile().names()
         # Developer tools (just) are never part of a user install.
-        if (not get_package(n).internal or n == "uv") and n not in DEVELOPER_TOOLS and n not in left_out
+        if (not get_package(n).internal or n == "uv") and n not in DEVELOPER_TOOLS and n not in _FIRST_USE_TOOLS
     ]
     if "python" not in names:
         names.append("python")

@@ -43,7 +43,7 @@ that interpreter with the update context and receipt. The parent does not clear
 Current source updates hand the selected checkout to a fresh completion owner.
 Its bootstrap Python disables site-package initialization before asking PM to
 sync the recorded extras and enabled plugins. The selected Python then owns
-frontend builds, profile/configuration maintenance, gateway restarts and runtime
+frontend builds, agent/configuration maintenance, gateway restarts and runtime
 verification. Git, already-current retries and ZIP fallback use this same path.
 The original command keeps the update lock while waiting; a missing or failed
 completion result cannot report success. Correlated PM failures remain in the
@@ -103,7 +103,7 @@ provides its runtime through derivations. See the
 ## Writable state
 
 The platform default data root is `~/.hermes` on POSIX and
-`%LOCALAPPDATA%\hermes` on Windows. `HERMES_HOME` and profiles can change
+`%LOCALAPPDATA%\hermes` on Windows. `HERMES_HOME` and agents can change
 which data root a process uses.
 
 | State | Default location |
@@ -118,9 +118,9 @@ which data root a process uses.
 | Sync and update receipts | `logs/update_receipts/` under the active home. |
 
 The install key derives from the canonical source or payload-repository path.
-Separate checkouts therefore have separate Python selections. Profiles that
+Separate checkouts therefore have separate Python selections. Agents that
 share an installation can contribute dependencies to the same environment.
-Their configuration and credentials remain profile-scoped.
+Their configuration and credentials remain agent-scoped.
 
 Do not edit facts or generation paths manually. Launchers resolve the selected
 environment before third-party imports. Processes retain their existing imports
@@ -204,9 +204,9 @@ union, validates the candidate, and publishes configuration or plugin files and
 metadata with the environment selection. It rejects inputs changed during
 preparation. A durable journal permits recovery before application imports,
 including code-only updates that do not require a new environment.
-The default-plugins pass that installs a plugin into every profile sends all of
+The default-plugins pass that installs a plugin into every agent sends all of
 its requests to one PM worker, one at a time; each request still carries its
-own profile's environment and is validated and published alone.
+own agent's environment and is validated and published alone.
 
 Plugin selection changes, including pack enables, use the same admission
 transaction. PM reads the latest selection under its shared lock before applying

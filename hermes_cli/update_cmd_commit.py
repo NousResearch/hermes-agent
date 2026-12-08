@@ -37,6 +37,7 @@ from hermes_cli._early_recovery import (
     write_durable_text,
 )
 from hermes_cli.update_cmd_common import _record_stop
+from hermes_cli.update_cmd_stash import _clear_pending_autostash
 from hermes_cli.update_custody import run_git
 
 logger = logging.getLogger("hermes_cli.update_cmd")
@@ -226,6 +227,43 @@ def debt_sha_for_move(pre: str, target: str) -> str:
     return pre if start and pre != start else target
 
 
+def claim_no_move_commit_or_refuse() -> str | None:
+    """Atomically claim the pre-commit cancel gate for a no-checkout-move completion path."""
+    from hermes_cli.update_cancel_gate import CancelGateError, claim_commit
+    from hermes_cli.update_cmd_posix_pause import rollback_cancelled_pause
+    try:
+        committed = claim_commit()
+    except CancelGateError as exc:
+        rollback_cancelled_pause()
+        return f"Update aborted before modifying files: {exc}"
+    if not committed:
+        rollback_cancelled_pause()
+        return "Update cancelled before modifying files"
+    return None
+
+
+def claim_commit_gate_or_refuse() -> str | None:
+    """Pause POSIX gateways and atomically claim the pre-commit cancel gate.
+
+    Returns ``None`` when the update won commit admission; otherwise rolls back any
+    paused gateways and returns the human-readable refusal message. Shared by both the
+    git commit boundary (``arm_commit_point``) and the Windows ZIP fallback swap.
+    """
+    from hermes_cli.update_cancel_gate import CancelGateError, claim_commit
+    from hermes_cli.update_cmd_posix_pause import pause_at_commit_point, rollback_cancelled_pause
+    if refused := pause_at_commit_point():
+        return refused
+    try:
+        committed = claim_commit()
+    except CancelGateError as exc:
+        rollback_cancelled_pause()
+        return f"Update aborted before modifying files: {exc}"
+    if not committed:
+        rollback_cancelled_pause()
+        return "Update cancelled before modifying files"
+    return None
+
+
 def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | None:
     """Arm the obligations, then the tree-move marker (``arm_tree_move(**move)``): no marker, no move.
 
@@ -233,8 +271,7 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     (``disarm_commit_obligations``), and the caller must stop before git writes a file.
     Linux/macOS gateways are paused first: this is every route's first checkout move.
     """
-    from hermes_cli.update_cmd_posix_pause import pause_at_commit_point
-    if refused := pause_at_commit_point():
+    if refused := claim_commit_gate_or_refuse():
         return refused
     try:
         arm_commit_obligations(root, expected_sha)
@@ -242,7 +279,7 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     except OSError as exc:
         disarm_commit_obligations()
         head = head_and_branch(git_cmd, root)[0] if _run_start is not None else ""
-        if head and head != _run_start[1][0]:
+        if _run_start is not None and head and head != _run_start[1][0]:
             # A later move (CP1 after the CP0 switch): THIS step moved nothing, an earlier one did.
             return (f"could not arm the update ({exc}); this step changed nothing, but an earlier step "
                     f"of this update already moved the checkout to {head[:10]}")
@@ -656,9 +693,12 @@ def begin_update_attempt() -> None:
 
     The state above is per attempt, not per process: a second update in one interpreter (a
     long-lived caller) that inherited the first one's snapshot and owner would hand back the
-    first update's committed debt as its own undo when its move is refused (review O5).
+    first update's committed debt as its own undo when its move is refused (review O5). The
+    same holds for the autostash: an earlier attempt's unsettled stash is not this one's to
+    report, or an update that never stashed ends partial naming someone else's stash.
     """
     global _armed_snapshot, _run_start, _obligation_root, _owner
+    _clear_pending_autostash()
     _owner = ""
     _armed_snapshot = None
     _armed_bytes.clear()

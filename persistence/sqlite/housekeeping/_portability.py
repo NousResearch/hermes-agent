@@ -25,7 +25,7 @@ from persistence.housekeeping.maintenance import (
 from session_rules.session_ids import new_session_id
 from utils import safe_json_loads
 
-from .._backend import translated
+from .._backend import SQLiteStore, translated
 from ..conversation._store.compression import get_compression_lineage
 from ..conversation._store.messages import (
     _active_clause, _insert_message_rows, _prune_shadowed_checkpoints, _row_to_message_dict, get_messages,
@@ -285,7 +285,7 @@ def _normalize_import_session(raw: dict[str, Any], session_id: str, messages: li
     return {"session": clean_session, "messages": clean_messages}
 
 
-def _validate_import_payload(sessions: list[dict[str, Any]]) -> tuple:
+def _validate_import_payload(sessions: Sequence[Mapping[str, Any]]) -> tuple:
     """Size/shape/type validation of the whole payload; returns ``(normalized_items,
     errors)``. Every rejected entry is reported."""
     normalized: list[dict[str, Any]] = []
@@ -363,7 +363,7 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
     """INSERT one normalized session + its messages; counts fixed up after. ``project_id`` is the membership
     the caller resolved for this profile (``_import_project_id``), never the payload's own."""
     started_at = coerce_epoch(raw.get("started_at"), session_id=session_id, field="started_at")
-    params = {
+    params: dict[str, Any] = {
         "id": session_id, "source": str(raw.get("source") or "import"),
         "system_prompt_hash": holder._store_system_prompt(conn, raw.get("system_prompt")),
         "started_at": time.time() if started_at is None else started_at, "project_id": project_id,
@@ -372,7 +372,7 @@ def _import_session_row(holder, conn, raw: dict[str, Any], messages: list[dict[s
         **{col: _import_float_or_finite(raw.get(col), col) for col in _IMPORT_FLOAT_COLS},
         **{col: _import_int_or_bounded(raw.get(col), col, 0) for col in _IMPORT_INT_COLS},
     }
-    params["auto_archived"] &= params["archived"]  # only the sweep sets it, and only on rows it archives
+    params["auto_archived"] = int(bool(params["auto_archived"]) and bool(params["archived"]))  # only the sweep sets it, and only on rows it archives
     conn.execute(_IMPORT_SESSION_INSERT_SQL, params)
     def _json_value(value: Any) -> Any:
         return safe_json_loads(value, default=value) if isinstance(value, str) else value
@@ -438,6 +438,8 @@ def _attach_import_parents(conn, parent_updates: list[tuple]) -> int:
 class SessionPortability:
     """Export, import and foreign-import verbs; mixed into the SQLite SessionMaintenance, which sets ``_store``."""
 
+    _store: SQLiteStore
+
     @staticmethod
     def _with_messages(holder, session: dict[str, Any], include_compacted: bool = False,
                        include_inactive: bool = False) -> SessionExport:
@@ -463,7 +465,7 @@ class SessionPortability:
             lineage_ids = get_compression_lineage(holder, session_id)
             if not lineage_ids:
                 return None
-            segments = tuple(seg for seg in (self._export_session(holder, sid, include_compacted, include_inactive)
+            segments = tuple(seg for seg in (self._export_session(holder, SessionId(sid), include_compacted, include_inactive)
                                              for sid in lineage_ids) if seg)
         if not segments:
             return None

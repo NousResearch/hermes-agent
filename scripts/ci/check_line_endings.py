@@ -66,7 +66,12 @@ def _changed_paths(root: Path, base: str) -> set[str] | None:
 
 def offenders(root: Path, base: str | None = None) -> list[str]:
     changed = _changed_paths(root, base) if base else None
-    proc = subprocess.run(["git", "ls-files", "--eol", "-z"], cwd=root, capture_output=True,
+    if changed is not None and not changed:
+        return []
+    cmd = ["git", "ls-files", "--eol", "-z"]
+    if changed is not None and len(changed) <= 500:
+        cmd.extend(["--", *(f":(literal){path}" for path in sorted(changed))])
+    proc = subprocess.run(cmd, cwd=root, capture_output=True,
                           stdin=subprocess.DEVNULL, timeout=120, check=False)
     if proc.returncode != 0:
         raise RuntimeError(proc.stderr.decode("utf-8", errors="replace").strip())

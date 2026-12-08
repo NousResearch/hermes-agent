@@ -1466,8 +1466,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return None, None
         if result and adapter and session_key:
             pending_event = _dequeue_pending_event(adapter, session_key)
-            if result.get("compression_exhausted") and self._defer_past_exhaustion_reset(
-                    result, adapter, source, session_key, pending_event):
+            if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):
                 return None, None
             # /queue overflow: promote the next queued event into the consumed "next-up" slot so the
             # recursive drain sees it (keeps FIFO order; a mid-chain /queue can't jump the queue).

@@ -294,3 +294,37 @@ def test_managed_worker_result_frame_carries_the_handed_back_steer_whole():
     assert "pending_steer" not in none
     with pytest.raises(ValueError):
         accept_result({"final_response": "done", "pending_steer": ["not", "text"]})
+
+
+@pytest.mark.parametrize("handed_back", [False, True], ids=["steer-buffered", "steer-handed-back"])
+def test_refusal_defers_queued_follow_up_past_its_rewind(tmp_path, handed_back):
+    """A content-policy refusal's post-turn drain must not start a queued event as a recursive turn:
+    it would run on the refused history before the rewind and the eviction. The event waits; after
+    settlement the steer (buffered on the agent, or handed back on the result) runs first, then the
+    queued request, each once, in the adapter's real drain order."""
+    runner, adapter, store, source = _policy_runner(tmp_path)
+
+    async def check():
+        key = build_session_key(source)
+        agent = SteerAgent()
+        if not handed_back:
+            assert agent.steer("accepted steer")
+        runner._agent_cache[key] = (agent, "sig")
+        runner._enqueue_fifo(key, MessageEvent(text="queued request", source=source, message_id="q1"), adapter)
+        refused = {"failed": True, "failure_reason": "content_policy_blocked", "failure_retryable": False,
+                   "final_response": "refusal", "error": "content_policy_blocked: x", "messages": [],
+                   **({"pending_steer": "accepted steer"} if handed_back else {})}
+        # The turn's own drain (``_run_agent``): nothing runs ahead of settlement.
+        assert await runner._run_agent_drain_pending(refused, adapter, source, key) == (None, None)
+        assert agent._pending_steer == (None if handed_back else "accepted steer")
+        # Settlement (``_hmwa_persist_turn_transcript``): rewind, eviction, steer carried.
+        entry, db = await _refuse_turn(runner, store, source)
+        rows = [m["content"] for m in transcript_rows(db, entry.session_id) if m["role"] == "user"]
+        assert rows == ["hello"]
+        # The adapter's post-handler drain, turn after turn.
+        delivered = await _drain_all(runner, adapter, source, key, {"final_response": "ok"})
+        assert [text for _, text in delivered] == ["accepted steer", "queued request"]
+        assert agent._pending_steer is None and runner._queue_depth(key, adapter=adapter) == 0
+        close_stores_under(db.scope.profile_dir)
+
+    asyncio.run(check())

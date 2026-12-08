@@ -173,6 +173,12 @@ VALID_HOOKS: set[str] = {
     # spawn; completed/blocked fire in the WORKER (or whichever process drove it). Kwargs: task_id,
     # board, assignee, run_id, profile_name; completed adds summary, blocked adds reason.
     "kanban_task_claimed", "kanban_task_completed", "kanban_task_blocked",
+    # kanban_task_completing: POLICY hook, fired BEFORE complete_task's write txn (CLI, dashboard and
+    # agent tool all reach it). Kwargs: task_id, board, assignee, status, run_id, result, summary,
+    # metadata, force, profile_name. Return None/True/{"action": "allow"} to allow, or False, a
+    # non-empty string, or {"action": "refuse"|"block", "reason": str} to refuse; a refusal leaves the
+    # card untouched and its reason reaches the caller. A callback that raises or times out refuses.
+    "kanban_task_completing",
     # Kanban worker/mutation/tick observers; returns ignored; fire sites short-circuit on
     # has_hook(). Kwargs: task_id, profile_name, board, assignee, run_id plus, per hook:
     # worker_spawned (DISPATCHER, after PID persisted, inside the dispatch lock — stay fast):
@@ -221,7 +227,8 @@ VALID_HOOKS: set[str] = {
 
 # Hooks whose directive the shell-hook response parser has no channel for. VALID_HOOKS doubles as
 # the shell-hook allow-list, so these are refused loudly instead of having output silently ignored.
-SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification"}
+# kanban_task_completing is a Python-plugin policy: its allow/refuse directive has no shell-hook wire shape.
+SHELL_UNSUPPORTED_HOOKS: set[str] = {"transform_api_error_classification", "kanban_task_completing"}
 
 _env_enabled = env_var_enabled  # imported by plugins/memory
 

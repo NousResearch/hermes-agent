@@ -58,7 +58,7 @@ _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).
-_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call"}
+_HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call", "kanban_task_completing"}
 # Documented parent-thread serialization contract — never run on a timeout worker (hooks.md).
 _HOOK_CALLER_THREAD_HOOKS: set[str] = {"subagent_stop"}
 # After a timeout, suppress the same callback this long so a hung hook cannot pile up threads.
@@ -66,6 +66,10 @@ _HOOK_TIMEOUT_SUPPRESSION_SECONDS = 60.0
 # Live workers a hung callback may accumulate before it is skipped outright (#105223 / #98382).
 _HOOK_MAX_ABANDONED_WORKERS = 3
 _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE = "pre_tool_call plugin callback timed out or is still running"
+_FAIL_CLOSED_TIMEOUT_MESSAGES: dict[str, str] = {
+    "pre_tool_call": _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE,
+    "kanban_task_completing": "completion policy callback timed out or is still running",
+}
 
 # The one hook whose callback rewrites the reply the user would otherwise see streaming.
 STREAM_HOLDING_HOOK = "transform_llm_output"
@@ -338,7 +342,7 @@ class PluginDispatchMixin:
         module = getattr(_unwrap_callback(cb), "__module__", None)
         return module if isinstance(module, str) and module else "unknown plugin"
 
-    def _pre_tool_call_timeout_block_message(self, hook_name: str, cb: Callable) -> str:
+    def _hook_timeout_block_message(self, hook_name: str, cb: Callable) -> str:
         """Fail-closed timeout/skip block message, naming the offending plugin when tracked."""
         owner = self._tracked_hook_owner(hook_name, cb)
         if owner is not None:
@@ -346,7 +350,8 @@ class PluginDispatchMixin:
                 f"{hook_name} plugin '{owner}' timed out or is still running "
                 f"(disable or fix plugin '{owner}' if tools remain blocked)"
             )
-        return _PRE_TOOL_CALL_TIMEOUT_BLOCK_MESSAGE
+        return _FAIL_CLOSED_TIMEOUT_MESSAGES.get(
+            hook_name, f"{hook_name} plugin callback timed out or is still running")
 
     def _run_hook_callbacks(self, hook_name: str, callbacks: Any, kwargs: dict[str, Any],
                             failed: Optional[list] = None) -> list[Any]:
@@ -367,7 +372,7 @@ class PluginDispatchMixin:
                         if fail_closed:  # policy hook: fail closed with a block directive
                             results.append({
                                 "action": "block",
-                                "message": self._pre_tool_call_timeout_block_message(hook_name, cb),
+                                "message": self._hook_timeout_block_message(hook_name, cb),
                             })
                         continue
                 else:
@@ -716,7 +721,7 @@ class PluginDispatchMixin:
                 if fail_closed:  # policy hook: fail closed with a block directive
                     results.append({
                         "action": "block",
-                        "message": self._pre_tool_call_timeout_block_message(hook_name, cb),
+                        "message": self._hook_timeout_block_message(hook_name, cb),
                     })
             except (Exception, SystemExit) as exc:
                 # Same isolation + failure contract as the sync path (#111922 warn-once, #109624

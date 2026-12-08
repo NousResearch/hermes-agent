@@ -778,6 +778,13 @@ def _handle_complete(args: dict, **kw) -> str:
             ok = kb.complete_task(
                 conn, tid, result=result, summary=summary, metadata=metadata,
                 created_cards=created_cards, expected_run_id=_worker_run_id(tid))
+        except kb.CompletionRefusedError as policy_err:
+            # A completion policy vetoed the close before any write: nothing
+            # changed, and the policy's reason tells the worker what to fix.
+            return tool_error(
+                f"kanban_complete refused: {policy_err}. Nothing changed; the card is "
+                f"still open. Address the policy's reason and retry, or ask an operator "
+                f"to resolve it.")
         except kb.ArtifactPreservationError as artifact_err:
             # Structured rejection — surface the phantom ids so the worker can retry with a corrected list
             # or drop the field. Audit event already landed in the DB. The task itself was NOT mutated (the

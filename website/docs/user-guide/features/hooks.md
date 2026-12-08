@@ -496,6 +496,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_session_prompt_settled` | Observer | Exactly once per `on_session_prompt`, when the prompt stops being open (answered, timed out, interrupted, withdrawn, turn ended); return ignored. | `session_id`, `kind`, `prompt_id`, `execution_generation`, `reason` | Identifiers and reason only. |
 | `on_room_member_activity` | Observer | While a hosted Group Chat member turn runs on the agent's gateway, once per runtime event the member session emits (tool start/complete, approval request, message/reasoning deltas, errors); queued per consumer off the token path; return ignored. | `room_id`, `thread_id`, `member_id`, `turn_id`, `task_id`, `execution_generation`, `kind`, `seq`, `payload` | `payload` is the client-safe session event body: tool args and results, redacted approval commands, streamed member text. |
 | `kanban_task_claimed` | Observer | After claim commit, in dispatcher process before worker spawn; return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id` | Board/task/agent/assignee identifiers. |
+| `kanban_task_completing` | Directive/control (fail-closed) | Before a completion writes, in whichever process calls `complete_task` (CLI, dashboard, agent tool). Return `None`/`True`/`{"action": "allow"}` to allow; `False`, a string, or `{"action": "refuse", "reason"}` refuses. | `task_id`, `profile_name`, `board`, `assignee`, `status`, `run_id`, `result`, `summary`, `metadata`, `force` | Result/summary/metadata may contain project or user content; same visibility as the completion itself. |
 | `kanban_task_completed` | Observer | After completion and cleanup, usually in worker process; return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `summary` | Summary may contain project/user content. |
 | `kanban_task_blocked` | Observer | After a blocked transition commits, dependency waits included. Return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `reason` | Reason may contain project/user content. |
 | `on_kanban_worker_spawned` | Observer | After `spawn_fn` returns and the worker PID is persisted; runs inside the dispatch lock, keep callbacks fast. Return ignored. | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `worker_pid`, `workspace_path` | `workspace_path` is a filesystem path and may reveal project layout or usernames. |
@@ -2023,6 +2024,10 @@ Fires after completion and cleanup, usually in the worker process. Its `summary`
 Fires after a blocked transition commits, dependency waits included, so the callback can read and write the board. Its `reason` can contain project or user content.
 
 All three kanban hooks are observer-only and carry `task_id`, `profile_name`, `board`, `assignee`, and `run_id`; completed adds `summary`, and blocked adds `reason`.
+
+#### `kanban_task_completing`
+
+The one kanban policy hook. It fires **before** `complete_task` writes, in whichever process drives the completion — the CLI, the dashboard, or a worker's `kanban_complete` tool — so a gate here cannot be bypassed by using a different surface. Return `None`, `True`, or `{"action": "allow"}` to allow; return `False`, a non-empty string, or `{"action": "refuse", "reason": "..."}` to refuse. A refusal leaves the task row untouched and the reason is shown to the caller (CLI error, dashboard HTTP 400, or tool error). A callback that raises or exceeds `plugins.hook_callback_timeout` refuses rather than silently allowing. Register it with `ctx.register_hook("kanban_task_completing", callback)`; shell hooks cannot return this directive and are refused at config load.
 
 ### Kanban worker-lifecycle, task-mutation, and dispatch observers
 

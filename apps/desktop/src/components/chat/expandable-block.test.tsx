@@ -90,6 +90,37 @@ describe('ExpandableBlock', () => {
     expect(block.parentElement?.querySelector('[data-slot="expandable-horizontal-fade"]')).toBeNull()
   })
 
+  // HADESK-494: the gradient is an overflow cue, so once the last line is
+  // visible (scrolled to the end) it must not keep dimming that line. The
+  // chevron stays available so the block can still be expanded.
+  it('lifts the collapsed bottom gradient once the last line is visible', () => {
+    vi.stubGlobal('ResizeObserver', TestResizeObserver)
+
+    render(
+      <ExpandableBlock>
+        <pre data-testid="content">{'line\n'.repeat(20)}</pre>
+      </ExpandableBlock>
+    )
+
+    const scroller = screen.getByTestId('content').parentElement!
+    const bottomFade = () => scroller.parentElement!.querySelector('[data-slot="expandable-bottom-fade"]')!
+
+    expect(bottomFade().className).toContain('bg-linear-to-t')
+
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 120 })
+    scroller.scrollTop = 280
+    fireEvent.scroll(scroller)
+
+    expect(bottomFade()).not.toBeNull()
+    expect(bottomFade().className).not.toContain('bg-linear-to-t')
+    expect(screen.getByRole('button', { name: 'Expand' })).toBeTruthy()
+
+    scroller.scrollTop = 0
+    fireEvent.scroll(scroller)
+
+    expect(bottomFade().className).toContain('bg-linear-to-t')
+  })
+
   // HADESK-575: an expanded block is at natural height, so a bottom fade would
   // sit over its final line. The control moves below the content instead.
   it('drops the bottom fade and height cap once expanded', () => {

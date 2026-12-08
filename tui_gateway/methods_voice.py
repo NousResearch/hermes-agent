@@ -38,6 +38,11 @@ def _voice_emit(event: str, payload: dict | None = None) -> None:
     """Emit toward the session that most recently turned voice on (empty sid = active session)."""
     with _voice_sid_lock:
         sid, transport = _voice_event_sid, _voice_event_transport
+    _emit_on(transport, event, sid, payload)
+
+
+def _emit_on(transport, event: str, sid: str, payload: dict | None) -> None:
+    """``_emit`` with *transport* bound (``None``: keep the caller's)."""
     token = bind_transport(transport) if transport is not None else None
     try:
         _emit(event, sid, payload)
@@ -225,11 +230,12 @@ def _tts_stream_stop(user_barge: bool = True) -> None:
 # next block and its exit starts the next one in the new owner's context (one input stream at a
 # time). Capture settings, STT config/credentials, stop phrases, the interrupt target and event
 # delivery all come from the owner a listener was started for, so a take already tripped finishes
-# under the owner it began with. The owner (and its context) is dropped when its listener ends.
+# under the owner it began with. A listener's owner (and its context) is released when that listener
+# ends; a pending owner is kept for the hand-off.
 
 _fd_listener_lock = threading.Lock()
 _fd_listener_active = False
-_fd_owner: Optional[dict] = None
+_fd_owner: dict | None = None
 _fd_gen = 0
 _fd_closed = False  # one-way shutdown fence for later claims and workers entering the listener
 _fd_speak_pipelines: set[tuple[threading.Event, threading.Event]] = set()
@@ -238,10 +244,10 @@ _fd_speak_pipelines: set[tuple[threading.Event, threading.Event]] = set()
 def _fd_owner_from_context() -> dict:
     """The calling voice turn as a mic owner: its session record (bound on the turn thread), that
     record's sid, the bound transport, and a copy of the caller's context (profile scope)."""
-    session = _current_runtime_session_record.get()
+    session = _current_runtime_session_record.get()  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     # takes _sessions_lock, never under ours; a close unregistering the record mid-scan has stamped _sid
-    sid = (_lifecycle_own_sid(session) or str(session.get("_sid") or "")) if session is not None else ""
-    return {"sid": sid, "session": session, "transport": current_transport(),
+    sid = (_lifecycle_own_sid(session) or str(session.get("_sid") or "")) if session is not None else ""  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+    return {"sid": sid, "session": session, "transport": current_transport(),  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             "ctx": contextvars.copy_context()}
 
 
@@ -313,20 +319,21 @@ def _fd_tts_pending() -> bool:
 
 
 def _fd_scope_missing() -> bool:
-    """Multiplexing with no profile secret scope bound: the take would borrow the launch env."""
+    """Multiplexing with no profile secret scope bound: the take could not resolve its profile's secrets."""
     from agent.secret_scope import current_secret_scope, is_multiplex_active
     return is_multiplex_active() and current_secret_scope() is None
 
 
 def _full_duplex_listener(gen: int, owner: dict) -> None:
     """Mic live from utterance-submit to turn-complete; a trip transcribes -> ``voice.transcript``.
-    Runs in *owner*'s context; stops without a take once a newer owner holds the mic."""
+    Runs in *owner*'s context; once a newer owner holds the mic it stops at its next block, except
+    that a take already tripped finishes under *owner*."""
     try:
         with _fd_listener_lock:
             if _fd_closed:  # shutdown landed between choosing this owner and starting its thread
                 return
         if _fd_scope_missing():
-            logger.warning("full-duplex listener: no profile scope for the owning turn; mic not opened")
+            logger.warning("full-duplex listener: no profile scope for the owning turn; mic not opened")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
             return
         from speech.voice.mode import (full_duplex_listen, is_audio_output_active,
                                       transcribe_recording)
@@ -346,7 +353,7 @@ def _full_duplex_listener(gen: int, owner: dict) -> None:
 
         def _on_trigger(phase: str) -> None:
             if _superseded():  # tripped in the block after a hand-off: not this owner's speech
-                logger.debug("full-duplex listener: trip after the mic moved; dropped")
+                logger.debug("full-duplex listener: trip after the mic moved; dropped")  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                 return
             tripped.set()
             _fd_trip(phase, owner)
@@ -415,12 +422,7 @@ def _fd_emit(owner: dict, event: str, payload: dict | None = None) -> None:
     if not owner["sid"]:
         _voice_emit(event, payload)
         return
-    token = bind_transport(owner["transport"]) if owner["transport"] is not None else None
-    try:
-        _emit(event, owner["sid"], payload)
-    finally:
-        if token is not None:
-            reset_transport(token)
+    _emit_on(owner["transport"], event, owner["sid"], payload)
 
 
 def _deliver_fd_transcript(text: str, owner: dict) -> None:

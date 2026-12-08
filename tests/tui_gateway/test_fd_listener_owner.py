@@ -366,8 +366,8 @@ def test_a_record_removed_with_its_saved_sid_keeps_its_owner_target(mic, tmp_pat
 
 
 def test_a_close_landing_mid_arm_keeps_the_owner_target(mic, tmp_path, monkeypatch):
-    """The close unregisters the record and stamps its sid after the arm read ``_sid`` but before its
-    registry scan: the interjection still goes to that sid, not the push-to-talk target."""
+    """The close unregisters the record and stamps its sid during the arm's registry lookup, before
+    the arm reads the ``_sid`` fallback: the interjection still goes to that sid, not the push-to-talk target."""
     a = _session(tmp_path, "sid-a", "a")
 
     def close_mid_scan(session, sid_hint=""):
@@ -387,7 +387,7 @@ def test_multiplexing_without_a_profile_scope_never_opens_the_mic(mic, tmp_path)
     a = _session(tmp_path, "sid-a", "a")
     token = set_multiplex_context(True)
     try:
-        _arm_as(a)  # no secret scope bound: the take would read the launch env
+        _arm_as(a)  # no secret scope bound: its STT could not resolve the profile key
     finally:
         reset_multiplex_context(token)
     wait_until(lambda: not server._fd_listener_active)
@@ -412,7 +412,7 @@ def test_a_trip_after_the_mic_moved_is_dropped_not_given_to_the_old_owner(mic, t
 
 
 def test_a_generation_phase_interjection_interrupts_its_turn_and_is_emitted(mic, tmp_path):
-    """Moved from test_tui_gateway_server.py: speech during LLM generation interrupts the running
+    """Moved from test_tui_gateway_server_runtime_fallback_and_tts.py: speech during LLM generation interrupts the running
     turn through ``agent.interrupt()`` and the capture is emitted as ``voice.transcript``."""
     a = _session(tmp_path, "sid-a", "a")
     mic.text = "wait, try another way"
@@ -428,7 +428,7 @@ def test_a_generation_phase_interjection_interrupts_its_turn_and_is_emitted(mic,
 
 
 def test_a_stop_phrase_mid_generation_ends_the_voice_chat(mic, tmp_path, monkeypatch):
-    """Moved from test_tui_gateway_server.py: a bare stop phrase interrupts the turn AND ends the
+    """Moved from test_tui_gateway_server_runtime_fallback_and_tts.py: a bare stop phrase interrupts the turn AND ends the
     voice chat, emitted as the explicit stop_phrase signal."""
     a = _session(tmp_path, "sid-a", "a")
     mic.text = "stop"  # the default voice.stop_phrases

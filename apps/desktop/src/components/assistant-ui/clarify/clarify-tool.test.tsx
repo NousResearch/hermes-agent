@@ -564,6 +564,47 @@ describe('ClarifyTool keyboard navigation', () => {
     await waitFor(() => expect(request).toHaveBeenCalledWith(...lock('production')))
   })
 
+  it('keeps a typed Other draft through Esc, the arrows and a choice letter; picking Other again answers with it', async () => {
+    const { request } = renderLiveClarify()
+
+    fireEvent.keyDown(window, { key: 'c' })
+    const field = screen.getByPlaceholderText(/Other/) as HTMLTextAreaElement
+    fireEvent.change(field, { target: { value: 'canary first' } })
+    fireEvent.keyDown(field, { key: 'Escape' })
+
+    fireEvent.keyDown(window, { key: 'ArrowUp' })
+    fireEvent.keyDown(window, { key: 'ArrowDown' })
+    expect(field.value).toBe('canary first')
+
+    fireEvent.keyDown(window, { key: 'a' })
+    expect(field.value).toBe('canary first')
+    expect(screen.getByRole('button', { name: /staging/ }).getAttribute('aria-pressed')).toBe('true')
+
+    fireEvent.keyDown(window, { key: 'c' })
+    expect(screen.getByRole('button', { name: /staging/ }).getAttribute('aria-pressed')).toBe('false')
+    fireEvent.keyDown(field, { key: 'Enter' })
+
+    await waitFor(() => expect(request).toHaveBeenCalledWith(...lock('canary first')))
+    expect(request).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends nothing on Enter in an empty Other field, not even an earlier pick', async () => {
+    const { request } = renderLiveClarify()
+
+    fireEvent.keyDown(window, { key: 'a' })
+    fireEvent.keyDown(window, { key: 'c' })
+    const field = screen.getByPlaceholderText(/Other/)
+    expect(window.document.activeElement).toBe(field)
+
+    fireEvent.keyDown(field, { key: 'Enter' })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 20))
+    })
+
+    expect(request).not.toHaveBeenCalled()
+    expect(window.document.activeElement).toBe(field)
+  })
+
   it('does not intercept keyboard events while an action button has focus', () => {
     const { request, respond } = renderLiveClarify()
     const skip = screen.getByRole('button', { name: 'Skip' })

@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import re
+import sys
 import threading
 import time
 import traceback
@@ -178,16 +179,28 @@ def _cached_client(cache: dict[tuple[str, Optional[float]], Any], service: str, 
         # bearer (it wins over its IAM settings, as the unscoped chain does), else SigV4 so a
         # launch-env bearer never signs this profile's calls.
         if bearer:
-            import botocore.session, botocore.tokens
-            scoped = botocore.session.get_session()
-            scoped.register_component("token_provider", botocore.tokens.ScopedEnvTokenProvider(
-                scoped, environ={"AWS_BEARER_TOKEN_BEDROCK": bearer}))
-            client = _new_client(boto3.Session(botocore_session=scoped), service, region, read_timeout,
+            client = _new_client(bearer_session(boto3, bearer), service, region, read_timeout,
                                  signature_version="bearer")
         else:
             client = _new_client(boto3.Session(**kwargs), service, region, read_timeout, signature_version="v4")
         _bedrock_clients_by_home[home_key] = client
     return client
+
+
+def explicit_credential_session() -> Any:
+    """A botocore session that ignores ``AWS_PROFILE``: with a credential passed in, a missing or
+    broken profile named by the environment must not fail the call."""
+    import botocore.session
+    return botocore.session.Session(session_vars={"profile": (None, None, None, None)})
+
+
+def bearer_session(boto3: Any, token: str) -> Any:
+    """A boto3 Session that signs with *token* (a Bedrock API key), not the process env's."""
+    import botocore.tokens
+    session = explicit_credential_session()
+    session.register_component("token_provider", botocore.tokens.ScopedEnvTokenProvider(
+        session, environ={"AWS_BEARER_TOKEN_BEDROCK": token}))
+    return boto3.Session(botocore_session=session)
 
 
 def _get_bedrock_runtime_client(region: str, model: Optional[str] = None):
@@ -205,7 +218,11 @@ def _get_bedrock_control_client(region: str):
 
 
 def reset_client_cache():
-    """Clear cached boto3 clients. Used in tests and profile switches."""
+    """Clear cached boto3 clients, so the next one resolves credentials again."""
+    # ``boto3.client()`` signs through a process-wide default Session that keeps the first
+    # credentials it resolved; new clients would otherwise reuse them.
+    if (boto3 := sys.modules.get("boto3")) is not None:
+        boto3.DEFAULT_SESSION = None  # ty: ignore[unresolved-attribute, missing-attribute]
     _bedrock_runtime_client_cache.clear()
     _bedrock_control_client_cache.clear()
     _bedrock_openai_session_cache.clear()

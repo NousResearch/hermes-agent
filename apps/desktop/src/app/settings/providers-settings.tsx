@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import { runInTerminal } from '@/app/right-sidebar/store'
 import {
+  BedrockProviderRow,
   FEATURED_ID,
   FeaturedProviderRow,
   FireworksProviderRow,
@@ -18,7 +19,7 @@ import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import { SearchField } from '@/components/ui/search-field'
 import { Tip } from '@/components/ui/tooltip'
-import { disconnectOAuthProvider, listOAuthProviders, type ProfileScope } from '@/hermes'
+import { disconnectOAuthProvider, getBedrockStatus, listOAuthProviders, type ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Check, ChevronDown, ChevronRight, KeyRound, Loader2, Terminal, Trash2 } from '@/lib/icons'
 import { normalize } from '@/lib/text'
@@ -26,7 +27,12 @@ import { cn } from '@/lib/utils'
 import { confirm } from '@/store/confirm'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { notify, notifyError } from '@/store/notifications'
-import { $desktopOnboarding, startManualLocalEndpoint, startManualProviderOAuth } from '@/store/onboarding'
+import {
+  $desktopOnboarding,
+  startManualBedrock,
+  startManualLocalEndpoint,
+  startManualProviderOAuth
+} from '@/store/onboarding'
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import type { EnvVarInfo, OAuthProvider } from '@/types/hermes'
@@ -170,6 +176,7 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 // off to the shared onboarding overlay, which runs that provider's real
 // sign-in flow; the key affordances open the API-key catalog below.
 interface PortalOAuthPickerProps {
+  bedrockConnected: boolean
   collapsible: boolean
   connected: OAuthProvider[]
   disconnecting: null | string
@@ -190,6 +197,7 @@ interface PortalOAuthPickerProps {
 
 /** The redesign's Accounts view (895:21016): the onboarding rows on the one card. */
 function PortalOAuthPicker({
+  bedrockConnected,
   collapsible,
   connected,
   disconnecting,
@@ -209,6 +217,13 @@ function PortalOAuthPicker({
   const { t } = useI18n()
   const p = t.settings.providers
   const select = (provider: OAuthProvider) => startManualProviderOAuth(provider.id, profile)
+  const anyConnected = connected.length > 0 || bedrockConnected
+
+  const bedrockRow = (
+    <div className="portal-provider-row">
+      <BedrockProviderRow connected={bedrockConnected} onClick={() => startManualBedrock(profile)} />
+    </div>
+  )
 
   const card = (
     <SettingsCard className="portal-provider-list">
@@ -222,7 +237,7 @@ function PortalOAuthPicker({
             <LocalModelsProviderRow onClick={onWantLocalModels} />
           </div>
         )}
-        {connected.length > 0 && (
+        {anyConnected && (
           <div className="portal-provider-row portal-provider-row-label">
             <span>{p.connected}</span>
           </div>
@@ -239,9 +254,10 @@ function PortalOAuthPicker({
             />
           </div>
         ))}
+        {bedrockConnected && bedrockRow}
         {showOthers && (
           <>
-            {connected.length > 0 && (
+            {anyConnected && (
               <div className="portal-provider-row portal-provider-row-label">
                 <span>{p.otherProviders}</span>
               </div>
@@ -257,6 +273,7 @@ function PortalOAuthPicker({
             <div className="portal-provider-row">
               <OpenRouterProviderRow onClick={onWantApiKey} />
             </div>
+            {!bedrockConnected && bedrockRow}
           </>
         )}
         {collapsible && (
@@ -268,7 +285,7 @@ function PortalOAuthPicker({
               type="button"
               variant="text"
             >
-              {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
+              {showAll ? p.collapse : anyConnected ? p.connectAnother : p.otherProviders}
               <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
             </Button>
           </div>
@@ -296,6 +313,7 @@ function PortalOAuthPicker({
 }
 
 function OAuthPicker({
+  bedrockConnected,
   disconnecting,
   embedded = false,
   onOpenKeys,
@@ -306,6 +324,7 @@ function OAuthPicker({
   providers,
   profile
 }: {
+  bedrockConnected: boolean
   disconnecting: null | string
   embedded?: boolean
   onOpenKeys: () => void
@@ -340,10 +359,13 @@ function OAuthPicker({
   const others = rest.filter(p => !isConnected(p))
   const collapsible = others.length > 0
   const showOthers = !collapsible || showAll
+  const anyConnected = connected.length > 0 || bedrockConnected
+  const bedrockRow = <BedrockProviderRow connected={bedrockConnected} onClick={() => startManualBedrock(profile)} />
 
   if (redesign) {
     return (
       <PortalOAuthPicker
+        bedrockConnected={bedrockConnected}
         collapsible={collapsible}
         connected={connected}
         disconnecting={disconnecting}
@@ -384,7 +406,7 @@ function OAuthPicker({
       {/* Slot #2 — the no-account path, matching onboarding. Behind the
           --local launch flag like every local-models surface. */}
       {$localModelsEnabled.get() && <LocalModelsProviderRow onClick={onWantLocalModels} />}
-      {connected.length > 0 && (
+      {anyConnected && (
         <>
           <GroupLabel>{p.connected}</GroupLabel>
           {connected.map(p => (
@@ -398,16 +420,18 @@ function OAuthPicker({
               provider={p}
             />
           ))}
+          {bedrockConnected && bedrockRow}
         </>
       )}
       {showOthers && (
         <>
-          {connected.length > 0 && <GroupLabel>{p.otherProviders}</GroupLabel>}
+          {anyConnected && <GroupLabel>{p.otherProviders}</GroupLabel>}
           {others.map(p => (
             <ProviderRow key={p.id} onSelect={select} provider={p} />
           ))}
           <FireworksProviderRow onClick={onWantApiKey} />
           <OpenRouterProviderRow onClick={onWantApiKey} />
+          {!bedrockConnected && bedrockRow}
         </>
       )}
       {collapsible && (
@@ -418,7 +442,7 @@ function OAuthPicker({
           type="button"
           variant="text"
         >
-          {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
+          {showAll ? p.collapse : anyConnected ? p.connectAnother : p.otherProviders}
           <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
         </Button>
       )}
@@ -717,6 +741,37 @@ function useOAuthProviders(requestScope: Parameters<typeof listOAuthProviders>[0
   return { providers, refresh, settled }
 }
 
+/** Bedrock signs in with AWS credentials, so the OAuth account list never reports it. */
+function useBedrockConnected(requestScope: ProfileScope | undefined, onboardingActive: boolean) {
+  const [connected, setConnected] = useState(false)
+
+  useEffect(() => {
+    let cancelled = false
+
+    void (async () => {
+      if (onboardingActive) {
+        return
+      }
+
+      let method: null | string = null
+
+      try {
+        method = (await getBedrockStatus(requestScope)).method
+      } catch {
+        // An older backend has no Bedrock route: nothing is connected from here.
+      }
+
+      if (!cancelled) {
+        setConnected(Boolean(method))
+      }
+    })()
+
+    return () => void (cancelled = true)
+  }, [onboardingActive, requestScope])
+
+  return connected
+}
+
 /** The redesign's accounts view keeps its placeholder until the first list read has answered either
  *  way, so the providers arriving never grow the card under the reader. */
 function awaitingAccounts(view: ProviderView, redesign: boolean, settled: boolean) {
@@ -762,6 +817,7 @@ export function ProvidersSettings({
   const onboardingActive = useStore($desktopOnboarding).manual
   const oauth = useOAuthProviders(requestScope, onboardingActive)
   const oauthProviders = oauth.providers
+  const bedrockConnected = useBedrockConnected(requestScope, onboardingActive)
 
   const keyGroupByEnv = useMemo(() => {
     const byEnv = new Map<string, string>()
@@ -1027,6 +1083,7 @@ export function ProvidersSettings({
       {viewTabs}
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
+        bedrockConnected={bedrockConnected}
         disconnecting={disconnecting}
         embedded={embedded}
         onOpenKeys={() => onViewChange('keys')}

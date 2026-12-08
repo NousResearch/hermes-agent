@@ -19,6 +19,7 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn(),
   getProfiles: async () => ({ profiles: [] }),
   disconnectOAuthProvider: (...args: unknown[]) => disconnectOAuthProvider(...args),
+  getBedrockStatus: async () => ({ method: null }),
   getEnvVars: async () => ({}),
   listOAuthProviders: (...args: unknown[]) => listOAuthProviders(...args)
 }))

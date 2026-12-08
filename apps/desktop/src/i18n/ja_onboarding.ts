@@ -20,6 +20,23 @@ export const jaOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: 'モデルをローカルで実行',
   localModelsPitch: 'アカウント不要——モデルをダウンロードしてこのマシンで実行',
   openRouterPitch: '1 つのキーで数百のモデル — 堅実なデフォルト',
+  bedrock: {
+    pitch: '自分の AWS アカウントでモデルを実行',
+    docs: '設定ガイド',
+    methodProfile: 'AWS プロファイル',
+    methodAccessKeys: 'アクセスキー',
+    methodApiKey: 'API キー',
+    fields: {
+      access_key_id: 'アクセスキー ID',
+      secret_access_key: 'シークレットアクセスキー',
+      session_token: 'セッショントークン（一時的な認証情報のみ）',
+      api_key: 'Bedrock API キー'
+    },
+    noProfiles: '~/.aws に AWS プロファイルがありません。「aws configure」または「aws configure sso」を実行するか、別のサインイン方法を使用してください。',
+    region: 'リージョン',
+    disconnect: '接続を解除',
+    loadFailed: 'Bedrock の設定を読み込めませんでした。別のコンピューターに接続している場合は、そちらの Hermes を更新してください。'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'モデル API に直接接続',

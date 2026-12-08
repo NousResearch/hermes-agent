@@ -57,6 +57,24 @@ hermes model
 hermes chat
 ```
 
+## Hermes Desktop
+
+Choose **AWS Bedrock** on the first-run screen under **Other providers**, or later under **Settings → Providers & Keys**. Once connected it is listed under **Connected**; select it there to change the sign-in or disconnect.
+
+Sign in one of three ways, enter a region, then pick a model. Claude Sonnet 5.5 is preselected where the region lists it, through the `global.` inference profile, which may run requests in any AWS region. If your data must stay in one geography, choose the regional profile (such as `eu.` or `us.`) instead.
+
+| Sign-in | What you enter | What Hermes saves in `.env` |
+|---|---|---|
+| AWS profile | A profile from `~/.aws` (including SSO; run `aws sso login` first) | `AWS_PROFILE` |
+| Access keys | Access key ID, secret access key and, for temporary credentials, the session token | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` |
+| API key | A [Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html) | `AWS_BEARER_TOKEN_BEDROCK` |
+
+The app checks the sign-in with `bedrock:ListFoundationModels` before saving it. Credentials that AWS rejects are not saved. Credentials that may invoke models but not list them are saved, and the built-in model list is shown. The region goes to `bedrock.region` in `config.yaml`.
+
+Only one sign-in is kept: saving one removes the others' variables, because a leftover API key or access key would take priority. To replace expired temporary credentials, open the form again and connect; no restart is needed. **Disconnect** removes the saved variables and region and leaves `~/.aws` as it is.
+
+As with the CLI, `AWS_PROFILE` and the IAM keys in Hermes's `.env` are also visible to commands the agent runs in its terminal. The Bedrock API key is not.
+
 ## Configuration
 
 After running `hermes model`, your `~/.hermes/config.yaml` will contain:

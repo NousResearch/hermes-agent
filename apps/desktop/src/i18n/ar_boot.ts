@@ -302,6 +302,23 @@ export const arBoot = {
     featuredPitch: 'اشتراك واحد، أكثر من 300 نموذج متقدم — الطريقة الموصى بها لتشغيل Hermes',
     fireworksPitch: 'نماذج مفتوحة سريعة مع استضافة Fireworks.',
     openRouterPitch: 'مفتاح واحد لمئات النماذج — خيار افتراضي جيد',
+    bedrock: {
+      pitch: 'شغّل النماذج في حساب AWS الخاص بك',
+      docs: 'دليل الإعداد',
+      methodProfile: 'ملف AWS الشخصي',
+      methodAccessKeys: 'مفاتيح الوصول',
+      methodApiKey: 'مفتاح API',
+      fields: {
+        access_key_id: 'معرّف مفتاح الوصول',
+        secret_access_key: 'مفتاح الوصول السري',
+        session_token: 'رمز الجلسة (لبيانات الاعتماد المؤقتة فقط)',
+        api_key: 'مفتاح API لـ Bedrock'
+      },
+      noProfiles: 'لا توجد ملفات AWS شخصية في ‎~/.aws. شغّل "aws configure" أو "aws configure sso"، أو استخدم طريقة دخول أخرى.',
+      region: 'المنطقة',
+      disconnect: 'قطع الاتصال',
+      loadFailed: 'تعذّر تحميل إعدادات Bedrock. إذا كنت متصلاً بحاسوب آخر، فحدّث Hermes عليه.'
+    },
     apiKeyOptions: {
       openrouter: {
         short: 'مفتاح واحد، نماذج كثيرة',

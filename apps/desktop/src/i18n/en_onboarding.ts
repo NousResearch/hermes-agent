@@ -20,6 +20,23 @@ export const enOnboarding: Translations['onboarding'] = {
   localModelsTitle: 'Run models locally',
   localModelsPitch: 'No account needed — download a model and run it on this machine',
   openRouterPitch: 'One key, hundreds of models — a solid default',
+  bedrock: {
+    pitch: 'Run models in your own AWS account',
+    docs: 'Setup guide',
+    methodProfile: 'AWS profile',
+    methodAccessKeys: 'Access keys',
+    methodApiKey: 'API key',
+    fields: {
+      access_key_id: 'Access key ID',
+      secret_access_key: 'Secret access key',
+      session_token: 'Session token (temporary credentials only)',
+      api_key: 'Bedrock API key'
+    },
+    noProfiles: 'No AWS profiles found in ~/.aws. Run "aws configure" or "aws configure sso", or use another sign-in method.',
+    region: 'Region',
+    disconnect: 'Disconnect',
+    loadFailed: 'Could not load the Bedrock settings. If you connect to another computer, update Hermes there.'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'direct model API',

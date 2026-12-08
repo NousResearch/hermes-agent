@@ -315,6 +315,23 @@ export const zhHantBoot = {
     localModelsTitle: '本地執行模型',
     localModelsPitch: '無需帳號——下載模型，在本機執行',
     openRouterPitch: '一個金鑰，數百個模型 — 穩定的預設選擇',
+    bedrock: {
+      pitch: '在你自己的 AWS 帳戶中執行模型',
+      docs: '設定指南',
+      methodProfile: 'AWS 設定檔',
+      methodAccessKeys: '存取金鑰',
+      methodApiKey: 'API 金鑰',
+      fields: {
+        access_key_id: '存取金鑰 ID',
+        secret_access_key: '私密存取金鑰',
+        session_token: '工作階段權杖（僅臨時憑證需要）',
+        api_key: 'Bedrock API 金鑰'
+      },
+      noProfiles: '在 ~/.aws 中找不到 AWS 設定檔。請執行「aws configure」或「aws configure sso」，或使用其他登入方式。',
+      region: '區域',
+      disconnect: '中斷連線',
+      loadFailed: '無法載入 Bedrock 設定。如果你連線到另一台電腦，請更新該電腦上的 Hermes。'
+    },
     apiKeyOptions: {
       fireworks: { short: '直接模型 API', description: '直接存取 Fireworks AI 託管的模型。' },
       openrouter: { short: '一個金鑰，多個模型', description: '用一個金鑰存取數百個模型。適合新安裝的預設選擇。' },

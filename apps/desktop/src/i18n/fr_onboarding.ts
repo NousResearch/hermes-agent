@@ -21,6 +21,23 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   localModelsTitle: 'Exécuter des modèles en local',
   localModelsPitch: 'Aucun compte requis — téléchargez un modèle et exécutez-le sur cette machine',
   openRouterPitch: 'Une clé, des centaines de modèles — une valeur par défaut solide',
+  bedrock: {
+    pitch: 'Exécutez des modèles dans votre propre compte AWS',
+    docs: 'Guide de configuration',
+    methodProfile: 'Profil AWS',
+    methodAccessKeys: 'Clés d’accès',
+    methodApiKey: 'Clé API',
+    fields: {
+      access_key_id: 'ID de clé d’accès',
+      secret_access_key: 'Clé d’accès secrète',
+      session_token: 'Jeton de session (identifiants temporaires uniquement)',
+      api_key: 'Clé API Bedrock'
+    },
+    noProfiles: 'Aucun profil AWS trouvé dans ~/.aws. Exécutez « aws configure » ou « aws configure sso », ou utilisez une autre méthode de connexion.',
+    region: 'Région',
+    disconnect: 'Déconnecter',
+    loadFailed: 'Impossible de charger les paramètres Bedrock. Si vous êtes connecté à un autre ordinateur, mettez-y Hermes à jour.'
+  },
   apiKeyOptions: {
     fireworks: {
       short: 'API de modèles directe',

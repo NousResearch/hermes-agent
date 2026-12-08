@@ -29,6 +29,7 @@ import {
   DEFAULT_ONBOARDING_REASON,
   dismissFirstRunOnboarding,
   type OnboardingContext,
+  openBedrockForm,
   peekPendingProviderOAuth,
   refreshOnboarding,
   saveOnboardingApiKey,
@@ -43,12 +44,14 @@ import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { usePortalShell } from '@/store/shell-variant'
 import type { OAuthProvider } from '@/types/hermes'
 
+import { BedrockForm } from './bedrock-form'
 import { DocsLink, FlowPanel, Status } from './flow'
 import { FreeTierSetupNotice } from './free-tier-setup-notice'
 import { GatewayAutostartCheckbox, useGatewayAutostartOffer } from './gateway-autostart-offer'
 import { DecodedLabel } from './glyph'
 import { SetupGuide, SetupGuideOffer } from './guide'
 import {
+  BedrockProviderRow,
   FeaturedProviderRow,
   FireworksProviderRow,
   LocalModelsProviderRow,
@@ -59,6 +62,7 @@ import {
 import { OnboardingSurface } from './surface'
 
 export {
+  BedrockProviderRow,
   FeaturedProviderRow,
   FireworksProviderRow,
   KeyProviderRow,
@@ -325,7 +329,8 @@ export function DesktopOnboardingOverlay({
             current.configured !== true &&
             current.flow.status === 'idle' &&
             current.mode === 'oauth' &&
-            !current.localEndpoint
+            !current.localEndpoint &&
+            !current.bedrockForm
           )
         }
 
@@ -627,7 +632,7 @@ const persistShowAll = (value: boolean) => {
 
 export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const { t } = useI18n()
-  const { localEndpoint, manual, mode, providers } = useStore($desktopOnboarding)
+  const { bedrockForm, localEndpoint, manual, mode, providers } = useStore($desktopOnboarding)
   const [showAll, setShowAll] = useState(readShowAll)
   // Which key-form option to preselect when we flip to 'apikey' mode. The
   // OpenRouter row selects its key; the generic link lands on the first option.
@@ -642,6 +647,19 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
   const hasOauth = ordered.length > 0
   const apiKeyOptions = useApiKeyCatalog(ctx.scope)
   const select = (p: OAuthProvider) => void startProviderOAuth(p, ctx)
+
+  if (bedrockForm) {
+    return (
+      <div className="grid gap-3">
+        <BedrockForm canGoBack ctx={ctx} />
+        {manual ? null : (
+          <div className="flex justify-center pt-1">
+            <ChooseLaterLink />
+          </div>
+        )}
+      </div>
+    )
+  }
 
   // localEndpoint forces the key form regardless of `mode` (which a manual
   // provider refresh may flip back to 'oauth'); it preselects the local option
@@ -706,6 +724,7 @@ export function Picker({ ctx }: { ctx: OnboardingContext }) {
               <ProviderRow key={p.id} onSelect={select} provider={p} />
             ))}
             <OpenRouterProviderRow onClick={() => openKeyForm('OPENROUTER_API_KEY')} />
+            <BedrockProviderRow onClick={openBedrockForm} />
           </>
         ) : null}
       </div>

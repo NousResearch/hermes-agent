@@ -1,7 +1,6 @@
 import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type MutableRefObject, useCallback, useEffect, useRef } from 'react'
-import type { NavigateFunction } from 'react-router'
+import { useCallback, useEffect, useRef } from 'react'
 
 import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
@@ -156,6 +155,7 @@ import { adoptNewSessionDraft } from './draft-adoption'
 import { paintFallbackRecovery, recoverFallbackInFlightTurn } from './fallback-journal-recovery'
 import { type FreshSessionDraftOptions, normalizeNewChatWorkspaceTarget } from './fresh-draft-options'
 import { applyNewSessionTitle } from './new-session-title'
+import type { BranchLoadedSessionOptions, BranchTarget, SessionActionsOptions } from './options'
 import {
   buildNewSessionTileCreate,
   buildSendSessionCreate,
@@ -240,51 +240,6 @@ import {
   upsertOptimisticSession,
   upsertUnlistedSessionOwner
 } from './utils'
-
-interface SessionActionsOptions {
-  activeSessionId: string | null
-  activeSessionIdRef: MutableRefObject<string | null>
-  busyRef: MutableRefObject<boolean>
-  creatingSessionRef: MutableRefObject<boolean>
-  ensureSessionState: (sessionId: string, storedSessionId?: string | null) => ClientSessionState
-  getRouteToken: () => string
-  getRoutedStoredSessionId: () => null | string
-  holdSessionTranscriptView?: (runtimeId: string) => () => void
-  navigate: NavigateFunction
-  onFreshDraftRouteIntent?: () => void
-  requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
-  resetViewSync: () => void
-  // Live route session id from the router. Used to drop creatingSessionRef only
-  // after navigate to a freshly created/forked stored id has actually landed
-  // (setTimeout(0) cleared the guard before the route caught up — #66057).
-  routedSessionId: string | null
-  runtimeIdByStoredSessionIdRef: MutableRefObject<Map<string, string>>
-  selectedStoredSessionId: string | null
-  selectedStoredSessionIdRef: MutableRefObject<string | null>
-  sessionStateByRuntimeIdRef: MutableRefObject<Map<string, ClientSessionState>>
-  syncSessionStateToView: (sessionId: string, state: ClientSessionState) => void
-  updateSessionState: (
-    sessionId: string,
-    updater: (state: ClientSessionState) => ClientSessionState,
-    storedSessionId?: string | null
-  ) => ClientSessionState
-}
-
-export interface BranchLoadedSessionOptions {
-  busy: boolean
-  contextDrift?: () => null | string
-  cwd?: string
-  messageId?: string
-  messages: ChatMessage[]
-  runtimeId: null | string
-  storedSessionId: null | string
-}
-
-/** The chat a composer's command resolved against (a split tile's, not the foreground's). */
-export interface BranchTarget {
-  runtimeId: string
-  storedSessionId: null | string
-}
 
 // How long we keep creatingSessionRef after create/fork navigate before giving up
 // if the router never lands on the pending stored id (stuck navigate / lost race).

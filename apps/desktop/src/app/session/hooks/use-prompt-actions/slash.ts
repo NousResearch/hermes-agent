@@ -76,7 +76,7 @@ import type {
   SessionTitleResponse,
   SlashExecResponse
 } from '../../../types'
-import type { BranchTarget } from '../use-session-actions'
+import type { BranchTarget } from '../use-session-actions/options'
 
 import { remoteBrowserManageRefusal } from './browser-manage-refusal'
 import { adoptPreparedSubmission, preparedSubmissionKey } from './prepared-submissions'

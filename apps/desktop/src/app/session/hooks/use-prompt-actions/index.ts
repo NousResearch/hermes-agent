@@ -55,8 +55,8 @@ import type {
   ImageAttachResponse,
   SessionRedirectResponse
 } from '../../../types'
-import type { BranchTarget } from '../use-session-actions'
 import type { CreateBackendSessionForSend } from '../use-session-actions/create-overrides'
+import type { BranchTarget } from '../use-session-actions/options'
 
 import {
   appendMidTurnUserMessage,

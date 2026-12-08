@@ -3151,6 +3151,19 @@ For STT, point `HERMES_LOCAL_STT_COMMAND` at an argv-tokenized template. It runs
 
 **Full guides:** [TTS custom command providers](../../user-guide/features/tts.md#custom-command-providers) · [STT](../../user-guide/features/tts.md#voice-message-transcription-stt).
 
+### Desktop update window clip — a file, not a hook
+
+The desktop update hand-off (`scripts/desktop-update/`) runs outside Hermes, with no config and no plugin loader, so it can't call into a plugin. Instead it looks for an optional silent looping clip at a fixed path in each installed plugin, in name order, and plays the first one it finds above the "Updating Hermes" loader:
+
+```text
+$HERMES_HOME/plugins/<name>/updater-video/
+├── loop.webm     # the browser window (Windows / Linux / macOS with a Chromium default browser)
+├── loop.mp4      # H.264: the Windows fallback card and the macOS native panel (also a browser fallback)
+└── poster.jpg    # optional: shown instead of playing under reduced motion
+```
+
+Each file must be a regular file (not a symlink or reparse point), non-empty and at most 4 MiB, inside a real `updater-video` directory. The plugin directory itself may be a symlinked checkout. Anything else is ignored, and the window stays as it is with no plugin: same size, no clip. Ship clips with no audio track: the window plays them muted, without controls. Installing the plugin turns the clip on and removing it turns it off. `plugins.enabled` isn't consulted, because the hand-off can't read `config.yaml`.
+
 ## Distribute via pip
 
 For sharing plugins publicly, add an entry point to your Python package:

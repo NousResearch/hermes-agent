@@ -17,6 +17,13 @@
     progress bar, stage list, log pane, or cancel (see #75895 for the
     arguments). Elapsed comes from the orchestrator or is omitted -- a clock
     started here would measure when this window painted, not the update.
+  - Clip (optional): a plugin may supply a silent looping video (see
+    find_update_video in posix.sh / Find-UpdateVideo in windows.ps1); the
+    server offers it as /updating.webm or /updating.mp4. It plays above the
+    loader and is decoration like the rest of the page: with no clip, or one
+    that cannot play, the element is removed and the card is the plain one.
+    Under prefers-reduced-motion it shows /updating-poster.jpg and plays only
+    when clicked.
   - Appearance follows the OS. Dark seeds are the installer's neutral
     charcoal (#232323 base, foreground #d6d6d6) — never brand blue.
 -->
@@ -66,6 +73,21 @@
     to { opacity: 1; transform: translateY(0); }
   }
   .wrap { animation: hermes-fade-in 0.45s ease-out both; }
+  /* Optional clip: a 16:9 box above the loader (cover-cropped). Height
+     yields to short windows; the loader and text keep their room. */
+  #clip {
+    height: min(140px, 34vh);
+    aspect-ratio: 16 / 9;
+    max-width: 100%;
+    border-radius: 10px;
+    overflow: hidden;
+    background: #000;
+    flex: none;
+  }
+  #clip[hidden] { display: none; }
+  #clip video { width: 100%; height: 100%; display: block; object-fit: cover; }
+  #clip.paused { cursor: pointer; }
+  body.done #clip, body.error #clip, body.disconnected #clip { display: none; }
   /* Loader size-20 (5rem); svg overflow-visible; curve path opacity .1 */
   #loader { width: 80px; height: 80px; color: var(--foreground); }
   #loader svg { width: 100%; height: 100%; overflow: visible; }
@@ -105,6 +127,7 @@
 </head>
 <body>
   <div class="wrap">
+    <div id="clip" hidden><video loop muted playsinline preload="auto" aria-hidden="true"></video></div>
     <div id="loader" role="status" aria-label="Updating"></div>
     <div id="glyph"></div>
     <h2 id="title">Updating Hermes</h2>
@@ -199,6 +222,38 @@
 
   render(performance.now())
 
+  /* ── Looping clip (decoration; any failure just removes it) ──────────── */
+  const clipEl = document.getElementById('clip')
+  const videoEl = clipEl.querySelector('video')
+  const reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
+  const dropClip = () => clipEl.remove()
+  const sources = ['/updating.webm', '/updating.mp4']   /* first that plays */
+  const nextSource = () => { if (sources.length) videoEl.src = sources.shift(); else dropClip() }
+  videoEl.muted = true
+  videoEl.addEventListener('error', nextSource)
+  if (reduceMotion) {
+    // Static poster; a click starts (and a second click pauses) the clip.
+    videoEl.preload = 'none'
+    videoEl.poster = '/updating-poster.jpg'
+    nextSource()
+    clipEl.classList.add('paused')
+    clipEl.addEventListener('click', () => {
+      if (videoEl.paused) {
+        const started = videoEl.play()
+        if (started) started.catch(dropClip)
+      } else {
+        videoEl.pause()
+      }
+    })
+    const probe = new Image()
+    probe.onload = () => { clipEl.hidden = false }
+    probe.src = videoEl.poster
+  } else {
+    videoEl.autoplay = true
+    videoEl.addEventListener('loadeddata', () => { clipEl.hidden = false })
+    nextSource()
+  }
+
   /* ── Event listener: running stage or terminal outcome ───────────────── */
   const titleEl = document.getElementById('title')
   const lineEl = document.getElementById('line')
@@ -213,6 +268,7 @@
   function settle(state) {
     settled = true
     window.cancelAnimationFrame(frame)
+    if (videoEl.pause) videoEl.pause()
     document.body.className = state
   }
 

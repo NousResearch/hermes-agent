@@ -14,7 +14,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 import pytest
 
@@ -56,6 +57,16 @@ def progress(tmp_path):
 
             def corrupt(self) -> None:
                 status.write_text("}not json{")
+
+            def fetch(self, path: str, range_header: str | None = None):
+                req = Request(f"http://127.0.0.1:{port}{path}")
+                if range_header:
+                    req.add_header("Range", range_header)
+                try:
+                    with urlopen(req, timeout=5) as r:
+                        return r.status, dict(r.headers), r.read()
+                except HTTPError as e:
+                    return e.code, dict(e.headers), b""
 
             def poll(self) -> dict:
                 with urlopen(f"http://127.0.0.1:{port}/progress", timeout=5) as r:
@@ -198,3 +209,83 @@ def test_retry_gate_publishes_a_distinct_stage(tmp_path):
         "Updating code and dependencies",
         "Retrying update",
     ]
+
+
+# ── the optional plugin clip the page plays ────────────────────────────────
+
+
+def _serve(html: Path, status: Path, media_dir: Path | None):
+    args = [sys.executable, str(SHIM_DIR / "serve-ui.py"), str(html), str(status), str(time.time()), "0"]
+    if media_dir is not None:
+        args.append(str(media_dir))
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE, text=True)
+    return proc, int(proc.stdout.readline().strip())
+
+
+def _get(port: int, path: str, range_header: str | None = None):
+    req = Request(f"http://127.0.0.1:{port}{path}")
+    if range_header:
+        req.add_header("Range", range_header)
+    try:
+        with urlopen(req, timeout=5) as r:
+            return r.status, dict(r.headers), r.read()
+    except HTTPError as e:
+        return e.code, dict(e.headers), b""
+
+
+@pytest.fixture
+def clip_dir(tmp_path):
+    d = tmp_path / "plugins" / "update-video" / "updater-video"
+    d.mkdir(parents=True)
+    (d / "loop.webm").write_bytes(bytes(range(256)) * 3000)  # 768,000 bytes
+    (d / "poster.jpg").write_bytes(b"\xff\xd8\xff" + b"\0" * 100)
+    return d
+
+
+def test_clip_is_served_in_ranges_a_looping_video_can_follow(tmp_path, clip_dir):
+    """Chromium seeks a looping <video> back to 0 with Range requests."""
+    size = (clip_dir / "loop.webm").stat().st_size
+    proc, port = _serve(SHIM_DIR / "ui.html", tmp_path / "status", clip_dir)
+    try:
+        status, headers, body = _get(port, "/updating.webm", "bytes=0-")
+        assert status == 206
+        assert headers["Content-Type"] == "video/webm"
+        assert headers["Content-Range"] == f"bytes 0-{len(body) - 1}/{size}"
+        assert 0 < len(body) < size  # open-ended ranges come back in pieces
+
+        status, _, tail = _get(port, "/updating.webm", f"bytes={size - 100}-")
+        assert status == 206 and tail == (clip_dir / "loop.webm").read_bytes()[-100:]
+
+        status, headers, whole = _get(port, "/updating.webm")
+        assert status == 200 and len(whole) == size
+        assert headers["Accept-Ranges"] == "bytes"
+
+        status, headers, poster = _get(port, "/updating-poster.jpg")
+        assert status == 200 and headers["Content-Type"] == "image/jpeg"
+        assert _get(port, "/updating.mp4")[0] == 404  # not supplied
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)
+
+
+def test_no_clip_directory_serves_no_media(progress):
+    """Today's card: the page asks, the server has nothing, /progress is unaffected."""
+    for path in ("/updating.webm", "/updating.mp4", "/updating-poster.jpg"):
+        assert progress.fetch(path)[0] == 404
+    progress.publish("running", "Installing")
+    assert progress.poll()["status"] == "running"
+
+
+def test_clip_swapped_for_a_symlink_after_discovery_is_refused(tmp_path, clip_dir):
+    """posix.sh checked the file once; the server checks again on every read."""
+    outside = tmp_path / "outside.webm"
+    outside.write_bytes(b"\0" * 1000)
+    proc, port = _serve(SHIM_DIR / "ui.html", tmp_path / "status", clip_dir)
+    try:
+        assert _get(port, "/updating.webm")[0] == 200
+        (clip_dir / "loop.webm").unlink()
+        (clip_dir / "loop.webm").symlink_to(outside)
+        assert _get(port, "/updating.webm")[0] == 404
+    finally:
+        proc.kill()
+        proc.wait(timeout=5)

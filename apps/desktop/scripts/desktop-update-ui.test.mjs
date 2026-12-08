@@ -8,7 +8,7 @@ import { afterEach, test, vi } from 'vitest'
 const html = fs.readFileSync(new URL('../../../scripts/desktop-update/ui.html', import.meta.url), 'utf8')
 const windows = []
 
-function openPage(fetch) {
+function openPage(fetch, { reducedMotion = false } = {}) {
   vi.useFakeTimers()
   const dom = new JSDOM(html, {
     url: 'http://127.0.0.1:12345/',
@@ -20,6 +20,10 @@ function openPage(fetch) {
       window.clearTimeout = clearTimeout
       window.requestAnimationFrame = () => 1
       window.cancelAnimationFrame = () => {}
+      window.matchMedia = query => ({ matches: reducedMotion && query.includes('prefers-reduced-motion'), media: query })
+      // jsdom has no media pipeline: record what the page asks of the element.
+      window.HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve())
+      window.HTMLMediaElement.prototype.pause = vi.fn()
     }
   })
   windows.push(dom.window)
@@ -93,4 +97,57 @@ test('continues displaying a healthy long update while progress remains reachabl
   await vi.advanceTimersByTimeAsync(60_000)
   assert.equal(document.body.className, '')
   assert.equal(document.getElementById('line').textContent, 'Building Desktop')
+})
+
+const running = () => vi.fn(async () => ({ ok: true, json: async () => ({ status: 'running', message: 'Building Desktop' }) }))
+
+test('plays a supplied clip silently on a loop, and only shows it once it has data', () => {
+  const document = openPage(running())
+  const clip = document.getElementById('clip')
+  const video = clip.querySelector('video')
+
+  assert.equal(video.getAttribute('src'), '/updating.webm')
+  assert.ok(video.autoplay && video.loop && video.muted && video.playsInline)
+  assert.equal(video.hasAttribute('controls'), false)
+  assert.equal(clip.hidden, true)
+
+  video.dispatchEvent(new document.defaultView.Event('loadeddata'))
+  assert.equal(clip.hidden, false)
+})
+
+test('tries the MP4 when the WebM will not play, then keeps the plain card', async () => {
+  const document = openPage(running())
+  const video = document.querySelector('#clip video')
+  video.dispatchEvent(new document.defaultView.Event('error'))
+  assert.equal(video.getAttribute('src'), '/updating.mp4')
+  video.dispatchEvent(new document.defaultView.Event('error'))
+  await vi.advanceTimersByTimeAsync(1000)
+
+  assert.equal(document.getElementById('clip'), null)
+  assert.equal(document.getElementById('title').textContent, 'Updating Hermes')
+  assert.equal(document.getElementById('line').textContent, 'Building Desktop')
+})
+
+test('under reduced motion shows a poster and plays only when clicked', () => {
+  const document = openPage(running(), { reducedMotion: true })
+  const clip = document.getElementById('clip')
+  const video = clip.querySelector('video')
+  const play = document.defaultView.HTMLMediaElement.prototype.play
+
+  assert.equal(video.autoplay, false)
+  assert.equal(video.getAttribute('poster'), '/updating-poster.jpg')
+  assert.equal(video.getAttribute('preload'), 'none')
+  assert.equal(play.mock.calls.length, 0)
+
+  clip.click()
+  assert.equal(play.mock.calls.length, 1)
+})
+
+test.each(['done', 'error'])('stops and hides the clip once the update is %s', async status => {
+  const fetch = vi.fn(async () => ({ ok: true, json: async () => ({ status }) }))
+  const document = openPage(fetch)
+  await vi.advanceTimersByTimeAsync(1000)
+
+  assert.equal(document.defaultView.getComputedStyle(document.getElementById('clip')).display, 'none')
+  assert.ok(document.defaultView.HTMLMediaElement.prototype.pause.mock.calls.length > 0)
 })

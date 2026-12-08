@@ -304,6 +304,50 @@ function Get-UiHtmlPath {
     return $null
 }
 
+# Optional looping clip for the progress window, supplied by a plugin as
+# HERMES_HOME\plugins\<name>\updater-video\{loop.webm,loop.mp4,poster.jpg}
+# (same contract as find_update_video in posix.sh). The updater runs outside
+# Hermes (no config, no plugin loader), so that fixed path is the contract:
+# installing such a plugin is the opt-in, removing it the opt-out. A file
+# counts only when it is a regular file (no reparse point) of at most
+# UpdateVideoMaxBytes inside a real `updater-video` directory (no reparse
+# point) of the first plugin, by name, that has one; the plugin directory
+# itself may be a linked checkout. $null = no clip = today's window.
+$script:UpdateVideoMaxBytes = 4194304
+$script:UpdateVideo = $null
+
+function Test-UpdateVideoFile([string]$Path) {
+    try {
+        $item = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+        if ($item.PSIsContainer) { return $false }
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) { return $false }
+        return ($item.Length -gt 0 -and $item.Length -le $script:UpdateVideoMaxBytes)
+    } catch { return $false }
+}
+
+function Find-UpdateVideo {
+    $root = Join-Path $HermesHome "plugins"
+    try {
+        $dirs = @(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop |
+            Where-Object { -not $_.Name.StartsWith(".") } | Sort-Object Name)
+    } catch { return $null }
+    foreach ($d in $dirs) {
+        $v = Join-Path $d.FullName "updater-video"
+        try { $vi = Get-Item -LiteralPath $v -Force -ErrorAction Stop } catch { continue }
+        if (-not $vi.PSIsContainer -or ($vi.Attributes -band [System.IO.FileAttributes]::ReparsePoint)) { continue }
+        $clip = @{}
+        foreach ($pair in @(@("Webm", "loop.webm"), @("Mp4", "loop.mp4"), @("Poster", "poster.jpg"))) {
+            $f = Join-Path $v $pair[1]
+            $clip[$pair[0]] = if (Test-UpdateVideoFile $f) { $f } else { $null }
+        }
+        if ($clip.Webm -or $clip.Mp4) {
+            Write-HandoffLog "shim: updater video from plugin $($d.Name)"
+            return $clip
+        }
+    }
+    return $null
+}
+
 function Get-DefaultBrowserExe {
     # The OS default browser, read from the ProgId that the Windows Settings
     # app writes (https first, http as fallback). Windows 11 25H2 writes only
@@ -345,7 +389,7 @@ function Get-DefaultBrowserExe {
     return $null
 }
 
-function Start-UiServer([string]$HtmlPath) {
+function Start-UiServer([string]$HtmlPath, $Clip = $null) {
     # In-process HTTP on a loopback ephemeral port, served from a dedicated
     # runspace so the main thread never blocks on Accept. Plain TcpListener
     # instead of HttpListener: no URL ACL / netsh reservation semantics to
@@ -360,6 +404,18 @@ function Start-UiServer([string]$HtmlPath) {
         $rs.SessionStateProxy.SetVariable("Listener", $listener)
         $rs.SessionStateProxy.SetVariable("State", $script:UiState)
         $rs.SessionStateProxy.SetVariable("HtmlBytes", [System.IO.File]::ReadAllBytes($HtmlPath))
+        # The page's optional clip (Find-UpdateVideo). A file that is absent
+        # is simply not a route (404) and the page drops the clip.
+        $media = @{}
+        if ($Clip) {
+            foreach ($pair in @(@("/updating.webm", "Webm"), @("/updating.mp4", "Mp4"), @("/updating-poster.jpg", "Poster"))) {
+                $f = $Clip[$pair[1]]
+                if ($f -and (Test-UpdateVideoFile $f)) {
+                    try { $media[$pair[0]] = [System.IO.File]::ReadAllBytes($f) } catch {}
+                }
+            }
+        }
+        $rs.SessionStateProxy.SetVariable("Media", $media)
 
         $ps = [powershell]::Create()
         $ps.Runspace = $rs
@@ -371,15 +427,53 @@ function Start-UiServer([string]$HtmlPath) {
                 $Stream.Write($Body, 0, $Body.Length)
                 $Stream.Flush()
             }
+            # Media reply for the page's clip. Chromium reads it with Range
+            # requests (a looping <video> seeks back to 0); an open-ended
+            # range is answered in 512 KiB pieces it follows up, so a browser
+            # that stops reading never leaves this single-threaded loop stuck
+            # in a write (SendTimeout below is the backstop).
+            function Send-Media($Stream, [string]$ContentType, [byte[]]$Body, [string]$From, [string]$To) {
+                $size = $Body.Length
+                $start = 0
+                $end = $size - 1
+                $partial = $false
+                if ($From) {
+                    $start = [int]$From
+                    if ($To) { $end = [Math]::Min([int]$To, $size - 1) }
+                    $end = [Math]::Min($end, $start + 524287)
+                    $partial = $true
+                } elseif ($To) {
+                    $start = [Math]::Max(0, $size - [int]$To)
+                    $partial = $true
+                }
+                if ($partial -and ($start -gt $end)) { $start = 0; $end = $size - 1; $partial = $false }
+                $count = $end - $start + 1
+                $status = if ($partial) { "206 Partial Content" } else { "200 OK" }
+                $head = "HTTP/1.1 $status`r`nContent-Type: $ContentType`r`nContent-Length: $count`r`nAccept-Ranges: bytes`r`n"
+                if ($partial) { $head += "Content-Range: bytes ${start}-${end}/${size}`r`n" }
+                $head += "Cache-Control: private, max-age=3600`r`nConnection: close`r`n`r`n"
+                $headBytes = [System.Text.Encoding]::ASCII.GetBytes($head)
+                $Stream.Write($headBytes, 0, $headBytes.Length)
+                $Stream.Write($Body, $start, $count)
+                $Stream.Flush()
+            }
             while ($true) {
                 try { $client = $Listener.AcceptTcpClient() } catch { break }  # Stop() ends the loop
                 try {
                     $client.ReceiveTimeout = 2000
+                    $client.SendTimeout = 3000
                     $stream = $client.GetStream()
                     $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::ASCII, $false, 1024, $true)
                     $request = $reader.ReadLine()
-                    # Drain headers so the client doesn't see a reset mid-send.
-                    while ($true) { $h = $reader.ReadLine(); if ($null -eq $h -or $h -eq "") { break } }
+                    # Drain headers so the client doesn't see a reset mid-send;
+                    # keep a single `Range: bytes=a-b` for the media routes.
+                    $rangeFrom = ""
+                    $rangeTo = ""
+                    while ($true) {
+                        $h = $reader.ReadLine()
+                        if ($null -eq $h -or $h -eq "") { break }
+                        if ($h -match "^Range:\s*bytes=(\d*)-(\d*)\s*$") { $rangeFrom = $Matches[1]; $rangeTo = $Matches[2] }
+                    }
                     if ($request -match "^GET /progress HTTP/1\.[01]$") {
                         $elapsed = [Math]::Floor($State.clock.Elapsed.TotalSeconds)
                         $snapshot = @{
@@ -399,6 +493,10 @@ function Start-UiServer([string]$HtmlPath) {
                         } else {
                             Send-Response $stream "409 Conflict" "text/plain" ([System.Text.Encoding]::ASCII.GetBytes("unknown terminal receipt"))
                         }
+                    } elseif ($request -match "^GET (/updating(?:\.webm|\.mp4|-poster\.jpg)) HTTP/1\.[01]$" -and $Media.ContainsKey($Matches[1])) {
+                        $mediaPath = $Matches[1]
+                        $mediaType = @{ "/updating.webm" = "video/webm"; "/updating.mp4" = "video/mp4"; "/updating-poster.jpg" = "image/jpeg" }[$mediaPath]
+                        Send-Media $stream $mediaType $Media[$mediaPath] $rangeFrom $rangeTo
                     } elseif ($request -match "^GET / HTTP/1\.[01]$") {
                         Send-Response $stream "200 OK" "text/html; charset=utf-8" $HtmlBytes
                     } else {
@@ -550,16 +648,81 @@ function Get-AppsUseLightTheme {
     } catch { return $true }
 }
 
+# ── Fallback card clip: WPF MediaElement hosted in the WinForms card ───────
+# Best-effort decoration, like the card: no MP4, a non-STA thread, missing
+# WPF/Media Foundation (N editions), or a decode failure all leave today's
+# card. MediaElement plays H.264 MP4, not WebM.
+$script:UpdateVideoOffset = 150
+
+function New-UpdateVideoHost([string]$Mp4Path) {
+    if ([System.Threading.Thread]::CurrentThread.GetApartmentState() -ne [System.Threading.ApartmentState]::STA) { return $null }
+    try {
+        Add-Type -AssemblyName PresentationCore, PresentationFramework, WindowsBase, WindowsFormsIntegration -ErrorAction Stop
+        $media = New-Object System.Windows.Controls.MediaElement
+        $media.LoadedBehavior = [System.Windows.Controls.MediaState]::Manual
+        $media.UnloadedBehavior = [System.Windows.Controls.MediaState]::Manual
+        $media.IsMuted = $true
+        $media.Volume = 0
+        $media.Stretch = [System.Windows.Media.Stretch]::UniformToFill
+        $media.Source = New-Object System.Uri($Mp4Path)
+        $media.Add_MediaEnded({ param($s, $e) try { $s.Position = [TimeSpan]::Zero; $s.Play() } catch {} })
+        $media.Add_MediaFailed({ param($s, $e) Remove-UpdateVideo })
+        $elementHost = New-Object System.Windows.Forms.Integration.ElementHost
+        $elementHost.SetBounds(24, 16, 232, 131)
+        $elementHost.BackColor = [System.Drawing.Color]::Black
+        $elementHost.Child = $media
+        # Windows' "Animation effects" off = reduced motion: first frame only,
+        # a click plays/pauses.
+        $still = -not [System.Windows.SystemParameters]::ClientAreaAnimation
+        if ($still) {
+            $media.Add_MouseLeftButtonUp({
+                param($s, $e)
+                try {
+                    if ($script:UpdateVideoPlaying) { $s.Pause() } else { $s.Play() }
+                    $script:UpdateVideoPlaying = -not $script:UpdateVideoPlaying
+                } catch {}
+            })
+        }
+        return [pscustomobject]@{ Host = $elementHost; Media = $media; Still = $still }
+    } catch {
+        return $null
+    }
+}
+
+function Start-UpdateVideo($Clip) {
+    try {
+        if ($Clip.Still) { $Clip.Media.Pause() } else { $Clip.Media.Play() }  # Pause() opens on frame 1
+        $script:UpdateVideoPlaying = -not $Clip.Still
+    } catch { Remove-UpdateVideo }
+}
+
+function Remove-UpdateVideo {
+    # Stop the clip and give the card back its original layout and size.
+    $ui = $script:Ui
+    if (-not $ui -or -not $ui.Clip) { return }
+    try {
+        $ui.Clip.Media.Stop()
+        $ui.Clip.Media.Close()
+        $ui.Clip.Host.Visible = $false
+        foreach ($c in @($ui.Bar, $ui.Title, $ui.Sub)) { $c.Top -= $ui.Offset }
+        $ui.Form.ClientSize = New-Object System.Drawing.Size(280, 320)
+    } catch {}
+    $ui.Clip = $null
+    $ui.Offset = 0
+}
+
 function Show-ProgressWindow {
     if ($NoUi) { return }
+    $script:UpdateVideo = Find-UpdateVideo
 
     # ── Primary: the HTML shim in a chromeless default-browser app window ──
-    # Same footprint as the card (280x320), spawned as a normal window: it
+    # Same footprint as the card (280x320; 280x400 when a plugin supplies a
+    # clip, which sits above the loader), spawned as a normal window: it
     # claims attention once by appearing, then competes with nothing.
     $htmlPath = Get-UiHtmlPath
     $browser = Get-DefaultBrowserExe
     if ($htmlPath -and $browser) {
-        $server = Start-UiServer $htmlPath
+        $server = Start-UiServer $htmlPath $script:UpdateVideo
         if ($server) {
             try {
                 # Dedicated tiny profile dir: guarantees a NEW WINDOW + process
@@ -572,7 +735,7 @@ function Show-ProgressWindow {
                     "--user-data-dir=$browserProfile",
                     "--no-first-run", "--no-default-browser-check",
                     "--disable-features=msImplicitSignin",
-                    "--window-size=280,320"
+                    $(if ($script:UpdateVideo) { "--window-size=280,400" } else { "--window-size=280,320" })
                 )
                 $server.BrowserProc = Start-Process -FilePath $browser -ArgumentList $browserArgs -PassThru
                 $server.Profile = $browserProfile
@@ -630,6 +793,14 @@ function Show-ProgressWindow {
         $form.Controls.Add($bar)
         $form.Controls.Add($title)
         $form.Controls.Add($sub)
+        $clip = $null
+        if ($script:UpdateVideo -and $script:UpdateVideo.Mp4) { $clip = New-UpdateVideoHost $script:UpdateVideo.Mp4 }
+        if ($clip) {
+            # Room for the clip above the bar; everything else moves down as one.
+            foreach ($c in @($bar, $title, $sub)) { $c.Top += $script:UpdateVideoOffset }
+            $form.ClientSize = New-Object System.Drawing.Size(280, (320 + $script:UpdateVideoOffset))
+            $form.Controls.Add($clip.Host)
+        }
         $form.Show()
         # `cmd start /b` spawned us backgrounded, so the card comes up
         # behind everything without one explicit activation. Claim it ONCE
@@ -640,7 +811,8 @@ function Show-ProgressWindow {
             if ($script:Win32) { [HermesHandoff.Win32]::SetForegroundWindow($form.Handle) | Out-Null }
         } catch {}
         [System.Windows.Forms.Application]::DoEvents()
-        $script:Ui = [pscustomobject]@{ Form = $form; Bar = $bar; Title = $title; Sub = $sub; Timer = $null }
+        $script:Ui = [pscustomobject]@{ Form = $form; Bar = $bar; Title = $title; Sub = $sub; Timer = $null; Clip = $clip; Offset = $(if ($clip) { $script:UpdateVideoOffset } else { 0 }) }
+        if ($clip) { Start-UpdateVideo $clip }
         $timer = New-Object System.Windows.Forms.Timer
         $timer.Interval = 1000
         $timer.Add_Tick({
@@ -673,11 +845,12 @@ function Show-ErrorFinale([string]$Message) {
         $ui = $script:Ui
         if ($ui.Timer) { $ui.Timer.Stop() }
         $ui.Bar.Visible = $false
+        Remove-UpdateVideo
         $ui.Title.Text = "Failed to update"
         $ui.Sub.Text = "Run `"hermes debug share`" in a terminal to send a report."
         $close = New-Object System.Windows.Forms.Button
         $close.Text = "Close"
-        $close.SetBounds(100, 252, 80, 28)
+        $close.SetBounds(100, (252 + $ui.Offset), 80, 28)
         $close.FlatStyle = "Flat"
         $close.ForeColor = $ui.Title.ForeColor
         $script:ErrorDismissed = $false
@@ -715,11 +888,12 @@ function Show-ManualFinale([string]$Message) {
         $ui = $script:Ui
         if ($ui.Timer) { $ui.Timer.Stop() }
         $ui.Bar.Visible = $false
+        Remove-UpdateVideo
         $ui.Title.Text = "Update complete"
         $ui.Sub.Text = $Message
         $close = New-Object System.Windows.Forms.Button
         $close.Text = "Close"
-        $close.SetBounds(100, 252, 80, 28)
+        $close.SetBounds(100, (252 + $ui.Offset), 80, 28)
         $close.FlatStyle = "Flat"
         $close.ForeColor = $ui.Title.ForeColor
         $script:ErrorDismissed = $false
@@ -746,6 +920,7 @@ function Close-ProgressWindow {
         Stop-UiServer
     }
     if ($script:Ui) {
+        Remove-UpdateVideo
         try {
             if ($script:Ui.Timer) {
                 $script:Ui.Timer.Stop()
@@ -1388,7 +1563,7 @@ if ($SelfTestUi) {
     if (-not $script:UiServer) {
         $htmlPath = Get-UiHtmlPath
         if ($htmlPath) {
-            $script:UiServer = Start-UiServer $htmlPath
+            $script:UiServer = Start-UiServer $htmlPath $script:UpdateVideo
         }
     }
     if ($script:UiServer) {

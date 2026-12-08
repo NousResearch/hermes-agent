@@ -385,6 +385,39 @@ publish() { # terminal event -- the page must render it before teardown
   [ -z "$UI_SERVER_PID" ] && notify_fallback "$1" "$2"
 }
 
+# Optional looping clip for the progress window, supplied by a plugin as
+# $HERMES_HOME/plugins/<name>/updater-video/{loop.webm,loop.mp4,poster.jpg}.
+# The updater runs outside Hermes (no config, no plugin loader), so the
+# contract is that fixed path: installing such a plugin is the opt-in and
+# removing it the opt-out. A file only counts when it is a regular file (no
+# symlink) at most UPDATE_VIDEO_MAX_BYTES, inside a real `updater-video`
+# directory (no symlink) of the first plugin, by name, that has one; the
+# plugin directory itself may be a symlinked checkout. Sets UPDATE_VIDEO_DIR
+# (the resolved directory) or leaves it empty: no clip, today's window.
+UPDATE_VIDEO_DIR=""
+UPDATE_VIDEO_MAX_BYTES=4194304
+update_video_file_ok() {
+  local f="$1" n
+  [ -f "$f" ] && [ ! -L "$f" ] || return 1
+  n="$(wc -c < "$f" 2>/dev/null | tr -cd '0-9')"
+  [ -n "$n" ] && [ "$n" -gt 0 ] && [ "$n" -le "$UPDATE_VIDEO_MAX_BYTES" ]
+}
+find_update_video() {
+  local d real
+  UPDATE_VIDEO_DIR=""
+  for d in "$HERMES_HOME"/plugins/*/; do
+    case "$(basename "$d")" in .*|'*') continue ;; esac
+    real="$(cd -P "$d" 2>/dev/null && pwd -P)" || continue
+    [ -d "$real/updater-video" ] && [ ! -L "$real/updater-video" ] || continue
+    if update_video_file_ok "$real/updater-video/loop.webm" || update_video_file_ok "$real/updater-video/loop.mp4"; then
+      UPDATE_VIDEO_DIR="$real/updater-video"
+      log "shim: updater video from plugin $(basename "$real")"
+      return 0
+    fi
+  done
+  return 0
+}
+
 find_browser() {
   local c
   # No Microsoft Edge and no Brave, on purpose. Edge's OS-level
@@ -433,10 +466,15 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
   # (syntax, headless session) just means no UI, exactly as before. The panel
   # polls $STATUS itself and self-exits after a terminal state, so this pid
   # only needs killing on OUR early teardown paths.
-  local py="$1" panel="$SCRIPT_DIR/update-panel.js"
+  local py="$1" panel="$SCRIPT_DIR/update-panel.js" clip=()
   [ -n "$py" ] || py="/usr/bin/python3"  # unused by osascript; keeps the wrapper shape
+  # AVFoundation plays H.264, not WebM: the panel takes only the MP4. (The
+  # `+` expansion keeps an empty array safe under set -u on bash 3.2.)
+  if [ -n "$UPDATE_VIDEO_DIR" ] && update_video_file_ok "$UPDATE_VIDEO_DIR/loop.mp4"; then
+    clip=("$UPDATE_VIDEO_DIR/loop.mp4")
+  fi
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" >>"$LOG" 2>&1 &
+    /usr/bin/osascript -l JavaScript "$panel" "$STATUS" ${clip[@]+"${clip[@]}"} >>"$LOG" 2>&1 &
   UI_PANEL_PID=$!
   sleep 1
   kill -0 "$UI_PANEL_PID" 2>/dev/null || { UI_PANEL_PID=""; return; }
@@ -445,7 +483,8 @@ start_status_panel() { # the macOS no-browser shim: osascript (JXA) panel.
 
 start_ui() {
   [ "$NO_UI" -eq 1 ] && return
-  local html="$SCRIPT_DIR/ui.html" py browser port="" i
+  local html="$SCRIPT_DIR/ui.html" py browser port="" i size="280,320"
+  find_update_video
   py="${INSTALL_ROOT:+$INSTALL_ROOT/venv/bin/python3}"
   [ -x "${py:-/nonexistent}" ] || py="$(command -v python3 2>/dev/null)"
   browser="$(find_browser)"
@@ -480,7 +519,7 @@ start_ui() {
   # window showed ERR_CONNECTION_REFUSED for the whole run; upstream #66753).
   # stop_ui ends the server with SIGKILL instead — it is stateless HTTP.
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_IGN); signal.signal(signal.SIGHUP, signal.SIG_IGN); os.execv(sys.argv[1], sys.argv[1:])' \
-    "$py" "$SCRIPT_DIR/serve-ui.py" "$html" "$STATUS" "$STARTED_AT" "$$" > "$STATUS.port" 2>>"$LOG" &
+    "$py" "$SCRIPT_DIR/serve-ui.py" "$html" "$STATUS" "$STARTED_AT" "$$" "$UPDATE_VIDEO_DIR" > "$STATUS.port" 2>>"$LOG" &
   UI_SERVER_PID=$!
   for i in $(seq 1 10); do
     port="$(tr -cd '0-9' < "$STATUS.port" 2>/dev/null)"
@@ -489,10 +528,12 @@ start_ui() {
   done
   [ -n "$port" ] || { kill -9 "$UI_SERVER_PID" 2>/dev/null; UI_SERVER_PID=""; return; }
 
+  # A clip sits above the loader: grow the window only when there is one.
+  [ -n "$UPDATE_VIDEO_DIR" ] && size="280,400"
   # Throwaway profile: new window/process we own; user's browser untouched.
   "$py" -c 'import os, signal, sys; os.setsid(); signal.signal(signal.SIGTERM, signal.SIG_DFL); os.execv(sys.argv[1], sys.argv[1:])' \
     "$browser" --app="http://127.0.0.1:$port/" --user-data-dir="$UI_PROFILE_DIR" \
-    --no-first-run --no-default-browser-check --window-size=280,320 >/dev/null 2>&1 &
+    --no-first-run --no-default-browser-check --window-size="$size" >/dev/null 2>&1 &
   UI_BROWSER_PID=$!
   log "shim: app window on 127.0.0.1:$port"
 }

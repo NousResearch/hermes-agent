@@ -85,10 +85,14 @@ describe('hermes:user-device:set-mode', () => {
 
   it('a save that fails leaves the mode where the renderer shows it', async () => {
     electron.userData = dir
-    fs.writeFileSync(path.join(dir, USER_DEVICE_SETTINGS_FILE), JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'ask' }))
+    fs.writeFileSync(
+      path.join(dir, USER_DEVICE_SETTINGS_FILE),
+      JSON.stringify({ deviceId: 'device-aaaa-1111', mode: 'ask' })
+    )
 
     const api = registerUserDeviceIpc({ findOnPath: () => null, hermesHome: dir, host, rememberLog: () => undefined })
-    const call = (channel: string, ...args: unknown[]) => electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
+    const call = (channel: string, ...args: unknown[]) =>
+      electron.handlers.get(`hermes:user-device:${channel}`)!({}, ...args)
     const authorize = { device_id: 'device-aaaa-1111', session_id: 's1', summary: 'ls', tool: 'terminal' }
 
     // The settings path is now a directory: writing the file fails.

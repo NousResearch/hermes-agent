@@ -30,6 +30,7 @@ from agent.prompt_cache_lifecycle.tier import maybe_upgrade_cache_tier
 from agent.message_metadata import (
     PERSISTENCE_ONLY_MESSAGE_FIELDS, PRE_LLM_BLOCK_WITHHELD_PROMPT, append_message, stamp_message_timestamp,
     TYPED_ASK, stamp_typed_ask, typed_ask_fields, typed_ask_text, REQUEST_REASONING_TOKENS, stamped_reasoning_tokens,
+    data_use_requirement,
 )
 from agent.model_metadata import (
     estimate_messages_tokens_rough,
@@ -37,6 +38,7 @@ from agent.model_metadata import (
     estimate_request_tokens_rough,
 )
 from agent.image_token_cost import bind_image_token_cost
+from tools.connectors.data_use import record_data_use
 from agent.usage_anchor import anchored_context_tokens, restore_usage_anchor
 from agent.turn_author import parse_turn_author
 
@@ -1250,6 +1252,7 @@ def build_turn_context(
     recovered_history = recover_rotated_compression_session(agent)
     if recovered_history is not None:
         conversation_history = recovered_history
+        record_data_use(data_use_requirement(recovered_history))  # the turn's floor was seeded from the stale history
     # After recovery, so the bot-to-bot chain is keyed by the session id this turn's sends use.
     from agent.bot_chain import on_turn_start as _bot_chain_turn_start
     _bot_chain_turn_start(agent, turn_author, persist_user_display_kind, persist_user_message or user_message)

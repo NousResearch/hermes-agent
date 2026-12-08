@@ -46,7 +46,7 @@ from agent.context_compressor_tail import (
 )
 from agent.context_compressor_telemetry import CompressionTelemetryMixin
 from agent.error_classifier import ClassifiedError, FailoverReason, classify_api_error
-from agent.message_metadata import data_use_requirement
+from agent.message_metadata import data_use_requirement, stamp_data_use
 from agent.micro_compaction import MicroCompactionMixin
 from agent.prompt_builder import STEER_DISPLAY_KIND
 from agent.model_metadata import (
@@ -5077,24 +5077,24 @@ Write only the summary body. Do not include any preamble or prefix."""
         summary_role, merge_into_tail, force_user_leading, first_tail_visible_idx = (
             self._summary_placement(compressed, tail_messages, compress_start)
         )
+        summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
         if not merge_into_tail:
-            # End marker stops weak models treating the quoted summary as fresh input (#11475) or
-            # regurgitating it (#33256).
+            # End marker stops weak models treating the quoted summary as fresh input (#11475) or regurgitating it (#33256).
             compressed.append({
                 "role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
                 COMPRESSED_SUMMARY_METADATA_KEY: True,
                 COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
             })
-        # Default carrier is tail[0]: an exempt row absorbs the summary invisibly. The forced repair
-        # path needs a non-empty role=user row, so it targets the template-visible row.
+            stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
+        # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0
         for tail_idx, msg in enumerate(tail_messages):
-            # Tag carried-forward tail rows so archive_and_compact treats their originals as
-            # superseded duplicates (#86366).
+            # Tag carried-forward tail rows so archive_and_compact treats their originals as superseded duplicates (#86366).
             if isinstance(msg, dict):
                 msg[_COMPACTION_TAIL_MARKER] = True
             if merge_into_tail and tail_idx == merge_target_idx:
                 self._merge_summary_into_tail_row(msg, summary, summary_role, force_user_leading)
+                stamp_data_use(msg, sorted(data_use_requirement([msg, *summarized])))
             compressed.append(msg)
         return compressed
 

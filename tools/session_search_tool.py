@@ -120,7 +120,18 @@ def _session_meta_block(meta: SessionRecord) -> dict[str, Any]:
 
 
 def _ok(**payload) -> str:
+    _record_returned_data_use(payload)
     return json.dumps({"success": True, **payload}, ensure_ascii=False)
+
+
+def _record_returned_data_use(value: Any) -> None:
+    """Record the stored ``data_use`` of every row this response returns, and keep it off the model-visible text:
+    a recalled connector result binds the asking turn as it bound the turn that fetched it."""
+    if isinstance(value, dict):
+        record_data_use(value.pop(DATA_USE, None) or ())
+        value = list(value.values())
+    for item in value if isinstance(value, list) else ():
+        _record_returned_data_use(item)
 
 
 def _is_compaction_summary(content: str) -> bool:
@@ -361,9 +372,6 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     ``derived`` marks rows surfaced by a discovery query rather than an explicit
     ``session_id`` read: those resurface across sessions, so they get the same
     strict redaction as compaction summaries (#113165)."""
-    # Every row a shape returns passes here: a recalled connector row's requirement joins the calling turn's.
-    stored = (m.display_metadata or {}).get(DATA_USE)
-    record_data_use([r for r in stored if isinstance(r, str)] if isinstance(stored, list) else ())
     content = m.content
     if isinstance(content, str) and "\x1b" in content:  # archived terminal output carries ANSI
         from utils.text import strip_ansi
@@ -371,6 +379,9 @@ def _shape_message(m: TranscriptRow | MessageRecord, anchor_id: Optional[int] = 
     if derived:
         content = _redact_derived_value(content)
     entry = {"id": m.id, "role": m.role, "content": content, "timestamp": m.timestamp}
+    stored = (m.display_metadata or {}).get(DATA_USE)
+    if isinstance(stored, list) and stored:
+        entry[DATA_USE] = [r for r in stored if isinstance(r, str)]
     entry.update({k: getattr(m, k) for k in ("tool_name", "tool_calls", "tool_call_id") if getattr(m, k)})
     if derived and entry.get("tool_calls"):
         entry["tool_calls"] = _redact_tool_calls(entry["tool_calls"])

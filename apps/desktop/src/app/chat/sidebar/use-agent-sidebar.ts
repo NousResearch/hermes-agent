@@ -55,7 +55,13 @@ import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import {
+  agentKey,
+  sessionAgentKey,
+  type SimplifiedAgent,
+  useSimplifiedAgents,
+  useSimplifiedOwner
+} from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -286,11 +292,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     // and the archived view is history the draft is not part of yet. In a search
     // they compete by their own title like any other row.
     const provisional =
-      showArchived || filtering
-        ? []
-        : isSearching
-          ? provisionalChats.filter(row => matches(row))
-          : provisionalChats
+      showArchived || filtering ? [] : isSearching ? provisionalChats.filter(row => matches(row)) : provisionalChats
 
     return provisional.length ? [...provisional, ...filtered] : filtered
   }, [dotStates, filtering, isSearching, matches, provisionalChats, removed, searchRows, showArchived, statusFilter])
@@ -303,14 +305,15 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     () =>
       showArchived
         ? []
-        : filterPortalSessions(simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner), statusFilter, dotStates),
+        : filterPortalSessions(
+            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner),
+            statusFilter,
+            dotStates
+          ),
     [all, ambientOwner, dotStates, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
-  const ambiguousIds = useMemo(
-    () => ambiguousSessionIds([...all, ...rows], ambientOwner),
-    [all, ambientOwner, rows]
-  )
+  const ambiguousIds = useMemo(() => ambiguousSessionIds([...all, ...rows], ambientOwner), [all, ambientOwner, rows])
   const shared = {
     contextSessions: all,
     searching: Boolean(query.trim()),

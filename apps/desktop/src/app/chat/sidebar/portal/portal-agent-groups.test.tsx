@@ -438,9 +438,7 @@ it('HADESK-334: keeps all-hidden machines out of the Move up / Move down order',
 
   const up = await screen.findByRole('button', { name: en.sidebar.gatewayGroups.moveUp })
   expect(up.hasAttribute('disabled')).toBe(true)
-  expect(
-    screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')
-  ).toBe(false)
+  expect(screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')).toBe(false)
 })
 
 describe('Bot Mode roster sections', () => {

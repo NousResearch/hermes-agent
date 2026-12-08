@@ -148,9 +148,7 @@ describe('the redesign’s settings in search', () => {
     expect(target(SETTING_IDS.appearance.chatTextScale).label).toBe(
       TRANSLATIONS.en.settings.appearance.chatTextScaleTitle
     )
-    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(
-      SETTING_IDS.appearance.readingWidth
-    )
+    expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.readingWidth)
     expect(settingSearchTargets(TRANSLATIONS.en).map(row => row.id)).not.toContain(SETTING_IDS.appearance.artwork)
   })
 

@@ -58,7 +58,7 @@ def gh_api(path: str, *, sarif: bool = False) -> Any:
     command = [os.environ.get("CODEQL_DRIFT_GH", "gh"), "api", path]
     if sarif:
         command += ["-H", "Accept: application/sarif+json"]
-    proc = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=300, check=False)
+    proc = subprocess.run(command, capture_output=True, stdin=subprocess.DEVNULL, timeout=300, check=False)  # NOSONAR -- list-form argv (no shell); path is a script-internal GitHub API path
     if proc.returncode != 0:
         raise DriftError(f"gh api {path}: {proc.stderr.decode('utf-8', errors='replace').strip()[:300]}")
     return json.loads(proc.stdout)

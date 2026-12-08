@@ -269,7 +269,7 @@ export function registerFsIpc({
     // instead of emptying the file; then written in place, so hard links, ACLs
     // and xattrs survive. A symlink keeps its link; the real file is written.
     const target = await realSaveTarget(resolved)
-    const existing = await fs.promises.stat(target).catch(() => null)
+    const existing = await fs.promises.stat(target).catch(() => null) // NOSONAR -- target derives from the resolveRequestedPathForIpc-validated path above
 
     if (existing && !existing.isFile()) {
       throw new Error(existing.isDirectory() ? 'Path points to a directory' : 'Only regular files can be written')

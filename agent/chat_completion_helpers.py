@@ -2823,10 +2823,10 @@ class _StreamingCall(StreamingWaitMonitor):
             return base, cfg, min(base, 60.0)
         read = env_float("HERMES_STREAM_READ_TIMEOUT", 120.0)
         stale = self._stream_stale_timeout
-        if read == 120.0 and waits_like_local(self.agent.base_url, self.agent.provider):
+        if read == 120.0 and waits_like_local(self.agent.base_url, self.agent.provider):  # NOSONAR -- exact sentinel: 120.0 is the env default itself, compared by design
             read = base  # local providers prefill for minutes
             logger.debug("Local provider detected (%s) — stream read timeout raised to %.0fs", self.agent.base_url, read)
-        elif read == 120.0 and stale is not None and stale != float("inf") and stale > read:
+        elif read == 120.0 and stale is not None and stale != float("inf") and stale > read:  # NOSONAR -- exact sentinel, see above
             # Reasoning models pause mid-stream for minutes; the stale detector
             # tolerates that, so the raw read timeout must not fire first.
             read = stale

@@ -553,7 +553,7 @@ function dayKeys(): string[] {
     // Unavailable storage cannot contribute a stored day.
   }
 
-  return days.sort((a, b) => a.localeCompare(b))
+  return days.sort((a, b) => a.localeCompare(b, 'en'))
 }
 
 /** Per-profile metadata: today's dedupe sets and the install-wide onboarding latch. */

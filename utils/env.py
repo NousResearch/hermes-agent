@@ -54,7 +54,7 @@ def normalize_proxy_url(proxy_url: str | None) -> str | None:
     if candidate.lower().startswith("socks://"):
         return f"socks5://{candidate[len('socks://'):]}"
     if candidate and "://" not in candidate:
-        return f"http://{candidate}"
+        return f"http://{candidate}"  # NOSONAR -- operator-supplied proxy env value; bare host:port takes http per curl semantics
     return candidate or None
 
 

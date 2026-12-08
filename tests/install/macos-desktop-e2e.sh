@@ -93,7 +93,7 @@ fail() {
   # An in-app update's build error is only in the handoff log; owed-build.py prints its end
   # when the update owes the build, and nothing otherwise (see its docstring).
   # Only the sandbox home this driver selects: a fail() before that must not read the caller's.
-  [ "${HERMES_HOME:-}" != "${WORK_ROOT:-}/home/.hermes" ] \
+  [[ "${HERMES_HOME:-}" != "${WORK_ROOT:-}/home/.hermes" ]] \
     || python3 -B "$REPO_ROOT/tests/install/e2e-assets/owed-build.py" "$HERMES_HOME" >&2 || true
   printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2
   # The checked update hands this exact line to the known-failure classifier.

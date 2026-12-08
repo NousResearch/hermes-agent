@@ -34,7 +34,7 @@ WORKFLOW_DIR = ".github/workflows"
 
 # A marker ends in ":" or "." (or the line), which keeps prose such as "``EXPECT ALERT``
 # functions must be flagged" from counting as one.
-_MARKER = re.compile(r"(?<![`\w])EXPECT (ALERT|CLEAN)(?: \(([^)]*)\))?(?=[:.]|\s*(?:\"\"\")?\s*$)")
+_MARKER = re.compile(r"(?<![`\w])EXPECT (ALERT|CLEAN)(?: \(([^)]*)\))?(?=[:.]|\s*(?:\"\"\")?\s*$)")  # NOSONAR -- marker grammar is deliberate; inputs are repo-local canary files
 _QUERY_ID = re.compile(r"^[a-z]+/[\w./-]+$")
 
 

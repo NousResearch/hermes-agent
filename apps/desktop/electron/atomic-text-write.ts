@@ -108,7 +108,7 @@ async function rewriteInPlace(handle: fs.promises.FileHandle, bytes: Buffer, tar
 export async function writeTextFileSafe(target: string, text: string, options: SafeTextWriteOptions = {}) {
   const existing = options.handle
     ? true
-    : await fs.promises.stat(target).then(
+    : await fs.promises.stat(target).then( // NOSONAR -- target already resolved/validated by the fs-ipc handler (resolveRequestedPathForIpc)
         () => true,
         error => {
           if (errorCode(error) !== 'ENOENT') {

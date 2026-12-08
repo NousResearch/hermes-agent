@@ -48,9 +48,21 @@ export function webAppUrl(raw: null | string | undefined): null | string {
 
   parsed.hash = ''
   parsed.search = ''
-  parsed.pathname = parsed.pathname.replace(/\/+$/, '')
+  let pathname = parsed.pathname
 
-  return parsed.toString().replace(/\/+$/, '')
+  while (pathname.endsWith('/')) {
+    pathname = pathname.slice(0, -1)
+  }
+
+  parsed.pathname = pathname
+
+  let text = parsed.toString()
+
+  while (text.endsWith('/')) {
+    text = text.slice(0, -1)
+  }
+
+  return text
 }
 
 function activeCloudUrl(connection: HermesConnection | null): null | string {

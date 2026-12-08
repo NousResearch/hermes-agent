@@ -109,6 +109,15 @@ describe('a response fold across background deliveries', () => {
     expect(fold([reply('a', [call('t1'), said('FINAL'), thought])])?.cutoffs).toEqual({ a: 0 })
   })
 
+  it("folds late calls merged into the answer's bubble, per stretch", () => {
+    // History appends a settled late call to the answer's bubble; the answer text stays out of the fold.
+    expect(fold([reply('a', [said('FINAL'), call('late')])])?.lateAfter).toEqual({ a: 0 })
+    expect(
+      fold([reply('a', [call('t1'), said('A'), call('late')]), delegation('bg'), reply('b', [said('B'), call('late2')])])
+        ?.lateAfter
+    ).toEqual({ a: 1, b: 0 })
+  })
+
   it('folds nothing while the turn is live', () => {
     const messages = [prompt, reply('a', [call('t1'), said('A')])]
 

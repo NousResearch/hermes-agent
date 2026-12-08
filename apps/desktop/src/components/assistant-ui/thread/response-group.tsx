@@ -221,6 +221,7 @@ export function responseTurnWorkFoldSignature(
 
   const fold: TurnWorkFold = {
     cutoffs: Object.assign({}, ...folds.map(f => f.cutoffs)),
+    lateAfter: Object.assign({}, ...folds.map(f => f.lateAfter)),
     userDevice: folds.some(f => f.userDevice),
     ...(durations.length ? { durationS: durations.reduce((sum, s) => sum + s, 0) } : {})
   }
@@ -282,7 +283,10 @@ function TurnWorkSection({
   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
   const folded = Boolean(fold) && !open
 
-  const context = useMemo(() => (fold ? { cutoffs: fold.cutoffs, folded } : null), [fold, folded])
+  const context = useMemo(
+    () => (fold ? { cutoffs: fold.cutoffs, folded, lateAfter: fold.lateAfter } : null),
+    [fold, folded]
+  )
 
   return (
     <TurnWorkFoldContext.Provider value={context}>

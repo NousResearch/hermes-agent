@@ -199,6 +199,28 @@ describe('CustomEndpointsSettings', () => {
     )
   })
 
+  it('Saving a cleared Context field tells the backend to drop the stored override (HADESK-485)', async () => {
+    getCustomEndpoints.mockResolvedValue({
+      ...savedResponse,
+      endpoints: [{ ...savedResponse.endpoints[0], context_length: 131072 }]
+    })
+    saveCustomEndpoint.mockResolvedValue(savedResponse)
+
+    render(<CustomEndpointsSettings />)
+
+    fireEvent.click(await screen.findByText('Profile A'))
+    const context = screen.getByPlaceholderText<HTMLInputElement>('Auto')
+    expect(context.value).toBe('131072')
+    fireEvent.change(context, { target: { value: '' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+
+    // Omitting the key means "unchanged" on the wire, which left the old pin on disk.
+    expect(saveCustomEndpoint).toHaveBeenCalledWith(
+      expect.objectContaining({ context_length: 0, id: 'profile-a-endpoint' }),
+      'default'
+    )
+  })
+
   it('hydrates the API mode from a saved endpoint', async () => {
     getCustomEndpoints.mockResolvedValue({
       ...savedResponse,

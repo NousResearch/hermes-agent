@@ -98,12 +98,11 @@ def channel_compare_branch(selected_channel: str, git_cmd: list[str], root: Path
     ``None`` means the verdict is printed (the channel pins a commit); exits 1 when the channel
     cannot be resolved. An install riding its default channel only ever moves forward.
     """
-    from hermes_cli.config import get_config_path, require_readable_config_before_write
     from hermes_cli.source_releases import _commit_is_local, resolve_source_target
-    from hermes_cli.update_channel import channel_record, rides_default_channel
+    from hermes_cli.update_channel import channel_record, read_channel_config, rides_default_channel
 
     print(f"→ Update channel: {selected_channel}")
-    record = channel_record(require_readable_config_before_write(get_config_path()), root)
+    record = channel_record(read_channel_config(), root)
     forward_only = rides_default_channel(record, selected_channel, root)
     try:
         target = resolve_source_target(selected_channel, git_cmd, root, forward_only=forward_only)
@@ -246,18 +245,16 @@ def select_apply_target(args, branch: str, request: dict, *, git_cmd, stop) -> t
     """
     from copy import deepcopy
 
-    from hermes_cli.config import require_readable_config_before_write
     from hermes_cli.release_channels import retrying_reads
     from hermes_cli.source_releases import resolve_source_target
-    from hermes_cli.update_channel import channel_record, rides_default_channel
+    from hermes_cli.update_channel import channel_record, read_channel_config, rides_default_channel
     from hermes_cli.update_cmd_common import _record_stop
 
     if getattr(args, "branch", None):
         return f"origin/{branch}", None, False, None
     root = _uc()._m().PROJECT_ROOT
     selected = _uc()._update_run_channel(args)
-    original = deepcopy(channel_record(require_readable_config_before_write(
-        Path(request["home"]) / "config.yaml"), root))
+    original = deepcopy(channel_record(read_channel_config(Path(request["home"])), root))
     print(f"→ Update channel: {selected}")
     try:
         with retrying_reads():

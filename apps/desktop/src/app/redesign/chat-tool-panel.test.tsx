@@ -2,12 +2,19 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
+import { DEFAULT_TREE, DEMO_TREE } from '@/app/contrib/layout-presets'
 import { SimplifiedNavigationSurface } from '@/app/contrib/simplified-navigation-surface'
-import { group, split } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
+import { allPaneIds, findGroupOfPane, group, split } from '@/components/pane-shell/tree/model'
+import {
+  $activePresetId,
+  $hiddenTreePanes,
+  $layoutTree,
+  $narrowViewport,
+  applyTree,
+  noteActiveTreeGroup
+} from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
-import { $chatItemsOpen } from '@/store/chat-items'
 import { $fileBrowserOpen } from '@/store/layout'
 import { $rotatedSessionIds } from '@/store/preview-ownership'
 import { $reviewOpen } from '@/store/review'
@@ -23,7 +30,7 @@ import {
   bindChatToolRouteCollapse
 } from './chat-tool-panel'
 
-const tools = { files: $fileBrowserOpen, review: $reviewOpen, terminal: $terminalTakeover, items: $chatItemsOpen }
+const tools = { files: $fileBrowserOpen, review: $reviewOpen, terminal: $terminalTakeover }
 
 const openTools = () =>
   Object.entries(tools)
@@ -42,6 +49,8 @@ function reset() {
     $rotatedSessionIds.set(new Map())
     $routeCollapsedPanes.set(new Set())
     $hiddenTreePanes.set(new Set())
+    $narrowViewport.set(false)
+    $activePresetId.set('default')
     $layoutTree.set(null)
     noteActiveTreeGroup(null)
   })
@@ -85,19 +94,19 @@ describe('each chat keeps its own tool panel (redesign)', () => {
   it('remembers across a reload through the persisted map', () => {
     act(() => {
       $reviewOpen.set(true)
-      $chatItemsOpen.set(true)
+      $terminalTakeover.set(true)
     })
     focus('chat-b')
-    expect($chatToolPanels.get()).toEqual({ 'chat-a': ['review', 'items'] })
+    expect($chatToolPanels.get()).toEqual({ 'chat-a': ['review', 'terminal'] })
   })
 
   it('hands a new chat its panel on its first send, and the next new chat starts closed', () => {
     focus(null)
     expect(openTools()).toEqual([])
-    act(() => $chatItemsOpen.set(true))
+    act(() => $terminalTakeover.set(true))
     adoptDraftToolPanel('chat-new')
     focus('chat-new')
-    expect(openTools()).toEqual(['items'])
+    expect(openTools()).toEqual(['terminal'])
     focus(null)
     expect(openTools()).toEqual([])
   })
@@ -154,6 +163,130 @@ describe('each chat keeps its own tool panel (redesign)', () => {
     focus('chat-a')
     expect(openTools()).toEqual(['terminal'])
   })
+
+  it('heals tools trapped in the left sessions group when binding in Portal, leaving Classic untouched', () => {
+    reset()
+    $shellChoice.set(true)
+    act(() => {
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'portal-overview', 'files'], { active: 'portal-overview', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+    })
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+
+    const portalTree = $layoutTree.get()!
+    expect(findGroupOfPane(portalTree, 'sessions')?.panes).toEqual(['sessions'])
+    expect(portalTree.type).toBe('split')
+    const row = portalTree as Extract<typeof portalTree, { type: 'split' }>
+    const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+    const overviewIndex = row.children.findIndex(child => allPaneIds(child).includes('portal-overview'))
+    expect(overviewIndex).toBeGreaterThan(mainIndex)
+
+    reset()
+    $shellChoice.set(false)
+    const classicQuad = split('row', [
+      group(['sessions', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+      group(['workspace'], { active: 'workspace', id: 'grp-main' })
+    ])
+    act(() => $layoutTree.set(classicQuad))
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+
+    expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
+  })
+
+  it('retries sessions tool evacuation when a narrow Portal window widens, while leaving Classic untouched', () => {
+    reset()
+    $shellChoice.set(true)
+    act(() => {
+      $narrowViewport.set(true)
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'portal-overview', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+    })
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+
+    // Narrow boot skips docked-panel repair.
+    expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'portal-overview', 'files'])
+
+    // Widening the viewport retries the repair without requiring a chat switch or toggle.
+    act(() => $narrowViewport.set(false))
+
+    const portalTree = $layoutTree.get()!
+    expect(findGroupOfPane(portalTree, 'sessions')?.panes).toEqual(['sessions'])
+    expect(portalTree.type).toBe('split')
+    const row = portalTree as Extract<typeof portalTree, { type: 'split' }>
+    const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+    const overviewIndex = row.children.findIndex(child => allPaneIds(child).includes('portal-overview'))
+    expect(overviewIndex).toBeGreaterThan(mainIndex)
+
+    // Classic stays untouched across narrow -> wide transitions.
+    reset()
+    $shellChoice.set(false)
+    act(() => {
+      $narrowViewport.set(true)
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+    })
+    focus('chat-a')
+    stops.push(bindChatToolPanels())
+    act(() => $narrowViewport.set(false))
+
+    expect(findGroupOfPane($layoutTree.get()!, 'sessions')?.panes).toEqual(['sessions', 'files'])
+  })
+
+  it('evacuates tools trapped in sessions when switching to an unvisited chat with no remembered tools', () => {
+    act(() => {
+      $layoutTree.set(
+        split('row', [
+          group(['sessions', 'files'], { active: 'sessions', id: 'grp-sessions' }),
+          group(['workspace'], { active: 'workspace', id: 'grp-main' })
+        ])
+      )
+      $fileBrowserOpen.set(true)
+    })
+
+    focus('chat-unvisited')
+
+    const tree = $layoutTree.get()!
+    expect(findGroupOfPane(tree, 'sessions')?.panes).toEqual(['sessions'])
+    expect(openTools()).toEqual([])
+    expect(tree.type).toBe('split')
+    const row = tree as Extract<typeof tree, { type: 'split' }>
+    const mainIndex = row.children.findIndex(child => allPaneIds(child).includes('workspace'))
+    const filesIndex = row.children.findIndex(child => allPaneIds(child).includes('files'))
+    expect(filesIndex).toBeGreaterThan(mainIndex)
+  })
+
+  it('skips automatic evacuation while the borrowed onboarding demo layout is active', () => {
+    act(() => {
+      $layoutTree.set(DEFAULT_TREE)
+      applyTree(DEMO_TREE, 'demo')
+    })
+
+    // Focusing an onboarding chat in wide Portal must keep DEMO_TREE as one solo group.
+    focus('chat-onboarding')
+
+    const tree = $layoutTree.get()!
+    expect(tree.type).toBe('group')
+
+    if (tree.type === 'group') {
+      expect(tree.tabStrip).toBe('never')
+      expect(tree.active).toBe('workspace')
+    }
+  })
 })
 
 function Surface() {
@@ -186,7 +319,7 @@ describe('no page shows the chat tool panel (redesign)', () => {
     mount('/')
     expect([...$routeCollapsedPanes.get()].filter(id => id !== 'sessions')).toEqual([])
 
-    fireEvent.click(screen.getByRole('button', { name: 'Plugins & skills' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes Market' }))
     expect($routeCollapsedPanes.get()).toEqual(new Set(['sessions', 'files', 'terminal', 'preview-tile:web']))
     // Not the user's hide: nothing is unmounted and the chat's choice stands.
     expect($hiddenTreePanes.get().size).toBe(0)

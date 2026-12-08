@@ -110,7 +110,9 @@ def _tool_summary(name: str, result: str, duration_s: float | None) -> str | Non
     if warning:
         return f"{warning}{suffix}"
     entry = _SUMMARY_COUNTERS.get(name)
-    n = entry[0](data) if entry else None
+    if entry is None:
+        return None
+    n = entry[0](data)
     return f"{entry[1]} {n} {entry[2] if n == 1 else entry[3]}{suffix}" if n is not None else None
 
 

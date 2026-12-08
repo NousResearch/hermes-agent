@@ -17,7 +17,7 @@ import sys
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone, UTC
 
 # fcntl is Unix-only; Windows uses msvcrt
@@ -879,12 +879,13 @@ def _cron_interval_minutes(expr: str) -> Optional[float]:
             from cron.jobs import croniter as _croniter
             from datetime import datetime
 
-            base = datetime.now()
-            it = _croniter(expr, base)
-            first = it.get_next(datetime)
-            second = it.get_next(datetime)
-            gap = (second - first).total_seconds() / 60.0
-            result = gap if gap > 0 else None
+            if _croniter is not None:
+                base = datetime.now()
+                it = _croniter(expr, base)
+                first = it.get_next(datetime)
+                second = it.get_next(datetime)
+                gap = (second - first).total_seconds() / 60.0
+                result = gap if gap > 0 else None
     # Cache a real cadence or a bad-expr None (croniter loaded, expr invalid: stable). Skip the
     # None from a transient croniter ImportError so it can't pin the floor allowance for the
     # process lifetime once the import recovers.
@@ -1770,7 +1771,7 @@ def _init_cron_mcp_tools(job_id: str) -> None:
         # paths called discover_mcp_tools() at startup. Idempotent: subsequent ticks short-circuit on
         # already-connected servers inside register_mcp_servers(). Non-fatal on failure: a broken MCP server
         # shouldn't kill an otherwise-working cron job. See #4219.
-        from tools.mcp.discovery import discover_mcp_tools
+        from tools.mcp.manager import discover_mcp_tools
         _mcp_tools = discover_mcp_tools()
         if _mcp_tools:
             logger.info("Job '%s': %d MCP tool(s) available", job_id, len(_mcp_tools))
@@ -2009,29 +2010,11 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
     # The "⚠️ No reply" turn-completion explainer would be delivered as a cron warning; detect it
     # via the same formatter and treat as empty so cron stays silent on abnormal empty turns.
     if final_response.strip() and turn_exit_reason:
-        # Render every persistence-cause variant or cause-refined text slips through.
-        _explainer_variants = []
-        try:
-            from persistence.core.errors import PERSISTENCE_ERROR_CAUSES as _causes
-        except Exception:
-            _causes = ("locked", "disk", "unknown")
-        # The finalizer fills the model name into the explainer; render with the same name (and
-        # the bare form) or the comparison below misses and the warning is delivered.
-        _model = str(result.get("model") or "")
-        for _cause in (None, *_causes):
-            for _kwargs in ({"model": _model}, {}):
-                try:
-                    _variant = AIAgent._format_turn_completion_explanation(turn_exit_reason, _cause, **_kwargs)
-                except TypeError:
-                    try:
-                        _variant = AIAgent._format_turn_completion_explanation(turn_exit_reason)
-                    except Exception:
-                        _variant = ""
-                except Exception:
-                    _variant = ""
-                if _variant:
-                    _explainer_variants.append(_variant.strip())
-        if final_response.strip() in _explainer_variants:
+        # The finalizer fills the model name into the explainer; match with the same name and the bare form.
+        from agent.turn_explainers import is_turn_explainer_reply
+
+        if is_turn_explainer_reply(final_response, turn_exit_reason, model=str(result.get("model") or ""),
+                                   formatter=getattr(AIAgent, "_format_turn_completion_explanation", None)):
             logger.info(
                 "Job '%s': abnormal empty turn (%s) — suppressing explainer for cron delivery",
                 job_id, turn_exit_reason)
@@ -2275,7 +2258,7 @@ class _CronRunScope:
         # concurrent jobs); copy_context() carries it into the agent thread.
         self._non_dispatcher_token = enter_non_dispatcher_owned_context()
         # Each run is its own MCP spend "chat" (its approval session key is "" for every job).
-        from tools.mcp.costs import bind_run
+        from tools.mcp.policy import bind_run
         self._spend_token = bind_run(self.task_id)
 
     def exit(self) -> None:
@@ -2289,7 +2272,7 @@ class _CronRunScope:
         if self._non_dispatcher_token is not None:
             exit_non_dispatcher_owned_context(self._non_dispatcher_token)
         if self._spend_token is not None:
-            from tools.mcp.costs import unbind_run
+            from tools.mcp.policy import unbind_run
             unbind_run(self._spend_token)
         for name in _CRON_DELIVERY_VARS:
             self._var_map[name].set("")
@@ -2319,7 +2302,7 @@ class _CronAgentSetup:
     """Everything ``AIAgent(...)`` needs that is resolved from job + config (or a preflight block)."""
     blocked: Optional[_RunResult] = None
     model: str = ""
-    runtime: dict = None
+    runtime: dict = field(default_factory=dict)
     prefill_messages: Any = None
     max_iterations: Any = None
     reasoning_config: Any = None
@@ -2473,10 +2456,11 @@ def run_job(
         early, prompt = _prepare_job_prompt(job, job_id, job_name, extra_prompt, cancel_event)
         if early is not None:
             return early
+        prompt_text = prompt or ""
         from run_agent import AIAgent
 
         logger.info("Running job '%s' (ID: %s)", job_name, job_id)
-        logger.info("Prompt: %s", prompt[:100])
+        logger.info("Prompt: %s", prompt_text[:100])
         scope = _CronRunScope(job, job_id, execution_id)
         scope.enter()
         if scope.workdir:
@@ -2658,8 +2642,8 @@ def _run_with_fire_claim_heartbeat(job: dict, run) -> bool:
 
     heartbeat_thread = _start_heartbeat_thread(
         _heartbeat_loop, "cron-fire-claim-heartbeat",
-        lambda: logger.warning(
-            "Job '%s': could not start fire_claim heartbeat", job_id, exc_info=True))
+        lambda exc: logger.warning(
+            "Job '%s': could not start fire_claim heartbeat", job_id, exc_info=exc))
     if heartbeat_thread is None:
         _finish_unstarted("Fire claim heartbeat could not be started; execution was not run.")
         return True
@@ -3279,7 +3263,7 @@ def _run_one_job_body(
             return True
 
         from cron.scheduler_bookkeeping import finish_completed_run
-        return finish_completed_run(d, fire_owner, execution_id)
+        return finish_completed_run(d, fire_owner, execution_id, adapters=adapters, loop=loop)
 
     except BaseException as e:
         from cron.scheduler_authority import CronExecutionUnknown
@@ -3828,8 +3812,8 @@ def _notify_provider_jobs_changed() -> None:
     store mutation so an external provider can re-provision/cancel the one-shot; no-op for the
     built-in. Kept out of cron/jobs.py (import cycle). Never raises."""
     try:
-        from cron.scheduler_provider import resolve_cron_scheduler
-        resolve_cron_scheduler().on_jobs_changed()
+        from cron.scheduler_provider import effective_cron_scheduler
+        effective_cron_scheduler().on_jobs_changed()
     except Exception as e:
         logger.debug("on_jobs_changed notify failed: %s", e)
 
@@ -3868,13 +3852,13 @@ class CronSchedulerRegistrationError(RuntimeError):
 def create_job_with_scheduler_registration(**kwargs) -> dict:
     """Persist one job and register its first trigger with the active provider."""
     from cron.jobs import create_job
-    from cron.scheduler_provider import resolve_cron_scheduler
+    from cron.scheduler_provider import effective_cron_scheduler
 
     job = create_job(**kwargs)
     if not job.get("enabled", True):
         return job
     try:
-        resolve_cron_scheduler().register_job(job)
+        effective_cron_scheduler().register_job(job)
     except Exception as exc:
         raise CronSchedulerRegistrationError(job, exc) from exc
     return job
@@ -4080,7 +4064,7 @@ def _sweep_mcp_orphans() -> None:
     """Reap MCP stdio orphans (only PIDs flagged by tools.mcp.client._run_stdio's finally block);
     run AFTER jobs finish so live sessions are never touched."""
     try:
-        from tools.mcp.lifecycle import _kill_orphaned_mcp_children
+        from tools.mcp.runtime import _kill_orphaned_mcp_children
         _kill_orphaned_mcp_children()
     except Exception as _e:
         logger.debug("Post-tick MCP orphan cleanup failed: %s", _e)

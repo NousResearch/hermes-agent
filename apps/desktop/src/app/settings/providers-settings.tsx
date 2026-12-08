@@ -38,8 +38,16 @@ import { providerGroup, providerMeta, providerPriority } from './helpers'
 import { LocalModelsSettings } from './local-models-settings'
 import { SettingsContent, SettingsSkeleton } from './primitives'
 import { SettingsProfileScope, useSettingsRequestScope } from './profile-scope'
-import { SettingsAddRow, SettingsCard, SettingsCardSkeleton, SettingsEmptyRow, SettingsOverview } from './settings-card'
+import {
+  SettingsAddRow,
+  SettingsCard,
+  SettingsCardSkeleton,
+  SettingsEmptyRow,
+  SettingsGroup,
+  SettingsOverview
+} from './settings-card'
 import { useSettingsPagesCopy } from './settings-pages-copy'
+import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 
 type RemoveMode = 'disconnect' | 'sign_out'
@@ -62,6 +70,9 @@ function GroupLabel({ children }: { children: ReactNode }) {
 export const PROVIDER_VIEWS = ['accounts', 'keys', 'custom-endpoints', 'local'] as const
 
 export type ProviderView = (typeof PROVIDER_VIEWS)[number]
+
+/** Views with their own pane: never the API-keys fallback when OAuth returns nothing. */
+const OWN_PANE_VIEW: Partial<Record<ProviderView, true>> = { 'custom-endpoints': true, local: true }
 
 // Group the env catalog by provider — one ListRow per vendor plus optional
 // advanced overrides (base URL, region, etc.). Groups without a key field are
@@ -158,8 +169,135 @@ function buildProviderKeyGroups(vars: Record<string, EnvVarInfo>): ProviderKeyGr
 // the two surfaces stay visually identical. Selecting a provider hands
 // off to the shared onboarding overlay, which runs that provider's real
 // sign-in flow; the key affordances open the API-key catalog below.
+interface PortalOAuthPickerProps {
+  collapsible: boolean
+  connected: OAuthProvider[]
+  disconnecting: null | string
+  /** The caller already renders the group heading (Agent Settings' Accounts section). */
+  embedded?: boolean
+  featured: null | OAuthProvider
+  onOpenKeys: () => void
+  onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
+  onTerminalDisconnect: (provider: OAuthProvider) => void
+  onWantApiKey: () => void
+  onWantLocalModels: () => void
+  others: OAuthProvider[]
+  profile?: ProfileScope
+  setShowAll: (update: (showAll: boolean) => boolean) => void
+  showAll: boolean
+  showOthers: boolean
+}
+
+/** The redesign's Accounts view (895:21016): the onboarding rows on the one card. */
+function PortalOAuthPicker({
+  collapsible,
+  connected,
+  disconnecting,
+  embedded = false,
+  featured,
+  onOpenKeys,
+  onRemove,
+  onTerminalDisconnect,
+  onWantApiKey,
+  onWantLocalModels,
+  others,
+  profile,
+  setShowAll,
+  showAll,
+  showOthers
+}: PortalOAuthPickerProps) {
+  const { t } = useI18n()
+  const p = t.settings.providers
+  const select = (provider: OAuthProvider) => startManualProviderOAuth(provider.id, profile)
+
+  const card = (
+    <SettingsCard className="portal-provider-list">
+      {featured && (
+          <div className="portal-provider-row">
+            <FeaturedProviderRow onSelect={select} provider={featured} />
+          </div>
+        )}
+        {$localModelsEnabled.get() && (
+          <div className="portal-provider-row">
+            <LocalModelsProviderRow onClick={onWantLocalModels} />
+          </div>
+        )}
+        {connected.length > 0 && (
+          <div className="portal-provider-row portal-provider-row-label">
+            <span>{p.connected}</span>
+          </div>
+        )}
+        {connected.map(provider => (
+          <div className="portal-provider-row" key={provider.id}>
+            <ConnectedProviderRow
+              disconnecting={disconnecting === provider.id}
+              onOpenKeys={onOpenKeys}
+              onRemove={onRemove}
+              onSelect={select}
+              onTerminalDisconnect={onTerminalDisconnect}
+              provider={provider}
+            />
+          </div>
+        ))}
+        {showOthers && (
+          <>
+            {connected.length > 0 && (
+              <div className="portal-provider-row portal-provider-row-label">
+                <span>{p.otherProviders}</span>
+              </div>
+            )}
+            {others.map(provider => (
+              <div className="portal-provider-row" key={provider.id}>
+                <ProviderRow onSelect={select} provider={provider} />
+              </div>
+            ))}
+            <div className="portal-provider-row">
+              <FireworksProviderRow onClick={onWantApiKey} />
+            </div>
+            <div className="portal-provider-row">
+              <OpenRouterProviderRow onClick={onWantApiKey} />
+            </div>
+          </>
+        )}
+        {collapsible && (
+          <div className="portal-provider-row portal-provider-row-action">
+            <Button
+              className="py-1 text-[length:var(--conversation-caption-font-size)]"
+              onClick={() => setShowAll(value => !value)}
+              size="inline"
+              type="button"
+              variant="text"
+            >
+              {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
+              <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
+            </Button>
+          </div>
+        )}
+      </SettingsCard>
+  )
+
+  if (embedded) {
+    return card
+  }
+
+  return (
+    <SettingsGroup
+      description={p.intro}
+      meta={
+        <Button onClick={onWantApiKey} size="inline" type="button" variant="textStrong">
+          {p.haveApiKey}
+        </Button>
+      }
+      title={p.connectAccount}
+    >
+      {card}
+    </SettingsGroup>
+  )
+}
+
 function OAuthPicker({
   disconnecting,
+  embedded = false,
   onOpenKeys,
   onRemove,
   onTerminalDisconnect,
@@ -169,6 +307,7 @@ function OAuthPicker({
   profile
 }: {
   disconnecting: null | string
+  embedded?: boolean
   onOpenKeys: () => void
   onRemove: (provider: OAuthProvider, mode?: RemoveMode) => void
   onTerminalDisconnect: (provider: OAuthProvider) => void
@@ -179,6 +318,7 @@ function OAuthPicker({
 }) {
   const { t } = useI18n()
   const p = t.settings.providers
+  const redesign = usePortalShell()
   const [showAll, setShowAll] = useState(false)
   const ordered = useMemo(() => sortProviders(providers), [providers])
 
@@ -200,6 +340,28 @@ function OAuthPicker({
   const others = rest.filter(p => !isConnected(p))
   const collapsible = others.length > 0
   const showOthers = !collapsible || showAll
+
+  if (redesign) {
+    return (
+      <PortalOAuthPicker
+        collapsible={collapsible}
+        connected={connected}
+        disconnecting={disconnecting}
+        embedded={embedded}
+        featured={featured}
+        onOpenKeys={onOpenKeys}
+        onRemove={onRemove}
+        onTerminalDisconnect={onTerminalDisconnect}
+        onWantApiKey={onWantApiKey}
+        onWantLocalModels={onWantLocalModels}
+        others={others}
+        profile={profile}
+        setShowAll={setShowAll}
+        showAll={showAll}
+        showOthers={showOthers}
+      />
+    )
+  }
 
   return (
     <section className="mb-5 grid gap-2">
@@ -277,6 +439,7 @@ function ProviderAccountFooter({
 }) {
   const { t } = useI18n()
   const copy = t.settings.providers
+  const redesign = usePortalShell()
   const split = canDisconnect && Boolean(provider.split_sign_out)
   const links = provider.links?.filter(link => link.url && link.label) ?? []
 
@@ -285,7 +448,12 @@ function ProviderAccountFooter({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80">
+    <div
+      className={cn(
+        'flex flex-wrap items-center gap-x-3 gap-y-1.5 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80',
+        !redesign && 'px-3'
+      )}
+    >
       {split ? (
         <>
           <Button
@@ -374,11 +542,19 @@ function ConnectedProviderRow({
     onSelect(provider)
   }
   const openLabel = keyConfigured ? `${t.settings.nav.providerApiKeys} ${title}` : `${copy.connectAccount} ${title}`
+  // In the redesign the row is a row of the Accounts card: a full-bleed hover band on the card's
+  // text edge, not a rounded, self-padded box inset inside the borderless card.
+  const redesign = usePortalShell()
 
   return (
-    <div className="group rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
+    <div
+      className={cn(
+        'group transition-colors',
+        redesign ? 'portal-row-bleed-hover' : 'rounded-[6px] hover:bg-(--ui-control-hover-background)'
+      )}
+    >
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
-        <RowButton className="min-w-0 px-3 py-2.5 text-left" onClick={open}>
+        <RowButton className={cn('min-w-0 text-left', redesign ? 'px-0 py-2.5' : 'px-3 py-2.5')} onClick={open}>
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
             <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -477,11 +653,17 @@ function NoProviderKeys() {
 // want a raw identifier like "providers-keys-tab" showing as literal text.
 function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void }) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const copy = t.settings.providers.localEndpoint
 
   return (
     <RowButton
-      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-[6px] px-3 py-2.5 text-left transition-colors hover:bg-(--ui-control-hover-background)"
+      className={cn(
+        'group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 text-left transition-colors',
+        redesign
+          ? 'portal-row-bleed-hover w-full py-2.5'
+          : 'w-full rounded-[6px] px-3 py-2.5 hover:bg-(--ui-control-hover-background)'
+      )}
       onClick={() => onOpen(null)}
     >
       <div className="flex min-w-0 flex-col gap-0.5">
@@ -557,10 +739,12 @@ function ProvidersSkeleton({ view }: { view: ProviderView }) {
 }
 
 export function ProvidersSettings({
+  embedded = false,
   onClose,
   onConfigSaved,
   onMainModelChanged,
   onViewChange,
+  showViewSwitcher = false,
   view
 }: ProvidersSettingsProps) {
   const { t } = useI18n()
@@ -591,7 +775,7 @@ export function ProvidersSettings({
     return byEnv
   }, [vars])
 
-  const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && view !== 'custom-endpoints')
+  const apiKeysShown = view === 'keys' || (oauthProviders.length === 0 && !OWN_PANE_VIEW[view])
 
   // Deep link from a rejected-key error card (?pview=keys&key=<ENV_KEY>):
   // clear the filter, expand that provider's card and scroll to it.
@@ -734,13 +918,29 @@ export function ProvidersSettings({
   const hasOauth = oauthProviders.length > 0
   // The sidebar subnav owns the Accounts/API-keys split now; with no OAuth
   // providers there's nothing for the "Accounts" view to show, so fall to keys.
-  const showApiKeys = view === 'keys' || (!hasOauth && view !== 'custom-endpoints')
+  const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
   const keyGroups = buildProviderKeyGroups(vars)
+  const viewTabs = redesign && showViewSwitcher ? (
+    <SettingsSubviewTabs
+      label={t.settings.nav.providers}
+      onChange={onViewChange}
+      tabs={[
+        { id: 'accounts', label: t.settings.nav.providerAccounts },
+        { id: 'keys', label: t.settings.nav.providerApiKeys },
+        { id: 'custom-endpoints', label: t.settings.nav.providerCustomEndpoints },
+        ...($localModelsEnabled.get()
+          ? [{ id: 'local' as const, label: t.settings.nav.providerLocalModels }]
+          : [])
+      ]}
+      value={view}
+    />
+  ) : null
 
   if (showApiKeys && redesign) {
     return (
       <RedesignProviderKeys
+        header={viewTabs}
         keyGroups={keyGroups}
         onLocalEndpoint={() => startManualLocalEndpoint(null, requestScope)}
         onQueryChange={setKeyQuery}
@@ -765,6 +965,7 @@ export function ProvidersSettings({
 
     return (
       <SettingsContent>
+        {viewTabs}
         <SettingsProfileScope className="mb-5" />
         <LocalEndpointRow onOpen={reason => startManualLocalEndpoint(reason, requestScope)} />
         {keyGroups.length > 0 ? (
@@ -805,21 +1006,29 @@ export function ProvidersSettings({
   }
 
   if (view === 'custom-endpoints') {
-    return <CustomEndpointsSettings onConfigSaved={onConfigSaved} onMainModelChanged={onMainModelChanged} />
+    return (
+      <CustomEndpointsSettings
+        header={viewTabs}
+        onConfigSaved={onConfigSaved}
+        onMainModelChanged={onMainModelChanged}
+      />
+    )
   }
 
   if (view === 'local') {
     // Strict --local gate: without the launch flag the pane doesn't render
     // even when local models are configured — a stale ?pview=local deep link
     // (or an old shortcut) lands on the accounts view instead.
-    return $localModelsEnabled.get() ? <LocalModelsSettings /> : null
+    return $localModelsEnabled.get() ? <LocalModelsSettings header={viewTabs} /> : null
   }
 
   return (
     <SettingsContent>
+      {viewTabs}
       <SettingsProfileScope className="mb-5" />
       <OAuthPicker
         disconnecting={disconnecting}
+        embedded={embedded}
         onOpenKeys={() => onViewChange('keys')}
         onRemove={(provider, mode) => void handleRemoveAccount(provider, mode)}
         onTerminalDisconnect={provider => void handleTerminalDisconnect(provider)}
@@ -839,6 +1048,7 @@ function matchesKeyQuery(group: ProviderKeyGroup, q: string): boolean {
 }
 
 interface RedesignProviderKeysProps {
+  header?: ReactNode
   keyGroups: ProviderKeyGroup[]
   openProvider: null | string
   query: string
@@ -851,6 +1061,7 @@ interface RedesignProviderKeysProps {
 /** API keys in the redesign (895:21016): the providers that have a key, as one card ending in
  *  "+ Add key", which opens the searchable list of every other provider (and the custom endpoint). */
 function RedesignProviderKeys({
+  header,
   keyGroups,
   openProvider,
   query,
@@ -883,6 +1094,7 @@ function RedesignProviderKeys({
 
   return (
     <SettingsContent>
+      {header}
       <SettingsProfileScope className="mb-5" />
       <SettingsOverview>
         <SettingsCard className="provider-keys-card">
@@ -924,9 +1136,13 @@ interface ProviderKeyGroup {
 }
 
 interface ProvidersSettingsProps {
+  /** The caller already renders the group heading (Agent Settings' Accounts section). */
+  embedded?: boolean
   onClose: () => void
   onConfigSaved?: () => void
   onMainModelChanged?: (provider: string, model: string) => void
   onViewChange: (view: ProviderView) => void
+  /** Standalone redesign page: the visible stand-in for the hidden sidebar's provider sub-nav. */
+  showViewSwitcher?: boolean
   view: ProviderView
 }

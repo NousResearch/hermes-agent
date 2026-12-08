@@ -192,7 +192,7 @@ gateway:
 | `hermes status` | 显示带 `(plugin)` 标签的 plugin 平台 |
 | `hermes gateway setup` | Plugin 平台出现在设置菜单中 |
 | `hermes tools` / `hermes skills` | Plugin 平台出现在每平台配置中 |
-| Token 锁（多配置文件） | 在 `connect()` 中使用 `acquire_scoped_lock()` |
+| Token 锁（多智能体） | 在 `connect()` 中使用 `acquire_scoped_lock()` |
 | 孤立配置警告 | Plugin 缺失时输出描述性日志 |
 
 ## 环境变量驱动的自动配置
@@ -658,7 +658,7 @@ async def _handle_callback(self, request):
 
 ### Token 锁
 
-如果适配器持有带唯一凭据的持久连接，添加作用域锁以防止两个配置文件使用相同凭据：
+如果适配器持有带唯一凭据的持久连接，添加作用域锁以防止两个智能体使用相同凭据：
 
 ```python
 from gateway.status import acquire_scoped_lock, release_scoped_lock

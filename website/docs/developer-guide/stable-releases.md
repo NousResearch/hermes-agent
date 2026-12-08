@@ -253,10 +253,14 @@ retry request, or a crash between publication mutations, is recovered by the
 next failure event or by dispatching `Stable Release Publication` by hand.
 
 Every source install/update E2E leg also retries itself once inside its own job
-(`tests/install/e2e-assets/leg_retry.py`): a failed leg reruns all of its phases
-from a clean workroot, and a leg that passes on that retry is flagged `FLAKY` in
-its log and step summary. A known failure (`tests/install/KNOWN_FAILURES.md`) is
-never retried.
+(`tests/install/e2e-assets/leg_retry.py`) when a network or service fault failed
+it: the failing phase's last lines must match
+`scripts/build/transient-failures.json` (the definition the desktop build's own
+download retries use). Such a leg reruns all of its phases from a clean workroot,
+and a leg that passes on that retry is flagged `FLAKY` in its log and step
+summary. Any other failure fails at once, its log saying why it was not retried:
+a retry of a deterministic red only doubles the time to it. A known failure
+(`tests/install/KNOWN_FAILURES.md`) is never retried.
 
 ### Waive a flaky test
 
@@ -708,9 +712,8 @@ See [the bundled update contract](https://github.com/NousResearch/hermes-agent/b
 
 ## Explicit exclusions and policy
 
-- Desktop Playwright E2E (`e2e-desktop.yml`) is deferred at the owner's request
-  because it is flaky. It is reported as deferred, not passed. Stabilize it
-  and prove repeatable CI runs before adding it to this gate.
+- Desktop core E2E (`e2e-desktop-core.yml`) and Desktop update E2E
+  (`e2e-desktop-update.yml`) are required on release runs.
 - Install/update E2E and native signed-package acceptance are **not** deferred.
   Only a claim without the `install-e2e`, `smoke` or `upgrade` lane removes
   them, and the gate then requires them to be skipped.

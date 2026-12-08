@@ -51,7 +51,7 @@ test('focuses a live primary window for a normal second launch', () => {
     isDestroyed: () => false
   }
 
-  let focusedWindow = null
+  let focusedWindow: typeof liveWindow | null = null
 
   ensureMainWindow(liveWindow, {
     isReady: true,

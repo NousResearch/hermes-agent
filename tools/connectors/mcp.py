@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
@@ -86,7 +86,7 @@ class _McpBackend:
         process, so an unserialised write here drops whichever landed first."""
         from hermes_cli.config import load_config, save_config
         from hermes_cli.web_routers._common import config_write_scope
-        from tools.mcp.common import write_mcp_server_enabled
+        from tools.mcp.models import write_mcp_server_enabled
 
         with config_write_scope(None):
             config = load_config()
@@ -122,7 +122,7 @@ class _Runner:
         self.op_id: Optional[str] = None
         self.work: dict[str, _Work] = {}
 
-    def run(self, table: dict[str, Callable], operation: ConnectionOperation, target: Target) -> None:
+    def run(self, table: Mapping[str, Callable[..., Any]], operation: ConnectionOperation, target: Target) -> None:
         table[self.action](self, operation, target)
 
     def prepare(self, operation: ConnectionOperation) -> None:
@@ -215,8 +215,8 @@ def adopt_late_connections(agent: Any) -> list[str]:
         if snapshot["status"] != "approved" or snapshot.get("discovery_error"):
             continue
         try:
-            from tools.mcp.config import _load_mcp_config
-            from tools.mcp.discovery import register_mcp_servers
+            from tools.mcp.transport import _load_mcp_config
+            from tools.mcp.manager import register_mcp_servers
 
             config = _load_mcp_config().get(name)
             if isinstance(config, dict):
@@ -291,8 +291,8 @@ def _fail(operation: ConnectionOperation, target: Target, detail: str) -> None:
 def _register_connected(runner: _Runner, target: Target, name: str) -> tuple[list[str], str]:
     """Register one committed server in the current profile scope and report its callable names."""
     try:
-        from tools.mcp.config import _load_mcp_config
-        from tools.mcp.discovery import register_mcp_servers
+        from tools.mcp.transport import _load_mcp_config
+        from tools.mcp.manager import register_mcp_servers
 
         config = _load_mcp_config().get(name)
         if not isinstance(config, dict):
@@ -311,20 +311,17 @@ def _registered_tool_names(name: str, wait_seconds: float = 30.0) -> list[str]:
     own connect, so a large server (hundreds of tools) was reported with no tools three seconds
     before they were registered. A server that failed discovery earlier is parked with no tools
     and is woken once. A server that finished registering with no tools is a valid empty list."""
-    from tools.mcp import client as _core
-    from tools.mcp.loop import reconnect_mcp_server
-    from tools.mcp.scope import _resolve_server_key
+    from tools.mcp.runtime import get_live_mcp_server_if_idle, reconnect_mcp_server  # health: allow PLC0415 -- avoid connectors<->mcp startup import
     from tools.registry import registry
 
-    key = _resolve_server_key(name)
     deadline = time.time() + wait_seconds
     woken = False
     while True:
         names = registry.get_tool_names_for_toolset(f"mcp-{name}")
         if names or time.time() >= deadline:
             return names
-        if key not in _core._server_connecting:
-            server = _core._servers.get(key)
+        connecting, server = get_live_mcp_server_if_idle(name)
+        if not connecting:
             finished = server is not None and getattr(server, "session", None) is not None \
                 and hasattr(server, "_registered_tool_names")
             if finished:

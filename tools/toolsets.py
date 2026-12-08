@@ -10,6 +10,7 @@ to, before availability checks.
 list, the platform's composite, plugin toolsets, MCP servers, ``agent.disabled_toolsets``).
 """
 
+from contextvars import ContextVar
 import logging
 import os
 from typing import Dict, List, Any, Set, Optional, Tuple
@@ -293,6 +294,19 @@ def _left_core_bundle(name: str, registry: Any) -> Optional[dict[str, Any]]:
     return _ts(f"Platform bundle from before {name[len('hermes-'):]} left core", _HERMES_CORE_TOOLS, includes)
 
 
+_VIRTUAL_TOOLSET_OVERLAY: ContextVar[Optional[tuple[str, str]]] = ContextVar(
+    "_VIRTUAL_TOOLSET_OVERLAY", default=None
+)
+
+
+def _registry_tool_names_for_toolset(ts_name: str, registry: Any) -> list[str]:
+    names = list(registry.get_tool_names_for_toolset(ts_name)) if registry is not None else []
+    overlay = _VIRTUAL_TOOLSET_OVERLAY.get()
+    if overlay is not None and ts_name == f"mcp-{overlay[1]}" and overlay[0] not in names:
+        names.append(overlay[0])
+    return names
+
+
 def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[str, Any]]:
     """Toolset definition, or None if unknown.
 
@@ -311,30 +325,31 @@ def get_toolset(name: str, *, include_registry: bool = True) -> Optional[dict[st
         return {**toolset, "tools": list(toolset.get("tools", [])), "includes": list(toolset.get("includes", []))} if toolset else None
 
     registry = _registry()
-    if registry is None:
+    if registry is None and _VIRTUAL_TOOLSET_OVERLAY.get() is None:
         return toolset if toolset else None
 
+    aliases = _get_registry_toolset_aliases()
     if toolset:
-        merged_tools = set(toolset.get("tools", [])) | set(registry.get_tool_names_for_toolset(name))
+        merged_tools = set(toolset.get("tools", [])) | set(_registry_tool_names_for_toolset(name, registry))
         # An MCP server named like a built-in toolset ("browser", "memory") registers a bare
         # alias to its `mcp-<name>` toolset; without this union the static entry shadows it and the
         # server's tools never reach the model even though discovery registered them.
-        alias_target = registry.get_toolset_alias_target(name)
+        alias_target = aliases.get(name)
         if alias_target and alias_target != name:
-            merged_tools |= set(registry.get_tool_names_for_toolset(alias_target))
+            merged_tools |= set(_registry_tool_names_for_toolset(alias_target, registry))
         return {**toolset, "tools": sorted(merged_tools)}
 
     if name in _get_plugin_toolset_names():
         # Plugin toolset; shown as its MCP server alias when one exists.
         registry_toolset = name
-        alias = _display_alias(name, _get_registry_toolset_aliases())
+        alias = _display_alias(name, aliases)
         description = f"MCP server '{alias}' tools" if alias else f"Plugin toolset: {name}"
     else:
-        registry_toolset = registry.get_toolset_alias_target(name)
+        registry_toolset = aliases.get(name)
         if not registry_toolset:
-            return _left_core_bundle(name, registry)
+            return _left_core_bundle(name, registry) if registry is not None else None
         description = f"MCP server '{name}' tools"
-    return {"description": description, "tools": registry.get_tool_names_for_toolset(registry_toolset), "includes": []}
+    return {"description": description, "tools": _registry_tool_names_for_toolset(registry_toolset, registry), "includes": []}
 
 
 def bundle_non_core_tools(toolset_name: str) -> set[str]:
@@ -396,11 +411,14 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
     whole toolset from inference (see #49622 and ``_get_platform_tools``).
     """
     external_call = visited is None
+    use_memo = external_call and _VIRTUAL_TOOLSET_OVERLAY.get() is None
+    memo_key = None
     if external_call:
-        memo_key = (name, include_registry, *_registry_generation(), _registry_call("current_scope_key", ""))
-        cached = _resolve_toolset_memo.get(memo_key)
-        if cached is not None:
-            return list(cached)
+        if use_memo:
+            memo_key = (name, include_registry, *_registry_generation(), _registry_call("current_scope_key", ""))
+            cached = _resolve_toolset_memo.get(memo_key)
+            if cached is not None:
+                return list(cached)
         visited = set()
 
     # "all"/"*" span every toolset so new toolsets are included automatically, except the ones a
@@ -426,7 +444,7 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
         tools.update(resolve_toolset(included_name, visited, include_registry=include_registry))
 
     result = sorted(tools)
-    if external_call:
+    if use_memo and memo_key is not None:
         if len(_resolve_toolset_memo) >= 256:  # stale-generation entries are never hit again
             _resolve_toolset_memo.clear()
         _resolve_toolset_memo[memo_key] = list(result)
@@ -435,16 +453,28 @@ def resolve_toolset(name: str, visited: set[str] | None = None, *, include_regis
 
 def _get_plugin_toolset_names() -> set[str]:
     """Registry toolset names absent from the static TOOLSETS dict."""
-    return {n for n in _registry_call("get_registered_toolset_names", ()) if n not in TOOLSETS}
+    names = {n for n in _registry_call("get_registered_toolset_names", ()) if n not in TOOLSETS}
+    overlay = _VIRTUAL_TOOLSET_OVERLAY.get()
+    if overlay is not None and (ts_name := f"mcp-{overlay[1]}") not in TOOLSETS:
+        names.add(ts_name)
+    return names
 
 
 def _get_registry_toolset_aliases() -> dict[str, str]:
-    return _registry_call("get_registered_toolset_aliases", {})
+    aliases = _registry_call("get_registered_toolset_aliases", {})
+    overlay = _VIRTUAL_TOOLSET_OVERLAY.get()
+    if overlay is not None and overlay[1] not in aliases:
+        aliases = dict(aliases)
+        aliases[overlay[1]] = f"mcp-{overlay[1]}"
+    return aliases
 
 
 def _display_alias(ts_name: str, aliases: dict[str, str]) -> Optional[str]:
-    """First non-static alias pointing at *ts_name*, or None."""
-    return next((a for a, canonical in aliases.items() if canonical == ts_name and a not in TOOLSETS), None)
+    """First non-static, non-wildcard alias pointing at *ts_name*, or None."""
+    return next(
+        (a for a, canonical in aliases.items() if canonical == ts_name and a not in TOOLSETS and a not in {"all", "*"}),
+        None,
+    )
 
 
 def _plugin_display_names() -> list[str]:
@@ -508,12 +538,16 @@ def agent_tool_drops(agent: Any) -> frozenset:
 def agent_tool_surface(agent: Any, tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """*tools* as *agent* carries them: :func:`agent_tool_drops` removed and, in a one-shot session or a gateway
     session that joins its delegations in the turn (``delegation.gateway_mode``), the joined ``delegate_task``
-    variant (``agent.oneshot_footprint.oneshot_tool_schemas``). Applied to FRESH definitions (load, MCP refresh)
-    before any merge: a pinned or carried entry keeps the bytes already sent."""
+    variant (``agent.oneshot_footprint.oneshot_tool_schemas``), and the ``device`` parameter when the agent was
+    built for a session with the user's computer (``tools.user_device``). Applied to FRESH definitions (load, MCP
+    refresh) before any merge: a pinned or carried entry keeps the bytes already sent."""
     from agent.oneshot_footprint import agent_is_oneshot, oneshot_tool_schemas
     from agent.subagents.config import agent_joins_delegation
+    from tools.user_device.schema import apply_device_parameter
     drops = agent_tool_drops(agent)
     tools = [tool for tool in tools if (tool.get("function") or {}).get("name") not in drops] if drops else list(tools)
+    tools = apply_device_parameter(agent, tools, selected=lambda: _select_tool_names(
+        getattr(agent, "enabled_toolsets", None), getattr(agent, "disabled_toolsets", None), quiet_mode=True))
     return oneshot_tool_schemas(tools) if agent_is_oneshot(agent) or agent_joins_delegation(agent) else tools
 
 
@@ -528,7 +562,7 @@ def create_custom_toolset(name: str, description: str, tools: list[str] | None =
     TOOLSETS[name] = _ts(description, tools or [], includes or [])
 
 
-def get_toolset_info(name: str) -> dict[str, Any]:
+def get_toolset_info(name: str) -> Optional[dict[str, Any]]:
     """Toolset definition plus its resolved tools, or None if unknown."""
     toolset = get_toolset(name)
     if not toolset:
@@ -633,6 +667,21 @@ def _select_tool_names(enabled_toolsets: Optional[list[str]], disabled_toolsets:
     if disabled_toolsets:
         _apply_toolset_selection(tools, disabled_toolsets, quiet_mode, disable=True)
     return tools
+
+
+def is_parked_mcp_tool_selected(
+    tool_name: str,
+    server_name: str,
+    enabled_toolsets: Optional[list[str]],
+    disabled_toolsets: Optional[list[str]],
+) -> bool:
+    """Whether *tool_name* from parked MCP server *server_name* is selected by
+    ``_select_tool_names`` without mutating the registry or resolution memo."""
+    token = _VIRTUAL_TOOLSET_OVERLAY.set((tool_name, server_name))
+    try:
+        return tool_name in _select_tool_names(enabled_toolsets, disabled_toolsets, quiet_mode=True)
+    finally:
+        _VIRTUAL_TOOLSET_OVERLAY.reset(token)
 
 
 # --- Platform resolver: which toolsets a platform gets -------------------------------------------
@@ -758,7 +807,7 @@ def enabled_mcp_server_names(config: dict) -> set[str]:
     """MCP servers globally enabled in config.yaml or by a plugin (shared by platform + cron resolvers). Enabled
     unless ``enabled`` is explicitly falsey; portable-plugin servers (in-memory) count — enabling the plugin is
     the opt-in."""
-    from tools.mcp.common import mcp_server_enabled
+    from tools.mcp.models import mcp_server_enabled
 
     mcp_servers = (config or {}).get("mcp_servers") or {}
     names = {
@@ -1052,7 +1101,8 @@ def _merge_mcp_servers(
     """Explicit passthrough entries plus this platform's MCP servers: listed names form an allowlist, else every
     globally enabled server (when ``include_default_mcp_servers``); the ``no_mcp`` sentinel disables all."""
     enabled_mcp_servers = enabled_mcp_server_names(config)
-    configured = config.get("mcp_servers") if isinstance(config.get("mcp_servers"), dict) else {}
+    raw_mcp = config.get("mcp_servers")
+    configured: dict[str, Any] = raw_mcp if isinstance(raw_mcp, dict) else {}
     known = enabled_mcp_servers | {str(name) for name in configured}
     # ``mcp-<server>`` names the same server as its bare alias: either spelling selects only that server
     # (unless a server is literally named ``mcp-<server>``).

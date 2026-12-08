@@ -16,7 +16,7 @@ import time
 
 from agent.i18n import t
 from hermes_constants import is_termux as _is_termux_environment
-from typing import Optional
+from typing import Any, Optional
 
 
 def _config_section(name: str) -> dict:
@@ -98,7 +98,7 @@ class CLIVoiceMixin:
                 raise
 
         # Config-driven silence params, numeric-guarded against YAML scalar corruption.
-        rec = self._voice_recorder
+        rec: Any = self._voice_recorder
         self._voice_live_text = ""
         rec.on_live_partial = self._voice_on_live_partial
         rec._silence_threshold = _numeric_or(voice_cfg.get("silence_threshold"), 200)
@@ -638,7 +638,8 @@ class CLIVoiceMixin:
         self._wake_word_active = True
         self._wake_suspended = False
         import cli as _cli
-        _cli._cli_wake_owner = self
+        _cli_mod: Any = _cli
+        _cli_mod._cli_wake_owner = self
         self._start_wake_watchdog()
         say(f"\n{_ACCENT}{t('cli.voice.wake_listening')}{_RST} "
             f"{_DIM}{t('cli.voice.wake_listening_hint', phrase=reqs['phrase'])}{_RST}")

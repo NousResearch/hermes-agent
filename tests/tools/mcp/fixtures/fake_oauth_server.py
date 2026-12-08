@@ -1,0 +1,217 @@
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+
+@dataclass
+class OAuthServerConfig:
+    resource_url: str = ""
+    client_id: str = "fake-client-1"
+    access_token: str = "tok-initial-1"
+    refreshed_token: str = "tok-refreshed-2"
+    refresh_token: str = "rt-initial-1"
+    expires_in: int = 3600
+    dcr_status: int = 201
+    reject_refresh: bool = False
+    device_pending_polls: int = 1
+    device_final_error: str | None = None
+    include_iss_in_redirect: bool = True
+    override_redirect_iss: str | None = None
+    advertise_device_endpoint: bool = True
+    requests: list[dict[str, Any]] = field(default_factory=list)
+    _device_poll_count: int = 0
+    _refresh_count: int = 0
+
+
+class RunningFakeOAuthServer:
+    def __init__(self, config: OAuthServerConfig | None = None) -> None:
+        self.config = config or OAuthServerConfig()
+        self._httpd: ThreadingHTTPServer | None = None
+        self._thread: threading.Thread | None = None
+        self.port = 0
+        self.issuer = ""
+
+    @property
+    def protected_resource_metadata_url(self) -> str:
+        return f"{self.issuer}/.well-known/oauth-protected-resource"
+
+    def start(self) -> RunningFakeOAuthServer:
+        parent = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, format: str, *args: Any) -> None:
+                return
+
+            def _send(self, status: int, body: dict[str, Any] | str, headers: dict[str, str] | None = None) -> None:
+                raw = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body.encode("utf-8")
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json" if isinstance(body, dict) else "text/plain")
+                self.send_header("Content-Length", str(len(raw)))
+                for k, v in (headers or {}).items():
+                    self.send_header(k, v)
+                self.end_headers()
+                self.wfile.write(raw)
+
+            def _record(self, method: str, path: str, body: dict[str, Any] | None = None) -> None:
+                parent.config.requests.append({
+                    "method": method,
+                    "path": path,
+                    "headers": {k.lower(): v for k, v in self.headers.items()},
+                    "body": body or {},
+                })
+
+            def do_GET(self) -> None:
+                parts = urlsplit(self.path)
+                path = parts.path
+                query = {k: v[0] for k, v in parse_qs(parts.query).items()}
+                self._record("GET", path, query)
+
+                if path == "/.well-known/oauth-protected-resource":
+                    self._send(200, {
+                        "resource": parent.config.resource_url or f"{parent.issuer}/mcp",
+                        "authorization_servers": [parent.issuer],
+                        "scopes_supported": ["mcp:read", "mcp:write"],
+                    })
+                    return
+
+                if path in ("/.well-known/oauth-authorization-server", "/.well-known/openid-configuration"):
+                    doc: dict[str, Any] = {
+                        "issuer": parent.issuer,
+                        "authorization_endpoint": f"{parent.issuer}/authorize",
+                        "token_endpoint": f"{parent.issuer}/token",
+                        "registration_endpoint": f"{parent.issuer}/register",
+                        "response_types_supported": ["code"],
+                        "grant_types_supported": [
+                            "authorization_code",
+                            "refresh_token",
+                            "urn:ietf:params:oauth:grant-type:device_code",
+                        ],
+                        "code_challenge_methods_supported": ["S256"],
+                        "authorization_response_iss_parameter_supported": True,
+                    }
+                    if parent.config.advertise_device_endpoint:
+                        doc["device_authorization_endpoint"] = f"{parent.issuer}/device/code"
+                    self._send(200, doc)
+                    return
+
+                if path == "/authorize":
+                    redirect_uri = query.get("redirect_uri", "")
+                    params: dict[str, str] = {"code": "auth-code-123"}
+                    if "state" in query:
+                        params["state"] = query["state"]
+                    if parent.config.include_iss_in_redirect:
+                        params["iss"] = parent.config.override_redirect_iss or parent.issuer
+                    target = f"{redirect_uri}?{urlencode(params)}"
+                    self.send_response(302)
+                    self.send_header("Location", target)
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return
+
+                self._send(404, {"error": "not_found"})
+
+            def do_POST(self) -> None:
+                parts = urlsplit(self.path)
+                path = parts.path
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(length).decode("utf-8") if length else ""
+                ctype = (self.headers.get("Content-Type") or "").lower()
+                if "json" in ctype and raw:
+                    parsed: dict[str, Any] = json.loads(raw)
+                elif raw:
+                    parsed = {k: v[0] for k, v in parse_qs(raw).items()}
+                else:
+                    parsed = {}
+                self._record("POST", path, parsed)
+
+                if path == "/register":
+                    if parent.config.dcr_status != 201:
+                        self._send(parent.config.dcr_status, {"error": "registration_disabled"})
+                        return
+                    self._send(201, {
+                        "client_id": parent.config.client_id,
+                        "client_name": parsed.get("client_name", "Hermes"),
+                        "redirect_uris": parsed.get("redirect_uris", []),
+                        "grant_types": parsed.get("grant_types", ["authorization_code", "refresh_token"]),
+                        "response_types": parsed.get("response_types", ["code"]),
+                        "token_endpoint_auth_method": "none",
+                    })
+                    return
+
+                if path == "/device/code":
+                    self._send(200, {
+                        "device_code": "dev-code-1",
+                        "user_code": "HERM-1234",
+                        "verification_uri": f"{parent.issuer}/activate",
+                        "verification_uri_complete": f"{parent.issuer}/activate?user_code=HERM-1234",
+                        "expires_in": 120,
+                        "interval": 0.05,
+                    })
+                    return
+
+                if path == "/token":
+                    grant = parsed.get("grant_type", "")
+                    if grant == "authorization_code":
+                        self._send(200, {
+                            "access_token": parent.config.access_token,
+                            "token_type": "Bearer",
+                            "expires_in": parent.config.expires_in,
+                            "refresh_token": parent.config.refresh_token,
+                        })
+                        return
+                    if grant == "refresh_token":
+                        if parent.config.reject_refresh:
+                            self._send(400, {"error": "invalid_grant"})
+                            return
+                        parent.config._refresh_count += 1
+                        self._send(200, {
+                            "access_token": parent.config.refreshed_token,
+                            "token_type": "Bearer",
+                            "expires_in": parent.config.expires_in,
+                            "refresh_token": f"{parent.config.refresh_token}-{parent.config._refresh_count}",
+                        })
+                        return
+                    if grant == "urn:ietf:params:oauth:grant-type:device_code":
+                        parent.config._device_poll_count += 1
+                        if parent.config._device_poll_count <= parent.config.device_pending_polls:
+                            self._send(400, {"error": "authorization_pending"})
+                            return
+                        if parent.config.device_final_error:
+                            self._send(400, {"error": parent.config.device_final_error})
+                            return
+                        self._send(200, {
+                            "access_token": parent.config.access_token,
+                            "token_type": "Bearer",
+                            "expires_in": parent.config.expires_in,
+                            "refresh_token": parent.config.refresh_token,
+                        })
+                        return
+                    self._send(400, {"error": "unsupported_grant_type"})
+                    return
+
+                self._send(404, {"error": "not_found"})
+
+        self._httpd = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = int(self._httpd.server_address[1])
+        self.issuer = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=self._httpd.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+        self._thread.start()
+        return self
+
+    def stop(self) -> None:
+        if self._httpd is not None:
+            self._httpd.shutdown()
+            self._httpd.server_close()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+
+    def __enter__(self) -> RunningFakeOAuthServer:
+        return self.start()
+
+    def __exit__(self, *_exc: object) -> None:
+        self.stop()

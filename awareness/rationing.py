@@ -38,7 +38,9 @@ def plan_wake(pending: Sequence[QueuedChange], *, now: datetime, settings: Aware
     due = [item for item in pending if not quiet or settings.is_important(item.sender_ids)]
     if not due:
         return WakePlan(waiting=len(pending))
-    if now - min(_triaged(item) for item in due) < timedelta(minutes=settings.window_minutes):
+    # A zero window wakes in the tick that triaged the item: that tick's ``now`` was taken before the
+    # triage stamped ``triaged_at``, so the elapsed time is slightly negative, never "the window passed".
+    if settings.window_minutes > 0 and now - min(_triaged(item) for item in due) < timedelta(minutes=settings.window_minutes):
         return WakePlan(waiting=len(pending))
     rest = len(pending) - len(due)
     if wakes_today >= settings.max_wakes_per_day:

@@ -212,3 +212,16 @@ def test_a_wake_counts_against_the_cap_while_its_turn_is_still_running(monkeypat
     with pytest.raises(SystemExit):
         pipeline.run_awareness_tick(now=later)
     assert counted_during_turn == [1]
+
+
+def test_a_zero_window_wakes_in_the_same_tick_that_triaged_the_item(monkeypatch, wakes):
+    from awareness.pipeline import run_awareness_tick
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    config.setdefault("awareness", {})["window_minutes"] = 0
+    save_config(config)
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: _reply(["needs_now"]))
+    commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "call me now"})], "1")
+    run_awareness_tick(now=datetime.now(UTC))  # the tick's clock is read before triage stamps the item
+    assert [[i.item_id for i in batch] for batch in wakes] == [["m1"]]

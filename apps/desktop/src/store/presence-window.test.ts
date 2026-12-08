@@ -84,7 +84,7 @@ class Sock extends EventTarget {
 
 const URL_ = 'ws://example.invalid/api/ws'
 
-async function openGateway(answer: Record<string, unknown> = { client_activity: true }) {
+async function openGateway(answer: Record<string, unknown> = { client_activity: true, client_activity_connection: true }) {
   Sock.answers[Sock.sockets.length] = answer
   const gateway = new HermesGateway()
   const connected = gateway.connect(URL_)
@@ -244,6 +244,65 @@ describe('the report goes where a submit for the session in view goes', () => {
       expect.objectContaining({ can_alert: true, sessions: [] }),
       expect.objectContaining({ can_alert: true, sessions: [] })
     ])
+  })
+
+  it('a session-only backend gets the chat claim, one leave withdrawal on Settings, then nothing while drafting', async () => {
+    const { gateway, socket } = await openGateway({ client_activity: true })
+    $gateway.set(gateway)
+    expect(gateway.clientActivityConnection).toBe(false)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    showChat()
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    window.location.hash = '#/settings/notifications'
+    window.dispatchEvent(new HashChangeEvent('hashchange'))
+    await settle()
+    window.location.hash = '#/'
+    $activeSessionId.set('rt-draft')
+    $selectedStoredSessionId.set(null)
+
+    for (let tick = 0; tick < 4; tick += 1) {
+      document.dispatchEvent(new Event('keydown'))
+      await settle(45_000)
+    }
+
+    expect(reports(socket)).toEqual([
+      expect.objectContaining({ can_alert: true, sessions: ['rt-1'] }),
+      expect.objectContaining({ can_alert: false, sessions: [] })
+    ])
+  })
+
+  it('a redial from a connection-level backend to a session-only one stops empty active claims', async () => {
+    const first = await openGateway()
+    const client = first.gateway
+    $gateway.set(client)
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true)
+    window.location.hash = '#/settings'
+
+    stop = startPresenceReporter()
+    document.dispatchEvent(new Event('keydown'))
+    await settle()
+    expect(reports(first.socket)).toEqual([expect.objectContaining({ can_alert: true, sessions: [] })])
+
+    client.close()
+    Sock.answers[Sock.sockets.length] = { client_activity: true }
+    const reconnected = client.connect(URL_)
+    const second = Sock.sockets.at(-1)!
+    expect(client.clientActivityConnection).toBe(false)
+    second.open()
+    await reconnected
+    await settle()
+
+    for (let tick = 0; tick < 4; tick += 1) {
+      document.dispatchEvent(new Event('keydown'))
+      await settle(45_000)
+    }
+
+    expect(client.clientActivity).toBe(true)
+    expect(client.clientActivityConnection).toBe(false)
+    expect(reports(second).filter(params => params.can_alert === true)).toEqual([])
   })
 
   it('switches from session claim to connection-level activity on Settings while focused, and drops can_alert when unfocused without notifications', async () => {

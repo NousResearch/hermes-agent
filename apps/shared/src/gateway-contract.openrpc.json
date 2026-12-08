@@ -12964,6 +12964,11 @@
             "title": "Client Activity",
             "type": "boolean"
           },
+          "client_activity_connection": {
+            "default": false,
+            "title": "Client Activity Connection",
+            "type": "boolean"
+          },
           "project_sessions_paging": {
             "default": false,
             "title": "Project Sessions Paging",

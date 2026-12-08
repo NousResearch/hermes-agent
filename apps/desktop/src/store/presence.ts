@@ -83,6 +83,10 @@ export function presenceEvidence(inputs: PresenceInputs): PresenceEvidence {
 
 export interface PresenceChannel {
   readonly clientActivity: boolean
+  /** The backend keeps a connection-level record, so `sessions: []` with `can_alert: true` claims the
+   *  user is at this computer. Absent or false on a session-only backend, which reads that frame as a
+   *  withdrawal that erases input it saw, so no connection-level claim goes there. */
+  readonly clientActivityConnection?: boolean
   /** `'open'` only once the connection is negotiated; a report never waits for it. */
   readonly connectionState: string
   request<T>(method: string, params: Record<string, unknown>): Promise<T>
@@ -309,7 +313,12 @@ export function createPresenceReporter(deps: PresenceReporterDeps): PresenceRepo
     }
 
     awayTold.clear()
-    const target = usable(view.channel) ? view.channel : null
+    // A connection-level claim (no session in view) goes only to a backend that keeps one; a
+    // session-only backend gets what it always got: the previous claim withdrawn once, then nothing.
+    const target =
+      usable(view.channel) && (view.kind === 'session' || view.channel.clientActivityConnection === true)
+        ? view.channel
+        : null
 
     for (const [channel, statement] of told) {
       if (channel !== target && statement.active) {

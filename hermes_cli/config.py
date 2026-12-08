@@ -465,6 +465,14 @@ def require_parseable_user_config(*, ignore_user_config: bool = False) -> None:
     raise InvalidUserConfigError(message) from parse_error
 
 
+def require_parseable_coordinator_config() -> None:
+    """Fail closed for the path-identified coordinator, regardless of bypass flags."""
+    from hermes_constants import is_coordinator_profile_home
+
+    if is_coordinator_profile_home():
+        require_parseable_user_config(ignore_user_config=False)
+
+
 def get_env_path() -> Path:
     """Get the .env file path (for API keys)."""
     return get_hermes_home() / ".env"

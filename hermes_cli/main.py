@@ -2588,6 +2588,16 @@ def _chat_runs_at_gateway(args) -> bool:
 
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
+    # The coordinator identity comes from the selected profile home, not YAML.
+    # Validate before plugin/tool discovery or the default-MCP merge can begin.
+    from hermes_cli.config import InvalidUserConfigError, require_parseable_coordinator_config
+
+    try:
+        require_parseable_coordinator_config()
+    except InvalidUserConfigError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
+
     # --yolo chokepoint: HERMES_YOLO_MODE must be set before any discovery
     # below imports approval.gate, which freezes _YOLO_MODE_FROZEN at import.
     # main() sets it earlier too, but other launchers (Termux fast-CLI) reach
@@ -2634,12 +2644,9 @@ def _prepare_agent_startup(args) -> None:
     # `-t terminal` simply spawns nothing; `-t all` keeps the full set.
     try:
         from hermes_cli.mcp_startup import set_mcp_server_filter
-        from hermes_cli.config import load_config
-        from tools.toolsets import coordinator_profile_denials
+        from hermes_constants import is_coordinator_profile_home
 
-        configured = load_config()
-        selected = (configured.get("platform_toolsets") or {}).get("cli")
-        requested = selected if coordinator_profile_denials(configured) else getattr(args, "toolsets", None)
+        requested = ["coordinator_dispatch"] if is_coordinator_profile_home() else getattr(args, "toolsets", None)
         set_mcp_server_filter(requested)
     except Exception:
         logger.debug("MCP server filter setup failed", exc_info=True)

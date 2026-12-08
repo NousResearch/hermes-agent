@@ -24,6 +24,20 @@ def _launch(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     )
 
 
+def _launch_modern(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
+    return subprocess.run(
+        [sys.executable, "-m", "hermes_cli.main", "--oneshot", "test", *args],
+        cwd=_ROOT,
+        env=env,
+        text=True,
+        capture_output=True,
+        timeout=30,
+        check=False,
+    )
+
+
 def _launch_legacy(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
     env = os.environ.copy()
     env.update({"HERMES_HOME": str(home), "HERMES_DISABLE_LAZY_INSTALLS": "1"})
@@ -51,7 +65,7 @@ def _launch_legacy(home: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _write_config(home: Path, toolsets: list[str]) -> None:
-    home.mkdir()
+    home.mkdir(parents=True)
     (home / "config.yaml").write_text(
         json.dumps(
             {
@@ -68,7 +82,7 @@ def _write_config(home: Path, toolsets: list[str]) -> None:
 def test_real_cli_coordinator_profile_excludes_shell_mcp_and_execution_bypasses(
     tmp_path,
 ):
-    home = tmp_path / "coordinator"
+    home = tmp_path / "profiles" / "coordinator"
     _write_config(home, ["coordinator_dispatch"])
 
     default = _launch(home)
@@ -86,7 +100,7 @@ def test_real_cli_coordinator_profile_excludes_shell_mcp_and_execution_bypasses(
 
 
 def test_real_cli_normal_profile_retains_terminal_compatibility(tmp_path):
-    home = tmp_path / "normal"
+    home = tmp_path / "profiles" / "normal"
     _write_config(home, ["terminal"])
 
     result = _launch(home, "--toolsets", "terminal")
@@ -96,7 +110,7 @@ def test_real_cli_normal_profile_retains_terminal_compatibility(tmp_path):
 
 
 def test_legacy_launcher_cannot_override_coordinator_isolation(tmp_path):
-    home = tmp_path / "coordinator"
+    home = tmp_path / "profiles" / "coordinator"
     _write_config(home, ["coordinator_dispatch"])
 
     result = _launch_legacy(
@@ -119,7 +133,7 @@ def test_legacy_launcher_cannot_override_coordinator_isolation(tmp_path):
 
 
 def test_direct_agent_keeps_normal_profile_tool_selection(tmp_path):
-    home = tmp_path / "normal"
+    home = tmp_path / "profiles" / "normal"
     _write_config(home, ["terminal"])
     script = """
 from run_agent import AIAgent
@@ -136,3 +150,31 @@ print(','.join(sorted(agent.valid_tool_names)))
 
     assert result.returncode == 0, result.stderr
     assert "terminal" in result.stdout.splitlines()[-1].split(",")
+
+
+def _write_corrupt_config(home: Path) -> None:
+    home.mkdir(parents=True)
+    (home / "config.yaml").write_text("platform_toolsets: [unterminated\n", encoding="utf-8")
+
+
+def _assert_failed_without_tool_surface(result: subprocess.CompletedProcess[str]) -> None:
+    output = result.stdout + result.stderr
+    assert result.returncode != 0, output
+    assert "formatting error" in output
+    assert "coordinator_dispatch" not in output
+    assert "terminal" not in output
+    assert "generic_shell" not in output
+
+
+def test_modern_launcher_rejects_corrupt_coordinator_config_before_discovery(tmp_path):
+    home = tmp_path / "profiles" / "coordinator"
+    _write_corrupt_config(home)
+
+    _assert_failed_without_tool_surface(_launch_modern(home))
+
+
+def test_legacy_launcher_rejects_corrupt_coordinator_config_before_discovery(tmp_path):
+    home = tmp_path / "profiles" / "coordinator"
+    _write_corrupt_config(home)
+
+    _assert_failed_without_tool_surface(_launch_legacy(home))

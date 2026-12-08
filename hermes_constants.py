@@ -400,6 +400,17 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
     return None
 
 
+def is_coordinator_profile_home(path: str | Path | None = None) -> bool:
+    """Whether *path* is the selected, path-authenticated coordinator profile.
+
+    Coordinator isolation must not depend on ``config.yaml``: a malformed file is
+    precisely when that identity is needed.  ``profile_name_for_home`` accepts only
+    the canonical ``profiles/<name>`` layout (or the default root), so an unrelated
+    directory whose basename happens to be ``coordinator`` is not trusted.
+    """
+    return profile_name_for_home(path if path is not None else get_hermes_home()) == "coordinator"
+
+
 def profile_tombstone_path(profile_home: Path) -> Path:
     return profile_home.parent / _DELETED_PROFILES_DIR / profile_home.name
 

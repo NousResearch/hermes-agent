@@ -71,15 +71,16 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _PAYLOAD_MANIFEST_PROBE = _normcase(os.fspath(_REPO_ROOT.parent / "manifest.json"))
 
 
-def _payload_manifest_probe_allowed(absolute, *, metadata, content_read):
-    """Whether the one exempt path admits *this* call: only the reads pm's probe performs.
+def _read_only_install_probe_allowed(absolute, *, metadata, content_read):
+    """Whether one exempt install-machinery path admits *this* call: only the reads pm performs.
 
-    ``pm/environments.py::_payload_manifest`` resolves the path and reads it as text, so
-    metadata probes (the stat/lstat/access that ``Path.resolve`` and ``exists`` issue) and
-    read-mode opens are exempt, and nothing else is. A write, a directory entry created at
-    that path, or a ``sqlite3.connect`` to it stays refused: a connection is read-write by
-    default, so admitting it would turn a read-only carve-out into a write channel into
-    whatever file the path happens to name.
+    Two probes share these terms. ``pm/environments.py::_payload_manifest`` resolves the manifest
+    and reads it as text; ``pm/environments.py::owning_home_root`` asks whether
+    ``<root>/installs/<key>/facts.json`` exists. So metadata probes (the stat/lstat/access that
+    ``Path.resolve``, ``exists`` and ``is_file`` issue) and read-mode opens are exempt, and
+    nothing else is. A write, a removal, a directory entry created at that path, or a
+    ``sqlite3.connect`` to it stays refused: a connection is read-write by default, so admitting
+    it would turn a read-only carve-out into a write channel into whatever file the path names.
 
     Resolving is safe here and required for honesty — ``check()`` holds its own ``active``
     flag, so this lstat-free realpath does not re-enter the guard — and a symlink planted at
@@ -87,8 +88,8 @@ def _payload_manifest_probe_allowed(absolute, *, metadata, content_read):
     distinguishable by path at all, so the target must additionally be a regular file with a
     single link: hard-linking the user's real state database onto the exempt path would
     otherwise hand a test both its contents and, through ``sqlite3.connect``, a write into
-    it. An absent manifest is the normal case on a plain install and stays allowed — pm reads
-    it inside ``except (OSError, ValueError)``.
+    it. An absent file is the normal case on a plain install and stays allowed — pm reads
+    both inside ``except (OSError, ValueError)`` / ``is_file()``.
     """
     if not (metadata or content_read):
         return False
@@ -99,6 +100,30 @@ def _payload_manifest_probe_allowed(absolute, *, metadata, content_read):
     except OSError:
         return True
     return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
+
+
+# pm's owning-root discovery (``pm/environments.py::owning_home_root``, reached from ``store_root()``
+# on every spawn-path resolution once the checkout carries an install stamp) probes
+# ``<candidate root>/installs/<key>/facts.json`` for the checkout's own install key. From a default
+# install the candidate root IS the guarded home, so that probe is install machinery — pm's own
+# selection record, naming which data root owns this checkout — and not Hermes user state. Exactly
+# that one path per guarded root is exempt, on the manifest's terms, and only for the key of the
+# checkout under test: a sibling generation's record stays guarded.
+_INSTALL_FACTS_KEY = None
+
+
+def _install_facts_key() -> str | None:
+    """The checkout's own pm install key, or None when pm cannot name one."""
+    global _INSTALL_FACTS_KEY
+    if _INSTALL_FACTS_KEY is None:
+        try:
+            from pm.environments import install_key
+
+            key = install_key(_REPO_ROOT)
+            _INSTALL_FACTS_KEY = key
+        except Exception:
+            _INSTALL_FACTS_KEY = ""
+    return _INSTALL_FACTS_KEY or None
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -213,11 +238,22 @@ class HomeIOGuard:
                 if _within(absolute, store):
                     return True
             # pm's payload-manifest read of the checkout's own parent (see
-            # _PAYLOAD_MANIFEST_PROBE and _payload_manifest_probe_allowed): the reads that
+            # _PAYLOAD_MANIFEST_PROBE and _read_only_install_probe_allowed): the reads that
             # probe performs and nothing else.
             if absolute == _PAYLOAD_MANIFEST_PROBE:
-                return _payload_manifest_probe_allowed(
+                return _read_only_install_probe_allowed(
                     absolute, metadata=metadata, content_read=content_read)
+            # pm's owning-root discovery probe of its own selection record (see
+            # _install_facts_key): ``<root>/installs/<this checkout's key>/facts.json``, on the
+            # same read-only terms. A sibling key's record is not this checkout's install
+            # machinery and stays guarded.
+            if os.path.basename(absolute) == "facts.json":
+                key = _install_facts_key()
+                if key:
+                    for root in roots:
+                        if absolute == _normcase(os.path.join(root, "installs", key, "facts.json")):
+                            return _read_only_install_probe_allowed(
+                                absolute, metadata=metadata, content_read=content_read)
         return False
 
     @staticmethod

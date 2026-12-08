@@ -101,12 +101,31 @@ def _get_x_search_int(key: str, default: int, floor: int) -> int:
         return default
 
 
+def _resolve_x_search_transport() -> tuple[str, str, str, Optional[str]]:
+    """Return ``(api_key, base_url, source, gateway_model)`` from one config read.
+
+    ``gateway_model`` is set only in gateway mode, so the key, endpoint and model a
+    request uses always come from the same gateway snapshot.
+    """
+    gateway = _resolve_x_search_gateway()
+    if gateway is not None:
+        key, base_url, model = gateway
+        return key, base_url, "gateway", model
+    api_key, base_url, source = _resolve_direct_xai_bearer()
+    return api_key, base_url, source, None
+
+
 def _resolve_xai_bearer() -> tuple[str, str, str]:
     """Return ``(api_key, base_url, source)`` for the configured transport."""
     gateway = _resolve_x_search_gateway()
     if gateway is not None:
         key, base_url, _model = gateway
         return key, base_url, "gateway"
+    return _resolve_direct_xai_bearer()
+
+
+def _resolve_direct_xai_bearer() -> tuple[str, str, str]:
+    """``(api_key, base_url, source)`` from xAI credentials; ``source`` is ``"xai-oauth"`` or ``"xai"``."""
     creds = resolve_xai_http_credentials(prefer_api_key=True)
     api_key = str(creds.get("api_key") or "").strip()
     if not api_key:
@@ -271,7 +290,7 @@ def x_search_tool(
     if not query or not query.strip():
         return tool_error("query is required for x_search")
     try:
-        api_key, base_url, source = _resolve_xai_bearer()
+        api_key, base_url, source, gateway_model = _resolve_x_search_transport()
     except (RuntimeError, ValueError) as exc:
         return tool_error(str(exc))
     try:
@@ -284,11 +303,10 @@ def x_search_tool(
         return tool_error(str(exc))
 
     try:
-        gateway_config = _x_search_gateway_config()
         payload = {
             "model": (
-                gateway_config["model"]
-                if gateway_config is not None
+                gateway_model
+                if gateway_model is not None
                 else str(_load_x_search_config().get("model") or "").strip() or DEFAULT_X_SEARCH_MODEL
             ),
             "input": [{"role": "user", "content": query.strip()}],

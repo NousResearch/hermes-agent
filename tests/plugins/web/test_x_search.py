@@ -372,6 +372,34 @@ def test_x_search_gateway_uses_only_dedicated_key_and_config(monkeypatch):
     assert captured["json"]["model"] == "custom-search-model"
 
 
+def test_x_search_gateway_model_comes_from_the_same_snapshot_as_its_endpoint(monkeypatch):
+    """A config change mid-call never pairs gateway A's key and endpoint with gateway B's model."""
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    snapshots = iter([
+        {"gateway": {"base_url": "https://gateway-a.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY",
+                     "model": "a-only"}},
+    ])
+    later = {"gateway": {"base_url": "https://gateway-b.example/v1", "key_env": "X_SEARCH_GATEWAY_KEY",
+                         "model": "b-only"}}
+    monkeypatch.setattr(
+        "plugins.web.xai.x_search._load_x_search_config", lambda: next(snapshots, later),
+    )
+    captured = {}
+
+    def _fake_post(url, headers=None, json=None, timeout=None):
+        captured.update(url=url, json=json)
+        return _FakeResponse({"output_text": "ok"})
+
+    monkeypatch.setattr("requests.post", _fake_post)
+    result = json.loads(x_search_tool(query="latest posts"))
+
+    assert result["success"] is True
+    assert captured["url"] == "https://gateway-a.example/v1/responses"
+    assert captured["json"]["model"] == "a-only"
+
+
 def test_x_search_gateway_rejects_plain_http_except_loopback(monkeypatch):
     from plugins.web.xai.x_search import x_search_tool
 

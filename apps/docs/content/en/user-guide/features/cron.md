@@ -227,7 +227,7 @@ hermes cron create "0 9 * * 1-5" --timezone America/New_York "US market open bri
 - An `interval` job has a fixed duration and no wall clock, so a pin has no effect on it.
 - The run-time line the job's prompt carries (`[CURRENT RUN TIME: ...]`) is stated in the pinned zone, so a 09:00 New York job is told 09:00 EST, not the agent's local time. `hermes cron list`, `/cron list` and `cronjob(action="list")` show the pinned zone next to the schedule.
 
-### Pinned and local-time jobs in a shipped agent {#pinned-and-local-time-jobs-in-a-shipped-profile}
+### Pinned and local-time jobs in a shipped agent [#pinned-and-local-time-jobs-in-a-shipped-profile]
 
 A [agent distribution](../profile-distributions.md) can ship both kinds of job in one `cron/jobs.json`. Jobs that pin `timezone` fire on that zone's wall clock for every installer. Jobs without it follow each user's own `timezone:` in their `config.yaml`. Leave `timezone:` out of the shipped `config.yaml` if users should keep their own zone: `hermes profile update` preserves a user's `config.yaml` by default.
 

@@ -88,7 +88,7 @@ press Enter in the terminal. Over SSH the card tells you how to reach the
 callback port or paste the redirected URL. In messaging apps there is no card;
 the agent relays the link.
 
-:::note The MCP catalog was removed
+:::note[The MCP catalog was removed]
 Earlier releases shipped a catalog of reviewed MCP servers, installed with
 `hermes mcp install <name>`. Servers you installed that way are ordinary
 `mcp_servers` entries in `config.yaml` and keep working unchanged.

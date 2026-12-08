@@ -28,7 +28,7 @@ hermes webapp --host 0.0.0.0
 
 Running `hermes webapp register` without a target flag also auto-detects the callback URL from `webapp.public_url`, else a specific `webapp.host`, else this machine's LAN IPv4 address and `webapp.port` (default `9120`).
 
-:::caution What plain HTTP on another host loses
+:::caution[What plain HTTP on another host loses]
 Browsers disable secure-context APIs on plain `http://` origins other than `localhost` / `127.0.0.1`: the Agent Screen viewer, microphone (dictation, live voice, remote wake word), clipboard reads (terminal paste, pasting images), and system notifications will not work over `http://<lan-ip>:9120`. To keep all features, serve the Webapp over HTTPS using a reverse proxy or tunnel (`webapp.public_url`) or reach `127.0.0.1` over an SSH tunnel.
 :::
 
@@ -88,7 +88,7 @@ hermes webapp --host 0.0.0.0
 
 See the full [Keycloak worked example](#worked-example-keycloak) below.
 
-## One owner per Hermes {#one-owner-per-hermes}
+## One owner per Hermes [#one-owner-per-hermes]
 
 Hermes is a personal agent with one owner. Sign-in only decides whether a browser or remote app may open the Webapp; it never creates a second identity. **Everyone who signs in acts as you**: they see and resume the same chats, share the same memory, drive the same agent with the same tools, and get the same terminal on this machine. There are no per-user chat lists, memories, or permissions inside one profile, and none are planned.
 
@@ -129,7 +129,7 @@ If the sign-in gate would engage but **no** `DashboardAuthProvider` is configure
   - **`78` (`EX_CONFIG`)** when configuration decided the refusal (missing provider settings). Generated systemd units (`RestartPreventExitStatus=78`) and launchd services stop restarting until you fix the config and run `hermes gateway start`.
   - **`1`** when a restart may register a provider (a non-bundled plugin that could register a provider failed to load, or plugin loading had not finished). Generated units retry automatically.
 
-## Nous Research {#nous-research}
+## Nous Research [#nous-research]
 
 The bundled `plugins/dashboard_auth/nous` plugin is **always installed** and auto-loaded. Because every sign-in is verified against Nous Portal and tied to your Nous account, **the Nous provider is the recommended option for exposing the Webapp over the public internet or a tunnel.**
 
@@ -186,13 +186,13 @@ dashboard:
 
 `dashboard.oauth.token_leeway` (`config.yaml` only) sets the clock-skew tolerance in seconds applied to the Portal access token's `exp`/`nbf`/`iat` claims during JWT verification (default `60` per RFC 7519 §4.1.4–4.1.6; `0` enforces strict verification; invalid values fail closed to `0`).
 
-## Username and password {#username-password}
+## Username and password [#username-password]
 
 For a self-hosted homelab or VPN setup without an external identity provider, the bundled `plugins/dashboard_auth/basic` plugin registers a `DashboardAuthProvider` named `basic` that authenticates with a **username and password**.
 
 Sessions are HMAC-signed tokens minted by the server itself (no database, no external IdP). Password hashing uses stdlib `scrypt`. The signing key is bound to the configured username and password, so changing either immediately ends every existing session. Logging out revokes that session (and its renewals) via `dashboard_auth/basic-revoked-sessions.json` in the Hermes home.
 
-:::warning Use on trusted networks only — not the public internet
+:::warning[Use on trusted networks only — not the public internet]
 Username/password protects a single shared credential with no external identity provider, MFA, or per-user accounts. Use it only on a **trusted LAN** or behind a **VPN** (such as Tailscale). For any internet-facing Webapp, use [Nous Research](#nous-research) or [Self-hosted OIDC](#self-hosted-oidc) instead.
 :::
 
@@ -239,7 +239,7 @@ dashboard:
 | `HERMES_DASHBOARD_BASIC_AUTH_SECRET` | `dashboard.basic_auth.secret` | Token-signing key (32+ random bytes) |
 | `HERMES_DASHBOARD_BASIC_AUTH_TTL_SECONDS` | `dashboard.basic_auth.session_ttl_seconds` | Access-token lifetime in seconds |
 
-:::caution Set an explicit `secret` for stable sessions
+:::caution[Set an explicit `secret` for stable sessions]
 When `secret` is empty, a random per-process key is generated, so **every session is logged out on restart**. `hermes webapp password` generates and saves a persistent `secret` automatically; if configuring via env vars in Docker or systemd, set `HERMES_DASHBOARD_BASIC_AUTH_SECRET` to a real random value (e.g. `openssl rand -base64 32`) — never a literal unexpanded shell string.
 :::
 
@@ -249,13 +249,13 @@ The `/auth/password-login` endpoint is rate-limited per client IP (default 10 at
 
 Any plugin can register a custom password provider (for LDAP bind, a credentials database, etc.): set `supports_password = True` on a `DashboardAuthProvider` subclass and implement `complete_password_login(*, username, password) -> Session` (raising `InvalidCredentialsError` on rejection or `ProviderError` when the backing store is unreachable). The OAuth `start_login` / `complete_login` methods can raise `NotImplementedError`. The framework handles the login form, cookies, refresh, and audit logging.
 
-## Deployment session token {#deployment-session-token}
+## Deployment session token [#deployment-session-token]
 
 The bundled `plugins/dashboard_auth/session_token` plugin makes `HERMES_DASHBOARD_SESSION_TOKEN` a first-class gated-mode credential for secret-managed, token-only deployments (such as Nix/agenix provisioning `HERMES_DASHBOARD_SESSION_TOKEN=file:<path>` and Hermes Desktop remote connections configured with **Session token** auth).
 
 When `HERMES_DASHBOARD_SESSION_TOKEN` is provisioned, the provider registers automatically and constant-time-compares presented credentials on both REST (`X-Hermes-Session-Token` or `Authorization: Bearer`, with Bearer winning if both are sent; only this provider accepts `X-Hermes-Session-Token`) and WebSockets (`/api/ws?token=`). There is **no browser login flow**: `/login` displays a note explaining the token channel instead of sign-in buttons, and the provider is excluded from auto-SSO redirects.
 
-:::warning Treat the token like a password
+:::warning[Treat the token like a password]
 The provisioned token grants full access to whoever holds it. Provision it from a secret manager (never a Nix store path) and rotate by redeploying the secret. There is no per-user identity behind it — for browser access or internet-facing hosts, prefer [Nous Research](#nous-research) or [Self-hosted OIDC](#self-hosted-oidc).
 :::
 
@@ -279,7 +279,7 @@ curl -s -o /dev/null -w '%{http_code}\n' \
 # 200
 ```
 
-## Self-hosted OIDC {#self-hosted-oidc}
+## Self-hosted OIDC [#self-hosted-oidc]
 
 The bundled `plugins/dashboard_auth/self_hosted` plugin authenticates the Webapp against any conformant OpenID Connect identity provider — no per-IdP code and no Nous Portal involved:
 
@@ -399,9 +399,9 @@ hermes webapp --host 0.0.0.0 --port 9120 --no-open
 
 > If you expose the Webapp on a different origin (e.g. `https://hermes.example.com`), update `webapp.public_url` and add `https://hermes.example.com/auth/callback` to **Valid redirect URIs** in Keycloak.
 
-## Public URL and trusted proxies {#public-url-and-trusted-proxies}
+## Public URL and trusted proxies [#public-url-and-trusted-proxies]
 
-:::important Use `webapp.public_url` — not `HERMES_DASHBOARD_PUBLIC_URL`
+:::important[Use `webapp.public_url` — not `HERMES_DASHBOARD_PUBLIC_URL`]
 The gateway Webapp reads **`webapp.public_url`** in `config.yaml`. It **never** reads `dashboard.public_url` or `HERMES_DASHBOARD_PUBLIC_URL` — those legacy settings apply only to the deprecated standalone `hermes dashboard` / `hermes serve` process. If you are moving behind a reverse proxy or tunnel, set `webapp.public_url` (or run `hermes webapp register --public-url https://...`, which sets it for you).
 :::
 
@@ -479,7 +479,7 @@ All cookies use `Path=/`. The `Secure` flag is enabled whenever the Webapp is re
 
 Every login start, success, failure, session-verify failure, and `peer_control` action is written as a JSON line to `$HERMES_HOME/logs/dashboard-auth.log`. Sensitive fields (`access_token`, `refresh_token`, `code`, `code_verifier`, `state`, `Authorization` header) are redacted before writing.
 
-## Custom providers {#custom-providers}
+## Custom providers [#custom-providers]
 
 To plug in a custom OAuth, OIDC, or password identity provider, write a Hermes plugin that registers a `DashboardAuthProvider`:
 

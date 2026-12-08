@@ -100,7 +100,7 @@ Vertex requires the `google/` vendor prefix on model IDs. The `hermes model` pic
 | Gemini 3.5 Flash-Lite | `google/gemini-3.5-flash-lite` |
 | Gemini 3.1 Flash Lite Preview | `google/gemini-3.1-flash-lite-preview` |
 
-:::warning Gemini 2.5 Deprecation (December 1)
+:::warning[Gemini 2.5 Deprecation (December 1)]
 Google is deprecating `gemini-2.5-pro` and `gemini-2.5-flash` on **December 1**. Migrate existing Vertex configs from `google/gemini-2.5-pro` to `google/gemini-3.8-flash` and from `google/gemini-2.5-flash` to `google/gemini-3.5-flash-lite`.
 :::
 

@@ -2,11 +2,11 @@
 sidebar_position: 2
 ---
 
-# Agents: Running Multiple Agents {#profiles-running-multiple-agents}
+# Agents: Running Multiple Agents [#profiles-running-multiple-agents]
 
 Run multiple independent Hermes agents on the same machine — each with its own config, API keys, memory, sessions, skills, and gateway state.
 
-## What are agents? {#what-are-profiles}
+## What are agents? [#what-are-profiles]
 
 An agent is a separate Hermes home directory. Each agent gets its own directory containing its own `config.yaml`, `.env`, `SOUL.md`, memories, sessions, skills, cron jobs, and state database. Hermes recognises a directory under `~/.hermes/profiles/` as an agent only when it carries one of those identity files (`config.yaml`, `.env`, `SOUL.md`, `profile.yaml`, `auth.json`, `state.db`); a bare directory left behind by logging or cron is ignored by `profile list`, gateways and `-p`. Agents let you run separate assistants for different purposes — a coding assistant, a personal bot, a research agent — without mixing up Hermes state.
 
@@ -16,7 +16,7 @@ Never point two agent processes at the same Hermes home. Both write memory autom
 
 When you create an agent, it automatically becomes its own command. Create an agent called `coder` and you immediately have `coder chat`, `coder setup`, `coder gateway start`, etc.
 
-### Agents, running agents, and bots {#profiles-agents-and-bots}
+### Agents, running agents, and bots [#profiles-agents-and-bots]
 
 These terms describe different parts of Hermes:
 
@@ -52,13 +52,13 @@ coder chat                        # start chatting (keys and model come from the
 
 That's it. `coder` is now its own Hermes agent with its own config, memory, and state.
 
-## Creating an agent {#creating-a-profile}
+## Creating an agent [#creating-a-profile]
 
 :::tip
 Quickest setup: run `hermes setup --portal` inside the new agent to wire up models + tools at once. See [Nous Portal](../integrations/nous-portal.md).
 :::
 
-### Blank agent {#blank-profile}
+### Blank agent [#blank-profile]
 
 ```bash
 hermes profile create mybot
@@ -112,7 +112,7 @@ Copies **everything** — config, API keys, personality, all memories, skills, p
 Anthropic (Claude Pro/Max), OpenAI Codex, and xAI OAuth logins use **single-use refresh tokens** — a copy of one is not a second credential, it is the same credential with two owners, and the first agent to refresh it revokes it for every other copy. `--clone-all` (and a logins copy made by `--isolated-auth` or from a named agent) therefore drops those OAuth rows from the copy. The new agent keeps reading the login from the root `~/.hermes/auth.json`, and a token refresh performed inside any agent is written back to root, so all agents stay signed in. Static API keys are copied as usual. To give an agent its own separate OAuth login, run `hermes -p <name> auth add <provider>` inside it. That login is saved in the agent's own `auth.json`, also when root has no login for the provider yet, and from then on the agent uses it instead of the root login; root's `auth.json` is not changed. If the login cannot be saved, the command fails with an error instead of printing `Added`.
 :::
 
-### Clone from a specific agent {#clone-from-a-specific-profile}
+### Clone from a specific agent [#clone-from-a-specific-profile]
 
 ```bash
 hermes profile create work --clone-from coder
@@ -180,7 +180,7 @@ materialized as a private copy first — the clone never writes through to the s
 Memory providers get a hook when an agent that selects them is created or renamed. Honcho (1.2.0 and later) uses it to give a cloned agent its own AI peer in the same user workspace, and keeps that peer on rename; for an imported agent, run `hermes honcho sync`. Each agent builds its own observations and identity. See [Honcho -- multiple agents](./features/memory-providers.md#honcho) for details.
 :::
 
-## Using agents {#using-profiles}
+## Using agents [#using-profiles]
 
 ### Command aliases
 
@@ -232,7 +232,7 @@ The CLI always shows which agent is active:
 - **Banner**: Shows `Profile: coder` on startup
 - **`hermes profile`**: Shows current agent name, path, model, gateway status
 
-## Agents vs workspaces vs sandboxing {#profiles-vs-workspaces-vs-sandboxing}
+## Agents vs workspaces vs sandboxing [#profiles-vs-workspaces-vs-sandboxing]
 
 Agents are often confused with workspaces or sandboxes, but they are different things:
 
@@ -296,7 +296,7 @@ Each agent gets its own service name. They run independently.
 Per-agent gateways are supervised by [s6-overlay](https://github.com/just-containers/s6-overlay) (PID 1 in the container), so `hermes profile create <name>` automatically registers an s6 service slot at `/run/hermes-service/gateway-<name>/`. `hermes -p <name> gateway start/stop/restart` dispatches to `s6-svc` instead of spawning a bare process — crashes are auto-restarted and `docker restart` preserves the previously-running set of gateways. See [Per-agent gateway supervision](./docker.md#per-profile-gateway-supervision) for details.
 :::
 
-## Configuring agents {#configuring-profiles}
+## Configuring agents [#configuring-profiles]
 
 Each agent has its own:
 
@@ -347,7 +347,7 @@ does not parse (or whose `plugins` / `memory` sections have the wrong shape)
 fails that step for the whole install — see
 [Dependency preparation and preservation](./features/plugins.md#dependency-preparation-and-preservation).
 
-## Managing agents {#managing-profiles}
+## Managing agents [#managing-profiles]
 
 ```bash
 hermes profile list           # show all profiles with status
@@ -361,7 +361,7 @@ hermes profile import coder.tar.gz   # install an archive as a new profile
 
 In chat, the same two live as `/export` and `/import` — and in the desktop app as **⌘K → Export agent…** / **Import agent…**. See [Sharing an agent](#sharing-a-profile).
 
-### Naming the default agent {#naming-the-default-profile}
+### Naming the default agent [#naming-the-default-profile]
 
 The default agent's internal ID is always `default` — it can't be truly
 renamed because `~/.hermes` is the installation root. Renaming it instead
@@ -379,7 +379,7 @@ stored as `display_name` in `~/.hermes/profile.yaml`; remove that line to
 revert. Named agents can carry a `display_name` too (it survives a real
 rename), but `rename` for them still renames the agent itself.
 
-## Deleting an agent {#deleting-a-profile}
+## Deleting an agent [#deleting-a-profile]
 
 ```bash
 hermes profile delete coder
@@ -439,7 +439,7 @@ the actual account home when `home_mode: profile` is active.
 
 The default agent is simply `~/.hermes` itself. No migration needed — existing installs work identically.
 
-## Sharing an agent {#sharing-a-profile}
+## Sharing an agent [#sharing-a-profile]
 
 An agent you built on one machine can go to another — your own workstation, a teammate's laptop, or the community. Two paths:
 

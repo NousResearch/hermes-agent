@@ -3,7 +3,7 @@ title: Agent Screen
 sidebar_position: 17
 ---
 
-# Agent Screen {#bot-screen}
+# Agent Screen [#bot-screen]
 
 On a headless Linux machine (a server, a cloud VM, Hermes Cloud) each agent
 gets its **own desktop**: an Xfce screen the agent's `computer_use` and headed

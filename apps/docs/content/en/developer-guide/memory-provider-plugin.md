@@ -518,7 +518,7 @@ Cloud providers should document what parts of `messages` are sent off-device.
 Tool calls and tool results may contain file paths, command output, or other
 workspace data.
 
-## Agent Isolation {#profile-isolation}
+## Agent Isolation [#profile-isolation]
 
 All storage paths **must** use the `hermes_home` kwarg from `initialize()`, not hardcoded `~/.hermes`:
 

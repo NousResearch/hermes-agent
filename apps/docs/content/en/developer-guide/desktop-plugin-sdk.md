@@ -86,7 +86,7 @@ toggle and contributes nothing while disabled. Reference demos live in the compa
 [`hermes-example-plugins`](https://github.com/NousResearch/hermes-example-plugins)
 repo.
 
-## Two shells — classic and the redesign {#two-shells}
+## Two shells — classic and the redesign [#two-shells]
 
 The app renders one of two shells. The **redesign** is the default; **Settings →
 Appearance → Redesigned interface** switches a window back to **classic**, which
@@ -2147,7 +2147,7 @@ localStorage.setItem('hermes.desktop.pluginDecisions.v2')  // declined — host.
 row.querySelector('[data-slot="switch"]').click()          // same: the app's Plugins tab owns the toggle
 ```
 
-### Your plugin's strings — `ctx.i18n.register` {#plugin-strings}
+### Your plugin's strings — `ctx.i18n.register` [#plugin-strings]
 
 A plugin ships its own locale bundles and reads them with `usePluginI18n(id)` in
 React or `ctx.i18n.t` elsewhere; resolution is the active locale, then your `en`

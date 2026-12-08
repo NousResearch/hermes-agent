@@ -32,7 +32,7 @@ redirect there). Three doors lead to it:
 - **The command palette** — **Cmd/Ctrl+K**, then type *Machines* (also
   matches *connections*, *add gateway*, *remote*, *ssh*, *instances*).
 
-## The machine registry {#the-gateway-registry}
+## The machine registry [#the-gateway-registry]
 
 The **Saved connections** page of **Settings → Machines** manages a named
 list of machines running Hermes. Its intro says it plainly: *"Manage this device and
@@ -201,7 +201,7 @@ The legacy settings file is left untouched, so older builds on the same
 machine keep working. If a migrated name collided, it was suffixed
 (`Homelab 2`).
 
-## Agents across machines {#agents-across-gateways}
+## Agents across machines [#agents-across-gateways]
 
 Every [agent](./profiles.md) on every registered connection shows up here.
 The union roster is what multi-machine surfaces (and the built-in
@@ -239,7 +239,7 @@ missing. Saved session ownership still takes precedence, and deleting or
 renaming that local agent clears this temporary route rather than reconnecting
 an obsolete backend.
 
-### Machines, agents and scope {#gateways-profiles-and-scope}
+### Machines, agents and scope [#gateways-profiles-and-scope]
 
 The sidebar foot follows one hierarchy: **machine → agent → sessions**.
 Machines are computers or hosted backends; each agent is isolated from the
@@ -317,7 +317,7 @@ Add, test, rename, or remove machines in **Settings → Machines**. The plug
 button beside the agent actions is a shortcut to that single management
 home, not a second add flow.
 
-### Sessions and the Agents pane {#sessions-and-bot-mode}
+### Sessions and the Agents pane [#sessions-and-bot-mode]
 
 With **All agents** selected, the Sessions list shows the sessions of every
 registered machine at once; group it by **Machine & agent** to give each

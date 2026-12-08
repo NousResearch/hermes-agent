@@ -2,7 +2,7 @@
 sidebar_position: 7
 ---
 
-# Agent Commands Reference {#profile-commands-reference}
+# Agent Commands Reference [#profile-commands-reference]
 
 This page covers all commands related to [Hermes agents](../user-guide/profiles.md). For general CLI commands, see [CLI Commands Reference](./cli-commands.md).
 

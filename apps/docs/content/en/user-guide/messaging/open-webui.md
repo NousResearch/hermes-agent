@@ -231,11 +231,11 @@ Make sure your `OPENAI_API_KEY` in Open WebUI matches the `API_SERVER_KEY` in He
 Open WebUI persists OpenAI-compatible connection settings in its own database after first launch. If you accidentally saved a wrong key in the Admin UI, fixing the environment variables alone is not enough — update or delete the saved connection in **Admin Settings → Connections**, or reset the Open WebUI data directory / database.
 :::
 
-## Multi-User Setup with Agents {#multi-user-setup-with-profiles}
+## Multi-User Setup with Agents [#multi-user-setup-with-profiles]
 
 To run separate Hermes instances per user — each with their own config, memory, and skills — use [agents](../profiles.md). Each agent runs its own API server on a different port and automatically advertises the agent name as the model in Open WebUI.
 
-### 1. Create agents and configure API servers {#1-create-profiles-and-configure-api-servers}
+### 1. Create agents and configure API servers [#1-create-profiles-and-configure-api-servers]
 
 `API_SERVER_*` are env vars, not YAML config keys, so write them to each agent's `.env`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
 

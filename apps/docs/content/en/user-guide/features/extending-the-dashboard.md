@@ -7,7 +7,7 @@ description: "Deprecated — build themes and plugins for the legacy Hermes web 
 
 # Extending the Dashboard
 
-:::warning Deprecated — slated for removal
+:::warning[Deprecated — slated for removal]
 The standalone web dashboard (`hermes dashboard`) and its UI/theme extension surface (`window.__HERMES_PLUGIN_SDK__`)
 are **deprecated and being removed**. For new UI extensions — which work in both Hermes Desktop and the gateway
 [Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) — build against the

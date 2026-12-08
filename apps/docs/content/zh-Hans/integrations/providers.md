@@ -316,7 +316,7 @@ Bedrock 底层使用 **Converse API**——请求被转换为 Bedrock 的模型�
 
 ### Qwen Portal（OAuth）
 
-:::warning 已停用
+:::warning[已停用]
 Qwen 已于 2026-04-15 停止 Qwen OAuth 免费层，当前 Qwen CLI 不再提供该登录，也不再写入 `~/.qwen/oauth_creds.json`，新的登录无法完成。如需继续使用 Qwen 模型，请在 `hermes model` 中选择 API key 提供商：**Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）或 **Qwen Cloud**（`alibaba`，`DASHSCOPE_API_KEY`）。Qwen Plus 订阅登录（`~/.qwen/subscription_credentials.json`）暂不支持（[#156945](https://github.com/NousResearch/hermes-agent/issues/156945)）。
 :::
 

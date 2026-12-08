@@ -8,7 +8,7 @@ description: "How the messaging gateway boots, authorizes users, routes sessions
 
 The messaging gateway is the long-running process that connects Hermes to 20+ external messaging platforms through a unified architecture.
 
-## Canonical group metadata and agent discovery {#canonical-group-metadata-and-profile-discovery}
+## Canonical group metadata and agent discovery [#canonical-group-metadata-and-profile-discovery]
 
 The authenticated canonical WebSocket exposes `groups.capabilities`, `groups.list`,
 `groups.state`, and `groups.log` with `session:read`; `groups.create`,
@@ -1004,7 +1004,7 @@ turn re-resolves the config and the credentials, and `_agent_config_signature` a
 rebuild when the route changes — so an in-place swap buys no cache warmth and an override would pin
 an expiring access token that nothing refreshes.
 
-## Multiplexed agents {#multiplexed-profiles}
+## Multiplexed agents [#multiplexed-profiles]
 
 With `gateway.multiplex_profiles: true` one process serves the default agent plus every live directory under `profiles/` (`hermes_cli/profiles.py::profiles_to_serve(multiplex=True)`). `os.environ` and module globals hold the **launch** agent's values, so every activity for a secondary binds its scope explicitly — an agent is home + secret scope + terminal scope together:
 

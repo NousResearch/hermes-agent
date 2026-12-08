@@ -232,7 +232,7 @@ matched route whose target is outside the served set is rejected (the event is
 dropped, not misdelivered). Full schema and matching rules:
 [Routing shared-bot chats to agents](../user-guide/multi-profile-gateways.md#routing-shared-bot-chats-to-profiles-profile_routes).
 
-## Serving selected agents {#serving-selected-profiles}
+## Serving selected agents [#serving-selected-profiles]
 
 `profiles_to_serve(multiplex, profile_allowlist)` in `hermes_cli/profiles.py`
 is the single chokepoint for which agents a multiplexer serves: default plus
@@ -242,7 +242,7 @@ cron ticking (`#69377`), `/p/<profile>/` HTTP admission, route eligibility,
 and the runtime status surface. An excluded agent stays installed and can
 still run its own standalone gateway.
 
-## Per-agent persistence {#per-profile-persistence}
+## Per-agent persistence [#per-profile-persistence]
 
 `SessionStore` binds no database handle at construction (`#88532`). Session
 DB handles are resolved at call time through the active HERMES_HOME override —

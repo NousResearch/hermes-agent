@@ -80,7 +80,7 @@ Schedule recurring tasks, run batch jobs, or chain agent actions together.
 Cron jobs let Hermes Agent run tasks on a schedule — daily summaries, periodic checks, automated reports — without you being present.
 :::
 
-### "I want a team of specialist agents" {#i-want-a-team-of-specialist-bots}
+### "I want a team of specialist agents" [#i-want-a-team-of-specialist-bots]
 
 Create named agents with their own model, memory, skills, routines, and chats, then bring them together in group chats or through `@mentions`.
 

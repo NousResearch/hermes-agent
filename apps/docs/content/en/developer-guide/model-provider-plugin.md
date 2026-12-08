@@ -452,7 +452,7 @@ class MyAgentProfile(ProviderProfile):
 
 Keep the class attributes in step with the profile's `process_*` fields. Override `_handle_server_message(msg, *, process, cwd, text_parts, reasoning_parts, allow_file_requests=True)` to render extra `session/update` kinds (call `super()` for the rest). `hermes_cli.auth.resolve_external_process_provider_credentials(name)` returns the resolved `command`/`args`/`base_url` for a `fetch_models()` probe.
 
-### Several logins in one agent (credential pool) {#several-logins-in-one-profile-credential-pool}
+### Several logins in one agent (credential pool) [#several-logins-in-one-profile-credential-pool]
 
 An agent CLI keeps its login outside Hermes (a config directory, a keychain entry, a long-lived token), so by default one agent means one login. To let a user put several of their logins in one agent, ship an `auth_handler` whose `add` step stores one credential-pool row per login (`agent.credential_pool.load_pool(name).add_entry(PooledCredential(...))`). The row's `access_token` is whatever names that login to your CLI: a token, or a reference such as `my-cli-config-dir:/home/u/.my-cli-work`. Core then does the rest with the pool's own machinery:
 

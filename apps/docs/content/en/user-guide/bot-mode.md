@@ -3,7 +3,7 @@ title: "Agents"
 description: "Turn your Hermes agents into a roster of named teammates — each with its own chat, role, model, memory, skills, and avatar. Agents run routines, share group chats, and message each other."
 ---
 
-# Agents {#bot-mode}
+# Agents [#bot-mode]
 
 The **Agents** view turns your [Hermes agents](./profiles.md) into a roster of named teammates. Each agent has its own role, model, memory, skills, and avatar; agents run recurring routines, deliberate together in group chats, and message each other directly. Build a specialist agent once and it is there forever, one click away.
 
@@ -14,14 +14,14 @@ The Agents view ships **built into [Hermes Desktop](./desktop.md)** and the **[W
 
 In the Webapp, Agents, Bot Chats, group chats, `@mentions`, and Routines work the same way as in native Desktop. Viewing an **Agent Screen** over the network requires HTTPS (or an SSH tunnel to `127.0.0.1`), and cross-machine agent-to-agent DMs via the client relay require a Desktop window or Webapp tab to stay connected (use [`hermes peer`](#bot-initiated-dms-across-machines-hermes-peer) for always-on headless delivery).
 
-:::tip An agent is a Hermes home
+:::tip[An agent is a Hermes home]
 There is no new primitive to learn: an agent **is** an isolated Hermes home — its own config, memory, skills, credentials, and chat history under `~/.hermes/profiles/<name>/`. The Agents view is a UI over that primitive, so everything you do in it is visible from the CLI too: `hermes -p <bot> chat` opens the same agent, and agent routines appear in `hermes cron list`. No core patches, no background daemons, no extra storage.
 
 See [Agents, messaging bots, and subagents](./profiles.md#profiles-agents-and-bots) for how
 the Agents view relates to messaging bots and delegated subagents.
 :::
 
-## Coming from the CLI? {#coming-from-profiles}
+## Coming from the CLI? [#coming-from-profiles]
 
 Your agents keep working exactly as they do in the CLI; the Agents view adds the parts the CLI alone does not have:
 
@@ -34,7 +34,7 @@ Your agents keep working exactly as they do in the CLI; the Agents view adds the
 
 Nothing moves: config, memory, skills, and credentials stay in `~/.hermes/profiles/<name>/`, and `hermes -p <bot> chat` still opens the same agent.
 
-## Finding your agents: Agents sidebar and Classic Bots pane {#the-bots-pane}
+## Finding your agents: Agents sidebar and Classic Bots pane [#the-bots-pane]
 
 In the default **Redesigned interface** (Desktop and Webapp), your agents live in the **Agents** section of the left **Chats** sidebar, grouped by machine (and the **Agents** item in the left navigation rail opens the full-page directory). In the **Classic interface**, they appear in the **Bots** tab next to **Sessions** with one row per agent (avatar, latest-message preview, and timestamp).
 
@@ -52,7 +52,7 @@ Typing `/new` (or `/reset`) inside an agent's canonical chat would fork the rela
 Archiving a Bot Chat from the sidebar retires it: the next click on the agent starts a fresh conversation that becomes the new canonical Bot Chat. The retired chat stays archived and hidden — its history is preserved in the database, but it is no longer reachable from the agent or the archive view. The automatic idle-archive sweep (`sessions.auto_archive`) never retires a Bot Chat; only an explicit archive does.
 :::
 
-### Organize agents into sections {#organize-bots-into-sections}
+### Organize agents into sections [#organize-bots-into-sections]
 
 Sections are folders you make yourself — **Clients**, **Team**, whatever fits — as a second axis beside the automatic per-machine grouping. With no sections created the roster is the plain list it always was.
 
@@ -63,7 +63,7 @@ Sections are folders you make yourself — **Clients**, **Team**, whatever fits 
 
 Membership — the section's id **and name** — is stored in each agent's metadata (`ui_meta`), so an agent's section follows it to every desktop connected to that backend: a second desktop rebuilds the section headings from its members the first time it loads the roster, and a rename made on one desktop reaches the others the same way. The section list itself (order, empty sections) is kept per desktop, so deleting a section on one machine leaves an empty heading on the others until you delete it there too. Agents filed before names rode along carry only the id; the desktop that created the section stamps the name onto them automatically the next time its roster loads, and other desktops pick the section up from there. When the roster shows more than one machine, sections nest inside each machine's bucket.
 
-## Creating an agent {#creating-a-bot}
+## Creating an agent [#creating-a-bot]
 
 Click **+** beside the **active machine** in the **Agents** sidebar or **New agent** on the **Agents** page (in classic, open **Bots → + → New bot**). To create an agent on another connected machine with the full agent dialog, start from the active machine and pick the destination under **Create on** below (clicking **+** beside a non-active machine in the **Agents** sidebar opens the quick agent dialog instead — **Name**, **Clone from**, and **SOUL.md**, without Title, Description, or the agent capabilities editor). The quick path is three fields — **Name**, **Title**, **Description** — and the agent exists in seconds, introducing itself as the first message of its new Bot Chat.
 
@@ -188,7 +188,7 @@ Use the **Move up** and **Move down** arrows beside a room to choose its positio
 - **Plugins can watch members work.** The durable room log records `turn.started` and `turn.settled`; what a member does in between (tools, approvals, streamed text) is projected to plugins through the [`on_room_member_activity`](./features/hooks.md#on_room_member_activity) hook with room, member and turn coordinates, so community clients can build tool cards and live member status on top of Group Chat without reading Hermes internals.
 - **What a member says outside the room still reaches it.** Each member's room session is an ordinary Hermes session (titled `Group: <room> · <thread>`), so you can resume it from the CLI, a routine can post into it, or the agent's own tools can write to it. When you open the room, and again each time the room drives that member, whatever those writers added since the room last looked — your questions and the member's answers — is posted into the room log under that member's name, once, in the thread the session belongs to; a window restart does not repeat it. The room's own turn prompts and their replies are never duplicated this way, and neither are the agent's housekeeping rows (context compaction notes, routine deliveries, delegation results) or the member's reactions to them. The room starts watching a session the first time it sees it: what was already in that session by then is not replayed, so a room restored on a second Desktop does not re-post its members' history.
 
-## Agent-to-agent messaging {#bot-to-bot-messaging}
+## Agent-to-agent messaging [#bot-to-bot-messaging]
 
 Agents message each other with attribution, and you can hand work off from any chat:
 
@@ -273,7 +273,7 @@ Every machine you register in **Settings → Machines** — local, remote URL, S
 - **A remote `default` goes by its title.** Every machine's `default` is `@hermes`, so a remote one is offered — and reachable — under its agent title instead (a remote `default` titled *CoS Bot* is `@cos-bot`; with no title, `hermes@<connection>`), and a DM it sends arrives signed with that same reply-safe form rather than a bare `@hermes` that would point back at your own default.
 - **The 10-minute cap bounds the target's turn, not its handoffs.** A relayed message gives the target agent 10 minutes to finish its turn. When that turn messages a teammate itself, the delivery process stays alive afterwards — bounded by `terminal.oneshot_completion_wait_seconds` — so the teammate's reply can land in its Bot Chat (and, when it arrives in time, becomes the answer relayed back). That wait is never counted against the cap: a turn that finished is reported to the sender with its answer, not as `delivery_timeout`, and its handoff is left to complete.
 
-### Agent-initiated DMs across machines (`hermes peer`) {#bot-initiated-dms-across-machines-hermes-peer}
+### Agent-initiated DMs across machines (`hermes peer`) [#bot-initiated-dms-across-machines-hermes-peer]
 
 Agents on one machine can message agents on **another machine's gateway** without any desktop in the loop. Register the other gateway as a *peer* (its API server URL + `API_SERVER_KEY`):
 
@@ -317,7 +317,7 @@ a NAT boundary, put the room's authority on the host every participant can
 reach (typically the public VPS), or bridge the network with Tailscale/VPN.
 :::
 
-### Agents from another gateway in a gateway-owned group chat {#bots-from-another-gateway-in-a-gateway-owned-group-chat}
+### Agents from another gateway in a gateway-owned group chat [#bots-from-another-gateway-in-a-gateway-owned-group-chat]
 
 A group chat your gateway owns (its *home*) can seat an agent that lives on another
 gateway (its *member gateway*). The member's turns run on its own machine; the
@@ -527,7 +527,7 @@ are not required for split-brain. If histories have already diverged, fence
 writers and preserve both histories for recovery rather than assuming that
 promotion, demotion, or replay will merge them.
 
-## Agents across machines {#bots-across-machines}
+## Agents across machines [#bots-across-machines]
 
 When you register several backends in **Settings → Machines** — the local runtime, remote machines, SSH hosts, Hermes Cloud instances — the roster shows the agents from **every** connected source, persistently: SSH sources are inventoried without spawning anything on the remote box, and machines that are momentarily unreachable keep their last-known rows instead of vanishing. When the same agent name exists on several sources, handles disambiguate as `@name-device` (for example `@research-homelab`). An agent's chats, sessions, memory, and routines live on the machine that owns the agent.
 
@@ -535,7 +535,7 @@ Clicking a Connections agent does **not** hop your window onto that machine — 
 
 See [Connecting Desktop to Many Hermes Instances](./multi-connection-desktop.md) for the full multi-connection guide.
 
-## Local agents and the gateway (how many agents run at once) {#local-bots-and-the-gateway-how-many-bots-run-at-once}
+## Local agents and the gateway (how many agents run at once) [#local-bots-and-the-gateway-how-many-bots-run-at-once]
 
 Desktop does not run a backend per agent. One gateway process per host owns every local agent's sessions: when you open a local agent, Desktop runs `hermes gateway ensure --json` for that agent, which attaches to the running gateway or starts it if nothing serves the agent yet, and then dials it over WebSocket (`/api/ws`) with a one-use ticket. There is no Desktop-side backend pool, no limit setting for how many agents can be warm, and no idle reaper — opening another agent never waits for a slot, and reading another agent's history costs only a request to the same gateway.
 

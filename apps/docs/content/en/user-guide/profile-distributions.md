@@ -2,13 +2,13 @@
 sidebar_position: 3
 ---
 
-# Agent Distributions: Share a Whole Agent {#profile-distributions-share-a-whole-agent}
+# Agent Distributions: Share a Whole Agent [#profile-distributions-share-a-whole-agent]
 
 An **agent distribution** packages a complete Hermes agent — personality, skills, cron jobs, MCP connections, config — as a git repository. Anyone with access to the repo can install the whole agent with one command, update it in place, and keep their own memories, sessions, and API keys untouched.
 
 If an [agent](./profiles.md) lives on one machine, a distribution is that agent made shareable.
 
-## Two ways to share an agent {#two-ways-to-share-a-profile}
+## Two ways to share an agent [#two-ways-to-share-a-profile]
 
 Hermes has two sharing paths, and they answer different questions. Distributions are the durable one; export files are the quick one.
 
@@ -102,7 +102,7 @@ Below is the full end-to-end flow. Pick the side you care about.
 
 ## For authors: publishing a distribution
 
-### Step 1 — Start from a working agent {#step-1--start-from-a-working-profile}
+### Step 1 — Start from a working agent [#step-1--start-from-a-working-profile]
 
 Build and refine the agent like any other agent:
 
@@ -333,7 +333,7 @@ hermes profile install git@github.com:your-org/internal-bot.git
 hermes profile install ~/my-profile-in-progress/
 ```
 
-### Override the agent name {#override-the-profile-name}
+### Override the agent name [#override-the-profile-name]
 
 Two users wanting the same distribution under different agent names:
 
@@ -624,7 +624,7 @@ hermes profile install ~/.hermes/profiles/research-bot --name research-bot-test
 
 ---
 
-## Export and import an agent file {#export-and-import-a-profile-file}
+## Export and import an agent file [#export-and-import-a-profile-file]
 
 When you don't need versioning, skip the repo. `/export` packs an agent into a single `.tar.gz`; `/import` unpacks it as a new agent on the other end. Credentials are stripped on the way out.
 

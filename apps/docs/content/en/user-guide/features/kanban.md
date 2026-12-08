@@ -4,7 +4,7 @@ title: "Kanban (Multi-Agent Board)"
 description: "Durable SQLite-backed task board for coordinating multiple Hermes agents"
 ---
 
-# Kanban — Multi-Agent Collaboration {#kanban--multi-agent-profile-collaboration}
+# Kanban — Multi-Agent Collaboration [#kanban--multi-agent-profile-collaboration]
 
 > **Want a walkthrough?** Read the [Kanban tutorial](./kanban-tutorial) — four user stories (solo dev, fleet farming, role pipeline with retry, circuit breaker) with dashboard screenshots of each. This page is the reference; the tutorial is the narrative.
 
@@ -431,7 +431,7 @@ parent, missing input, unmet capability) before unblocking, or raise
 `BLOCK_RECURRENCE_LIMIT` if the loop is expected.
 :::
 
-## Enabling tools for a chat agent {#enabling-tools-for-a-chat-profile}
+## Enabling tools for a chat agent [#enabling-tools-for-a-chat-profile]
 
 The Desktop Kanban plugin displays the board; it does not grant the chat agent
 permission to manage tasks. Enable the `kanban` toolset for the agent and
@@ -1354,7 +1354,7 @@ Nobody typed a wake turn, so it runs unattended: a command that would ask for ap
 
 `--chat-type` (`dm` | `group` | `channel` | `thread`) records the originating chat's type so a woken turn resolves the operator's **real** session: `build_session_key` keys groups, channels, and threads differently from DMs, so an inaccurate `chat_type` would route the wake into a separate, context-less session. The `/kanban` auto-subscribe and slash-command paths capture this automatically — you only set it by hand when subscribing a chat from a script or cron. Omit it to leave an existing subscription unchanged (new subscriptions default to `dm`).
 
-### Multi-agent setups: delivery is agent-owned {#multi-profile-setups-delivery-is-profile-owned}
+### Multi-agent setups: delivery is agent-owned [#multi-profile-setups-delivery-is-profile-owned]
 
 In a one-gateway-per-agent deployment (one dispatcher, separate gateway
 processes for `writer`, `admin`, etc. — see the [multi-gateway

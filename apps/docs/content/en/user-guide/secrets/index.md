@@ -28,7 +28,7 @@ secrets:
 
 Every credential injected by a source is labelled with its origin — setup flows and `hermes model` show `(from Bitwarden)` next to detected keys so you always know where a value came from.
 
-## Agents and shared vaults {#profiles-and-shared-vaults}
+## Agents and shared vaults [#profiles-and-shared-vaults]
 
 Two orchestrator-level knobs make one shared vault safe across [agents](../profiles):
 

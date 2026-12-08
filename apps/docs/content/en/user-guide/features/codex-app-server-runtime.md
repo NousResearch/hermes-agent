@@ -369,7 +369,7 @@ hermes -p work codex-runtime migrate    # a named profile's mcp_servers
 
 This is the same migration `/model --runtime codex_app_server` runs; it is idempotent, writes atomically, and exits non-zero when the report contains errors. It writes `$CODEX_HOME/config.toml` when `CODEX_HOME` is set (see below), otherwise `~/.codex/config.toml`.
 
-## Multi-agent / multi-tenant setups {#multi-profile--multi-tenant-setups}
+## Multi-agent / multi-tenant setups [#multi-profile--multi-tenant-setups]
 
 By default, Hermes points the codex subprocess at `~/.codex/` regardless of which Hermes agent is active. This means `hermes -p work` and `hermes -p personal` share the same Codex auth, plugins, and config. For most users this is the right behavior — it matches what running `codex` CLI directly would do.
 

@@ -1,4 +1,4 @@
-# Hosted rooms across local agent owners {#hosted-rooms-across-local-profile-owners}
+# Hosted rooms across local agent owners [#hosted-rooms-across-local-profile-owners]
 
 Hosted room execution uses the canonical session authority. Each agent runs its
 own ordinary gateway process and owns only its own state database. The source

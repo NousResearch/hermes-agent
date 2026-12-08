@@ -6,7 +6,7 @@ description: "钉钉（DingTalk）已移出 Hermes 核心，改为 dingtalk Herm
 
 # DingTalk
 
-:::warning Hermes Labs 插件
+:::warning[Hermes Labs 插件]
 DingTalk is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome.
 
 钉钉现在是 Hermes Labs 插件：由 Nous Research 构建，不提供支持，今后很可能不再维护。欢迎社区提交修复。

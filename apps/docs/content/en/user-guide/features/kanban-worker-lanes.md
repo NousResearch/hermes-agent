@@ -106,13 +106,13 @@ The dashboard renders run history with summaries, metadata blocks, and exit-stat
 
 ## Existing lane shapes
 
-### Hermes agent lane (default) {#hermes-profile-lane-default}
+### Hermes agent lane (default) [#hermes-profile-lane-default]
 
 The shape every kanban worker takes today: the assignee is an agent name, the dispatcher spawns `hermes -p <profile>`, the worker gets the `KANBAN_GUIDANCE` system-prompt block injected automatically, and uses the `kanban_*` tools to terminate the run. No setup beyond defining the agent.
 
 When you create agents for your fleet, choose names that match the *role* you want the orchestrator to route to. The orchestrator (when there is one) discovers your agent names via `hermes profile list` — there's no fixed roster the system assumes (the orchestrator side of the contract is part of the injected `KANBAN_GUIDANCE`).
 
-### Orchestrator agent lane {#orchestrator-profile-lane}
+### Orchestrator agent lane [#orchestrator-profile-lane]
 
 A specialisation of the agent lane: an orchestrator is a Hermes agent whose toolset includes `kanban` but excludes `terminal` / `file` / `code` / `web` for implementation. Its job is decomposing a high-level goal into child tasks via `kanban_create` + `kanban_link` and stepping back. The orchestrator skill encodes the anti-temptation rules.
 

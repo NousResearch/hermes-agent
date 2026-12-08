@@ -33,7 +33,7 @@ loop means WhatsApp refused the WhatsApp Web build, not that the account logged 
 [WhatsApp Web version](#whatsapp-web-version) before re-pairing.
 :::
 
-## Multiple agents {#multiple-profiles}
+## Multiple agents [#multiple-profiles]
 
 The host multiplexer can serve a separate paired WhatsApp session for each agent.
 Run `hermes -p work whatsapp` to pair a secondary agent, then enable WhatsApp

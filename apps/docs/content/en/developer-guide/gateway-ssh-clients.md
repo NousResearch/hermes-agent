@@ -109,7 +109,7 @@ reply. Each request line gets exactly one reply line, in order, carrying your `i
 
 Close stdin to end the command; it exits `0`.
 
-### Agents {#profiles}
+### Agents [#profiles]
 
 One gateway usually serves every agent of the host, and each ticket is bound to one of them.
 The gateway answers `403` with `{"detail": "profile_scope_mismatch"}` when a request selects an

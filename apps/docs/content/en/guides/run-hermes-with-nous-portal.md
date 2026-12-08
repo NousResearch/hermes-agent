@@ -170,7 +170,7 @@ hermes cron create "0 9 * * *" \
 
 The cron job runs unattended, calls the model + web search + summarization all through your Portal subscription.
 
-## Agents and multi-user setups {#profiles-and-multi-user-setups}
+## Agents and multi-user setups [#profiles-and-multi-user-setups]
 
 If you use [Hermes agents](../user-guide/profiles.md) (e.g. a separate config per project), each agent is an independent credential island: an agent that has never signed in to the Portal fails closed instead of adopting another agent's session. Sign in once per agent with `hermes -p <name> portal` — when a shared Portal session already exists on the machine it offers to import it without a browser round-trip, and from then on the shared token store keeps that agent's token current. See [Agent setup](../integrations/nous-portal.md#profile-setup).
 

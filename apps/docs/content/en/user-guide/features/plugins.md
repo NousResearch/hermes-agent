@@ -1071,7 +1071,7 @@ because the message can only reach the conversation that already invoked the plu
 
 ## Posting a card
 
-:::caution Experimental
+:::caution[Experimental]
 `ctx.post_card` is experimental, like [`ctx.fork_session`](../../developer-guide/plugin-llm-access.md#forking-the-sessions-own-agent-ctxfork_session):
 the card shape and the result codes may change in a later release. Keep the call inside one small
 function of your plugin that returns plain data. Treat a definite refusal as "no card", but never

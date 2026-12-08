@@ -792,7 +792,7 @@ Authorization: Bearer ***
 
 Configure the key via `API_SERVER_KEY` env var. If you need a browser to call Hermes directly, also set `API_SERVER_CORS_ORIGINS` to an explicit allowlist.
 
-### Multi-agent routing (`/p/<profile>/…`) {#multi-profile-routing-p}
+### Multi-agent routing (`/p/<profile>/…`) [#multi-profile-routing-p]
 
 When [multi-agent gateway routing](../multi-profile-gateways.md) is
 enabled (`gateway.multiplex_profiles`), the shared listener serves every
@@ -903,7 +903,7 @@ Any frontend that supports the OpenAI API format works. Tested/documented integr
 | OpenAI Python SDK | — | `OpenAI(base_url="http://localhost:8642/v1")` |
 | curl | — | Direct HTTP requests |
 
-## Multi-User Setup with Agents {#multi-user-setup-with-profiles}
+## Multi-User Setup with Agents [#multi-user-setup-with-profiles]
 
 To give multiple users their own isolated Hermes instance (separate config, memory, skills), use [agents](../profiles.md):
 

@@ -237,7 +237,7 @@ Known gaps in v1:
   `trigger: recovery`, `outcome: noop`, and
   `token_count_method: provider_usage`.
 
-## Process-Wide Plugin Policy and Agent Isolation {#process-wide-plugin-policy-and-profile-isolation}
+## Process-Wide Plugin Policy and Agent Isolation [#process-wide-plugin-policy-and-profile-isolation]
 
 Relay plugin configuration is a process-level deployment choice, not a Hermes
 agent setting. The first hosted agent triggers lazy initialization, and

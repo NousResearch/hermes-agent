@@ -63,7 +63,7 @@ hermes chat
 
 Open **Settings → Providers → Accounts** (or expand **Other providers** during onboarding) and select **Sign in with Google (AI Ultra)**. Your system browser opens Google's consent screen; after you approve access, Hermes displays your connected email under **Google AI Ultra plan** and shows **Using your Google AI Ultra plan** while active.
 
-:::info Security and 7-Day Session Lifetime
+:::info[Security and 7-Day Session Lifetime]
 - **Credential storage:** Hermes stores credentials in your operating system's credential vault whenever available (macOS Keychain, Windows Credential Manager, or Linux Secret Service). On headless Linux hosts, WSL, or containers without a keyring, credentials are stored in a `0600` file outside your project workspaces. Credentials are stripped from agent shell subprocesses and scrubbed from logs.
 - **7-day renewal:** Google AI Ultra plan sign-in grants expire **7 days** after sign-in with no silent renewal. When a 7-day grant expires, Hermes clears the expired grant and prompts you to sign in again.
 :::
@@ -72,7 +72,7 @@ Open **Settings → Providers → Accounts** (or expand **Other providers** duri
 
 When Hermes runs on a remote Linux VM, cloud devbox, WSL environment, or container without a local browser, always initiate sign-in **from the remote machine itself**.
 
-:::warning Do not copy credentials from your laptop
+:::warning[Do not copy credentials from your laptop]
 Never sign in on your laptop and `scp` or copy credential files to a remote VM. Sign-in credentials are cryptographically bound to the device where you enroll, so credentials copied from another machine are rejected by Google. Always start sign-in on the remote host.
 :::
 
@@ -140,7 +140,7 @@ Hermes separates local sign-out from revoking Google Account access:
 
 You can also inspect or revoke connected apps at any time in [Google Account Connections](https://myaccount.google.com/connections). Revocations made there take effect on the next token refresh.
 
-:::note Local data stays intact
+:::note[Local data stays intact]
 Signing out or disconnecting your Google Account only removes authentication credentials. It does not delete your local Hermes sessions, memory, skills, or configuration files — those are managed separately.
 :::
 
@@ -160,7 +160,7 @@ Use a **Gemini API key** from Google AI Studio (or a Vertex AI express-mode key)
 - **Billing-enabled Google Cloud project** — strongly recommended for agent use. Gemini API free-tier quotas are too small for long-running agent sessions because Hermes makes multiple model calls per user turn.
 - **Hermes installed** — no extra Python package is required for the native Gemini provider.
 
-:::tip Environment variable names
+:::tip[Environment variable names]
 Set `GOOGLE_API_KEY` or `GEMINI_API_KEY` in `~/.hermes/.env`. Hermes checks both names for the `gemini` provider.
 :::
 
@@ -279,7 +279,7 @@ The `hermes model` picker shows Gemini models maintained in Hermes' provider reg
 | Gemini 3.1 Pro Preview | `gemini-3.1-pro-preview` | Reasoning, math, and coding model |
 | Gemini 3.5 Flash-Lite | `gemini-3.5-flash-lite` | Fastest and lowest-cost option for lightweight tasks |
 
-:::warning Gemini 2.5 Deprecation (December 1)
+:::warning[Gemini 2.5 Deprecation (December 1)]
 Google is deprecating the Gemini 2.5 chat models on **December 1**. If your `config.yaml` or auxiliary task overrides still reference Gemini 2.5 models, migrate to their current replacements:
 
 - `gemini-2.5-pro` → `gemini-3.8-flash` (or `gemini-4-hydrogen` / `gemini-4-carbon`)

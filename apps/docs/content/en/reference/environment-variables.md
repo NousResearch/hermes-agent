@@ -563,7 +563,7 @@ These are set automatically by the Docker terminal backend when `proxy.enabled: 
 | `GATEWAY_ALLOWED_USERS` | Comma-separated user IDs allowed across all platforms |
 | `GATEWAY_ALLOW_ALL_USERS` | Allow all users without allowlists (`true`/`false`, default: `false`). Also configurable via `gateway.allow_all_users` in `config.yaml`; the env var wins when both are set. |
 
-### Webapp & Hermes Desktop {#web-dashboard--hermes-desktop}
+### Webapp & Hermes Desktop [#web-dashboard--hermes-desktop]
 
 Auth for the gateway [Webapp](../user-guide/features/webapp-auth.md) and for connecting [Hermes Desktop to a remote backend](../user-guide/desktop.md#connecting-to-a-remote-backend). For interactive CLI setup, use `hermes webapp register` (Nous Portal OAuth) or `hermes webapp password` (username/password). The `HERMES_DASHBOARD_*` environment variables below remain supported for container, hosted, and declarative provisioning (Portal, Fly, Docker, Nix); env vars win over `config.yaml` when set non-empty.
 

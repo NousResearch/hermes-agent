@@ -13,7 +13,7 @@ workers write through that owner (`RuntimeSessionStore` RPC), never by opening
 
 Source files: the storage contracts in `persistence/`, the entry point `persistence_assembly.py` (`open_persistence`, `open_persistence_reader`), and the SQLite backend in `persistence/sqlite/` (schema, FTS, search, compression, portability, gateway, ...)
 
-## Hermes home and agent isolation {#hermes-home-and-profile-isolation}
+## Hermes home and agent isolation [#hermes-home-and-profile-isolation]
 
 `get_hermes_home()` is the authoritative filesystem resolver for state and
 configuration. It uses a context-local override first, then the `HERMES_HOME`
@@ -60,7 +60,7 @@ configuration: it disables the guard (a hard `RuntimeError`) that protects live
 session history, and a shell that exports it hands the bypass to every later
 pytest run.
 
-### Desktop agent isolation and compaction generations {#desktop-profile-isolation-and-compaction-generations}
+### Desktop agent isolation and compaction generations [#desktop-profile-isolation-and-compaction-generations]
 
 Each named agent stores its transcript in its own `$HERMES_HOME/state.db`,
 including when one process (the multiplex gateway, or a `hermes serve`) serves several agents. In-session

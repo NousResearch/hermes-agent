@@ -26,6 +26,6 @@ hermes plugins install weixin
 
 所有名称保持不变：`WEIXIN_*` 环境变量（`WEIXIN_ACCOUNT_ID`、`WEIXIN_TOKEN`、`WEIXIN_BASE_URL`、`WEIXIN_DM_POLICY`、`WEIXIN_HOME_CHANNEL` 等）、`config.yaml` 中的 `platforms.weixin` 配置块、Hermes home 下 `weixin/accounts/` 中保存的账号，以及 `hermes-weixin` 工具集。
 
-:::info 从内置 Weixin 的版本升级
+:::info[从内置 Weixin 的版本升级]
 无需任何操作。`hermes update` 或每个智能体首次启动时会从插件目录安装该插件，已有的凭据、访问策略和 home channel 继续有效。
 :::

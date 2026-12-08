@@ -233,7 +233,7 @@ host path.
 `default_cwd` is read on every command, so keep it cheap (no network calls).
 Relative paths are ignored, because Hermes would anchor them on the host.
 
-## Agent screen and `computer_use` {#bot-desktop-and-computer_use}
+## Agent screen and `computer_use` [#bot-desktop-and-computer_use]
 
 The screen, `computer_use` and the browser follow the terminal into Docker and
 SSH sandboxes (and the Singularity plugin's) by spawning long-lived processes there with stdin and

@@ -6,7 +6,7 @@ description: "DingTalk moved out of Hermes core into the dingtalk Hermes Labs pl
 
 # DingTalk
 
-:::warning Hermes Labs plugin
+:::warning[Hermes Labs plugin]
 DingTalk is now a Hermes Labs plugin: built by Nous Research, not supported, and likely not maintained going forward. Fixes from the community are welcome.
 :::
 

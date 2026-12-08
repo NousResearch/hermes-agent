@@ -151,7 +151,7 @@ held by **Hermes itself**, not by the app window:
   for a short-lived pass scoped to that one machine and renews it as needed, so
   the machine never shows its own login page.
 
-## For machine operators {#for-gateway-operators}
+## For machine operators [#for-gateway-operators]
 
 Native sign-in is available automatically on any gated machine with an
 interactive session provider registered. No configuration is required — the

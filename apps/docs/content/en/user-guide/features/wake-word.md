@@ -243,7 +243,7 @@ wake_word:
 The small English KWS model (~13 MB) downloads once on first use. Each
 agent can set its own phrase — "hey \<agent\>" for every agent you run.
 
-### Waking a specific agent (desktop) {#waking-a-specific-profile-desktop}
+### Waking a specific agent (desktop) [#waking-a-specific-profile-desktop]
 
 With the sherpa engine, ONE listener can wake ANY agent. Every agent
 whose config has `wake_word.enabled: true` is enrolled automatically; its

@@ -649,17 +649,17 @@ If an MCP server crashes mid-request, Hermes will report a timeout. Check the se
 
 ---
 
-## Agents {#profiles}
+## Agents [#profiles]
 
-### How do agents differ from just setting HERMES_HOME? {#how-do-profiles-differ-from-just-setting-hermes_home}
+### How do agents differ from just setting HERMES_HOME? [#how-do-profiles-differ-from-just-setting-hermes_home]
 
 Agents are a managed layer on top of `HERMES_HOME`. You *could* manually set `HERMES_HOME=/some/path` before every command, but agents handle all the plumbing for you: creating the directory structure, generating shell aliases (`hermes-work`), tracking the active agent in `~/.hermes/active_profile`, and syncing skill updates across all agents automatically. They also integrate with tab completion so you don't have to remember paths.
 
-### Can two agents share the same bot token? {#can-two-profiles-share-the-same-bot-token}
+### Can two agents share the same bot token? [#can-two-profiles-share-the-same-bot-token]
 
 No. Each messaging platform (Telegram, Discord, etc.) requires exclusive access to a bot token. If two agents try to use the same token simultaneously, the second gateway will fail to connect. Create a separate bot per agent — for Telegram, talk to [@BotFather](https://t.me/BotFather) to make additional bots.
 
-### Do agents share memory or sessions? {#do-profiles-share-memory-or-sessions}
+### Do agents share memory or sessions? [#do-profiles-share-memory-or-sessions]
 
 No. Each agent has its own memory store, session database, and skills directory. They are completely isolated. If you want to start a new agent with existing memories and sessions, use `hermes profile create newname --clone-all` to copy everything from the current agent, or add `--clone-from <profile>` to copy from a specific source agent.
 
@@ -670,7 +670,7 @@ This isolation is also the reason to never run two agent processes against the *
 `hermes update` pulls the latest code and reinstalls dependencies **once** (not per-agent). It then syncs updated skills to all agents automatically. You only need to run `hermes update` once — it covers every agent on the machine.
 
 
-### How many agents can I run? {#how-many-profiles-can-i-run}
+### How many agents can I run? [#how-many-profiles-can-i-run]
 
 There is no hard limit. Each agent is a directory under `~/.hermes/profiles/` that carries at least one identity file (`config.yaml`, `.env`, `SOUL.md`, `profile.yaml`, `auth.json` or `state.db`); a bare directory without one (a leftover from a log rotation or cron tick) is not an agent — it is not listed or served, `-p <name>` reports it as missing, and `hermes profile create <name>` refuses to overwrite it until you move or remove it. The practical limit depends on your disk space and how many concurrent gateways your system can handle (each gateway is a lightweight Python process). Running dozens of agents is fine; each idle agent uses no resources.
 
@@ -814,7 +814,7 @@ Skills with very long descriptions are truncated to 40 characters in the Telegra
 
 4. On the new machine, run `hermes setup` to verify API keys and provider config are working.
 
-### Moving a single agent to another machine {#moving-a-single-profile-to-another-machine}
+### Moving a single agent to another machine [#moving-a-single-profile-to-another-machine]
 
 **Scenario:** You want to move or share one specific agent — not your full installation.
 

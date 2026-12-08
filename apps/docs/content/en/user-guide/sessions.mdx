@@ -714,7 +714,7 @@ Database size: 12.4 MB
 
 For deeper analytics — token usage, cost estimates, tool breakdown, and activity patterns — use [`hermes insights`](../reference/cli-commands.md#hermes-insights).
 
-### Refresh Prompts After an Agent Update {#refresh-prompts-after-a-profile-update}
+### Refresh Prompts After an Agent Update [#refresh-prompts-after-a-profile-update]
 
 A continuing session sends the same system prompt on every turn, the bytes it
 built on its first turn. Keeping those bytes fixed is what lets the provider
@@ -845,7 +845,7 @@ A running gateway keeps each cached session's old prompt in memory, so restart
 the gateway after `--apply` (`hermes gateway restart`) for repaired rows to
 take effect.
 
-### Repair State Crossed Between Agents {#repair-state-crossed-between-profiles}
+### Repair State Crossed Between Agents [#repair-state-crossed-between-profiles]
 
 Every agent owns one `state.db`, and every gateway session key names the
 agent that owns the conversation (`agent:main:…` for the default agent,

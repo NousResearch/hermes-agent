@@ -275,7 +275,7 @@ There's no IAM role or scope that fixes this. The endpoint only accepts user
 credentials. So the bot has to act *as a user* whenever it uploads a file —
 specifically, as the user who asked for the file.
 
-### One-time setup (per agent) {#one-time-setup-per-profile}
+### One-time setup (per agent) [#one-time-setup-per-profile]
 
 1. Go to **APIs & Services → Credentials** in the same GCP project.
 2. **Create credentials → OAuth client ID → Desktop app**.

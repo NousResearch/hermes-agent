@@ -168,7 +168,7 @@ The mapping:
 | **AI peer** (`aiPeer`) | One per Hermes agent. Host key `hermes` → default; `hermes.<profile>` for others. |
 | **Observation** | Per-peer toggles controlling what Honcho models from whose messages. `directional` (default, all four on) or `unified` (single-observer pool). |
 
-### New agent, fresh Honcho peer {#new-profile-fresh-honcho-peer}
+### New agent, fresh Honcho peer [#new-profile-fresh-honcho-peer]
 
 ```bash
 hermes profile create coder --clone
@@ -176,7 +176,7 @@ hermes profile create coder --clone
 
 `--clone` (which carries `memory.provider: honcho`) lets the Honcho plugin create a `hermes_coder` host block in `honcho.json` with `aiPeer: "coder"`, shared `workspace`, inherited `peerName`, `recallMode`, `writeFrequency`, `observation`, etc. The AI peer is eagerly created in Honcho so it exists before the first message. `hermes profile rename` lets the plugin re-key that host block, keeping its peers. Both need a Honcho plugin version with the profile hooks.
 
-### Existing agents, backfill Honcho peers {#existing-profiles-backfill-honcho-peers}
+### Existing agents, backfill Honcho peers [#existing-profiles-backfill-honcho-peers]
 
 ```bash
 hermes honcho sync
@@ -184,7 +184,7 @@ hermes honcho sync
 
 Scans every Hermes agent, creates host blocks for any agent without one, inherits settings from the default `hermes` block, and creates the new AI peers eagerly. Idempotent — skips agents that already have a host block. `hermes update` no longer does this for you: run it once for agents created before Honcho was set up.
 
-### Per-agent observation {#per-profile-observation}
+### Per-agent observation [#per-profile-observation]
 
 Each host block can override the observation config independently. Example: a code-focused agent where the AI peer observes the user but doesn't self-model:
 
@@ -703,7 +703,7 @@ What changes on disk: the plugin appears in `~/.hermes/plugins/supermemory/` and
 
 ### ByteRover and RetainDB (Hermes Labs)
 
-:::caution Hermes Labs plugins: not supported
+:::caution[Hermes Labs plugins: not supported]
 ByteRover and RetainDB used to ship inside Hermes. They now install from the plugin catalog as
 [Hermes Labs](https://github.com/NousResearch/hermes-labs-plugins) plugins: built by Nous Research,
 **not supported**, and likely not maintained going forward. Fixes from the community are welcome.
@@ -787,7 +787,7 @@ package command. Restart Hermes after successful dependency preparation.
 | **RetainDB** (Hermes Labs, unsupported) | Cloud | Paid | 10 | `hermes plugins install retaindb` | Delta compression |
 | **Memori** | Cloud | Free/Paid | 5 | `hermes-memori` | Tool-aware memory + structured recall |
 
-## Agent Isolation {#profile-isolation}
+## Agent Isolation [#profile-isolation]
 
 Each provider's data is isolated per [agent](../profiles.md):
 

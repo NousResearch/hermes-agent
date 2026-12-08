@@ -61,7 +61,7 @@ research gateway start
 That's it — three independent agents, each on its own process, restarting
 automatically on crash and on user login.
 
-## Alternative: one gateway for all agents (multiplexing) {#alternative-one-gateway-for-all-profiles-multiplexing}
+## Alternative: one gateway for all agents (multiplexing) [#alternative-one-gateway-for-all-profiles-multiplexing]
 
 The model above runs **one process per agent**. The alternative is a
 **single multiplexing gateway**: one gateway process — whichever agent
@@ -189,7 +189,7 @@ keys** — credentials are never shared across agents.
 The host automatically serves unparked secondary agents. Use `gateway start`
 on a parked agent to bring it back online.
 
-### Stopping one agent without stopping the host {#stopping-one-profile-without-stopping-the-host}
+### Stopping one agent without stopping the host [#stopping-one-profile-without-stopping-the-host]
 
 For a named agent served by the host multiplexer:
 
@@ -250,7 +250,7 @@ that agent keep their per-process meaning. Parking is the multiplex-native way
 to take one agent offline — it is what closes the "per-agent stop/restart"
 gap the [temporary shim](#temporary-gatewaystandalone-true) was kept open for.
 
-### Agents a plugin runs elsewhere {#profiles-a-plugin-runs-elsewhere}
+### Agents a plugin runs elsewhere [#profiles-a-plugin-runs-elsewhere]
 
 A plugin that runs an agent's whole backend somewhere other than this host (for
 example in a sandbox) marks the agent with
@@ -323,7 +323,7 @@ loads, the refusal names the marker file: deleting that file lets Hermes run
 the agent on this host again. Do not delete it while the plugin still runs
 the agent.
 
-### No new per-agent gateways {#no-new-per-profile-gateways}
+### No new per-agent gateways [#no-new-per-profile-gateways]
 
 By default, one host gateway serves every agent, and a named agent does
 not get a gateway of its own. Without the opt-out below,
@@ -429,7 +429,7 @@ Multiplexing changes how a few things behave. None of these apply to an agent
 that opts out with `gateway.standalone: true` or runs a separate `--force`
 gateway on a blocked host.
 
-#### 1. Secondary agents must not start their own gateway {#1-secondary-profiles-must-not-start-their-own-gateway}
+#### 1. Secondary agents must not start their own gateway [#1-secondary-profiles-must-not-start-their-own-gateway]
 
 With a multiplexer running, a named agent's `gateway run` attaches to it;
 `gateway install` refuses to create another process (exit code 78). The CLI
@@ -614,7 +614,7 @@ answering under the `/p/coder/` prefix. A per-agent
 ignored under the multiplexer (nothing binds); it applies again the moment that
 agent runs its own standalone gateway.
 
-#### 3. Per-credential platforms still need their own token per agent {#3-per-credential-platforms-still-need-their-own-token-per-profile}
+#### 3. Per-credential platforms still need their own token per agent [#3-per-credential-platforms-still-need-their-own-token-per-profile]
 
 Polling/connection platforms (Telegram, Discord, Slack, Matrix, Signal, …) work
 fine multiplexed, but each agent that enables one must supply its **own** bot
@@ -628,7 +628,7 @@ adapter is always the secondary's (see
 [Token-conflict safety](#token-conflict-safety) — the rule is unchanged, it's
 just enforced inside the one process now).
 
-#### 4. Session keys are namespaced by agent {#4-session-keys-are-namespaced-by-profile}
+#### 4. Session keys are namespaced by agent [#4-session-keys-are-namespaced-by-profile]
 
 Each agent's sessions live under an `agent:<profile>:…` namespace so two
 agents on the same platform/chat never collide in the shared session store.
@@ -739,7 +739,7 @@ only for that agent's events. Shell hooks run with the routed agent's
 `HERMES_HOME`, without the default agent's secrets in their environment, and
 their stdin payload carries a `profile` field naming the agent that fired them.
 
-#### What is isolated per agent {#what-is-isolated-per-profile}
+#### What is isolated per agent [#what-is-isolated-per-profile]
 
 A quick reference for what a multiplexed turn resolves from **its own**
 agent and never shares with the default or any sibling:
@@ -782,7 +782,7 @@ What is **shared** by design: the process, its PID/lock and `gateway_state.json`
 (default home), the one HTTP listener, and the `profile_routes` table (declared
 on the default agent).
 
-### Which agents are served {#which-profiles-are-served}
+### Which agents are served [#which-profiles-are-served]
 
 `gateway.multiplex_profiles: true` serves the default agent plus **every**
 live named agent under `profiles/`, except the ones that opted out with
@@ -831,7 +831,7 @@ An agent whose `state.db` cannot be opened is **parked** — logged as
 agent keeps booting; fix the store and re-run `hermes profile create` or wait
 for the periodic rescan.
 
-### Routing shared-bot chats to agents (`profile_routes`) {#routing-shared-bot-chats-to-profiles-profile_routes}
+### Routing shared-bot chats to agents (`profile_routes`) [#routing-shared-bot-chats-to-profiles-profile_routes]
 
 Multiplexing selects an agent per **credential** (each agent's own bot
 token) or per **URL prefix** (`/p/<profile>/` for HTTP platforms). When several
@@ -1053,7 +1053,7 @@ The `default` agent is targeted with `hermes gateway <action>` (no `-p`),
 not `hermes -p default gateway <action>`. The wrapper above handles both forms.
 :::
 
-## Manage one agent {#manage-one-profile}
+## Manage one agent [#manage-one-profile]
 
 The shortcut commands every agent installs:
 
@@ -1219,7 +1219,7 @@ grep -H 'TELEGRAM_BOT_TOKEN\|DISCORD_BOT_TOKEN' \
      ~/.hermes/.env ~/.hermes/profiles/*/.env
 ```
 
-## Migrating from per-agent gateways {#migrating-from-per-profile-gateways}
+## Migrating from per-agent gateways [#migrating-from-per-profile-gateways]
 
 If your agents each run their own gateway today (one systemd unit or launchd
 agent each, from a release before multiplex-only), the default gateway's
@@ -1362,7 +1362,7 @@ a `/p/<profile>/` ingress is read from the adapters themselves (each declares
 `serves_profile_prefix`), so the preflight stays correct as new HTTP-inbound
 adapters gain the prefix.
 
-### What changes for inbound-port agents {#what-changes-for-inbound-port-profiles}
+### What changes for inbound-port agents [#what-changes-for-inbound-port-profiles]
 
 A secondary agent that used `api_server` or `webhook` on its own port is
 **not** blocked — but its URL changes. The preflight prints the exact new URL,
@@ -1377,7 +1377,7 @@ clients that call the old per-profile port).
 The agent's own `API_SERVER_KEY` / webhook secret keeps authenticating the
 prefixed URL; nothing else about the key changes.
 
-### Agents created after the migration {#profiles-created-after-the-migration}
+### Agents created after the migration [#profiles-created-after-the-migration]
 
 An agent created while the multiplexer runs is served without a restart (see
 above). `hermes profile create` confirms this when the live multiplexer picked the

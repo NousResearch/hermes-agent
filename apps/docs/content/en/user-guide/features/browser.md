@@ -540,7 +540,7 @@ See the MCP guide for the practical setup:
 
 - [Use MCP with Hermes](../../guides/use-mcp-with-hermes.md#wsl2-bridge-hermes-in-wsl-to-windows-chrome)
 
-## Agent Screen {#bot-desktop-screen}
+## Agent Screen [#bot-desktop-screen]
 
 On a machine with the [Agent Screen](bot-screen.md) running, the agent's
 browser and the dock's **Browser** icon are the same headed Chromium with one

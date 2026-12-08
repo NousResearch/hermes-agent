@@ -77,7 +77,7 @@ Inbound tasks are injected into a **live gateway session** — the same agent, m
 
 Interoperability is verified against the official Python `a2a-sdk` (card resolution, `SendMessage`, streaming).
 
-## Forwarded agent sessions after the ownership cutover {#forwarded-profile-sessions-after-the-ownership-cutover}
+## Forwarded agent sessions after the ownership cutover [#forwarded-profile-sessions-after-the-ownership-cutover]
 
 Forwarding to another local agent now submits to that agent's gateway owner;
 there is no fallback `hermes chat` process writing its session database. New

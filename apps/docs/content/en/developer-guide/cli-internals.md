@@ -225,7 +225,7 @@ User skins are `~/.hermes/skins/<name>.yaml` with the same keys, activated with 
 `display.skin: <name>`; the full YAML template is in the
 [Skins & Themes](../user-guide/features/skins.md) user guide.
 
-## Agents: multi-instance support {#profiles-multi-instance-support}
+## Agents: multi-instance support [#profiles-multi-instance-support]
 
 Hermes supports agents — fully isolated instances, each with its own `HERMES_HOME` (config, API
 keys, memory, sessions, skills, gateway). For single-agent commands (`hermes -p x <cmd>`),

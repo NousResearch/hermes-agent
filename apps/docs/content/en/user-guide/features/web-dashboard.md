@@ -7,7 +7,7 @@ description: "Deprecated browser-based administration panel — replaced by the 
 
 # Hermes Web Dashboard
 
-:::warning Deprecated — slated for removal
+:::warning[Deprecated — slated for removal]
 The standalone web dashboard (`hermes dashboard`) is **deprecated and being removed**. Use the gateway's
 [Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) (`hermes webapp`) or [Hermes Desktop](../desktop.md)
 instead, and configure remote sign-in with [Webapp Authentication](./webapp-auth.md) (`hermes webapp register` /
@@ -53,7 +53,7 @@ hermes dashboard --no-open
 
 For remote/non-loopback browser access, use the gateway Webapp (`hermes webapp register` or `hermes webapp password`, followed by `hermes webapp --host 0.0.0.0`) — see [Webapp Authentication](./webapp-auth.md).
 
-## Managing multiple agents {#managing-multiple-profiles}
+## Managing multiple agents [#managing-multiple-profiles]
 
 The dashboard is a **machine-level** management surface: one server manages
 every [agent](../profiles.md) on the machine. An agent switcher in the
@@ -581,7 +581,7 @@ hermes gateway migrate --backends --restore [--yes]   # undo a finished migratio
 hermes gateway migrate --backends --status [--json]   # state of the last or ongoing run
 ```
 
-#### What changes in the browser {#what-changes-in-the-browser}
+#### What changes in the browser [#what-changes-in-the-browser]
 
 After a move, the old backend's address is served by the gateway's **Webapp**, the browser version of
 Hermes Desktop. The Web Dashboard is not served at that address any more, so its pages are not there:
@@ -602,7 +602,7 @@ The `hermes update` notice says that the address will serve the Webapp and point
 
 An agent that Hermes Cloud runs (the Portal sets `HERMES_HOSTING=nous_cloud`) is never moved: the dry run, `--apply` (also with `--force-interrupt`) and the **Move** card answer "This agent is run by Hermes Cloud, whose Portal uses its dashboard, so it is not moved to the gateway here." and change nothing (exit 6); `--restore` and `--status` work as usual.
 
-#### Keeping or restoring the dashboard {#keeping-or-restoring-the-dashboard}
+#### Keeping or restoring the dashboard [#keeping-or-restoring-the-dashboard]
 
 - **To keep the Web Dashboard at its address, do not move it.** Nothing moves by itself: the move runs
   only when you run `--apply` or confirm the **Move** card, and `hermes update` only prints a notice.
@@ -1057,7 +1057,7 @@ same auth gate as the rest of `/api/`.
 | `POST /api/sessions/prune` | Delete ended sessions older than N days |
 | `PUT /api/cron/jobs/{id}` | Edit a cron job's prompt / schedule / name / deliver |
 
-## Authentication (gated mode) {#authentication-gated-mode}
+## Authentication (gated mode) [#authentication-gated-mode]
 
 Authentication and remote sign-in setup now live on the dedicated **[Webapp Authentication](./webapp-auth.md)** page.
 

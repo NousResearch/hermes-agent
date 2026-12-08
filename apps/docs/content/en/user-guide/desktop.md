@@ -199,7 +199,7 @@ whenever an agent has it turned on.
 If that build fails, the gateway reports the Webapp unavailable, and the page says so, until
 `hermes webapp` rebuilds it.
 
-### Reach your other machines from one Webapp {#reach-your-other-gateways-from-one-webapp}
+### Reach your other machines from one Webapp [#reach-your-other-gateways-from-one-webapp]
 
 The Webapp's **Settings → Machines** has the same **Saved connections** list as the native app,
 and it is the same list: a machine keeps one, in `gateway-connections.json` in its Hermes home
@@ -507,7 +507,7 @@ The file belongs to the computer, not to a machine connection or an agent. A des
 First-run setup progress is separate: `onboarding.run` and `onboarding.step` live
 in the root/default agent's `config.yaml`, not `ui-preferences.json`.
 
-#### Per-agent settings: the "Applies to" scope {#per-profile-settings-the-applies-to-scope}
+#### Per-agent settings: the "Applies to" scope [#per-profile-settings-the-applies-to-scope]
 
 When you have two or more [agents](./profiles.md), the config-backed settings pages — **Model, Workspace, Safety, Memory & Context, Voice, Chat, Advanced, and Tools & Keys** — plus **Providers → Custom Endpoints** and the **Messaging** overlay show a shared **Applies to** chip row at the top. It selects which agent your edits target:
 
@@ -529,7 +529,7 @@ The app also surfaces the broader Hermes management surface so you don't have to
 - **Messaging** — set up gateway channels. Telegram has a **Quick setup** card: click **Create with QR**, scan the code (or open the link) in Telegram, and Hermes creates the bot, detects your user ID for the allowlist, saves the credentials, and restarts the gateway for you. Any credential save, clear, or enable toggle keeps a **Restart now** banner on the page until the gateway has actually restarted; if a restart fails, the banner stays so you can retry or restart manually.
 - **Agents** and **Command Center** — orchestration surfaces for multi-agent work.
 
-### Agents (built in) {#bot-mode-built-in}
+### Agents (built in) [#bot-mode-built-in]
 
 The **Agents** view ships with both [Hermes Desktop](#agent-workspace) and the
 [Webapp](#use-the-desktop-workspace-from-a-browser) and is on by default: a
@@ -608,7 +608,7 @@ chats decide who replies: [Agents](./bot-mode.md).
 - **Custom zoom shortcuts** — zoom the interface in half-step increments for finer control over text size.
 - **UI language switcher** — change the app's interface language in-app: English, Simplified Chinese (zh-Hans), Traditional Chinese (zh-Hant), Japanese, Arabic (RTL), and Russian.
 
-### Sessions & agents {#sessions--profiles}
+### Sessions & agents [#sessions--profiles]
 
 - **Session-list overhaul** — a reworked session list with archiving and general session hygiene to keep the list manageable as it grows.
 - **Search sessions by id** — find a specific session directly by its id.

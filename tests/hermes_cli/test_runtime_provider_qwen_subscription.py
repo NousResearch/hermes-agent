@@ -78,6 +78,17 @@ def test_alias_resolves_to_subscription(tmp_path, monkeypatch, alias):
     assert resolved["api_key"] == "runtime-at"
 
 
+def test_qwen_pro_alias_registered_in_both_tables():
+    """Pin ``qwen-pro`` at each source. ``resolve_runtime_provider`` accepts an alias from either
+    table, so the parametrized test above would still pass if one of them dropped the name."""
+    import providers
+    from hermes_cli.auth import _PROVIDER_ALIASES
+
+    assert _PROVIDER_ALIASES["qwen-pro"] == "qwen-subscription"
+    profile = providers.get_provider_profile("qwen-pro")
+    assert profile is not None and profile.name == "qwen-subscription"
+
+
 def test_pool_entry_defaults_to_subscription_endpoint():
     entry = SimpleNamespace(source="manual:qwen-cli-subscription")
     api_mode, base_url = rp._pool_entry_mode_and_url("qwen-subscription", entry, {}, "", "")

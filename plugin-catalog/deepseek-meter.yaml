@@ -1,23 +1,29 @@
 name: deepseek-meter
 repo: https://github.com/samieshmil-blip/hermes-deepseek-meter
-sha: 3cec7c8c1a899bb66b4622fa03ca1adf8cb6cb65
+sha: 2bbf74b736e2077bca022790ac738d70e158c7ee
 description: >-
   DeepSeek account meter for the Hermes status bar: the live account balance
   from the DeepSeek API, the focused chat's context-window load with a bar, and
-  today's token/cost totals from the local session store, plus 7-day, all-time,
-  per-chat and per-model splits in a click-through panel. The UI follows the
-  app language (en, ru, uk, es, de, fr, zh, ja). Disclosure — one outbound HTTPS
-  call to api.deepseek.com/user/balance; the key is read through Hermes' secret
-  route (agent.secret_scope) and is never returned to the renderer or written
-  anywhere. It also reads token/cost aggregates from $HERMES_HOME/state.db
+  token/cost totals for today, 7 days, 30 days and all time from the local
+  session store, plus per-chat and per-model splits in a click-through panel.
+  Costs render in a currency the user picks in the plugin's settings page
+  (CNY/USD/RUB, with an optional reference currency), the per-request price
+  carries a colour band, and rows explain what they cover on hover. The UI
+  follows the app language (en, ru, uk, es, de, fr, zh, ja).
+  Disclosure — two outbound HTTPS calls: one to api.deepseek.com/user/balance
+  (the key is read through Hermes' secret route, agent.secret_scope, and is
+  never returned to the renderer or written anywhere) and at most one per day
+  to open.er-api.com for the USD/CNY rate (no key, no cookies, no account data;
+  cached 24 h on disk and refreshed in the background, failure falls back to the
+  last known rate). It also reads token/cost aggregates from $HERMES_HOME/state.db
   read-only (no message text, titles or prompts). No telemetry, no self-updater,
-  no tools, hooks or middleware, and no core patching: two GET routes and a
-  status-bar chip.
+  no tools, hooks or middleware, and no core patching: two GET routes, one
+  status-bar chip and one settings page.
 maintainer: samieshmil-blip
 tier: community
 category: desktop
 docs_url: https://github.com/samieshmil-blip/hermes-deepseek-meter#readme
-version: "1.0.1"
+version: "1.2.0"
 platforms: []
 capabilities:
   provides_tools: []
@@ -25,6 +31,6 @@ capabilities:
   provides_middleware: []
   requires_env: [DEEPSEEK_API_KEY]
 screenshots:
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/3cec7c8c1a899bb66b4622fa03ca1adf8cb6cb65/docs/hero.png
-  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/3cec7c8c1a899bb66b4622fa03ca1adf8cb6cb65/docs/locales.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/2bbf74b736e2077bca022790ac738d70e158c7ee/docs/hero.png
+  - https://raw.githubusercontent.com/samieshmil-blip/hermes-deepseek-meter/2bbf74b736e2077bca022790ac738d70e158c7ee/docs/locales.png
 requires_hermes: ">=0.23.0"

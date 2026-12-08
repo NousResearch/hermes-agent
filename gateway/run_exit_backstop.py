@@ -11,7 +11,9 @@ coroutine: once it ends, the exit is forced after a short grace, or at once on S
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 import logging
+import os
 import signal
 import threading
 from typing import Any, Awaitable, Callable, Optional
@@ -20,6 +22,8 @@ logger = logging.getLogger(__name__)
 
 # asyncio.run's own cleanup (task cancellation, executor join) normally takes milliseconds.
 POST_TEARDOWN_EXIT_GRACE_S = 10.0
+# Bound on best-effort warning log + graceful cleanup before invoking os._exit directly (#165416).
+POST_TEARDOWN_CLEANUP_TIMEOUT_S = 2.0
 
 
 def _graceful_exit(code: int) -> None:
@@ -27,13 +31,25 @@ def _graceful_exit(code: int) -> None:
     _exit_after_graceful_shutdown(code)
 
 
+def _warn_lingering(grace: float, code: int) -> None:
+    with suppress(Exception):
+        lingering = sorted(t.name for t in threading.enumerate()
+                           if not t.daemon and t is not threading.main_thread())
+        logger.warning("Gateway teardown finished %.0fs ago but the process has not exited "
+                       "(non-daemon threads: %s) — forcing exit %s", grace, lingering or "none", code)
+
+
 def arm_post_teardown_exit(code: int, *, grace_s: Optional[float] = None,
-                           hard_exit: Optional[Callable[[int], None]] = None) -> threading.Event:
+                           hard_exit: Optional[Callable[[int], None]] = None,
+                           cleanup_timeout_s: Optional[float] = None,
+                           force_exit: Optional[Callable[[int], None]] = None) -> threading.Event:
     """Exit with ``code`` after ``grace_s`` unless ``asyncio.run`` has returned by then (it closes the
     loop, and the entry point exits on its own); set the returned event, or send SIGTERM/SIGINT while
     the loop still runs, to exit now."""
     now = threading.Event()
     grace = POST_TEARDOWN_EXIT_GRACE_S if grace_s is None else grace_s
+    cleanup_timeout = POST_TEARDOWN_CLEANUP_TIMEOUT_S if cleanup_timeout_s is None else cleanup_timeout_s
+    fallback_exit = os._exit if force_exit is None else force_exit
     try:
         loop: Optional[asyncio.AbstractEventLoop] = asyncio.get_running_loop()
     except RuntimeError:
@@ -43,12 +59,27 @@ def arm_post_teardown_exit(code: int, *, grace_s: Optional[float] = None,
         signalled = now.wait(grace)
         if loop is not None and loop.is_closed():
             return
-        if not signalled:
-            lingering = sorted(t.name for t in threading.enumerate()
-                               if not t.daemon and t is not threading.main_thread())
-            logger.warning("Gateway teardown finished %.0fs ago but the process has not exited "
-                           "(non-daemon threads: %s) — forcing exit %s", grace, lingering or "none", code)
-        (hard_exit or _graceful_exit)(code)
+        if hard_exit is not None:
+            if not signalled:
+                _warn_lingering(grace, code)
+            hard_exit(code)
+            return
+
+        def _cleanup_and_exit() -> None:
+            if not signalled:
+                _warn_lingering(grace, code)
+            _graceful_exit(code)
+
+        try:
+            # health: allow HX012 -- bounded cleanup helper before direct os._exit backstop; no profile I/O
+            helper = threading.Thread(target=_cleanup_and_exit, daemon=True, name="gateway-post-teardown-cleanup")
+            helper.start()
+        except (RuntimeError, OSError):
+            fallback_exit(code)
+            return
+        helper.join(timeout=cleanup_timeout)
+        if helper.is_alive():
+            fallback_exit(code)
 
     # health: allow HX012 -- process-wide hard-exit backstop intentionally independent of caller profile context
     threading.Thread(target=_fire, daemon=True, name="gateway-post-teardown-exit").start()

@@ -30,7 +30,10 @@ AFFORD_402 = {"error": {"message": (
     "afford 81664. To increase, visit https://openrouter.ai/settings/credits and upgrade to a paid account"),
     "code": 402}}
 NOT_MULTIMODAL_400 = {"error": {"message": "glm-5.2-fp8 is not a multimodal model", "type": "BadRequestError",
-                                "param": None, "code": 400}}
+                                                                 "param": None, "code": 400}}
+# LiteLLM per-key budget: ``error.code`` is the string "422", the billing signal is only in ``error.type``.
+BUDGET_EXCEEDED_422 = {"error": {"message": "ExceededBudget: Key over 3h budget. Spend=1.2, Limit=1.0",
+                                 "type": "budget_exceeded", "param": None, "code": "422"}}
 
 # (id, provider, exception, expected reason, retryable, should_fallback)
 OBSERVED = [
@@ -62,6 +65,8 @@ OBSERVED = [
     ("router-no-workers", "custom", _status(openai.InternalServerError, 500, {"error": {
         "message": "No available workers (all circuits open or unhealthy)"}}),
      FailoverReason.server_error, True, False),
+    ("budget-exceeded-422", "custom", _status(openai.UnprocessableEntityError, 422, BUDGET_EXCEEDED_422),
+     FailoverReason.billing, False, True),
 ]
 
 
@@ -70,6 +75,26 @@ OBSERVED = [
 def test_observed_body_routes_to_its_recovery(provider, error, reason, retryable, fallback):
     result = classify_api_error(error, provider=provider, model="test-model")
     assert (result.reason, result.retryable, result.should_fallback) == (reason, retryable, fallback)
+
+
+def test_budget_exceeded_422_rotates_the_credential():
+    error = _status(openai.UnprocessableEntityError, 422, BUDGET_EXCEEDED_422)
+    result = classify_api_error(error, provider="custom", model="test-model")
+    assert result.reason == FailoverReason.billing
+    assert result.should_rotate_credential
+
+
+def test_budget_exceeded_code_on_a_422_is_billing():
+    body = {"error": {"message": "Key over budget", "code": "budget_exceeded"}}
+    result = classify_api_error(_status(openai.UnprocessableEntityError, 422, body), provider="custom", model="m")
+    assert result.reason == FailoverReason.billing
+
+
+def test_validation_422_stays_a_format_error():
+    body = {"error": {"message": "Field required: temperature", "type": "invalid_request_error", "code": "422"}}
+    result = classify_api_error(_status(openai.UnprocessableEntityError, 422, body), provider="custom", model="m")
+    assert result.reason == FailoverReason.format_error
+    assert not result.should_rotate_credential
 
 
 def test_affordable_402_classifies_as_billing_with_a_parseable_budget():

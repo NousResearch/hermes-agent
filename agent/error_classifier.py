@@ -167,14 +167,11 @@ _BILLING_ERROR_CODES = frozenset({
     "insufficient_quota", "billing_not_active", "payment_required", "insufficient_credits",
     "no_usable_credits", "balance_depleted", "model_not_supported_on_free_tier",
     "member_spend_cap_exceeded", "terminal_quota_exhausted", _XAI_SPENDING_LIMIT_ERROR_CODE,
-    # OpenAI (and OpenAI-compatible aggregators) spend/usage-limit family:
-    # a credit balance or an org/project spend or usage cap is exhausted —
-    # terminal for this credential until limits are raised.
+    # OpenAI(-compatible) spend/usage-limit family: balance or org/project cap exhausted until raised.
     "credit_balance_exhausted", "organization_spend_limit_exceeded",
     "organization_usage_limit_exceeded", "project_spend_limit_exceeded",
-    # Nous paid model behind an empty credit balance arrives as a 404 (#115702).
-    "insufficient_credits_for_paid_model",
-})
+    # Nous paid model on an empty balance: 404 (#115702). Spent LiteLLM key budget: 422 (#166122).
+    "insufficient_credits_for_paid_model", "budget_exceeded"})
 
 # Transient rate limiting. Bedrock "Throttling error: Too many tokens" also
 # contains an overflow phrase; rate limit is matched first so throttle wins.
@@ -1632,6 +1629,9 @@ def _classify_400(c: _Ctx) -> Verdict:
 
 def _classify_image_tool_422(c: _Ctx) -> Verdict:
     """422: pydantic relays report the same content-field shapes as 400 (#104731, #112473)."""
+    # LiteLLM's error.code is the string "422", so its billing code is only in error.type (#166122).
+    if {str(v).strip().lower() for v in (_error_obj(c.body).get("type"), c.code)} & _BILLING_ERROR_CODES:
+        return _V_BILLING
     if _oversized_message_content_rejection(c.body):
         return _V_IMAGE_TOO_LARGE
     if any(p in c.msg for p in _TGI_OVERFLOW_PATTERNS):

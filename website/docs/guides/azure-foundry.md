@@ -145,7 +145,7 @@ No secrets land in `~/.hermes/.env` for Entra mode — `azure-identity` caches t
 
 Interactive browser credential is excluded by default for unattended Hermes runs; use Azure CLI, Azure Developer CLI, managed identity, workload identity, or service principal credentials instead.
 
-**Multiplexed profiles (`gateway.multiplex_profiles: true`):** every source in that chain resolves from the *process* — the launch profile's `AZURE_*`, its `az login` session, the host's managed identity. A served profile that sets no `AZURE_*` of its own is therefore refused instead of borrowing the launch identity (the same rule the Vertex adapter applies to Application Default Credentials). Give each profile its own `AZURE_TENANT_ID` + `AZURE_CLIENT_ID` + `AZURE_CLIENT_SECRET` (or `AZURE_FEDERATED_TOKEN_FILE`) in its `.env`; `AZURE_CLIENT_ID` alone opts that profile into the host's user-assigned managed identity. Single-profile runs (`hermes`, `hermes -p beta`) keep the full chain.
+**Multiplexed agents (`gateway.multiplex_profiles: true`):** every source in that chain resolves from the *process* — the launch agent's `AZURE_*`, its `az login` session, the host's managed identity. A served agent that sets no `AZURE_*` of its own is therefore refused instead of borrowing the launch identity (the same rule the Vertex adapter applies to Application Default Credentials). Give each agent its own `AZURE_TENANT_ID` + `AZURE_CLIENT_ID` + `AZURE_CLIENT_SECRET` (or `AZURE_FEDERATED_TOKEN_FILE`) in its `.env`; `AZURE_CLIENT_ID` alone opts that agent into the host's user-assigned managed identity. Single-agent runs (`hermes`, `hermes -p beta`) keep the full chain.
 
 ### Deployment patterns
 
@@ -272,6 +272,8 @@ model:
 ```
 
 With `AZURE_ANTHROPIC_KEY` set in `~/.hermes/.env`. Hermes detects `azure.com` in the base URL and short-circuits around the Claude Code OAuth token chain so the Azure key is used directly with `x-api-key` auth.
+
+Hermes never sends the Claude Code OAuth token to an `azure.com` host, from the runtime resolver (under `anthropic`, `claude` or `claude-code`, with `model.base_url`, `--base-url` or `delegation.base_url`) or model discovery: with no Azure key the resolver stops with `No Azure Anthropic API key found`. Keys added with `hermes auth add anthropic` are recorded for `api.anthropic.com` and do not serve a Foundry URL; use `model.api_key`, `key_env` or `AZURE_ANTHROPIC_KEY`. Detection is by the `azure.com` host suffix only: sovereign-cloud hosts (`*.azure.us`, `*.azure.cn`) and proxies in front of Foundry are not recognised.
 
 `key_env` is the canonical snake_case field name; `api_key_env` (and the camelCase `keyEnv` / `apiKeyEnv`) are accepted as aliases. If both `key_env` and `AZURE_ANTHROPIC_KEY`/`ANTHROPIC_API_KEY` are set, the `key_env`-named env var wins.
 

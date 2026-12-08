@@ -1,10 +1,18 @@
 ---
 sidebar_position: 17
 title: "Extending the Dashboard"
-description: "Build themes and plugins for the Hermes web dashboard — palettes, typography, layouts, custom tabs, shell slots, page-scoped slots, and backend API routes"
+sidebar_label: "Extending the Dashboard (Deprecated)"
+description: "Deprecated — build themes and plugins for the legacy Hermes web dashboard; new extensions should target the Desktop Plugin SDK"
 ---
 
 # Extending the Dashboard
+
+:::warning Deprecated — slated for removal
+The standalone web dashboard (`hermes dashboard`) and its UI/theme extension surface (`window.__HERMES_PLUGIN_SDK__`)
+are **deprecated and being removed**. For new UI extensions — which work in both Hermes Desktop and the gateway
+[Webapp](../desktop.md#use-the-desktop-workspace-from-a-browser) — build against the
+[Desktop Plugin SDK](../../developer-guide/desktop-plugin-sdk.md) instead.
+:::
 
 The Hermes web dashboard (`hermes dashboard`) is built to be reskinned and extended without forking the codebase. Three layers are exposed:
 
@@ -758,27 +766,23 @@ delays an unrelated `/api/status` by seconds and can time out Desktop's connecti
 async I/O, or move blocking work off the loop with `await asyncio.to_thread(...)` (a plain `def` handler
 also runs in a worker thread). `plugins.isolation: host` runs the handlers in a separate process
 ([plugin host](plugins.md#running-plugins-out-of-process-pluginsisolation)): a slow handler there
-delays only that profile's hosted plugin requests, and one with no answer after 60 s gets HTTP 504.
+delays only that agent's hosted plugin requests, and one with no answer after 60 s gets HTTP 504.
 
 #### Accessing Hermes internals
 
-Backend routes run inside the dashboard process, so they can import from the hermes-agent codebase directly:
+Backend routes run inside the dashboard process, so they can import from the hermes-agent codebase directly. Session history is read through the storage interface (`persistence_assembly`, see [Session Storage](../../developer-guide/session-storage.md#common-operations)); a reader handle never creates or migrates the store, and a plain `def` route keeps the read off the event loop:
 
 ```python
 from fastapi import APIRouter
-from hermes_state import SessionDB
 from hermes_cli.config import load_config
+from persistence_assembly import open_persistence_reader, profile_scope
 
 router = APIRouter()
 
 @router.get("/session-count")
-async def session_count():
-    db = SessionDB()
-    try:
-        count = len(db.list_sessions(limit=9999))
-        return {"count": count}
-    finally:
-        db.close()
+def session_count():
+    with open_persistence_reader(profile_scope().profile_dir) as store:
+        return {"count": store.sessions.count_sessions()}
 
 @router.get("/config-snapshot")
 async def config_snapshot():
@@ -824,11 +828,17 @@ The dashboard scans three directories for `dashboard/manifest.json`:
 | 2 | `<repo>/plugins/<name>/dashboard/` | `bundled` |
 | 3 | `./.hermes/plugins/<name>/dashboard/` | `project` — only when `HERMES_ENABLE_PROJECT_PLUGINS` is set |
 
-On a gateway serving several profiles, a request for a profile other than the one the gateway started
-with sees that profile's own `plugins/<name>/dashboard/`, then the root `~/.hermes/plugins/<name>/dashboard/`
-(as a standalone `hermes --profile <name> dashboard` did; the profile's own copy wins a same-name
-conflict), then the bundled ones, gated by that profile's `plugins.enabled` / `plugins.disabled`. Its
-plugin API, a root plugin's included, runs in that profile's [plugin host](plugins.md#running-plugins-out-of-process-pluginsisolation),
+A user plugin's tab, files and backend are served only while it is turned on with `hermes plugins enable <directory name>` (its `plugin.yaml` name or its dashboard `name` also counts, each only when no other installed plugin has that name), and a plugin in `plugins.disabled` is never served. A dashboard `name` that is another installed plugin's name is not registered, so give each plugin its own `name` in `dashboard/manifest.json`.
+
+:::note Upgrading
+A dashboard `name` must be the plugin's own name. The names of plugins that ship with Hermes (including its platform, provider and backend plugins, such as `telegram`, `openai` or `kanban`) and of other installed plugins are not registered as another plugin's dashboard name, and the log says which plugin has the name. If a plugin's tab disappeared after an update, change `name` in its `dashboard/manifest.json` and turn it on by its directory name: `hermes plugins enable <directory name>`.
+:::
+
+On a gateway serving several agents, a request for an agent other than the one the gateway started
+with sees that agent's own `plugins/<name>/dashboard/`, then the root `~/.hermes/plugins/<name>/dashboard/`
+(as a standalone `hermes --profile <name> dashboard` did; the agent's own copy wins a same-name
+conflict), then the bundled ones, gated by that agent's `plugins.enabled` / `plugins.disabled`. Its
+plugin API, a root plugin's included, runs in that agent's [plugin host](plugins.md#running-plugins-out-of-process-pluginsisolation),
 never inside the gateway.
 
 Discovery results are cached per dashboard process. After adding a new plugin, either:

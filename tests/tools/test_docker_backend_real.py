@@ -53,8 +53,8 @@ def _env_key(task_id) -> str:
 
 
 def _teardown(task_id):
-    from tools.environments.docker import DockerEnvironment
-    from tools.terminal_tool_lifecycle import cleanup_vm
+    from terminal_backends.docker import DockerEnvironment
+    from terminal_backends.lifecycle import cleanup_vm
 
     cleanup_vm(_env_key(task_id), force_remove=True)
     assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
@@ -104,6 +104,101 @@ def test_cwd_persists_and_workdir_does_not(docker_task):
     once = _run("pwd", docker_task, workdir="/usr")
     assert once["output"].strip() == "/usr"
     assert _run("pwd", docker_task)["output"].strip() == "/workspace/proj"
+
+
+def test_cwd_removed_inside_the_container_falls_back_with_a_notice(docker_task):
+    """#62169: once the session cwd was rm -rf'd every later command exited 126 at the wrapper's cd."""
+    _run("mkdir -p /tmp/gone/sub && cd /tmp/gone/sub", docker_task)
+    _run("rm -rf /tmp/gone", docker_task)
+    recovered = _run("pwd", docker_task)
+    assert recovered["exit_code"] == 0 and recovered["output"].strip() == "/tmp", recovered
+    assert "/tmp/gone/sub no longer exists" in recovered["cwd_fallback"]
+    refused = _run("echo ran", docker_task, workdir="/tmp/typo-dir")  # a named workdir never falls back
+    assert refused["exit_code"] == 126 and "ran" not in refused["output"], refused
+
+
+def test_deleted_container_workdir_does_not_block_exec():
+    """#62169: ``docker exec`` inherits the container's creation-time ``-w``; once that directory is
+    gone the OCI runtime refused every exec (exit 127, chdir error) before the shell's fallback ran."""
+    from terminal_backends import streams
+    from terminal_backends.docker import DockerEnvironment
+
+    env = DockerEnvironment(image=_IMAGE, cwd="/tmp/project", task_id=f"rb-w-{uuid.uuid4().hex[:8]}",
+                            persist_across_processes=False)
+    try:
+        assert env.execute("pwd")["output"].strip() == "/tmp/project"
+        env.execute("rm -rf /tmp/project", cwd="/")
+        recovered = env.execute("pwd", allow_cwd_fallback=True)
+        assert recovered["returncode"] == 0 and recovered["output"].strip() == "/tmp", recovered
+        assert recovered["cwd_fallback"]["requested"] == "/tmp/project", recovered
+        refused = env.execute("echo ran", cwd="/tmp/project")  # a named workdir never falls back
+        assert refused["returncode"] == 126 and "ran" not in refused["output"], refused
+        probe = streams.run_in(env, ["pwd"], timeout=30)  # the stream/long-lived launch path
+        assert probe.returncode == 0 and probe.stdout.strip() == b"/", probe
+    finally:
+        env.cleanup(force_remove=True)
+        assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
+
+
+@pytest.fixture
+def image_with_a_volume():
+    """``_IMAGE`` plus a ``VOLUME`` line, as many database and application images carry. Made by
+    ``docker commit`` of a never-started container: no builder, no pull."""
+    tag = f"hermes-rb-volume:{uuid.uuid4().hex[:8]}"
+    holder = f"hermes-rb-volume-{uuid.uuid4().hex[:8]}"
+    subprocess.run(["docker", "create", "--name", holder, _IMAGE], check=True, capture_output=True, timeout=60)
+    try:
+        subprocess.run(["docker", "commit", "--change", "VOLUME /hermes-rb-volume", holder, tag],
+                       check=True, capture_output=True, timeout=120)
+    finally:
+        subprocess.run(["docker", "rm", "-f", "-v", holder], capture_output=True, timeout=30, check=False)
+    yield tag
+    subprocess.run(["docker", "rmi", "-f", tag], capture_output=True, timeout=60, check=False)
+
+
+@pytest.mark.parametrize("removal", ["teardown", "replaced", "reaped"])
+def test_a_removed_container_takes_the_volumes_docker_made_for_it(image_with_a_volume, removal):
+    """Docker gives every container of an image with a ``VOLUME`` line an anonymous volume, and
+    keeps it after the container is removed unless the removal asks for it: one volume was left on
+    disk for good per container Hermes removed, with nothing left that could reach it."""
+    from terminal_backends.docker import DockerEnvironment, _container_identity, reap_orphan_containers
+
+    # Its own Docker identity, so the stale-container sweep below sees this container only.
+    key = f"rb-vol-{uuid.uuid4().hex[:8]}"
+
+    def _env(image):
+        return DockerEnvironment(image=image, cwd="/root", task_id=key, shared_container_key=key,
+                                 persist_across_processes=removal != "teardown", image_pinned=True)
+
+    def _docker(*argv):
+        return subprocess.run(["docker", *argv], capture_output=True, text=True, timeout=60, check=False)
+
+    env = _env(image_with_a_volume)
+    cid = str(env._container_id)
+    volumes = _docker("inspect", "-f", "{{range .Mounts}}{{.Name}} {{end}}", cid).stdout.split()
+    try:
+        assert len(volumes) == 1, volumes
+        assert env.execute("echo data > /hermes-rb-volume/f")["returncode"] == 0
+        if removal == "teardown":
+            env.cleanup(force_remove=True)
+        else:  # persistent: the session detaches and the container stays
+            env.cleanup()
+            assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
+            assert _container_exists(cid)
+        if removal == "replaced":  # the configured image changed, so the old container is removed
+            env = _env(_IMAGE)
+            assert env._container_id != cid
+        if removal == "reaped":  # it died with a Hermes that never came back for it
+            assert _docker("stop", "-t", "0", cid).returncode == 0
+            assert reap_orphan_containers(max_age_seconds=0, profile_filter=_container_identity(key)) == 1
+        assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
+        assert not _container_exists(cid)
+        assert [v for v in volumes if _docker("volume", "inspect", v).returncode == 0] == []
+    finally:
+        env.cleanup(force_remove=True)
+        assert DockerEnvironment.wait_for_all_teardowns(timeout=60)
+        _docker("rm", "-f", "-v", cid)
+        _docker("volume", "rm", "-f", *volumes)
 
 
 def test_exported_env_persists_between_commands(docker_task):
@@ -163,8 +258,8 @@ def test_desktop_workspace_selection_and_recreation(
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools import terminal_tool
     from tools.file_tools import read_file_tool
-    from tools.terminal_tool_lifecycle import cleanup_vm
-    from tools.terminal_scope import reset_terminal_scope, set_terminal_scope
+    from terminal_backends.lifecycle import cleanup_vm
+    from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
     from tui_gateway import server
 
     monkeypatch.setenv("TERMINAL_CONTAINER_PERSISTENT", "true")

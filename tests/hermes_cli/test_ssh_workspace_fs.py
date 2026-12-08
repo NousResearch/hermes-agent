@@ -465,3 +465,76 @@ def test_ssh_workspace_factory_failed_cleanup_does_not_wedge_the_profile(gated_s
     second = ssh_workspace_fs.get_ssh_workspace_fs("remote-dev", _ssh_terminal("new.example"))
     assert second is not first
     assert gated_ssh.created == ["old.example", "new.example"]
+
+
+def test_ssh_workspace_fs_stat_file_parses_metadata_and_maps_errors():
+    encoded_path = base64.b64encode(b"/srv/repos/report.html").decode()
+    env = FakeEnv(
+        [
+            {
+                "returncode": 0,
+                "output": f"__HERMES_FS_TARGET__:{encoded_path}\n__HERMES_FS_META__:128 991 1700000001 1700000001\n",
+            },
+            {"returncode": 44, "output": "__HERMES_FS_ERROR__:ENOENT\n"},
+            {"returncode": 45, "output": "__HERMES_FS_ERROR__:ENOTREG\n"},
+            {"returncode": 0, "output": f"__HERMES_FS_TARGET__:{encoded_path}\n__HERMES_FS_META__:bad-size 1\n"},
+        ]
+    )
+    backend = SshWorkspaceFs(env)
+
+    resolved, size, meta = backend.stat_file("report.html")
+    assert resolved == "/srv/repos/report.html"
+    assert size == 128
+    assert meta == "128 991 1700000001 1700000001"
+
+    with pytest.raises(SshWorkspaceFsError) as missing:
+        backend.stat_file("missing.html")
+    assert missing.value.code == "ENOENT"
+
+    with pytest.raises(SshWorkspaceFsError) as not_reg:
+        backend.stat_file("/srv/repos")
+    assert not_reg.value.code == "ENOTREG"
+
+    with pytest.raises(SshWorkspaceFsError) as invalid:
+        backend.stat_file("report.html")
+    assert invalid.value.code == "EIO"
+
+
+@pytest.mark.platforms("posix")
+def test_ssh_workspace_fs_stat_file_shell_distinguishes_missing_from_non_regular(tmp_path):
+    """GNU realpath succeeds for a missing final component; stat_file must report ENOENT, not ENOTREG."""
+    import subprocess
+
+    class LocalShellEnv:
+        cwd = str(tmp_path)
+        timeout = 10
+        _remote_home = str(tmp_path)
+
+        def execute(self, command, **kwargs):
+            proc = subprocess.run(["sh", "-c", command], capture_output=True, text=True, check=False)
+            return {"output": proc.stdout + proc.stderr, "returncode": proc.returncode}
+
+    backend = SshWorkspaceFs(LocalShellEnv())
+    present = tmp_path / "report.html"
+    present.write_text("<h1>ok</h1>", encoding="utf-8")
+    subdir = tmp_path / "dir"
+    subdir.mkdir()
+    dangling = tmp_path / "dangling.html"
+    dangling.symlink_to(tmp_path / "never-existed.html")
+
+    resolved, size, meta = backend.stat_file(str(present))
+    assert resolved == str(present.resolve())
+    assert size == len("<h1>ok</h1>")
+    assert meta
+
+    with pytest.raises(SshWorkspaceFsError) as missing:
+        backend.stat_file(str(tmp_path / "missing-final-component.html"))
+    assert missing.value.code == "ENOENT"
+
+    with pytest.raises(SshWorkspaceFsError) as broken:
+        backend.stat_file(str(dangling))
+    assert broken.value.code == "ENOENT"
+
+    with pytest.raises(SshWorkspaceFsError) as directory:
+        backend.stat_file(str(subdir))
+    assert directory.value.code == "ENOTREG"

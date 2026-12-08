@@ -3,6 +3,7 @@ import { resolveGatewayWsUrl } from '@hermes/shared'
 import { openGatewaySocket } from '@/api/canonical-protocol'
 import type { OwnerScope } from '@/api/client'
 import { getApiRequestConnection, getApiRequestProfile, speakText } from '@/hermes'
+import { endAudibleSpeech, markSpeechAudible } from '@/lib/voice-audible-speech'
 import { directTtsConfig, type DirectTtsConfig, synthesizeSpeechClientDirect } from '@/lib/voice-client-direct'
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import {
@@ -101,6 +102,7 @@ export function stopVoicePlayback() {
   }
 
   liveStops.clear()
+  endAudibleSpeech()
 
   if (currentAudio) {
     currentAudio.pause()
@@ -300,12 +302,8 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
           return
         }
 
-        if (!started) {
-          started = true
-          setVoicePlaybackState(currentState('speaking', options))
-        }
-
         const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/mpeg' }))
+        let endAudible = (): void => undefined
 
         try {
           await new Promise<void>((resolve, reject) => {
@@ -313,13 +311,27 @@ function openClientDirectSpeechSession(tts: DirectTtsConfig, options: VoicePlayb
             playing = audio
             audio.addEventListener('ended', () => resolve(), { once: true })
             audio.addEventListener('error', () => reject(new Error('Playback failed')), { once: true })
-            void audio.play().catch(reject)
+            // `speaking` and the echo guard's audible span wait for play() to
+            // resolve: a rejected device or blocked autoplay played nothing.
+            void audio.play().then(() => {
+              if (settled) {
+                return
+              }
+
+              endAudible = markSpeechAudible(sentence)
+
+              if (!started) {
+                started = true
+                setVoicePlaybackState(currentState('speaking', options))
+              }
+            }, reject)
           })
         } catch {
           settle(started ? 'done' : 'fallback')
 
           return
         } finally {
+          endAudible()
           playing = null
           URL.revokeObjectURL(url)
         }
@@ -400,6 +412,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
   let started = false
   let settled = false
   let finished = false
+  let sentText = ''
   const pendingSends: string[] = []
 
   let settle: (value: 'done' | 'fallback') => void = () => undefined
@@ -443,9 +456,19 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
   liveStops.add(stop)
 
-  const finishWhenDrained = () => {
+  // PCM frames carry no text, so which sentence is audible mid-stream is
+  // unknown. Only a reply the server ended (`end`) and that drained played all
+  // of it: then, and only then, its text was audible (the voice echo guard).
+  const finishWhenDrained = (complete = false) => {
     const remainingMs = context ? Math.max(0, nextStartAt - context.currentTime) * 1_000 : 0
-    window.setTimeout(() => settle('done'), remainingMs + 100)
+
+    window.setTimeout(() => {
+      if (complete && started && !settled) {
+        markSpeechAudible(sanitizeTextForSpeech(sentText))()
+      }
+
+      settle('done')
+    }, remainingMs + 100)
   }
 
   const schedule = (data: ArrayBuffer) => {
@@ -530,7 +553,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
 
       nextStartAt = 0
     } else if (frame.type === 'end') {
-      finishWhenDrained()
+      finishWhenDrained(true)
     } else if (frame.type === 'fallback') {
       settle(started ? 'done' : 'fallback')
     }
@@ -547,6 +570,7 @@ function openSpeechStream(wsUrl: string, options: VoicePlaybackOptions): SpeechS
     // the only safe granularity when constructs span delta boundaries.
     append: text => {
       if (text && !finished && !settled) {
+        sentText += text
         send({ text })
       }
     },
@@ -650,7 +674,7 @@ async function playSpeechDataUrl(
 
   const audio = new Audio(response.data_url)
   currentAudio = audio
-  setVoicePlaybackState(currentState('speaking', options, audio))
+  let endAudible = (): void => undefined
 
   await new Promise<void>((resolve, reject) => {
     let stall: number | null = null
@@ -672,6 +696,7 @@ async function playSpeechDataUrl(
       audio.removeEventListener('error', onError)
       audio.removeEventListener('timeupdate', armStall)
       liveStops.delete(stop)
+      endAudible()
     }
 
     const armStall = () => {
@@ -706,10 +731,23 @@ async function playSpeechDataUrl(
     // autoplayPolicy: no-user-gesture-required to prevent this, but retry once
     // after resuming a shared AudioContext as a fallback for other surfaces
     // (dashboard-embedded) so the first reply isn't silently dropped.
-    void audio.play().catch(async () => {
+    //
+    // `speaking` and the echo guard's audible span wait for play() to resolve:
+    // a rejected device played nothing, so it must not look audible.
+    const onPlaying = () => {
+      if (!liveStops.has(stop) || !isCurrent()) {
+        return
+      }
+
+      endAudible = markSpeechAudible(speakableText)
+      setVoicePlaybackState(currentState('speaking', options, audio))
+    }
+
+    void audio.play().then(onPlaying, async () => {
       try {
         await unlockAutoplay()
         await audio.play()
+        onPlaying()
       } catch {
         onError()
       }

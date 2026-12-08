@@ -24,7 +24,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger("cli")
 
@@ -55,7 +55,7 @@ class Decision:
 
 def sweep_settings() -> dict:
     """``worktrees.*`` from the active profile's config (defaults on any read failure)."""
-    settings = dict(_DEFAULTS)
+    settings: dict[str, Any] = dict(_DEFAULTS)
     try:
         from hermes_cli.config import load_config_readonly
         section = load_config_readonly().get("worktrees") or {}
@@ -258,7 +258,7 @@ def plan_sweep(repo_root: str, max_age_hours: int = 24, settings: Optional[dict]
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.is_dir():
         return []
-    from tools.delegate_tool_resumable import pin_reason
+    from agent.subagents.resumable import pin_reason
     pins = ops.resumable_pins()
     candidates = ops._prune_candidates(worktrees_dir, max_age_hours, now, pins=pins)
     doomed_names = {entry.name for entry, _m, _f in candidates}
@@ -403,7 +403,7 @@ def pinned_now(path: str) -> Optional[str]:
     """Why a resumable subagent pins *path* at this moment (re-read, never the plan's copy), else None. A continue
     can claim a record and pin its tree between the sweep's plan and its removal; only the unattended sweep asks."""
     from hermes_cli import worktree_ops as ops
-    from tools.delegate_tool_resumable import pin_reason
+    from agent.subagents.resumable import pin_reason
     return pin_reason(path, ops.resumable_pins())
 
 
@@ -489,4 +489,4 @@ def run_sweep(repo_root: str, max_age_hours: int, settings: dict) -> None:
     expired = prune_expired_archives(repo_root, settings["archive_retention_days"])
     if expired:
         logger.info("Deleted %d worktree archive(s) older than %g days", len(expired), settings["archive_retention_days"])
-    ops._prune_orphaned_branches(repo_root, protect=kept_branches)
+    ops._prune_orphaned_branches(repo_root, protect=kept_branches, max_age_hours=max_age_hours)

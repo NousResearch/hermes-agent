@@ -40,8 +40,7 @@ edges, conservative at the waist.
   wanted work. "Every line traces to the request" applies to *feature* PRs; a declared
   refactor's request IS the extraction.
 - **Keep the core narrow.** Prefer, in order: extend existing code → CLI command + skill →
-  service-gated tool (`check_fn`) → plugin → MCP server in the catalog → new core tool (last
-  resort). See the Footprint Ladder below.
+  service-gated tool (`check_fn`) → plugin → new core tool (last resort). See the Footprint Ladder below.
 - **Extend, don't duplicate.** Check whether existing infrastructure covers the use case
   before adding a module/manager/hook. When 3+ open PRs integrate the same *category*
   (memory backends, providers, notifiers), design an ABC + orchestrator, wrap the existing
@@ -51,7 +50,7 @@ edges, conservative at the waist.
 - **E2E validation, not just green unit mocks.** Anything touching resolution chains, config
   propagation, security boundaries, remote backends, or file/network I/O must exercise the
   real path with real imports against a temp `HERMES_HOME` — two of them (A→B→A) when the
-  change touches profile scope. Mocks hide integration bugs.
+  change touches agent scope. Mocks hide integration bugs.
 - **Cache-, alternation-, and invariant-safe.** Preserve prompt caching, strict role
   alternation (never two same-role messages in a row; never a synthetic user message injected
   mid-loop), and a system prompt byte-stable for the life of a conversation.
@@ -93,9 +92,9 @@ The most common reason a well-written PR is closed is a **wrong premise** or tre
 **intentional design as a gap**. These patterns tell a reviewer what to scrutinize and tell
 the sweeper when a PR is NOT safe to close (when in doubt, leave it open for a human):
 
-- **"Intentional design, not a gap."** Ask whether the isolation IS the design. Profiles are
+- **"Intentional design, not a gap."** Ask whether the isolation IS the design. Agents are
   independent islands on purpose: a PR adding live config inheritance from the default
-  profile was closed because coupling profiles is exactly what the design prevents (`--clone`
+  agent was closed because coupling agents is exactly what the design prevents (`--clone`
   already covers "start from my default"). Read `git log -p -S "<symbol>"` before assuming
   something is unfinished.
 - **"The premise doesn't hold against how X actually works."** Trace the real runtime before
@@ -131,9 +130,7 @@ Choose the highest (least-footprint) rung that correctly solves the problem:
    capability is a property of the SESSION".
 4. **Plugin** — third-party/niche/user-specific; lives in `~/.hermes/plugins/` or a pip
    package, discovered at runtime.
-5. **MCP server (in the catalog)** — genuinely a tool but not core-fundamental. Zero permanent
-   core-schema footprint, reusable by any MCP host, reached via the built-in MCP client.
-6. **New core tool** — only when fundamental, broadly useful to nearly every user, and
+5. **New core tool** — only when fundamental, broadly useful to nearly every user, and
    unreachable via terminal + file or an MCP server (terminal, read_file, web_search,
    browser_exec).
 
@@ -208,6 +205,18 @@ script or tool in this repository, so the commands below also work without
 Recipes that run Python go through `scripts/run-in-hermes-env`, so they work in
 a shell that was never activated. A new developer command is a script under
 `scripts/` plus a recipe that calls it; the recipe holds no logic.
+
+`vitest run` on a workstation takes worker slots from one pool per machine and
+user: one slot per hardware thread, one worker per slot, locked with `flock` in
+`/run/user/<uid>/hermes-worker-slots` (or a per-host directory under
+`~/.cache`, `~/Library/Caches` on macOS). The package `vitest.config.ts` files
+call `scripts/worker_slots.py` through `scripts/vitest-worker-slots.mjs`.
+A run with the pool to itself takes vitest's usual size (one worker fewer than
+the machine has threads); a run that starts while others hold slots takes what
+is free, up to half the pool; a run waits while every slot is taken, and names
+the runs holding them. A run keeps its slots until it exits, so slots freed
+mid-run do not grow it. The pool is skipped in CI (`CI` set), for watch mode,
+and when `VITEST_MAX_WORKERS` or `--maxWorkers` chooses the size.
 
 ### Manual development and test environment {#manual-development-and-test-environment}
 
@@ -312,6 +321,21 @@ re-imported test fixtures recognize their own sandbox instead of flagging it as
 real-home I/O. Do not set this marker yourself; set `HERMES_HOME` for a
 disposable development home and let the test runner isolate it.
 
+CI splits the suite into slices (`--slice I/N`). Every slice job computes the
+same partition from the checkout alone: longest-first over the committed
+`scripts/run_tests_slice_weights.json`, which lists each file that takes 8 s or
+more on CI, rounded to a power of two (every other file counts as 2 s). Stale
+weights never drop or repeat a file; they only unbalance the slices, and the
+runner notes entries for deleted files. To regenerate them, save the logs of
+all slice jobs of three recent green `main` runs and pass them in together.
+A file's median across the three runs keeps one slow runner, or a flaky file
+whose progress line adds up both attempts, from moving it to another bucket:
+
+```bash
+gh run view <run-id> --job <job-id> --log > run<run-id>-<job-id>.log   # each slice job of each run
+python scripts/run_tests_parallel.py --write-slice-weights run*.log
+```
+
 Run the relevant JS workspace checks for JS changes. Native install/update
 E2E runs on disposable CI hosts, never against the developer's live app.
 See [Package management](../reference/package-management.md) for PM commands and runtime ownership.
@@ -322,7 +346,7 @@ See [Package management](../reference/package-management.md) for PM commands and
 - **Comments**: Only when explaining non-obvious intent, trade-offs, or API quirks
 - **Error handling**: Catch specific exceptions. Use `logger.warning()`/`logger.error()` with `exc_info=True` for unexpected errors
 - **Cross-platform**: Never assume Unix (see below)
-- **Profile-safe paths**: Never hardcode `~/.hermes` — use `get_hermes_home()` from `hermes_constants` for code paths and `display_hermes_home()` for user-facing messages. See [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support) for full rules.
+- **Agent-safe paths**: Never hardcode `~/.hermes` — use `get_hermes_home()` from `hermes_constants` for code paths and `display_hermes_home()` for user-facing messages. See [AGENTS.md](https://github.com/NousResearch/hermes-agent/blob/main/AGENTS.md#profiles-multi-instance-support) for full rules.
 
 ## Cross-Platform Compatibility
 
@@ -372,7 +396,7 @@ Hermes has terminal access. Security matters.
 | Layer                           | Implementation                                                              |
 | ------------------------------- | --------------------------------------------------------------------------- |
 | **Sudo password piping**        | Uses `shlex.quote()` to prevent shell injection                             |
-| **Dangerous command detection** | Regex patterns in `tools/approval.py` with user approval flow               |
+| **Dangerous command detection** | Regex patterns in `approval/gate.py` with user approval flow               |
 | **Cron prompt injection**       | Scanner blocks instruction-override patterns                                |
 | **Write deny list**             | Protected paths resolved via `os.path.realpath()` to prevent symlink bypass |
 | **Skills guard**                | Security scanner for hub-installed skills                                   |
@@ -451,7 +475,7 @@ Projects built on (or reviewed by) Hermes can keep reviewer checklists inside th
 ```
 .agents/
   checks/
-    security.md        # e.g. "grep the diff for shell interpolation; check subprocess calls quote args"
+    security.md        # e.g. "search the diff for shell interpolation; check subprocess calls quote args"
     migrations.md      # e.g. "every schema change ships a backfill and a rollback note"
     public-api.md      # e.g. "exported signatures changed? flag for semver review"
 ```

@@ -251,7 +251,10 @@ def _spawn_bridge_process(argv: list, log_fh, env: dict, umask: int = -1) -> sub
     """Start the Node bridge as an owned child. It leads its own session (so a container stop
     reaches it directly, #127047) and dies with this process however this process dies: a SIGKILLed
     or OOM-killed gateway no longer leaves its bridge serving the port and the WhatsApp session.
-    ``umask`` is the session store's (``ensure_private_store``): Baileys writes creds.json and the
+    On Windows the detach flags give it its own process group and hidden console, and spawn_owned
+    drops their job breakaway: it stays in the gateway's jobs, so their teardown reaps it, and a
+    gateway in a job that forbids breakaway can start it at all (WinError 5, #68128). ``umask`` is the session
+    store's (``ensure_private_store``): Baileys writes creds.json and the
     signal keys at the process umask."""
     return spawn_owned(argv, purpose="whatsapp-bridge", stdin=subprocess.DEVNULL, stdout=log_fh,
                        stderr=log_fh, env=env, creationflags=windows_detach_flags(), umask=umask)
@@ -276,8 +279,15 @@ def _tighten_bridge_log(path: Path, *, private: bool) -> None:
             os.chmod(path, 0o600)
 
 
+_BRIDGE_LOG_ROTATE_BYTES = 5 * 1024 * 1024
+
+
 def _open_bridge_log(path: Path, *, private: bool):
-    """Long-lived append handle handed to the bridge as stdout/stderr; it carries the QR pairing payloads."""
+    """Long-lived append handle handed to the bridge as stdout/stderr; it carries the QR pairing payloads.
+    Rotated here, at spawn, to one ``.1`` generation: the bridge holds the handle for its whole life (#149860)."""
+    with suppress(OSError):  # missing log, or (Windows) still held by a dying bridge: keep appending
+        if path.stat().st_size > _BRIDGE_LOG_ROTATE_BYTES:
+            os.replace(path, path.with_name(path.name + ".1"))
     return open(path, "a", encoding="utf-8", opener=_owner_only_opener if private else None)
 
 
@@ -355,7 +365,7 @@ def _terminate_bridge_process(proc, *, force: bool = False) -> None:
 
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin
+from gateway.platforms.whatsapp_common import WhatsAppBehaviorMixin, apply_web_version_env
 from gateway.whatsapp_identity import normalize_whatsapp_mention_jid, to_whatsapp_jid
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, SUPPORTED_DOCUMENT_TYPES, cache_image_from_url, cache_audio_from_url,
@@ -443,8 +453,8 @@ def _bridge_token_lock(lock_path: Path):
 def _load_or_create_bridge_token(session_path: Path, *, rotate: bool = False) -> str:
     """Per-session secret shared by the adapter, the bridge it spawns and standalone (cron) senders; 0600 beside creds.json.
 
-    Created once under an exclusive lock so two first-use callers (gateway start + a cron delivery) agree on one
-    value; a short or unreadable file is replaced. ``rotate`` mints a fresh one regardless (each new bridge spawn),
+    Created once under an exclusive lock so concurrent first-use callers agree on one value (standalone senders
+    only read it via ``_read_bridge_token``); a short or unreadable file is replaced. ``rotate`` mints a fresh one regardless (each new bridge spawn),
     so a token that leaked to whoever held the port of a dead bridge dies with it. Raises OSError when the session
     dir cannot be written."""
     import secrets
@@ -599,7 +609,7 @@ _BRIDGE_PASSTHROUGH_ENV = (
 # _bridge_env() resolves itself (mode mirrors the --mode argv). Adoption must verify all of it,
 # or a policy/allowlist edit lands only after the bridge is killed by hand (#126824).
 _BRIDGE_CONSUMED_ENV = _BRIDGE_PASSTHROUGH_ENV + (
-    "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS",
+    "WHATSAPP_MODE", "WHATSAPP_REPLY_PREFIX", "WHATSAPP_SEND_READ_RECEIPTS", "WHATSAPP_WEB_VERSION",
     "HERMES_IMAGE_CACHE_DIR", "HERMES_AUDIO_CACHE_DIR", "HERMES_DOCUMENT_CACHE_DIR",
 )
 _BRIDGE_FINGERPRINT_FILE = "bridge.env-fingerprint"
@@ -642,6 +652,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         if WhatsAppAdapter._DEFAULT_BRIDGE_DIR is None:
             from gateway.platforms.whatsapp_common import resolve_whatsapp_bridge_dir
             WhatsAppAdapter._DEFAULT_BRIDGE_DIR = resolve_whatsapp_bridge_dir()
+        bridge_dir = WhatsAppAdapter._DEFAULT_BRIDGE_DIR
         extra = config.extra
         from hermes_constants import get_hermes_home
         self._profile_home = get_hermes_home()
@@ -649,6 +660,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session: Optional[str] = None  # set by _reuse_running_bridge when /health names another profile's session
         self._bridge_probe_timed_out = False  # set by _reuse_running_bridge when the port's holder gave no /health answer
         self._bridge_holder_unproven = False  # set by _reuse_running_bridge when the port's holder failed the token proof
+        self._session_desync_message: Optional[str] = None  # set while the bridge reports decrypt failures
         from .bridge_ownership import standalone_bridge_port
         try:
             # Same resolution as out-of-process sends, so a profile that recorded a port while serving as a
@@ -657,9 +669,10 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         except ValueError as exc:
             logger.warning("[whatsapp] %s; using port 3000", exc)
             self._bridge_port = 3000
-        self._bridge_script: str = extra.get("bridge_script", str(self._DEFAULT_BRIDGE_DIR / "bridge.js"))
+        self._bridge_script: str = extra.get("bridge_script", str(bridge_dir / "bridge.js"))
         self._session_path = _session_dir(extra)
         self._reply_prefix: Optional[str] = extra.get("reply_prefix")
+        self._web_version_pin = extra.get("web_version")  # whatsapp.web_version; connect() validates it
         self._dm_policy = str(_extra_or_secret(extra, "dm_policy", "WHATSAPP_DM_POLICY", "pairing")).strip().lower()
         self._allow_from = self._coerce_allow_list(self._select_dm_allowlist(extra, ("WHATSAPP_ALLOWED_USERS",), _wenv))
         self._group_policy = str(_extra_or_secret(extra, "group_policy", "WHATSAPP_GROUP_POLICY", "pairing")).strip().lower()
@@ -765,6 +778,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         self._foreign_bridge_session = None
         self._bridge_probe_timed_out = False
         self._bridge_holder_unproven = False
+        self._session_desync_message = None  # a bridge we spawn instead starts with healthy sessions
         try:
             ok, data = await self._probe_bridge_health()
             if not ok:
@@ -791,6 +805,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             receipts_match = bool(data.get("sendReadReceipts", False)) == self._send_read_receipts
             if running_hash and disk_hash and running_hash == disk_hash and receipts_match and self._adopted_config_matches():
                 print(f"[{self.name}] Using existing bridge (status: {bridge_status}, uptime: {_fmt_uptime(data.get('uptime')) or 'unknown'})")
+                self._apply_session_health(data.get("decrypt"))  # before _mark_connected: it publishes a desync as degraded
                 self._mark_connected()
                 self._attach_to_bridge(None)  # Not managed by us
                 self._wire_plugin_handlers(None)
@@ -818,7 +833,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # child env, never Hermes' credentials. Under a multiplexed secondary the launch env carries the
         # DEFAULT profile's WHATSAPP_* values, so every bridge-consumed key is re-resolved from this
         # profile (dropped on a scoped miss), never inherited from the launch env.
-        from tools.environments.local import hermes_subprocess_env
+        from terminal_backends.local import hermes_subprocess_env
         bridge_env = with_hermes_node_path(hermes_subprocess_env())
         reply_prefix = _wenv("WHATSAPP_REPLY_PREFIX")
         if reply_prefix:
@@ -847,7 +862,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         # Without these the bridge hardcodes ~/.hermes/{image,audio,document}_cache (wrong under HERMES_HOME/profiles/cache layout).
         img_dir, audio_dir, _video_dir, doc_dir = _cache_dirs()
         bridge_env.update(HERMES_IMAGE_CACHE_DIR=str(img_dir), HERMES_AUDIO_CACHE_DIR=str(audio_dir), HERMES_DOCUMENT_CACHE_DIR=str(doc_dir))
-        return bridge_env
+        # This profile's whatsapp.web_version pin, validated by connect() before any spawn or adoption.
+        return apply_web_version_env(bridge_env, self._web_version_pin)
 
     def _bridge_died(self, detail: str, code: str = "whatsapp_bridge_exited") -> bool:
         needs_passkey = self._bridge_process is not None and self._bridge_process.poll() == PASSKEY_REQUIRED_EXIT
@@ -907,6 +923,12 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """Node + bridge script + creds.json + aiohttp present, else a named fatal error (an unpaired bridge only prints QR codes; retries would pay 30s each)."""
         bridge_path = Path(self._bridge_script)
         creds_path = self._session_path / "creds.json"
+        try:  # before any spawn or adoption: a guessed build would only loop on 405
+            apply_web_version_env({}, self._web_version_pin)
+        except ValueError as exc:
+            logger.warning("[%s] %s", self.name, exc)
+            self._set_fatal_error("whatsapp_web_version_invalid", str(exc), retryable=False)
+            return False
         checks = (
             (check_whatsapp_requirements, ("[%s] Node.js not found. WhatsApp requires Node.js.", self.name),
              "whatsapp_node_missing", "Node.js is not installed — install Node.js and re-run `hermes gateway`."),
@@ -931,6 +953,18 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             return False
         logger.info("[%s] Bridge found at %s", self.name, bridge_path)
         return True
+
+    async def _mint_bridge_token(self, *, rotate: bool = False) -> str:
+        """Keep session ownership until a cancelled mint worker finishes writing."""
+        mint_task = asyncio.get_running_loop().create_task(
+            asyncio.to_thread(_load_or_create_bridge_token, self._session_path, rotate=rotate))
+        try:
+            return await asyncio.shield(mint_task)
+        except asyncio.CancelledError:
+            # Cancellation does not stop the thread: drain it before connect() releases the session lock.
+            await asyncio.wait({mint_task})
+            mint_task.exception()  # consume any worker error; the caller was cancelled
+            raise
 
     async def connect(self, *, is_reconnect: bool = False) -> bool:
         """Start (or adopt) the Node.js bridge and wait for it to be ready."""
@@ -965,12 +999,14 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             lock_acquired = True
         except Exception as e:
             logger.warning("[%s] Could not acquire session lock (non-fatal): %s", self.name, e)
+        self._register_lid_mapping_dir(self._profile_home, self._session_path)
         try:
-            if not self._ensure_bridge_deps(bridge_path.parent):
+            if not await asyncio.to_thread(self._ensure_bridge_deps, bridge_path.parent):
                 return False
             # The session holds the account's keys and bridge.log its QR pairing payloads (#80090).
             store_umask = ensure_private_store(self._session_path, home=self._profile_home)
-            self._bridge_token = _load_or_create_bridge_token(self._session_path)
+            # Minting writes and fsyncs the token file under a file lock: keep that disk wait off the loop.
+            self._bridge_token = await self._mint_bridge_token()
             _tighten_bridge_log(self._session_path.parent / "bridge.log", private=store_umask >= 0)
             # A secondary adopts or reaps only a bridge its own pidfile identifies; the default keeps
             # its historical adopt-or-clear-the-port path. A bridge this version started dies with
@@ -1005,7 +1041,7 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             # A secondary that skipped the kills found the port free, so this returns at once on that path.
             if not await self._wait_bridge_port_free():
                 return False
-            self._bridge_token = _load_or_create_bridge_token(self._session_path, rotate=True)
+            self._bridge_token = await self._mint_bridge_token(rotate=True)
             # Bridge output goes to a log file so QR codes, errors, and reconnection messages survive for troubleshooting.
             self._bridge_log = self._session_path.parent / "bridge.log"
             self._bridge_log_fh = bridge_log_fh = _open_bridge_log(self._bridge_log, private=store_umask >= 0)
@@ -1307,7 +1343,13 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
             try:
                 async with self._bridge_req("get", "messages", 30) as resp:
                     if resp.status == 200:
-                        for msg_data in await resp.json():
+                        batch = await resp.json()
+                        # Every poll carries the current decrypt health: apply it before any handler can raise.
+                        for health in [m for m in batch if m.get("event") == "session_health"]:
+                            self._apply_session_health(health)
+                        for msg_data in batch:
+                            if msg_data.get("event") == "session_health":
+                                continue
                             if msg_data.get("event") == "delivery_status":
                                 self._log_delivery_status(msg_data)
                                 continue
@@ -1344,6 +1386,43 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
         """A group ``ptt`` the spoken-wake-word gate may transcribe (opt-in ``voice_mention_patterns``)."""
         return bool(data.get("isGroup") and str(data.get("mediaType") or "") == "ptt"
                     and voice_mention_gate_enabled(self.config.extra))
+
+    # A desynced bridge is published through base's degraded-adapter contract, which the gateway's startup and
+    # reconnect writers also read, so their "connected" stamp cannot overwrite it.
+    DEGRADED_STATUS_CODE = "whatsapp_session_desync"
+
+    @property
+    def send_path_degraded(self) -> bool:
+        return getattr(self, "_session_desync_message", None) is not None  # getattr: tests build adapters via __new__
+
+    @property
+    def DEGRADED_STATUS_MESSAGE(self) -> str:  # overrides base's class constant with the desync detail
+        return getattr(self, "_session_desync_message", None) or BasePlatformAdapter.DEGRADED_STATUS_MESSAGE
+
+    def _apply_session_health(self, health: Any) -> None:
+        """Track the bridge's decrypt health (#163178): a socket that is open but cannot decrypt
+        inbound reads as degraded with the re-pair hint, not connected; the next decrypt clears it.
+        Level-triggered: every poll repeats the state, so a repeat is a no-op."""
+        if not isinstance(health, dict) or health.get("state") not in {"failing", "ok"}:
+            return
+        was_desynced = self.send_path_degraded
+        if health["state"] == "ok":
+            self._session_desync_message = None
+            if was_desynced and self._running:
+                logger.info("[%s] WhatsApp bridge decrypts incoming messages again.", self.name)
+                self._mark_connected()
+            return
+        message = (
+            f"WhatsApp is connected but cannot decrypt incoming messages ({health.get('failedMessages')} failed, "
+            f"last: {health.get('lastError') or 'unknown'}); the paired session is out of sync. "
+            "Re-pair from the dashboard or run `hermes whatsapp`.")
+        if message == getattr(self, "_session_desync_message", None):
+            return  # the same state repeated by the next poll
+        self._session_desync_message = message
+        if not was_desynced:
+            logger.error("[%s] %s", self.name, message)
+        if self._running:
+            self._mark_degraded()
 
     def _log_delivery_status(self, data: dict[str, Any]) -> None:
         """One gateway.log line per delivery/read status change of a message Hermes sent (Baileys

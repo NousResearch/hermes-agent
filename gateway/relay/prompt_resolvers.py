@@ -9,28 +9,45 @@ from __future__ import annotations
 from typing import Optional
 
 
+def prompt_actor(adapter, event) -> dict:
+    """Who answers *event*'s prompt press: the clicker, the bot-owning profile's answer policy, and
+    whether the connector admitted the clicker (``admitted_authors``)."""
+    from gateway.approval_actor import runner_answer_policy
+    from gateway.relay.admitted_authors import answer_admitted
+
+    # Identity first: this answer is consumed before handle_message, and without the transport
+    # identity the admin lookup read the routed runtime profile instead of the bot-owning one.
+    adapter._canonicalize(event.source)
+    return {"actor_id": getattr(event.source, "user_id", ""), "admin_ids": runner_answer_policy(event.source),
+            "admitted": answer_admitted(event)}
+
+
 def prompt_refusal(state: dict, actor: dict, option_id: Optional[str] = None) -> Optional[str]:
-    """The localized refusal when *actor* (``actor_id`` + ``admin_ids``) may not answer the pending
-    prompt *state*, else None: the requester / approvers / admins rule of ``gateway.approval_actor``."""
+    """The localized refusal when *actor* (``actor_id`` + ``admin_ids`` + ``admitted``) may not answer
+    the pending prompt *state*, else None: the requester / approvers / admins rule of
+    ``gateway.approval_actor``."""
     from gateway import approval_actor
 
+    admitted = actor.get("admitted", True)
     session_key = str(state.get("session_key") or "")
     kind = state.get("kind")
     if kind == "exec_approval":
         requester = approval_actor.approval_refusal(session_key, actor["actor_id"], admin_ids=actor["admin_ids"],
-                                                    request_id=state.get("request_id"), choice=option_id)
+                                                    request_id=state.get("request_id"), choice=option_id,
+                                                    admitted=admitted)
     elif kind == "slash_confirm":
         requester = approval_actor.slash_confirm_refusal(session_key, str(state.get("confirm_id") or ""),
-                                                         actor["actor_id"], admin_ids=actor["admin_ids"])
+                                                         actor["actor_id"], admin_ids=actor["admin_ids"],
+                                                         admitted=admitted)
     else:
         requester = approval_actor.clarify_refusal(str(state.get("clarify_id") or ""), actor["actor_id"],
-                                                   admin_ids=actor["admin_ids"])
+                                                   admin_ids=actor["admin_ids"], admitted=admitted)
     return approval_actor.refusal_text(requester) if requester else None
 
 
 async def resolve_exec_approval(adapter, state, option_id, chat_id, ack_meta) -> None:
     from gateway.relay import adapter as _relay
-    from tools.approval import resolve_gateway_approval_card
+    from approval.gate import resolve_gateway_approval_card
 
     choice = option_id if option_id in _relay._EXEC_APPROVAL_LABELS else "deny"
     # The answerer's authority is rechecked against the entry this settles, in the same critical section.
@@ -46,7 +63,7 @@ async def resolve_exec_approval(adapter, state, option_id, chat_id, ack_meta) ->
 
 async def resolve_slash_confirm(adapter, state, option_id, chat_id, ack_meta) -> None:
     from gateway.relay import adapter as _relay
-    from tools import slash_confirm as slash_confirm_mod
+    from approval import slash_confirm as slash_confirm_mod
 
     choice = option_id if option_id in _relay._SLASH_CONFIRM_LABELS else "cancel"
     result_text = await slash_confirm_mod.resolve(
@@ -58,7 +75,7 @@ async def resolve_slash_confirm(adapter, state, option_id, chat_id, ack_meta) ->
 
 
 async def resolve_clarify(adapter, state, option_id, chat_id, ack_meta) -> None:
-    from tools.clarify_gateway import mark_awaiting_text, resolve_gateway_clarify
+    from approval.clarify_gateway import mark_awaiting_text, resolve_gateway_clarify
 
     clarify_id = str(state.get("clarify_id") or "")
     if option_id == "other":

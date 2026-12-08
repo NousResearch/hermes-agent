@@ -13,13 +13,13 @@ An explicit `HERMES_TUI_GATEWAY_URL` remains remote-only: failed connection or
 authentication never launches a local replacement.
 
 `hermes profile create` uses the same dial (`hermes_cli/profile_provision_gateway.py`): a ready
-owner for the terminal's profile (discovery only, never started for this) or the URL's gateway
-runs `profiles.create` in the connection's profile and returns the receipt the CLI prints
+owner for the terminal's agent (discovery only, never started for this) or the URL's gateway
+runs `profiles.create` in the connection's agent and returns the receipt the CLI prints
 (`report`). With no owner, or a local one that predates those fields (`-32601` / `4000`), the CLI
 creates in-process; a URL's gateway is never replaced by a local create. A refused create keeps its
 type (`error.data.type`); a socket lost after the request was sent, or a reply without a complete
 receipt, is reported as unknown, never retried. The `~/.local/bin` wrapper is written by the CLI,
-never by the gateway, and only when the profile the gateway made is the directory `-p <name>` selects
+never by the gateway, and only when the agent the gateway made is the directory `-p <name>` selects
 on this machine (a loopback URL alone is not enough: a tunnel or container can serve another home).
 
 The client prints the persisted `Session:` ID to stderr. Resume with
@@ -72,7 +72,7 @@ rejects.
 `--accept-hooks` (also `HERMES_ACCEPT_HOOKS=1`), `--pass-session-id`,
 `--ignore-rules`, `--ignore-user-config` and `--safe-mode` (both need an explicit
 `--model`; safe mode runs the turn in an isolated worker that never reads the
-profile). Also accepted: `--source <label>`, `--resume <id-or-title>`, `-c <title>`,
+agent). Also accepted: `--source <label>`, `--resume <id-or-title>`, `-c <title>`,
 `-c <title> --create-if-missing`, `--in <dir>`, `--query-file`, `--format
 stream-json`, `-z ... --usage-file`, bare `-c` (this terminal's breadcrumb session,
 else the most recent CLI session), `--resume latest` (most recent CLI session, this
@@ -106,7 +106,7 @@ it does not acquire or mint remote credentials.
 `tests/hermes_cli/test_gateway_chat_native.py` exercises native tmux/PTY classic
 fresh input, detach, persisted-ID resume and one-shot through the ordinary daemon
 with a loopback model, isolated HOME/HERMES_HOME and caller cwd. Constructor
-instrumentation records no client AIAgent, SessionDB or GatewayRunner. The test
+instrumentation records no client AIAgent, writable session store or GatewayRunner. The test
 also denies an invalid approval choice, then reconnects and consents before a real
 terminal effect on an owned fixture. Stale-control/active-Stop native coverage and
 native clarify interaction remain separate acceptance work.

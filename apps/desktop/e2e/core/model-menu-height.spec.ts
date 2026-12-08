@@ -179,9 +179,16 @@ async function expectListScrollsAlone(page: Page): Promise<void> {
 
   const searchBefore = (await page.locator(`${CONTENT} ${SEARCH}`).boundingBox())!
 
-  await page.locator(LIST).evaluate(list => {
-    list.scrollTop = list.scrollHeight
-  })
+  // A real wheel gesture over the list, not a programmatic scrollTop, so overflow:hidden would fail.
+  const box = (await page.locator(LIST).boundingBox())!
+
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2)
+  await expect(async () => {
+    await page.mouse.wheel(0, 100000)
+    expect(await page.locator(LIST).evaluate(list => list.scrollTop + list.clientHeight >= list.scrollHeight - 1)).toBe(
+      true
+    )
+  }).toPass(SETTLE)
 
   const list = (await page.locator(LIST).boundingBox())!
   const lastModel = (await page.locator(ROWS).last().boundingBox())!
@@ -234,6 +241,15 @@ for (const shell of SHELLS) {
 
           expect(layout.listOverflow, 'every model is shown').toBeLessThanOrEqual(1)
           expect(layout.height, 'the menu is only as tall as its rows').toBeLessThan(layout.maxHeight / 2)
+
+          // Not stretched: the list ends where its last row ends (plus its own padding).
+          const list = (await page.locator(LIST).boundingBox())!
+          const lastRow = (await page.locator(ROWS).last().boundingBox())!
+
+          expect(
+            list.y + list.height - (lastRow.y + lastRow.height),
+            'no empty space under the last row'
+          ).toBeLessThanOrEqual(8)
           await expectChromeInPlace(page)
         }).toPass(SETTLE)
       } finally {

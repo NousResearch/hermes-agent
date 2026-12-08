@@ -120,6 +120,16 @@ describe('portal desktop caption symmetry', () => {
     // 6px inset + 1px frame stroke + 48 / 2 = 31px, the header row's own centreline.
     expect(rule).toContain('border-start-end-radius: calc(var(--portal-radius-frame) - 1px);')
   })
+
+  it('stops both desktop and compact top drag bands before the trailing window controls', () => {
+    const matches = [...shell.matchAll(/:root\[data-shell='portal'\]\s+\[data-contrib-shell\]::before\s*\{([^}]*)\}/g)]
+
+    expect(matches.length).toBeGreaterThanOrEqual(2)
+
+    for (const match of matches) {
+      expect(match[1]).toContain('right: var(--window-controls-right, 0px);')
+    }
+  })
 })
 
 describe('caption cluster paint order', () => {

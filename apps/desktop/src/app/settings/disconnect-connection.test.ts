@@ -9,7 +9,12 @@ import {
   captureNewChatSource
 } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
-import { $activeSessionId, $selectedStoredSessionId, setActiveSessionId, setSelectedStoredSessionId } from '@/store/session'
+import {
+  $activeSessionId,
+  $selectedStoredSessionId,
+  setActiveSessionId,
+  setSelectedStoredSessionId
+} from '@/store/session'
 
 import { disconnectSavedConnection } from './disconnect-connection'
 

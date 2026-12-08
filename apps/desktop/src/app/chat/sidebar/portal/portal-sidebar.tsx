@@ -344,9 +344,7 @@ function buildAgentChatLimits(params: {
     backendOwnersByAgent.set(agentKey(agent), backendOwnerMap)
     // Open unsent drafts are rendered rows, not chats: they must not take a
     // project slot or move a project's count.
-    const rawAgentSessions = (params.agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(
-      row => !row.provisional
-    )
+    const rawAgentSessions = (params.agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
     // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
@@ -719,9 +717,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const backendSupportsProjectId = ownerSupportsProjectMembership(owner, sessions, backendSupport)
               const resolvedMap = resolvedProjectsByAgent.get(agentKey(agent))
               const backendOwnerMap = backendOwnersByAgent.get(agentKey(agent))
-              const allAgentSessionsById = new Map(
-                sessions.filter(row => !row.provisional).map(row => [row.id, row])
-              )
+              const allAgentSessionsById = new Map(sessions.filter(row => !row.provisional).map(row => [row.id, row]))
               const loadedByProject = new Map<string, typeof ordered>()
               const looseSessions: typeof ordered = []
 

@@ -98,6 +98,14 @@ def _redact_pii_configured() -> bool:
     return False
 
 
+def event_reply_pointer(event: Any, source: Any) -> str:
+    """``reply_pointer`` for the message *event* quotes, naming its author when the adapter checked them."""
+    return reply_pointer(
+        str(event.reply_to_text), own_message=bool(getattr(event, "reply_to_is_own_message", False)),
+        replied_to=(source.platform, source.chat_id, event.reply_to_message_id),
+        author=reply_author(event, source.platform), unverified=event.reply_to_author_authorized is False)
+
+
 def reply_pointer(
     reply_text: str, *, own_message: bool = False, replied_to: Optional[tuple] = None,
     author: Optional[str] = None, unverified: bool = False,

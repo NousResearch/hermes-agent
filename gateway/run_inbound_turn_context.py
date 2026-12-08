@@ -1,6 +1,6 @@
 """Turn context that platform adapters add to inbound turns.
 
-While a turn is prepared, ``BasePlatformAdapter.prepare_turn_context`` compares the chat with the
+While a turn is prepared, an adapter that implements ``TurnContextReporter`` compares the chat with the
 newest state saved in the transcript and returns a note plus a new snapshot. On a session's first
 turn the note can also contain earlier messages, such as a thread's history. The note is prepended
 to the user message, before the ``[New message]`` marker. The snapshot is saved on this turn's user
@@ -12,10 +12,34 @@ reaches the model.
 
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional, Protocol
 
-from session_rules.turns import CHANNEL_STATE_METADATA_KEY, newest_channel_state
-from gateway.platforms.base import BasePlatformAdapter
+from gateway.platforms.event import MessageEvent, TurnContextUpdate
+from gateway.session import SessionSource
+from session_rules.channel_state import CHANNEL_STATE_METADATA_KEY, newest_channel_state
+
+
+class TurnContextReporter(Protocol):
+    """A platform adapter that reports context for each inbound turn."""
+
+    async def prepare_turn_context(
+        self, event: MessageEvent, *, origin: Optional[SessionSource],
+        acknowledged_state: Optional[dict[str, Any]], first_turn: bool,
+    ) -> Optional[TurnContextUpdate]:
+        """Report changes to the chat since the conversation last acknowledged its state, and earlier
+        messages that a new session has not seen.
+
+        The gateway calls this while it prepares every inbound turn. ``origin`` is the session's
+        origin source, or ``None`` before the session exists. ``acknowledged_state`` is the
+        ``channel_state`` saved with the most recent transcript row that has one. ``first_turn`` is
+        true when the session transcript is empty. Return ``None`` to add no note and leave the saved
+        state unchanged.
+
+        For an adapter that implements this hook, the session-context prompt keeps the chat name,
+        topic and user name from the session origin, so a rename does not rewrite the system prompt
+        of a running conversation. The adapter must therefore report name and topic changes in its
+        note."""
+        ...
 
 
 def channel_state_metadata(event: Any) -> dict[str, Any]:
@@ -25,9 +49,8 @@ def channel_state_metadata(event: Any) -> dict[str, Any]:
 
 
 def reports_turn_context(adapter: Any) -> bool:
-    """Whether *adapter* overrides ``BasePlatformAdapter.prepare_turn_context``."""
-    hook = getattr(type(adapter), "prepare_turn_context", None)
-    return hook not in (None, BasePlatformAdapter.prepare_turn_context)
+    """Whether *adapter* implements ``TurnContextReporter``."""
+    return callable(getattr(type(adapter), "prepare_turn_context", None))
 
 
 async def prepend_turn_context_note(

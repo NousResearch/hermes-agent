@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+from cron import script_memory
 from cron.env_settings import cron_env_setting
 from cron.jobs import _ensure_cron_dir
 from pathlib import Path
@@ -443,6 +444,36 @@ def _script_argv(
     return [python_exe, str(path)], env_overlay, None
 
 
+def _stop_script_memory_scope(scope: script_memory.MemoryScope | None) -> script_memory.MemoryScope | None:
+    """Retain a scope that failed to stop so the caller can retry during cleanup."""
+    if scope is not None and not scope.stop():
+        logger.error("Could not stop cron script memory scope %s", scope.unit)
+        return scope
+    return None
+
+
+def _sampled_script_memory_failure(
+    proc: subprocess.Popen, limit: int, scope: script_memory.MemoryScope | None,
+) -> str | None:
+    if limit and scope is None:
+        try:
+            if script_memory.script_tree_rss(proc.pid) > limit:
+                return "sampled_limit_exceeded"
+        except OSError:
+            return "memory_monitor_unavailable"
+    return None
+
+
+def _finish_script_memory_scope(scope: script_memory.MemoryScope) -> str | None:
+    oom = scope.oom_killed()
+    stopped = scope.stop()
+    if oom:
+        return "memory_limit_exceeded"
+    if not stopped:
+        return "memory_scope_cleanup_failed"
+    return None
+
+
 def _run_job_script(
     script_path: str, workdir: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, interpreter: Optional[str] = None,
@@ -465,7 +496,14 @@ def _run_job_script(
     if path is None:
         return False, err or "invalid script path"
     script_timeout = _get_script_timeout()
+    scope = None
     try:
+        config = _sched.load_config() or {}
+        cron_config = config.get("cron") or {}
+        try:
+            limit = script_memory.memory_limit_bytes(cron_config.get("script_memory_limit_mb", 0))
+        except ValueError:
+            return False, script_memory.script_memory_error("invalid_memory_limit")
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:
             return False, err or "invalid script command"
@@ -498,6 +536,11 @@ def _run_job_script(
         # env itself — no raw copy at the spawn site (test_subprocess_env_guard).
         env = build_subprocess_env(strip_launch_profile=True)
         env.update(env_overlay)
+        if limit:
+            try:
+                argv, env, scope = script_memory.limit_script_memory(argv, env, limit)
+            except OSError:
+                return False, script_memory.script_memory_error("memory_limit_unavailable")
         # Subprocess cwd only (default: scripts-dir parent). NEVER os.chdir() the process.
         # Use the job's workdir as the subprocess cwd when configured, otherwise default to the scripts-dir
         # parent (back-compat). NEVER mutate the Python process cwd — that would leak into concurrent
@@ -511,12 +554,14 @@ def _run_job_script(
             # backgrounded shell jobs); kill_process_tree snapshots descendants BEFORE signalling.
             if cancel_event is not None and cancel_event.is_set():
                 _terminate_cron_script_tree(proc)
+                scope = _stop_script_memory_scope(scope)
                 _drain_script_pipes(proc)
                 from cron.cancellation import cancel_reason
                 return False, f"Script cancelled: {cancel_reason(cancel_event)}"
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 _terminate_cron_script_tree(proc)
+                scope = _stop_script_memory_scope(scope)
                 _drain_script_pipes(proc)
                 # Phase 4a (#85125): a script timeout must leave ZERO living descendants. killpg only
                 # reaches the script's own process group — a grandchild that called setsid (backgrounded
@@ -525,11 +570,21 @@ def _run_job_script(
                 # signalling, so own-session grandchildren are reached too — the unified deadline layer's
                 # tree-kill (#85147, d6a5cb9725).
                 return False, f"Script timed out after {script_timeout}s: {path}"
+            if reason := _sampled_script_memory_failure(proc, limit, scope):
+                _terminate_cron_script_tree(proc)
+                _drain_script_pipes(proc)
+                return False, script_memory.script_memory_error(reason, exit_code=proc.returncode)
             try:
                 stdout_raw, stderr_raw = proc.communicate(timeout=min(0.1, remaining))
                 break
             except subprocess.TimeoutExpired:
                 continue
+
+        if scope is not None:
+            reason = _finish_script_memory_scope(scope)
+            scope = None
+            if reason is not None:
+                return False, script_memory.script_memory_error(reason, exit_code=proc.returncode)
 
         stdout = (stdout_raw or "").strip()
         stderr = (stderr_raw or "").strip()
@@ -553,6 +608,8 @@ def _run_job_script(
         return True, stdout
     except Exception as exc:
         return False, f"Script execution failed: {exc}"
+    finally:
+        _stop_script_memory_scope(scope)
 
 
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:

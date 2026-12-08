@@ -1075,6 +1075,12 @@ cron:
 
 Or set the `HERMES_CRON_SCRIPT_TIMEOUT` environment variable. The resolution order is: env var → config.yaml → 3600s default.
 
+Set `cron.script_memory_limit_mb` to a positive integer to bound each cron script run. The default, `0`, leaves memory enforcement disabled. This applies to script-only jobs, agent pre-checks, and script monitors.
+
+On Linux with cgroup v2 and a usable systemd manager that supports scope OOM policies, each run receives its own aggregate memory ceiling and zero swap. The runner verifies those settings before launching the script and reports a scope-recorded OOM separately from an ordinary exit.
+
+Without a usable scope, the runner samples the process tree's resident memory and stops a run observed above the budget. On Linux with `prlimit`, it also applies a per-process address-space ceiling. Sampling can miss brief peaks and descendants that exit or reparent between samples. It cannot guarantee the same aggregate ceiling as cgroup v2.
+
 Cron also bounds post-run session and agent-resource cleanup. This happens after the LLM turn returns, so it is separate from the inactivity timeout. The default is 10 seconds per cleanup operation. If a storage or client finalizer stops returning, the scheduler logs an error, releases the job's in-flight guard, and allows later runs to dispatch instead of skipping that job forever.
 
 ```yaml

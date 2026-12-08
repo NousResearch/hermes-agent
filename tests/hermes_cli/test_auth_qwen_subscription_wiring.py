@@ -199,8 +199,8 @@ def test_generic_auth_status_dispatch(sub_path, tmp_path):
 def test_status_block_registered():
     from hermes_cli import status_auth
     names = [row[0] for row in status_auth._OAUTH_BLOCKS]
-    assert "Qwen Plus" in names
-    row = next(r for r in status_auth._OAUTH_BLOCKS if r[0] == "Qwen Plus")
+    assert "Qwen Plus/Pro" in names
+    row = next(r for r in status_auth._OAUTH_BLOCKS if r[0] == "Qwen Plus/Pro")
     assert row[1] == "get_qwen_subscription_auth_status"
     assert row[2] == "hermes auth add qwen-subscription"
 
@@ -513,7 +513,7 @@ def test_picker_label_override_beats_models_dev_name(monkeypatch):
     import hermes_cli.providers as prov
     monkeypatch.setattr(prov, "_models_dev_info", lambda canonical, allow_network=True: SimpleNamespace(
         env=["DASHSCOPE_API_KEY"], name="Alibaba", api="https://dashscope.aliyuncs.com/compatible-mode/v1", doc=""))
-    assert prov.get_label("qwen-subscription") == "Qwen Plus (Qwen CLI login)"
+    assert prov.get_label("qwen-subscription") == "Qwen Plus/Pro (Qwen CLI login)"
 
 
 def test_profile_catalog_seams():

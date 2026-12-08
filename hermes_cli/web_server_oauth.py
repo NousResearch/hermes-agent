@@ -241,7 +241,7 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
     {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
      "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
      "status_fn": None},
-    {"id": "qwen-subscription", "name": "Qwen Plus (Qwen CLI login)", "flow": "external",
+    {"id": "qwen-subscription", "name": "Qwen Plus/Pro (Qwen CLI login)", "flow": "external",
      "cli_command": "hermes auth add qwen-subscription", "docs_url": "https://github.com/QwenLM/qwen-code",
      "status_fn": None},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE

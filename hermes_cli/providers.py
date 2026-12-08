@@ -154,7 +154,7 @@ _LABEL_OVERRIDES: dict[str, str] = {
     "nebius-token-factory": "Nebius Token Factory", "tencent-tokenplan": "Tencent TokenPlan", "lmstudio": "LM Studio",
     "custom": "Custom endpoint", "bedrock": "AWS Bedrock", "vertex": "Google Vertex AI", "ollama-cloud": "Ollama Cloud",
     "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)",
-    "qwen-subscription": "Qwen Plus (Qwen CLI login)",
+    "qwen-subscription": "Qwen Plus/Pro (Qwen CLI login)",
 }
 
 

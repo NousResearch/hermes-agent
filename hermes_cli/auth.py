@@ -195,7 +195,7 @@ _REGISTRY_ROWS: tuple[Any, ...] = (
         "xai-oauth", "xAI Grok OAuth (SuperGrok / Premium+)", "oauth_external",
         inference_base_url=DEFAULT_XAI_OAUTH_BASE_URL),
     ProviderConfig("qwen-oauth", "Qwen OAuth", "oauth_external", inference_base_url=DEFAULT_QWEN_BASE_URL),
-    ProviderConfig("qwen-subscription", "Qwen Plus (Qwen CLI login)", "oauth_external",
+    ProviderConfig("qwen-subscription", "Qwen Plus/Pro (Qwen CLI login)", "oauth_external",
                    inference_base_url=QWEN_SUBSCRIPTION_BASE_URL),
     ("lmstudio", "LM Studio", "http://127.0.0.1:1234/v1", ("LM_API_KEY",), "LM_BASE_URL"),
     ("zai", "Z.AI / GLM", "https://api.z.ai/api/paas/v4",

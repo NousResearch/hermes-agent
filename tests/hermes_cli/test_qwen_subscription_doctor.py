@@ -44,7 +44,7 @@ def test_doctor_qwen_plus_row_logged_in_refresh_free(monkeypatch):
         return {"logged_in": True}
 
     out = _run_auth_check(monkeypatch, spy)
-    assert "Qwen Plus (Qwen CLI login)" in out
+    assert "Qwen Plus/Pro (Qwen CLI login)" in out
     line = _qwen_line(out)
     assert "(logged in)" in line
     assert "(not logged in)" not in line
@@ -53,7 +53,7 @@ def test_doctor_qwen_plus_row_logged_in_refresh_free(monkeypatch):
 
 def test_doctor_qwen_plus_row_signed_out(monkeypatch):
     out = _run_auth_check(monkeypatch, lambda **kw: {"logged_in": False})
-    assert "Qwen Plus (Qwen CLI login)" in out
+    assert "Qwen Plus/Pro (Qwen CLI login)" in out
     assert "(not logged in)" in _qwen_line(out)
 
 
@@ -95,7 +95,7 @@ def test_doctor_qwen_plus_near_expiry_issues_zero_refresh_http(sub_env, monkeypa
             contextlib.redirect_stdout(buf):
         doctor_mod._check_auth_providers(False)
     out = buf.getvalue()
-    assert "Qwen Plus (Qwen CLI login)" in out
+    assert "Qwen Plus/Pro (Qwen CLI login)" in out
     assert "(logged in)" in _qwen_line(out)
     assert post.call_count == 0  # doctor must never redeem the rotating grant
 

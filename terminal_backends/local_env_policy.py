@@ -653,6 +653,12 @@ def _plugin_terminal_env_strip_keys() -> frozenset:
         return _provider_profile_secret_env()
 
 
+def _plugin_terminal_env_strip_folded() -> frozenset:
+    """:func:`_plugin_terminal_env_strip_keys` upper-cased. A strip key matches every spelling of
+    its name (a Windows env block is case-insensitive), so membership is ``name.upper() in`` this."""
+    return frozenset(k.upper() for k in _plugin_terminal_env_strip_keys())
+
+
 def _provider_profile_secret_env() -> frozenset:
     """``secret_env_vars`` declared by the provider profiles registered so far (Tier 1). Read from
     the live registry only: a scrub never triggers provider discovery. Fail-soft to empty."""

@@ -191,6 +191,7 @@ Details:
 - User-defined deny rules apply to all terminal backends, including isolated containers, before any backend-specific approval shortcut.
 - A pre-confirmed internal command (`terminal(force=True)`) skips the approval layer (the prompt, smart approval, the allowlist, and the `cron_mode` / `single_query_mode` / `unattended_mode` deny) but not the floor: deny rules, the hardline blocklist and the `sudo -S` guard still apply, and a command too long or complex for the hardline scan to read to the end is refused, as it is under YOLO and `approvals.mode: off`. In an isolated container only the deny rules apply, as for any other command there.
 - A denied command returns a BLOCKED error to the agent telling it not to retry or rephrase. Nothing runs.
+- A `config.yaml` that cannot be read or parsed keeps its rules through the last-known-good copy. When there is none (typically a file that has never loaded on this machine) and the file might declare a `deny` key, or cannot be read at all, **every** terminal command is blocked until the file is fixed (`hermes config check`): rules that could not be read are not treated as an empty list. A file that isn't UTF-8 text (for example UTF-16, which Windows PowerShell 5.1's `>` writes) counts as unreadable. A broken file that never mentions `deny` keeps working as before.
 
 Like the rest of the approval config, changes take effect immediately (the config cache is mtime-keyed) — no session restart needed.
 

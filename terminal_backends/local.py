@@ -35,7 +35,7 @@ from terminal_backends.local_env_policy import (
     _HERMES_PROVIDER_ENV_FORCE_PREFIX,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
-    _plugin_terminal_env_strip_keys,
+    _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
     DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
@@ -62,6 +62,8 @@ _terminal_temp_pruned_once = False
 # server's .pid never changes mtime while its .log does, so age is judged per
 # GROUP (newest mtime sharing a stem) to keep pid/exit files of live sessions.
 _BG_GROUP_RE = re.compile(r"^(hermes_bg_[A-Za-z0-9_-]+)\.(log|pid|exit)$")
+# An ``export -p`` line's name (``declare -x NAME=...``; ``export NAME=...`` in POSIX mode).
+_SNAPSHOT_EXPORT_NAME_RE = re.compile(rb"^(?:declare -[A-Za-z-]+|export) ([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
 
 def _default_terminal_temp_dir() -> Path | None:
@@ -373,7 +375,8 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     # Unguarded on purpose: a scope/config failure here must be loud, not silently drop the
     # declared secret again (#114209); _scrub_child_env calls it the same way.
     from terminal_backends.env_passthrough import scoped_passthrough_additions
-    out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k not in plugin_strip)
+    strip_folded = {k.upper() for k in plugin_strip}  # case-folded like _filter_secret_env
+    out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k.upper() not in strip_folded)
     path_key = _path_env_key(out)
     # Keep bare ``hermes`` invocations available to child jobs even when the gateway was launched by a
     # service manager or cron without the console script's directory on PATH. The terminal environment
@@ -421,7 +424,7 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     # Credential names fold to uppercase for membership: on Windows the env block
     # itself is case-insensitive, so a lowercase-stored ``gh_token`` IS GH_TOKEN.
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
-    strip_folded = _ALWAYS_STRIP_FOLDED | {k.upper() for k in _plugin_terminal_env_strip_keys()} | home_secrets
+    strip_folded = _ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded() | home_secrets
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):
@@ -930,7 +933,7 @@ def _make_run_env(env: dict) -> dict:
     base = routed_terminal_base()
     run_env = _scrubbed_env(
         [(dict(toolchain_environ(base) | env), True)],
-        frozenset(),
+        _plugin_terminal_env_strip_keys(),
         lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
     )
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
@@ -1447,10 +1450,30 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders: a key the snapshot captured before its declaration stays out."""
+        config-declared key holders and plugin strip keys: a key the snapshot captured before its
+        declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
-        declared = (n for n in _home_declared_key_env() if _SHELL_ENV_NAME_RE.fullmatch(n))
+        # Strip keys match in any case (``_filter_secret_env``), so every spelling the env or the
+        # captured shell state holds is excluded too: a login profile may export its own spelling.
+        folded = _plugin_terminal_env_strip_folded()
+        live = {n for n in self._captured_env_names() if n.upper() in folded} if folded else set()
+        declared = (n for n in _home_declared_key_env() | folded | live
+                    if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+
+    def _captured_env_names(self) -> set[str]:
+        """Every env name this terminal's commands may get: the process and backend env, the secret
+        exports handed off between commands, and the exports in the snapshot files they source."""
+        names = {*os.environ, *(getattr(self, "env", None) or {})}  # absent on bare test doubles (__new__)
+        if (handoff := getattr(self, "_secret_handoff", None)) is not None:
+            names |= handoff.names()
+        for path in self._shell_state_paths() if getattr(self, "_snapshot_path", None) else ():
+            try:
+                with open(path, "rb") as snapshot:
+                    names.update(m.decode("ascii") for m in _SNAPSHOT_EXPORT_NAME_RE.findall(snapshot.read()))
+            except OSError:
+                continue
+        return {n for n in names if isinstance(n, str)}
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)

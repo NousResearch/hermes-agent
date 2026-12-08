@@ -280,11 +280,13 @@ function resolvePatchedLastActive(
   fetched: SessionInfo & { last_activity_at?: number },
   existing: SessionInfo | undefined
 ): number {
+  // Mirror the backend's last_active contract (latest activity or message, else
+  // started_at). ended_at is a close stamp, not activity: background closes
+  // (orphan reap, idle timeout) set it to "now" on long-idle sessions.
   return Math.max(
     Number(existing?.last_active || 0),
     Number(fetched.last_active || 0),
     Number(fetched.last_activity_at || 0),
-    Number(fetched.ended_at || 0),
     Number(fetched.started_at || 0)
   )
 }

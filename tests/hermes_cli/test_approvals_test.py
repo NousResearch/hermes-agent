@@ -81,6 +81,17 @@ class TestVerdicts:
         assert "user-deny" in out
         assert "git push *" in out
 
+    @pytest.mark.parametrize("env_type", ("local", "docker"))
+    def test_unreadable_deny_rules_name_the_cause_not_a_match(self, isolated_approvals, capsys, monkeypatch,
+                                                              env_type):
+        """#165098: rules that could not be read block every command; the verdict says why, not 'matches a rule'."""
+        from hermes_cli.config_read_errors import FailedConfigRead
+        monkeypatch.setattr(approval_context, "_get_approval_config",
+                            lambda: FailedConfigRead(error=RuntimeError("approvals.deny rules could not be read")))
+        verdict = at.evaluate_command("ls -la", env_type=env_type)
+        assert verdict["verdict"] == "user-deny" and verdict["exit_code"] == 3
+        assert "could not be read" in verdict["detail"] and "matches" not in verdict["detail"]
+
     def test_container_env_type_skips_guards_like_runtime(self, isolated_approvals,
                                                           capsys):
         # Mirrors check_all_command_guards: isolated docker skips BEFORE the

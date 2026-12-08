@@ -203,6 +203,8 @@ Background terminal commands use Hermes' generic non-local process flow: spawn, 
 
 Leave `container_disk` unset or at the shared default `51200`; custom disk sizing is unsupported for Vercel Sandbox and will fail diagnostics/backend creation.
 
+`container_cpu` sizes a Vercel sandbox (2048 MB of memory per vCPU), so `container_memory` applies only when `container_cpu` is `0`. When one Hermes process serves several profiles (a multi-profile gateway), each profile needs its own `VERCEL_TOKEN`, `VERCEL_PROJECT_ID` and `VERCEL_TEAM_ID`, and `VERCEL_OIDC_TOKEN` is not used. See [Vercel Sandbox Backend](../configuration.md#vercel-sandbox-backend).
+
 ### Container Resources
 
 Configure CPU, memory, disk, and persistence for all container backends:

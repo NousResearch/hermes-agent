@@ -68,7 +68,11 @@ that report and the input it sees itself (prompts, answers to its requests, inte
 memory only, and counts a connection only while it is attached to the session. Each report is the
 connection's whole statement: the owner drops that connection's records of every session the report
 does not list, input it saw itself included, so a client that moved to another session (or to a page
-with none) withdraws by reporting what it shows now, and `sessions: []` withdraws everything. Input
+with none) withdraws by reporting what it shows now, and `sessions: []` withdraws every per-session
+record. For connection-level presence across the whole gateway (`active_clients()`), a non-empty
+report or an empty `sessions: []` report with explicit `can_alert: true` keeps connection-level
+activity active, whereas `sessions: []` with `can_alert` omitted or `false` (or `away: true`) clears
+it; detaching from a session drops only that session's report. Input
 the owner sees after a report counts again. A report names sessions by id only; on a socket that
 serves several agents it counts for the one agent whose session of that id the connection is
 attached to, and for none while it is attached to same-id sessions in more than one. Notification plugins read it to
@@ -78,8 +82,9 @@ nothing.
 Each turn a connection submits is stamped with its label (`surface_v1.client` on the admission,
 never a `prompt.submit` field; a retry from another or no label is the same request). Plugins read
 the turn's label with `hermes_cli.plugin_session.turn_client()`, the Hermes producer of a turn no
-connection submitted (a process notification or a delegation result) with `turn_origin()`, and the
-attached connections with their idle data with `session_viewers()`.
+connection submitted (a process notification or a delegation result) with `turn_origin()`, the
+attached connections for the calling session with `session_viewers()`, and all live client
+connections across the gateway with `active_clients()`.
 
 Attach another authenticated viewer with `session.resume({session_id})`, and submit
 through `prompt.submit({session_id, submission_id, text})`. The accepted receipt is durable

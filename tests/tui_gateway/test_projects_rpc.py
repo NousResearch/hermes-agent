@@ -1029,3 +1029,37 @@ def test_projects_tree_reads_the_shared_store_when_no_reader_can_open(monkeypatc
             monkeypatch.setattr(persistence_assembly, "open_persistence_reader", fail_reader_enter)
         _assert_tree_session(method, _call(method, call_params))
         assert storage_user_copy.get_last_init_error() is None
+
+
+def test_projects_tree_excludes_added_messaging_sources(tmp_path):
+    """projects.tree excludes every added messaging source while keeping local desktop sessions."""
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    repo = tmp_path / "workspace"
+    repo.mkdir()
+    _call("projects.create", {"name": "Workspace", "folders": [str(repo)], "use": True})
+
+    db = server._get_db()
+    seed_session(db, "local-desktop", "desktop", cwd=str(repo))
+    seed_messages(db, "local-desktop", {"role": "user", "content": "hello desktop"})
+    messaging_sources = (
+        "teams",
+        "whatsapp_cloud",
+        "irc",
+        "line",
+        "simplex",
+        "buzz",
+        "ntfy",
+        "raft",
+        "googlechat",
+        "google_chat",
+    )
+    for src in messaging_sources:
+        sid = f"msg-{src}"
+        seed_session(db, sid, src, cwd=str(repo))
+        seed_messages(db, sid, {"role": "user", "content": f"hello {src}"})
+
+    tree = _call("projects.tree")
+    workspace = next(p for p in tree["projects"] if p["label"] == "Workspace")
+    assert tree["scoped_session_ids"] == ["local-desktop"]
+    assert [s["id"] for s in workspace["previewSessions"]] == ["local-desktop"]

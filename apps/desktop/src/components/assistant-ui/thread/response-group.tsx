@@ -13,6 +13,7 @@ import {
   type TurnWorkFold,
   turnWorkFold,
   TurnWorkFoldContext,
+  type TurnWorkRow,
   turnWorkRow,
   TurnWorkSummary
 } from './turn-work-fold'
@@ -165,36 +166,84 @@ export const ResponseMessages = memo(
 )
 
 /**
+ * A response section's fold, as a JSON signature ('' when nothing folds). Pure,
+ * so the hook below and its tests read the same rule.
+ *
+ * A background delivery (an async delegation result, a background process
+ * notice) joins the section, but the turn it wakes is new work. Each stretch
+ * between deliveries folds on its own, so the answer written before a delivery
+ * stays visible, and the stretches share the section's one "Worked for" line.
+ */
+export function responseTurnWorkFoldSignature(
+  messages: ThreadMessages,
+  ids: readonly string[],
+  promptId?: string,
+  tail?: string
+): string {
+  const stretches: { rows: TurnWorkRow[]; start?: GroupMessage }[] = [
+    { rows: [], start: promptId ? messageById(messages, promptId) : undefined }
+  ]
+
+  for (const id of ids) {
+    const message = messageById(messages, id)
+
+    if (message && responseMessageRole(message) === 'background') {
+      stretches.push({ rows: [], start: message })
+
+      continue
+    }
+
+    if (!message || message.role !== 'assistant') {
+      continue
+    }
+
+    // Live, nothing folds: every thought and tool call stays its own row.
+    if (id === tail || message.status?.type === 'running') {
+      return ''
+    }
+
+    stretches
+      .at(-1)!
+      .rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
+  }
+
+  const folds = stretches.flatMap(({ rows, start }) => {
+    const fold = turnWorkFold(rows, finiteSeconds(start?.metadata?.custom?.timelineTimestamp))
+
+    return fold ? [fold] : []
+  })
+
+  if (!folds.length) {
+    return ''
+  }
+
+  const durations = folds.flatMap(fold => (fold.durationS === undefined ? [] : [fold.durationS]))
+
+  const fold: TurnWorkFold = {
+    cutoffs: Object.assign({}, ...folds.map(f => f.cutoffs)),
+    lateAfter: Object.assign({}, ...folds.map(f => f.lateAfter)),
+    userDevice: folds.some(f => f.userDevice),
+    ...(durations.length ? { durationS: durations.reduce((sum, s) => sum + s, 0) } : {})
+  }
+
+  return JSON.stringify(fold)
+}
+
+/**
  * Where a response's finished work ends, as one value that changes only when
  * the fold would: the turn settling, a part arriving, a time landing. Its own
  * subscription, so a turn settling re-renders this container and never the
  * messages inside it (their elements come from the parent, unchanged).
  */
 function useTurnWorkFold(ids: readonly string[], promptId?: string): null | TurnWorkFold {
-  const signature = useAuiState(s => {
-    const tail = s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
-    const rows = []
-
-    for (const id of ids) {
-      const message = messageById(s.thread.messages, id)
-
-      if (!message || message.role !== 'assistant') {
-        continue
-      }
-
-      // Live, nothing folds: every thought and tool call stays its own row.
-      if (id === tail || message.status?.type === 'running') {
-        return ''
-      }
-
-      rows.push(turnWorkRow(id, Array.isArray(message.content) ? message.content : [], message.metadata?.custom))
-    }
-
-    const prompt = promptId ? messageById(s.thread.messages, promptId) : undefined
-    const fold = turnWorkFold(rows, finiteSeconds(prompt?.metadata?.custom?.timelineTimestamp))
-
-    return fold ? JSON.stringify(fold) : ''
-  })
+  const signature = useAuiState(s =>
+    responseTurnWorkFoldSignature(
+      s.thread.messages,
+      ids,
+      promptId,
+      s.thread.isRunning ? s.thread.messages.at(-1)?.id : undefined
+    )
+  )
 
   return useMemo(() => (signature ? (JSON.parse(signature) as TurnWorkFold) : null), [signature])
 }
@@ -234,7 +283,10 @@ function TurnWorkSection({
   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
   const folded = Boolean(fold) && !open
 
-  const context = useMemo(() => (fold ? { cutoffs: fold.cutoffs, folded } : null), [fold, folded])
+  const context = useMemo(
+    () => (fold ? { cutoffs: fold.cutoffs, folded, lateAfter: fold.lateAfter } : null),
+    [fold, folded]
+  )
 
   return (
     <TurnWorkFoldContext.Provider value={context}>

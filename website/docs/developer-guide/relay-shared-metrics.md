@@ -551,7 +551,7 @@ session/agent names, paths and setting values never leave.
 
 | Metric | Dimensions | Question it answers |
 |---|---|---|
-| `hermes.desktop.feature_use` | area (panes, command palette, model/session pickers, voice, the Agents view, skins, projects, appearance mode `appearance_mode_auto`/`appearance_mode_light`/`appearance_mode_dark`, background art `appearance_art_default`/`appearance_art_custom`/`appearance_art_none`, interface mode `interface_mode_simple`/`interface_mode_advanced`, each settings page, full pages, `other`) | Which Desktop areas and appearance states are used at all, counted at most once per area per UTC day per agent (latched in the agent's local database, so a second window or a backend restart never re-counts). State areas are sampled while the app is in use: the color mode in either shell; interface mode in either shell; background art only in the Portal shell with its own skin (a custom skin replaces the artwork, so it reports no art state). |
+| `hermes.desktop.feature_use` | area (panes, command palette, model/session pickers, voice, the Agents view, skins, projects, appearance mode `appearance_mode_auto`/`appearance_mode_light`/`appearance_mode_dark`, background art `appearance_art_default`/`appearance_art_custom`/`appearance_art_none`, interface mode `interface_mode_simple`/`interface_mode_advanced`, Chats sidebar messaging adoption `sidebar_messaging_eligible`/`sidebar_messaging_hidden`/`sidebar_messaging_tooltip_shown`, each settings page, full pages, `other`) | Which Desktop areas and appearance states are used at all, counted at most once per area per UTC day per agent (latched in the agent's local database, so a second window or a backend restart never re-counts). State areas are sampled while the app is in use: the color mode in either shell; interface mode in either shell; background art only in the Portal shell with its own skin (a custom skin replaces the artwork, so it reports no art state). Messaging sidebar states are recorded only when messaging is enabled or messaging history exists. |
 | `hermes.desktop.action_use` | action (the app's built-in command/keybinding ids plus a few named buttons; plugin commands and numbered slot shortcuts are `other`, collapsed in the app before anything is kept), via (`click`/`shortcut`/`palette`/`menu`/`state`), count bucket | Which buttons and commands people press, and how: aggregated in the app per agent and reported once per finished day (no per-press rows). The row lands in the period of the day it describes, not the day it was sent; each day is recorded once per agent however many windows or backend restarts report it, and a day older than 8 days is dropped. |
 | `hermes.desktop.mode_use` | mode (`sessions`/`bots`), active-minutes bucket, messages-sent bucket, agent-count bucket | How Desktop time splits between the Agents view and regular Sessions. One row per mode used that day, in that day's period (same once-per-agent-per-day latch as `action_use`); active time sums gaps between interactions of up to 5 minutes. |
 | `hermes.desktop.friction` | kind (`notice_dismissed`, `error_toast`, `renderer_crash`, `backend_disconnect`, `slow_frame`), detail (notice id, error category, crash reason, drop reason, frame-duration bucket) | What gets in the way. Error toasts carry only their code-defined category; renderer crashes are recorded by the app shell only when the crashed window's own agent collects, and reported by a window of that agent after it comes back; slow frames are long frames while the window is visible, capped per day. |
@@ -659,6 +659,109 @@ app runs again; use event period rather than upload date and allow for lag.
 Consent withdrawal stops observation and must not count as sidebar rejection.
 No agent names, machine addresses, session content, or new identity fields are added.
 
+##### Chats sidebar messaging source & filter adoption (HADESK-611)
+
+Measures adoption of the Chats sidebar messaging platform icons, tooltips, and
+**Source → Hide messaging chats** filter across consenting Desktop and Webapp
+installs.
+
+- **Identity unit (label explicitly — anonymous installations, not people):**
+  Every metric here keys on the existing consenting agent `install_id`, NOT an
+  account or person identifier. One person running multiple agents can count
+  multiple times, and Desktop + Webapp sharing the same backend agent share that
+  agent's `install_id`. Report these counts explicitly as **anonymous consenting
+  installations (agents)** and report them separately from any account-backed
+  person count on other surfaces rather than calling them people.
+- **Eligible denominator (`sidebar_messaging_eligible`):** distinct consenting
+  `install_id`s that viewed the Chats sidebar while messaging was enabled or
+  messaging chat history existed (including after disconnecting a platform).
+  Ineligible installations (no messaging enabled and no messaging history) emit
+  nothing and are excluded from the denominator.
+- **Hidden-filter active adoption (`sidebar_messaging_hidden`):** distinct
+  eligible `install_id`s that viewed the Chats sidebar with **Hide messaging
+  chats** effectively active, including a previously saved choice loaded from
+  preferences. Repeated views in a UTC day count once per `install_id`.
+- **Platform tooltip reach (`sidebar_messaging_tooltip_shown`):** distinct
+  eligible `install_id`s where a messaging platform tooltip actually opened on
+  hover or keyboard focus (latched once per UTC day per `install_id`; pointer
+  motion never emits duplicate events).
+- **Explicit filter changes (`ia.messaging_filter.hidden`,
+  `ia.messaging_filter.shown`, `ia.messaging_filter.tooltip_shown`):**
+  recorded in `hermes.desktop.action_use` only on actual user transitions
+  (checkbox toggle, or **Reset to defaults** when it changes `true → false`;
+  never on hydration or rerender). Zero PII: no message content, chat titles,
+  chat/channel IDs, or messaging-account identifiers ever leave the client.
+- **Report rules:** restrict to releases supporting these ids; group by event
+  period UTC week (not upload date) and allow for finished-day action report
+  lag. Consent withdrawal stops observation and is never counted as toggling
+  the filter off.
+
+Weekly report query over exported `hermes.shared_metrics.v4` rows (table
+`shared_metrics_rows` with columns `install_id`, `period_start`, `name`,
+`dimensions`, `hermes_version`):
+
+```sql
+WITH weekly_feature AS (
+  SELECT
+    DATE_TRUNC('week', CAST(period_start AS TIMESTAMP)) AS utc_week,
+    install_id,
+    dimensions ->> 'area' AS area
+  FROM shared_metrics_rows
+  WHERE name = 'hermes.desktop.feature_use'
+    AND (dimensions ->> 'area') IN (
+      'sidebar_messaging_eligible',
+      'sidebar_messaging_hidden',
+      'sidebar_messaging_tooltip_shown'
+    )
+),
+weekly_actions AS (
+  SELECT
+    DATE_TRUNC('week', CAST(period_start AS TIMESTAMP)) AS utc_week,
+    install_id,
+    dimensions ->> 'action' AS action
+  FROM shared_metrics_rows
+  WHERE name = 'hermes.desktop.action_use'
+    AND (dimensions ->> 'action') IN (
+      'ia.messaging_filter.hidden',
+      'ia.messaging_filter.shown'
+    )
+),
+eligible AS (
+  SELECT DISTINCT utc_week, install_id
+  FROM weekly_feature
+  WHERE area = 'sidebar_messaging_eligible'
+)
+SELECT
+  e.utc_week,
+  -- Anonymous consenting agent install_ids (NOT deduplicated people).
+  COUNT(DISTINCT e.install_id) AS eligible_installs,
+  COUNT(DISTINCT CASE WHEN f.area = 'sidebar_messaging_hidden' THEN e.install_id END)
+    AS hidden_state_installs,
+  ROUND(
+    100.0 * COUNT(DISTINCT CASE WHEN f.area = 'sidebar_messaging_hidden' THEN e.install_id END)
+      / NULLIF(COUNT(DISTINCT e.install_id), 0),
+    2
+  ) AS hidden_state_pct_of_eligible_installs,
+  COUNT(DISTINCT CASE WHEN f.area = 'sidebar_messaging_tooltip_shown' THEN e.install_id END)
+    AS tooltip_reach_installs,
+  ROUND(
+    100.0 * COUNT(DISTINCT CASE WHEN f.area = 'sidebar_messaging_tooltip_shown' THEN e.install_id END)
+      / NULLIF(COUNT(DISTINCT e.install_id), 0),
+    2
+  ) AS tooltip_reach_pct_of_eligible_installs,
+  COUNT(DISTINCT CASE WHEN a.action = 'ia.messaging_filter.hidden' THEN e.install_id END)
+    AS explicit_hide_installs,
+  COUNT(DISTINCT CASE WHEN a.action = 'ia.messaging_filter.shown' THEN e.install_id END)
+    AS explicit_show_installs
+FROM eligible e
+LEFT JOIN weekly_feature f
+  ON f.utc_week = e.utc_week AND f.install_id = e.install_id
+LEFT JOIN weekly_actions a
+  ON a.utc_week = e.utc_week AND a.install_id = e.install_id
+GROUP BY e.utc_week
+ORDER BY e.utc_week DESC;
+```
+
 ##### IA redesign interaction counters
 
 With **Redesigned interface** enabled, `hermes.desktop.action_use` also accepts
@@ -691,6 +794,7 @@ Async pin outcomes are discarded after consent, scope or interface changes.
 | `ia.sign_up.*` | Sign up started from the first-time splash (`splash`), the notifications tray (`tray`), a message held until sign up or the composer's link (`chat`), the chat sidebar's Create an Account card (`sidebar`), or the screen a sign up that failed to sign the visitor in comes back to (`recovery`). Recorded only where sign up is required and only behind the consent gate. |
 | `ia.theme_pick.*` | A color-mode or background pick in "Make it yours" and Settings › Appearance, or a color-mode row in the command palette: `mode_auto` / `mode_light` / `mode_dark`; a background choice `art_default` (turn the rotating default back on), `art_custom` (pick a built-in artwork), or `art_none` (No background); or one of the eight colours `color_blue`, `color_violet`, `color_pink`, `color_red`, `color_orange`, `color_yellow`, `color_green`, `color_cyan`. Re-picking the mode already on screen emits nothing. |
 | `ia.interface_mode.*` | An explicit Simple (`simple`) or Advanced (`advanced`) switch from Settings, the layout picker, the command palette or the shortcut/keybinding. Only an actual mode change is counted; boot hydration and an agent-applied layout are not user picks. |
+| `ia.messaging_filter.*` | Chats sidebar messaging-source filter and platform-icon tooltip (HADESK-611): explicit `hidden` / `shown` transitions from the **Source → Hide messaging chats** checkbox or **Reset to defaults** (only when the value actually changes; never on hydration or rerender), and `tooltip_shown` when a platform-icon tooltip actually opens on hover or keyboard focus (never on pointer move). |
 | `ia.check_in.*` | The check-in on a newcomer's new chat after two chats in which a task finished ("How's Hermes going so far?"): the answer `going_well` or `could_be_better`, `dismissed`, `reopened` from the notifications tray, or the suggestion taken (`try_video`, `try_weekly`, `open_tour`). Closed codes only; no free text is asked for or sent. |
 | `ia.developer_view.*` | The developer-view offer in a chat whose answer held a long code block: `offered`, `previewed` (its preview row hovered or focused), `accepted` (turned on), or `declined` (Not now). |
 | `ia.alias_search.*` | A command-palette query that is exactly one of the classic words (`sessions`, `profiles`, `artifacts`, `cron` including "cron jobs", `gateways`), once per palette opening. The code names the word's family; the query itself is never recorded. |

@@ -119,10 +119,7 @@ export const bandEndsAtWindow = (nativeOverlayWidth: number): boolean => nativeO
  *  its footprint in rem (a measured native overlay keeps CSS px). */
 export function titlebarToolsRightCss(
   nativeOverlayWidth: number,
-  {
-    darwinMajor = 0,
-    isFullscreen = false
-  }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {},
+  { darwinMajor = 0, isFullscreen = false }: Pick<TitlebarChromeContext, 'darwinMajor' | 'isFullscreen'> = {},
   customWindowControls = false
 ): string {
   if (customWindowControls && !isFullscreen) {

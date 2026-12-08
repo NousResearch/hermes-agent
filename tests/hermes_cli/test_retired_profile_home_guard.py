@@ -24,7 +24,7 @@ import pytest
 from hermes_cli import profiles, profiles_initialization
 from hermes_cli.backup import run_import
 from hermes_constants import (
-    TOMBSTONE_INCOMPLETE, mark_named_profile_deleted, named_profile_is_deleted, profile_tombstone_path,
+    TOMBSTONE_DELETED, TOMBSTONE_INCOMPLETE, mark_named_profile_deleted, named_profile_is_deleted, profile_tombstone_path,
     restoring_profile_homes,
 )
 
@@ -388,19 +388,40 @@ def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, mon
     assert named_profile_is_deleted(home.with_name("gone"))
 
 
+def _damaged_record_backup(tmp_path, name):
+    archive = _backup(tmp_path, {"config.yaml": "model: {}\n", f"profiles/.deleted/{name}": "deleted\n"})
+    with zipfile.ZipFile(archive) as zf:
+        info = zf.getinfo(f"profiles/.deleted/{name}")
+    raw = bytearray(archive.read_bytes())
+    raw[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF  # stored: Bad CRC-32
+    archive.write_bytes(bytes(raw))
+    return archive
+
+
 def test_a_damaged_record_of_a_profile_live_here_does_not_block_the_restore(root, tmp_path, monkeypatch):
     """The integrity pre-flight checks what the restore restores: a damaged record the restore would skip,
     for a profile live here, does not refuse the backup."""
     with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
         home = profiles.create_profile("worker", no_alias=True, no_skills=True)
-    archive = _backup(tmp_path, {"config.yaml": "model: {}\n", "profiles/.deleted/worker": "deleted\n"})
-    with zipfile.ZipFile(archive) as zf:
-        info = zf.getinfo("profiles/.deleted/worker")
-    raw = bytearray(archive.read_bytes())
-    raw[info.header_offset + 30 + len(info.filename) + len(info.extra)] ^= 0xFF  # stored: Bad CRC-32
-    archive.write_bytes(bytes(raw))
-    assert _import(archive, monkeypatch) != 1
+    assert _import(_damaged_record_backup(tmp_path, "worker"), monkeypatch) != 1
     assert profiles.profile_exists("worker") and not named_profile_is_deleted(home)
+
+
+def test_a_record_the_pre_flight_skipped_is_never_restored(root, tmp_path, monkeypatch):
+    """A delete lands between the pre-flight and the restore: the restore still skips the record the
+    pre-flight did not check, instead of reaching it after other writes."""
+    import hermes_cli.backup as backup_impl
+    with patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+    real = backup_impl._import_members
+
+    def delete_first(*args, **kwargs):
+        mark_named_profile_deleted(home)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(backup_impl, "_import_members", delete_first)
+    assert _import(_damaged_record_backup(tmp_path, "worker"), monkeypatch) != 1
+    assert profile_tombstone_path(home).read_bytes() == TOMBSTONE_DELETED  # this host's record, not the damaged one
 
 
 def test_a_keep_host_restore_leaves_the_records_of_this_host(root, tmp_path, monkeypatch, capsys):

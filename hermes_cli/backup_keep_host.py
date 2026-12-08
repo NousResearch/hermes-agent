@@ -409,9 +409,9 @@ class KeepHostImport:
 
     def around(self, restore: Callable[..., tuple]) -> Callable[..., tuple]:
         """``restore`` with this policy: the undo point first, the replace after the last write."""
-        def run(*args):
+        def run(*args, **kwargs):
             self.begin()
-            result = restore(*args, self)
+            result = restore(*args, self, **kwargs)
             self.errors = result[2]
             self.errors.extend(self.finish(self.errors))
             return result

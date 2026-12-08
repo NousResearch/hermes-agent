@@ -2230,8 +2230,8 @@ def rename_profile(old_name: str, new_name: str) -> Path:
     # it serves a multiplexed secondary that has no gateway.pid; a writer outside ``mkdir_under_hermes_home``
     # can re-create the moved-away home, which the reconcile could re-adopt as a ghost (#109267). 1c. Release
     # this process's MCP stderr handle into the old home: Windows refuses to rename a dir holding an open file.
-    # 2. Everything before the move is undone on any exit (Ctrl-C in the service stop or owner wait, EXDEV, a
-    # racing writer); after it, the old name is never re-served.
+    # 2. A move that doesn't land (Ctrl-C in the service stop or owner wait, EXDEV, a racing writer) gives the
+    # name back unless a delete or rename took the home; after it lands, the old name is never re-served.
     from hermes_constants import hermes_home_key
     from hermes_cli.profiles_initialization import publish_staging
     from tools.mcp.runtime import shutdown_mcp_servers

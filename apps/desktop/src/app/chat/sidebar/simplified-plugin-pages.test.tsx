@@ -102,40 +102,7 @@ it('keeps plugin pages reachable and respects visibility, preferences, and unloa
   }
 })
 
-it('opens the contributing plugin settings from its page icon without navigating to the page', () => {
-  const dispose = registry.registerMany([
-    { area: SIDEBAR_NAV_AREA, id: 'custom:gantt', source: 'plugin:custom', data: { label: 'Gantt', path: '/gantt' } },
-    {
-      area: 'settings.plugins',
-      id: 'custom:preferences',
-      source: 'plugin:custom',
-      title: 'Preferences',
-      render: () => null
-    }
-  ])
-
-  try {
-    const onNavigate = vi.fn()
-    render(
-      <MemoryRouter>
-        <RootTooltipProvider>
-          <SimplifiedGlobalNav onNavigate={onNavigate} />
-        </RootTooltipProvider>
-      </MemoryRouter>
-    )
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Gantt' }))
-    expect(onNavigate).not.toHaveBeenCalled()
-    fireEvent.click(screen.getByRole('menuitem', { name: en.skills.plugins.settingsToggle('Gantt') }))
-    expect(onNavigate).toHaveBeenCalledWith(
-      expect.objectContaining({ route: '/settings?tab=plugins&plugin=custom&profile=default' })
-    )
-  } finally {
-    cleanup()
-    dispose()
-  }
-})
-
-it('does not offer a broken settings shortcut for a plugin without a settings page', () => {
+it('right-clicking a rail destination opens no menu', () => {
   const dispose = registry.register({
     area: SIDEBAR_NAV_AREA,
     id: 'plain:page',
@@ -151,9 +118,13 @@ it('does not offer a broken settings shortcut for a plugin without a settings pa
         </RootTooltipProvider>
       </MemoryRouter>
     )
-    fireEvent.contextMenu(screen.getByRole('button', { name: 'Plain' }))
-    expect(screen.queryByRole('menuitem', { name: en.skills.plugins.settingsToggle('Plain') })).toBeNull()
-    expect(screen.getByRole('menuitem', { name: en.sidebar.row.openInSplit })).toBeTruthy()
+
+    for (const name of ['Plain', en.simplifiedAgents.library]) {
+      fireEvent.contextMenu(screen.getByRole('button', { name }))
+    }
+
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(screen.queryByRole('menuitem', { name: en.sidebar.row.openInSplit })).toBeNull()
   } finally {
     cleanup()
     dispose()

@@ -417,6 +417,29 @@ def test_x_search_gateway_rejects_plain_http_except_loopback(monkeypatch):
     assert "HTTPS" in result["error"]
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        pytest.param("https://user:secret@gateway.example/v1", id="userinfo"),
+        pytest.param("https://gateway.example/v1?token=x", id="query"),
+        pytest.param("https://gateway.example/v1#frag", id="fragment"),
+    ],
+)
+def test_x_search_gateway_rejects_userinfo_query_and_fragment(monkeypatch, base_url):
+    """The bearer only goes to a plain origin + path; ``/responses`` is appended to it."""
+    from plugins.web.xai.x_search import x_search_tool
+
+    monkeypatch.setenv("X_SEARCH_GATEWAY_KEY", "gateway-secret")
+    monkeypatch.setattr(
+        "plugins.web.xai.x_search._load_x_search_config",
+        lambda: {"gateway": {"base_url": base_url, "key_env": "X_SEARCH_GATEWAY_KEY", "model": "m"}},
+    )
+    monkeypatch.setattr("requests.post", lambda *a, **k: pytest.fail("no request may be sent"))
+    result = json.loads(x_search_tool(query="latest posts"))
+    assert "error" in result
+    assert "secret" not in json.dumps(result)
+
+
 def test_x_search_gateway_allows_plain_http_on_loopback(monkeypatch):
     from plugins.web.xai.x_search import x_search_tool
 

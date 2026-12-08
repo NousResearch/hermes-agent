@@ -60,6 +60,11 @@ def _x_search_gateway_config() -> dict[str, str] | None:
     parsed = urlparse(base_url)
     if parsed.scheme not in {"https", "http"} or not parsed.netloc:
         raise ValueError("x_search.gateway.base_url must be an absolute HTTPS URL")
+    if parsed.username is not None or parsed.password is not None or parsed.query or parsed.fragment:
+        raise ValueError(
+            "x_search.gateway.base_url must not carry credentials, a query or a fragment; "
+            "put the key in key_env"
+        )
     host = (parsed.hostname or "").strip("[]").lower()
     loopback = host == "localhost"
     if not loopback:

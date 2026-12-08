@@ -899,7 +899,7 @@ class GatewayTurnPrepareMixin:
         # Stage the notes (one-shot; consumed in run_sync) AFTER the early-out so an aborted turn
         # cannot leak them into the next turn.
         if turn_sidecar_notes and session_key:
-            self._set_pending_turn_sidecar_notes(session_key, turn_sidecar_notes)
+            self._append_pending_turn_sidecar_notes(session_key, turn_sidecar_notes)
 
         # Bind this run generation to the adapter so deferred post-delivery callbacks are released
         # by the run that registered them. The turn's own event carries it too: a busy follow-up's

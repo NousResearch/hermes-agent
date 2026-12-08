@@ -364,7 +364,7 @@ class TestVoiceAckFollowsTheAnsweringBot:
 class TestSidecarNoteStaging:
     def test_set_then_consume_once(self):
         runner = _make_runner()
-        runner._set_pending_turn_sidecar_notes("sk", ["[System note: reset]"])
+        runner._append_pending_turn_sidecar_notes("sk", ["[System note: reset]"])
         assert runner._consume_pending_turn_sidecar_notes("sk") == ["[System note: reset]"]
         assert runner._consume_pending_turn_sidecar_notes("sk") == []
 

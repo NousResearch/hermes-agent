@@ -356,26 +356,3 @@ def test_assigned_card_with_unresolvable_profile_is_auth_not_ambient(tmp_path, m
     assert receipt["classification"] == "auth"
     assert "'ghost'" in receipt["detail"] and "cannot be resolved" in receipt["detail"]
 
-
-# --- #140025: a skipped/neutral run passes only when its own check suite passed ---
-
-def test_classify_leaves_skipped_and_neutral_to_the_suite_check():
-    """`_classify` cannot tell a job skipped by design from a job skipped because a job
-    it `needs` failed — both report `skipped`. It hands both to collect_acceptance as
-    retryable `infra`, and only a suite-conclusion check upgrades them to success (pinned
-    in test_kanban_pr_acceptance_skipped.py at the collect_acceptance level)."""
-    from hermes_cli.kanban_pr_acceptance import _classify
-    sha = "a" * 40
-    run = {"id": 42, "head_sha": sha, "status": "completed", "conclusion": "success"}
-    assert _classify(run, sha, "success", True) == "success"
-    for conclusion in ("skipped", "neutral", "cancelled", "timed_out", "action_required", "startup_failure", None):
-        run = {"id": 42, "head_sha": sha, "status": "completed", "conclusion": conclusion}
-        assert _classify(run, sha, conclusion, True) == "infra"
-    run = {"id": 42, "head_sha": sha, "status": "completed", "conclusion": "failure"}
-    assert _classify(run, sha, "failure", True) == "failure"
-    # An in-flight check is still pending no matter its eventual conclusion.
-    run = {"id": 42, "head_sha": sha, "status": "in_progress", "conclusion": None}
-    assert _classify(run, sha, None, True) == "pending"
-    # A legacy commit status only ever reports error/failure/pending/success states.
-    status = {"id": 7, "sha": sha, "state": "pending"}
-    assert _classify(status, sha, "pending", False) == "pending"

@@ -512,16 +512,40 @@ class EmailAdapter(BasePlatformAdapter):
         self._thread_context: dict[str, dict[str, str]] = {}
         logger.info("[Email] Adapter initialized for %s", self._address)
 
-    def _trim_seen_uids(self) -> None:
-        """Keep only the highest half of UIDs once over the cap (UIDs are monotonic; UNSEEN prevents re-delivery)."""
+    def _trim_seen_uids(self, protect: Optional[set] = None) -> None:
+        """Keep only the highest half of UIDs once over the cap.
+
+        Eviction is only safe once a UID is no longer UNSEEN on the server. Since
+        the seen-write moved to post-dispatch (BODY.PEEK + _mark_uids_seen), a UID
+        the server still reports UNSEEN must never be evicted on the old
+        "UNSEEN prevents re-delivery" assumption -- doing so lets the next poll
+        re-fetch and re-dispatch it (Greptile P1 on #163907). ``protect`` is the set
+        of UIDs the caller just observed as UNSEEN; those are never dropped.
+        """
         if len(self._seen_uids) <= self._seen_uids_max:
             return
+        protect = protect or set()
         try:
-            sorted_uids = sorted(self._seen_uids, key=lambda u: int(u))  # UIDs are bytes like b'1234'
-            self._seen_uids = set(sorted_uids[-(self._seen_uids_max // 2):])
-            logger.debug("[Email] Trimmed seen UIDs to %d entries", len(self._seen_uids))
+            ordered = sorted(self._seen_uids, key=lambda u: int(u))  # UIDs are bytes like b'1234'
         except (ValueError, TypeError):
-            self._seen_uids = set(list(self._seen_uids)[-self._seen_uids_max // 2:])
+            ordered = list(self._seen_uids)
+        want_evict = len(self._seen_uids) - (self._seen_uids_max // 2)
+        evict = []
+        for uid in ordered:
+            if len(evict) >= want_evict:
+                break
+            if uid in protect:
+                continue
+            evict.append(uid)
+        if evict:
+            self._seen_uids -= set(evict)
+            logger.debug("[Email] Trimmed seen UIDs to %d entries", len(self._seen_uids))
+        if len(self._seen_uids) > self._seen_uids_max:
+            logger.warning(
+                "[Email] %d UIDs are still UNSEEN on the server and cannot be safely evicted; "
+                "a failing seen-write keeps them alive without re-dispatching them.",
+                len(self._seen_uids),
+            )
 
     def _connect_imap(self) -> imaplib.IMAP4:
         """Create an IMAP connection using implicit TLS, STARTTLS, or plaintext."""
@@ -585,7 +609,9 @@ class EmailAdapter(BasePlatformAdapter):
                     status, data = imap.uid("search", None, "ALL")
                     self._seen_uids.update(data[0].split() if status == "OK" and data and data[0] else ())
                     passed = "[Email] IMAP connection test passed. %d existing messages skipped."
-                self._trim_seen_uids()
+                status_u, data_u = imap.uid("search", None, "UNSEEN")
+                unseen_now = set(data_u[0].split()) if status_u == "OK" and data_u and data_u[0] else set()
+                self._trim_seen_uids(unseen_now)
                 logger.info(passed, len(self._seen_uids))
             self._seen_uids_snapshot[self._address] = set(self._seen_uids)
             return True
@@ -701,7 +727,7 @@ class EmailAdapter(BasePlatformAdapter):
     def _mark_uid_consumed(self, imap: imaplib.IMAP4, uid: Any) -> None:
         """Remember a rejected UID and mark it seen without fetching its MIME body."""
         self._seen_uids.add(uid)
-        self._trim_seen_uids()
+        self._trim_seen_uids({uid})
         status, _ = imap.uid("store", uid, "+FLAGS.SILENT", r"(\Seen)")
         if status != "OK":
             logger.warning("[Email] Could not mark rejected UID %s seen", uid)
@@ -717,7 +743,9 @@ class EmailAdapter(BasePlatformAdapter):
         try:
             with self._inbox() as imap:
                 status, data = imap.uid("search", None, "UNSEEN")
-                for uid in (data[0].split() if status == "OK" and data and data[0] else []):
+                unseen_uids = data[0].split() if status == "OK" and data and data[0] else []
+                unseen_now = set(unseen_uids)
+                for uid in unseen_uids:
                     if uid in self._seen_uids:
                         continue
                     header_status, header_data = imap.uid("fetch", uid, _PREAUTH_FETCH)
@@ -747,7 +775,7 @@ class EmailAdapter(BasePlatformAdapter):
                     # Mark seen once a response arrived (even malformed) so garbage is skipped once, not retried forever —
                     # but NOT before the fetch: a connection failure must leave the rest of the batch eligible for the next poll.
                     self._seen_uids.add(uid)
-                    self._trim_seen_uids()
+                    self._trim_seen_uids(unseen_now)
                     fetched.append(uid)
                     if (raw_email := _imap_payload(msg_data)) is None:
                         logger.warning("[Email] Unexpected IMAP response structure for UID %s, skipping", uid)

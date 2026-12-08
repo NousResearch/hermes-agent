@@ -56,7 +56,7 @@ class _DeviceCuaSession(_CuaDriverSession):
     """``_CuaDriverSession``'s surface over the user's computer's shell (see the module docstring)."""
 
     def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str,
-                 *, windows: bool) -> None:
+                 *, windows: bool = False) -> None:
         super().__init__(bridge=_AsyncBridge())  # never started: this transport is the device's shell
         self._env_for_call = env_for_call
         self._windows = windows
@@ -188,7 +188,7 @@ class DeviceCuaBackend(CuaDriverBackend):
     """``CuaDriverBackend`` whose driver runs on the user's computer (``_DeviceCuaSession``)."""
 
     def __init__(self, env_for_call: Callable[[], Any], temp_dir: str, permission_mode: str = "standard",
-                 *, windows: bool) -> None:
+                 *, windows: bool = False) -> None:
         if permission_mode == "bounded":
             raise ValueError("computer_use on the user's computer cannot use the bounded permission mode: its "
                              "capability manifest lives on the agent's machine")

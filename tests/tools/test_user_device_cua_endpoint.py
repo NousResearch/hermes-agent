@@ -45,3 +45,34 @@ def test_capture_in_device_temp_directory():
     assert session._call_tool_via_cli("get_window_state", {}, 10)["images"]
     filename, = files
     assert env.fetch_file.call_args.args[0] == f"{temp}/{filename}"
+
+
+def _sockets(script):
+    args = shlex.split(script.replace(";", " ; "))
+    return [args[i + 1] for i, arg in enumerate(args) if arg == "--socket"]
+
+
+def test_windows_capture_and_click_share_one_pipe():
+    env = Mock()
+    session = device._DeviceCuaSession(lambda: env, "/c/Users/Test User/Temp", "standard", windows=True)
+    scripts = []
+
+    def run(script, **kwargs):
+        scripts.append(script)
+        if "get_window_state" in script:
+            return {"output": json.dumps({"windows": []})}
+        return {"returncode": 0, "output": json.dumps({"ok": True})}
+
+    env.execute.side_effect = run
+    env.fetch_file.side_effect = lambda remote, local, **kw: local.write_bytes(b"png")
+    session.start()
+    session.call_tool("get_window_state", {"pid": 1, "window_id": 2})
+    session.call_tool("click", {"pid": 1, "x": 3, "y": 4})
+    used = {s for script in scripts for s in _sockets(script)}
+    assert len(used) == 1 and next(iter(used)).startswith("//./pipe/hcua-")
+    assert any("get_window_state" in s for s in scripts) and any(" click " in s for s in scripts)
+
+
+def test_backend_defaults_to_a_unix_socket():
+    session = device.DeviceCuaBackend(Mock, "/tmp")._session
+    assert shlex.split(session._driver("status"))[-1].endswith(".sock")

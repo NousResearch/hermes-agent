@@ -163,6 +163,9 @@ export function useVoiceConversation({
   // Reply text that was playing when the barge tripped ('' for a
   // generation-phase trip: nothing audible, so nothing to echo).
   const bargeEchoTextRef = useRef('')
+  // When the current reply's playback began (null: none), so a barge can tell
+  // whether the playback layer attributed any of this reply's audio to text.
+  const replySpeechStartedAtRef = useRef<null | number>(null)
   const speechStartSequenceRef = useRef(0)
   const enabledRef = useRef(enabled)
   const mutedRef = useRef(muted)
@@ -253,6 +256,7 @@ export function useVoiceConversation({
     bargeCapturePendingRef.current = false
     bargedRef.current = false
     bargeEchoTextRef.current = ''
+    replySpeechStartedAtRef.current = null
     speechSessionRef.current = null
     responseIdRef.current = null
     spokenSourceLengthRef.current = 0
@@ -669,11 +673,15 @@ export function useVoiceConversation({
         // Snapshot what the capture can hold before playback is cut: the text
         // audible within the recorder's pre-roll, which spans a gap between
         // sentences. Queued or failed text never played, so it is not echo.
-        // The WS relay streams PCM with no per-sentence text, so a trip while
-        // its audio flows falls back to the reply as a whole.
+        // The WS relay streams PCM with no per-sentence text: when nothing of
+        // this reply was attributed, a trip while audio flows compares the
+        // reply as a whole.
         const now = Date.now()
+        const replyStartedAt = replySpeechStartedAtRef.current
+        const attributed = replyStartedAt !== null && audibleSpeechBetween(replyStartedAt, now) !== ''
         const audible = audibleSpeechBetween(now - BARGE_ECHO_WINDOW_MS, now)
-        bargeEchoTextRef.current = audible || (duringPlayback ? (pendingResponse()?.text ?? '') : '')
+        const wholeReply = duringPlayback && !attributed ? (pendingResponse()?.text ?? '') : ''
+        bargeEchoTextRef.current = audible || wholeReply
         bargeCapturePendingRef.current = true
         bargedRef.current = true
         markVoicePlaybackInterrupted()
@@ -894,6 +902,7 @@ export function useVoiceConversation({
       const sequenceBeforeStart = $voicePlayback.get().sequence
 
       responseIdRef.current = responseId
+      replySpeechStartedAtRef.current = Date.now()
       spokenSourceLengthRef.current = 0
       setStatus('speaking')
 

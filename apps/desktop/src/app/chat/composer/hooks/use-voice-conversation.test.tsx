@@ -541,9 +541,14 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
 
   // HADESK-565 review: only text whose audio started may suppress. One played
   // sentence does not make the queued remainder audible, so a user who says
-  // words from a sentence that never played is heard, in a sentence gap and
-  // while the reply is still speaking.
-  it.each([false, true])('a trip after only the first sentence played keeps words from the rest (during playback %s)', async duringPlayback => {
+  // words from a sentence that never played is heard: in a sentence gap, while
+  // the reply is still speaking, and after a synthesis stall longer than the
+  // recorder's pre-roll (nothing audible in the capture at all).
+  it.each<[boolean, number]>([
+    [false, 0],
+    [true, 0],
+    [true, 6_000]
+  ])('a trip after only the first sentence played keeps words from the rest (during playback %s, gap %i ms)', async (duringPlayback, gapMs) => {
     playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
 
     const said = 'the build failed because of a missing dependency'
@@ -551,6 +556,7 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
 
     await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
     act(() => playSentence(firstSentence))
+    vi.setSystemTime(Date.now() + gapMs)
 
     const monitor = monitorCalls.at(-1)
 

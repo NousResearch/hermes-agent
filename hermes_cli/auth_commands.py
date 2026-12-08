@@ -12,6 +12,8 @@ from types import SimpleNamespace
 from typing import Any, Callable
 import uuid
 
+import httpx
+
 from agent.credential_pool import (
     AUTH_TYPE_API_KEY, AUTH_TYPE_OAUTH, CUSTOM_POOL_PREFIX, SOURCE_MANUAL,
     SOURCE_MANUAL_DEVICE_CODE, STATUS_DEAD, STATUS_EXHAUSTED, STRATEGY_FILL_FIRST, STRATEGY_ROUND_ROBIN,
@@ -21,7 +23,7 @@ from agent.credential_pool import (
 from agent.credential_pool_admin import CredentialNotSavedError
 import hermes_cli.auth as auth_mod
 from hermes_cli.auth import PROVIDER_REGISTRY
-from hermes_cli.auth_error_copy import DeviceCodeExpired
+from hermes_cli.auth_error_copy import SignInCopyError, sign_in_failure_lines
 from hermes_cli.auth_plugin_providers import (
     canonical_registry_rows, dispatch_plugin_auth, is_refreshable_oauth_provider, plugin_missing_auth_handler_error)
 from hermes_constants import OPENROUTER_BASE_URL
@@ -429,12 +431,19 @@ def _add_nous_oauth_credential(args, provider: str) -> PooledCredential:
             # Expired refresh_token, portal down, etc. — fall through to device-code.
             print("Could not refresh shared credentials — falling back to device-code login.")
 
-    creds = auth_mod._nous_device_code_login(
-        portal_base_url=getattr(args, "portal_url", None),
-        inference_base_url=getattr(args, "inference_url", None),
-        client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
-        open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
-        insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
+    try:
+        creds = auth_mod._nous_device_code_login(
+            portal_base_url=getattr(args, "portal_url", None),
+            inference_base_url=getattr(args, "inference_url", None),
+            client_id=getattr(args, "client_id", None), scope=getattr(args, "scope", None),
+            open_browser=not getattr(args, "no_browser", False), timeout_seconds=timeout,
+            insecure=bool(getattr(args, "insecure", False)), ca_bundle=getattr(args, "ca_bundle", None))
+    except auth_mod.AuthError:
+        raise  # auth_add_command words these
+    except (SignInCopyError, OSError, httpx.HTTPError) as exc:
+        # The device flow also ends in a code that ran out (DeviceCodeExpired, an OSError), one the
+        # portal refused (SignInCopyError) or an unreachable portal: the copy `hermes model` prints.
+        raise SystemExit("\n".join(sign_in_failure_lines(exc, retry_command="hermes auth add nous"))) from exc
     return _persist(creds, "Saved")
 
 
@@ -499,7 +508,7 @@ def auth_add_command(args) -> None:
     wanted_priority = getattr(args, "priority", None)
     try:
         entry = _add_credential(args, provider, pool, requested_type)
-    except (auth_mod.AuthError, DeviceCodeExpired) as exc:
+    except auth_mod.AuthError as exc:
         # A denied / mismatched / timed-out OAuth login is a user-facing outcome, not a crash.
         raise SystemExit(f"Login failed: {auth_mod.format_auth_error(exc)}") from exc
     except CredentialNotSavedError as exc:

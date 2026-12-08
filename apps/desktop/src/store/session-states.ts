@@ -1099,8 +1099,17 @@ export function reconcileBusyStatesOnReconnect(scope?: ReconcileBusyReconnectSco
       sessionTileDelegate()?.retireBusyClaim?.(runtimeId)
       const published = $sessionStates.get()[runtimeId]
 
-      if (published && (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)) {
-        publishSessionState(runtimeId, { ...published, awaitingResponse: false, busy: false, turnLive: false, turnStartedAt: null })
+      if (
+        published &&
+        (published.busy || published.awaitingResponse || published.turnLive || published.turnStartedAt != null)
+      ) {
+        publishSessionState(runtimeId, {
+          ...published,
+          awaitingResponse: false,
+          busy: false,
+          turnLive: false,
+          turnStartedAt: null
+        })
       }
     }
   } finally {

@@ -188,7 +188,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: false,
-      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeChrome: { end: 144, start: 0, top: 34 }
     } as HermesConnection)
 
     expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)
@@ -198,7 +198,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: true,
-      nativeChrome: { end: 0, start: 0, top: 0 },
+      nativeChrome: { end: 0, start: 0, top: 0 }
     } as HermesConnection)
 
     expect(reserve()).toBe('0px')
@@ -208,7 +208,7 @@ describe('titlebarBandHeight', () => {
     $connection.set({
       customWindowControls: true,
       isFullscreen: false,
-      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeChrome: { end: 144, start: 0, top: 34 }
     } as HermesConnection)
 
     expect(reserve()).toBe(WINDOW_CONTROLS_RESERVE_CSS)

@@ -14,6 +14,14 @@ None of that was machine-checkable, which is why it shipped. These pins are the
 check. If one fails you have two honest options: name the provider on that surface
 the way the neighbouring row does, or prove the surface no longer reaches a user and
 remove it from the list here in the same commit.
+
+Two kinds of pin back the docs. ``DOC_SURFACES`` / ``SOURCE_SURFACES`` require the
+strings a reader must find on each surface; ``test_no_bare_plus_label_in_shipped_source``
+forbids the Plus-only spelling. The sweep alone is not enough: reverting a label to
+"Qwen CLI login" introduces no bare "Qwen Plus", so it passes — which is why every
+surface that renders the name is also pinned by the string it must carry, and the
+live values (registry, catalog descriptor, plugin profile, dashboard OAuth card,
+``_PROVIDER_LABELS``) are read back from the objects that render them.
 """
 from __future__ import annotations
 
@@ -53,6 +61,36 @@ DOC_SURFACES: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     f"{ZH}/reference/environment-variables.md": (("HERMES_QWEN_SUBSCRIPTION_BASE_URL",), ()),
     f"{ZH}/developer-guide/model-provider-plugin.md": (
         ("plugins/model-providers/qwen-subscription/",), ()),
+    f"{ZH}/developer-guide/provider-runtime.md": ((f"- {LABEL}（`qwen-subscription`）",), ()),
+    f"{ZH}/user-guide/configuration.md": (("`qwen-subscription`",), ()),
+    "website/docs/user-guide/configuration.md": (("`qwen-subscription`",), ()),
+}
+
+# rel path -> strings that must appear. These are the shipped-source copies of the name a user
+# actually reads: a registry label, a card title, an error sentence, a hint line, an env-var
+# row. The bare-Plus sweep below cannot see a rename that drops the pair without introducing
+# "Qwen Plus" (reverting a label to "Qwen CLI login" passes it), so each surface is pinned by
+# the string it must carry. Every entry was verified present at the commit that added it.
+SOURCE_SURFACES: dict[str, tuple[str, ...]] = {
+    "hermes_cli/auth.py": (
+        f'"qwen-subscription", "{LABEL} (Qwen CLI login)"',
+        'base_url_env_var="HERMES_QWEN_SUBSCRIPTION_BASE_URL"'),
+    "hermes_cli/web_server_oauth.py": (f'"{LABEL} (Qwen CLI login)"',),
+    "hermes_cli/doctor.py": (f'"{LABEL} (Qwen CLI login)"',),
+    "hermes_cli/model_setup_flows.py": (LABEL,),
+    "hermes_cli/runtime_provider.py": (f"{LABEL} subscription credentials failed",),
+    "hermes_cli/auth_qwen_subscription.py": (f"{LABEL} subscription credentials not found.",),
+    "hermes_cli/auth_qwen.py": (LABEL,),
+    "hermes_cli/config_defaults.py": ('"HERMES_QWEN_SUBSCRIPTION_BASE_URL"',),
+    "hermes_cli/subcommands/logout.py": ('metavar="PROVIDER"',),
+    "agent/credential_sources.py": (f"Note: {LABEL} subscription credentials still live",),
+    "agent/turn_failure_copy.py": (LABEL, "hermes auth add qwen-subscription"),
+    "plugins/model-providers/qwen-subscription/__init__.py": (
+        f'display_name="{LABEL} (Qwen CLI login)"',),
+    "plugins/model-providers/qwen-subscription/plugin.yaml": (f"description: {LABEL} subscription",),
+    ".env.example": ("HERMES_QWEN_SUBSCRIPTION_BASE_URL", LABEL),
+    "cli.py": ('"qwen-subscription"',),
+    "apps/desktop/src/app/settings/constants.ts": ("HERMES_QWEN_SUBSCRIPTION_", f"name: '{LABEL}'"),
 }
 
 
@@ -125,3 +163,60 @@ def test_no_bare_plus_label_in_shipped_source(rel: str) -> None:
     hits = [(src[:m.start()].count("\n") + 1, src.splitlines()[src[:m.start()].count("\n")].strip()[:90])
             for m in re.finditer(r"Qwen Plus(?!(?: ?/ ?)?Pro)(?! or Pro)(?! 或)", src)]
     assert not hits, f"{rel} has Plus-only copy: {hits}"
+
+
+@pytest.mark.parametrize("rel", sorted(SOURCE_SURFACES))
+def test_provider_is_named_on_every_source_surface(rel: str) -> None:
+    """The sweep above only forbids `Qwen Plus`; this requires the pair where a user reads it.
+
+    Without it a label can be renamed back to "Qwen CLI login" — or a hint, an error sentence
+    or an env-var row can lose the tier entirely — and every CI gate still passes.
+    """
+    path = REPO / rel
+    assert path.exists(), f"source surface moved: {rel}"
+    src = path.read_text(encoding="utf-8")
+    for needle in SOURCE_SURFACES[rel]:
+        assert needle in src, f"{rel} no longer carries {needle!r}"
+
+
+def test_registry_catalog_and_plugin_rows_name_both_tiers() -> None:
+    """The live label every surface renders, read from the objects that render it."""
+    from hermes_cli import auth, models, provider_catalog, web_server_oauth
+    from providers import get_provider_profile
+
+    expected = f"{LABEL} (Qwen CLI login)"
+    assert auth.get_auth_provider_display_name("qwen-subscription") == expected
+    assert models._PROVIDER_LABELS["qwen-subscription"] == expected
+    profile = get_provider_profile("qwen-subscription")
+    assert profile is not None and profile.display_name == expected
+    cards = {card["id"]: card for card in web_server_oauth._OAUTH_PROVIDER_CATALOG}
+    assert cards["qwen-subscription"]["name"] == expected, cards.get("qwen-subscription")
+    row = provider_catalog.provider_catalog_by_slug().get("qwen-subscription")
+    assert row is not None and row.label == expected
+    # The endpoint override the runtime honors (providers.py's overlay) must be reachable from
+    # the dashboard's Keys/Env page too, or the setting exists with no UI to set it.
+    assert row.base_url_env_var == "HERMES_QWEN_SUBSCRIPTION_BASE_URL"
+
+
+def test_dashboard_env_page_lists_the_subscription_base_url() -> None:
+    from hermes_cli.config_defaults import OPTIONAL_ENV_VARS
+
+    assert "HERMES_QWEN_SUBSCRIPTION_BASE_URL" in OPTIONAL_ENV_VARS
+
+
+def test_logout_accepts_the_provider_and_rejects_an_unknown_one() -> None:
+    """`hermes logout --provider qwen-subscription` used to die in argparse: the parser carried a
+    three-name `choices` allow-list while the command validates against the whole registry."""
+    import argparse
+
+    from hermes_cli.auth import is_known_auth_provider
+    from hermes_cli.subcommands.logout import build_logout_parser
+
+    parser = argparse.ArgumentParser()
+    build_logout_parser(parser.add_subparsers(dest="cmd"), cmd_logout=lambda args: None)
+    assert parser.parse_args(["logout", "--provider", "qwen-subscription"]).provider == "qwen-subscription"
+    # No --provider: the parser yields None and logout_command falls back to the active provider.
+    assert parser.parse_args(["logout"]).provider is None
+    # Validation is the command's, against the registry — not a hardcoded allow-list in argparse.
+    assert is_known_auth_provider("qwen-subscription")
+    assert not is_known_auth_provider("qwen-pluspro-not-a-provider")

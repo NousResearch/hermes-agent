@@ -2245,7 +2245,7 @@ def rename_profile(old_name: str, new_name: str) -> Path:
             _stop_gateway_process(old_dir)
         _stop_bot_desktop(old_dir)
         live_mux, old_identity = _live_default_multiplexer(), old_dir.lstat()
-        mark_named_profile_deleted(old_dir, incomplete=True)  # a bound writer can't rebuild it; create can't replace it
+        mark_named_profile_deleted(old_dir, incomplete=True)  # a bound writer can't rebuild it; create never replaces one
         if live_mux:
             _notify_multiplexer(old_canon)
         shutdown_mcp_servers(scope=hermes_home_key(old_dir))
@@ -2259,9 +2259,7 @@ def rename_profile(old_name: str, new_name: str) -> Path:
             with contextlib.suppress(OSError):  # no new_dir: the move never landed
                 moved = os.path.samestat(new_dir.lstat(), old_identity)
         if moved:
-            clear_named_profile_deleted(new_dir)
-            if not unfinished_delete and not os.path.lexists(old_dir):  # settle only while no new home took the name
-                record_delete_finished(old_dir)
+            clear_named_profile_deleted(new_dir)  # the old name's record stays incomplete: nothing after the move races it
         elif not unfinished_delete and old_dir.is_dir():  # an unfinished delete, or a home a racing delete took
             clear_named_profile_deleted(old_dir)
             if live_mux:

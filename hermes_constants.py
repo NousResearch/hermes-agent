@@ -514,7 +514,8 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     covered: a ``dir_fd``-relative mkdir, a path with a ``..`` component, a path through a symlink to
     ``profiles/`` under another name, a process that never imports this module, and a delete that lands
     between this check and the mkdir. A home one of those makes keeps its record: list and serve skip
-    it, and create replaces it (or names it as an unfinished delete when it holds identity files).
+    it, and create replaces it after a delete when it holds no identity files, else (and always after a
+    rename) names it as an unfinished delete.
 
     Installed at import, the one side effect besides tool registration that AGENTS.md allows: it guards
     every process that imports this module, where an explicit install per entry point would leave each

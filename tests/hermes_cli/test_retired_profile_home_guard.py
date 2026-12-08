@@ -291,11 +291,11 @@ def test_a_rename_that_loses_its_source_to_a_racing_delete_keeps_the_record(root
 
 
 def test_a_create_racing_the_rename_before_its_move_never_replaces_the_home(root, monkeypatch):
-    """Until the move lands, the old name's record reads as an unfinished delete: a ``profile create``
-    of the old name in that window (or after a kill there) is refused and the unmoved files stay; once
-    the move lands the record reads as settled."""
+    """The old name's record reads as an unfinished delete: a ``profile create`` of the old name before
+    the move lands (or after a kill there) is refused and the unmoved files stay. The rename writes
+    nothing to that record after the move, so no create or delete racing it there is overwritten."""
     from hermes_cli import profiles_initialization
-    from hermes_constants import TOMBSTONE_DELETED, profile_tombstone_path
+    from hermes_constants import TOMBSTONE_INCOMPLETE, profile_tombstone_path
     real = profiles_initialization.publish_staging
     refused = []
 
@@ -316,12 +316,12 @@ def test_a_create_racing_the_rename_before_its_move_never_replaces_the_home(root
         monkeypatch.setattr(profiles_initialization, "publish_staging", create_then_move)
         new = profiles.rename_profile("worker", "worker-renamed")
     assert refused == ["keep\n"] and (new / "memories" / "MEMORY.md").is_file()
-    assert profile_tombstone_path(home).read_bytes() == TOMBSTONE_DELETED
+    assert profile_tombstone_path(home).read_bytes() == TOMBSTONE_INCOMPLETE
 
 
 def test_a_create_racing_the_rename_after_its_move_keeps_the_new_profile(root, monkeypatch):
-    """A same-name create lands between the move and the rename settling the old name's record: the
-    settle never re-creates the record the create cleared, so the new profile stays live."""
+    """A same-name create lands right after the move: the rename never writes the record the create
+    cleared back, so the new profile stays live."""
     from hermes_cli import profiles_initialization
     real = profiles_initialization.publish_staging
 
@@ -339,9 +339,9 @@ def test_a_create_racing_the_rename_after_its_move_keeps_the_new_profile(root, m
 
 
 def test_a_delete_racing_the_rename_after_its_move_keeps_its_unfinished_record(root, monkeypatch):
-    """A same-name create and then a delete of it land between the move and the rename settling the old
-    name's record, and the delete stops part-way: the settle leaves that delete's unfinished record, so
-    create still names it instead of replacing what the delete left."""
+    """A same-name create and then a delete of it land right after the move, and the delete stops
+    part-way: the rename leaves that delete's unfinished record, so create still names it instead of
+    replacing what the delete left."""
     from hermes_cli import profiles_initialization
     from hermes_constants import mark_named_profile_deleted
     real = profiles_initialization.publish_staging
@@ -367,6 +367,22 @@ def test_a_delete_racing_the_rename_after_its_move_keeps_its_unfinished_record(r
         with pytest.raises(FileExistsError, match="did not finish"):
             profiles.create_profile("worker", no_alias=True, no_skills=True)
     assert (seen["home"] / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "keep\n"
+
+
+def test_a_home_rebuilt_under_a_renamed_away_name_is_never_replaced_by_create(root):
+    """A writer the guard does not cover rebuilds the renamed-away home after the move: create names it
+    as an unfinished delete instead of replacing it, and leaves its files."""
+    from hermes_constants import restoring_profile_homes
+    with patch("hermes_cli.profiles._cleanup_gateway_service"), patch("hermes_cli.profiles._stop_profile_backends"), \
+         patch("hermes_cli.profiles.check_alias_collision", return_value="skip"):
+        home = profiles.create_profile("worker", no_alias=True, no_skills=True)
+        profiles.rename_profile("worker", "worker-renamed")
+        with restoring_profile_homes():  # stands in for an uncovered writer
+            (home / "memories").mkdir(parents=True)
+        (home / "memories" / "MEMORY.md").write_text("keep\n", encoding="utf-8")
+        with pytest.raises(FileExistsError, match="did not finish"):
+            profiles.create_profile("worker", no_alias=True, no_skills=True)
+    assert (home / "memories" / "MEMORY.md").read_text(encoding="utf-8") == "keep\n"
 
 
 def test_a_restored_record_never_retires_a_profile_live_here(root, tmp_path, monkeypatch):

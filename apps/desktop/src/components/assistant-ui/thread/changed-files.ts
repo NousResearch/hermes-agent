@@ -9,6 +9,7 @@ import {
   isFileEditTool,
   parseMaybeObject
 } from '@/components/assistant-ui/tool/fallback-model'
+import { stripDiffFileHeaders } from '@/lib/diff-headers'
 import { type ToolResultMetadata, toolResultRecord } from '@/lib/tool-result-metadata'
 
 export interface ChangedFile {
@@ -30,48 +31,6 @@ interface ChangedFilePart {
   type?: unknown
 }
 
-const CHUNK_HEADER_PREFIXES = [
-  'diff --git',
-  'index ',
-  '--- ',
-  '+++ ',
-  'similarity ',
-  'rename ',
-  'new file',
-  'deleted file'
-]
-
-function isArrowHeaderLine(line: string): boolean {
-  const trimmed = line.trim()
-
-  return trimmed.includes('→') && /^\S.*→\s*\S+$/.test(trimmed) && !/^[+\-@]/.test(trimmed)
-}
-
-function stripLeadingDiffHeaders(diff: string): string {
-  const lines = diff.split('\n')
-  let start = 0
-
-  for (; start < lines.length; start += 1) {
-    const line = lines[start]
-
-    if (line.startsWith('@@')) {
-      break
-    }
-
-    if (
-      line.trim() === '' ||
-      isArrowHeaderLine(line) ||
-      CHUNK_HEADER_PREFIXES.some(prefix => line.startsWith(prefix))
-    ) {
-      continue
-    }
-
-    break
-  }
-
-  return lines.slice(start).join('\n')
-}
-
 /**
  * Join multiple unified diff chunks for the same file into one renderable diff.
  * Keeps the first chunk intact and strips leading file-header preambles from
@@ -90,7 +49,7 @@ export function combineChangedFileDiffs(diffs: readonly string[]): string {
   }
 
   const [first, ...rest] = nonEmpty
-  const bodies = rest.map(chunk => stripLeadingDiffHeaders(chunk).trimEnd()).filter(chunk => chunk.trim().length > 0)
+  const bodies = rest.map(chunk => stripDiffFileHeaders(chunk).trimEnd()).filter(chunk => chunk.trim().length > 0)
 
   return [first, ...bodies].join('\n')
 }

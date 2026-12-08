@@ -47,7 +47,7 @@ on:
         type: boolean
         default: false
       npm_lock:
-        description: detect's `npm_lock` lane (JS lockfile semantic diff, PRs only).
+        description: detect's `npm_lock` lane (JS lockfile semantic diff and introduced-vulnerability review, PRs only).
         type: boolean
         default: false
       uv_lock:
@@ -296,6 +296,24 @@ jobs:
           path: ${{ runner.temp }}/lockfile-diff.md
           retention-days: 1
           overwrite: true
+
+      # ── Pull requests, npm_lock lane: block introduced JS vulnerabilities ─────────────────
+
+      # The Dependency Review API compares the PR's dependency graph with its base, so existing
+      # advisories do not fail unrelated lockfile changes. Review runtime and development packages
+      # alike; keep license/scorecard checks out of this security-audit lane. The weekly OSV scan
+      # remains responsible for reporting the full lockfile baseline.
+      - name: Block introduced high/critical JavaScript vulnerabilities
+        if: ${{ !cancelled() && inputs.event_name == 'pull_request' && inputs.npm_lock }}
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294 # v5.0.0
+        with:
+          repo-token: ${{ github.token }}
+          fail-on-severity: high
+          fail-on-scopes: runtime, development, unknown
+          license-check: false
+          vulnerability-check: true
+          show-openssf-scorecard: false
+          comment-summary-in-pr: never
 
       # ── Pull requests, scan / deps lanes: supply-chain audit ──────────────────────────────
 

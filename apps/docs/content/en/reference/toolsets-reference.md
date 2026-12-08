@@ -131,6 +131,31 @@ In `platform_toolsets.<platform>`, a list that names no MCP server gets every en
 
 Plugins can register their own toolsets via `ctx.register_tool()` during plugin initialization. These appear alongside built-in toolsets and can be enabled/disabled the same way.
 
+### Coordinator dispatch
+
+The opt-in `coordinator_dispatch` toolset exposes only operator-configured, absolute argv routes.
+It never invokes a shell and takes a nonblocking per-profile route lock before starting a process.
+For example, a profile can expose a canonical BigFlow factory dispatcher while keeping generic
+terminal, cron, and code-execution toolsets disabled:
+
+```yaml
+platform_toolsets:
+  cli: [coordinator_dispatch]
+agent:
+  disabled_toolsets: [terminal, cronjob, code_execution]
+coordinator_dispatch:
+  routes:
+    bigflow_factory:
+      argv: ["/absolute/path/to/operator-bigflow-dispatcher", "factory"]
+      allowed_args: ["--dry-run"]
+      timeout_seconds: 120
+```
+
+The dispatcher executable owns BigFlow's canonical launcher, flock, claim, and worker behavior.
+The model may select a configured route and pass only exact `allowed_args`; it cannot supply shell
+text or change the executable. Missing, malformed, unknown, non-absolute, non-executable, or
+over-timeout routes fail closed. The tool does not invoke Hermes cron.
+
 ### Custom toolsets
 
 Define custom toolsets in `config.yaml` to create project-specific bundles:

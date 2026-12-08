@@ -1,0 +1,150 @@
+"""Contracts for the locked-down coordinator dispatch surface."""
+
+import json
+import multiprocessing
+import os
+import stat
+from pathlib import Path
+
+from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+
+def _write_route_config(home: Path, executable: Path, *, allowed_args=None) -> None:
+    route = {"argv": [str(executable)], "timeout_seconds": 10}
+    if allowed_args is not None:
+        route["allowed_args"] = allowed_args
+    (home / "config.yaml").write_text(
+        json.dumps(
+            {
+                "platform_toolsets": {"cli": ["coordinator_dispatch"]},
+                "coordinator_dispatch": {"routes": {"bigflow": route}},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+
+def _helper(path: Path, delay: str = "0") -> Path:
+    path.write_text(
+        f"#!/bin/sh\nprintf '%s\\n' started >> {path}.log\nsleep {delay}\nprintf '%s\\n' finished >> {path}.log\n",
+        encoding="utf-8",
+    )
+    path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    return path
+
+
+def test_coordinator_toolset_survives_explicit_terminal_selection_but_disabled_tools_do_not():
+    from tools.schemas import get_tool_definitions
+    from tools.toolsets import _get_platform_tools, _select_tool_names
+
+    disabled = ["terminal", "cronjob", "code_execution"]
+    config = {
+        "platform_toolsets": {"cli": ["coordinator_dispatch"]},
+        "agent": {"disabled_toolsets": disabled},
+    }
+    assert _get_platform_tools(config, "cli", include_default_mcp_servers=False) == {
+        "coordinator_dispatch"
+    }
+    # This is the same selection path a typed `hermes -p orchestrator chat -Q
+    # -t terminal` takes: the explicit request cannot restore a disabled toolset.
+    names = _select_tool_names(
+        ["coordinator_dispatch", "terminal", "cronjob", "code_execution"],
+        disabled,
+        quiet_mode=True,
+    )
+    assert "coordinator_dispatch" in names
+    assert not {"terminal", "process_manage", "cronjob_manage", "execute_code"} & names
+    definitions = get_tool_definitions(
+        enabled_toolsets=sorted(names),
+        disabled_toolsets=disabled,
+        quiet_mode=True,
+        skip_tool_search_assembly=True,
+    )
+    tool_names = {item["function"]["name"] for item in definitions}
+    assert "coordinator_dispatch" in tool_names
+    assert not {"terminal", "cronjob_manage", "execute_code"} & tool_names
+
+
+def test_dispatch_rejects_bad_routes_and_model_shell_args(tmp_path):
+    from tools.coordinator_dispatch import coordinator_dispatch
+
+    token = set_hermes_home_override(tmp_path)
+    try:
+        _write_route_config(
+            tmp_path, _helper(tmp_path / "helper"), allowed_args=["--ok"]
+        )
+        assert json.loads(coordinator_dispatch("missing"))["success"] is False
+        assert json.loads(coordinator_dispatch("../outside"))["success"] is False
+        result = json.loads(coordinator_dispatch("bigflow", ["--ok", "; touch pwned"]))
+        assert result["success"] is False
+        assert not (tmp_path / "pwned").exists()
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_dispatch_rejects_malformed_config(tmp_path):
+    from tools.coordinator_dispatch import coordinator_dispatch
+
+    token = set_hermes_home_override(tmp_path)
+    try:
+        (tmp_path / "config.yaml").write_text(
+            "coordinator_dispatch: {routes: nope}", encoding="utf-8"
+        )
+        assert json.loads(coordinator_dispatch("bigflow"))["success"] is False
+    finally:
+        reset_hermes_home_override(token)
+
+
+def _dispatch_worker(home: str, ready, result_queue) -> None:
+    token = set_hermes_home_override(home)
+    try:
+        ready.wait()
+        from tools.coordinator_dispatch import coordinator_dispatch
+
+        result_queue.put(json.loads(coordinator_dispatch("bigflow")))
+    finally:
+        reset_hermes_home_override(token)
+
+
+def test_same_route_processes_are_serialized(tmp_path):
+    helper = _helper(tmp_path / "slow-helper", "1")
+    _write_route_config(tmp_path, helper)
+    ctx = multiprocessing.get_context("fork")
+    ready, results = ctx.Barrier(2), ctx.Queue()
+    processes = [
+        ctx.Process(target=_dispatch_worker, args=(str(tmp_path), ready, results))
+        for _ in range(2)
+    ]
+    for process in processes:
+        process.start()
+    for process in processes:
+        process.join(15)
+    payloads = [results.get(timeout=2) for _ in processes]
+    assert sorted(item["success"] for item in payloads) == [False, True]
+    assert (tmp_path / "slow-helper.log").read_text(encoding="utf-8").splitlines() == [
+        "started",
+        "finished",
+    ]
+
+
+def test_dispatch_preserves_oauth_environment_and_writes_no_auth_state(
+    tmp_path, monkeypatch
+):
+    from tools.coordinator_dispatch import coordinator_dispatch
+
+    helper = tmp_path / "env-helper"
+    helper.write_text(
+        '#!/bin/sh\nprintf \'%s|%s\' "$OPENAI_API_KEY" "$HOME"\n', encoding="utf-8"
+    )
+    helper.chmod(helper.stat().st_mode | stat.S_IXUSR)
+    _write_route_config(tmp_path, helper)
+    monkeypatch.setenv("OPENAI_API_KEY", "oauth-token")
+    original_home = os.environ.get("HOME")
+    token = set_hermes_home_override(tmp_path)
+    try:
+        result = json.loads(coordinator_dispatch("bigflow"))
+        assert result["success"] is True
+        assert result["stdout"] == f"oauth-token|{original_home}"
+        assert not (tmp_path / ".env").exists()
+    finally:
+        reset_hermes_home_override(token)

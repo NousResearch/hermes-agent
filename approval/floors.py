@@ -20,6 +20,7 @@ from utils import unlink_files_older_than
 from approval.detection.deny_projection import _deny_projection_variants
 from approval.detection.patterns import (
     _FALLBACK_MATCH_SUFFIX, _MALFORMED_EXEC_DESCRIPTION, _PARSER_LIMIT_DESCRIPTION, _command_detection_variants)
+from hermes_cli.config_read_errors import FailedConfigRead
 
 logger = logging.getLogger("approval.gate")
 
@@ -33,11 +34,12 @@ def _match_user_deny_rule(command: str) -> str | None:
     yolo"). Case-insensitive, run over the same normalized/deobfuscated variants
     the dangerous-pattern detector uses so quoting tricks (``r\\m``,
     ``git st""atus``) can't sidestep a rule. Rules that may exist but could not be
-    read block every command (:func:`approval.context._approval_policy_unverifiable`)."""
-    if _ctx._approval_policy_unverifiable():
+    read block every command (:func:`approval.context._get_approval_config`)."""
+    approvals = _ctx._get_approval_config()
+    if isinstance(approvals, FailedConfigRead):
         return _POLICY_UNVERIFIED_DESCRIPTION
     try:
-        deny_patterns = _ctx._get_approval_config().get("deny") or []
+        deny_patterns = approvals.get("deny") or []
     except Exception:
         return _POLICY_UNVERIFIED_DESCRIPTION
     globs = [p.strip() for p in deny_patterns if isinstance(p, str) and p.strip()]

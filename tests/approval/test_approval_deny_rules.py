@@ -44,13 +44,15 @@ class TestMatchUserDenyRule:
         monkeypatch.setattr(approval_context, "_get_approval_config", lambda: {"mode": "manual"})
         assert mod._match_user_deny_rule("rm -rf build/") is None
 
-    def test_config_load_failure_fails_closed(self, monkeypatch):
+    def test_malformed_approvals_section_fails_closed(self, monkeypatch):
         """A deny list that could not be read is not an empty one (#165098)."""
-        def boom(*_a, **_k):
-            raise RuntimeError("config unavailable")
         monkeypatch.setattr(approval_context, "_get_approval_config", list)
         assert mod._match_user_deny_rule("ls -la") == approval_floors._POLICY_UNVERIFIED_DESCRIPTION
-        monkeypatch.setattr(approval_context, "load_config_readonly", boom)
+
+    def test_config_load_failure_fails_closed(self, monkeypatch):
+        def boom(*_a, **_k):
+            raise RuntimeError("config unavailable")
+        monkeypatch.setattr("hermes_cli.config.load_config_readonly", boom)
         assert mod._match_user_deny_rule("ls -la") == approval_floors._POLICY_UNVERIFIED_DESCRIPTION
 
     def test_quote_obfuscation_still_matches(self, deny_config):
@@ -450,6 +452,21 @@ class TestDenyRulesSurviveUnreadableConfig:
         assert (hc.load_config_readonly().get("model") or {}).get("default") != "old-model"
         for result in self._verdict("ls -la"):
             assert result["approved"] is False and result["user_deny"] is True
+
+    def test_one_config_read_decides(self, config_file, monkeypatch):
+        """The rules and the 'could they be read' verdict come from the same read: a second read that
+        fails (or sees a different file) must not turn the rules into an empty list."""
+        import hermes_cli.config as hc
+        reads = iter([{"approvals": {"deny": ["./scripts/deploy.sh*"]}}])
+
+        def load_once():
+            try:
+                return next(reads)
+            except StopIteration:
+                raise OSError("stat failed") from None
+        monkeypatch.setattr(hc, "load_config_readonly", load_once)
+        monkeypatch.setattr(approval_context, "load_config_readonly", load_once, raising=False)
+        assert mod._match_user_deny_rule("./scripts/deploy.sh production") is not None
 
     def test_last_known_good_keeps_its_rules_and_stays_usable(self, config_file):
         config_file.write_text(self.DENY, encoding="utf-8")

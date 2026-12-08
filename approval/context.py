@@ -15,7 +15,7 @@ from agent.i18n import t
 from agent.turn_lineage import launched_by_hermes_turn
 from gateway.session_context import bound_turn_origin
 from gateway.session_finite import finite_turn_required, hermes_launched_turn
-from hermes_cli.config import cfg_get, get_config_path, load_config_readonly
+from hermes_cli.config import cfg_get, get_config_path
 from hermes_cli.config_backend import get_config_backend
 from hermes_cli.config_read_errors import FailedConfigRead
 from utils import env_var_enabled, is_truthy_value
@@ -341,13 +341,20 @@ def _normalize_approval_mode(mode) -> str:
 
 def _get_approval_config() -> dict:
     """Read the approvals config block: the LIVE config-cache sub-dict
-    (load_config_readonly contract) — callers must not mutate it or any nested structure."""
+    (load_config_readonly contract) — callers must not mutate it or any nested structure.
+    A :class:`FailedConfigRead` (same contents) when this read cannot vouch for ``approvals.deny``
+    (:func:`_deny_rules_unverifiable`) or failed outright: the deny floor blocks on it, and every
+    reader gets its answer from this one read (#165098)."""
     try:
         from hermes_cli.config import load_config_readonly
-        return load_config_readonly().get("approvals", {}) or {}
+        config = load_config_readonly()
+        approvals = config.get("approvals", {}) or {}
+        if _deny_rules_unverifiable(config):
+            return FailedConfigRead(approvals, error=RuntimeError("approvals.deny rules could not be read"))
+        return approvals
     except Exception as e:
-        logger.warning("Failed to load approval config: %s", e)
-        return {}
+        logger.warning("Failed to load approval config: %s", e, exc_info=True)
+        return FailedConfigRead(error=e)
 
 
 # A ``deny`` mapping key in the usual YAML spellings (block, flow, quoted), comments included: a parse
@@ -356,23 +363,21 @@ def _get_approval_config() -> dict:
 _DENY_KEY_RE = re.compile(r"""(?<![\w-])["']?deny["']?\s*:""")
 
 
-def _approval_policy_unverifiable() -> bool:
-    """True when the operator's ``approvals.deny`` rules cannot be known: the config loader failed,
-    or it served defaults for a config.yaml it could not read or parse (no last-known-good) whose
-    text may declare rules. Those rules are documented as never bypassable, so a lost list must not
-    read as an empty one (#165098). A file that cannot declare rules stays usable; one that cannot
-    be read at all (EACCES, EIO) cannot be ruled out."""
+def _deny_rules_unverifiable(config) -> bool:
+    """True when *config* (one loader result) cannot vouch for the operator's ``approvals.deny``
+    rules: the loader served defaults for a config.yaml it could not read or parse (no
+    last-known-good) whose text may declare rules. Those rules are documented as never bypassable,
+    so a lost list must not read as an empty one. A file that cannot declare rules stays usable;
+    one that cannot be read at all (EACCES, EIO), or a non-file backend, cannot be ruled out."""
+    if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
+        return False
+    if not get_config_backend().supports_file_tooling():
+        return True  # a non-file user layer leaves no text to inspect
     try:
-        config = load_config_readonly()
-        if not (isinstance(config, FailedConfigRead) and config.fallback == "defaults"):
-            return False
-        if not get_config_backend().supports_file_tooling():
-            return True  # a non-file user layer leaves no text to inspect
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
-        return _DENY_KEY_RE.search(text) is not None
-    except Exception as e:
-        logger.warning("approvals.deny rules could not be verified: %s", e, exc_info=True)
+    except OSError:
         return True
+    return _DENY_KEY_RE.search(text) is not None
 
 
 def _get_approval_mode() -> str:

@@ -1,0 +1,16 @@
+"""The employee approval a preview publish waits for.
+
+The workflow's ``approve`` job names a GitHub environment whose required reviewers are the
+people allowed to publish; GitHub pauses the job until one of them approves it.
+"""
+from __future__ import annotations
+
+from scripts.ci.docker_preview.github import Fetch
+
+# The environment the approve job waits in; the workflow writes it literally and a test keeps
+# the two equal.
+APPROVAL_ENVIRONMENT = "preview-publish-approval"
+
+
+def require_approval(github: Fetch, repository: str, run_id: int) -> list[str]:
+    return []

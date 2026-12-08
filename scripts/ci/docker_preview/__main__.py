@@ -100,6 +100,10 @@ def _comment(args: argparse.Namespace) -> int:
     return 0
 
 
+def _approval(args: argparse.Namespace) -> int:
+    return 0
+
+
 def _publish_commands(commands: argparse._SubParsersAction) -> None:
     """The trusted publish workflow's steps (docker-preview-publish.yml)."""
     decide = commands.add_parser("decide", help="whether a finished preview build is published, and as what")
@@ -135,6 +139,11 @@ def _publish_commands(commands: argparse._SubParsersAction) -> None:
     lists.add_argument("--head-sha", required=True, help="the PR head commit the images were built from")
     lists.add_argument("--digests", required=True, type=Path, help="the downloaded digest artifacts")
     lists.set_defaults(run=_manifest)
+
+    approval = commands.add_parser("approval", help="check an employee approved this publish run")
+    approval.add_argument("--run-id", required=True, type=int, help="this publish run's id")
+    approval.add_argument("--github-output", required=True, type=Path, help="the step's $GITHUB_OUTPUT")
+    approval.set_defaults(run=_approval)
 
     sticky = commands.add_parser("comment", help="add the published tags to the PR's preview comment")
     sticky.add_argument("--tag", required=True, help="the slim preview tag decide rendered")

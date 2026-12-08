@@ -36,6 +36,22 @@ def test_build_policy_refuses_a_config_that_does_not_parse(config):
     _assert_refused(config)
 
 
+@pytest.mark.parametrize("root", ("- " + DENY.replace("\n  ", "\n    "), "just a string\n"))
+def test_build_policy_refuses_a_config_whose_root_is_not_a_mapping(config, root):
+    """It parses, but the loaders read it as ``{}``: the session would freeze no rules."""
+    config.write_text(root, encoding="utf-8")
+    _assert_refused(config)
+
+
+@pytest.mark.parametrize("root", ("[]\n", "''\n", "false\n", "{}\n"))
+def test_build_policy_accepts_an_empty_root(config, root):
+    """Every loader reads an empty root as an empty config with nothing lost: no refusal."""
+    from gateway.run import _load_gateway_config
+    from gateway.session_policy import build_policy
+    config.write_text(root, encoding="utf-8")
+    build_policy({"source": "cli", "cwd": str(config.parent)}, _load_gateway_config(config))
+
+
 @pytest.mark.platforms("posix")
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
 def test_build_policy_refuses_a_config_it_cannot_read(config):

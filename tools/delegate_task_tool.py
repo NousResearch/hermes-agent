@@ -151,6 +151,12 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "Background THIS child needs: file paths, error messages, constraints. Each child "
                             "sees only its own context — repeat shared background in every task that needs it.",
                         ),
+                        "context_mode": _p(
+                            "string",
+                            "Optional context mode. Omit or use 'blank' for the current isolated-child behavior; use 'fork' "
+                            "to copy the parent's current conversation history into the child before its goal turn.",
+                            enum=["blank", "fork"],
+                        ),
                         "output_schema": _p(
                             "object",
                             "JSON Schema this child's final answer must validate against (told to the "
@@ -278,6 +284,7 @@ registry.register(
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
         parent_agent=kw.get("parent_agent"),
+        context_mode=args.get("context_mode"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",

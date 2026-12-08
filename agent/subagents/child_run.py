@@ -1070,6 +1070,9 @@ class _ChildRun:
         from agent.subagents.progress import child_task_message
         _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
         task_text = self.goal if resume else _brief
+        fork_history = getattr(child, "_delegate_fork_history", None)
+        if isinstance(fork_history, list):
+            resume = {"conversation_history": fork_history}
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
         def _run_with_thread_capture():

@@ -6,6 +6,9 @@ from agent.background_review import build_cache_parity_fork, release_cache_parit
 from run_agent import AIAgent
 from tests.fakes.fake_llm_provider import Error, FakeLLMServer, write_hermes_home
 
+# Voice turns inherit the session's effort unless one is set: these tests set it explicitly.
+_VOICE_OFF = "auxiliary:\n  voice_chat:\n    reasoning_effort: none\n"
+
 
 @pytest.mark.parametrize("separate_voice_model", [False, True])
 def test_review_reasoning_tracks_voice_without_changing_session(tmp_path, monkeypatch, separate_voice_model):
@@ -86,7 +89,7 @@ def test_scheduled_review_keeps_effort_after_next_turn(tmp_path, monkeypatch, de
     from agent.voice_turn_route import review_reasoning
 
     with FakeLLMServer(default_text="done") as server:
-        home = write_hermes_home(tmp_path / "home", server.base_url)
+        home = write_hermes_home(tmp_path / "home", server.base_url, extra_config=_VOICE_OFF)
         monkeypatch.setenv("HERMES_HOME", str(home))
         parent = AIAgent(model="fake-model", provider="custom", base_url=server.base_url,
                          api_key="sk-test-main", quiet_mode=True, skip_context_files=True,
@@ -130,9 +133,6 @@ def test_scheduled_review_keeps_effort_after_next_turn(tmp_path, monkeypatch, de
         assert observed == [{"enabled": False}]
         assert parent.reasoning_config == {"enabled": True, "effort": "high"}
         parent.release_clients()
-
-
-_VOICE_OFF = "auxiliary:\n  voice_chat:\n    reasoning_effort: none\n"
 
 
 def _voice_parent(server, tmp_path, monkeypatch):

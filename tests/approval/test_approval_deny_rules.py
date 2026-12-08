@@ -438,6 +438,19 @@ class TestDenyRulesSurviveUnreadableConfig:
         for result in self._verdict("./scripts/deploy.sh production"):
             assert result["approved"] is False and result["user_deny"] is True
 
+    @pytest.mark.parametrize("emptied", ("{}\n", ""))
+    def test_emptied_file_replaces_the_last_known_good(self, config_file, emptied):
+        """Settings, then a file with none, then a broken file: the removed settings never come back."""
+        import hermes_cli.config as hc
+        config_file.write_text(self.DENY + "model:\n  default: old-model\n", encoding="utf-8")
+        assert mod._match_user_deny_rule("ls -la") is None
+        config_file.write_text(emptied, encoding="utf-8")
+        assert mod._match_user_deny_rule("ls -la") is None
+        config_file.write_text(self.DENY + self.TYPO, encoding="utf-8")
+        assert (hc.load_config_readonly().get("model") or {}).get("default") != "old-model"
+        for result in self._verdict("ls -la"):
+            assert result["approved"] is False and result["user_deny"] is True
+
     def test_last_known_good_keeps_its_rules_and_stays_usable(self, config_file):
         config_file.write_text(self.DENY, encoding="utf-8")
         assert mod._match_user_deny_rule("./scripts/deploy.sh x") is not None  # a good load

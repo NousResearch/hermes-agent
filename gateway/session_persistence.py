@@ -989,7 +989,10 @@ class SessionPersistenceMixin:
     def _key_write_lock(self, session_key: str) -> threading.Lock:
         """Fixed-size striped lock (32 stripes) serializing durable-before-publish candidate writes
         for *session_key* without unbounded per-key lock growth or blocking unrelated sessions."""
-        stripes = self._lazy("_entry_write_stripes", lambda: tuple(threading.Lock() for _ in range(32)))
+        stripes = getattr(self, "_entry_write_stripes", None)
+        if stripes is None:
+            with self._lock:
+                stripes = self._lazy("_entry_write_stripes", lambda: tuple(threading.Lock() for _ in range(32)))
         return stripes[hash(session_key) % len(stripes)]
 
     def _bump_key_revision_locked(self, session_key: str) -> int:
@@ -1049,6 +1052,10 @@ class SessionPersistenceMixin:
                     if current is not observed:
                         return False
                     key_rev = (getattr(self, "_key_revisions", None) or {}).get(session_key)
-                    if saved is False or key_rev != revision:
-                        continue  # concurrent write on THIS key; re-snapshot and retry
+                    if (
+                        saved is False
+                        or key_rev != revision
+                        or getattr(self, "_persisted_routing_generation", 0) > revision
+                    ):
+                        continue  # concurrent write on THIS key or newer full save; re-snapshot and retry
                     return bool(publish_locked(current, state))

@@ -878,6 +878,7 @@ class SessionStore(
         self._lock = MemoryLock('session_store', threading.Lock())  # guards _entries / _loaded only
         self._load_lock = threading.Lock()  # initial load / fallback reconcile (acquired before _lock, never inside _lock)
         self._save_lock = threading.Lock()  # whole-index persistence, never held with _lock
+        self._entry_write_stripes = tuple(threading.Lock() for _ in range(32))
         # Fast (single-entry) and full saves share one generation counter so they are totally
         # ordered; _fast_persisted_entries: key -> (revision, entry_json) since the last rewrite.
         self._routing_generation = 0

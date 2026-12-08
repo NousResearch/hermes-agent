@@ -279,7 +279,7 @@ def test_publish_external_route_fence_folds_cleanly_into_delayed_full_save(tmp_p
     saved_payloads: list[dict[str, str]] = []
     fake_p = SimpleNamespace(
         routing=SimpleNamespace(
-            save_routing_entries=lambda rows, routing_scope=None: saved_payloads.append(dict(rows)),
+            replace_routing_entries=lambda rows, routing_scope=None: (saved_payloads.append(dict(rows)), set())[1],
         )
     )
     monkeypatch.setattr(SessionStore, "_routing_persistence", property(lambda _self: fake_p))

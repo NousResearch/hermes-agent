@@ -1,7 +1,7 @@
 name: identyclaw-auth
 title: IdentyClaw Auth
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: b840cf901b117714debe1fddac8148cc87c1a5db
+sha: 519c1beec4a5dbf1731ae6bcd2c1a3eb7056ac7f
 subdir: packages/auth
 version: "0.4.9"
 description: >-

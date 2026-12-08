@@ -1,7 +1,7 @@
 name: identyclaw-presence
 title: IdentyClaw Presence
 repo: https://github.com/discernible-io/hermes-identyclaw
-sha: b840cf901b117714debe1fddac8148cc87c1a5db
+sha: 519c1beec4a5dbf1731ae6bcd2c1a3eb7056ac7f
 subdir: packages/presence
 version: "0.1.3"
 description: >-
@@ -24,7 +24,7 @@ readme: true
 platforms: []
 known_issues:
   - Requires identyclaw-auth for Passport/QR/MFSK proof codecs; presence alone is presentation / meeting join only.
-  - Worker control-plane HTTP, Recall, and agent-hola QR (pushed hola/qrUrl) are landed; verify-wall smoke still open. Reachability may need a private path (allowlist or SSH tunnel) to worker :8787.
+  - Worker control-plane HTTP, Recall, and agent-hola QR (pushed hola/qrUrl) are landed; prefer Hermes-host loopback presence (IDENTYCLAW_PRESENCE_CONTROL_URL=http://127.0.0.1:18787). LiveKit Cloud agent stays outbound-only — do not publish atelier :8787.
 optional_env:
   - IDENTYCLAW_PRESENCE_CONTROL_URL
   - IDENTYCLAW_PRESENCE_CONTROL_TOKEN

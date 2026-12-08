@@ -42,6 +42,21 @@ _UNEXPLAINED_REJECTION_FRACTION = 0.5
 _MINIMAX_ANTHROPIC_URLS = ("https://api.minimax.io/anthropic", "https://api.minimaxi.com/anthropic")
 
 
+def _summary_server_failure_aborted(agent: Any) -> bool:
+    """True when THIS compression pass aborted on a transient summary-route server error."""
+    compressor = getattr(agent, "context_compressor", None)
+    if (
+        getattr(compressor, "_last_compress_aborted", False) is not True
+        or getattr(compressor, "_last_summary_server_failure", False) is not True
+    ):
+        return False
+    attempt_id = getattr(agent, "_compression_attempt_id", None)
+    telemetry = getattr(compressor, "_last_compression_telemetry", None)
+    if isinstance(attempt_id, str) and isinstance(telemetry, dict):
+        return telemetry.get("attempt_id") == attempt_id and telemetry.get("failure_class") == "summary_server_failure"
+    return True
+
+
 @dataclass
 class OverflowVerdict:
     """Outcome of ``recover_from_overflow``.
@@ -161,7 +176,7 @@ class _Recovery(OverflowVerdict):
             deferred = None
             if compression_skipped_due_to_lock(agent):
                 deferred = _compression_deferred_result(agent, self.messages, self.api_call_count)
-            elif compression_blocked_transiently(agent):
+            elif compression_blocked_transiently(agent) or _summary_server_failure_aborted(agent):
                 deferred = _compression_deferred_result(
                     agent, self.messages, self.api_call_count, reason="transient_block",
                 )

@@ -174,3 +174,47 @@ class TestServerErrorSummaryAbort:
         assert result != msgs
         assert c._last_compress_aborted is False and c._last_summary_server_failure is False
         assert c._last_summary_fallback_used is False
+
+    def test_http_500_flag_clears_when_fresh_attempt_hits_502_timeout(self, fake_llm):
+        c, msgs = self._compressor(fake_llm), self._msgs()
+        err500 = Error(500, "Internal Server Error")
+        fake_llm.push_aux(err500, err500, Error(502, "Bad gateway"))
+
+        assert c.compress(msgs, current_tokens=999999, force=True) == msgs
+        assert c._last_summary_server_failure is True and c._last_compress_aborted is True
+
+        result = c.compress(msgs, current_tokens=999999, force=True)
+        assert result != msgs
+        assert c._last_summary_server_failure is False and c._last_compress_aborted is False
+        assert c._last_summary_fallback_used is True
+
+    def test_hard_overflow_defers_instead_of_exhausting_on_summary_server_failure(self, fake_llm):
+        from types import SimpleNamespace
+
+        from agent.turn_overflow import _Recovery, _recover_context_length
+        from agent.turn_retry_state import TurnRetryState
+
+        c, msgs = self._compressor(fake_llm), self._msgs()
+        err500 = Error(500, "Internal Server Error")
+        fake_llm.push_aux(err500, err500)
+
+        def _fake_compress_context(m, sys_msg, **kw):
+            out = c.compress(m, current_tokens=kw.get("approx_tokens"), bypass_cooldown=kw.get("bypass_cooldown", False))
+            return (m if out == m else out), sys_msg
+
+        agent = SimpleNamespace(
+            model="test/main", provider="custom", base_url=fake_llm.base_url, api_key="sk-fake-test",
+            api_mode="chat_completions", tools=None, max_tokens=None, session_id="s-500", log_prefix="",
+            context_compressor=c, _compress_context=_fake_compress_context,
+            _buffer_vprint=lambda *a, **k: None, _buffer_diagnostic_status=lambda *a, **k: None,
+            _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None, _persist_session=lambda *a, **k: None,
+        )
+        st = _Recovery(
+            agent=agent, api_messages=msgs, system_message="sys", active_system_prompt="sys",
+            effective_task_id="t", api_call_count=1, max_compression_attempts=3,
+            messages=msgs, conversation_history=msgs, approx_tokens=150_000, compression_attempts=0,
+        )
+        verdict = _recover_context_length(st, TurnRetryState(), "prompt is too long: 150000 tokens")
+        assert verdict.action == "return" and verdict.messages == msgs and verdict.compression_attempts == 0
+        assert verdict.result is not None and verdict.result["compression_deferred"] is True
+        assert not verdict.result.get("compression_exhausted") and verdict.result["failed"] is False

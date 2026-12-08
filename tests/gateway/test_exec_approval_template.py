@@ -5,6 +5,7 @@ used to be re-derived in every button adapter and needed three separate "same fi
 sweeps. It now comes from one place; adapters only render it.
 """
 
+from pathlib import Path
 from typing import Any, Dict
 
 import pytest
@@ -229,3 +230,44 @@ def test_a_schedule_card_drops_the_command_fences_language_tag(monkeypatch):
     _notify({"command": "rm -rf /tmp/x", "description": "recursive delete", "request_id": "r1"}, command)
     assert "```bash" not in schedule.prompts[0].text and f"```\n{_SCHEDULE['description']}\n```" in schedule.prompts[0].text
     assert "```bash\nrm -rf /tmp/x" in command.prompts[0].text
+
+
+def test_a_card_listing_several_jobs_speaks_of_them_in_the_plural(monkeypatch):
+    """A batched card's header, deadline and typed choice count jobs: never "schedule a job" above
+    "Schedule these 2 jobs:". One listed job keeps the singular words."""
+    monkeypatch.setattr("gateway.platforms.base_exec_approval.approval_timeout_seconds", lambda: 300)
+    batch = {**_SCHEDULE, "description": 'Schedule these 2 jobs:\n1. "check-in"\n2. "pack"',
+             "jobs": [{"index": 1, "name": "check-in"}, {"index": 2, "name": "pack"}]}
+    card, sent = _Buttons(), []
+
+    class _Failing(_Buttons):
+        async def _send_exec_approval_prompt(self, prompt):
+            return SendResult(success=False, error="down")
+
+        async def send(self, chat_id, content, **k):
+            sent.append(content)
+            return SendResult(success=True)
+    _notify(dict(batch), card)
+    _notify(dict(batch), _Failing())
+    (prompt,) = card.prompts
+    for text in (prompt.text, sent[0]):
+        assert "Hermes wants to schedule these jobs" in text and "schedule a job" not in text
+        assert "the jobs will NOT be created" in text
+    assert "Reply `/approve` to create them" in sent[0]
+    assert [choice for _label, choice, _ in prompt.actions] == ["once", "session", "always", "deny"]
+    one = _Buttons()
+    _notify({**batch, "jobs": batch["jobs"][:1]}, one)
+    assert "Hermes wants to schedule a job" in one.prompts[0].text
+
+
+@pytest.mark.parametrize("lang", sorted(p.stem for p in (Path(__file__).parents[2] / "locales").glob("*.yaml")
+                                        if not p.stem.startswith("_") and "." not in p.stem))
+def test_every_locale_words_a_batched_card_for_its_platforms(lang):
+    """Discord's question, Slack's fallback text and Matrix's typed hint have plural words in every catalog."""
+    from agent.i18n import t
+    from gateway.platforms.base_exec_approval import _SCHEDULE_BATCH_OWN, _sibling
+    for key in _SCHEDULE_BATCH_OWN:
+        batch_key = _sibling(key, "schedule_batch")
+        assert t(batch_key, lang=lang) not in ("", batch_key), (lang, batch_key)
+    header = "gateway.exec_approval.header"
+    assert t(_sibling(header, "schedule_batch"), lang=lang) != t(_sibling(header, "schedule"), lang=lang), lang

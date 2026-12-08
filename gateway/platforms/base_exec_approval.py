@@ -54,6 +54,14 @@ _SCHEDULE_EDIT_OWN = frozenset({
     "platform.slack.approval.fallback_text", "platform.matrix.approval.typed_hint_once"})
 
 
+# A card proposing several jobs speaks of them in the plural where the words count jobs (header,
+# deadline, timeout, "create them"); the buttons and body layout are the schedule card's.
+_SCHEDULE_BATCH_OWN = frozenset({
+    "gateway.exec_approval.header", "gateway.exec_approval.deadline", "gateway.exec_approval.timed_out_notice",
+    "gateway.exec_approval.text_choice_once", "platform.discord.approval.question",
+    "platform.slack.approval.fallback_text", "platform.matrix.approval.typed_hint_once"})
+
+
 def _sibling(key: str, prefix: str) -> str:
     stem, _, leaf = key.rpartition(".")
     return f"{stem}.{prefix}_{leaf}"
@@ -64,14 +72,20 @@ _KIND_KEYS: dict[str, dict[str, str]] = {
     "schedule": {key: _sibling(key, "schedule") for key in _SCHEDULE_KEYS},
     "schedule_edit": {key: _sibling(key, "schedule_edit" if key in _SCHEDULE_EDIT_OWN else "schedule")
                       for key in _SCHEDULE_KEYS},
+    # Render-only: a "schedule" card whose prompt lists several jobs (``approval_kind_of``).
+    "schedule_batch": {key: _sibling(key, "schedule_batch" if key in _SCHEDULE_BATCH_OWN else "schedule")
+                       for key in _SCHEDULE_KEYS},
 }
 # Kinds whose body is a job description (no command fence, nothing "flagged").
-SCHEDULE_KINDS = frozenset({"schedule", "schedule_edit"})
+SCHEDULE_KINDS = frozenset({"schedule", "schedule_edit", "schedule_batch"})
 
 
 def approval_kind_of(approval_data: dict) -> str:
-    """The card kind ``approval_data`` asks for; an absent or unknown ``kind`` is a command."""
+    """The card kind ``approval_data`` renders as; an absent or unknown ``kind`` is a command, and a
+    schedule card listing several jobs is ``schedule_batch`` (its words are plural)."""
     kind = approval_data.get("kind")
+    if kind == "schedule" and len(approval_data.get("jobs") or ()) > 1:
+        return "schedule_batch"
     return kind if kind in _KIND_KEYS else "command"
 
 

@@ -20,7 +20,7 @@ import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Generator, Mapping, Optional
 
@@ -33,6 +33,7 @@ from persistence import (
     PermanentStoreError, PersistenceCapabilities, PersistenceError, ProfileScope, SearchIndexCorrupt, StoreContention,
     StoreQuarantined, StoreReplaced, StoreUnavailable, TransientStoreError,
 )
+from persistence.core.reader_options import ReaderDatabaseOptions
 from storage_errors import is_disk_full_error, is_fts_scoped_corruption_error, is_sqlite_lock_error
 
 from . import _registry
@@ -188,14 +189,21 @@ class SQLiteBackend:
     docstring."""
 
     def __init__(self, stores: Mapping[str, Path], *, read_only: bool = False,
-                 read_patience_s: Optional[float] = None, check_drift: bool = False) -> None:
+                 read_patience_s: Optional[float] = None, check_drift: bool = False,
+                 reader_options: Optional[ReaderDatabaseOptions] = None) -> None:
         """``stores`` maps each served ``hermes_home_key`` to its ``state.db`` path. ``read_patience_s`` is the lock
         wait each read-only holder opens its connection with; None keeps the holder's default. With ``check_drift`` a
-        read-only holder's open raises ``DeclarativeDrift`` for a store that lacks a declared table or column."""
+        read-only holder's open raises ``DeclarativeDrift`` for a store that lacks a declared table or column.
+        ``reader_options`` (read-only only) is a reader's tuning bound from one config snapshot: its holders apply
+        exactly those values and neither bind the home nor read the process config while they open; None keeps
+        the legacy open, which reads ``database.*`` from the config of the bound home."""
+        if reader_options is not None and not read_only:
+            raise ValueError("reader options apply to a read-only backend only")
         self._stores = {key: Path(path) for key, path in stores.items()}
         self.read_only = read_only
         self._read_patience_s = read_patience_s
         self._check_drift = check_drift
+        self._reader_options = reader_options
         self.executor = _store_executor()
         self._lock = threading.Lock()
         self._holders: dict[str, StoreHolder] = {}
@@ -251,10 +259,11 @@ class SQLiteBackend:
                 return held
             if current is not None and (self.read_only or not reacquire):
                 return current
-        with translated(), _home_bound(path.parent):
+        bound = _home_bound(path.parent) if self._reader_options is None else nullcontext()
+        with translated(), bound:
             fresh = (StoreHolder(path, read_only=True, read_patience_s=self._read_patience_s,
-                                 check_drift=self._check_drift) if self.read_only
-                     else _registry.acquire(path))
+                                 check_drift=self._check_drift, reader_options=self._reader_options)
+                     if self.read_only else _registry.acquire(path))
         with self._lock:
             current = self._holders.get(key)
             closed = self._closed

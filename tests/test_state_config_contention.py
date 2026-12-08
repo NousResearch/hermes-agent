@@ -154,6 +154,44 @@ def test_existing_database_does_not_wait_for_config_writer(
         assert conn.execute("SELECT COUNT(*) FROM retained").fetchone()[0] == 2
 
 
+def test_effective_config_cache_hits_do_not_wait_for_config_writer_or_bootstrap(tmp_path, monkeypatch):
+    """A warm ``load_user_config_effective`` hit never queues behind a writer holding ``_CONFIG_LOCK`` and
+    never bootstraps the home (SOUL.md). The persistence connection helpers stay on the upstream loader
+    (#88701 S2 SPEC section 1); the activity endpoint reads config through the observer instead."""
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home = tmp_path / ".hermes"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    atomic_yaml_write(home / "config.yaml", {"database": {"cache_size": -4321}})
+
+    def read():
+        return load_user_config_effective(read_only=True)["database"]["cache_size"] == -4321
+
+    assert read()  # the cold read: fills the cache without bootstrapping the home
+    entered, release = Event(), Event()
+
+    def writer():
+        with config._CONFIG_LOCK:
+            entered.set()
+            assert release.wait(10)
+
+    worker = Thread(target=writer)
+    worker.start()
+    assert entered.wait(5)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        future = pool.submit(read)
+        try:
+            assert future.result(timeout=2)
+        finally:
+            release.set()
+            worker.join(5)
+    assert not worker.is_alive()
+    assert not (home / "SOUL.md").exists()
+
+
 @pytest.mark.parametrize("state", ["empty", "unknown", "required_wal"])
 def test_unestablished_or_strict_modes_still_wait_for_real_policy(tmp_path, monkeypatch, state):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path / ".hermes"))

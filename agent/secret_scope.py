@@ -13,9 +13,10 @@ from __future__ import annotations
 
 import codecs
 import os
+import sys
 import threading
 from collections import OrderedDict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, Token
 from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
@@ -379,14 +380,22 @@ def env_file_generation() -> int:
 
 
 def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
-    """Drop one path from the ``load_env_file()`` memo, or all of them."""
+    """Drop one path from the ``load_env_file()`` memo, or all of them. A config observer host in this
+    process stops admitting that file's profile (every profile without a path) first and captures it again
+    after the memo dropped, outside the memo's lock."""
     global _ENV_FILE_GENERATION
-    with _ENV_FILE_CACHE_LOCK:
-        _ENV_FILE_GENERATION += 1
-        if env_path is None:
-            _ENV_FILE_CACHE.clear()
-        else:
-            _ENV_FILE_CACHE.pop(str(env_path), None)
+    with _observer_owner_mutation(Path(env_path).parent if env_path is not None else None):
+        with _ENV_FILE_CACHE_LOCK:
+            _ENV_FILE_GENERATION += 1
+            if env_path is None:
+                _ENV_FILE_CACHE.clear()
+            else:
+                _ENV_FILE_CACHE.pop(str(env_path), None)
+
+
+def _observer_owner_mutation(home: Optional[Path]):
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    return observer_lifecycle.owner_mutation(home) if observer_lifecycle is not None else nullcontext()
 
 
 def _decode_env_bytes(raw: bytes) -> str:
@@ -575,9 +584,10 @@ def refresh_installed_secret_scope(hermes_home: Path) -> bool:
     # ``owner_secret_scope``: the process home's scope also carries the env frozen at activation
     # (systemd / ``op run`` / docker ``-e`` keys, YAML-bridged allowlists) that no file can rebuild.
     from tui_gateway.launch_profile_policy import owner_secret_scope
-    rebuilt = owner_secret_scope(hermes_home)
-    # Update first, then drop what is gone: a concurrent reader never sees an emptied scope.
-    scope.update(rebuilt)
-    for name in [n for n in scope if n not in rebuilt]:
-        scope.pop(name, None)
+    with _observer_owner_mutation(Path(hermes_home)):  # recaptured only after the whole mapping is replaced
+        rebuilt = owner_secret_scope(hermes_home)
+        # Update first, then drop what is gone: a concurrent reader never sees an emptied scope.
+        scope.update(rebuilt)
+        for name in [n for n in scope if n not in rebuilt]:
+            scope.pop(name, None)
     return True

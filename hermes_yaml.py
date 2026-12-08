@@ -9,9 +9,11 @@ from io import StringIO
 from typing import Any, IO, overload
 
 from ruamel.yaml import YAML
+from ruamel.yaml.constructor import SafeConstructor
 from ruamel.yaml.emitter import RoundTripEmitter
 from ruamel.yaml.error import YAMLError
 from ruamel.yaml.events import MappingEndEvent
+from ruamel.yaml.nodes import ScalarNode
 from ruamel.yaml.resolver import VersionedResolver
 
 
@@ -78,6 +80,53 @@ def safe_load(stream: str | bytes | IO[str] | IO[bytes]) -> Any:
         return _load(document, pure=False)
     except YAMLError:
         return _load(document, pure=True)
+
+
+class _ObserverConstructor(SafeConstructor):
+    def construct_yaml_float(self, node: Any) -> float:
+        # ruamel 0.18.16 warns (with source marks) for a dotless exponent in YAML 1.1.
+        # Give the same constructor an equivalent decimal spelling, on a NEW node: no
+        # warning attempt, schema change, shared constructor-table edit or input mutation.
+        value = self.construct_scalar(node).replace("_", "").lower()
+        mantissa = value.split("e", 1)[0]
+        if "e" in value and ":" not in value and "." not in mantissa:
+            if not any(char.isdigit() for char in mantissa):
+                # float() rejects it after the warning (e5, -e5, _e5): refuse first, without its text.
+                raise ValueError("float exponent without mantissa digits")
+            node = ScalarNode(node.tag, value.replace("e", ".0e", 1), node.start_mark, node.end_mark)
+        return super().construct_yaml_float(node)
+
+    yaml_constructors = {**SafeConstructor.yaml_constructors, "tag:yaml.org,2002:float": construct_yaml_float}
+
+
+def _load_observer(document: str | bytes, *, pure: bool) -> Any:
+    # ``_load`` with the instance-local switches on whichever loader runs: the C loader builds
+    # nodes with ``Constructor``; the pure one (also what pure=False gives without the C
+    # extension) composes with ``composer``. Last-anchor-wins and exponent values are kept.
+    yaml = YAML(typ="safe", pure=pure)
+    yaml.version = (1, 1)
+    yaml.Constructor = _ObserverConstructor
+    yaml.composer.warn_double_anchors = False
+    try:
+        return yaml.load(document)
+    finally:
+        _release_loader(yaml)
+
+
+def safe_load_observer(document: str | bytes) -> Any:
+    """``safe_load`` without document-bearing parser emissions; only the observer opts in.
+
+    Same parser order (C, then pure only after a ``YAMLError``) and the same version policy, so
+    every document reads to the writer's value: the C loader keeps YAML 1.1 even under a
+    ``%YAML 1.2`` directive, and only a C rejection re-reads pure, where the directive applies.
+    Duplicate map/set keys still raise (allow_duplicate_keys=False). No warning filters,
+    handlers, registries or contexts are touched, including on Python without context-aware
+    warnings. A fresh YAML owns all parser state; the default writer path is unchanged.
+    """
+    try:
+        return _load_observer(document, pure=False)
+    except YAMLError:
+        return _load_observer(document, pure=True)
 
 
 @overload

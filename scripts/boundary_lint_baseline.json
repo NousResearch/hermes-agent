@@ -19,6 +19,7 @@
     "plugins/config_backends/remote/backend.py hermes_cli.config_backend.ConfigLockedError": 1,
     "plugins/config_backends/remote/backend.py hermes_cli.config_backend.ConfigValueError": 1,
     "plugins/config_backends/remote/backend.py hermes_cli.config_backend.ConfigWriteError": 1,
+    "plugins/config_backends/remote/backend.py hermes_cli.config_backend.ObserverTiming": 1,
     "plugins/config_backends/remote/backend.py hermes_cli.config_backend.UserLayer": 1,
     "plugins/config_backends/remote/backend.py hermes_cli.config_backend.pinned_keys": 1,
     "plugins/config_backends/remote/backend.py hermes_cli.config_backend.refused_locked_omission_prefixes": 1,

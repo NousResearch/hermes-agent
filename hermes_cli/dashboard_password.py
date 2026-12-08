@@ -129,7 +129,8 @@ def _current_username() -> str:
 def _shadow_refusal() -> Optional[str]:
     """Why the overriding names cannot be cleared (an administrator-pinned one), or None. Asked before
     config.yaml is written: ``remove_env_value`` refuses by returning False."""
-    from hermes_cli.config import _ENV_REF_RE, _env_ref_var_name, read_raw_config, require_env_writable
+    from hermes_cli.config import read_raw_config, require_env_writable
+    from hermes_cli.config_env_refs import _ENV_REF_RE, _env_ref_var_name
     for name in SHADOWING_ENV:
         try:
             require_env_writable(name, "remove")

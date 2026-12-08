@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
 import io
 import itertools
 import logging
@@ -325,6 +326,11 @@ def reset_secret_source_cache(hermes_home: str | os.PathLike | None = None) -> N
     this process, and a per-fire cron re-pull or a plugin-discovery refresh for one home must not wipe
     a sibling's hydrated snapshot — the sibling's next scope build would run empty until it re-hydrated
     (#102041)."""
+    with _observer_owner_mutation(hermes_home):
+        _reset_secret_source_cache(hermes_home)
+
+
+def _reset_secret_source_cache(hermes_home: str | os.PathLike | None) -> None:
     if hermes_home is None:
         _APPLIED_HOMES.clear()
         _SECRET_SOURCES.clear()
@@ -992,7 +998,26 @@ def load_hermes_dotenv(
 ) -> list[Path]:
     """Load Hermes env files: ``~/.hermes/.env`` overrides stale shell exports; project ``.env`` is a dev
     fallback that only fills gaps when the user env exists (and overrides shell vars when it does not).
-    *home_elsewhere* is a caller's answer to :func:`_home_runs_elsewhere` for the home; None asks."""
+    *home_elsewhere* is a caller's answer to :func:`_home_runs_elsewhere` for the home; None asks.
+    A config observer host in this process stops admitting the affected profiles (all of them without
+    *hermes_home*) during the load and captures them again after it succeeded."""
+    with _observer_owner_mutation(hermes_home):
+        return _load_hermes_dotenv(hermes_home=hermes_home, project_env=project_env,
+                                   load_external_secrets=load_external_secrets, home_elsewhere=home_elsewhere)
+
+
+def _observer_owner_mutation(home: str | os.PathLike | None) -> contextlib.AbstractContextManager:
+    observer_lifecycle = sys.modules.get("hermes_cli.config_observer.lifecycle")
+    return observer_lifecycle.owner_mutation(home) if observer_lifecycle is not None else contextlib.nullcontext()
+
+
+def _load_hermes_dotenv(
+    *,
+    hermes_home: str | os.PathLike | None,
+    project_env: str | os.PathLike | None,
+    load_external_secrets: bool,
+    home_elsewhere: bool | None,
+) -> list[Path]:
     from agent.safe_worker_policy import worker_config_snapshot
     from hermes_cli.terminal_notify import claim_osc7577_token
 
@@ -1431,10 +1456,11 @@ def _publish_live_source_values(home_key: str, home_path: Path, values: dict[str
     already dropped from the record, so they unregister here — an empty set included."""
     from agent.redact_secret_sources import publish_secret_source_values
 
-    live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
-            if os.environ.get(name) == rec[1]}
-    live.update(values)
-    publish_secret_source_values(home_path, live)
+    with _observer_owner_mutation(home_path):
+        live = {name: rec[1] for name, rec in _SECRET_SOURCE_WRITES_BY_HOME.get(home_key, {}).items()
+                if os.environ.get(name) == rec[1]}
+        live.update(values)
+        publish_secret_source_values(home_path, live)
 
 
 def _published_value(name: str, staged: dict) -> str | None:

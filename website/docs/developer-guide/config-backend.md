@@ -48,6 +48,20 @@ Related keys that must change together (a model switch's `model.*` keys, the TUI
 toggle) go through `write_config_keys(path, {key: value, ...})`. A remote backend sends them
 as one CAS write, so a lock on any of them refuses all of them.
 
+## Filesystem-read-only consumers
+
+Use `hermes_cli.config_effective.load_user_config_effective(read_only=True)` for
+defaults-free settings on paths that must not write to the profile home, such as
+persistence reader opens. It preserves environment/profile expansion, the managed
+overlay, invalidation and last-known-good recovery, but never creates or rotates
+good/corrupt config backups. Its independent cache does not consume a later normal
+loader's backup work. `fail_closed=True` still rejects malformed YAML and non-mapping roots.
+
+The default effective loader continues to retain backups for recovery. The older
+`hermes_cli.config.load_config_readonly()` name means **do not mutate the returned
+cached dict**, not absence of filesystem effects: a cache miss can bootstrap the
+home and create config backups.
+
 ## Lints
 
 - `scripts/check_config_yaml_writers.py` rejects a direct YAML dump of a config path.

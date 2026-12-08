@@ -34,6 +34,7 @@ from hermes_cli.auth import (  # resolve_external_process_provider_credentials i
 )
 from hermes_cli.auth_declared_providers import provider_env_base_url
 from hermes_cli import config as _config_mod
+from hermes_cli.managed_scope import _deep_merge
 from hermes_cli import models as _models  # attribute access keeps ``hermes_cli.models.<name>`` patches effective
 from hermes_constants import OPENROUTER_BASE_URL
 from hermes_cli.providers import determine_api_mode, get_provider, is_actual_route, is_official_openai_host, nous_api_mode
@@ -52,7 +53,7 @@ def frozen_runtime_config(config: dict[str, Any]):
     credential stays paired with the endpoint it was frozen with after a live ``model.base_url``
     edit (R2-M2). The auth store (credential pool) is not config and still refreshes/rotates.
     """
-    merged = _config_mod._deep_merge(copy.deepcopy(_config_mod.DEFAULT_CONFIG), config)
+    merged = _deep_merge(copy.deepcopy(_config_mod.DEFAULT_CONFIG), config)
     token = _FROZEN_RUNTIME_CONFIG.set(merged)
     try:
         yield

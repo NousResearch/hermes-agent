@@ -21,9 +21,12 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import errno
 import importlib
 import os
 import re
+import stat
+import sys
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -374,6 +377,15 @@ def _bootstrap(home: Optional[Path], project_env: Optional[Path], *, once: bool,
             # the flag earlier would select (and read) the file backend of a remote deployment.
             _BOOTSTRAP_OWNER = None
             _BOOTSTRAPPED = True
+            _finish_observer_bootstrap()
+
+
+def _finish_observer_bootstrap() -> None:
+    """A publisher attached during the bootstrap's own re-entry gets its identity now (and its provisional
+    epochs end); only when an observer host module is already loaded: the writer imports nothing for it."""
+    host = sys.modules.get("hermes_cli.config_observer.host")
+    if host is not None:
+        host.finish_backend_observers()
 
 
 def get_config_backend() -> ConfigBackend:
@@ -383,7 +395,19 @@ def get_config_backend() -> ConfigBackend:
     select it (D11). Raises :class:`ConfigBackendUnavailable` for a backend this build lacks.
     """
     _ensure_bootstrap_env()
-    return _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    backend = _backend_for(os.environ.get(BACKEND_ENV, "").strip().lower() or "file")
+    if getattr(backend, "attach_observer_publisher", None) is not None:
+        _prepare_observer(backend)
+    return backend
+
+
+def _prepare_observer(backend: ConfigBackend) -> None:
+    """Attach the observer publisher before this backend's first state, boot or poller (writer side):
+    the deployment env is copied under the bootstrap's publication lock, after the bootstrap."""
+    with _BOOTSTRAP_LOCK:
+        deployment = {name: os.environ.get(name, "") for name in sorted(backend.deployment_env_names())}
+        from hermes_cli.config_observer.host import prepare_backend_observer
+        prepare_backend_observer(backend, deployment_env=deployment)
 
 
 # A kind is one package name under plugins/config_backends/: never a dotted or relative path.
@@ -652,6 +676,99 @@ def deployment_env_names() -> frozenset:
 def supports_file_tooling() -> bool:
     """Gate for tools that copy, edit or back up the config FILE itself (§4.3, §4.7)."""
     return get_config_backend().supports_file_tooling()
+
+
+# --- the config observer's seam (hermes_cli.config_observer) ----------------------------------
+# Values only: the observer never receives a ConfigBackend, never triggers the bootstrap and never
+# imports a backend package. A writer-owned backend publishes completed generations to a publisher
+# its host attaches; the file deployment is served by reading the layer files here.
+
+
+@dataclass(frozen=True)
+class ObserverCapability:
+    """Which observer source serves a deployment: ``reads_files`` for ``file`` (the observer reads
+    the layer files itself), otherwise only a generation the backend's writer published. ``known``
+    is False for a selector no backend package could carry."""
+    kind: str
+    reads_files: bool
+    known: bool
+
+
+def observer_capability(env: Mapping[str, str]) -> ObserverCapability:
+    """The capability the deployment in *env* (a captured env view, not the process env) selects,
+    normalized like :func:`get_config_backend`; no bootstrap, no import, no backend instance."""
+    kind = (env.get(BACKEND_ENV) or "").strip().lower() or "file"
+    return ObserverCapability(kind=kind, reads_files=kind == "file", known=bool(_KIND_RE.fullmatch(kind)))
+
+
+@dataclass(frozen=True)
+class LayerBytes:
+    """One bounded read of a config layer file. ``version`` is the file signature taken before the
+    read (``()`` when absent); ``stable`` is False when the signature changed across the read;
+    ``truncated`` means the file holds more than the caller's byte budget (``data`` is then empty)."""
+    present: bool
+    data: bytes
+    version: tuple
+    stable: bool
+    truncated: bool
+
+
+def read_layer_bytes(path: PathLike, *, max_bytes: int) -> LayerBytes:
+    """Read at most ``max_bytes + 1`` bytes of a layer file: no parse, no cache, no backend
+    selection, no logging. An absent file is ``present=False``; every other ``OSError`` raises,
+    including a layer that is not a regular file (opened non-blocking, so a FIFO never blocks)."""
+    from utils import file_signature
+    target = Path(path)
+    try:
+        before = file_signature(os.stat(target))
+    except FileNotFoundError:
+        return LayerBytes(present=False, data=b"", version=(), stable=True, truncated=False)
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(target, flags)
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.EINVAL, "a config layer must be a regular file")
+        with open(fd, "rb", closefd=False) as f:
+            data = f.read(max_bytes + 1)
+    finally:
+        os.close(fd)
+    after = file_signature(os.stat(target))
+    truncated = len(data) > max_bytes
+    return LayerBytes(present=True, data=b"" if truncated else data, version=before, stable=before == after,
+                      truncated=truncated)
+
+
+@dataclass(frozen=True)
+class ObserverTiming:
+    """A publishing backend's freshness inputs (writer-owned values, never request input): its poll
+    interval, the poll jitter's upper factor and its credential and request timeouts, in seconds."""
+    poll_seconds: float
+    jitter_upper: float
+    credential_timeout_seconds: float
+    request_timeout_seconds: float
+
+
+@runtime_checkable
+class PublishesObserverLayers(Protocol):
+    """A writer-owned backend that reports its completed generations to an observer publisher
+    (``hermes_cli.config_observer.published.LayerPublisher``) its host attaches."""
+
+    def attach_observer_publisher(self, publisher: Any) -> None: ...
+
+    def observer_timing(self) -> ObserverTiming: ...
+
+    def observer_deployment(self) -> tuple[str, str]:
+        """``(origin, instance)`` of this process's deployment: the validated plane origin and the instance
+        id its generations are published under (no auth, no network)."""
+        ...
+
+    def observer_booted_homes(self) -> frozenset:
+        """Home keys this process's writer booted with a live poller of this pid (a value, never a boot)."""
+        ...
+
+    def complete_observer_profiles(self) -> None:
+        """Complete and publish the generations the writer already booted (end of startup)."""
+        ...
 
 
 def require_file_tooling(what: str) -> None:

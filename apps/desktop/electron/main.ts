@@ -15145,7 +15145,7 @@ async function pooledRegistrySessionSources(includeLocal = false): Promise<Regis
       connections: registry.connections,
       pool: backendPool.entries(),
       scopePrefix: backendScopePrefix,
-      reusedPrimary: connectionId => reusedPrimarySshDescriptor(registry, connectionId),
+      reusedPrimary: connectionId => reusedPrimaryRegistryDescriptor(registry, connectionId),
       installId: (connectionId, descriptor) => boundedInstallId(probeConnectionInstallId(connectionId, descriptor)),
       sharedProfiles: sharedSshProfiles
     },
@@ -15153,12 +15153,13 @@ async function pooledRegistrySessionSources(includeLocal = false): Promise<Regis
   )
 }
 
-// The running primary descriptor when it IS this registry SSH connection: its
-// registry routes reuse it rather than pooling a backend. Never starts one.
-async function reusedPrimarySshDescriptor(registry, connectionId: string) {
+// The running primary descriptor may be reused by registry routes without
+// a pool entry. Check its identity without starting or dialing a backend.
+async function reusedPrimaryRegistryDescriptor(registry, connectionId: string) {
+  const source = registry.connections.find(connection => connection.id === connectionId)
   const pending = connectionId === registry.primary ? backendConnectionState.getPromise() : null
 
-  if (!pending) {
+  if (!source || source.kind === 'local' || !pending) {
     return null
   }
 
@@ -15169,7 +15170,7 @@ async function reusedPrimarySshDescriptor(registry, connectionId: string) {
     ])
 
     return descriptor?.mode === 'remote' &&
-      descriptor.remoteKind === 'ssh' &&
+      (descriptor.remoteKind === 'ssh') === (source.kind === 'ssh') &&
       registrySourceOwnsPrimaryBackend(registry, connectionId, descriptor)
       ? descriptor
       : null

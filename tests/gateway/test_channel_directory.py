@@ -315,6 +315,45 @@ class TestBuildSlack:
         assert types["G123ABCDEF"] == "private"
         client.users_conversations.assert_awaited_once()
 
+    def test_missing_groups_scope_retries_public_channels_only(self, tmp_path):
+        """No groups:read: the combined request fails with missing_scope; public channels
+        are still discovered by a public-only retry."""
+        client = _make_slack_client([
+            {"ok": False, "error": "missing_scope"},
+            {
+                "ok": True,
+                "channels": [{"id": "C001", "name": "general", "is_private": False}],
+                "response_metadata": {},
+            },
+        ])
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+
+        assert [e["id"] for e in entries if e["id"].startswith("C")] == ["C001"]
+        calls = client.users_conversations.await_args_list
+        assert [c.kwargs["types"] for c in calls] == ["public_channel,private_channel", "public_channel"]
+
+    def test_missing_scope_raised_as_slack_api_error_also_retries(self, tmp_path):
+        """slack_sdk raises SlackApiError for ok=False by default; same fallback."""
+        err = Exception("missing_scope")
+        err.response = {"ok": False, "error": "missing_scope"}
+        client = _make_slack_client([
+            err,
+            {"ok": True, "channels": [{"id": "C002", "name": "ops"}], "response_metadata": {}},
+        ])
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            entries = asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+
+        assert "C002" in {e["id"] for e in entries}
+        assert client.users_conversations.await_count == 2
+
+    def test_other_errors_do_not_retry(self, tmp_path):
+        client = _make_slack_client([{"ok": False, "error": "ratelimited"}])
+        with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
+            asyncio.run(_build_slack(_make_slack_adapter({"T1": client})))
+
+        client.users_conversations.assert_awaited_once()
+
     def test_paginates_via_response_metadata_cursor(self, tmp_path):
         client = _make_slack_client([
             {

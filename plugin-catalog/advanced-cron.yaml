@@ -1,7 +1,7 @@
 name: advanced-cron
 title: Advanced Cron by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "6d8b69bf2754da7851c070b362ce7efcec486a49"
+sha: "a0fa1b73bdf57b5af706f6626013cc1c33ccbfd9"
 subdir: advanced-cron
 description: "Advanced plugins by catduckgnaf. Sends notices for cron failure incidents with rerun, fix, snooze and acknowledge actions. Only the gateway profile is monitored by default; a profiles allowlist opts into other profiles. The incident scan runs only in the root profile's gateway; /cron-review from a chat requires the owner_ids setting. Optional bot chat copy or redirect is off by default. Disclosure: reads selected profiles' cron databases and job metadata, writes plugin state, and invokes public Hermes CLI commands for notices and actions. The optional halt matcher uses fixed wording and does not import private guardrail code. No telemetry."
 maintainer: catduckgnaf

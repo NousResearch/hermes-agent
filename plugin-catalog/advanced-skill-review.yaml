@@ -1,7 +1,7 @@
 name: advanced-skill-review
 title: Advanced Skill Review by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "6d8b69bf2754da7851c070b362ce7efcec486a49"
+sha: "a0fa1b73bdf57b5af706f6626013cc1c33ccbfd9"
 subdir: advanced-skill-review
 description: "Advanced plugins by catduckgnaf. Explains staged skill proposals and offers Telegram and Kanban review with the stock approve or reject path. Discovery and decisions are scoped to the active profile by default; all_profiles enables cross-profile review. The apply script defaults empty. Disclosure: reads pending proposals, writes bookkeeping under plugin-data/advanced-skill-review, sends with the public hermes -p <profile> send CLI or Advanced Clarify buttons and creates its own Kanban cards. An explicitly configured apply script can run commands; optional publishing uses git and gh and can sync managed skills. /skill-review from a chat requires the owner_ids setting. Imports private Hermes modules hermes_cli.kanban_db, hermes_cli.write_approval_commands and hermes_cli.plugin_choices. See the README for settings and migration details."
 maintainer: catduckgnaf

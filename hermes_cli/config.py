@@ -2426,14 +2426,13 @@ def _write_env_lines(env_path: Path, lines: list, *, preserve_mode: bool, newlin
 
 
 def _quote_env_value(value: str) -> str:
-    """Quote .env values containing characters with special dotenv meaning. Any whitespace
-    (including internal runs) is quoted so ``set -a; . file`` word-splitting keeps paths intact."""
-    if value == "":
-        return value
+    """Quote .env values carrying characters special to dotenv or to a sourcing shell:
+    whitespace, quotes, ``$`` and backtick, which the shell would expand or execute."""
+    if ("$" in value or "`" in value) and "'" not in value:
+        return f"'{value}'"
     if not ("#" in value or '"' in value or "'" in value or any(c.isspace() for c in value)):
         return value
-    escaped = value.replace("\\", "\\\\").replace('"', '\\"')
-    return f'"{escaped}"'
+    return '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
 def _env_line_defines_key(line: str, key: str, *, is_windows: Optional[bool] = None) -> bool:

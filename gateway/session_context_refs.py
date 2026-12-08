@@ -9,6 +9,7 @@ import logging
 import os
 from contextlib import suppress
 from functools import partial
+from pathlib import Path
 
 from gateway.config import Platform
 
@@ -100,6 +101,7 @@ async def managed_turn_text(authority, row, policy):
         return None, None
     try:
         from agent.model_metadata import get_model_context_length_async
+        own_home = _managed_own_home(authority, policy)
         model_config = policy.config(authority).get('model') or {}
         pinned = model_config.get('context_length') if isinstance(model_config, dict) else None
         with suppress(TypeError, ValueError):
@@ -111,7 +113,18 @@ async def managed_turn_text(authority, row, policy):
         logger.warning("@ context reference expansion failed: %s", exc, exc_info=True)
         return text, None
     return await expand_references(text, cwd=policy.cwd, context_length=context_length,
-                                   plugins=not policy.ignore_user_config)
+                                   plugins=not policy.ignore_user_config, own_home=own_home)
+
+
+def _managed_own_home(authority, policy):
+    """The owning profile's home when its managed turn is confined (#157590), else None. Judged with
+    the owner's scope bound (its home only: no secrets, no terminal policy): nothing binds it this
+    early, and the launch home would read as the default profile."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from tools.session_search_tool import _cross_profile_reads_confined
+    owner = Path(str(authority.profile_id))
+    with bind_state(scope_for_profile(owner), secrets={}, terminal=False):
+        return owner if _cross_profile_reads_confined(policy) else None
 
 
 def refused_turn_result(row, refusal):

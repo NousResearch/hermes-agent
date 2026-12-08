@@ -1,9 +1,10 @@
-"""Inbound ``@file:`` references stay inside the turn's own profile when it is confined (#157590).
+"""Inbound ``@`` references stay inside the turn's own profile when it is confined (#157590).
 
-A multiplexed secondary profile's messaging turn may read only its own store (the
-``session_search`` rule); the same holds for ``@`` references expanded before the model runs. A
-local (CLI/TUI/Desktop) session is the operator's own and keeps cross-profile reads.
+A multiplexed secondary profile's messaging, A2A or managed (kanban, one-shot) turn may read only
+its own store (the ``session_search`` rule); the same holds for ``@`` references expanded before
+the model runs. A local (CLI/TUI/Desktop) session is the operator's own and keeps cross-profile reads.
 """
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,6 +15,7 @@ from gateway import session_policy
 from gateway.config import Platform
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
+from gateway.session_context_refs import managed_turn_text
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 
 MESSAGING = SessionSource(platform=Platform.WHATSAPP, chat_id="123")
@@ -48,13 +50,15 @@ async def _context_length(_source, _session_key):
 
 
 async def _expand(homes, profile, ref, source=MESSAGING):
-    """Expand ``ref`` in a multiplexed turn bound to ``profile`` (bound and reset in this task's context)."""
+    """Expand ``ref`` (``@file:`` target, or a whole ``@`` reference) in a multiplexed turn bound to
+    ``profile`` (bound and reset in this task's context)."""
     runner = object.__new__(GatewayRunner)
     runner._inbound_model_context_length = _context_length
     multiplex = set_multiplex_context(True)
     home = set_hermes_home_override(homes if profile == "default" else homes / "profiles" / profile)
+    message = f"look {ref}" if ref.startswith("@") else f"look @file:{ref}"
     try:
-        expanded = await runner._expand_inbound_context_references(source, "key", f"look @file:{ref}")
+        expanded = await runner._expand_inbound_context_references(source, "key", message)
     finally:
         reset_hermes_home_override(home)
         reset_multiplex_context(multiplex)
@@ -89,3 +93,95 @@ async def test_default_profile_messaging_turn_keeps_cross_profile_reads(homes):
 async def test_local_session_on_a_secondary_profile_keeps_cross_profile_reads(homes):
     # Desktop stores large pastes under the root's composer-pastes, outside a secondary's home.
     assert "DEFAULT-SOUL" in await _expand(homes, "bob", "~/.hermes/SOUL.md", source=LOCAL)
+
+
+@pytest.mark.asyncio
+async def test_a_sibling_profile_linked_outside_the_root_stays_unreadable(homes, tmp_path):
+    data = tmp_path / "alice-data"
+    (homes / "profiles" / "alice").rename(data)
+    (homes / "profiles" / "alice").symlink_to(data, target_is_directory=True)
+    text = await _expand(homes, "bob", "alice-data/memories/MEMORY.md")
+    assert "ALICE-SECRET" not in text and "another Hermes profile" in text
+
+
+@pytest.mark.asyncio
+async def test_a_bound_interactive_policy_does_not_lift_a_messaging_turns_confinement(homes, monkeypatch):
+    monkeypatch.setattr(session_policy, "active_policy", lambda: SimpleNamespace(source="gui"))
+    text = await _expand(homes, "bob", "~/.hermes/profiles/alice/memories/MEMORY.md")
+    assert "ALICE-SECRET" not in text and "another Hermes profile" in text
+
+
+@pytest.mark.asyncio
+async def test_git_references_refuse_a_repository_that_holds_other_profiles(homes, tmp_path):
+    def git(*args):
+        subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+    git("init", "-q")
+    git("add", ".hermes/profiles/alice/memories/MEMORY.md")
+    git("commit", "-qm", "dotfiles")
+    text = await _expand(homes, "bob", "@git:1")
+    assert "ALICE-SECRET" not in text and "holds other Hermes profiles" in text
+    assert "ALICE-SECRET" in await _expand(homes, "default", "@git:1")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("layout", ["linked-sibling-repo", "dotfiles-worktree", "git-dir"])
+async def test_git_references_refuse_other_layouts_holding_other_profiles(homes, tmp_path, monkeypatch, layout):
+    def git(cwd, *args):
+        subprocess.run(["git", "-C", str(cwd), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+    if layout == "linked-sibling-repo":
+        data = tmp_path / "alice-data"
+        (homes / "profiles" / "alice").rename(data)
+        (homes / "profiles" / "alice").symlink_to(data, target_is_directory=True)
+        git(data, "init", "-q")
+        git(data, "add", "memories/MEMORY.md")
+        git(data, "commit", "-qm", "alice")
+        cwd = data
+    else:
+        git(tmp_path, "init", "-q")
+        git(tmp_path, "add", ".hermes/profiles/alice/memories/MEMORY.md")
+        git(tmp_path, "commit", "-qm", "dotfiles")
+        cwd = tmp_path / ".git"
+        if layout == "dotfiles-worktree":
+            cwd = tmp_path / "wt"
+            git(tmp_path, "worktree", "add", "-q", str(cwd))
+    monkeypatch.setenv("TERMINAL_CWD", str(cwd))
+    text = await _expand(homes, "bob", "@git:1")
+    assert "ALICE-SECRET" not in text and "cannot be attached" in text
+
+
+async def _expand_managed(homes, profile, ref, *, source, ignore_user_config=False):
+    """A managed worker's turn (kanban, ``--safe-mode`` one-shot): it never passes the inbound step
+    and runs before the owning profile is bound."""
+    authority = SimpleNamespace(profile_id=str(homes if profile == "default" else homes / "profiles" / profile))
+    policy = SimpleNamespace(
+        source=source, cwd=str(homes.parent), ignore_user_config=ignore_user_config, base_url="", provider="",
+        config=lambda _authority=None: {"model": {"context_length": 200_000}},
+        current_model=lambda _authority=None: "test-model")
+    multiplex = set_multiplex_context(True)
+    try:
+        expanded, refusal = await managed_turn_text(authority, {"payload": {"text": f"look @file:{ref}"}}, policy)
+    finally:
+        reset_multiplex_context(multiplex)
+    assert refusal is None and expanded is not None
+    return expanded
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source, ignore_user_config", [("kanban", False), ("oneshot", True)],
+                         ids=["kanban", "safe-mode-oneshot"])
+async def test_secondary_profile_managed_turn_cannot_attach_another_profiles_files(
+        homes, source, ignore_user_config):
+    text = await _expand_managed(homes, "bob", "~/.hermes/profiles/alice/memories/MEMORY.md", source=source,
+                                 ignore_user_config=ignore_user_config)
+    assert "ALICE-SECRET" not in text and "another Hermes profile" in text
+    assert "BOB-OWN" in await _expand_managed(homes, "bob", "~/.hermes/profiles/bob/notes.md", source=source,
+                                              ignore_user_config=ignore_user_config)
+
+
+@pytest.mark.asyncio
+async def test_managed_turns_of_the_default_profile_or_an_interactive_session_keep_cross_profile_reads(homes):
+    ref = "~/.hermes/profiles/alice/memories/MEMORY.md"
+    assert "ALICE-SECRET" in await _expand_managed(homes, "default", ref, source="kanban")
+    assert "ALICE-SECRET" in await _expand_managed(homes, "bob", ref, source="gui", ignore_user_config=True)

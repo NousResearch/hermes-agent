@@ -302,7 +302,7 @@ async def _expand_reference(
                                           own_home=own_home)
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
-            return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args))
+            return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
@@ -478,7 +478,8 @@ def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None)
     return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
 
 
-def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str) -> Expansion:
+def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str, *,
+                          own_home: str | Path | None = None) -> Expansion:
     if not inspect_git(cwd=cwd).usable:
         return f"{ref.raw}: git is not available", None
     # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
@@ -487,6 +488,8 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
     if env is None:
         return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
     try:
+        if own_home is not None:
+            _ensure_git_repo_outside_other_profiles(cwd, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
         result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
@@ -604,13 +607,42 @@ def _ensure_reference_path_allowed(path: Path) -> None:
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
 
 
-def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
-    """Refuse a path under the Hermes root that is not under *own_home*: a turn confined to its own
-    profile must not attach a sibling's memories, persona, config or session DB (#157590)."""
+def _other_profile_homes(own_home: Path) -> tuple[Path, Path, list[Path]]:
+    """``(root, own, siblings)`` resolved: a profile dir may link outside the root."""
     from hermes_constants import get_default_hermes_root
     root, own = get_default_hermes_root().resolve(), own_home.resolve()
-    if deny_path_under(path, root) and not deny_path_under(path, own):
+    profiles = root / "profiles"
+    linked = [p.resolve() for p in profiles.iterdir() if p.is_dir()] if profiles.is_dir() else []
+    return root, own, [root, *(p for p in linked if p != own)]
+
+
+def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
+    """Refuse a path in another profile's home (the root or a sibling, linked or not) that is not
+    under *own_home*: a confined turn must not attach a sibling's memories, persona, config or
+    session DB (#157590)."""
+    _root, own, others = _other_profile_homes(own_home)
+    if any(deny_path_under(path, home) for home in others) and not deny_path_under(path, own):
         raise ValueError("path belongs to another Hermes profile and cannot be attached")
+
+
+def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path) -> None:
+    """Refuse git output from a repository that holds another profile's home (a dotfiles repo
+    tracking ``~/.hermes``, a linked worktree of one, a sibling's own repo): its diffs and commits
+    would carry that profile's files. A bare repository or git dir has no work tree to judge."""
+    def rev_parse(flag: str) -> Path | None:
+        result = _run_quiet(["git", *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
+        return (cwd / result.stdout.strip()).resolve() if result.returncode == 0 else None
+    common = rev_parse("--git-common-dir")
+    if common is None:
+        return  # not a repository: the git command itself reports it
+    top = rev_parse("--show-toplevel")
+    if top is None:
+        raise ValueError("this git repository has no work tree and cannot be attached here")
+    _root, own, others = _other_profile_homes(own_home)
+    for tree in {top, common.parent}:
+        if any(deny_path_under(home, tree) or (deny_path_under(tree, home) and not deny_path_under(tree, own))
+               for home in others):
+            raise ValueError("this git repository holds other Hermes profiles and cannot be attached")
 
 
 def _strip_trailing_punctuation(value: str) -> str:

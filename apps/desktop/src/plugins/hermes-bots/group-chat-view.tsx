@@ -1773,16 +1773,15 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
 interface GroupChatMainViewProps {
   group: string
   origin: CanonicalGroupOrigin
+  paneId: string
 }
 
-function GroupChatMainView({ group, origin }: GroupChatMainViewProps) {
+function GroupChatMainView({ group, origin, paneId }: GroupChatMainViewProps) {
   const allMeta = useValue($botMeta)
   // Subscribe: membership changes ride bot meta AND the room record.
   useValue($groupChats)
   const roster = useValue($lastRoster)
   const members = groupChatMemberBots(group, roster, allMeta)
-
-  const paneId = `plugin-workspace:${ID}:group:${slugifyProfileName(group)}`
 
   // Older SDKs have no paneVisibility: fall back to an always-visible atom so
   // the hook order stays stable and behavior matches the previous build.
@@ -1829,12 +1828,15 @@ export function openGroupChat(group: string, origin: CanonicalGroupOrigin): void
     try {
       const route = { connectionId: host.state.connectionId.get() ?? '', profile: host.state.profile.get() }
       const title = canonicalGroupBindingFor($canonicalGroupBindings.get(), route, group, origin)?.roomName || group
+      // A long gateway route can leave no room ID in a 64-character slug.
+      const groupId = canonicalGroupKeyRoute(group, origin) ? group : slugifyProfileName(group)
+      const workspaceId = `${ID}:group:${groupId}`
 
-      const close = host.openWorkspace(`${ID}:group:${slugifyProfileName(group)}`, {
+      const close = host.openWorkspace(workspaceId, {
         approvalScope: 'per-profile',
         title,
         minWidth: '24rem',
-        render: () => <GroupChatMainView group={group} origin={origin} />,
+        render: () => <GroupChatMainView group={group} origin={origin} paneId={`plugin-workspace:${workspaceId}`} />,
         onClose: () => {
           dropGroupMainTab(group)
 

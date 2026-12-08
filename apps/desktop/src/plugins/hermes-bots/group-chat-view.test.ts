@@ -83,6 +83,46 @@ describe('opening a room', () => {
     expect(title).toBe('Incident response')
   })
 
+  it('opens, reopens and closes gateway group tabs independently on a long route', async () => {
+    const room = await loadRoom()
+    const { registerCanonicalGroup } = await import('./canonical-group-registry')
+    const { findGroupOfPane, group } = await import('@/components/pane-shell/tree/model')
+    const { $layoutTree } = await import('@/components/pane-shell/tree/store')
+    const { registry } = await import('@/contrib/registry')
+    const { openPluginWorkspace } = await import('@/sdk/open-workspace')
+
+    host.openWorkspace = openPluginWorkspace
+    $layoutTree.set(group(['workspace']))
+
+    const route = { connectionId: 'remote-550e8400-e29b-41d4-a716-446655440000', profile: 'customer-support' }
+    const first = registerCanonicalGroup(route, {
+      room_id: '04e29308-5afd-4331-9ccc-abb760dd5d93', name: 'Support', members: []
+    })
+    const second = registerCanonicalGroup(route, {
+      room_id: '451ef10e-dbe9-4d90-b7b5-935971f5dc66', name: 'Triage', members: []
+    })
+    const tabs = () => registry.getArea('panes').filter(pane => pane.id.startsWith('plugin-workspace:hermes-bots:group:'))
+
+    try {
+      room.view.openGroupChat(first, 'key')
+      room.view.openGroupChat(second, 'key')
+
+      expect(tabs().map(pane => pane.title)).toEqual(['Support', 'Triage'])
+      const firstPane = tabs()[0]
+
+      room.view.openGroupChat(first, 'key')
+      expect(tabs()).toHaveLength(2)
+      expect(findGroupOfPane($layoutTree.get()!, firstPane.id)?.active).toBe(firstPane.id)
+
+      room.panes.closeGroupChatMainTab(second)
+      expect(tabs().map(pane => pane.id)).toEqual([firstPane.id])
+      expect(findGroupOfPane($layoutTree.get()!, firstPane.id)?.active).toBe(firstPane.id)
+    } finally {
+      room.panes.closeGroupChatMainTab(first)
+      room.panes.closeGroupChatMainTab(second)
+    }
+  })
+
   it('follows the main-window tab open and close', async () => {
     const room = await loadRoom()
     let onClose: () => void = () => undefined

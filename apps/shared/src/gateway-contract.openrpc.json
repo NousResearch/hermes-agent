@@ -7142,6 +7142,18 @@
             "default": null,
             "title": "Org Name"
           },
+          "account_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Account Email"
+          },
           "org_slug": {
             "anyOf": [
               {

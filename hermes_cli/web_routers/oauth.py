@@ -795,7 +795,20 @@ async def disconnect_oauth_provider(
             from hermes_cli.auth import clear_provider_auth, invalidate_nous_auth_status_cache
             cleared = clear_provider_auth(provider_id)
             if provider_id == "nous":
+                from hermes_cli.auth import _RESOLVE_TOKEN_CACHE, _RESOLVE_TOKEN_CACHE_LOCK
+                from hermes_cli.nous_account import reset_nous_portal_account_info_cache
+                from hermes_cli.nous_billing import invalidate_billing_token_cache
+                from hermes_constants import hermes_home_key
+
                 invalidate_nous_auth_status_cache()
+                # Signing out must be visible on the very next billing.state refetch: drop the
+                # account snapshot and both short-lived token memos keyed to this profile. The
+                # resolver memo is dropped here (not via a helper in auth.py) to keep that
+                # line-ratcheted module from growing.
+                reset_nous_portal_account_info_cache()
+                invalidate_billing_token_cache()
+                with _RESOLVE_TOKEN_CACHE_LOCK:
+                    _RESOLVE_TOKEN_CACHE.pop(hermes_home_key(), None)
             if not cleared:
                 raise _disconnect_http_error(409, provider["name"])
             _log.info("oauth/disconnect: %s (cleared=%s)", provider_id, cleared)

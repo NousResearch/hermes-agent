@@ -4,6 +4,7 @@ import type { BillingStateResponse, SubscriptionStateResponse } from './types'
 
 export {
   billingDevFixtures,
+  linkPaymentBillingState,
   loggedOutBillingState,
   loggedOutSubscriptionState,
   postTrainBillingState,

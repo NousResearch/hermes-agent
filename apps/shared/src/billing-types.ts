@@ -210,6 +210,8 @@ export interface BillingStateResponse {
   min_usd: string | null
   monthly_cap: BillingMonthlyCap | null
   ok: boolean
+  // Signed-in account email for the Account & Plan identity header; null logged out / free tier.
+  account_email?: null | string
   org_name: string | null
   portal_url: string | null
   role: string | null

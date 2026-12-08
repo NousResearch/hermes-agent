@@ -77,6 +77,39 @@ def _serialize_auto_reload(ar, format_money) -> dict | None:
         "reload_to_display": format_money(ar.reload_to_usd), "card": card_out}
 
 
+def _account_email_payload(state, *, free_tier_account: bool = False) -> Optional[str]:
+    """The signed-in account email for the Account & Plan header — never a network call.
+
+    ``_usage_payload`` already fetched the account this turn, so the cached snapshot carries the
+    email on the normal path. A cache miss falls back to the persisted Nous token's own claims.
+    Logged-out and free-tier sessions always answer None: a stale cache must never label the
+    wrong identity.
+    """
+    if free_tier_account or not getattr(state, "logged_in", False):
+        return None
+    try:
+        from hermes_cli.nous_account import cached_nous_portal_account_info
+        info = cached_nous_portal_account_info(any_age=True)
+        email = getattr(info, "email", None) if info is not None else None
+        if isinstance(email, str) and email.strip():
+            return email.strip()
+    except Exception:
+        logging.getLogger(__name__).debug("Cached account email unavailable", exc_info=True)
+    try:
+        from hermes_cli.auth import _decode_jwt_claims, get_provider_auth_state
+        stored = get_provider_auth_state("nous") or {}
+        for key in ("email", "account_email"):
+            value = stored.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+        token = stored.get("access_token")
+        email = _decode_jwt_claims(token).get("email") if isinstance(token, str) else None
+        return email.strip() if isinstance(email, str) and email.strip() else None
+    except Exception:
+        logging.getLogger(__name__).debug("Stored Nous account email unavailable", exc_info=True)
+        return None
+
+
 def _serialize_billing_state(state, *, free_tier_account: bool = False) -> dict:
     """Serialize a BillingState for the wire (Decimals → strings, money-safe). ``free_tier_account`` marks the
     Nous free tier: no account, no balance, nothing to pay; the renderer branches on it before
@@ -84,6 +117,9 @@ def _serialize_billing_state(state, *, free_tier_account: bool = False) -> dict:
     from agent.billing_view import format_money
     from hermes_cli.anon_auth import GUEST_MODEL
 
+    # Build usage FIRST: its fresh account fetch warms the snapshot ``_account_email_payload``
+    # reads, so the identity header never pays for a second portal round trip.
+    usage = _usage_payload(state)
     card = mc = None
     if state.card is not None:
         card = {
@@ -100,6 +136,7 @@ def _serialize_billing_state(state, *, free_tier_account: bool = False) -> dict:
         "ok": True, "logged_in": state.logged_in,
         "free_tier_account": bool(free_tier_account), "free_tier_model": GUEST_MODEL if free_tier_account else None,
         "org_name": state.org_name,
+        "account_email": _account_email_payload(state, free_tier_account=free_tier_account),
         "org_slug": state.org_slug, "role": state.role, "is_admin": state.is_admin,
         "can_change_plan": state.can_change_plan, "can_charge": state.can_charge,
         "balance_usd": _wire_str(state.balance_usd),
@@ -113,7 +150,7 @@ def _serialize_billing_state(state, *, free_tier_account: bool = False) -> dict:
         "keep_going_on_credits": getattr(state, "keep_going_on_credits", None),
         "portal_url": state.portal_url, "error": state.error,
         # Shared two-bar dollar usage model so /billing topup matches /usage and /billing upgrade; fail-open.
-        "usage": _usage_payload(state),
+        "usage": usage,
         # Usage-window gauges (today / week / month / large models): what Desktop Settings → Billing
         # draws for window plans. Fail-open None.
         "plan_usage": _plan_usage_payload(state)}

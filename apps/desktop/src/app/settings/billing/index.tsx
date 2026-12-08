@@ -1,16 +1,24 @@
+import { useStore } from '@nanostores/react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router'
 
+import { useGatewayRequest } from '@/app/gateway/hooks/use-gateway-request'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
+import { disconnectOAuthProvider } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { BarChart3, CreditCard, ExternalLink, Package, Wrench } from '@/lib/icons'
 import { cn } from '@/lib/utils'
+import { confirm } from '@/store/confirm'
+import { refreshFreeTierStatus } from '@/store/free-tier'
+import { notify, notifyError } from '@/store/notifications'
+import { refreshOnboardingProviders } from '@/store/onboarding'
+import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { useRouteEnumParam } from '../../hooks/use-route-enum-param'
@@ -22,11 +30,12 @@ import {
   SettingsContent,
   SettingsSection
 } from '../primitives'
+import { SettingsProfileScope, useSettingsRequestScope } from '../profile-scope'
 import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from '../settings-card'
 import { useSettingsPagesCopy } from '../settings-pages-copy'
 
 import { RowValue } from './account-row-value'
-import { BillingApiProvider } from './api'
+import { BillingApiProvider, BillingSettingsScopeProvider, useBillingScopeKey } from './api'
 import { AutoReloadRow } from './auto-reload-row'
 import { clampAmount, formatMoney } from './billing-amounts'
 import { CurrentPlanCard, CurrentPlanRow } from './current-plan-card'
@@ -43,6 +52,7 @@ import {
   type BillingUsageRowView,
   type BillingView,
   deriveBillingView,
+  hasPaymentMethod,
   useBillingState,
   useSubscriptionState
 } from './use-billing-state'
@@ -159,6 +169,36 @@ function PaymentMethodAside({ row }: { row: BillingAccountRowView }) {
   )
 }
 
+// The signed-in identity at the top of Plan & credits. Sign out runs the same
+// provider sign-out the Providers page uses, so the server token caches drop
+// immediately and the page can fall cleanly to its signed-out view.
+function AccountIdentityRow({
+  account,
+  busy,
+  onSignOut
+}: {
+  account: NonNullable<BillingView['account']>
+  busy: boolean
+  onSignOut: () => void
+}) {
+  const { t } = useI18n()
+  const b = t.settings.billing
+  const identityParts = [account.email, account.orgName].filter((part): part is string => Boolean(part))
+  const identity = [...new Set(identityParts)].join(' · ') || b.account.signedIn
+
+  return (
+    <ListRow
+      action={
+        <Button disabled={busy} onClick={onSignOut} size="xs" type="button" variant="outline">
+          {b.account.signOut}
+        </Button>
+      }
+      description={identity}
+      title={b.account.title}
+    />
+  )
+}
+
 function AccountRow({ billing, row }: { billing?: BillingStateResponse; row: BillingAccountRowView }) {
   if (row.id === 'buy_credits' && row.action && row.chips && billing?.can_charge && billing.cli_billing_enabled) {
     return <BuyCreditsRow billing={billing} row={row} />
@@ -202,7 +242,7 @@ function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: B
   const [amount, setAmount] = useState(initialAmount)
   const flow = useChargeFlow()
   const busy = flow.phase === 'charging' || flow.phase === 'polling'
-  const controlsDisabled = busy || !billing.card
+  const controlsDisabled = busy || !hasPaymentMethod(billing)
   const clampedAmount = clampAmount(amount, billing)
   const canBuy = !controlsDisabled && clampedAmount !== ''
 
@@ -240,7 +280,6 @@ function BuyCreditsRow({ billing, row }: { billing: BillingStateResponse; row: B
             }}
             placeholder={billing.min_usd ?? ''}
             prefix="$"
-            size="xs"
             step="0.01"
             type="number"
             value={amount}
@@ -523,6 +562,48 @@ function BillingSettingsContent({
   const { hash, pathname, search, state } = useLocation()
   const navigate = useNavigate()
   const [subView, setSubView] = useRouteEnumParam<BillingSubView>('bview', BILLING_VIEWS, 'overview')
+  const queryClient = useQueryClient()
+  const { requestGateway } = useGatewayRequest()
+  const requestProfile = useStore($settingsRequestProfile)
+  const requestScope = useSettingsRequestScope(requestProfile)
+  const [signingOut, setSigningOut] = useState(false)
+
+  const signOut = async () => {
+    const copy = b.account
+    const ok = await confirm({
+      confirmLabel: copy.signOut,
+      description: copy.signOutConfirm,
+      destructive: true,
+      title: `${copy.signOut}?`
+    })
+
+    if (!ok) {
+      return
+    }
+
+    setSigningOut(true)
+
+    try {
+      const result = await disconnectOAuthProvider('nous', requestScope, { mode: 'sign_out' })
+
+      if (!result?.ok) {
+        notifyError(new Error(result?.revoke_error || copy.signOutFailed), copy.signOutFailed)
+
+        return
+      }
+
+      notify({ durationMs: 3_000, kind: 'success', message: copy.signedOutMessage, title: copy.signOut })
+      void queryClient.invalidateQueries({ queryKey: ['billing'] })
+      void queryClient.invalidateQueries({ queryKey: ['model-options'] })
+      void queryClient.invalidateQueries({ queryKey: ['providers'] })
+      void refreshFreeTierStatus(requestGateway)
+      void refreshOnboardingProviders()
+    } catch (error) {
+      notifyError(error, copy.signOutFailed)
+    } finally {
+      setSigningOut(false)
+    }
+  }
 
   const openPlansFromOverview = () => {
     const params = new URLSearchParams(search)
@@ -537,6 +618,7 @@ function BillingSettingsContent({
   // fixture short-circuit here.
   const billingState = useBillingState()
   const subscriptionState = useSubscriptionState()
+  const scopeKey = useBillingScopeKey()
 
   // First load keeps the page's shape via a skeleton instead of flashing "—"
   // summary cards (background refetches leave `isPending` false, so no flicker).
@@ -544,6 +626,7 @@ function BillingSettingsContent({
     return (
       <SettingsContent>
         <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+        <SettingsProfileScope className="mb-5" />
         <BillingSkeleton />
       </SettingsContent>
     )
@@ -586,10 +669,15 @@ function BillingSettingsContent({
       <SettingsContent>
         <SettingsPageDescription>{pages.intro.account}</SettingsPageDescription>
         <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+        <SettingsProfileScope className="mb-5" />
         <RedesignBillingOverview
+          account={view.account}
           accountRows={accountRows}
           billing={billing}
+          key={scopeKey}
+          onSignOut={() => void signOut()}
           onViewPlans={openPlansFromOverview}
+          signingOut={signingOut}
           view={view}
         />
       </SettingsContent>
@@ -597,8 +685,9 @@ function BillingSettingsContent({
   }
 
   return (
-    <SettingsContent>
+    <SettingsContent key={scopeKey}>
       <BillingHeader fixtureName={fixtureName} onFixtureChange={onFixtureChange} />
+      <SettingsProfileScope className="mb-5" />
 
       {view.notice && <NoticeCard notice={view.notice} />}
 
@@ -612,6 +701,7 @@ function BillingSettingsContent({
 
       {view.plan && (
         <SettingsSection icon={Package} title={b.sections.plan}>
+          {view.account && <AccountIdentityRow account={view.account} busy={signingOut} onSignOut={() => void signOut()} />}
           <CurrentPlanCard onViewPlans={openPlansFromOverview} plan={view.plan} />
           {view.planFootnote && (
             <div className="mt-1 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
@@ -656,16 +746,27 @@ function BillingSettingsContent({
 }
 
 interface RedesignBillingOverviewProps {
+  account?: BillingView['account']
   accountRows: BillingAccountRowView[]
   billing?: BillingStateResponse
+  onSignOut: () => void
+  signingOut: boolean
   view: BillingView
   onViewPlans: () => void
 }
 
-/** Account & Plan (856:1835): one "Plan & credits" card — plan, balance, money controls, payment
- *  method — then usage. Same rows and actions as classic; the summary tiles become rows, minus the
- *  plan and auto-refill tiles whose own rows already say it. */
-function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: RedesignBillingOverviewProps) {
+/** Account & Plan (856:1835): one "Plan & credits" card — account, plan, balance, money controls,
+ *  payment method — then usage. Same rows and actions as classic; the summary tiles become rows,
+ *  minus the plan and auto-refill rows the card already says it. */
+function RedesignBillingOverview({
+  account,
+  accountRows,
+  billing,
+  onSignOut,
+  signingOut,
+  view,
+  onViewPlans
+}: RedesignBillingOverviewProps) {
   const { t } = useI18n()
   const b = t.settings.billing
   const pages = useSettingsPagesCopy()
@@ -679,6 +780,7 @@ function RedesignBillingOverview({ accountRows, billing, view, onViewPlans }: Re
       {view.notice && <NoticeCard inStack notice={view.notice} />}
       <SettingsGroup title={pages.account.planCredits}>
         <SettingsCard>
+          {account && <AccountIdentityRow account={account} busy={signingOut} onSignOut={onSignOut} />}
           {view.plan && <CurrentPlanRow onViewPlans={onViewPlans} plan={view.plan} />}
           {summary.map(item => (
             <ListRow
@@ -728,7 +830,9 @@ function BillingSettingsWithDevFixtures() {
 
   return (
     <BillingApiProvider value={simulatedApi}>
-      <BillingSettingsContent fixtureName={fixtureName} onFixtureChange={setFixtureName} />
+      <BillingSettingsScopeProvider>
+        <BillingSettingsContent fixtureName={fixtureName} onFixtureChange={setFixtureName} />
+      </BillingSettingsScopeProvider>
     </BillingApiProvider>
   )
 }
@@ -738,5 +842,9 @@ export function BillingSettings() {
     return <BillingSettingsWithDevFixtures />
   }
 
-  return <BillingSettingsContent />
+  return (
+    <BillingSettingsScopeProvider>
+      <BillingSettingsContent />
+    </BillingSettingsScopeProvider>
+  )
 }

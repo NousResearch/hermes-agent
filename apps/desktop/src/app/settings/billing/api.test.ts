@@ -2,6 +2,8 @@
 import { renderHook } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $settingsScopeOverride } from '@/store/settings-scope'
+
 import type { BillingChargeResponse, BillingStateResponse } from './types'
 
 const requestGatewayMock = vi.hoisted(() => vi.fn())
@@ -171,6 +173,61 @@ describe('createBillingApi', () => {
     await api.stepUp('session-123')
 
     expect(requestGatewayMock).toHaveBeenCalledWith('billing.step_up', { session_id: 'session-123' })
+  })
+
+  it('sends the profile on every RPC when a non-empty scope is active', async () => {
+    requestGatewayMock.mockResolvedValue({ ok: true })
+
+    const api = createBillingApi(requestGatewayMock, 'work')
+
+    await api.fetchBillingState()
+    await api.charge('25', 'retry-key')
+
+    expect(requestGatewayMock).toHaveBeenNthCalledWith(1, 'billing.state', { profile: 'work' })
+    expect(requestGatewayMock).toHaveBeenNthCalledWith(2, 'billing.charge', {
+      amount_usd: '25',
+      idempotency_key: 'retry-key',
+      profile: 'work'
+    })
+  })
+
+  it('keeps the unscoped RPC shape when no profile is given', async () => {
+    requestGatewayMock.mockResolvedValue({ ok: true })
+
+    const api = createBillingApi(requestGatewayMock, '  ')
+
+    await api.fetchBillingState()
+
+    expect(requestGatewayMock).toHaveBeenCalledWith('billing.state', {})
+  })
+
+  it('never names a custom home as the profile param', async () => {
+    requestGatewayMock.mockResolvedValue({ ok: true })
+
+    const api = createBillingApi(requestGatewayMock, 'custom')
+
+    await api.fetchBillingState()
+    await api.updateKeepGoingOnCredits(true)
+
+    // `custom` is a HERMES_HOME outside profiles/: the ambient route IS that home.
+    expect(requestGatewayMock).toHaveBeenNthCalledWith(1, 'billing.state', {})
+    expect(requestGatewayMock).toHaveBeenNthCalledWith(2, 'billing.keep_going_on_credits', { enabled: true })
+  })
+
+  it('keeps ambient useBillingApi ambient regardless of the settings profile override', async () => {
+    $settingsScopeOverride.set('work')
+
+    try {
+      requestGatewayMock.mockResolvedValueOnce({ ok: true })
+
+      const { result } = renderHook(() => useBillingApi())
+      await result.current.fetchBillingState()
+
+      // Chat's "Use credits" action rides its own active gateway, never Settings' chip.
+      expect(requestGatewayMock).toHaveBeenCalledWith('billing.state', {})
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
   })
 
   it('sends a minted charge idempotency key and reuses it on explicit retry', async () => {

@@ -1540,6 +1540,14 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       }
       title: string
       preview: string
+      account: {
+        title: string
+        signedIn: string
+        signOut: string
+        signOutConfirm: string
+        signOutFailed: string
+        signedOutMessage: string
+      }
       summary: {
         balance: string
         plan: string
@@ -1616,12 +1624,20 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           loggedOut: { title: string; message: string; action: string }
           openPortal: string
           noCard: { title: string; message: string; action: string }
+          error: { title: string; message: string }
         }
         paymentMethod: {
           title: string
           description: string
           addAction: string
           updateAction: string
+          link: string
+          linkWithEmail: (email: string) => string
+          unknown: string
+          wallets: {
+            applePay: string
+            googlePay: string
+          }
           provenance: {
             autoRefill: string
             customerDefault: string

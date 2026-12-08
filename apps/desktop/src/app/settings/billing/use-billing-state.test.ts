@@ -9,6 +9,7 @@ import {
   billingDevFixtures,
   endpointUnavailableBilling,
   endpointUnavailableSubscription,
+  linkPaymentBillingState,
   loggedOutBillingState,
   loggedOutSubscriptionState,
   okBilling,
@@ -19,7 +20,13 @@ import {
   todaySubscriptionState,
   windowFixtures
 } from './fixtures.test-util'
-import { buildManageSubscriptionUrl, deriveBillingView, formatMonthlyCreditsDelta } from './use-billing-state'
+import type { BillingStateResponse } from './types'
+import {
+  buildManageSubscriptionUrl,
+  deriveBillingView,
+  formatMonthlyCreditsDelta,
+  hasPaymentMethod
+} from './use-billing-state'
 
 function usageRowFor(
   fixtureName: keyof typeof billingDevFixtures,
@@ -294,9 +301,11 @@ describe('deriveBillingView', () => {
     expect(view.topupRow?.chips).toBeUndefined()
     expect(view.refillRow).toMatchObject({
       action: { label: 'Manage' },
-      manageInApp: true,
       pill: { label: 'Enabled', tone: 'primary' }
     })
+    // todayBillingState cannot charge, so Manage must leave for the portal rather
+    // than open an in-app editor that would 403.
+    expect(view.refillRow?.manageInApp).toBeUndefined()
     expect(view.usageRows.map(row => row.id)).toEqual(['subscription_credits', 'topup_credits', 'monthly_cap'])
   })
 
@@ -509,6 +518,128 @@ describe('deriveBillingView', () => {
 
     expect(topup?.value).toBe('$75')
     expect(topup?.bar).toBeUndefined()
+  })
+})
+
+describe('payment methods and signed-in identity', () => {
+  it('recognizes a Stripe Link method with no card and enables buying credits', () => {
+    const view = deriveBillingView(okBilling(linkPaymentBillingState), okSubscription(postTrainSubscriptionState))
+
+    // No false "No payment method on file" banner.
+    expect(view.notice).toBeUndefined()
+    expect(view.paymentRow).toMatchObject({
+      action: { label: 'Update', url: 'https://portal.nousresearch.com/billing' },
+      value: 'Link (alex@example.com) - customer default'
+    })
+    // The enabled branch carries the normal description, not a refusal reason.
+    expect(view.topupRow?.description).toBe('A single charge on your card, added to your balance today.')
+    expect(hasPaymentMethod(linkPaymentBillingState)).toBe(true)
+  })
+
+  it('treats an unknown payment-method kind as a method on file', () => {
+    const view = deriveBillingView(
+      okBilling({
+        ...postTrainBillingState,
+        card: null,
+        payment_method: { kind: 'unknown', raw_kind: 'us_bank_account', resolved_via: null }
+      }),
+      okSubscription(postTrainSubscriptionState)
+    )
+
+    expect(view.notice).toBeUndefined()
+    expect(view.paymentRow?.value).toBe('Payment method on file')
+    expect(view.topupRow?.description).toBe('A single charge on your card, added to your balance today.')
+  })
+
+  it('shows a wallet-wrapped card with a friendly wallet label and provenance', () => {
+    const view = deriveBillingView(
+      okBilling({
+        ...postTrainBillingState,
+        payment_method: {
+          kind: 'card',
+          brand: 'mastercard',
+          last4: '4444',
+          wallet: 'google_pay',
+          resolved_via: 'autoRefill'
+        }
+      }),
+      okSubscription(postTrainSubscriptionState)
+    )
+
+    expect(view.paymentRow?.value).toBe('Mastercard •••• 4444 · Google Pay - auto-refill card')
+  })
+
+  it('lets a FINANCE_ADMIN (can_change_plan, not is_admin) buy credits', () => {
+    const view = deriveBillingView(
+      okBilling({ ...postTrainBillingState, can_change_plan: true, is_admin: false }),
+      okSubscription(postTrainSubscriptionState)
+    )
+
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow?.description).toBe('A single charge on your card, added to your balance today.')
+  })
+
+  it('still warns and disables buying when no method is truly on file', () => {
+    const view = deriveBillingView(
+      okBilling({ ...postTrainBillingState, card: null, payment_method: null }),
+      okSubscription(postTrainSubscriptionState)
+    )
+
+    expect(view.notice).toMatchObject({ title: 'No payment method on file', tone: 'warn' })
+    expect(view.paymentRow).toMatchObject({ action: { label: 'Add payment method' } })
+    expect(view.paymentRow?.value).toBeUndefined()
+    expect(view.topupRow?.chips?.map(chip => chip.disabled)).toEqual([true, true, true])
+    expect(hasPaymentMethod({ card: null, payment_method: null })).toBe(false)
+  })
+
+  it('exposes the signed-in email, org and role on the normal view', () => {
+    const view = deriveBillingView(okBilling(linkPaymentBillingState), okSubscription(postTrainSubscriptionState))
+
+    expect(view.account).toEqual({
+      email: 'alex@acme.example',
+      orgName: 'Acme Research',
+      role: 'OWNER'
+    })
+  })
+
+  it('shows a load error instead of "Connect your Nous account" on a gateway failure', () => {
+    const view = deriveBillingView(
+      okBilling({ ...loggedOutBillingState, error: 'gateway closed' }),
+      okSubscription(loggedOutSubscriptionState)
+    )
+
+    expect(view.notice).toMatchObject({ title: 'Could not load your billing account', tone: 'warn' })
+    expect(view.notice?.title).not.toBe('Connect your Nous account')
+  })
+
+  it('shows a load error, not a sign-in prompt, when only subscription.state fails transiently', () => {
+    const view = deriveBillingView(
+      okBilling({ ...todayBillingState, logged_in: true }),
+      okSubscription({ ...todaySubscriptionState, error: 'gateway closed', logged_in: false })
+    )
+
+    expect(view.notice).toMatchObject({ title: 'Could not load your billing account', tone: 'warn' })
+    expect(view.notice?.title).not.toBe('Connect your Nous account')
+    expect(view.notice?.action).toBeUndefined()
+  })
+
+  it('renders an unrecognized future payment-method kind neutrally without a card view', () => {
+    const view = deriveBillingView(
+      okBilling({
+        ...postTrainBillingState,
+        card: null,
+        payment_method: {
+          kind: 'us_bank_account',
+          raw_kind: 'us_bank_account',
+          resolved_via: null
+        } as unknown as BillingStateResponse['payment_method']
+      }),
+      okSubscription(postTrainSubscriptionState)
+    )
+
+    expect(view.notice).toBeUndefined()
+    expect(view.paymentRow?.value).toBe('Payment method on file')
+    expect(view.topupRow?.description).toBe('A single charge on your card, added to your balance today.')
   })
 })
 

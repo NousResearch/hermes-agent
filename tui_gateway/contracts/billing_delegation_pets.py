@@ -145,6 +145,8 @@ class BillingStateResult(Result):
     free_tier_account: bool = False
     free_tier_model: str | None = None
     org_name: str | None = None
+    # Signed-in account email (Account & Plan identity header); None when logged out / free tier.
+    account_email: str | None = None
     org_slug: str | None = None
     role: str | None = None
     is_admin: bool | None = None

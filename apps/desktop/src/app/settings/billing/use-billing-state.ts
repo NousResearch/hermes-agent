@@ -10,7 +10,7 @@ import { FREE_TIER_MODEL } from '@/store/free-tier'
 import { openFreeTierSignIn } from '@/store/free-tier-sign-in'
 
 import type { BillingRefusal, BillingResult } from './api'
-import { useBillingApi } from './api'
+import { useBillingApi, useBillingScopeKey } from './api'
 import { resolveRefusal } from './errors'
 import type {
   BillingStateResponse,
@@ -24,6 +24,15 @@ import { $stepUpInFlight } from './use-step-up'
 export const EMPTY_BILLING_VALUE = '—'
 export const FALLBACK_PORTAL_BILLING_URL = 'https://portal.nousresearch.com/billing'
 export const FALLBACK_PORTAL_URL = 'https://portal.nousresearch.com'
+
+/**
+ * `card` is a lossy older view: it is populated only when the stored method is a
+ * card, so `!card` does NOT mean "nothing on file". Newer gateways send the typed
+ * `payment_method` union (Link, wallets, unknown kinds); older ones omit it.
+ */
+export function hasPaymentMethod(billing: Pick<BillingStateResponse, 'card' | 'payment_method'>): boolean {
+  return Boolean(billing.payment_method ?? billing.card)
+}
 
 // The billing endpoint is the authoritative source of truth for balance / cap /
 // plan — the inference `x-nous-credits-*` headers are best-effort and can drift
@@ -161,6 +170,8 @@ export interface BillingUsageRowView {
 }
 
 export interface BillingView {
+  /** Signed-in identity, shown as the Account row on the normal (logged-in) page. */
+  account?: { email?: string; orgName?: string; role?: string }
   notice?: BillingNoticeView
   /** Payment section row. Absent outside the normal (logged-in) state. */
   paymentRow?: BillingAccountRowView
@@ -183,6 +194,7 @@ export interface BillingView {
 
 export function useBillingState(enabled = true) {
   const api = useBillingApi()
+  const scopeKey = useBillingScopeKey()
   // Paused while a Remote Spending approval swaps this terminal's login (see $stepUpInFlight).
   const pausedForStepUp = useStore($stepUpInFlight)
 
@@ -191,18 +203,23 @@ export function useBillingState(enabled = true) {
     ...(pausedForStepUp ? { refetchInterval: false, refetchOnWindowFocus: false } : {}),
     enabled,
     queryFn: () => api.fetchBillingState(),
-    queryKey: ['billing', 'state']
+    queryKey: ['billing', 'state', scopeKey]
   })
 }
 
 export function useSubscriptionState(enabled = true) {
   const api = useBillingApi()
+  const scopeKey = useBillingScopeKey()
+  // A subscription refetch landing mid step-up would read the transient login and
+  // collapse the page to logged_out; hold it until the swap settles.
+  const pausedForStepUp = useStore($stepUpInFlight)
 
   return useQuery({
     ...BILLING_QUERY_OPTIONS,
+    ...(pausedForStepUp ? { refetchInterval: false, refetchOnWindowFocus: false } : {}),
     enabled,
     queryFn: () => api.fetchSubscriptionState(),
-    queryKey: ['billing', 'subscription']
+    queryKey: ['billing', 'subscription', scopeKey]
   })
 }
 
@@ -243,6 +260,22 @@ export function deriveBillingView(
   // Signing in is the only thing that writes a credential; a portal link never would, so the
   // page would stay logged out after the user logged in on the web (#87792).
   if (!billing.logged_in || subscription?.logged_in === false) {
+    // A gateway/transport failure is not a clean signed-out account: saying "Connect your
+    // Nous account" would hide an outage behind a sign-in prompt.
+    if ((!billing.logged_in && billing.error) || (subscription?.logged_in === false && subscription.error)) {
+      return {
+        notice: {
+          message: b.state.notice.error.message,
+          title: b.state.notice.error.title,
+          tone: 'warn'
+        },
+        status: 'logged_out',
+        summary: emptySummary(b),
+        tiers: [],
+        usageRows: []
+      }
+    }
+
     return {
       notice: {
         action: { label: b.state.notice.loggedOut.action, onSelect: openFreeTierSignIn },
@@ -266,6 +299,11 @@ export function deriveBillingView(
   const tiers = derivePlanTiers(subscription, billing.portal_url, capable, pending, b)
 
   return {
+    account: {
+      email: nonEmpty(billing.account_email),
+      orgName: nonEmpty(billing.org_name),
+      role: nonEmpty(billing.role)
+    },
     notice: noCardNotice(billing, b),
     paymentRow: paymentMethodRow(billing, b),
     plan: derivePlanCard(billing, subscription, subscriptionResult, tiers, capable, pending, b),
@@ -411,7 +449,7 @@ function noCardNotice(
   billing: BillingStateResponse,
   b: Translations['settings']['billing']
 ): BillingNoticeView | undefined {
-  if (billing.card) {
+  if (hasPaymentMethod(billing)) {
     return undefined
   }
 
@@ -649,10 +687,10 @@ function paymentMethodRow(
   b: Translations['settings']['billing']
 ): BillingAccountRowView {
   const portalUrl = billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL
-  const card = billing.card
+  const paymentMethod = billing.payment_method
 
-  if (!card) {
-    // No card → a single "Add payment method" link, the way every other app does
+  if (!hasPaymentMethod(billing)) {
+    // No method → a single "Add payment method" link, the way every other app does
     // it. The reason (buys/auto-refill are blocked) already leads the page as a
     // notice, so the row stays a bare call-to-action with no redundant status text.
     return {
@@ -663,17 +701,36 @@ function paymentMethodRow(
     }
   }
 
+  let value: string
+
+  if (paymentMethod?.kind === 'card') {
+    const cardLabel = `${capitalize(paymentMethod.brand)} •••• ${paymentMethod.last4}`
+    const wallet = paymentMethod.wallet ? walletLabel(paymentMethod.wallet, b) : undefined
+    value = `${cardLabel}${wallet ? ` · ${wallet}` : ''}${provenanceSuffix(paymentMethod.resolved_via, b)}`
+  } else if (paymentMethod?.kind === 'link') {
+    value = `${paymentMethod.email ? b.state.paymentMethod.linkWithEmail(paymentMethod.email) : b.state.paymentMethod.link}${provenanceSuffix(paymentMethod.resolved_via, b)}`
+  } else if (paymentMethod) {
+    // A kind this client does not know yet (`unknown` today, a wallet tomorrow) is still a
+    // method on file: show the neutral label and never dereference the legacy card view.
+    value = `${b.state.paymentMethod.unknown}${provenanceSuffix(paymentMethod.resolved_via, b)}`
+  } else {
+    // Older gateways only send the legacy card view; `hasPaymentMethod` proved it exists.
+    const card = billing.card!
+
+    value = `${capitalize(card.brand)} •••• ${card.last4}${provenanceSuffix(card.resolved_via, b)}`
+  }
+
   return {
     action: { label: b.state.paymentMethod.updateAction, url: portalUrl },
     description: b.state.paymentMethod.description,
     id: 'payment_method',
     title: b.state.paymentMethod.title,
-    value: `${capitalize(card.brand)} •••• ${card.last4}${provenanceSuffix(card.resolved_via, b)}`
+    value
   }
 }
 
 function buyCreditsRow(billing: BillingStateResponse, b: Translations['settings']['billing']): BillingAccountRowView {
-  if (!billing.card) {
+  if (!hasPaymentMethod(billing)) {
     // The no-card blocker is already spelled out by the page-level warn banner
     // (noCardNotice); repeating it here — emoji and all — just clutters the row,
     // so keep the plain "what buying does" line and let the controls sit disabled.
@@ -755,16 +812,21 @@ function autoReloadRow(billing: BillingStateResponse, b: Translations['settings'
 
   const reloadTo = autoReload.reload_to_display || formatMoney(autoReload.reload_to_usd)
   const threshold = autoReload.threshold_display || formatMoney(autoReload.threshold_usd)
+  // A member without Remote Spending permission would eat a 403 opening Manage;
+  // hand them the portal instead of an in-app editor that cannot save.
+  const manageInApp = billing.can_charge
 
   return {
-    action: { label: b.autoReload.manage },
+    action: manageInApp
+      ? { label: b.autoReload.manage }
+      : { label: b.autoReload.manage, url: billing.portal_url ?? FALLBACK_PORTAL_BILLING_URL },
     // Numbers live in the first sentence (spec §8); the swap region below carries
     // the editable fields, so no redundant caption here.
     description: b.state.autoRefill.chargesDescription(reloadTo, threshold),
     id: 'auto_reload',
     // The only row that edits in place — AutoReloadRow keys its swap layout off this
     // flag rather than sniffing the action label.
-    manageInApp: true,
+    manageInApp: manageInApp ? true : undefined,
     pill: { label: b.state.autoRefill.enabledPill, tone: 'primary' },
     title: b.state.autoRefill.title
   }
@@ -959,7 +1021,9 @@ function buyCreditsDisabledReason(
   billing: BillingStateResponse,
   b: Translations['settings']['billing']
 ): null | string {
-  if (!billing.is_admin) {
+  // FINANCE_ADMIN can change plans/charge without being an org admin; the server's
+  // capability flag is authoritative, with the legacy admin flag as fallback.
+  if (!(billing.can_change_plan ?? billing.is_admin)) {
     return resolveRefusal({ kind: 'role_required', message: '' }, b.errors).message
   }
 
@@ -992,6 +1056,15 @@ function provenanceSuffix(resolvedVia: null | string | undefined, b: Translation
   }
 
   return b.state.paymentMethod.provenance.suffix(labels[resolvedVia] ?? resolvedVia)
+}
+
+function walletLabel(wallet: string, b: Translations['settings']['billing']): string {
+  const labels: Record<string, string> = {
+    apple_pay: b.state.paymentMethod.wallets.applePay,
+    google_pay: b.state.paymentMethod.wallets.googlePay
+  }
+
+  return labels[wallet] ?? capitalize(wallet.replace(/_/g, ' '))
 }
 
 function capitalize(value: string): string {

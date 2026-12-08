@@ -112,27 +112,49 @@ export function useStepUpFlow({ autoOpen = false }: { autoOpen?: boolean } = {})
     setVerification(null)
     setPhase('waiting')
 
-    offRef.current =
-      gateway?.on('billing.step_up.verification', event => {
-        const payload = event.payload
-        const url = typeof payload?.verification_url === 'string' ? payload.verification_url : null
+    const handleVerification = (payload: unknown) => {
+      const event = typeof payload === 'object' && payload !== null ? (payload as Record<string, unknown>) : null
+      const url = typeof event?.verification_url === 'string' ? event.verification_url : null
 
-        if (!url) {
-          return
-        }
+      if (!url) {
+        return
+      }
 
-        setVerification({
-          code: typeof payload?.user_code === 'string' ? payload.user_code : null,
-          url
-        })
-        setPhase('verifying')
+      setVerification({
+        code: typeof event?.user_code === 'string' ? event.user_code : null,
+        url
+      })
+      setPhase('verifying')
 
-        // The user just asked for this (clicked a control that needs it): open the approval page
-        // right away, like sign-in does, instead of making them click a second button for it.
-        if (autoOpen) {
-          void window.hermesDesktop?.openExternal?.(url)
-        }
-      }) ?? null
+      // The user just asked for this (clicked a control that needs it): open the approval page
+      // right away, like sign-in does, instead of making them click a second button for it.
+      if (autoOpen) {
+        void window.hermesDesktop?.openExternal?.(url)
+      }
+    }
+
+    // The api knows which socket its step-up rides (an owner/remote settings scope is not the
+    // window's active primary); its subscription keeps that socket open for the whole flow.
+    // The simulated api and older overrides have none, so they fall back to the active gateway.
+    let off: (() => void) | null = null
+
+    if (api.subscribeVerification) {
+      try {
+        off = await api.subscribeVerification(handleVerification)
+      } catch {
+        off = null
+      }
+    }
+
+    off ??= gateway?.on('billing.step_up.verification', event => handleVerification(event.payload)) ?? null
+
+    if (runIdRef.current !== runId) {
+      off?.()
+
+      return false
+    }
+
+    offRef.current = off
 
     const result = await api.stepUp()
 

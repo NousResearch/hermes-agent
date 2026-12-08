@@ -59,6 +59,7 @@ import { AboutSettings } from './about-settings'
 import { AppearanceSettings } from './appearance-settings'
 import { BackupSettings } from './backup-settings'
 import { BILLING_VIEWS, BillingSettings, type BillingSubView } from './billing'
+import { BillingSettingsScopeProvider } from './billing/api'
 import { deriveBillingView, useBillingState, useSubscriptionState } from './billing/use-billing-state'
 import { ConfigSettings } from './config-settings'
 import { useConfigTransfer } from './config-transfer'
@@ -353,7 +354,15 @@ function ClassicCommandCenterTabRedirect({ simplified, view }: { simplified: boo
   return null
 }
 
-export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
+export function SettingsView(props: SettingsPageProps) {
+  return (
+    <BillingSettingsScopeProvider>
+      <SettingsViewContent {...props} />
+    </BillingSettingsScopeProvider>
+  )
+}
+
+function SettingsViewContent({ onClose, onConfigSaved, onMainModelChanged, statusItems }: SettingsPageProps) {
   const simplified = usePortalShell()
   const scopeProfile = useStore($settingsScopeProfile)
   const activeConnectionId = useStore($activeConnectionId)

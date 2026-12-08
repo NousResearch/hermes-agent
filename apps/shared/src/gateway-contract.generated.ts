@@ -39,6 +39,7 @@ export interface BillingStateResult {
   free_tier_account?: boolean
   free_tier_model?: string | null
   org_name?: string | null
+  account_email?: string | null
   org_slug?: string | null
   role?: string | null
   is_admin?: boolean | null

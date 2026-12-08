@@ -4,13 +4,19 @@ import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import type * as HermesTypes from '@/hermes'
 import { type I18nContextValue, I18nProvider, useI18n } from '@/i18n'
+import type * as FreeTierStore from '@/store/free-tier'
 import { $freeTierSignIn } from '@/store/free-tier-sign-in'
+import type * as OnboardingStore from '@/store/onboarding'
 import { $shellChoice } from '@/store/shell-variant'
+
+import type * as ProfileScope from '../profile-scope'
 
 import { formatMoney } from './billing-amounts'
 import {
   billingDevFixtures,
+  linkPaymentBillingState,
   loggedOutBillingState,
   loggedOutSubscriptionState,
   okBilling,
@@ -38,8 +44,9 @@ const apiMocks = vi.hoisted(() => ({
 }))
 
 vi.mock('./api', () => ({
-  // Pass-through provider — the mocked useBillingApi ignores any override anyway.
+  // Pass-through providers — the mocked useBillingApi ignores any override anyway.
   BillingApiProvider: ({ children }: { children: ReactNode }) => children,
+  BillingSettingsScopeProvider: ({ children }: { children: ReactNode }) => children,
   useBillingApi: () => ({
     charge: apiMocks.charge,
     chargeStatus: apiMocks.chargeStatus,
@@ -51,7 +58,39 @@ vi.mock('./api', () => ({
     stepUp: apiMocks.stepUp,
     updateAutoReload: apiMocks.updateAutoReload,
     updateKeepGoingOnCredits: apiMocks.updateKeepGoingOnCredits
-  })
+  }),
+  useBillingScopeKey: () => 'local::default'
+}))
+
+const accountMocks = vi.hoisted(() => ({
+  confirm: vi.fn(),
+  disconnectOAuthProvider: vi.fn(),
+  notify: vi.fn(),
+  notifyError: vi.fn(),
+  refreshFreeTierStatus: vi.fn(),
+  refreshOnboardingProviders: vi.fn()
+}))
+
+vi.mock('@/store/confirm', () => ({ confirm: accountMocks.confirm }))
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<typeof HermesTypes>()),
+  disconnectOAuthProvider: accountMocks.disconnectOAuthProvider
+}))
+vi.mock('@/store/notifications', () => ({
+  notify: accountMocks.notify,
+  notifyError: accountMocks.notifyError
+}))
+vi.mock('@/store/free-tier', async importOriginal => ({
+  ...(await importOriginal<typeof FreeTierStore>()),
+  refreshFreeTierStatus: accountMocks.refreshFreeTierStatus
+}))
+vi.mock('@/store/onboarding', async importOriginal => ({
+  ...(await importOriginal<typeof OnboardingStore>()),
+  refreshOnboardingProviders: accountMocks.refreshOnboardingProviders
+}))
+vi.mock('../profile-scope', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileScope>()),
+  SettingsProfileScope: () => null
 }))
 
 function renderBilling(initialEntries: string[] = ['/settings?tab=billing']) {
@@ -71,7 +110,7 @@ function renderBilling(initialEntries: string[] = ['/settings?tab=billing']) {
 beforeEach(() => {
   // The classic page; the redesign's Plan & credits card is covered in its own test.
   $shellChoice.set(false)
-  apiMocks.fetchBillingState.mockResolvedValue(okBilling(todayBillingState))
+  apiMocks.fetchBillingState.mockResolvedValue(okBilling({ ...todayBillingState, can_charge: true }))
   apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(todaySubscriptionState))
   Object.defineProperty(window, 'hermesDesktop', {
     configurable: true,
@@ -233,7 +272,11 @@ describe('BillingSettings', () => {
 
   it('renders the enabled auto-refill row without crashing when the card is null', async () => {
     apiMocks.fetchBillingState.mockResolvedValue(
-      okBilling({ ...todayBillingState, auto_reload: { ...todayBillingState.auto_reload, card: null } })
+      okBilling({
+        ...todayBillingState,
+        auto_reload: { ...todayBillingState.auto_reload, card: null },
+        can_charge: true
+      })
     )
 
     renderBilling()
@@ -716,6 +759,113 @@ describe('BillingSettings', () => {
         screen.getByText(`${formatMoney(25)} added. Balance is refreshing.`, { collapseWhitespace: false })
       ).toBeTruthy()
     )
+  })
+
+  it('buys credits with a Stripe Link payment method (no card field)', async () => {
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling(linkPaymentBillingState))
+    apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
+    apiMocks.charge.mockResolvedValue({
+      data: { charge_id: 'ch_link', ok: true },
+      idempotencyKey: 'link-key',
+      ok: true
+    })
+    apiMocks.chargeStatus.mockResolvedValue({ data: { ok: true, status: 'settled' }, ok: true })
+
+    renderBilling()
+
+    expect(await screen.findByText('Link (alex@example.com) - customer default')).toBeTruthy()
+    expect(screen.queryByText('No payment method on file')).toBeNull()
+    expect(screen.getByRole('button', { name: '$25' }).hasAttribute('disabled')).toBe(false)
+    expect(screen.getByRole('button', { name: /^Buy$/ }).hasAttribute('disabled')).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: /^Buy$/ }))
+
+    await waitFor(() => expect(apiMocks.charge).toHaveBeenCalled())
+  })
+
+  it('shows the signed-in account and signs out with immediate cache invalidation', async () => {
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling(postTrainBillingState))
+    apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
+    accountMocks.confirm.mockResolvedValue(true)
+    accountMocks.disconnectOAuthProvider.mockResolvedValue({ ok: true, provider: 'nous' })
+
+    const client = renderBilling()
+
+    expect(await screen.findByText('Account')).toBeTruthy()
+    expect(screen.getByText('alex@acme.example · Acme Research')).toBeTruthy()
+
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+
+    await waitFor(() => expect(accountMocks.confirm).toHaveBeenCalled())
+    await waitFor(() =>
+      expect(accountMocks.disconnectOAuthProvider).toHaveBeenCalledWith('nous', 'default', { mode: 'sign_out' })
+    )
+    await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['billing'] }))
+    expect(accountMocks.refreshFreeTierStatus).toHaveBeenCalled()
+  })
+
+  it('surfaces a sign-out failure instead of silently doing nothing', async () => {
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling(postTrainBillingState))
+    apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
+    accountMocks.confirm.mockResolvedValue(true)
+    accountMocks.disconnectOAuthProvider.mockRejectedValue(new Error('inherited login from root profile'))
+
+    renderBilling()
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
+
+    await waitFor(() =>
+      expect(accountMocks.notifyError).toHaveBeenCalledWith(expect.any(Error), 'Could not sign out of Nous.')
+    )
+  })
+
+  it('enables buying credits for a FINANCE_ADMIN who is not an org admin', async () => {
+    apiMocks.fetchBillingState.mockResolvedValue(
+      okBilling({ ...postTrainBillingState, can_change_plan: true, is_admin: false })
+    )
+    apiMocks.fetchSubscriptionState.mockResolvedValue(
+      okSubscription({ ...postTrainSubscriptionState, can_change_plan: true, is_admin: false })
+    )
+    apiMocks.charge.mockResolvedValue({
+      data: { charge_id: 'ch_finance', ok: true },
+      idempotencyKey: 'finance-key',
+      ok: true
+    })
+    apiMocks.chargeStatus.mockResolvedValue({ data: { ok: true, status: 'settled' }, ok: true })
+
+    renderBilling()
+
+    const buy = await screen.findByRole('button', { name: /^Buy$/ })
+    expect(buy.hasAttribute('disabled')).toBe(false)
+
+    fireEvent.click(buy)
+
+    await waitFor(() => expect(apiMocks.charge).toHaveBeenCalled())
+  })
+
+  it('falls back to the org name when an older gateway omits the account email', async () => {
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling({ ...postTrainBillingState, account_email: null }))
+    apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
+
+    renderBilling()
+
+    expect(await screen.findByText('Acme Research')).toBeTruthy()
+  })
+
+  it('matches the custom amount field to the default control size', async () => {
+    apiMocks.fetchBillingState.mockResolvedValue(okBilling(postTrainBillingState))
+    apiMocks.fetchSubscriptionState.mockResolvedValue(okSubscription(postTrainSubscriptionState))
+
+    renderBilling()
+
+    const input = await screen.findByRole('spinbutton', { name: 'Custom credit amount' })
+    const group = input.closest('[data-slot="input-group"]')
+
+    expect(group?.getAttribute('data-field-size')).toBe('default')
+    expect(input.className).toContain('text-[length:inherit]')
+    expect(input.className).toContain('leading-[inherit]')
   })
 
   it('renders logged-out as a connect card whose sign-in opens the shared dialog', async () => {

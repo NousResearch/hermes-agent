@@ -19,6 +19,7 @@ const current = (
 })
 
 export const todayBillingState = {
+  account_email: 'alex@example.com',
   auto_reload: {
     card: { kind: 'canonical' },
     enabled: true,
@@ -93,6 +94,7 @@ export const todaySubscriptionState = {
 
 export const postTrainBillingState = {
   ...todayBillingState,
+  account_email: 'alex@acme.example',
   auto_reload: {
     card: { kind: 'canonical' },
     enabled: false,
@@ -176,8 +178,21 @@ export const postTrainSubscriptionState = {
   usage: postTrainBillingState.usage
 } satisfies SubscriptionStateResponse
 
+// Stripe Link (not a card): `card` is null by design, so the page must read the
+// typed `payment_method` union to know a method is on file.
+export const linkPaymentBillingState = {
+  ...postTrainBillingState,
+  card: null,
+  payment_method: {
+    kind: 'link',
+    email: 'alex@example.com',
+    resolved_via: 'customerDefault'
+  }
+} satisfies BillingStateResponse
+
 export const loggedOutBillingState = {
   ...todayBillingState,
+  account_email: null,
   auto_reload: null,
   balance_display: '$0.00',
   balance_usd: null,
@@ -408,6 +423,10 @@ function withUsage(
 
 export const billingDevFixtures = {
   healthy: withUsage('Healthy', { monthlyCapSpent: '89', remaining: '132' }),
+  'link-payment': {
+    billing: okBilling(linkPaymentBillingState),
+    subscription: okSubscription(postTrainSubscriptionState)
+  },
   'free-personal': {
     billing: okBilling(freePersonalBillingState),
     subscription: okSubscription(freePersonalSubscriptionState)

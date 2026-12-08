@@ -11,8 +11,14 @@ import { $profiles } from '@/store/profile'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { SettingsView } from '../index'
+import type * as ProfileScope from '../profile-scope'
 
 import { billingDevFixtures } from './fixtures.test-util'
+
+vi.mock('../profile-scope', async importOriginal => ({
+  ...(await importOriginal<typeof ProfileScope>()),
+  SettingsProfileScope: () => null
+}))
 
 const apiMocks = vi.hoisted(() => ({
   fetchBillingState: vi.fn(),
@@ -21,6 +27,7 @@ const apiMocks = vi.hoisted(() => ({
 
 vi.mock('./api', () => ({
   BillingApiProvider: ({ children }: { children: ReactNode }) => children,
+  BillingSettingsScopeProvider: ({ children }: { children: ReactNode }) => children,
   useBillingApi: () => ({
     charge: vi.fn(),
     chargeStatus: vi.fn(),
@@ -32,7 +39,8 @@ vi.mock('./api', () => ({
     stepUp: vi.fn(),
     updateAutoReload: vi.fn(),
     updateKeepGoingOnCredits: vi.fn()
-  })
+  }),
+  useBillingScopeKey: () => 'local::default'
 }))
 
 const originalDesktop = window.hermesDesktop

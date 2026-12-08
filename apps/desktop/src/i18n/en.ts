@@ -1670,6 +1670,14 @@ export const en: Translations = {
       },
       title: 'Billing',
       preview: 'preview',
+      account: {
+        title: 'Account',
+        signedIn: 'Signed in to Nous Portal',
+        signOut: 'Sign out',
+        signOutConfirm: 'Sign out of your Nous account? You can sign back in at any time.',
+        signOutFailed: 'Could not sign out of Nous.',
+        signedOutMessage: 'Signed out of Nous Portal.'
+      },
       summary: {
         balance: 'Balance',
         plan: 'Plan',
@@ -1753,13 +1761,24 @@ export const en: Translations = {
             message:
               'Buying top-up credits and auto-refill stay disabled until a card is on file. Add one on the portal.',
             action: 'Add card ↗'
+          },
+          error: {
+            title: 'Could not load your billing account',
+            message: 'The billing service could not be reached. Check your connection and try again.'
           }
         },
         paymentMethod: {
           title: 'Payment method',
-          description: 'Manage the card used for top-ups and subscription renewals.',
+          description: 'Payment method used for top-ups and plan renewals.',
           addAction: 'Add payment method',
           updateAction: 'Update',
+          link: 'Link',
+          linkWithEmail: email => `Link (${email})`,
+          unknown: 'Payment method on file',
+          wallets: {
+            applePay: 'Apple Pay',
+            googlePay: 'Google Pay'
+          },
           provenance: {
             autoRefill: 'auto-refill card',
             customerDefault: 'customer default',

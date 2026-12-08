@@ -4,7 +4,10 @@ import { createElement, type PropsWithChildren } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const apiMocks = vi.hoisted(() => ({
-  stepUp: vi.fn()
+  stepUp: vi.fn(),
+  subscribeVerification: undefined as
+    | undefined
+    | ((listener: (payload: unknown) => void) => (() => void) | Promise<() => void>)
 }))
 
 const gatewayMock = vi.hoisted(() => {
@@ -48,7 +51,11 @@ vi.mock('@/store/gateway', async () => {
 
 vi.mock('./api', () => ({
   useBillingApi: () => ({
-    stepUp: apiMocks.stepUp
+    stepUp: apiMocks.stepUp,
+    // Absent by default so the shared tests keep exercising the active-gateway fallback.
+    get subscribeVerification() {
+      return apiMocks.subscribeVerification
+    }
   })
 }))
 
@@ -62,6 +69,7 @@ function createWrapper(client: QueryClient) {
 
 beforeEach(() => {
   apiMocks.stepUp.mockReset()
+  apiMocks.subscribeVerification = undefined
   gatewayMock.reset()
 })
 
@@ -128,6 +136,63 @@ describe('useStepUpFlow', () => {
 
     unmount()
     expect(gatewayMock.count('billing.step_up.verification')).toBe(0)
+  })
+
+  it('listens on the api-scoped socket, not the window gateway, when the api owns a route', async () => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { promise: stepUpPromise, resolve: resolveStepUp } = Promise.withResolvers<unknown>()
+
+    apiMocks.stepUp.mockReturnValue(stepUpPromise)
+
+    const release = vi.fn()
+    let listener: ((payload: unknown) => void) | undefined
+    apiMocks.subscribeVerification = handler => {
+      listener = handler
+
+      return release
+    }
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: {
+        openExternal: vi.fn()
+      }
+    })
+
+    const { result, unmount } = renderHook(() => useStepUpFlow(), { wrapper: createWrapper(client) })
+
+    act(() => {
+      void result.current.start()
+    })
+
+    await waitFor(() => {
+      expect(listener).toBeDefined()
+    })
+    // A secondary/remote scope must not also subscribe the active primary.
+    expect(gatewayMock.count('billing.step_up.verification')).toBe(0)
+
+    act(() => {
+      listener?.({
+        user_code: 'ABCD-5678',
+        verification_url: 'https://portal.nousresearch.com/device'
+      })
+    })
+
+    expect(result.current.verification).toEqual({
+      code: 'ABCD-5678',
+      url: 'https://portal.nousresearch.com/device'
+    })
+
+    await act(async () => {
+      resolveStepUp({ data: { granted: true, ok: true }, ok: true })
+      await stepUpPromise
+    })
+
+    await waitFor(() => {
+      expect(release).toHaveBeenCalled()
+    })
+
+    unmount()
   })
 
   it("one flow dismissing never resumes billing refetches during another flow's approval", async () => {

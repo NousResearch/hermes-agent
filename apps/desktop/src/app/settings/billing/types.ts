@@ -25,6 +25,8 @@ import type {
  * one. Both fields are absent on older gateways.
  */
 export type BillingStateResponse = SharedBillingStateResponse & {
+  /** Signed-in account identity; absent on older gateways. */
+  account_email?: null | string
   free_tier_account?: boolean
   free_tier_model?: null | string
 }

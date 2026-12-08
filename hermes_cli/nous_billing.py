@@ -170,6 +170,18 @@ def invalidate_cached_token() -> None:
     _token_cache.clear()
 
 
+def invalidate_billing_token_cache() -> None:
+    """Drop the resolved (token, base) memo for the active profile.
+
+    Called when Nous auth is cleared: the 30s cache would otherwise keep billing calls
+    authenticated with the just-deleted bearer, so an immediate ``billing.state`` refetch
+    would still look signed in.
+    """
+    from hermes_constants import hermes_home_key
+
+    _token_cache.pop(hermes_home_key(), None)
+
+
 def _billing_not_logged_in(exc: Optional[BaseException] = None) -> BillingAuthError:
     """Build the canonical 'not logged in' BillingAuthError (single source)."""
     err = BillingAuthError("Not logged into Nous Portal — run `hermes portal` to log in.", status=401, error="invalid_token")

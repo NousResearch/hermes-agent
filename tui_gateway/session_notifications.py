@@ -549,6 +549,12 @@ def _kb_poll_board(_kb, slug: str, session_key: str, stray: tuple = (), unreclai
             if not events:
                 continue
             task = _kb.get_task(conn, sub["task_id"])
+            # A failure notice whose card already finished says the dispatcher will retry a retry that
+            # can never come. Terminal-only (done/archived): a live card's notice survives its retry
+            # claim (#21398). Same connection, already-read card, so this costs no extra query.
+            task, events = _kbn.filter_superseded_failure_events(
+                conn, task_id=sub["task_id"], events=events, task=task,
+            )
             from gateway.kanban_watchers_notifier import diagnostic_event
             from gateway.warning_notifications import DiagnosticText
             for ev in events:

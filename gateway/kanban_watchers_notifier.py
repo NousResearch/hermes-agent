@@ -337,6 +337,17 @@ class _Collector:
         if not events:
             return None
         task = self.kb.get_task(conn, sub["task_id"])
+        try:
+            task, events = _kbn().filter_superseded_failure_events(
+                conn, task_id=sub["task_id"], events=events, task=task)
+        except Exception as exc:  # health: allow BLE001 -- a stale notice must never cost a real one; ruff cannot see this module's logger as a logger
+            # Fail open: an unreadable card must never silence a real failure notice.
+            logger.warning("kanban notifier: supersede filter failed for %s on board %s (%s); sending unfiltered",
+                           sub["task_id"], slug, exc, exc_info=True)
+        if not events:
+            logger.info("kanban notifier: skipping %s on board %s; the card already finished every claimed event",
+                        sub["task_id"], slug)
+            return None
         logger.debug("kanban notifier: claimed %d event(s) for %s on board %s cursor %s→%s",
                      len(events), sub["task_id"], slug, old_cursor, cursor)
         return {"sub": sub, "old_cursor": old_cursor, "cursor": cursor, "events": events, "task": task, "board": slug}
@@ -368,6 +379,21 @@ class _Collector:
                     # One bad subscription must not block the rest of the tick.
                     logger.warning("kanban notifier: subscription for %s on board %s failed: %s",
                                    sub.get("task_id"), slug, sub_exc)
+        finally:
+            conn.close()
+
+
+def _refilter_claimed_events(board: Optional[str], task_id: str, events: list) -> tuple[Any, list]:
+    """Re-read a claimed card on its board and drop the failure notices it has since overtaken.
+
+    Delivery lags the claim — one tick awaits its deliveries in sequence, a rewound claim retries a
+    tick later, a restart replays the backlog as one claim — so the claim-time snapshot can be stale
+    by the time the text is built. Own connection, resolved pin-first like the notifier tick.
+    """
+    with _pin_first():
+        conn = _kbc().connect(board=board)
+        try:
+            return _kbn().filter_superseded_failure_events(conn, task_id=task_id, events=events)
         finally:
             conn.close()
 
@@ -590,6 +616,19 @@ class _KanbanNotification:
             self.wake_review_detail = review_detail
         return msg
 
+    async def _refresh_claim(self) -> None:
+        """Re-read the card before sending: the claim's snapshot can predate the card finishing."""
+        try:
+            task, events = await _to_thread_process_service(
+                _refilter_claimed_events, self.board_slug, self.task_id, self.d["events"])
+        except Exception as exc:  # health: allow BLE001 -- fail open on any read failure; a stale notice must never cost a real one
+            logger.warning("kanban notifier: pre-send re-read failed for %s on %s (%s); sending unfiltered",
+                           self.task_id, self.platform_str, exc, exc_info=True)
+            return
+        if task is not None:
+            self.task = task
+        self.d = {**self.d, "events": events}
+
     def build_wake_text(self) -> None:
         """Set ``wake_kinds`` / ``session_key`` / ``synth`` for the wake paths."""
         task, sub = self.task, self.sub
@@ -803,6 +842,7 @@ class _KanbanNotification:
                     "kanban notifier: dropping subscription %s on %s after %d refusals", exc, False)
             return
         async with owner_scope:
+            await self._refresh_claim()
             if not await self._send_pings():
                 return
             # All text pings delivered (or skipped for non-push / wake-only).

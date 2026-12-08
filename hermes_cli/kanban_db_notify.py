@@ -343,6 +343,53 @@ def _notify_cursor(
     return None if row is None else int(row["last_event_id"])
 
 
+# Failure notices whose wording asserts a state a finished card falsifies: "dispatcher will retry"
+# and "retries exhausted" both describe work still pending on the board.
+_FAILURE_NOTICE_KINDS = frozenset({"crashed", "timed_out", "gave_up"})
+# Only these supersede one: at ``done``/``archived`` no retry can still be coming.
+_TERMINAL_TASK_STATUSES = frozenset({"done", "archived"})
+
+
+def notice_is_superseded(task: Any, ev: Any) -> bool:
+    """True when a failure event's notice is stale because the card already finished.
+
+    Terminal-only on purpose. The dispatcher keeps a crashed/timed-out notice alive through its own
+    retry claim (#21398, the retry-loop contract: a second crash in a respawn cycle must still reach
+    the creator), so a newer ``task_runs.id`` on a live card supersedes nothing, and
+    ``running``/``ready``/``todo``/``blocked`` never suppress a failure notice. Widening this
+    predicate to a newer run id or a non-terminal status breaks that contract.
+
+    Unknown state (no task row) is not superseded: a failure that reaches nobody is worse than a
+    stale notice.
+    """
+    return (
+        getattr(task, "status", None) in _TERMINAL_TASK_STATUSES
+        and getattr(ev, "kind", None) in _FAILURE_NOTICE_KINDS
+    )
+
+
+def filter_superseded_failure_events(
+    conn: sqlite3.Connection,
+    *,
+    task_id: str,
+    events: Iterable[Event],
+    task: Optional[Any] = None,
+) -> tuple[Optional[Any], list[Event]]:
+    """Drop the failure notices a card's current terminal status has overtaken.
+
+    Returns ``(fresh task, kept events)``. ``task`` is re-read through ``_kb.get_task`` only when
+    the caller does not already hold one, and a batch with no failure kind short-circuits before
+    any query. Terminal-only for the reason in :func:`notice_is_superseded`: the dispatcher's retry
+    claim must never silence a live card's notice (#21398).
+    """
+    kept = list(events)
+    if not any(getattr(ev, "kind", None) in _FAILURE_NOTICE_KINDS for ev in kept):
+        return task, kept
+    if task is None:
+        task = _kb.get_task(conn, task_id)
+    return task, [ev for ev in kept if not notice_is_superseded(task, ev)]
+
+
 def unseen_events_for_sub(
     conn: sqlite3.Connection,
     *,

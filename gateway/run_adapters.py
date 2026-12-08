@@ -1911,9 +1911,15 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
         """Instantiate the adapter for a platform: plugin registry first, then built-ins."""
         from gateway.run import _instantiate_builtin_adapter
         if hasattr(config, "extra") and isinstance(config.extra, dict):
-            config.extra.setdefault("group_sessions_per_user", self.config.group_sessions_per_user)
+            runner_config = getattr(self, "config", None)
+            default_group_sessions_per_user = getattr(runner_config, "group_sessions_per_user", False)
+            default_thread_sessions_per_user = getattr(runner_config, "thread_sessions_per_user", False)
+            if platform.value == "teams":
+                default_group_sessions_per_user = False
+                default_thread_sessions_per_user = False
+            config.extra.setdefault("group_sessions_per_user", default_group_sessions_per_user)
             config.extra.setdefault(
-                "thread_sessions_per_user", getattr(self.config, "thread_sessions_per_user", False)
+                "thread_sessions_per_user", default_thread_sessions_per_user
             )
         with _log_suppressed(logging.DEBUG, "Platform registry lookup for '%s' failed: %s", platform.value):
             from gateway.platform_registry import platform_registry

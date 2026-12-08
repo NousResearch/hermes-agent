@@ -28,6 +28,20 @@ Teams delivers @mentions as regular messages with `<at>BotName</at>` tags, which
 
 Without resource-specific consent (RSC) Teams only delivers messages that @mention the bot, so no filtering is needed. Once the app manifest grants `ChannelMessage.Read.Group` or `ChatMessage.Read.Chat`, Teams delivers **every** message in the conversation — set `require_mention: true` (or `TEAMS_REQUIRE_MENTION=true`) so the bot only answers channel/group-chat messages that @mention it or reply to one of its own messages. Personal chats are never gated, and a gated message is dropped before its attachments are downloaded.
 
+### Mention a person in an outgoing message
+
+When you explicitly ask Hermes to notify/@mention someone, it uses a structured token and never adds notifications unrequested. To mention a person whose identity Hermes has learned, use their exact display name:
+
+```text
+[[teams-mention-name:Jane Doe]]
+```
+
+Hermes learns a person's AAD object ID and display name only after an authorized message directly addresses the bot in that same group (a bot mention or a reply to the bot). The identity pair is stored in a private, per-profile local cache, scoped to the Teams tenant and group; message contents and full rosters are not stored. Hermes does not query the roster or infer IDs. A unique known display name becomes a native Teams mention. If the person has not addressed Hermes in that group yet, or the name is ambiguous, Hermes sends literal `@Jane Doe` and explains that it is plain text and did not notify anyone because no unique learned identity is available in that group. After the person addresses the bot in the group, future mentions can be native.
+
+The explicit `[[teams-mention:<exact-AAD-object-UUID>|<exact display name>]]` token is also accepted only when that exact ID/name pair is uniquely learned in the destination tenant and group; a fabricated, mismatched, unlearned, or ambiguous pair falls back to plain text with the no-notification explanation. Plain `@Jane Doe` on its own is always plain text.
+
+Live replies and scheduled Cron deliveries to the same group use the same local identity cache. A Cron prompt can request `[[teams-mention-name:Jane Doe]]`; if that identity is not known in the destination group, delivery falls back to plain text with the explanatory note.
+
 ---
 
 For source or local installs, include the Teams extra so the bundled adapter can

@@ -95,7 +95,7 @@ _GATES = [
     ("whatsapp.live_allow_from", {"WHATSAPP_ALLOWED_USERS": "+15559998888"},
      lambda: __import__("gateway.platforms.whatsapp_common", fromlist=["WhatsAppBehaviorMixin"]).WhatsAppBehaviorMixin._live_dm_allow_from(_whatsapp()),
      set(), {"+15559998888"}),
-    ("teams.card_action", {"TEAMS_ALLOWED_USERS": "clicker"},
+    ("teams.card_action", {"TEAMS_ADMIN_USERS": "clicker"},
      lambda: __import__("plugins.platforms.teams.adapter", fromlist=["TeamsAdapter"]).TeamsAdapter._card_action_denied(
          SimpleNamespace(aad_object_id="clicker")) is None,
      False, True),
@@ -127,3 +127,16 @@ def test_scope_opt_in_opens_the_gate(default_env, monkeypatch, label, scope_opt_
         monkeypatch.delenv(name, raising=False)
     with _scope(scope_opt_in):
         assert gate() == opened
+
+
+@pytest.mark.parametrize("scope_secrets", [
+    {"TEAMS_ALLOWED_USERS": "clicker"},
+    {"TEAMS_ALLOW_ALL_USERS": "true"},
+], ids=["teams-allowlist-is-not-card-admin", "teams-allow-all-is-not-card-admin"])
+def test_teams_card_action_requires_scoped_admin(default_env, monkeypatch, scope_secrets):
+    from plugins.platforms.teams.adapter import TeamsAdapter
+
+    for name in _DEFAULT_ENV:
+        monkeypatch.delenv(name, raising=False)
+    with _scope(scope_secrets):
+        assert TeamsAdapter._card_action_denied(SimpleNamespace(aad_object_id="clicker")) is not None

@@ -436,12 +436,16 @@ def build_session_key(
         # chat_id-less DM shares one agent.
         isolate_user = not chat_id
     else:
-        # Threads are shared by default; per-user isolation only via thread_sessions_per_user or
-        # outside a thread.
-        isolate_user = (
-            group_sessions_per_user and not (thread_id and not thread_sessions_per_user)
-            and not getattr(source, "shared_session", False)
-        )
+        if getattr(source.platform, "value", source.platform) == "teams":
+            # Teams has platform-local group/thread isolation controls; either can be enabled
+            # independently without changing the gateway-wide policy for other platforms.
+            isolate_user = (thread_sessions_per_user if thread_id else group_sessions_per_user) \
+                and not getattr(source, "shared_session", False)
+        else:
+            # Preserve the established global behavior for every non-Teams platform: group
+            # isolation remains the outer gate, and thread isolation narrows it further.
+            isolate_user = group_sessions_per_user and not (thread_id and not thread_sessions_per_user) \
+                and not getattr(source, "shared_session", False)
     # Duck-typed sources may lack user_id_alt: read the participant only when it matters.
     participant_id = _canonical_participant(source) if (isolate_user or not is_dm) else None
 

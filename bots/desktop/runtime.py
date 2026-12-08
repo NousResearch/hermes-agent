@@ -15,6 +15,7 @@ Chromium spawns merge in so the agent acts on this profile's screen and nowhere 
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import math
 import os
@@ -29,9 +30,20 @@ from pathlib import Path
 from typing import Callable, Dict, Optional
 
 from agent.deadline import poll_until
-from hermes_cli._subprocess_compat import reap_in_background
 from hermes_constants import get_hermes_home
 from bots.desktop import placement
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -626,6 +638,7 @@ def status(profile: Optional[str] = None) -> DesktopStatus:
         # A screen already running inside a sandbox is reported (and stoppable) even after the placement
         # setting moved: the recorded owner wins over the current policy until it is stopped.
         return _sandbox_status(profile, where)
+    # health: allow PLC0415 -- opt-in macOS screen: its Cua/PIL chain (~190 modules) stays off every host's runtime import
     from bots.desktop import native
     if native.enabled():
         return native.status(profile or _profile_name())
@@ -734,6 +747,7 @@ def start(*, wait_seconds: float = 15.0) -> DesktopStatus:
         raise RuntimeError(where.reason)
     if where.where == placement.TERMINAL:
         return _start_in_sandbox(wait_seconds)
+    # health: allow PLC0415 -- opt-in macOS screen: its Cua/PIL chain (~190 modules) stays off every host's runtime import
     from bots.desktop import native
     if native.enabled():
         native.start()
@@ -915,8 +929,9 @@ def stop(still_due: Optional[Callable[[], bool]] = None) -> bool:
         for name in ("env", "activity"):
             (state_dir() / name).unlink(missing_ok=True)
         return stopped
-    from bots.desktop import native
     if (state_dir() / "native-running").exists():
+        # health: allow PLC0415 -- opt-in macOS screen: its Cua/PIL chain (~190 modules) stays off every host's runtime import
+        from bots.desktop import native
         return native.stop()
     if not is_supported_host():
         return False

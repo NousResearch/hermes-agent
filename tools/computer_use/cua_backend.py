@@ -9,6 +9,7 @@ Siblings: ``cua_backend_driver`` (binary/contract), ``cua_backend_capture`` + ``
 from __future__ import annotations
 
 import contextlib
+import importlib
 import logging
 import os
 import subprocess
@@ -18,7 +19,9 @@ from pathlib import PureWindowsPath
 from typing import Any, Dict, List, Optional, Tuple
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from bots.desktop import native
 from hermes_platform.host.runtime import is_wsl
+from tools.computer_use import cua_background
 from tools.computer_use.backend import ActionResult, ComputerUseBackend
 from tools.computer_use.cua_backend_capture import _CaptureMixin
 from tools.computer_use.cua_backend_daemon import _EmbeddedCuaDaemon
@@ -285,6 +288,12 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         self._clear_active_target()
 
     def start(self) -> None:
+        self._prepare_runtime()
+        self._open_transport()
+        self._declare_session()
+
+    def _prepare_runtime(self) -> None:
+        """Check the driver binary's contract and the optional MCP SDK before the transport opens."""
         # Driver inside the terminal backend: the sandbox image pins its own cua-driver; the host
         # binary (if any) is not the one that will run, so neither its acquisition nor its contract
         # matters. On the host, runtime acquisition is on-demand, never the explicit install command
@@ -293,7 +302,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
             contract = {"ready": True}
         else:
             if not os.environ.get(_CUA_DRIVER_CMD_ENV, "").strip():
-                from pm import ensure
+                from pm import ensure  # health: allow PLC0415 -- on-demand runtime acquisition, host path only
                 ensure("cua-driver")
             contract = cua_driver_runtime_contract_status()
         if not contract.get("ready"):
@@ -309,17 +318,20 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         # (default on); when it's disabled or fails, ensure_import() raises
         # InstallError explaining why PM could not enable the SDK,
         # which surfaces via the backend-unavailable path in tool.py.
-        from pm import ensure_import
+        from pm import ensure_import  # health: allow PLC0415 -- lazy install of the optional computer-use extra
         ensure_import("computer-use")
         # A just-installed package may not be importable until the import
         # machinery's caches are refreshed within this process.
-        import importlib
         importlib.invalidate_caches()
+
+    def _open_transport(self) -> None:
         with contextlib.ExitStack() as rollback:  # a failed start stops the private daemon, then re-raises
             if self._embedded_daemon is not None:
                 rollback.callback(self._embedded_daemon.stop) and self._embedded_daemon.start()
             self._session.start()
             rollback.pop_all()
+
+    def _declare_session(self) -> None:
         # Declare this run's identity. Non-fatal: cua-driver accepts anonymous calls (cursor won't render), so degrade.
         self._best_effort("start_session failed (continuing anonymous)",
                           self._session.call_tool, "start_session", {"session": self._session_id})
@@ -371,8 +383,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
 
     def _set_active_target(self, target: dict[str, Any]) -> None:
         self._desktop_capture = None
-        from bots.desktop.native import record_agent_target
-        record_agent_target(target)
+        native.record_agent_target(target)
         if (self._active_pid, self._active_window_id) != (target["pid"], target["window_id"]):
             self._background_address_target = None
         self._active_pid = target["pid"]
@@ -404,8 +415,7 @@ class CuaDriverBackend(_CaptureMixin, _InputMixin, ComputerUseBackend):
         return self._session.call_tool(name, payload, timeout=timeout)
 
     def _action(self, name: str, args: dict[str, Any], *, inject_session: bool = True) -> ActionResult:
-        from tools.computer_use.cua_background import refuse_foreground
-        if refused := refuse_foreground(name, args):
+        if refused := cua_background.refuse_foreground(name, args):
             return refused
         # Attach the snapshot's `element_token` to an `element_index` call so a superseded snapshot yields an explicit
         # 'stale' error. Two ways to establish support, the live input schema first: cua-driver 0.21+ stopped

@@ -1883,26 +1883,18 @@ def _(rid, params: dict, session: dict) -> dict:
 
 @_session_method("session.history")
 def _(rid, params: dict, session: dict) -> dict:
-    history = list(session.get("history", []))
-    # Address the session the live agent writes to, not session_key: a compression rotation moves the
-    # tip mid-session, and include_ancestors walks parent pointers, so a stale parent materializes
-    # root..parent and NEVER the continuation — a reconnect in that window renders a transcript missing
-    # every turn since the rotation (#123545).
-    row_session = _submit_row_target_key(session)
+    history, row_session, fork_after_row_id = list(session.get("history", [])), _submit_row_target_key(session), None
     if row_session:
         from persistence.conversation.messages import ConversationRequest
         with _session_db(session) as db, _persistence_for(db) as persistence:
             if persistence is not None:
-                # include_row_ids: the durable row id is how clients address a persisted turn (reactions,
-                # truncation targets); _history_to_messages forwards it.
                 with contextlib.suppress(Exception):
-                    # The projection in _history_to_messages only forwards row_id when the row carries a
-                    # stamp, so an unstamped read here silently strips the one durable address clients can
-                    # use. See #87059.
                     history = [m.as_openai_message() for m in persistence.messages.read_conversation(
                         row_session, ConversationRequest(include_lineage=True, include_row_ids=True))]
-    return _ok(rid, {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))})
-
+                with contextlib.suppress(Exception):
+                    fork_after_row_id = (rec := persistence.sessions.get(row_session)) and rec.fork_after_row_id
+    payload = {"count": len(history), "messages": _history_to_messages(history, profile_home=session.get("profile_home"))}
+    return _ok(rid, {**payload, **({"fork_after_row_id": fork_after_row_id} if fork_after_row_id is not None else {})})
 
 @_session_method("session.undo", live=True)
 def _(rid, params: dict, session: dict) -> dict:

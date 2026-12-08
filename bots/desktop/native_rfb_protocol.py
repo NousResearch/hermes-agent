@@ -6,6 +6,8 @@ import struct
 import zlib
 from dataclasses import dataclass
 
+from PIL import Image, ImageDraw
+
 VERSION = b'RFB 003.008\n'
 GEOMETRY = (1600, 900)
 MAX_BUFFER = 1024 * 1024
@@ -82,7 +84,6 @@ def crosshair_cursor(pixel_format):
     Mac frame never carries one, so without this the person taking over cannot see where they aim.
     Returns (pixels, bitmask) in the client's pixel format; the hotspot is the centre.
     """
-    from PIL import Image, ImageDraw
     size, hot = _CROSSHAIR_SIZE, _CROSSHAIR_HOT
     image = Image.new('RGB', (size, size), 'black')
     mask = Image.new('1', (size, size), 0)

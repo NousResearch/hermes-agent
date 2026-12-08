@@ -95,6 +95,7 @@ export interface ConnectionsCopy {
     connected: string
     other: string
     seeAll: (count: number) => string
+    shownAbove: string
     suggested: string
   }
   sheet: {
@@ -308,6 +309,7 @@ export const en: ConnectionsCopy = {
     connected: 'Connected',
     other: 'Other apps',
     seeAll: count => `See all ${count}`,
+    shownAbove: 'Already listed above',
     suggested: 'Suggested for you'
   },
   sheet: {

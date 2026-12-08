@@ -105,12 +105,16 @@ async def test_idle_viewer_is_closed_and_slot_released(monkeypatch, tmp_path):
     monkeypatch.setattr(native, 'NativeViewer', _Viewer)
     monkeypatch.setattr(display_native, 'IDLE_TIMEOUT', 0.05)
     closed = []
+    silent = asyncio.Event()  # the viewer never speaks; set at teardown so nothing outlives the test
     class Socket:
         async def receive(self):
-            await asyncio.sleep(10)
+            await silent.wait()
         async def close(self, **kwargs):
             closed.append(kwargs['code'])
-    await bridge_native(Socket(), {'hermes_home': str(tmp_path), 'viewer_id': 'idle'})
+    try:
+        await asyncio.wait_for(bridge_native(Socket(), {'hermes_home': str(tmp_path), 'viewer_id': 'idle'}), timeout=10)
+    finally:
+        silent.set()
     assert closed == [1001] and str(tmp_path) not in display_native._live
 
 

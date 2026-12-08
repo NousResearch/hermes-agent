@@ -188,6 +188,20 @@ find_installed_app() {
   return 1
 }
 
+quit_installed_app() {
+  # Request normal Quit of any running instance of ONLY this installation's
+  # Hermes.app before Playwright owns it. Both the initial dmg bootstrap and
+  # in-app updates (open-app-update / hermes-desktop-app-update) can leave a
+  # self-relaunched instance running against the same HERMES_HOME; leaving it
+  # alive lets two Hermes.app processes race the gateway lock and
+  # ui-preferences.json during the smoke checkpoint.
+  local app installed_bin
+  app="$(find_installed_app)" || return 0
+  installed_bin="$app/Contents/MacOS/Hermes"
+  osascript -l JavaScript "$ASSETS/mac-quit-installed-app.js" "$installed_bin" \
+    || fail "installed app did not close normally; no smoke launch attempted"
+}
+
 phase_install() {
   # shellcheck disable=SC1090
   . "$STATE"
@@ -260,24 +274,7 @@ phase_install() {
   ok "installed app: $(find_installed_app)"
   # The bootstrap can leave its launched app running. Preserve that handoff,
   # then request normal Quit of only this installed binary before smoke owns it.
-  local installed_bin
-  installed_bin="$(find_installed_app)/Contents/MacOS/Hermes"
-  osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(args) {
-    const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
-    for (let i = 0; i < apps.count; i++) {
-      const app = apps.objectAtIndex(i);
-      if (app.executableURL && ObjC.unwrap(app.executableURL.path) === args[0]) {
-        if (!app.terminate) throw new Error("normal Quit refused");
-        // AppKit updates `terminated` only from the run loop, and delay()
-        // does not run it, so poll by spinning the run loop instead.
-        const deadline = Date.now() + 120000;
-        while (!app.terminated && Date.now() < deadline) {
-          $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.2));
-        }
-        if (!app.terminated) throw new Error("installed app did not quit normally");
-      }
-    }
-  }' "$installed_bin" || fail "installed app did not close normally; no smoke launch attempted"
+  quit_installed_app
   # One journey mock from the first checkpoint on, as installer-script-e2e.sh does: the gateway
   # this checkpoint starts is detached, survives this step, and keeps the provider URL it read
   # at boot; phase_update's mock_start rebinds that URL's port. Without it the smoke starts a
@@ -450,6 +447,7 @@ PYEOF
     || fail "hermes --version failed after update"
   ok "hermes --version works post-update"
   preserve_after_upgrade
+  quit_installed_app
   desktop_checkpoint new "$TARGET_SHA" "$UPDATE_METHOD"
   step "PASS: $OLD_REF -> $TARGET_LABEL via $UPDATE_METHOD"
 }

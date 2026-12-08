@@ -1,7 +1,9 @@
 """Verified Finder folder navigation using background AX actions, never native menus."""
 import time
 
+from tools.computer_use import cua_file_open
 from tools.computer_use.backend import ActionResult
+from tools.computer_use.cua_backend_parse import _image_from_tool_result, _png_metrics
 from tools.computer_use.cua_finder_state import (
     FinderUnavailable, breadcrumbs, location, name, plain_folder, pointed_entry, selected_entry)
 from tools.computer_use.cua_snapshot import snapshot_guard
@@ -32,8 +34,6 @@ def read_state(backend, target, *, pixels=False):
     elements = (result.get("structuredContent") or {}).get("elements", [])
     size = (0, 0)
     if pixels:
-        from tools.computer_use.cua_backend_parse import _image_from_tool_result
-        from tools.computer_use.cua_backend_capture import _png_metrics
         png, _ = _image_from_tool_result(result)
         size = _png_metrics(png, 0, 0)[1:] if png else size
     return elements, size
@@ -85,8 +85,7 @@ def navigate(backend, action, args, operation):
     before = location(elements)
     control, ax_action, expected = _control(elements, args, operation, size, getattr(backend, "_finder_snapshot", None), before)
     if ax_action == "document":
-        from tools.computer_use.cua_file_open import open_document
-        return open_document(backend, expected, action)
+        return cua_file_open.open_document(backend, expected, action)
     if not control.get("element_token"):
         raise FinderUnavailable("Finder's exact control token is unavailable.")
     result = backend._action("click", {**target, "element_token": control["element_token"],

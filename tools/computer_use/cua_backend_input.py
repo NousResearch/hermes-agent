@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
+from tools.computer_use import cua_background
 from tools.computer_use.backend import ActionResult
 from tools.computer_use.cua_backend_parse import _parse_key_combo
 
@@ -93,11 +94,10 @@ class _InputMixin:
             focused = self.bring_to_front(pid=self._active_pid, window_id=self._active_window_id)
             if not focused.ok:
                 return focused
-        from tools.computer_use.cua_background import background_only, run_input
-        if background_only():
+        if cua_background.background_only():
             if delivery_mode == "foreground":
                 return self._action(action, args)  # the profile policy returns a refusal
-            return run_input(self, action, args)
+            return cua_background.run_input(self, action, args)
         result = self._action(action, args)
         if bring_to_front:
             result.meta["foreground_focus"] = {"invoked": True, "tool": "bring_to_front"}

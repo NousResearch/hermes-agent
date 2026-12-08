@@ -439,6 +439,7 @@ function ProviderAccountFooter({
 }) {
   const { t } = useI18n()
   const copy = t.settings.providers
+  const redesign = usePortalShell()
   const split = canDisconnect && Boolean(provider.split_sign_out)
   const links = provider.links?.filter(link => link.url && link.label) ?? []
 
@@ -447,7 +448,12 @@ function ProviderAccountFooter({
   }
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 px-3 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80">
+    <div
+      className={cn(
+        'flex flex-wrap items-center gap-x-3 gap-y-1.5 pb-2.5 text-[0.68rem] leading-4 text-muted-foreground/80',
+        !redesign && 'px-3'
+      )}
+    >
       {split ? (
         <>
           <Button
@@ -536,11 +542,19 @@ function ConnectedProviderRow({
     onSelect(provider)
   }
   const openLabel = keyConfigured ? `${t.settings.nav.providerApiKeys} ${title}` : `${copy.connectAccount} ${title}`
+  // In the redesign the row is a row of the Accounts card: a full-bleed hover band on the card's
+  // text edge, not a rounded, self-padded box inset inside the borderless card.
+  const redesign = usePortalShell()
 
   return (
-    <div className="group rounded-[6px] transition-colors hover:bg-(--ui-control-hover-background)">
+    <div
+      className={cn(
+        'group transition-colors',
+        redesign ? 'portal-row-bleed-hover' : 'rounded-[6px] hover:bg-(--ui-control-hover-background)'
+      )}
+    >
       <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1">
-        <RowButton className="min-w-0 px-3 py-2.5 text-left" onClick={open}>
+        <RowButton className={cn('min-w-0 text-left', redesign ? 'px-0 py-2.5' : 'px-3 py-2.5')} onClick={open}>
           <div className="flex min-w-0 items-center gap-2">
             <span className="truncate text-[length:var(--conversation-text-font-size)] font-semibold">{title}</span>
             <span className="inline-flex shrink-0 items-center gap-1 bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary">
@@ -639,11 +653,17 @@ function NoProviderKeys() {
 // want a raw identifier like "providers-keys-tab" showing as literal text.
 function LocalEndpointRow({ onOpen }: { onOpen: (reason: null | string) => void }) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const copy = t.settings.providers.localEndpoint
 
   return (
     <RowButton
-      className="group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 rounded-[6px] px-3 py-2.5 text-left transition-colors hover:bg-(--ui-control-hover-background)"
+      className={cn(
+        'group grid grid-cols-[minmax(0,1fr)_auto] items-center gap-1 text-left transition-colors',
+        redesign
+          ? 'portal-row-bleed-hover w-full py-2.5'
+          : 'w-full rounded-[6px] px-3 py-2.5 hover:bg-(--ui-control-hover-background)'
+      )}
       onClick={() => onOpen(null)}
     >
       <div className="flex min-w-0 flex-col gap-0.5">

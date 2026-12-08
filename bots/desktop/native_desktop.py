@@ -1,15 +1,21 @@
 """Opt-in main macOS desktop: shared capture/input contract for the viewer and agent."""
+import ctypes
+import ctypes.util
+import logging
 import math
 import secrets
 
+from bots.desktop import lease, native, native_hid, native_input, native_preview, native_rfb
+from tools.computer_use import cua_background, cua_backend_parse, cua_snapshot
 from tools.computer_use.backend import ActionResult
+
+logger = logging.getLogger(__name__)
 
 TARGET = {"kind": "desktop", "display_id": "primary"}
 
 
 def capture(backend):
-    from tools.computer_use.cua_snapshot import snapshot_guard
-    with snapshot_guard():
+    with cua_snapshot.snapshot_guard():
         cap = backend.capture(mode="vision", app="screen")
     if not cap.png_b64 or cap.width <= 0 or cap.height <= 0:
         raise RuntimeError("Desktop capture unavailable; check Screen Recording and the logged-in desktop")
@@ -20,9 +26,6 @@ def pointer_position():
     """The Mac's real pointer as 0..1 of the main display, or None. Screenshots never include the
     pointer, so the viewer draws it from this. Reading it needs no macOS permission."""
     try:
-        import ctypes
-        import ctypes.util
-
         class _P(ctypes.Structure):
             _fields_ = [("x", ctypes.c_double), ("y", ctypes.c_double)]
 
@@ -47,13 +50,13 @@ def pointer_position():
             return None
         x, y = (at.x - box.o.x) / box.s.x, (at.y - box.o.y) / box.s.y
         return {"x": round(x, 5), "y": round(y, 5)} if 0 <= x <= 1 and 0 <= y <= 1 else None
-    except Exception:
+    except (OSError, AttributeError, TypeError, ValueError, ctypes.ArgumentError):
+        # No CoreGraphics (another OS) or a symbol/ABI mismatch: the viewer simply draws no pointer.
+        logger.debug("Native screen: pointer position unavailable", exc_info=True)
         return None
 
 
 def frame(viewer):
-    from bots.desktop import lease, native
-    from bots.desktop.native_preview import display_image
     before = lease.get()
     viewer.frame_id = ""
     if not viewer._visible_to_me(before):
@@ -63,7 +66,7 @@ def frame(viewer):
         return {"type": "paused", "message": "Control changed; refreshing"}
     viewer.image_size = (cap.width, cap.height)
     viewer.frame_target, viewer.epoch, viewer.frame_id = dict(TARGET), before.epoch, secrets.token_urlsafe(12)
-    viewer._preview_digest, image = display_image(cap, viewer._preview_digest, (TARGET, before.epoch))
+    viewer._preview_digest, image = native_preview.display_image(cap, viewer._preview_digest, (TARGET, before.epoch))
     return {"type": "frame", "frame_id": viewer.frame_id, "epoch": before.epoch, "target": TARGET,
             "windows": [], "width": cap.width, "height": cap.height, "cursor": pointer_position(), **image}
 
@@ -76,11 +79,9 @@ def _point(x, y, size):
 
 
 def _command(message, size):
-    from bots.desktop.native_input import native_point
-    from tools.computer_use.cua_backend_parse import _parse_key_combo
     kind = message.get("type")
     if kind == "click":
-        x, y = native_point(message, size)
+        x, y = native_input.native_point(message, size)
         button = message.get("button", "left")
         if button not in ("left", "right", "middle"):
             raise ValueError("Invalid mouse button")
@@ -94,7 +95,7 @@ def _command(message, size):
         chord = message.get("key")
         if not isinstance(chord, str) or not 0 < len(chord) <= 80:
             raise ValueError("Invalid key chord")
-        key, modifiers = _parse_key_combo(chord)
+        key, modifiers = cua_backend_parse._parse_key_combo(chord)
         if not key:
             raise ValueError("Invalid key chord")
         return "press_key", {"key": key, "modifiers": modifiers}
@@ -102,15 +103,13 @@ def _command(message, size):
         direction, amount = message.get("direction"), message.get("amount", 3)
         if direction not in ("up", "down", "left", "right") or type(amount) is not int or not 1 <= amount <= 30:
             raise ValueError("Invalid scroll direction or amount")
-        x, y = native_point(message, size) if "x" in message else (size[0] // 2, size[1] // 2)
+        x, y = native_input.native_point(message, size) if "x" in message else (size[0] // 2, size[1] // 2)
         return "scroll", {"direction": direction, "amount": amount, **_point(x, y, size)}
     raise ValueError("Unsupported desktop action; capture an app window for accessibility or drag actions")
 
 
 def send_input(backend, message, size):
-    from bots.desktop import native
-    from tools.computer_use.cua_background import background_only
-    if not native.desktop_mode() or not native.running() or background_only():
+    if not native.desktop_mode() or not native.running() or cua_background.background_only():
         raise ValueError("Main desktop input requires a running desktop mode with background_only disabled")
     name, args = _command(message, size)
     # The installed driver's explicit desktop target acts on the physical desktop. Never silently
@@ -122,14 +121,11 @@ def send_input(backend, message, size):
 
 def _real_pointer():
     """The Mac's own pointer may serve a person who holds control (see native_rfb.real_pointer_enabled)."""
-    from bots.desktop import native_hid
-    from bots.desktop.native_rfb import real_pointer_enabled
-    return native_hid if real_pointer_enabled() and native_hid.available() else None
+    return native_hid if native_rfb.real_pointer_enabled() and native_hid.available() else None
 
 
 def _hover(viewer, hover):
     """Move the Mac's pointer to where the viewer's mouse is, so the Mac cursor follows it."""
-    from bots.desktop import lease
     held = lease.get()
     if not isinstance(hover, dict) or held.holder != lease.HUMAN or held.viewer_id != viewer.viewer_id:
         return
@@ -146,8 +142,7 @@ def _real_input(hid, message):
     """Viewer input through real pointer events: works over every window, not only the frontmost."""
     kind = message.get("type")
     if kind == "click":
-        from bots.desktop.native_input import native_point
-        native_point(message, (2, 2))  # rejects anything but finite 0..1 coordinates
+        native_input.native_point(message, (2, 2))  # rejects anything but finite 0..1 coordinates
         button = message.get("button", "left")
         if button not in ("left", "right", "middle"):
             raise ValueError("Invalid mouse button")
@@ -164,7 +159,6 @@ def _real_input(hid, message):
 
 
 def dispatch(viewer, message):
-    from bots.desktop import lease, native
     if message.get("type") == "frame":
         if "hover" in message:
             _hover(viewer, message.get("hover"))

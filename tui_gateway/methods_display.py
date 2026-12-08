@@ -162,7 +162,7 @@ def _(rid, params: dict) -> dict:
         native_running = native.running()
         native_protocol = native.TRANSPORT if native.TRANSPORT in (params.get("supported_transports") or []) else "native-rfb-v1"
         if native_running and not native.desktop_mode() and native_protocol != native.TRANSPORT:
-            return _err(rid, _DISPLAY_ERR,
+            return _err(rid, _DISPLAY_ERR,  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
                         "This Hermes client cannot display the native Mac screen. Reload the updated webapp, "
                         "or install the updated Hermes Desktop app on this device, then reconnect.",
                         data={"code": "unsupported_display_transport", "required_transport": native.TRANSPORT})

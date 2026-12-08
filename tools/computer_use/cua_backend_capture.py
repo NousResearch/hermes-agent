@@ -4,7 +4,6 @@ log-based tests and operators see one backend logger."""
 
 from __future__ import annotations
 
-import base64
 import logging
 import os
 import re
@@ -13,12 +12,14 @@ import sys
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
+from bots.desktop import native
+from tools.computer_use import cua_background
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
 from tools.computer_use.cua_backend_parse import (
-    _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
+    _apps_from_windows, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
-    _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
+    _png_metrics, _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
 )
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -106,15 +107,6 @@ def _gws_is_empty(out: dict[str, Any]) -> bool:
     sc_ = out.get("structuredContent") or {}
     return not (out.get("images") or sc_.get("elements") or sc_.get("screenshot_png_b64")
                 or _parse_elements_from_tree(_tree_and_title(out)[0]))
-
-def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
-    """``(png_bytes_len, width, height)``; the sniffed size wins when the bytes carry a readable PNG/JPEG header."""
-    try:
-        raw = base64.b64decode(png_b64, validate=False)
-    except Exception:
-        return len(png_b64) * 3 // 4, width, height
-    detected_width, detected_height = _image_dimensions_from_bytes(raw)
-    return len(raw), *((detected_width, detected_height) if detected_width and detected_height else (width, height))
 
 def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WINDOW_NAMES) -> bool:
     return any(name in f"{w.get('app_name', '')} {w.get('title', '')}".lower() for name in names)
@@ -332,8 +324,7 @@ class _CaptureMixin:
         # Schema-filler ids (models zero-fill optional properties) must not read as a targeting request.
         pid, window_id = [None if _is_placeholder_id(v) else v for v in (pid, window_id)]
         exact_target = pid is not None or window_id is not None
-        from bots.desktop.native import desktop_mode
-        if not exact_target and not app and desktop_mode():
+        if not exact_target and not app and native.desktop_mode():
             app = "screen"
         # Full-screen lane bypasses enumeration entirely (also keeps screenshots working when Windows UIA
         # enumeration hangs). app='desktop' deliberately does NOT take it: desktop icons stay clickable.
@@ -342,8 +333,7 @@ class _CaptureMixin:
         windows = self._resolve_capture_windows(mode, app, pid, window_id)
         if isinstance(windows, CaptureResult):
             return windows
-        from tools.computer_use.cua_background import capture_windows
-        windows = capture_windows(windows, app, exact_target)
+        windows = cua_background.capture_windows(windows, app, exact_target)
         self._set_active_target(target := _select_capture_target(windows, app_requested=bool(app), exact_target=exact_target))
         app_name = target["app_name"]
         # Record the resolved app so capture_after= follow-ups re-target the same app rather than falling back
@@ -390,9 +380,8 @@ class _CaptureMixin:
         sc = out.get("structuredContent") or {}
         png_bytes_len, width, height = _png_metrics(png_b64, int(sc.get("screenshot_width") or sc.get("screen_width") or 0),
                                                     int(sc.get("screenshot_height") or sc.get("screen_height") or 0))
-        from bots.desktop.native import desktop_mode
         note = _FULL_SCREEN_NOTE
-        if desktop_mode():
+        if native.desktop_mode():
             self._desktop_capture = (width, height)
             self._last_app = "screen"
             note = ("Main macOS desktop. Coordinate input uses this screenshot's pixels and acts on the live desktop. "

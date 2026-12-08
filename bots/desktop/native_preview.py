@@ -3,6 +3,10 @@ import base64
 import hashlib
 import io
 
+from PIL import Image
+
+from bots.desktop import lease, native
+from tools.computer_use import cua_snapshot
 from tools.computer_use.backend import CaptureResult
 from tools.computer_use.cua_backend_parse import _image_from_tool_result, _parse_elements_from_structured
 
@@ -12,15 +16,13 @@ def capture_preview(backend, selected):
     # Probe the live schema, not a guessed driver version. Older drivers still bound the AX walk.
     if backend._session.supports_input_property("get_window_state", "display_only"):
         args.update(display_only=True, include_accessibility_tree=False)
-    from tools.computer_use.cua_snapshot import snapshot_guard
-    with snapshot_guard():
+    with cua_snapshot.snapshot_guard():
         out = backend.call_tool("get_window_state", args)
     if out.get("isError"):
         raise RuntimeError(str(out.get("data", "Native capture failed"))[:500])
     png, mime = _image_from_tool_result(out)
     if not png:
         raise RuntimeError("Native capture returned no image")
-    from PIL import Image
     with Image.open(io.BytesIO(base64.b64decode(png))) as bitmap:
         width, height = bitmap.size
     return CaptureResult(mode="vision", png_b64=png, image_mime_type=mime,
@@ -33,7 +35,6 @@ def display_image(cap, previous, identity):
     digest = (identity, hashlib.sha256(cap.png_b64.encode()).hexdigest())
     if digest == previous:
         return digest, {"unchanged": True}
-    from PIL import Image
     with Image.open(io.BytesIO(base64.b64decode(cap.png_b64))) as bitmap:
         data = io.BytesIO()
         bitmap.convert("RGB").save(data, format="JPEG", quality=85)
@@ -42,8 +43,6 @@ def display_image(cap, previous, identity):
 
 def thumbnail(max_size, quality):
     """Use the same native capture and human-privacy fence as the live viewer."""
-    from PIL import Image
-    from bots.desktop import lease, native
     before = lease.get()
     if before.holder == lease.HUMAN:
         return None

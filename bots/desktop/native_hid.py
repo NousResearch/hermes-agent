@@ -11,6 +11,8 @@ import ctypes
 import ctypes.util
 import time
 
+from bots.desktop import native_desktop
+
 _HID_TAP = 0                      # kCGHIDEventTap
 _CLICK_STATE = 1                  # kCGMouseEventClickState
 _SCROLL_LINE = 1                  # kCGScrollEventUnitLine
@@ -130,8 +132,7 @@ def scroll(direction: str, lines: int = 3) -> None:
 
 
 def _current() -> _Point:
-    from bots.desktop.native_desktop import pointer_position
-    pos = pointer_position() or {"x": 0.5, "y": 0.5}
+    pos = native_desktop.pointer_position() or {"x": 0.5, "y": 0.5}
     return screen_point(pos["x"], pos["y"])
 
 

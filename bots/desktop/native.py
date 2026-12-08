@@ -7,14 +7,19 @@ from __future__ import annotations
 
 import contextvars
 import json
+import os
+import secrets
 import time
 from pathlib import Path
 
 import psutil
 
+from gateway import status as gateway_status
+from hermes_cli import config as hermes_config
 from hermes_constants import get_hermes_home, secure_parent_dir
 from hermes_platform.host.facts import os_family
-from bots.desktop import placement
+from bots.desktop import lease, native_desktop, native_input, native_preview, placement, runtime
+from tools.computer_use import cua_backend_driver
 
 TRANSPORT = "native-window-v1"
 _viewing = contextvars.ContextVar("native_screen_viewing", default=False)
@@ -23,18 +28,15 @@ _viewing = contextvars.ContextVar("native_screen_viewing", default=False)
 def enabled() -> bool:
     if os_family() != "darwin" or placement.resolve().where != placement.GATEWAY:
         return False
-    from hermes_cli.config import load_config_readonly
-    return (load_config_readonly().get("bot_desktop") or {}).get("native_macos") is True
+    return (hermes_config.load_config_readonly().get("bot_desktop") or {}).get("native_macos") is True
 
 
 def desktop_mode() -> bool:
-    from hermes_cli.config import load_config_readonly
-    return enabled() and (load_config_readonly().get("bot_desktop") or {}).get("native_mode") == "desktop"
+    return enabled() and (hermes_config.load_config_readonly().get("bot_desktop") or {}).get("native_mode") == "desktop"
 
 
 def allowed_apps() -> set[str]:
-    from hermes_cli.config import load_config_readonly
-    cfg = load_config_readonly().get("bot_desktop") or {}
+    cfg = hermes_config.load_config_readonly().get("bot_desktop") or {}
     return {str(x).casefold() for x in cfg.get("native_apps", ["Finder", "Safari"])} | set(_read(_state("native-file-apps.json")))
 
 
@@ -43,8 +45,7 @@ def _state(name: str) -> Path:
 
 
 def _owner_path() -> Path:
-    from gateway.status import _get_lock_dir
-    return _get_lock_dir() / "native-macos-screen.json"
+    return gateway_status._get_lock_dir() / "native-macos-screen.json"
 
 
 def _read(path: Path) -> dict:
@@ -61,7 +62,6 @@ def _write(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     secure_parent_dir(path)
     # Readers use the same lock as writers where state is mutable across processes.
-    import os
     with open(path, "w", encoding="utf-8", opener=lambda p, flags: os.open(p, flags, 0o600)) as f:
         json.dump(data, f)
 
@@ -69,22 +69,19 @@ def _write(path: Path, data: dict) -> None:
 def running() -> bool:
     if not enabled() or not _state("native-running").exists():
         return False
-    from bots.desktop.runtime import _flocked
     path = _owner_path()
-    with _flocked(path.with_suffix(".lock")):
+    with runtime._flocked(path.with_suffix(".lock")):
         return _read(path).get("home") == str(get_hermes_home())
 
 
 def start() -> None:
     if not enabled():
         raise RuntimeError("Enable bot_desktop.native_macos for a local macOS profile first")
-    from bots.desktop.runtime import _flocked
-    from tools.computer_use.cua_backend_driver import cua_driver_binary_available
-    if not cua_driver_binary_available():
+    if not cua_backend_driver.cua_driver_binary_available():
         raise RuntimeError("Install Cua Driver with hermes computer-use install")
     path = _owner_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    with _flocked(path.with_suffix(".lock")):
+    with runtime._flocked(path.with_suffix(".lock")):
         owner = _read(path).get("home")
         if owner and owner != str(get_hermes_home()) and (Path(owner) / "bot-desktop/native-running").exists():
             raise RuntimeError("Another profile owns the native Mac screen; stop its screen before switching")
@@ -93,9 +90,8 @@ def start() -> None:
 
 
 def stop() -> bool:
-    from bots.desktop.runtime import _flocked
     path = _owner_path()
-    with _flocked(path.with_suffix(".lock")):
+    with runtime._flocked(path.with_suffix(".lock")):
         was_running = _state("native-running").exists()
         _state("native-running").unlink(missing_ok=True)
         _state("native-file-apps.json").unlink(missing_ok=True)
@@ -105,18 +101,16 @@ def stop() -> bool:
 
 
 def target() -> dict:
-    from bots.desktop.runtime import _flocked
-    with _flocked(_state("native-target.lock")):
+    with runtime._flocked(_state("native-target.lock")):
         return _read(_state("native-target.json"))
 
 
 def select(window: dict) -> None:
-    from bots.desktop.runtime import _flocked
     if window.get("app_name", "").casefold() not in allowed_apps():
         raise ValueError("This app is not enabled for the native screen")
     identity = {k: window[k] for k in ("pid", "window_id", "app_name")}
     identity["created"] = psutil.Process(identity["pid"]).create_time()
-    with _flocked(_state("native-target.lock")):
+    with runtime._flocked(_state("native-target.lock")):
         _write(_state("native-target.json"), identity)
 
 
@@ -124,9 +118,8 @@ def record_file_target(window: dict) -> None:
     """Make the receiving app visible only to the profile that explicitly opened its document."""
     if not enabled() or not running():
         return
-    from bots.desktop.runtime import _flocked
     path = _state("native-file-apps.json")
-    with _flocked(path.with_suffix(".lock")):
+    with runtime._flocked(path.with_suffix(".lock")):
         apps = _read(path)
         apps[window["app_name"].casefold()] = True
         _write(path, apps)
@@ -142,10 +135,8 @@ def record_agent_target(window: dict) -> None:
 
 
 def status(profile: str):
-    from bots.desktop.runtime import DesktopStatus
-    from tools.computer_use.cua_backend_driver import cua_driver_binary_available
-    installed = cua_driver_binary_available()
-    return DesktopStatus(profile=profile, supported=True, installed=True, missing=[], running=running(),
+    installed = cua_backend_driver.cua_driver_binary_available()
+    return runtime.DesktopStatus(profile=profile, supported=True, installed=True, missing=[], running=running(),
                          pid=None, display="macOS · main desktop" if desktop_mode() else "macOS · shared apps",
                          socket=None, geometry="1600x900" if desktop_mode() else "window", browser=None,
                          install_command=None, transport="rfb" if desktop_mode() else TRANSPORT,
@@ -170,8 +161,9 @@ class NativeViewer:
 
     def _backend(self):
         if self.backend is None:
-            from tools.computer_use.cua_backend import CuaDriverBackend, _cua_configured_permission_mode
-            backend = CuaDriverBackend(permission_mode=_cua_configured_permission_mode())
+            # health: allow PLC0415 -- cycle: CuaDriverBackend's capture/input mixins consult this module at import
+            from tools.computer_use import cua_backend
+            backend = cua_backend.CuaDriverBackend(permission_mode=cua_backend._cua_configured_permission_mode())
             backend.start()
             self.backend = backend
         return self.backend
@@ -189,7 +181,6 @@ class NativeViewer:
         return self._window_cache
 
     def _visible_to_me(self, held) -> bool:
-        from bots.desktop import lease
         return held.holder == lease.AGENT or held.viewer_id == self.viewer_id
 
     def _validate_target(self, selected: dict, windows: list[dict]) -> dict:
@@ -202,10 +193,7 @@ class NativeViewer:
 
     def frame(self) -> dict:
         if desktop_mode():
-            from bots.desktop.native_desktop import frame
-            return frame(self)
-        import secrets
-        from bots.desktop import lease
+            return native_desktop.frame(self)
         before = lease.get()
         if not self._visible_to_me(before):
             self.frame_id = ""
@@ -223,8 +211,7 @@ class NativeViewer:
             return {"type": "empty", "windows": windows, "message": str(exc)}
         token = _viewing.set(True)
         try:
-            from bots.desktop.native_preview import capture_preview
-            cap = capture_preview(self._backend(), selected)
+            cap = native_preview.capture_preview(self._backend(), selected)
         finally:
             _viewing.reset(token)
         if not running() or lease.get().epoch != before.epoch or target() != selected:
@@ -236,20 +223,16 @@ class NativeViewer:
         self.image_size = (cap.width, cap.height)
         self.elements = []  # preview nodes are never input grounding
         self.frame_target, self.epoch, self.frame_id = selected, before.epoch, secrets.token_urlsafe(12)
-        from bots.desktop.native_preview import display_image
-        self._preview_digest, image = display_image(cap, self._preview_digest, (selected, before.epoch))
+        self._preview_digest, image = native_preview.display_image(cap, self._preview_digest, (selected, before.epoch))
         return {"type": "frame", "frame_id": self.frame_id, "epoch": self.epoch, "target": selected,
                 "windows": windows, "width": cap.width, "height": cap.height,
                 **image}
 
     def dispatch(self, message: dict) -> dict:
-        from bots.desktop import lease
-        from bots.desktop.native_input import perform_input
         if not running():
             raise RuntimeError("Native Mac screen is stopped")
         if desktop_mode():
-            from bots.desktop.native_desktop import dispatch
-            return dispatch(self, message)
+            return native_desktop.dispatch(self, message)
         if message.get("type") == "frame":
             return self.frame()
         held = lease.get()
@@ -289,7 +272,7 @@ class NativeViewer:
             raise ValueError("Window geometry changed; refresh before pointing")
         self.bounds, self.image_size, self.elements = bounds, (cap.width, cap.height), cap.elements
         self.frame_id = ""  # consume before dispatch, including a failed or unknown-outcome action
-        result = perform_input(self._backend(), message, self.image_size, self.bounds, self.elements)
+        result = native_input.perform_input(self._backend(), message, self.image_size, self.bounds, self.elements)
         if not result.ok:
             raise RuntimeError(result.message or result.code or "Native input was refused")
         return self.frame()

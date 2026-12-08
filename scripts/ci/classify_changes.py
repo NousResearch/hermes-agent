@@ -100,10 +100,14 @@ from hermes_agent.compat.paths import current_path, original_path
 _FRONTEND = ("ui-tui/", "web/", "apps/")  # TS typecheck-matrix packages
 # Shipped page outside those packages, exercised by the desktop Electron suite. The desktop cache
 # key owner is checked by tests-js/desktop-build-cache-inputs.test.mjs against the Node graph.
+# Every package's vitest config loads the worker-slot pool; tests-js covers it.
 _FRONTEND_FILES = {
     "scripts/desktop-update/ui.html",
     "scripts/ci/desktop_build_cache.py",
     "scripts/ci/oxlint-check.mjs",
+    "scripts/vitest-worker-slots.mjs",
+    "scripts/vitest-worker-slots.d.mts",
+    "scripts/worker_slots.py",
 }
 # The WhatsApp bridge's ``node --test`` suites run in the JS & TS job, so a
 # change to the bridge or to the Python adapter that speaks its protocol
@@ -469,6 +473,7 @@ HUB_MIN_IMPORTERS = 25
 _SHARED_HUBS = frozenset({
     "hermes_cli/__init__.py",
     "hermes_cli/config.py",
+    "hermes_cli/config_effective.py",
     "hermes_cli/profiles.py",
     "hermes_cli/version_info.py",
     "utils/__init__.py",
@@ -537,6 +542,8 @@ _E2E_LANES: dict[str, tuple[str, ...]] = {
         "hermes_cli/backend_migration_marker.py",
         # The same notice asks whether a plugin runs the profile elsewhere, and prints nothing when one does.
         "hermes_cli/profiles_run_elsewhere.py",
+        # The same notice reads dashboard.sessions through the session relay's switch.
+        "hermes_cli/web_server_session_relay.py",
         *_UPDATE_PIPELINE,
         *_UPDATE_ENTRY_POINTS,
         *_UPDATE_DEPENDENCIES,

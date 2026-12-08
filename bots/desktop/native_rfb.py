@@ -8,7 +8,12 @@ import time
 
 from PIL import Image, ImageDraw, ImageOps
 
+from bots.desktop import lease, native, native_hid, runtime
 from bots.desktop.native_rfb_protocol import GEOMETRY
+from hermes_cli import config as hermes_config
+from tools.computer_use import cua_background
+
+logger = logging.getLogger(__name__)
 
 _MODIFIERS = {0xffe1: 'shift', 0xffe2: 'shift', 0xffe3: 'ctrl', 0xffe4: 'ctrl',
               0xffe7: 'cmd', 0xffe8: 'cmd', 0xffe9: 'alt', 0xffea: 'alt', 0xffeb: 'cmd', 0xffec: 'cmd', 0xff7e: 'alt', 0xfe03: 'alt'}
@@ -22,13 +27,12 @@ def real_pointer_enabled() -> bool:
     """bot_desktop.native_pointer: 'real' (default) drives the Mac's own pointer while a person holds
     control; 'events' keeps per-click synthetic delivery. computer_use.background_only forbids
     touching the physical desktop, so it disables the real pointer on every viewer path."""
-    from tools.computer_use.cua_background import background_only
-    if background_only():
+    if cua_background.background_only():
         return False
     try:
-        from hermes_cli.config import load_config_readonly
-        value = (load_config_readonly().get('bot_desktop') or {}).get('native_pointer', 'real')
-    except Exception:
+        value = (hermes_config.load_config_readonly().get('bot_desktop') or {}).get('native_pointer', 'real')
+    except (AttributeError, OSError):
+        # A non-mapping bot_desktop section or an unreadable profile home keeps the documented default.
         value = 'real'
     return str(value).lower() != 'events'
 
@@ -51,8 +55,7 @@ def draw_pointer(canvas, cursor, viewport):
 
 class RfbDesktop:
     def __init__(self, viewer_id):
-        from bots.desktop.native import NativeViewer
-        self.viewer = NativeViewer(viewer_id)
+        self.viewer = native.NativeViewer(viewer_id)
         self.image = None
         self.viewport = None
         self.source_size = None
@@ -74,11 +77,12 @@ class RfbDesktop:
             try:
                 self.hid.reset()
             except Exception:
-                pass
+                # Teardown boundary (lease change, disconnect, close): releasing a held button is best
+                # effort and must never stop the viewer from closing or resetting its input state.
+                logger.warning('Native screen: could not release the Mac pointer', exc_info=True)
             self.hid = None
 
     def _lease(self):
-        from bots.desktop import lease, native
         if not native.running() or not native.desktop_mode():
             raise ValueError('Native Mac desktop is no longer running')
         return lease.get()
@@ -91,7 +95,6 @@ class RfbDesktop:
         self._release_hid()
 
     def frame(self):
-        from bots.desktop import lease, runtime
         if time.monotonic() - self.last_activity >= 60:
             runtime.touch_activity()
             self.last_activity = time.monotonic()
@@ -130,7 +133,6 @@ class RfbDesktop:
         return self._lease().epoch == epoch
 
     def _allowed(self):
-        from bots.desktop import lease
         held = self._lease()
         if held.epoch != self.input_epoch:
             self._reset_input(held.epoch)
@@ -175,17 +177,16 @@ class RfbDesktop:
 
     def _hid_pointer(self, mask, point):
         """Drive the Mac's real pointer: it follows the viewer's mouse and clicks/drags anywhere."""
-        from bots.desktop import native_hid
         if self.hid is None:
             if not native_hid.available():
                 if not getattr(self, '_hid_warned', False):
                     self._hid_warned = True
-                    logging.getLogger(__name__).warning(
+                    logger.warning(
                         'Native screen: macOS denied post-event access to this process; '
                         'falling back to per-click delivery (grant Accessibility to its launcher)')
                 return False
             self.hid = native_hid.Pointer()
-            logging.getLogger(__name__).info('Native screen: driving the real Mac pointer for viewer input')
+            logger.info('Native screen: driving the real Mac pointer for viewer input')
         at = native_hid.screen_point(point['x'], point['y'])
         wheels = {8: 'up', 16: 'down', 32: 'left', 64: 'right'}
         self.hid.update(mask & 7, at)

@@ -4,6 +4,7 @@ depends only on its inputs, so the MCP and CLI transports share them safely."""
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import json
 import re
@@ -125,6 +126,15 @@ def _image_dimensions_from_bytes(raw: bytes) -> tuple[int, int]:
     """Best-effort PNG/JPEG dimension sniff; ``(0, 0)`` when unreadable or non-positive."""
     dims = image_dimensions_from_bytes(raw)
     return dims if dims and dims[0] > 0 and dims[1] > 0 else (0, 0)
+
+def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
+    """``(png_bytes_len, width, height)``; the sniffed size wins when the bytes carry a readable PNG/JPEG header."""
+    try:
+        raw = base64.b64decode(png_b64, validate=False)
+    except Exception:
+        return len(png_b64) * 3 // 4, width, height
+    detected_width, detected_height = _image_dimensions_from_bytes(raw)
+    return len(raw), *((detected_width, detected_height) if detected_width and detected_height else (width, height))
 
 def _split_tree_text(full_text: str) -> tuple[str, str]:
     """Split get_window_state text into (summary_line, tree_markdown)."""

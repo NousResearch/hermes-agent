@@ -12,7 +12,16 @@
  * attaches is bounded to a few rapid retries before the error state.
  */
 
-import { Button, Codicon, EmptyState, GlyphSpinner, host, Tip, useValue } from '@hermes/plugin-sdk'
+import {
+  Button,
+  Codicon,
+  EmptyState,
+  GlyphSpinner,
+  host,
+  onBrowserZoomSettled,
+  Tip,
+  useValue
+} from '@hermes/plugin-sdk'
 import type { RpcEvent } from '@hermes/plugin-sdk'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
@@ -79,6 +88,60 @@ async function loadRfb(): Promise<
   ) => RfbLike
 }
 
+function markFallbackCursorCanvas(priorBodyChildren: ReadonlySet<Element>): void {
+  for (const child of Array.from(document.body.children)) {
+    if (
+      !priorBodyChildren.has(child) &&
+      child.tagName === 'CANVAS' &&
+      child instanceof HTMLElement &&
+      child.style.position === 'fixed' &&
+      child.style.zIndex === '65535' &&
+      child.style.pointerEvents === 'none'
+    ) {
+      child.setAttribute('data-remote-screen-cursor', '')
+    }
+  }
+}
+
+function bindClientDomHooks(
+  client: RfbLike,
+  pasteTarget: HTMLElement,
+  priorBodyChildren: ReadonlySet<Element> | null,
+  isCurrent: () => boolean
+): () => void {
+  if (priorBodyChildren) {
+    // noVNC appends its touch fallback cursor straight to document.body, outside [data-remote-screen].
+    markFallbackCursorCanvas(priorBodyChildren)
+  }
+
+  const handlePaste = (event: ClipboardEvent) => {
+    if (client.viewOnly) {
+      return
+    }
+
+    const text = event.clipboardData?.getData('text')
+
+    if (text && text.length <= MAX_PASTE_CUT_TEXT) {
+      event.preventDefault()
+      client.clipboardPasteFrom(text)
+    }
+  }
+
+  pasteTarget.addEventListener('paste', handlePaste)
+  const offZoom = priorBodyChildren
+    ? onBrowserZoomSettled(() => {
+        if (isCurrent()) {
+          client.scaleViewport = true
+        }
+      })
+    : null
+
+  return () => {
+    pasteTarget.removeEventListener('paste', handlePaste)
+    offZoom?.()
+  }
+}
+
 /** The viewer hashes its lease id with crypto.subtle and noVNC needs a secure context: over plain
  *  HTTP from another machine there is neither, so the pane says why instead of a stream. */
 function ScreenNeedsHttps({ label }: { label: string }) {
@@ -99,7 +162,7 @@ function ScreenHolderBadge({
   if (iHold) {
     return (
       <span
-        className="rounded bg-red-500/15 px-2 py-0.5 font-medium text-red-600 dark:text-red-400"
+        className="rounded bg-ds-danger/15 px-2 py-0.5 font-medium text-ds-danger"
         data-slot="bot-screen-badge"
         data-tone="human"
       >
@@ -136,9 +199,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
   // Pins the bot's pooled gateway socket for the attach lifetime so display.lease
   // events keep arriving for an inactive registry-routed bot.
   const retention = useRef<(() => void) | null>(null)
-  // Removes the current attach's `paste` listener; torn down on every detach so a stale
-  // one never outlives its RFB client.
-  const pasteCleanup = useRef<(() => void) | null>(null)
+  // Removes the current attach's DOM listeners (paste + zoom settle); torn down on every detach/disconnect.
+  const domCleanup = useRef<(() => void) | null>(null)
   const [conn, setConn] = useState<ConnState>('idle')
   const [error, setError] = useState<null | string>(null)
   const [busy, setBusy] = useState(false)
@@ -209,8 +271,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
     socket.current = null
     retention.current?.()
     retention.current = null
-    pasteCleanup.current?.()
-    pasteCleanup.current = null
+    domCleanup.current?.()
+    domCleanup.current = null
   }, [])
 
   const attach = useCallback(
@@ -292,6 +354,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         ws.addEventListener('close', event => {
           closeCode = event.code
         })
+        const priorBodyChildren =
+          document.documentElement.dataset.hermesDesktopHost === 'browser' ? new Set(document.body.children) : null
         const client =
           observe.transport === 'native-window-v1'
             ? new NativeWindowClient(canvasHost.current, ws, t.nativeScreen)
@@ -313,6 +377,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           // disconnect() on a client that already closed itself (eviction, stream loss).
           if (rfb.current === client) {
             rfb.current = null
+            domCleanup.current?.()
+            domCleanup.current = null
           }
 
           if (generation !== attachGeneration.current) {
@@ -346,27 +412,13 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           void refresh()
         })
         rfb.current = client
-        // Explicit user paste only: a native `paste` event on the canvas (never polling, never
-        // logged) forwarded as noVNC ClientCutText. `viewOnly` is read live off `client`, so a
-        // paste after control changes hands mid-session is silently dropped, same as the gateway's
-        // own lease-gated RFB filter would drop it.
-        const pasteTarget = canvasHost.current
-
-        const handlePaste = (event: ClipboardEvent) => {
-          if (client.viewOnly) {
-            return
-          }
-
-          const text = event.clipboardData?.getData('text')
-
-          if (text && text.length <= MAX_PASTE_CUT_TEXT) {
-            event.preventDefault()
-            client.clipboardPasteFrom(text)
-          }
-        }
-
-        pasteTarget.addEventListener('paste', handlePaste)
-        pasteCleanup.current = () => pasteTarget.removeEventListener('paste', handlePaste)
+        // Explicit user paste (forwarded as noVNC ClientCutText while holding), fallback cursor tag, and zoom settle.
+        domCleanup.current = bindClientDomHooks(
+          client,
+          canvasHost.current,
+          priorBodyChildren,
+          () => rfb.current === client
+        )
       } catch (err) {
         if (generation === attachGeneration.current) {
           setConn('error')
@@ -513,7 +565,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             </Button>
           </div>
           {error ? (
-            <div className="text-xs text-red-500" data-slot="bot-screen-state-error">
+            <div className="text-xs text-ds-danger" data-slot="bot-screen-state-error">
               {error}
             </div>
           ) : null}
@@ -537,7 +589,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             {t.screen.start}
           </Button>
           {error ? (
-            <div className="text-xs text-red-500" data-slot="bot-screen-state-error">
+            <div className="text-xs text-ds-danger" data-slot="bot-screen-state-error">
               {error}
             </div>
           ) : null}
@@ -575,7 +627,7 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
         {lease?.holder === 'human' && lease.reason ? (
           // Why control was taken stays readable while the human acts.
           <span
-            className="max-w-[40%] truncate rounded bg-amber-500/15 px-2 py-0.5 text-amber-600 dark:text-amber-400"
+            className="max-w-[40%] truncate rounded bg-ds-warning/15 px-2 py-0.5 text-ds-warning"
             data-slot="bot-screen-badge"
             data-tone="reason"
             title={lease.reason}
@@ -617,6 +669,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
           </Button>
         </Tip>
       </div>
+      {/* The inset ring sits on the always-black remote screen, not on a themed surface, so it keeps a
+          fixed bright red rather than the light/dark ds- status roles. */}
       <div
         className={
           iHold ? 'relative min-h-0 grow bg-black ring-2 ring-inset ring-red-500/70' : 'relative min-h-0 grow bg-black'
@@ -637,6 +691,8 @@ export function BotScreenPane({ bot }: { bot: RosterRow }) {
             <GlyphSpinner /> {t.screen.attaching}
           </div>
         ) : null}
+        {/* These banners sit on the always-black remote screen, not on a themed surface, so they keep
+            fixed dark tints rather than the light/dark ds- status roles. */}
         {evicted ? (
           <div
             className="pointer-events-none absolute inset-x-0 top-0 bg-amber-950/80 px-3 py-1.5 text-center text-xs text-amber-100"

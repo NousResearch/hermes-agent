@@ -33,7 +33,7 @@ def release_viewer(home: str) -> None:
 
 async def bridge_native(ws, info: dict) -> None:
     from bots.desktop.native import NativeViewer
-    from tui_gateway.server import _session_profile_runtime_scope
+    from tui_gateway.server import _session_profile_runtime_scope  # ty: ignore[missing-module-member]  # rebound onto server.py globals
     from bots.desktop import lease
     from hermes_cli.web_routers.display import _signed_out
 

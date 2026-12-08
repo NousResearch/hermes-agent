@@ -29,7 +29,7 @@ class RfbConnection:
         self.last_message = None
 
     async def scoped(self, call, *args):
-        from tui_gateway.server import _session_profile_runtime_scope
+        from tui_gateway.server import _session_profile_runtime_scope  # ty: ignore[missing-module-member]  # rebound onto server.py globals
         def run():
             with _session_profile_runtime_scope({'profile_home': self.info['hermes_home']}):
                 return call(*args)

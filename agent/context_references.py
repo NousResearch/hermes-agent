@@ -229,8 +229,9 @@ def preprocess_context_references(
 
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None, plugins: bool = True,
+    allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
 ) -> ContextReferenceResult:
+    """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
     refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
@@ -248,7 +249,7 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit)
+                          max_inline_tokens=hard_limit, own_home=own_home)
         for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
@@ -293,14 +294,15 @@ _GIT_REFERENCE_ARGS: dict[str, Callable[[ContextReference], list[str]]] = {
 
 async def _expand_reference(
     ref: ContextReference, cwd: Path, *, url_fetcher: UrlFetcher = None, allowed_root: Path | None = None,
-    max_inline_tokens: int | None = None,
+    max_inline_tokens: int | None = None, own_home: str | Path | None = None,
 ) -> Expansion:
     try:
         if ref.kind in ("file", "folder"):
-            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens)
+            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
+                                          own_home=own_home)
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
-            return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args))
+            return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
@@ -320,11 +322,13 @@ async def _expand_reference(
 
 
 def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Path | None = None,
-                           max_inline_tokens: int | None = None) -> Expansion:
+                           max_inline_tokens: int | None = None, own_home: str | Path | None = None) -> Expansion:
     """``@file:`` / ``@folder:``: resolve, allow-check, then inline text / binary stub / listing."""
     is_folder = ref.kind == "folder"
     path = _resolve_path(cwd, ref.target, allowed_root=allowed_root)
     _ensure_reference_path_allowed(path)
+    if own_home is not None:
+        _ensure_own_profile_path(path, Path(own_home))
     if not path.exists():
         return f"{ref.raw}: {ref.kind} not found", None
     if not (path.is_dir() if is_folder else path.is_file()):
@@ -474,7 +478,8 @@ def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None)
     return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
 
 
-def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str) -> Expansion:
+def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str, *,
+                          own_home: str | Path | None = None) -> Expansion:
     if not inspect_git(cwd=cwd).usable:
         return f"{ref.raw}: git is not available", None
     # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
@@ -483,6 +488,8 @@ def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], lab
     if env is None:
         return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
     try:
+        if own_home is not None:
+            _ensure_git_repo_outside_other_profiles(cwd, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
         result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
@@ -598,6 +605,51 @@ def _ensure_reference_path_allowed(path: Path) -> None:
         raise ValueError("path could not be verified against the credential deny-list and cannot be attached")
     if blocked:
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
+
+
+def _other_profile_homes(own_home: Path) -> tuple[Path, Path, list[Path]]:
+    """``(root, own, siblings)`` resolved: a profile dir may link outside the root."""
+    from hermes_constants import get_default_hermes_root
+    root, own = get_default_hermes_root().resolve(), own_home.resolve()
+    profiles = root / "profiles"
+    linked = [p.resolve() for p in profiles.iterdir() if p.is_dir()] if profiles.is_dir() else []
+    return root, own, [root, *(p for p in linked if p != own)]
+
+
+def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
+    """Refuse a path in another profile's home (the root or a sibling, linked or not) that is not
+    under *own_home*: a confined turn must not attach a sibling's memories, persona, config or
+    session DB (#157590)."""
+    _root, own, others = _other_profile_homes(own_home)
+    if any(deny_path_under(path, home) for home in others) and not deny_path_under(path, own):
+        raise ValueError("path belongs to another Hermes profile and cannot be attached")
+
+
+def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path) -> None:
+    """Refuse git output from a repository that holds another profile's home (a dotfiles repo
+    tracking ``~/.hermes``, a linked worktree of one, a sibling's own repo): its diffs and commits
+    would carry that profile's files. A bare repository or git dir has no work tree to judge."""
+    def rev_parse(flag: str) -> Path | None:
+        result = _run_quiet(["git", *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
+        return (cwd / result.stdout.strip()).resolve() if result.returncode == 0 else None
+    common = rev_parse("--git-common-dir")
+    if common is None:
+        return  # not a repository: the git command itself reports it
+    top = rev_parse("--show-toplevel")
+    if top is None:
+        raise ValueError("this git repository has no work tree and cannot be attached here")
+    trees = {top, common}  # the git dir itself: a ``.git`` file may point into another profile
+    if rev_parse("--git-dir") != common:
+        # A linked worktree reads the main repository's history. Only ``<checkout>/.git`` names
+        # that checkout; a bare or separate git dir does not record it.
+        if common.name != ".git":
+            raise ValueError("this worktree's main repository cannot be checked and cannot be attached here")
+        trees.add(common.parent)
+    _root, own, others = _other_profile_homes(own_home)
+    for tree in trees:
+        if any(deny_path_under(home, tree) or (deny_path_under(tree, home) and not deny_path_under(tree, own))
+               for home in others):
+            raise ValueError("this git repository holds other Hermes profiles and cannot be attached")
 
 
 def _strip_trailing_punctuation(value: str) -> str:

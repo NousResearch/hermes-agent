@@ -5,6 +5,8 @@ import stat
 import subprocess
 import time
 
+from bots.desktop import native
+from hermes_cli import config as hermes_config
 from hermes_constants import get_hermes_home
 from tools.computer_use.backend import ActionResult
 from tools.computer_use.cua_finder_state import FinderUnavailable, _core_foundation, _resource_bool
@@ -26,8 +28,7 @@ _TESTED = {"com.apple.TextEdit", "com.apple.Preview"}
 
 
 def mode():
-    from hermes_cli.config import load_config_readonly
-    return (load_config_readonly().get("computer_use") or {}).get("background_file_open", "off")
+    return (hermes_config.load_config_readonly().get("computer_use") or {}).get("background_file_open", "off")
 
 
 def _run(argv):
@@ -72,8 +73,7 @@ def _dialog_error(backend, windows, path, previous):
         texts = [e.get("label", "") for e in (result.get("structuredContent") or {}).get("elements", [])
                  if e.get("role") == "AXStaticText"]
         if any(path.name in text for text in texts):
-            from bots.desktop.native import record_file_target
-            record_file_target(window)
+            native.record_file_target(window)
             return "The receiving app reported: " + " ".join(texts) + " No open was retried; inspect this dialog."
     return ""
 
@@ -126,8 +126,7 @@ def open_document(backend, path, action):
     if window is None:
         return ActionResult(ok=False, action=action, code="file_open_unconfirmed", effect="unverifiable",
                             delivery_mode="background", message=problem)
-    from bots.desktop.native import record_file_target
-    record_file_target(window)
+    native.record_file_target(window)
     backend._clear_active_target()  # Require a fresh capture before input to the receiving app.
     return ActionResult(ok=True, action=action, effect="dispatched", verified=False, delivery_mode="background",
                         message=f"Opened {path.name} with {window['app_name']} using macOS background opening. A matching window is available; capture it to verify contents. Apps may ignore background requests.",

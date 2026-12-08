@@ -27,7 +27,7 @@ import { SETTINGS_ROUTE } from '../routes'
 import { SettingsOwnerContext, useSettingsOwner } from '../settings/profile-scope'
 import type { SetStatusbarItemGroup } from '../shell/statusbar-controls'
 
-import { type CapabilityCount, useConnectorsCount, usePluginsCount } from './capability-counts'
+import { type CapabilityCount, useConnectorsCount, useMessagingCount, usePluginsCount } from './capability-counts'
 import { syncCatalogArcs } from './catalog/catalog-arc'
 import { prefetchCatalogWhenIdle } from './catalog/catalog-data'
 import { CatalogSkeleton } from './catalog/catalog-skeleton'
@@ -357,10 +357,13 @@ interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof Page
 function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: CountedCapabilitiesShellProps) {
   const hasPluginsTab = Boolean(tabs?.some(tab => tab.id === 'plugins'))
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
+  const hasMessagingTab = Boolean(tabs?.some(tab => tab.id === 'messaging'))
   const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
   const connectors = useConnectorsCount(scope, hasConnectorsTab)
+  const messaging = useMessagingCount(scope, hasMessagingTab)
   const counts: Partial<Record<string, CapabilityCount>> = {
     ...(hasConnectorsTab && { connectors }),
+    ...(hasMessagingTab && { messaging }),
     ...(pluginsReachable && hasPluginsTab && { plugins })
   }
   const counted = tabs?.map((tab): PageShellTab => {

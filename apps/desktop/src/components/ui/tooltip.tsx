@@ -95,7 +95,7 @@ export function suppressNonKeyboardFocusOpen(
  *  would re-open a tip over the fresh selection (see the note above). jsdom
  *  lacks the selector's heuristics, so an unsupported selector falls back to
  *  the modality alone. */
-function isKeyboardFocusVisible(el: Element, modality: InputModality = lastInputModality()): boolean {
+export function isKeyboardFocusVisible(el: Element, modality: InputModality = lastInputModality()): boolean {
   if (modality !== 'keyboard') {
     return false
   }

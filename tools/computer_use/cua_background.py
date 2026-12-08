@@ -1,12 +1,14 @@
 """Profile-scoped no-focus policy and Safari's exact native address-field actions."""
+from hermes_cli import config as hermes_config
+from hermes_platform.host.facts import os_family
+from tools.computer_use import cua_finder
 from tools.computer_use.backend import ActionResult
+from tools.computer_use.cua_backend_parse import _image_from_tool_result, _png_metrics
 from tools.computer_use.cua_snapshot import snapshot_guard
 
 
 def background_only():
-    from hermes_cli.config import load_config_readonly
-    from hermes_platform.host.facts import os_family
-    return os_family() == "darwin" and (load_config_readonly().get("computer_use") or {}).get("background_only") is True
+    return os_family() == "darwin" and (hermes_config.load_config_readonly().get("computer_use") or {}).get("background_only") is True
 
 
 def refuse_foreground(name, args):
@@ -28,8 +30,6 @@ def _address_field(backend, pid, window_id, *, pointing=False):
         return None
     field = dict(fields[0])
     if pointing:
-        from tools.computer_use.cua_backend_parse import _image_from_tool_result
-        from tools.computer_use.cua_backend_capture import _png_metrics
         png, _ = _image_from_tool_result(out)
         _, width, height = _png_metrics(png, 0, 0) if png else (0, 0, 0)
         elements = (out.get("structuredContent") or {}).get("elements", [])
@@ -86,8 +86,7 @@ def _prepare_address(backend, action, target):
 def run_input(backend, action, args):
     """Never retry an uncertain write, and never fall back to foreground delivery."""
     args = {**args, "delivery_mode": "background"}
-    from tools.computer_use.cua_finder import handle_input
-    if (finder_result := handle_input(backend, action, args)) is not None:
+    if (finder_result := cua_finder.handle_input(backend, action, args)) is not None:
         return finder_result
     target = (args.get("pid"), args.get("window_id"))
     address = getattr(backend, "_background_address_target", None) == target

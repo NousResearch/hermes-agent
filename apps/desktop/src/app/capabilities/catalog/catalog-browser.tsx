@@ -1137,6 +1137,30 @@ function useDetailExitOnChange(entryId: string | undefined, onDetailExit?: () =>
   )
 }
 
+// A merged skills category folds several raw feed keys; drilling it selects all of them so
+// the menu checkbox, drill trail and one-click clear describe the same canonical category.
+function useSkillCategoryGrouping(
+  redesign: boolean,
+  kind: CatalogKind,
+  categories: ReturnType<typeof catalogCategories>,
+  chooseCategory: (value: string | readonly string[]) => void
+) {
+  const grouping = useMemo(
+    () => (redesign && kind === 'skills' ? skillCategoryGrouping(categories) : null),
+    [redesign, kind, categories]
+  )
+  const resolveCategoryValues = useCallback(
+    (value: string) => (grouping ? categoryValues(value, grouping) : [value]),
+    [grouping]
+  )
+  const chooseCategoryValue = useCallback(
+    (value: string) => chooseCategory(resolveCategoryValues(value)),
+    [chooseCategory, resolveCategoryValues]
+  )
+
+  return { grouping, resolveCategoryValues, chooseCategoryValue }
+}
+
 /** True when clearing detailOpen actually hides the detail surface (dialogs or <sm single-column Classic list). */
 function hidesDetailOnClose(inDialog: boolean): boolean {
   return inDialog || (typeof window !== 'undefined' && Boolean(window.matchMedia?.('(width < 40rem)').matches))
@@ -1310,20 +1334,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
   const categories = memoCatalogCategories(visible)
   const sourceFacets = memoCatalogSources(visible, kind, sources)
   const tags = memoCatalogTags(visible, facets.tags, TAG_LIMIT)
-  // A merged skills category folds several raw feed keys; drilling it selects all of them so
-  // the menu checkbox, drill trail and one-click clear describe the same canonical category.
-  const grouping = useMemo(
-    () => (redesign && kind === 'skills' ? skillCategoryGrouping(categories) : null),
-    [redesign, kind, categories]
-  )
-  const resolveCategoryValues = useCallback(
-    (value: string) => (grouping ? categoryValues(value, grouping) : [value]),
-    [grouping]
-  )
-  const chooseCategoryValue = useCallback(
-    (value: string) => chooseCategory(resolveCategoryValues(value)),
-    [chooseCategory, resolveCategoryValues]
-  )
+  const { grouping, resolveCategoryValues, chooseCategoryValue } = useSkillCategoryGrouping(redesign, kind, categories, chooseCategory)
 
   const discover = isDiscoverView(facets, deferredQuery, kind, sort, grouping)
   const pageOrder = filtered

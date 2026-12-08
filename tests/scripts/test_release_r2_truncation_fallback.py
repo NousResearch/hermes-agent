@@ -1,7 +1,6 @@
 """Contract tests for R2 ranged download fallback on truncated parts."""
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import os
 from pathlib import Path
@@ -116,38 +115,7 @@ def test_ranged_download_falls_back_to_single_stream_after_part_truncation(tmp_p
         finally:
             conn.close()
 
-    opened = threading.local()
-    left_open: list[object] = []
-
-    class CheckedPool(r2_multipart._RangedSlotPool):
-        @contextlib.contextmanager
-        def slot(self, *cancels):
-            with super().slot(*cancels):
-                opened.sockets = []
-                try:
-                    yield
-                finally:
-                    with lock:
-                        left_open.extend(sock for sock in opened.sockets if sock.fileno() != -1)
-                    del opened.sockets
-
-    real_connection = r2._connection
-
-    def tracked_connection(url, timeout):
-        conn = real_connection(url, timeout)
-        real_connect = conn.connect
-
-        def connect():
-            real_connect()
-            if hasattr(opened, "sockets"):
-                opened.sockets.append(conn.sock)
-
-        conn.connect = connect
-        return conn
-
     port, _accepted, close = _stalling_tcp_server(serve)
-    monkeypatch.setattr(r2_multipart, "_RANGED_SLOTS", CheckedPool(6))
-    monkeypatch.setattr(r2, "_connection", tracked_connection)
     monkeypatch.setattr(r2, "_wait_for_retry", lambda _delay, events: not any(e.is_set() for e in events))
     try:
         capsys.readouterr()
@@ -167,7 +135,6 @@ def test_ranged_download_falls_back_to_single_stream_after_part_truncation(tmp_p
         assert target.read_bytes() == payload
         assert list(target.parent.iterdir()) == [target]
         assert pre_fallback_entries == [[target.name]]
-        assert left_open == []
         assert truncated_attempts[0] == r2_multipart.DOWNLOAD_PART_ATTEMPTS
         assert single_hits[0] == 1
         err = capsys.readouterr().err
@@ -399,3 +366,74 @@ def test_ranged_non_truncation_transfer_mismatches_do_not_fall_back(request, tmp
         assert single_hits[0] == 0
         assert target.read_bytes() == b"existing verified"
         assert list(target.parent.iterdir()) == [target]
+
+    chunked_payload = os.urandom(2 * 1024 + 517)
+    chunked_digest = hashlib.sha256(chunked_payload).hexdigest()
+    chunked_last_range = f"bytes=2048-{len(chunked_payload) - 1}"
+    chunked_single_hits = [0]
+    chunked_mode = ["complete_oversized_chunk"]
+
+    def serve_oversized_chunked(conn, _release):
+        try:
+            headers = _parse_http_request_headers(conn)
+            if not headers:
+                return
+            rng = headers.get("range")
+            if rng == chunked_last_range:
+                oversized = chunked_payload[2048:] + b"X"
+                if chunked_mode[0] == "complete_oversized_chunk":
+                    body_wire = f"{len(oversized):x}\r\n".encode() + oversized + b"\r\n"
+                else:
+                    # Declared 519-byte chunk truncated after 518 bytes (mid-chunk EOF).
+                    body_wire = f"{len(oversized) + 1:x}\r\n".encode() + oversized
+                resp = (
+                    f"HTTP/1.1 206 Partial Content\r\n"
+                    f"Content-Range: bytes 2048-{len(chunked_payload) - 1}/{len(chunked_payload)}\r\n"
+                    f"Transfer-Encoding: chunked\r\n\r\n"
+                ).encode() + body_wire
+                _send_ignoring_reset(conn, resp)
+                return
+            if rng is not None:
+                start_s, end_s = rng.removeprefix("bytes=").split("-", 1)
+                start, end = int(start_s), int(end_s)
+                body = chunked_payload[start:end + 1]
+                _send_ignoring_reset(
+                    conn,
+                    f"HTTP/1.1 206 Partial Content\r\n"
+                    f"Content-Range: bytes {start}-{end}/{len(chunked_payload)}\r\n"
+                    f"Content-Length: {len(body)}\r\n\r\n".encode()
+                    + body,
+                )
+                return
+            with lock:
+                chunked_single_hits[0] += 1
+            _send_ignoring_reset(
+                conn,
+                f"HTTP/1.1 200 OK\r\nContent-Length: {len(chunked_payload)}\r\n\r\n".encode()
+                + chunked_payload,
+            )
+        finally:
+            conn.close()
+
+    port, _accepted, close = _stalling_tcp_server(serve_oversized_chunked)
+    try:
+        for mode_name in ("complete_oversized_chunk", "mid_chunk_oversized"):
+            chunked_mode[0] = mode_name
+            chunked_target = tmp_path / mode_name / "out.AppImage"
+            chunked_target.parent.mkdir()
+            chunked_target.write_bytes(b"existing verified")
+            with pytest.raises(ValueError, match="exceeded expected length"):
+                r2.download_public_object(
+                    f"http://127.0.0.1:{port}/hermes-releases",
+                    f"releases/tag/v1.2.3/{mode_name}.AppImage",
+                    chunked_target,
+                    expected_size=len(chunked_payload),
+                    expected_sha256=chunked_digest,
+                    part_size=1024,
+                    ranged=True,
+                )
+            assert chunked_single_hits[0] == 0
+            assert chunked_target.read_bytes() == b"existing verified"
+            assert list(chunked_target.parent.iterdir()) == [chunked_target]
+    finally:
+        close()

@@ -705,6 +705,17 @@ override-dependencies = [
   # never builds a misaki G2P. The never-true marker removes it from the lock.
   # Remove this line when misaki drops it or a 3.14-capable release fits.
   "spacy-curated-transformers; sys_platform == 'never'",
+  # filelock reaches the tree only transitively (huggingface-hub, torch) and
+  # 4.2.6 sits inside the affected range of the 2026-11 filelock advisory
+  # batch: 30 GHSAs over lock overlap, planted sentinels and foreign-owner
+  # files, e.g. GHSA-22wc-j8c9-7gxg (ReadWriteLock overwrites victim-owned
+  # files), GHSA-fff3-xpx8-wvvv and GHSA-jw9g-h6rh-jp8v (SoftReadWriteLock
+  # admits overlapping writers), GHSA-7mx6-8qvh-pvc4 (overflow UID admits
+  # attacker-owned lock trees) and GHSA-69rv-9gxw-r2jh (SoftFileLock
+  # recovery admits two holders). All are fixed in 4.3.0, so the floor stays
+  # there; the range carries the usual <next_major bound.
+  # Remove this line when both parents require 4.3 or newer.
+  "filelock>=4.3.0,<5",
 ]
 # Release-age check: Hermes's dependencies must be at least 3 days old when Hermes
 # locks them. It runs where uv.lock is resolved (`hermes pm lock`, and CI's lock

@@ -4,16 +4,29 @@
  *
  * Two surfaces read it: the "Run locally" row at the top of the model menu
  * (until setup is done) and the handoff tour's model-pill step. A machine with
- * a runtime and a staged model no longer qualifies, so both hide.
+ * a runtime and a staged model no longer qualifies, so both hide; so does a
+ * user who dismissed the offer (`$localSetupOfferDismissed`).
  */
 
 import { atom, computed } from 'nanostores'
 
 import { getLocalCatalog, getLocalModelsStatus } from '@/hermes'
+import { Codecs, persistentAtom } from '@/lib/persisted'
 import type { LocalCatalogModel, LocalModelsStatus } from '@/types/hermes'
 
 import { $localModelsEnabled } from './local-models-flag'
 import { $connection } from './session'
+
+/** The user dismissed the offer from its row. Someone who already serves models another way (their
+ *  own llama.cpp/vLLM, a LAN endpoint) says no once and every surface that reads eligibility stops
+ *  offering. Machine-level, so native Desktop and the Webapp on this machine agree. Settings ›
+ *  Providers › Local stays reachable for anyone who changes their mind. The `.v1` is the reset
+ *  lever: bump it if a future offer should be shown again to everyone who dismissed this one. */
+export const $localSetupOfferDismissed = persistentAtom('hermes.desktop.local-setup-offer-dismissed.v1', false, Codecs.bool)
+
+export function dismissLocalSetupOffer(): void {
+  $localSetupOfferDismissed.set(true)
+}
 
 /** The recommended catalog row that fits, when this machine qualifies. */
 interface LocalSetupFit {
@@ -94,6 +107,15 @@ export function readConnectedLocalSetupEligibility(): Promise<Eligibility> {
 export function refreshLocalSetupEligibility(): Promise<Eligibility> {
   const mode = $connection.get()?.mode ?? null
 
+  // The user's "no" outranks every fact about the machine, so it settles before any read.
+  if ($localSetupOfferDismissed.get()) {
+    const dismissed = { checkedAt: Date.now(), fit: null, reason: 'dismissed by the user' }
+
+    $localSetupEligibility.set(dismissed)
+
+    return Promise.resolve(dismissed)
+  }
+
   // Settled without a request: the flag, a missing connection, or a remote
   // backend (whose hardware is not this computer's) all answer "no" locally.
   if (!$localModelsEnabled.get() || mode !== 'local') {
@@ -160,7 +182,10 @@ $connection.listen(() => {
   }
 })
 
-/** The model-menu row stays until setup completes. */
+// Dismissing hides the row at once instead of waiting for the cached "yes" to go stale.
+$localSetupOfferDismissed.listen(() => invalidateLocalSetupEligibility())
+
+/** The model-menu row stays until setup completes or the user dismisses it. */
 export const $localSetupRowFit = computed($localSetupEligibility, eligibility => eligibility?.fit ?? null)
 
 // ── Debug handle ────────────────────────────────────────────────────────────

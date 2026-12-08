@@ -308,3 +308,38 @@ def detached_entry(store, source):
     started = datetime.fromtimestamp(row.started_at) if row and row.started_at else now - timedelta(seconds=1)
     return SessionEntry(session_key=key, session_id=tip, created_at=started, updated_at=now, origin=source,
                         platform=source.platform, chat_type=source.chat_type)
+
+
+def _local_identity(source) -> tuple:
+    return (source.platform, source.chat_id, source.user_id, source.profile, source.chat_type)
+
+
+def live_local_source(runner, evt: dict, source):
+    """The live local conversation's own source object when *source* names that same chat, else *source*.
+
+    Local automation admission (``session_automation._local_automation_owner``) requires the event's
+    source to BE the live conversation's source object. ``_build_process_event_source`` returns the
+    session store's ``entry.origin``, which is the same object only until the store's entry is
+    re-read; a chat that stays open is never retired and restored, so its notices would be refused
+    ``permission_denied`` from then on. The route-wake path already builds its event on
+    ``live.source``; this does the same for watch and completion notices. The swap happens only for
+    a LOCAL source whose live conversation is on the same route with an equal identity.
+    """
+    from gateway.config import Platform
+    if source is None or source.platform != Platform.LOCAL:
+        return source
+    session_key = str(evt.get("session_key") or "").strip()
+    if not session_key:
+        return source
+    from gateway.session_authorities import active_authority
+    authority = active_authority(runner)
+    if authority is None:
+        return source
+    found = detached_live(authority, session_key)
+    live = found[1] if found is not None else authority.sessions.get(source.chat_id)
+    live_source = getattr(live, "source", None)
+    if (live_source is None or live_source is source or getattr(live, "route", None) != session_key
+            or getattr(live_source, "platform", None) != Platform.LOCAL
+            or _local_identity(live_source) != _local_identity(source)):
+        return source
+    return live_source

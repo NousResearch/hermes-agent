@@ -957,6 +957,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if getattr(source, "message_id", None):
                 from gateway.session_identity import replace_source
                 source = replace_source(source, message_id=None)
+            # After the copy above, so it is not undone: local admission checks the live object.
+            from gateway.session_detached import live_local_source
+            source = live_local_source(self, evt, source)
             synth_event = MessageEvent(
                 text=synth_text, message_type=MessageType.TEXT, source=source, internal=True,
                 metadata=metadata,

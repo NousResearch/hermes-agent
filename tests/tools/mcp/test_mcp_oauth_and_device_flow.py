@@ -278,6 +278,7 @@ class _MovingAuthServer:
         self.registered_client_id: str | None = None  # what dynamic registration hands out, if not dcr-<host>
         self.configured_secret: str | None = self.SECRET  # None: a public configured client
         self.refresh_tokens = False  # token responses carry a refresh token
+        self.discovery_down = False  # every well-known fetch fails at the network
         self.token_posts: list[tuple[str, str, bool]] = []
         self.grants: list[str] = []  # grant_type of each /token POST, in order
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
@@ -300,6 +301,8 @@ class _MovingAuthServer:
                 return response(200, json={"ok": True})
             prm = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
             return response(401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{prm}"'})
+        if url.path.startswith("/.well-known/") and self.discovery_down:
+            raise self.httpx2.ConnectError("network unreachable")
         if url.path.startswith("/.well-known/"):
             if not self.serve_metadata and origin == "https://mcp.example.com":
                 return response(404)
@@ -376,6 +379,9 @@ class _MovingAuthServer:
             data = json.loads(path.read_text())
             data.pop(key, None)
             path.write_text(json.dumps(data))
+
+    def forget_metadata(self) -> None:  # e.g. a sign-in whose retried request failed before it was saved
+        HermesTokenStorage(self.name)._meta_path().unlink()
 
     def expire_tokens(self) -> None:
         tokens = HermesTokenStorage(self.name)._tokens_path()
@@ -716,6 +722,24 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
             srv.expire_tokens()
             srv.connect(srv.provider(flow=flow))
             assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (server, "configured", True)), (name, state)
+
+
+def test_configured_client_keeps_its_grant_when_discovery_fails_at_start(hermes_home, monkeypatch) -> None:
+    """Without saved metadata and with discovery down for now, the refresh target is only the SDK's guess:
+    the stored grant survives, and refreshes at its own server once discovery is back."""
+    as1 = "https://as1.example.com"
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="discovery_down_at_start")
+    srv.refresh_tokens = True
+    srv.connect()
+    srv.forget_metadata()
+    srv.expire_tokens()
+    srv.discovery_down = True
+    held = srv.provider()
+    asyncio.run(held._initialize())  # a gateway starting before the network is up
+    assert json.loads(HermesTokenStorage(srv.name)._tokens_path().read_text()).get("refresh_token")
+    srv.discovery_down = False
+    srv.connect(held)  # the same provider, once the network is back
+    assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (as1, "configured", True))
 
 
 def test_configured_client_record_keeps_its_mark_through_the_auth_method_rewrite(hermes_home, monkeypatch) -> None:

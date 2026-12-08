@@ -554,9 +554,16 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         registration elsewhere and that server's token write pairs the configured record with tokens it
         never minted. The provider signs in again instead, where the sign-in checks hold. A refresh
         targets the metadata loaded here, so checking at load covers it; ``_prepare_token_request``
-        refuses any other token request that would carry the secret elsewhere."""
+        refuses any other token request that would carry the secret elsewhere.
+
+        Without metadata (discovery failed for now) the target is only the SDK's fallback guess, so the
+        grant is set aside for this flow and kept on disk, and the next flow loads and checks it again."""
         tokens = self.context.current_tokens
         if tokens is None or not tokens.refresh_token or not self._hermes_presents_configured_secret_elsewhere():
+            return
+        if self.context.oauth_metadata is None:
+            tokens.refresh_token = None
+            self._initialized = False
             return
         logger.warning("MCP OAuth '%s': stored refresh token belongs to %s, not the server the configured OAuth "
                        "client is tied to; dropping it rather than sending the client secret there",

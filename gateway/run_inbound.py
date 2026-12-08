@@ -264,7 +264,7 @@ class GatewayInboundMixin(
         with suppress(Exception):
             _estop_cmd = event.get_command()
             if _estop_cmd:
-                from hermes_cli.commands import resolve_command as _resolve_estop_cmd
+                from hermes_cli.commands import resolve_gateway_command as _resolve_estop_cmd
                 if _resolve_estop_cmd(_estop_cmd) is not None:
                     return True
         with suppress(Exception):
@@ -353,7 +353,7 @@ class GatewayInboundMixin(
         else:
             if cmd:
                 with suppress(Exception):
-                    from hermes_cli.commands import resolve_command as _resolve_update_cmd, retired_command
+                    from hermes_cli.commands import resolve_gateway_command as _resolve_update_cmd, retired_command
                     _cmd_def = _resolve_update_cmd(cmd)
                     _recognized_cmd = _cmd_def.name if _cmd_def else retired_command(cmd)  # retired: not an answer
             response_text = "" if _recognized_cmd else (event.text or "").strip()
@@ -646,7 +646,7 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
-        from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
+        from hermes_cli.commands import resolve_gateway_command as _resolve_cmd_inner, retired_command_notice
         _evt_cmd = event.get_command()
         _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
@@ -905,7 +905,7 @@ class GatewayInboundMixin(
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
         from hermes_cli.commands import (is_gateway_known_command, is_interrupt_then_dispatch,
-                                         resolve_command as _resolve_cmd, retired_command_notice)
+                                         resolve_gateway_command as _resolve_cmd, retired_command_notice)
 
         def _canon(cmd):
             # Aliases resolve to the canonical name so dispatch and hook names don't depend on them.

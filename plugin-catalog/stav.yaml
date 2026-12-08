@@ -1,6 +1,6 @@
 name: stav
 repo: https://github.com/stavhq/hermes-provider-stav
-sha: "7053cecf057a0d14c9dd0a729887873be194798a"
+sha: "1eba9482a1289504c281a27d40d446f0ae97151e"
 subdir: stav
 title: Stav
 description: >-
@@ -14,12 +14,14 @@ description: >-
   Hermes reads; the plugin itself fetches GET /v1/models with that key (read through
   agent.secret_scope), once per process, sometimes on a short-lived background thread, with the
   User-Agent hermes-provider-stav/<version>. No other headers, telemetry, file access or processes.
+  The plugin also ships the Stav skills as plain files in `stav/skills/` and documents how to add
+  the Stav MCP server; both are opt-in config steps the user runs, and no code loads them.
 maintainer: stavhq
 tier: community
 category: models
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/stavhq/hermes-provider-stav#readme
-version: "0.1.1"
+version: "0.1.2"
 capabilities:
   provides_tools: []
   provides_hooks: []

@@ -434,6 +434,9 @@ export function useVoiceRecorder({
     const dictation = micOpenRef.current
     micOpenRef.current = null
     stoppingRef.current = false
+    // The take being dismissed owns whatever preview is on screen; nothing else may own it while
+    // the microphone is open.
+    partialTakeRef.current = null
     setPartial('')
     // Synchronous teardown: the next dictation must not race the old MediaRecorder's onstop
     // ("Capture already started" AbortError on a quick re-click).

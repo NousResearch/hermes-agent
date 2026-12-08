@@ -665,6 +665,18 @@ class _SupervisorRegistry:
         if supervisor is not None:
             supervisor.stop()
 
+    def stop_endpoint(self, cdp_url: str) -> None:
+        """Stop the supervisor(s) driving ``cdp_url``. Teardown identifies a browser by its ENDPOINT: a
+        session's cache key (``<task>@<home>``, ``bu-named-<name>``, ``::local``) need not equal the id its
+        supervisor was registered under (a local browser is attached by ``browser_exec`` under the tool call's
+        bare task id), so a key-only stop silently misses and the orphan keeps reconnecting to a dead port."""
+        if not cdp_url:
+            return
+        with self._lock:
+            tasks = [task for task, supervisor in self._by_task.items() if supervisor.cdp_url == cdp_url]
+        for task_id in tasks:
+            self.stop(task_id)
+
     def stop_home(self, home_key: str) -> None:
         """Stop the supervisors one profile home started (``/browser connect`` on a multiplexed gateway)."""
         with self._lock:

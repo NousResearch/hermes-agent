@@ -22,6 +22,7 @@ import os
 import re
 import subprocess
 import time
+import urllib.parse
 import uuid
 from collections import deque
 from datetime import datetime, timezone, UTC
@@ -37,6 +38,7 @@ except ImportError:
     AIOHTTP_AVAILABLE = False
     web = None  # type: ignore[assignment]
 
+from agent.proxy_bypass import is_loopback_host
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms._shared import secrets_match, timestamp_fresh
 from gateway.platforms.base import BasePlatformAdapter, SendResult
@@ -124,6 +126,41 @@ class _WebhookDeliveryIdentity:
 def _is_loopback_host(host: Optional[str]) -> bool:
     """True when `host` binds only to the local machine (falsy → non-loopback: usually a public default bind)."""
     return bool(host) and host.strip().lower() in _LOOPBACK_HOSTS
+
+
+def _is_loopback_host_header(value: Optional[str]) -> bool:
+    """True when an HTTP ``Host`` value names a loopback address (any port); malformed fails closed."""
+    value = (value or "").strip()
+    if not value or any(c in value for c in "@/\\?#, \t"):
+        return False
+    try:
+        parts = urllib.parse.urlsplit("//" + value)
+        parts.port  # raises ValueError on a malformed port
+    except ValueError:
+        return False
+    # ``localhost.`` is the absolute form of ``localhost``; a rebound name stays foreign either way.
+    return is_loopback_host((parts.hostname or "").rstrip("."))
+
+
+def _no_auth_browser_refusal(headers) -> Optional[str]:
+    """Why a request to an ``INSECURE_NO_AUTH`` route must be refused as browser-originated, or None.
+
+    Such a route trusts anything that reaches its loopback socket, and a web page open in the
+    operator's browser reaches it too: a cross-site form or ``no-cors`` fetch needs no preflight
+    (``_parse_body`` accepts JSON and form bodies whatever the ``Content-Type``), and a page on a
+    hostname re-resolved to 127.0.0.1 (DNS rebinding) is same-origin to the listener. Refuse what only
+    a browser sends (an ``Origin`` header, a ``Sec-Fetch-Site`` other than ``none``/``same-origin``)
+    and any ``Host`` that is not a loopback name. curl and local scripts send none of these. A request
+    with no ``Host`` at all (HTTP/1.0) cannot come from a browser, so only a present one is checked.
+    """
+    if headers.get("Origin") is not None:
+        return "browser-originated request"
+    if (headers.get("Sec-Fetch-Site") or "none").strip().lower() not in {"none", "same-origin"}:
+        return "cross-site request"
+    host = headers.get("Host")
+    if host is not None and not _is_loopback_host_header(host):
+        return "non-loopback Host"
+    return None
 
 
 def _hex_hmac(secret: str, data: bytes) -> str:
@@ -569,6 +606,9 @@ class WebhookAdapter(BasePlatformAdapter):
         if pin_error := _signature_pin_error(route_name, route_config):
             logger.error("%s Refusing request.", pin_error)
             return None, _json_error("Webhook route has an invalid signature pin", 403)
+        if secret == _INSECURE_NO_AUTH and (refusal := _no_auth_browser_refusal(request.headers)):
+            logger.warning("[webhook] Refused %s on INSECURE_NO_AUTH route %s", refusal, route_name)
+            return None, _json_error(f"{refusal} refused (route has no HMAC secret)", 403)
         if secret != _INSECURE_NO_AUTH and not self._validate_signature(
                 request, raw_body, secret, route_config.get("signature")):
             logger.warning("[webhook] Invalid signature for route %s", route_name)

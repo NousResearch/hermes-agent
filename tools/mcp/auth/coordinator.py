@@ -495,6 +495,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # server, the device flow registered instead, or a (re)load read a record Hermes did not write
         # from config. Whatever client_id such a record was handed, it never binds the configured client.
         self._hermes_configured_client_refused = False
+        # A refresh token set aside because no metadata could say where it would go; reloaded from disk,
+        # and discovery retried, once a token request is due (``async_auth_flow``).
+        self._hermes_grant_set_aside = False
 
     def _hermes_storage(self):
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None
@@ -557,13 +560,14 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         refuses any other token request that would carry the secret elsewhere.
 
         Without metadata (discovery failed for now) the target is only the SDK's fallback guess, so the
-        grant is set aside for this flow and kept on disk, and the next flow loads and checks it again."""
+        grant is set aside and kept on disk; the first flow that needs a token request loads and checks it
+        again, after retrying discovery."""
         tokens = self.context.current_tokens
         if tokens is None or not tokens.refresh_token or not self._hermes_presents_configured_secret_elsewhere():
             return
         if self.context.oauth_metadata is None:
             tokens.refresh_token = None
-            self._initialized = False
+            self._hermes_grant_set_aside = True
             return
         logger.warning("MCP OAuth '%s': stored refresh token belongs to %s, not the server the configured OAuth "
                        "client is tied to; dropping it rather than sending the client secret there",
@@ -1154,7 +1158,9 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         fetched before any request: its endpoints are used for a refresh, which carries the client's
         credentials. With PRM the issuer must name the advertised server in a shape the sign-in accepts (the
         server itself, either root slash, its origin from its own well-known URL, the Entra template).
-        Without PRM it must live on the resource's host, as the device flow accepts there."""
+        Without PRM it must live on the resource's host (the device flow's no-PRM path checks no issuer, so
+        a device sign-in whose metadata names another host refreshes at the SDK's fallback endpoint once
+        that metadata is lost)."""
         from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
         advertised, issuer = self.context.auth_server_url, str(metadata.issuer)
         if advertised:
@@ -1286,6 +1292,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 await self._hermes_release_refresh_fence()
 
     async def async_auth_flow(self, request):
+        if self._hermes_grant_set_aside and not self.context.is_token_valid():
+            self._hermes_grant_set_aside, self._initialized = False, False
         try:
             await get_manager().invalidate_if_disk_changed(self._hermes_server_name, hermes_home=self._hermes_home or None)
         except Exception as exc:

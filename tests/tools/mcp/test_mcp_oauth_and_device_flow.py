@@ -287,6 +287,7 @@ class _MovingAuthServer:
         self.metadata_issuer: str | None = None  # the issuer every metadata document claims, if not its own
         self.discovery_down = False  # every well-known fetch fails at the network
         self.configured_client = True  # False: no oauth.client_id, the client registers dynamically
+        self.discovery_fetches = 0  # well-known fetches attempted, failed ones included
         self.token_posts: list[tuple[str, str, bool]] = []
         self.grants: list[str] = []  # grant_type of each /token POST, in order
         mock = SimpleNamespace(AsyncClient=lambda **kw: httpx2.AsyncClient(transport=self._transport(), **kw),
@@ -309,8 +310,10 @@ class _MovingAuthServer:
                 return response(200, json={"ok": True})
             prm = "https://mcp.example.com/.well-known/oauth-protected-resource/mcp"
             return response(401, headers={"WWW-Authenticate": f'Bearer resource_metadata="{prm}"'})
-        if url.path.startswith("/.well-known/") and self.discovery_down:
-            raise self.httpx2.ConnectError("network unreachable")
+        if url.path.startswith("/.well-known/"):
+            self.discovery_fetches += 1
+            if self.discovery_down:
+                raise self.httpx2.ConnectError("network unreachable")
         if url.path.startswith("/.well-known/"):
             if not self.serve_metadata and origin == "https://mcp.example.com":
                 return response(404)
@@ -814,6 +817,17 @@ def test_configured_client_keeps_its_grant_when_discovery_fails_at_start(hermes_
     srv.discovery_down = False
     srv.connect(held)  # the same provider, once the network is back
     assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (as1, "configured", True))
+
+    # While the access token is still good, a provider whose discovery failed does not retry it on every
+    # request: only once a token request is actually due.
+    srv.forget_metadata()
+    srv.discovery_down = True
+    held = srv.provider()
+    srv.connect(held)
+    fetches = srv.discovery_fetches
+    srv.connect(held)
+    srv.connect(held)
+    assert srv.discovery_fetches == fetches
 
 
 def test_configured_client_refreshes_at_an_entra_multi_tenant_endpoint(hermes_home, monkeypatch) -> None:

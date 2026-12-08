@@ -263,6 +263,15 @@ describe('toChatMessages', () => {
     expect(bare.attachmentRefs).toEqual([paste])
   })
 
+  it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
+    const [message] = toChatMessages([
+      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+    ])
+
+    expect(chatMessageText(message)).toBe('look')
+    expect(message.attachmentRefs).toEqual(['@file:Media/clip.mp4', '@file:Media/report.pdf', '@image:/tmp/shot.png'])
+  })
+
   it('hides a persisted Discord triggering-message note but keeps the reply pointer (#114719)', () => {
     const note =
       '[Triggering message id: `1550380365858865156` — use as `message_id` for reply/react/pin via the discord tools.]'

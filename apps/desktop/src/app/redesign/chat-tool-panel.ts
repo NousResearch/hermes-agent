@@ -1,10 +1,9 @@
 import { atom, computed, type WritableAtom } from 'nanostores'
 
 import { allPaneIds, type LayoutNode } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, $narrowViewport } from '@/components/pane-shell/tree/store'
 import { $routeCollapsedPanes, setPaneRouteCollapsed } from '@/components/pane-shell/tree/store-route-collapse'
 import { persistentAtom } from '@/lib/persisted'
-import { $chatItemsOpen } from '@/store/chat-items'
 import { $fileBrowserOpen } from '@/store/layout'
 import { $overviewOpen } from '@/store/overview-pane'
 import { currentSessionId } from '@/store/preview-ownership'
@@ -14,7 +13,7 @@ import { $portalShell } from '@/store/shell-variant'
 
 import { $terminalTakeover } from '../right-sidebar/store'
 
-import { isTool } from './developer-tool-panel'
+import { evacuateToolsFromSessions, isTool } from './developer-tool-panel'
 /**
  * The redesign's right-hand panel belongs to the chat on screen (design review 2026-11-17): no page
  * shows it, and every chat comes back to the panel it had.
@@ -31,8 +30,7 @@ const TOOL_STORES = {
   overview: $overviewOpen,
   files: $fileBrowserOpen,
   review: $reviewOpen,
-  terminal: $terminalTakeover,
-  items: $chatItemsOpen
+  terminal: $terminalTakeover
 } satisfies Record<string, WritableAtom<boolean>>
 
 export type ChatTool = keyof typeof TOOL_STORES
@@ -164,6 +162,8 @@ export function bindChatToolPanels(): () => void {
     applying = true
 
     try {
+      evacuateToolsFromSessions()
+
       for (const tool of CHAT_TOOLS) {
         if (TOOL_STORES[tool].get() !== tools.includes(tool)) {
           TOOL_STORES[tool].set(tools.includes(tool))
@@ -185,6 +185,7 @@ export function bindChatToolPanels(): () => void {
 
     if (shown === undefined) {
       // Binding (boot, or the switch from classic): the persisted stores already describe this chat.
+      evacuateToolsFromSessions()
       shown = chat
       record()
 
@@ -211,9 +212,16 @@ export function bindChatToolPanels(): () => void {
 
     apply(chat === null ? draftTools : ($chatToolPanels.get()[chat] ?? []))
   }
+  const onViewportChange = (narrow: boolean) => {
+    if (!narrow && $portalShell.get()) {
+      evacuateToolsFromSessions()
+    }
+  }
+
   const stops = [
     $focusedStoredSessionId.subscribe(follow),
     $portalShell.listen(follow),
+    $narrowViewport.listen(onViewportChange),
     ...CHAT_TOOLS.map(tool => TOOL_STORES[tool].listen(record))
   ]
 

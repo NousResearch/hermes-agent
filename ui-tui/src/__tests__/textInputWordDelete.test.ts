@@ -7,8 +7,12 @@ import { deleteWordForward } from '../components/textInput.js'
 function parseOne(sequence: string) {
   const [keys] = parseMultipleKeypresses(INITIAL_STATE, sequence)
   expect(keys).toHaveLength(1)
+  const item = keys[0]!
+  if (item.kind !== 'key') {
+    throw new Error(`Expected key press, got ${item.kind}`)
+  }
 
-  return keys[0]!
+  return item
 }
 
 // The web dashboard maps Ctrl+Delete to ESC d (see

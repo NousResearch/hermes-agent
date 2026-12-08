@@ -27,11 +27,13 @@ from dataclasses import dataclass, field
 from functools import partial
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, FrozenSet, Iterable, List, Literal, Optional, Tuple, overload
 from urllib.parse import urlparse
 
-from hermes_constants import OPENROUTER_BASE_URL, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
+from agent.auxiliary_unavailable import no_provider_message_for_profile
+from hermes_constants import OPENROUTER_BASE_URL, display_hermes_home, hermes_home_key, mkdir_under_hermes_home, secure_parent_dir
 from agent.credential_persistence import sanitize_borrowed_credential_payload
+from hermes_cli.auth_store_paths import _resolved_key, open_lock_file, store_lock_path
 from hermes_cli.auth_store_read import read_store_text
 from utils import atomic_json_write, env_float, file_cache_version, is_truthy_value
 from hermes_cli.auth_zai_kimi import (
@@ -562,14 +564,6 @@ def _is_same_auth_store(left: Path, right: Path) -> bool:
         return False
 
 
-def _resolved_key(path: Path) -> str:
-    """Canonical string for *path* (resolved when possible) used as a cache / lock-holder key."""
-    try:
-        return str(path.resolve(strict=False))
-    except Exception:
-        return str(path)
-
-
 def _auth_lock_holder_for(target_path: Path) -> threading.local:
     """Return a reentrancy tracker keyed to one canonical auth-store path."""
     with _auth_target_lock_holders_guard:
@@ -671,7 +665,7 @@ def _file_lock(
                     lock_path.write_text(" ", encoding="utf-8")
                 except (OSError, PermissionError):
                     pass
-            lock_file = stack.enter_context(lock_path.open("r+" if msvcrt else "a+", encoding="utf-8"))
+            lock_file = stack.enter_context(open_lock_file(lock_path, "r+" if msvcrt else "a+"))
             deadline = time.monotonic() + max(1.0, timeout_seconds)
             while True:
                 try:
@@ -712,7 +706,7 @@ def _auth_store_lock(
     reentrancy tracker and kernel lock. Lock ordering invariant: ``_auth_store_lock`` FIRST (outer),
     ``_nous_shared_store_lock`` SECOND (inner), else deadlock against a concurrent shared import."""
     auth_path = target_path if target_path is not None else _auth_file_path()
-    lock_path = auth_path.with_suffix(".lock")
+    lock_path = store_lock_path(auth_path)
     with _file_lock(
         lock_path, _auth_lock_holder_for(auth_path), timeout_seconds,
         f"Timed out waiting for auth store lock ({lock_path})"):
@@ -930,16 +924,14 @@ def is_runtime_provider_routable(provider_id: str) -> bool:
     return True
 
 
-def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any]:
-    """Return the persisted credential pool, or one provider slice.
-
-    In profile mode the global-root ``auth.json`` is a read-only fallback per provider ONLY when the profile has
-    zero entries for it (``hermes auth add`` there shadows global); never for agent-CLI logins."""
-    pool = _load_auth_store().get("credential_pool")
-    pool = pool if isinstance(pool, dict) else {}
-    global_pool = _load_global_auth_store().get("credential_pool")
-    global_pool = global_pool if isinstance(global_pool, dict) else {}
-
+@overload
+def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
+@overload
+def read_credential_pool(provider_id: str) -> list[Any]: ...
+def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
+    """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
+    pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
+    global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
         merged = dict(pool)
         for gp_key, gp_entries in global_pool.items():
@@ -1006,7 +998,7 @@ def _merge_pool_row_generation(
 
     merge_disk = None if status_cleared else disk_entry
     disk_pair = _credential_token_pair(disk_entry)
-    if base_pair is None or not any(disk_pair) or disk_pair == base_pair:
+    if disk_entry is None or base_pair is None or not any(disk_pair) or disk_pair == base_pair:
         return _merge_disk_cooldown_state(entry, merge_disk, provider_id, base_fingerprint=base_fingerprint)
 
     merged = dict(entry)
@@ -1014,11 +1006,11 @@ def _merge_pool_row_generation(
     def _take_from_disk(fields: Iterable[str]) -> None:
         # Absent-on-disk fields are popped, not set to None: a None would make the
         # UPDATE-only root merge see a changed row and force a spurious save.
-        for field in fields:
-            if field in disk_entry:
-                merged[field] = disk_entry[field]
+        for name in fields:
+            if name in disk_entry:
+                merged[name] = disk_entry[name]
             else:
-                merged.pop(field, None)
+                merged.pop(name, None)
 
     _take_from_disk(_POOL_TOKEN_GENERATION_FIELDS)
     if not status_cleared and entry.get("last_status") == STATUS_DEAD:
@@ -1046,16 +1038,16 @@ def _merge_disk_cooldown_state(
         # Per model, the latest cooldown wins; a newer reset wins for the cooldowns (and kinds) it cleared, and a
         # re-authed entry cleared its status on purpose: no old cooldown is resurrected onto the fresh credential.
         from agent.credential_pool_model_cooldowns import merge_row_model_cooldowns
+        from agent.credential_pool_selection import with_disk_status
         cleared_ts = _parse_absolute_timestamp(disk_entry.get("status_cleared_at")) or 0.0
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
             reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
             entry = {**entry, **{f: disk_entry.get(f) for f in reset_fields}}
         merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint)
-        disk_status_fields = {f: disk_entry.get(f) for f in _POOL_STATUS_FIELDS}
 
         mem_ts = _parse_absolute_timestamp(entry.get("last_status_at")) or 0.0
         if entry.get("last_status") in (STATUS_DEAD, STATUS_EXHAUSTED) and cleared_ts > mem_ts:
-            return {**merged, **disk_status_fields}
+            return with_disk_status(merged, disk_entry)
         disk_status = disk_entry.get("last_status")
         if disk_status not in (STATUS_DEAD, STATUS_EXHAUSTED):
             return merged
@@ -1068,7 +1060,7 @@ def _merge_disk_cooldown_state(
             until = _exhausted_until(PooledCredential.from_dict(provider_id, disk_entry))
             if until is None or until <= time.time():
                 return merged
-        return {**merged, **disk_status_fields}
+        return with_disk_status(merged, disk_entry)
     except Exception:  # pragma: no cover - best-effort merge
         return entry
 
@@ -1692,11 +1684,10 @@ def resolve_provider(
             return "bedrock"
     except ImportError:
         pass  # boto3 not installed
-    from hermes_constants import display_hermes_home
-    raise AuthError(
+    raise AuthError(no_provider_message_for_profile() or (
         "Hermes is not connected to any AI provider yet. Run `hermes model` to pick one, type `/login` in chat, "
         f"or add a key with `hermes auth add <provider>`. (Advanced: put an API key such as OPENROUTER_API_KEY in "
-        f"{display_hermes_home()}/.env.)",
+        f"{display_hermes_home()}/.env.)"),
         code="no_provider_configured")
 
 

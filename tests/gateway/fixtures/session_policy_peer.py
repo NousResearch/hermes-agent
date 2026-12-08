@@ -72,7 +72,10 @@ async def probe(peer):
     web_server.app.state.auth_required = True
     async def connect():
         ticket = mint_ticket(user_id='creator', provider='fixture')
-        return await websockets.connect(f'ws://127.0.0.1:{api.socket.getsockname()[1]}/api/ws?ticket={ticket}')
+        # Unbounded queue: rpc() reads only replies, and past max_queue (16) unread event frames the
+        # client stops reading, misses the server's close frame and close() waits its 10 s timeout.
+        return await websockets.connect(f'ws://127.0.0.1:{api.socket.getsockname()[1]}/api/ws?ticket={ticket}',
+                                        max_queue=None)
     async def rpc(ws, method, **params):
         await ws.send(json.dumps({'jsonrpc': '2.0', 'id': method, 'method': method, 'params': params}))
         async with asyncio.timeout(20):

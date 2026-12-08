@@ -918,10 +918,13 @@ class CLIModelSwitchMixin:
         state = self._model_picker_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         stage = state.get("stage")
         if stage == "provider":
-            providers = state.get("providers") or []
+            providers = state.get("providers")
+            if not isinstance(providers, list):
+                providers = []
             if selected >= len(providers):
                 self._close_model_picker()
                 return

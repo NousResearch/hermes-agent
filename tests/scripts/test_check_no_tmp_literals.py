@@ -137,3 +137,128 @@ def test_baseline_entries_are_burned_down_not_grown(tmp_path, monkeypatch, capsy
 
     monkeypatch.setattr(mod, "_BASELINE", {"tools/a.py": 2})
     assert mod.main(["--all"]) == 1  # burn-down view ignores the baseline
+
+
+def _init_git_repo(tmp_path: Path):
+    import os
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(
+        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+        GIT_AUTHOR_NAME="Test", GIT_AUTHOR_EMAIL="test@example.com",
+        GIT_COMMITTER_NAME="Test", GIT_COMMITTER_EMAIL="test@example.com",
+    )
+
+    def git(*args: str) -> str:
+        proc = subprocess.run(["git", *args], cwd=repo, env=env, capture_output=True, text=True, check=True)
+        return proc.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    return repo, git
+
+
+def test_base_scopes_scan_to_changed_files_and_fails_open_on_guard_edit(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / "plugin-catalog").mkdir()
+    (repo / "plugin-catalog" / "drift.yaml").write_text("description: caches /tmp left behind\n", encoding="utf-8")
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.py").write_text("X = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base with pre-existing drift")
+    base = git("rev-parse", "HEAD")
+
+    # Unrelated PR change passes under --base despite pre-existing catalog drift on main.
+    (repo / "tools" / "clean.py").write_text("X = 2\n", encoding="utf-8")
+    (repo / "tests").mkdir()
+    (repo / "tests" / "test_ok.py").write_text('P = "/tmp/ok-in-test"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "unrelated PR change")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main(["--base", base]) == 0
+    assert mod.main([]) == 1  # full scan still catches pre-existing drift
+    capsys.readouterr()
+
+    # A PR that introduces a /tmp literal in a changed file still fails under --base.
+    (repo / "tools" / "clean.py").write_text('X = "/tmp/bad"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "PR introduces /tmp")
+    assert mod.main(["--base", base]) == 1
+    out = capsys.readouterr().out
+    assert "tools/clean.py:1" in out
+    assert "plugin-catalog/drift.yaml" not in out
+
+    # Editing the guard itself fails open to a full-repo scan.
+    (repo / "tools" / "clean.py").write_text("X = 3\n", encoding="utf-8")
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "check_no_tmp_literals.py").write_text("# edited\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "guard edit")
+    assert mod.main(["--base", base]) == 1
+    assert "plugin-catalog/drift.yaml:1" in capsys.readouterr().out
+
+
+@pytest.mark.require_symlinks
+def test_base_checks_symlink_replaced_with_regular_file(tmp_path, monkeypatch, capsys):
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.py").write_text("X = 2\n", encoding="utf-8")
+    (repo / "tools" / "link.py").symlink_to("clean.py")
+    git("add", "-A")
+    git("commit", "-q", "-m", "add symlink")
+    link_base = git("rev-parse", "HEAD")
+
+    (repo / "tools" / "link.py").unlink()
+    (repo / "tools" / "link.py").write_text('Y = "/tmp/replaced"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "replace symlink with regular file")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main(["--base", link_base]) == 1
+    assert "tools/link.py:1" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_base_checks_changed_file_whose_name_contains_carriage_return(tmp_path, monkeypatch, capsys):
+    # git -z output is raw bytes; universal-newline decoding would turn the CR into LF and the
+    # scoped scan would silently miss a file the full scan rejects.
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / "tools").mkdir()
+    (repo / "tools" / "clean.py").write_text("X = 1\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "base")
+    base = git("rev-parse", "HEAD")
+
+    (repo / "tools" / "odd\rname.py").write_text('X = "/tmp/bad"\n', encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "PR adds a CR-named file")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main([]) == 1
+    capsys.readouterr()
+    assert mod.main(["--base", base]) == 1
+    assert "odd\rname.py:1" in capsys.readouterr().out
+
+
+@pytest.mark.platforms("posix")
+def test_full_scan_skips_ignored_file_whose_name_contains_carriage_return(tmp_path, monkeypatch):
+    mod = _load()
+    repo, git = _init_git_repo(tmp_path)
+    (repo / ".gitignore").write_text("artifacts/\n", encoding="utf-8")
+    (repo / "artifacts").mkdir()
+    (repo / "artifacts" / "run\rlog.md").write_text("wrote /tmp/out\n", encoding="utf-8")
+    git("add", ".gitignore")
+    git("commit", "-q", "-m", "base")
+
+    monkeypatch.setattr(mod, "ROOT", repo)
+    monkeypatch.setattr(mod, "_BASELINE", {})
+    assert mod.main([]) == 0

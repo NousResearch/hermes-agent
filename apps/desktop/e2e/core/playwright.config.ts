@@ -13,8 +13,11 @@ import { defineConfig } from '@playwright/test'
  *  - one worker: every spec owns a real Electron + `hermes serve`; running
  *    them concurrently on a loaded runner is the timing margin we refuse.
  *  - 180 s per test (green runs take 6-36 s): a stalled stream fails the one
- *    test fast instead of the 30-min job timeout cancelling the whole lane
- *    before it reports.
+ *    test fast instead of the job timeout cancelling the whole lane before it
+ *    reports.
+ *  - in CI the run stops after 5 failures, and each failure's errors print as
+ *    it happens: one broken shared helper fails every spec the same way, 38 s
+ *    each, and used to run the lane into its job timeout with no error shown.
  */
 export default defineConfig({
   testDir: '.',
@@ -28,7 +31,8 @@ export default defineConfig({
   forbidOnly: true,
   workers: 1,
   fullyParallel: false,
-  reporter: [['list'], ['html', { open: 'never', outputFolder: '../../playwright-report/core' }]],
+  maxFailures: process.env.CI ? 5 : 0,
+  reporter: [['list'], ['../fail-now-reporter.ts'], ['html', { open: 'never', outputFolder: '../../playwright-report/core' }]],
   outputDir: '../../test-results/core',
   use: {
     screenshot: 'only-on-failure',

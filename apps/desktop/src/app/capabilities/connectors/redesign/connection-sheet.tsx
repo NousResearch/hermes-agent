@@ -12,17 +12,16 @@ import { notify, readableError } from '@/store/notifications'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import { $accountOperations, accountOperationFor } from '../data/account-operations'
 import { accountName, memberRevision } from '../data/join'
-import { invalidatePluginProbe } from '../data/keys'
 import type { WriteOutcome } from '../data/mutations'
 import { type HostedConnectorsView, useConnectorTools } from '../data/queries'
 import { localServerName } from '../derive'
 import { type PendingRename, renameLinkTarget } from '../hosted-dialog'
-import type { InstallField } from '../local-server-control'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import {
   AccountSection,
   AvailabilitySection,
+  canReauthenticateLocal,
   DisconnectModal,
   HeaderMenu,
   SheetBanner,
@@ -38,12 +37,11 @@ const NO_ACCOUNTS: readonly AccountRow[] = []
 function canEditSheetTools(
   localMode: boolean,
   agentControls: boolean,
-  card: ConnectorCardModel,
   hostedConnected: boolean,
   hosted: HostedConnectorsView
 ): boolean {
   if (localMode) {
-    return agentControls && card.plugin === undefined
+    return agentControls
   }
 
   return hostedConnected && agentControls && !hosted.rulesFailed && memberRevision(hosted.policy) !== undefined
@@ -56,15 +54,14 @@ export interface ConnectionSheetProps {
   hosted: HostedConnectorsView
   /** Opens the drawer on its disconnect confirmation (the Tools page's own Disconnect action). */
   initialDisconnect?: boolean
-  installFields?: readonly InstallField[]
-  installing: boolean
   onClose: () => void
   onConnect: (alias?: string) => Promise<WriteOutcome | void>
   onDisconnectApp: () => Promise<WriteOutcome>
   /** The tools page opened the drawer's confirmation; clearing it keeps the parent key in sync. */
   onDisconnectDismiss?: () => void
+  onExitComplete?: () => void
   onGiveUp: (opId: string) => void
-  onInstall: (env: Record<string, string>) => void
+  onOpenPlugins?: (plugin: string) => void
   onOpenToolsPage: (card: ConnectorCardModel) => void
   onReconnect: (account?: AccountRow) => void
   onRemoveAccount: (account: AccountRow) => Promise<WriteOutcome>
@@ -73,6 +70,7 @@ export interface ConnectionSheetProps {
   onRenameOpened?: () => void
   onStopWaiting?: (card: ConnectorCardModel) => void
   onToggleForMe?: (next: boolean) => void
+  open?: boolean
   pendingRename?: PendingRename | null
   profile: ProfileScope
   togglePending: boolean
@@ -84,14 +82,13 @@ export function ConnectionSheet({
   controller,
   hosted,
   initialDisconnect = false,
-  installFields,
-  installing,
   onClose,
   onConnect,
   onDisconnectApp,
   onDisconnectDismiss,
+  onExitComplete,
   onGiveUp,
-  onInstall,
+  onOpenPlugins,
   onOpenToolsPage,
   onReconnect,
   onRemoveAccount,
@@ -100,6 +97,7 @@ export function ConnectionSheet({
   onRenameOpened,
   onStopWaiting,
   onToggleForMe,
+  open = true,
   pendingRename = null,
   profile,
   togglePending
@@ -118,7 +116,7 @@ export function ConnectionSheet({
   const accounts = hostedWay?.accounts ?? NO_ACCOUNTS
   const operation = accountOperationFor(operations, card.slug, profile)
   const hostedConnected = hostedWay?.connected === true
-  const localInstalled = local?.installed === true
+  const localInstalled = local !== null
   const localMode = !hostedConnected && localInstalled
   const tools = useConnectorTools(
     profile,
@@ -253,6 +251,7 @@ export function ConnectionSheet({
     onClose()
   }
 
+  const serverName = localServerName(card)
   const refreshTools = () => {
     if (hostedConnected) {
       tools.refresh()
@@ -260,22 +259,29 @@ export function ConnectionSheet({
       return
     }
 
-    const name = localServerName(card)
-
-    if (card.plugin) {
-      invalidatePluginProbe(profile, name)
-    }
-
-    void controller.runProbe(name)
+    void controller.runProbe(serverName, { refresh: true })
   }
 
-  const reconnect = () => onReconnect(accounts.length === 1 ? accounts[0] : undefined)
-  const toolsEditable = canEditSheetTools(localMode, agentControls, card, hostedConnected, hosted)
+  const canReconnectLocal = localMode && canReauthenticateLocal(controller.servers[serverName], local)
+  const reconnect = () => {
+    if (hostedConnected) {
+      onReconnect(accounts.length === 1 ? accounts[0] : undefined)
+
+      return
+    }
+
+    void controller.authenticate(serverName)
+  }
+  const toolsEditable = canEditSheetTools(localMode, agentControls, hostedConnected, hosted)
+  const plugin = card.plugin
+  const openPlugins = plugin && onOpenPlugins ? () => onOpenPlugins(plugin) : undefined
   const menu = connected ? (
     <HeaderMenu
+      canReconnect={canReconnectLocal}
       disabled={busy}
       kind={hostedConnected ? 'hosted' : 'local'}
       onDisconnect={() => setDisconnectOpen(true)}
+      onOpenPlugins={openPlugins}
       onReconnect={reconnect}
       onRefreshTools={refreshTools}
       onRemoveLocal={card.plugin === undefined ? onRemoveLocalServer : undefined}
@@ -289,7 +295,7 @@ export function ConnectionSheet({
           onClose()
         }
       }}
-      open
+      open={open}
     >
       <SheetContent
         aria-describedby={undefined}
@@ -303,6 +309,7 @@ export function ConnectionSheet({
             closeDisconnect()
           }
         }}
+        onExitComplete={onExitComplete}
         ref={sheet}
         showCloseButton={false}
         side="right"
@@ -310,10 +317,10 @@ export function ConnectionSheet({
         <div aria-hidden={disconnectOpen || undefined} className="flex min-h-0 flex-1 flex-col" inert={disconnectOpen}>
           <SheetHeader card={card} connected={connected} menu={menu} onClose={onClose} />
 
-          <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+          <div className="conn-sheet-body min-h-0 flex-1 overflow-y-auto px-6 pb-6" data-sheet-scroll="">
             {banner ? <SheetBanner banner={banner} busy={busy} onDismiss={() => setBanner(null)} /> : null}
 
-            <div className="grid gap-3">
+            <div className="grid grid-cols-[minmax(0,1fr)] gap-3" data-sheet-reveal="children">
               <AvailabilitySection
                 agentControls={agentControls}
                 hostedWay={hostedWay}
@@ -330,15 +337,13 @@ export function ConnectionSheet({
                 busy={busy}
                 card={card}
                 hostedConnected={hostedConnected}
-                installFields={installFields}
-                installing={installing}
-                key={card.slug}
+                key={`account-${card.slug}`}
                 local={local}
                 localInstalled={localInstalled}
                 onAdd={connect}
-                onAuthenticate={() => void controller.authenticate(localServerName(card))}
+                onAuthenticate={() => void controller.authenticate(serverName)}
                 onGiveUp={onGiveUp}
-                onInstall={onInstall}
+                onOpenPlugins={onOpenPlugins}
                 onRemove={account => void removeAccount(account)}
                 onRename={onRenameAccount}
                 onRenamed={alias => setBanner({ kind: 'success', text: copy.toast.renamed(alias) })}
@@ -353,7 +358,7 @@ export function ConnectionSheet({
                 connected={connected}
                 disabledTools={hostedWay?.disabledTools}
                 editable={toolsEditable}
-                key={card.slug}
+                key={`tools-${card.slug}`}
                 localTools={localMode ? localTools : undefined}
                 onError={message => setBanner({ kind: 'error', text: message })}
                 onOpen={() => onOpenToolsPage(card)}

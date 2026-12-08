@@ -56,6 +56,7 @@ from __future__ import annotations
 import argparse
 import json
 import re
+import subprocess
 import sys
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -70,12 +71,17 @@ BASELINE = REPO / "scripts" / "desktop_design_tokens_baseline.json"
 # The rail pages' one column and the only file outside tokens/ that may lay it out.
 PAGE_COLUMN = "--portal-column-page"
 PAGE_STAGE_CONTRACT = "app/redesign/portal-pages.css"
-# Global Settings' one 640px column and surface bleed: only portal-layout.css lays the column, and
-# only portal-layout.css + global-overviews.css may bleed surfaces over --portal-settings-inset.
+# Global Settings' one 640px column and shared card bleed (HADESK-379): only portal-layout.css lays
+# the settings column, and only the shared surface contracts (portal-layout.css, global-overviews.css,
+# and page-section.css) may bleed surfaces over --portal-settings-inset.
 SETTINGS_COLUMN = "--portal-settings-column"
 SETTINGS_INSET = "--portal-settings-inset"
 SETTINGS_LAYOUT_CONTRACT = "app/redesign/portal-layout.css"
-SETTINGS_SURFACE_CONTRACTS = (SETTINGS_LAYOUT_CONTRACT, "app/settings/global-overviews.css")
+SETTINGS_SURFACE_CONTRACTS = (
+    SETTINGS_LAYOUT_CONTRACT,
+    "app/redesign/page-section.css",
+    "app/settings/global-overviews.css",
+)
 # Stylesheets whose rules only redesign markup can match: their classes and hooks
 # (``[data-page-surface]``, ``.onboarding-v2``, …) are emitted only on the redesign's branch of the
 # TSX. Which branch emits a class is not visible from the CSS, so the set is named, not derived.
@@ -339,8 +345,30 @@ def _rel(path: Path) -> str:
     return path.relative_to(SRC).as_posix()
 
 
+def _scan_files(src: Path, suffixes: tuple[str, ...]) -> list[Path]:
+    """List non-ignored files under ``src`` (git-aware when in a repo, else rglob)."""
+    proc = subprocess.run(
+        ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."],
+        cwd=src,
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode == 0:
+        out: list[Path] = []
+        for raw in proc.stdout.split(b"\0"):
+            if not raw:
+                continue
+            p = src / raw.decode("utf-8", errors="surrogateescape")
+            if p.suffix in suffixes and "node_modules" not in p.parts and p.is_file():
+                out.append(p)
+        return sorted(out)
+    return sorted(p for p in src.rglob("*") if p.suffix in suffixes and "node_modules" not in p.parts)
+
+
 def css_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*.css") if "node_modules" not in p.parts)
+    return _scan_files(src, (".css",))
 
 
 def file_findings(rel: str, text: str) -> list[Finding]:
@@ -361,6 +389,269 @@ def file_findings(rel: str, text: str) -> list[Finding]:
     return found
 
 
+# ── Card composition (HADESK-446) ─────────────────────────────────────────────────────────────
+# A card family renders as ONE borderless rounded surface whose rows sit on its text edge. The
+# defects this guard names are the ones a token guard cannot see, because every value involved is
+# legal on its own:
+#
+#   card-flat-box        a rule zeroes the radius of a card's child while that child keeps (or may
+#                        keep, from its component) a fill or stroke, so a sharp-cornered box is drawn
+#                        inside the rounded card. Legal only as a full-bleed band (the card clips it)
+#                        or as a row that also declares itself borderless/surface-less.
+#   card-inset-surface   a rule draws a filled/stroked and rounded box on a card's child — an inset
+#                        surface inside the card instead of a full-bleed band or a token-concentric
+#                        inner surface.
+#   card-flat-corner     a rule gives a card's child a partial radius (``0 X X 0``): a flat edge inside
+#                        a rounded card.
+#   card-spacing-literal a rule on a card or its children states a raw px/rem in margin/padding/gap:
+#                        the card's rhythm and its header-to-first-child spacing come from tokens.
+#   card-pad-one-sided   ``padding-inline: A B`` with a zero on exactly one side — the row hugs one
+#                        card edge and floats off the other.
+#   card-pad-block-one-sided
+#                        the block-axis twin: a nonzero `padding-block-start`/`-end` with no
+#                        counterpart, or ``padding-block: 0 X``. The row hugs its top or bottom edge.
+#   full-bleed-width     a rule combines a negative `margin-inline` outset with ``width: 100%``; the
+#                        negative margin shifts the box left without widening it, so the right edge
+#                        clips by twice the inset. Use ``width: calc(100% + 2 * <inset>)``.
+#   field-utility-sniff  a Portal selector sniffs a Tailwind styling utility (``[class~='border-0']``)
+#                        to decide a field's chrome; a renamed or ``!``-important utility silently
+#                        drops the field out of the contract. Opt out with ``[data-field='bare']``.
+#   field-contract-scattered
+#                        a rule outside ``portal-controls.css`` redefines a field's control-radius
+#                        chrome: the field contract must have one source.
+#   field-adhoc-radius   a Portal rule gives a field a radius other than the control/chip step.
+#   field-ghost          a Portal rule strips a field's stroke or fill outside ``[data-field='bare']``,
+#                        which is how a "ghost" input appears beside a real one.
+CARD_FAMILY = (
+    "portal-card",
+    "global-settings-card",
+    "agent-settings-card",
+    "global-settings-disclosure",
+    "provider-keys-card",
+    "credential-keys-card",
+    "portal-provider-list",
+    "agent-capability-rows",
+)
+_CARD_ALT = "|".join(dict.fromkeys(CARD_FAMILY))
+_CARD_CHILD_RX = re.compile(rf"\.(?:{_CARD_ALT})\b[^{{}}]*>")
+# A section head and the first card under it are one rhythm: the heading's own spacing is a token too.
+_SECTION_HEAD_RX = re.compile(r"\.(?:portal-section-head|global-settings-section-head|global-settings-disclosure-title)\b")
+# The one marker of a deliberate full-bleed band (page-section.css / global-overviews.css).
+_FULL_BLEED_RX = re.compile(r"calc\(\s*-1\s*\*\s*var\(\s*--portal-settings-inset\s*\)\s*\)")
+_PARTIAL_FLAT_RX = re.compile(r"^0(?:px|rem|em)?\s+\S|\s0(?:px|rem|em)?(?:\s|$)")
+# A genuine negative inline outset: ``calc(-1 * <inset>)`` or ``calc(-1*<inset>)``.
+_NEGATIVE_INLINE_OUTSET_RX = re.compile(r"calc\(\s*-\s*1\s*\*")
+# A field the contract owns. Only its own identity selectors count: an ``input`` nested under a
+# wrapper that draws the chrome (``.conn-search input``) is the wrapper's field, not a second one.
+_FIELD_SLOT_RX = re.compile(r"\[data-slot=['\"](?:input|input-group|textarea)['\"]\]")
+_UTILITY_SNIFF_RX = re.compile(r"\[class[~*]=['\"](?:border|rounded|bg-)")
+_CONTROL_RADII = ("--portal-radius-control", "--portal-radius-chip")
+_SPACING_PROPS = ("margin", "padding", "gap")
+_FIELD_CONTRACT_FILE = "app/redesign/portal-controls.css"
+# The files that AUTHOR the card and control geometry. Their spacing values are the contract's
+# own; every other Portal file must read a token instead of restating one.
+_CARD_CONTRACT_FILES = ("app/redesign/page-section.css", _FIELD_CONTRACT_FILE)
+
+
+def _decl(block: Block, prop: str) -> Decl | None:
+    for decl in block.decls:
+        if decl.prop.lower() == prop and not decl.exempt:
+            return decl
+    return None
+
+
+def _decl_prefix(block: Block, prefix: str) -> Decl | None:
+    for decl in block.decls:
+        if decl.prop.lower().startswith(prefix) and not decl.exempt:
+            return decl
+    return None
+
+
+def _is_stroke_prop(prop: str) -> bool:
+    """A property that draws a box's stroke. Never a radius (``border-radius`` is shape, not stroke)."""
+    if "radius" in prop or not prop.startswith("border"):
+        return False
+    rest = prop[len("border"):].lstrip("-")
+    return rest == "" or rest.split("-")[0] in {"width", "style", "color", "top", "right", "bottom", "left", "inline", "block"}
+
+
+def _is_zero(value: str) -> bool:
+    return bool(re.fullmatch(r"0(?:px|rem|em|%)?", value.strip(), re.IGNORECASE))
+
+
+def _is_flat(value: str) -> bool:
+    """A partial radius: at least one corner is square and at least one is not."""
+    corners = [part for part in value.split("/")[0].split() if part]
+    if len(corners) < 2:
+        return False
+    flat = [_is_zero(corner) for corner in corners]
+    return any(flat) and not all(flat)
+
+
+def _surface_removed(block: Block) -> bool:
+    """The rule genuinely stops drawing a surface: it removes the stroke AND the fill. Removing only
+    one of the two still leaves a box, so a flat corner on it is still a flat box in a round card."""
+    strokes = [d for d in block.decls if not d.exempt and _is_stroke_prop(d.prop.lower())]
+    fills = [d for d in block.decls if not d.exempt and d.prop.lower() in ("background", "background-color")]
+    stroke_gone = any(_is_zero(d.value.split()[0]) for d in strokes)
+    fill_gone = any(d.value.strip().lower() in ("none", "transparent", "0 0") for d in fills)
+    return stroke_gone and fill_gone
+
+
+def _card_rule_findings(rel: str, prelude: str, block: Block, radii: list[Decl]) -> list[Finding]:
+    """Card-child findings: a flat box, a flat corner or a second surface inside one card."""
+    if not (_CARD_CHILD_RX.search(prelude) or _SECTION_HEAD_RX.search(prelude)):
+        return []
+    child = bool(_CARD_CHILD_RX.search(prelude))
+    full_bleed = child and any(_FULL_BLEED_RX.search(d.value) for d in block.decls)
+    found: list[Finding] = []
+    if child and not full_bleed:
+        for decl in radii:
+            if _is_zero(decl.value):
+                if not _surface_removed(block):
+                    found.append(Finding(rel, decl.line, "card-flat-box", f"{prelude[:110]} -> border-radius: {decl.value}"))
+            elif _is_flat(decl.value):
+                found.append(Finding(rel, decl.line, "card-flat-corner", f"{prelude[:110]} -> border-radius: {decl.value}"))
+        rounded = next((d for d in radii if d.value.strip().startswith("var(") and not _is_zero(d.value)), None)
+        if rounded is not None and _draws_surface(block):
+            found.append(Finding(rel, rounded.line, "card-inset-surface", f"{prelude[:110]} -> border-radius: {rounded.value}"))
+    if rel in _CARD_CONTRACT_FILES:
+        return found
+    for decl in block.decls:
+        if decl.exempt:
+            continue
+        prop = decl.prop.lower()
+        if any(prop.startswith(prefix) for prefix in _SPACING_PROPS) and _LENGTH.search(_bare(decl.value)):
+            found.append(Finding(rel, decl.line, "card-spacing-literal", f"{prelude[:100]} -> {prop}: {decl.value}"))
+        if prop == "padding-inline" and _pad_is_one_sided(decl.value):
+            found.append(Finding(rel, decl.line, "card-pad-one-sided", f"{prelude[:100]} -> padding-inline: {decl.value}"))
+    one_sided_block = _block_padding_is_one_sided(block)
+    if one_sided_block is not None:
+        found.append(Finding(
+            rel, one_sided_block.line, "card-pad-block-one-sided",
+            f"{prelude[:100]} -> {one_sided_block.prop}: {one_sided_block.value}",
+        ))
+    return found
+
+
+def _draws_surface(block: Block) -> bool:
+    background = _decl_prefix(block, "background")
+    strokes = [d for d in block.decls if not d.exempt and _is_stroke_prop(d.prop.lower())]
+    return bool(
+        background is not None and background.value.strip().lower() not in ("none", "transparent", "0 0")
+    ) or any(not _is_zero(stroke.value.split()[0]) for stroke in strokes)
+
+
+def _pad_is_one_sided(value: str) -> bool:
+    left, _, right = value.strip().partition(" ")
+    if not right or not _PARTIAL_FLAT_RX.search(value):
+        return False
+    return _is_zero(left) != _is_zero(right)
+
+
+def _block_padding_is_one_sided(block: Block) -> Decl | None:
+    """A card row whose block padding lands on only one edge: a nonzero ``padding-block-end``/
+    ``-start`` with the opposite longhand absent, or ``padding-block: 0 X``. A one-value shorthand
+    (symmetric) or an explicit pair is fine; the row is only off the edge when one side is empty."""
+    props = {d.prop.lower(): d for d in block.decls if not d.exempt}
+    if "padding" in props:
+        return None
+    shorthand = props.get("padding-block")
+    if shorthand is not None:
+        parts = shorthand.value.split()
+        if len(parts) == 2 and _is_zero(parts[0]) != _is_zero(parts[1]):
+            return shorthand
+        return None
+    start, end = props.get("padding-block-start"), props.get("padding-block-end")
+    if end is not None and start is None and not _is_zero(end.value):
+        return end
+    if start is not None and end is None and not _is_zero(start.value):
+        return start
+    return None
+
+
+def _full_bleed_width(block: Block) -> Decl | None:
+    """The width that clips a negative inline outset: ``margin-inline: calc(-1 * …)`` shifts the box
+    left without widening it, so a literal ``width: 100%`` leaves the right edge short by 2 × inset."""
+    outset = next(
+        (d for d in block.decls if not d.exempt and d.prop.lower() == "margin-inline"
+         and _NEGATIVE_INLINE_OUTSET_RX.search(d.value)),
+        None,
+    )
+    if outset is None:
+        return None
+    return next(
+        (d for d in block.decls if not d.exempt and d.prop.lower() in ("width", "inline-size")
+         and d.value.strip() == "100%"),
+        None,
+    )
+
+
+_BARE_OPT_OUT_RX = re.compile(r"\[data-field=['\"]bare['\"]\]")
+
+
+def _opts_out_of_chrome(prelude: str) -> bool:
+    """The rule IS the explicit bare opt-out. A selector that merely excludes bare
+    (``[data-slot='input']:not([data-field='bare'])``) is still a rule stripping the contract's field,
+    so it must be judged like any other."""
+    for match in _BARE_OPT_OUT_RX.finditer(prelude):
+        head = prelude[:match.start()]
+        if head.rstrip().endswith(":not("):
+            continue
+        return True
+    return False
+
+
+def _field_rule_findings(rel: str, prelude: str, block: Block) -> list[Finding]:
+    """A field must read the one control contract and opt out of chrome only explicitly."""
+    found: list[Finding] = []
+    if _UTILITY_SNIFF_RX.search(prelude):
+        found.append(Finding(rel, block.line, "field-utility-sniff", prelude[:120]))
+    if not _FIELD_SLOT_RX.search(prelude):
+        return found
+    bare = _opts_out_of_chrome(prelude)
+    for decl in block.decls:
+        if decl.exempt:
+            continue
+        prop = decl.prop.lower()
+        if re.fullmatch(r"border(-[a-z]+)*-radius", prop) and "var(" in decl.value:
+            if "--portal-radius-control" in decl.value and rel != _FIELD_CONTRACT_FILE:
+                found.append(Finding(rel, decl.line, "field-contract-scattered", f"{prelude[:100]} -> {decl.value}"))
+            if not any(token in decl.value for token in _CONTROL_RADII):
+                found.append(Finding(rel, decl.line, "field-adhoc-radius", f"{prelude[:100]} -> {decl.value}"))
+        if bare:
+            continue
+        strips_stroke = _is_stroke_prop(prop) and _is_zero(decl.value.split()[0])
+        strips_fill = prop in ("background", "background-color") and decl.value.strip().lower() in ("transparent", "none")
+        if strips_stroke or strips_fill:
+            found.append(Finding(rel, decl.line, "field-ghost", f"{prelude[:100]} -> {prop}: {decl.value}"))
+    return found
+
+
+def structure_findings(rel: str, text: str) -> list[Finding]:
+    """Card-composition and field-contract findings (never ratcheted: these always fail)."""
+    if rel.startswith(TOKENS):
+        return []
+    whole = any(rx.match(rel) for rx in _REDESIGN_ONLY)
+    if not whole and not _GATE.search(text):
+        return []
+    found: list[Finding] = []
+    for block in parse_css(text).walk():
+        if block.exempt or not block.decls or not block.is_rule or not (whole or block.gated()):
+            continue
+        prelude = block.prelude
+        radii = [d for d in block.decls if re.fullmatch(r"border(-[a-z]+)*-radius", d.prop.lower()) and not d.exempt]
+        found += _card_rule_findings(rel, prelude, block, radii)
+        found += _field_rule_findings(rel, prelude, block)
+        clipped = _full_bleed_width(block)
+        if clipped is not None:
+            found.append(Finding(
+                rel, clipped.line, "full-bleed-width",
+                f"{prelude[:110]} -> margin-inline: calc(-1 * …) with {clipped.prop}: {clipped.value}",
+            ))
+    return found
+
+
 # ── Definitions and references (undefined / unused tokens) ───────────────────────────────────
 
 _CSS_DEF = re.compile(r"(?<![\w-])(--portal-[\w-]+)\s*:")
@@ -373,7 +664,7 @@ _TS_DEF = re.compile(
 
 
 def _script_files(src: Path) -> list[Path]:
-    return sorted(p for p in src.rglob("*") if p.suffix in (".ts", ".tsx", ".mts") and "node_modules" not in p.parts)
+    return _scan_files(src, (".ts", ".tsx", ".mts"))
 
 
 def strip_comments(text: str, script: bool) -> str:
@@ -593,9 +884,113 @@ def settings_column_findings(refs: dict[str, list[tuple[str, int]]]) -> list[Fin
     return sorted(out, key=lambda f: (f.file, f.line, f.text))
 
 
-def _print_rule_findings(findings: list[Finding], note: str) -> None:
-    for f in findings:
-        print(f"{f}  ({note})")
+def card_composition_findings(src: Path) -> list[Finding]:
+    """Card-composition and field-contract findings across every Portal CSS file."""
+    found: list[Finding] = []
+    for path in css_files(src):
+        rel = _rel(path)
+        found += structure_findings(rel, path.read_text(encoding="utf-8-sig", errors="replace"))
+    return sorted(found, key=lambda f: (f.file, f.line, f.kind))
+
+
+def _format_rule_findings(findings: list[Finding], note: str) -> list[str]:
+    return [f"{f}  ({note})" for f in findings]
+
+
+def _collect_check_output(
+    found: list[Finding],
+    counts: dict[str, int],
+    baseline: dict[str, int],
+    refs: dict[str, list[tuple[str, int]]],
+    undefined: list[Finding],
+    stale: bool,
+    unused: list[str],
+    composition: list[Finding],
+    *,
+    list_all: bool,
+    write_baseline: bool,
+) -> tuple[int, list[str]]:
+    over, under = ratchet(counts, baseline)
+    own_column = page_column_findings(refs)
+    own_settings_column = settings_column_findings(refs)
+    pulled = [f for f in found if f.kind == "page-top"]
+    hand_rolled_col = [f for f in found if f.kind == "page-column-calc"]
+    lines: list[str] = [str(f) for f in found] if list_all else []
+    for rel in over:
+        lines.append(f"{rel}: {counts[rel]} design-token findings, baseline {baseline.get(rel, 0)} (it may only go down):")
+        lines.extend(f"  {f}" for f in found if f.file == rel)
+    lines.extend(_format_rule_findings(undefined, "defined nowhere: a typo or a deleted token"))
+    lines.extend(_format_rule_findings(own_column, f"mark the page's stage `page-stage`; only {PAGE_STAGE_CONTRACT} lays the column"))
+    lines.extend(_format_rule_findings(
+        own_settings_column,
+        f"use SettingsCard/SettingsDisclosure/[data-settings-surface]; only {SETTINGS_SURFACE_CONTRACTS} lay the Settings column",
+    ))
+    lines.extend(_format_rule_findings(pulled, "a page's first row starts at its top inset; put the row in the flow under it"))
+    lines.extend(_format_rule_findings(
+        hand_rolled_col,
+        "centre page content with max-width: var(--page-content-max-width); margin-inline: auto; padding-inline: var(--page-content-inset) or .page-stage",
+    ))
+    lines.extend(_format_rule_findings(
+        composition,
+        "card composition: a card is one borderless rounded surface whose rows sit on its text edge "
+        "(full-bleed bands use `margin-inline: calc(-1 * var(--portal-settings-inset)); padding-inline: "
+        "var(--portal-settings-inset); border-radius: 0` and `width: calc(100% + 2 * var(--portal-settings-inset))`, "
+        "never `width: 100%`; rows keep their padding symmetric on both axes), fields read the one control "
+        f"contract in {_FIELD_CONTRACT_FILE} and opt out of chrome only with [data-field='bare']",
+    ))
+    if stale:
+        lines.append("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
+    if under and not write_baseline:
+        lines.append("advisory: below baseline, lock it in with --write-baseline: "
+                     + ", ".join(f"{r} {counts.get(r, 0)}<{baseline[r]}" for r in under))
+    if unused:
+        lines.append(f"advisory: {len(unused)} token(s) in tokens/ that nothing reads: {', '.join(unused)}")
+    lines.append(
+        f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
+        f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}"
+    )
+    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col or composition)
+    return (1 if failed else 0), lines
+
+
+def run_check(*, list_all: bool = False, write_baseline: bool = False, write_docs: bool = False) -> tuple[int, str]:
+    if not (SRC / TOKENS).is_dir():
+        return 0, "desktop design tokens: no tokens folder in this tree, nothing to check"
+    found = collect(SRC)
+    counts: dict[str, int] = {}
+    for f in found:
+        counts[f.file] = counts.get(f.file, 0) + 1
+    prefix: list[str] = []
+    if write_baseline:
+        BASELINE.write_text(json.dumps({"files": dict(sorted(counts.items()))}, indent=2) + "\n", encoding="utf-8")
+        prefix.append(f"desktop design tokens: baseline written ({len(found)} findings in {len(counts)} files)")
+    docs = render_docs(SRC / TOKENS)
+    markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
+    if write_docs:
+        current = docs_block(markdown)
+        if current is None:
+            return 1, f"desktop design tokens: {DESIGN_MD} has no {DOCS_BEGIN!r} marker"
+        DESIGN_MD.write_text(markdown.replace(current, docs), encoding="utf-8")
+        markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
+        prefix.append("desktop design tokens: DESIGN.md token tables regenerated")
+    baseline = json.loads(BASELINE.read_text(encoding="utf-8-sig"))["files"] if BASELINE.exists() else {}
+    defined, refs = references(SRC)
+    undefined = sorted(
+        Finding(rel, line, "undefined-token", name) for name, sites in refs.items() if name not in defined for rel, line in sites
+    )
+    token_names = set()
+    for stem in TOKEN_FILES:
+        path = SRC / TOKENS / f"{stem}.css"
+        if path.exists():
+            token_names.update(_CSS_DEF.findall(path.read_text(encoding="utf-8-sig")))
+    unused = sorted(name for name in token_names if name not in refs)
+    stale = docs_block(markdown) != docs
+    rc, lines = _collect_check_output(
+        found, counts, baseline, refs, undefined, stale, unused, card_composition_findings(SRC),
+        list_all=list_all, write_baseline=write_baseline,
+    )
+    return rc, "\n".join([*prefix, *lines])
+
 
 def ratchet(counts: dict[str, int], baseline: dict[str, int]) -> tuple[list[str], list[str]]:
     """(files over their baseline, files under it)."""
@@ -610,80 +1005,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--write-baseline", action="store_true", help="rewrite the per-file baseline")
     parser.add_argument("--write-docs", action="store_true", help="regenerate DESIGN.md token tables")
     args = parser.parse_args(argv)
-
-    # A tree without the redesign's tokens folder (a partial checkout, a hook's snapshot of an older
-    # commit) has nothing to judge.
-    if not (SRC / TOKENS).is_dir():
-        print("desktop design tokens: no tokens folder in this tree, nothing to check")
-        return 0
-
-    found = collect(SRC)
-    counts: dict[str, int] = {}
-    for f in found:
-        counts[f.file] = counts.get(f.file, 0) + 1
-
-    if args.write_baseline:
-        BASELINE.write_text(json.dumps({"files": dict(sorted(counts.items()))}, indent=2) + "\n", encoding="utf-8")
-        print(f"desktop design tokens: baseline written ({len(found)} findings in {len(counts)} files)")
-    docs = render_docs(SRC / TOKENS)
-    markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
-    if args.write_docs:
-        current = docs_block(markdown)
-        if current is None:
-            print(f"desktop design tokens: {DESIGN_MD} has no {DOCS_BEGIN!r} marker", file=sys.stderr)
-            return 1
-        DESIGN_MD.write_text(markdown.replace(current, docs), encoding="utf-8")
-        markdown = DESIGN_MD.read_text(encoding="utf-8-sig")
-        print("desktop design tokens: DESIGN.md token tables regenerated")
-
-    baseline = json.loads(BASELINE.read_text(encoding="utf-8-sig"))["files"] if BASELINE.exists() else {}
-    over, under = ratchet(counts, baseline)
-    defined, refs = references(SRC)
-    undefined = sorted(
-        Finding(rel, line, "undefined-token", name) for name, sites in refs.items() if name not in defined for rel, line in sites
-    )
-    token_names = set()
-    for stem in TOKEN_FILES:
-        path = SRC / TOKENS / f"{stem}.css"
-        if path.exists():
-            token_names.update(_CSS_DEF.findall(path.read_text(encoding="utf-8-sig")))
-    unused = sorted(name for name in token_names if name not in refs)
-    stale = docs_block(markdown) != docs
-    own_column = page_column_findings(refs)
-    own_settings_column = settings_column_findings(refs)
-    pulled = [f for f in found if f.kind == "page-top"]
-    hand_rolled_col = [f for f in found if f.kind == "page-column-calc"]
-
-    if args.list:
-        for f in found:
-            print(f)
-    failed = bool(over or undefined or stale or own_column or own_settings_column or pulled or hand_rolled_col)
-    for rel in over:
-        print(f"{rel}: {counts[rel]} design-token findings, baseline {baseline.get(rel, 0)} (it may only go down):")
-        for f in found:
-            if f.file == rel:
-                print(f"  {f}")
-    _print_rule_findings(undefined, "defined nowhere: a typo or a deleted token")
-    _print_rule_findings(own_column, f"mark the page's stage `page-stage`; only {PAGE_STAGE_CONTRACT} lays the column")
-    _print_rule_findings(
-        own_settings_column,
-        f"use SettingsCard/SettingsDisclosure/[data-settings-surface]; only {SETTINGS_SURFACE_CONTRACTS} lay the Settings column",
-    )
-    _print_rule_findings(pulled, "a page's first row starts at its top inset; put the row in the flow under it")
-    _print_rule_findings(
-        hand_rolled_col,
-        "centre page content with max-width: var(--page-content-max-width); margin-inline: auto; padding-inline: var(--page-content-inset) or .page-stage",
-    )
-    if stale:
-        print("apps/desktop/DESIGN.md token tables are stale: run python scripts/check_desktop_design_tokens.py --write-docs")
-    if under and not args.write_baseline:
-        print("advisory: below baseline, lock it in with --write-baseline: "
-              + ", ".join(f"{r} {counts.get(r, 0)}<{baseline[r]}" for r in under))
-    if unused:
-        print(f"advisory: {len(unused)} token(s) in tokens/ that nothing reads: {', '.join(unused)}")
-    print(f"desktop design tokens: {len(found)} findings in {len(counts)} files (ratcheted), "
-          f"{len(undefined)} undefined, docs {'stale' if stale else 'current'}")
-    return 1 if failed else 0
+    rc, output = run_check(list_all=args.list, write_baseline=args.write_baseline, write_docs=args.write_docs)
+    if output:
+        print(output)
+    return rc
 
 
 if __name__ == "__main__":

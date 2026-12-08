@@ -47,7 +47,7 @@
  */
 
 export interface BundleSkewStamp {
-  commit: string
+  commit: string | null
   /** write-build-stamp.mjs source tag — 'fallback' means the commit is fake. */
   source?: null | string
 }

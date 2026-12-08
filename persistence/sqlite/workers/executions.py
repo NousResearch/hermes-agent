@@ -359,7 +359,9 @@ class SQLiteWorkerExecutionRepository:
                                         generation=generation, sequence=sequence, operation='compression.publish',
                                         payload=publication.payload())
         moved = result['worker_assignment']
-        return WorkerPublishResult(parent=SessionId(moved['parent']), session_id=SessionId(moved['session_id']),
+        if not isinstance(moved, Mapping):
+            raise RuntimeError(f"unexpected worker_assignment payload: {moved!r}")
+        return WorkerPublishResult(parent=SessionId(str(moved['parent'])), session_id=SessionId(str(moved['session_id'])),
                                    annotations=_annotations(result))
 
     def append_compression_transcript(self, *, epoch: AuthorityEpoch, execution_id: WorkerExecutionId, session_id: SessionId, generation: ExecutionGeneration, sequence: int, messages: Sequence[WorkerMessage], compression_lock_holder: str | None, turn_lease_holder: str | None, turn_lease_ttl_seconds: float) -> WorkerAppendResult:

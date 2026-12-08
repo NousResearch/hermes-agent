@@ -193,6 +193,26 @@ def install_id(project_root: Optional[Path] = None) -> str:
     return install_key(Path(project_root))
 
 
+def channel_config_path(home: Optional[Path] = None) -> Path:
+    """Root ``config.yaml`` owning ``update.installs`` records for *home*'s Hermes root.
+
+    Always forwards an explicit *home* into ``get_default_hermes_root`` so task-local
+    ``_hermes_home_override`` scopes (multiplex gateway / REST) and isolated custom
+    ``<root>/profiles/<name>`` trees resolve to their own root instead of ``os.environ``.
+    """
+    from hermes_constants import get_default_hermes_root, get_hermes_home
+
+    effective = Path(home) if home is not None else get_hermes_home()
+    return get_default_hermes_root(home=effective) / "config.yaml"
+
+
+def read_channel_config(home: Optional[Path] = None) -> dict:
+    """Read the root ``config.yaml`` owning per-install update channels (fail-closed)."""
+    from hermes_cli.config import require_readable_config_before_write
+
+    return require_readable_config_before_write(channel_config_path(home))
+
+
 def _read_stamp(root: Path) -> dict:
     """The install stamp of ``root``, or ``{}`` (tolerant, like steward.py)."""
     from hermes_cli.steward import read_install_stamp
@@ -303,7 +323,7 @@ def set_install_channel(
     channel: str,
     project_root: Optional[Path] = None,
 ) -> str:
-    """Persist ``channel`` for THIS install in config.yaml. Returns the id.
+    """Persist ``channel`` for THIS install in root config.yaml. Returns the id.
 
     Refuses when the update source belongs to the OS or package owner,
     including Microsoft Store, rather than this configuration.
@@ -383,14 +403,12 @@ def adopt_retired_channel(request: dict) -> bool:
     return _write_channel_record(
         install_id(Path(request["source"])), request["source"],
         validate_name(retirement["destination"]),
-        expected=retirement["original"], config_path=Path(request["home"]) / "config.yaml")
+        expected=retirement["original"], config_path=channel_config_path(Path(request["home"])))
 
 
 def _write_channel_record(sha16: str, path: str, channel: str, *,
                           expected: dict | None = None, config_path: Path | None = None) -> bool:
-    from hermes_cli.config import get_config_path
-
-    config_path = config_path if config_path is not None else get_config_path()
+    config_path = config_path if config_path is not None else channel_config_path()
     with _channel_write_lock(config_path):
         return _write_channel_record_locked(sha16, path, channel, expected, config_path)
 

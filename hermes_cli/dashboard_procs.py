@@ -707,6 +707,12 @@ def _kill_stale_dashboard_processes(
         for pid in pids:
             if job := _launchd_owner(pid, _dash._dashboard_cmdline_for_pid(pid)):
                 pid_launchd[pid] = job
+    elif restart_managed:
+        # hermes.exe runs the backend as a child with the same hermes argv: stop and relaunch the child
+        # only, or the pair reads as one backend brought back and one left down.
+        from hermes_cli import gateway_migrate_backends_windows as _win
+        pids = [pid for pid, _ in _win.drop_launchers([(pid, "") for pid in pids], ppid_of=_win._ppid)]
+        _snapshot_windows_respawn(pids, pid_cmdline, pid_home)
     print(f"\n⟲ Stopping {len(pids)} dashboard process(es) ({reason})")
     killed: list[int] = []
     failed: list[tuple[int, str]] = []
@@ -729,6 +735,36 @@ def _kill_stale_dashboard_processes(
             print("  Restart the dashboard when you're ready:\n    hermes dashboard --port <port>")
     return {"matched": list(pids), "killed": list(killed), "failed": list(failed),
             "unrecovered": list(unrecovered)}
+
+
+def _snapshot_windows_respawn(pids: list[int], pid_cmdline: dict[int, list[str]],
+                              pid_home: dict[int, str | None]) -> None:
+    """Windows: no systemd or launchd owner to restart, so every stopped backend comes back from its own
+    argv, like a manual one on POSIX. Without this snapshot an update stopped the backend and left its
+    address dark ("could not be auto-restarted")."""
+    for pid in pids:
+        if cmdline := _windows_cmdline_for_pid(pid):
+            pid_cmdline[pid] = cmdline
+            pid_home[pid] = _hermes_home_for_pid(pid, argv_reader=lambda _pid, argv=cmdline: argv)
+
+
+def _windows_not_relaunched(candidates: list[tuple[int, list[str], str | None]],
+                            relaunched: list[list[str]]) -> list[int]:
+    """Windows: the stopped backends the respawn filter left out (one per profile, a foreign home) are
+    reported, so the update never reads "all recovered" with one missing. Desktop's ``--port 0`` backends
+    stay an intentional skip, as on POSIX. POSIX keeps its silent per-profile cap."""
+    if sys.platform != "win32":
+        return []
+    return [pid for pid, argv, _home in candidates
+            if list(argv) not in relaunched and not _is_ephemeral_port_zero_backend(argv)]
+
+
+def _windows_cmdline_for_pid(pid: int) -> list[str] | None:
+    """Exact argv of a running Windows process (psutil), None when it cannot be read."""
+    with contextlib.suppress(Exception):
+        import psutil
+        return list(psutil.Process(pid).cmdline()) or None
+    return None
 
 
 def _restart_killed_backends(
@@ -784,6 +820,7 @@ def _restart_killed_backends(
     for svc, err in failed_restarts:
         print(f"    ⚠ {svc}: {err}")
     respawn_cmds = _filter_dashboard_respawn_candidates(respawn_candidates)
+    unrecovered.extend(_windows_not_relaunched(respawn_candidates, respawn_cmds))
     failed_cmds = _dash._respawn_dashboard_processes(respawn_cmds) if respawn_cmds else None
     if failed_cmds:
         unrecovered.extend(p for p in killed if pid_cmdline.get(p) in failed_cmds)

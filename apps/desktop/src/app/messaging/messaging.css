@@ -1,3 +1,5 @@
+@import '../capabilities/connectors/redesign/connections.css';
+
 /* Agent › Settings › Messaging (895:17703); rendered only by the redesign's AgentMessaging. */
 .agent-messaging {
   display: grid;
@@ -34,4 +36,782 @@
   gap: 6px;
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
+}
+
+/* ── Connections › Messaging (HADESK-411, Figma 2937:10668) ─────────────────────────────── */
+
+/* The drawer owns the window while open, exactly like the Connections app drawer: the scrim
+   covers the band's clusters and the panel sits one rung above it. */
+:root[data-shell='portal'][data-messaging-sheet] :is([data-titlebar-cluster], .portal-session-tab-cluster) {
+  visibility: hidden;
+}
+
+:root[data-shell='portal'][data-messaging-sheet] [data-slot='sheet-overlay'] {
+  z-index: var(--z-modal-backdrop);
+}
+
+:root[data-shell='portal'][data-messaging-sheet] [data-browser-portal-host='menu'] {
+  z-index: var(--z-modal-popover);
+}
+
+/* The page: the Apps tab's column and stack, with the list's own 35px rhythm. */
+:root[data-shell='portal'] .conn-page.msg-page {
+  gap: 2.25rem;
+}
+
+:root[data-shell='portal'] .msg-notices {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+:root[data-shell='portal'] .conn-sections.msg-sections {
+  gap: 2.25rem;
+}
+
+:root[data-shell='portal'] .conn-grid.msg-grid {
+  column-gap: 2rem;
+  row-gap: 1rem;
+}
+
+:root[data-shell='portal'] .conn-app-row.msg-app-row {
+  gap: 0.625rem;
+  min-height: 3.125rem;
+  padding-block: 0;
+}
+
+/* The 50px logo tile is the full row height; the shared 4px inset would clip it top and bottom. */
+:root[data-shell='portal'] .conn-app-row.msg-app-row::before {
+  inset: -0.375rem -0.5rem;
+}
+
+:root[data-shell='portal'] .msg-app-row .conn-app-trigger {
+  gap: 0.625rem;
+}
+
+:root[data-shell='portal'] .msg-app-name-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-app-name-row .conn-app-name {
+  flex-shrink: 0;
+}
+
+:root[data-shell='portal'] .msg-app-desc {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  -webkit-line-clamp: 1;
+}
+
+:root[data-shell='portal'] .conn-cta-btn.msg-row-action {
+  display: inline-flex;
+  min-width: max-content;
+  align-items: center;
+  justify-content: center;
+  background-color: var(--portal-raw-ink-10);
+  cursor: pointer;
+}
+
+:root[data-shell='portal']:not(.dark) .conn-cta-btn.msg-row-action {
+  background-color: var(--portal-raw-ink-7);
+  box-shadow: inset 0 0 0 1px var(--portal-stroke-control);
+}
+
+:root[data-shell='portal'] .conn-cta-btn.msg-row-action:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-14);
+}
+
+:root[data-shell='portal']:not(.dark) .conn-cta-btn.msg-row-action:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal'] .conn-cta-btn.msg-row-action:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* ── Chips (2937:10668) ─────────────────────────────────────────────────────────────────── */
+
+:root[data-shell='portal'] .msg-chips {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-chip {
+  display: inline-flex;
+  min-height: 1.25rem;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.375rem;
+  border-radius: var(--portal-radius-control);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .msg-chip.is-good {
+  background: var(--msg-chip-good-fill);
+  color: var(--msg-chip-good-ink);
+}
+
+:root[data-shell='portal'] .msg-chip.is-warn {
+  background: var(--msg-chip-warn-fill);
+  color: var(--msg-chip-warn-ink);
+}
+
+:root[data-shell='portal'] .msg-chip.is-attention {
+  background: var(--msg-chip-attention-fill);
+  color: var(--msg-chip-attention-ink);
+}
+
+:root[data-shell='portal'] .msg-chip.is-danger {
+  background: var(--msg-chip-danger-fill);
+  color: var(--msg-chip-danger-ink);
+}
+
+:root[data-shell='portal'] .msg-chip.is-neutral {
+  background: var(--msg-chip-neutral-fill);
+  color: var(--msg-chip-neutral-ink);
+}
+
+:root[data-shell='portal'] .msg-chip-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+  background-color: currentColor;
+  opacity: 0.85;
+}
+
+:root[data-shell='portal'] .msg-info-badge {
+  display: inline-flex;
+  height: 1.25rem;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem 0.125rem 0.375rem;
+  border-radius: var(--portal-radius-surface);
+  background: var(--msg-chip-brand-fill);
+  color: var(--msg-chip-brand-ink);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .msg-info-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+/* ── Toolbar and status filter (240×234 menu) ──────────────────────────────────────────── */
+
+:root[data-shell='portal'] .conn-toolbar.msg-toolbar {
+  gap: 1.25rem;
+}
+
+:root[data-shell='portal'] .conn-filter-btn.msg-filter-btn {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+:root[data-shell='portal'] .conn-filter-btn.msg-filter-btn:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .msg-filter-dot {
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .msg-filter-count {
+  color: var(--portal-text-primary);
+  font-variant-numeric: tabular-nums;
+}
+
+:root[data-shell='portal'] .msg-filter-chevron {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+}
+
+:root[data-shell='portal'] .msg-filter-popover {
+  width: 15rem;
+  padding: 0.375rem;
+  border: 1px solid var(--portal-stroke-floating);
+  border-radius: var(--portal-radius-floating);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .msg-filter-label {
+  margin: 0;
+  padding: 0.375rem 0.625rem 0.25rem;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.54;
+}
+
+:root[data-shell='portal'] .msg-filter-options {
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+:root[data-shell='portal'] .msg-filter-option {
+  display: flex;
+  width: 100%;
+  height: 2.25rem;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.5rem 0.625rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: none;
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.43;
+  text-align: start;
+}
+
+:root[data-shell='portal'] .msg-filter-option:hover {
+  background: var(--portal-surface-floating-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .msg-filter-option.is-selected {
+  background: var(--portal-surface-selected);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .msg-filter-option:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+:root[data-shell='portal'] .msg-filter-check {
+  display: inline-grid;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  place-items: center;
+  color: var(--portal-text-brand);
+}
+
+:root[data-shell='portal'] .msg-filter-option-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .msg-filter-option.is-selected .msg-filter-option-label {
+  font-weight: var(--portal-weight-semibold);
+}
+
+:root[data-shell='portal'] .msg-filter-option-count {
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+  font-size: var(--portal-type-compact-size);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── The 640px platform drawer (2937:10668) ────────────────────────────────────────────── */
+
+:root[data-shell='portal'] .conn-sheet.msg-sheet {
+  width: min(40rem, 100vw);
+  max-width: 100vw;
+}
+
+:root[data-shell='portal'] .msg-sheet-scroll {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  flex-direction: column;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+:root[data-shell='portal'] .msg-sheet-head {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  padding: 3.3125rem 3.125rem 0;
+}
+
+:root[data-shell='portal'] .msg-sheet-toprow {
+  display: flex;
+  height: 1.875rem;
+  justify-content: flex-end;
+  margin-block-end: 1.5625rem;
+}
+
+:root[data-shell='portal'] .msg-sheet-close {
+  width: 1.875rem;
+  height: 1.875rem;
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] .msg-sheet-close:hover {
+  background: var(--portal-surface-control-hover);
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .msg-sheet-identity {
+  display: flex;
+  align-items: flex-start;
+  gap: 1rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-sheet-logo {
+  display: grid;
+  width: 3.5625rem;
+  height: 3.5625rem;
+  flex-shrink: 0;
+  place-items: center;
+  overflow: hidden;
+  border-radius: var(--portal-radius-sheet-tile);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'].dark .msg-sheet-logo {
+  background: color-mix(in srgb, var(--portal-raw-pure-white) 10%, transparent);
+}
+
+:root[data-shell='portal'] .msg-sheet-logo .conn-logo-mark {
+  width: 2rem;
+  height: 2rem;
+}
+
+:root[data-shell='portal'] .msg-sheet-heading {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+:root[data-shell='portal'] .msg-sheet-titlerow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.625rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-sheet-title {
+  margin: 0;
+  min-width: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-md-size);
+  font-weight: var(--portal-weight-display);
+  letter-spacing: var(--portal-tracking-display);
+  line-height: 1.22;
+  overflow-wrap: anywhere;
+}
+
+:root[data-shell='portal'] .msg-sheet-desc {
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.5;
+}
+
+:root[data-shell='portal'] .msg-sheet-error {
+  margin-block-start: 0.75rem;
+}
+
+:root[data-shell='portal'] .msg-sheet-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1.25rem 3.125rem 3rem;
+}
+
+/* The Team Gateway card is a PageCard inside the sheet: match the sibling msg-sheet-card geometry. */
+:root[data-shell='portal'] .msg-sheet-body .portal-card[data-bleed='false'] {
+  padding: 0.875rem 2rem;
+  border-radius: var(--portal-radius-frame);
+}
+
+:root[data-shell='portal'] .msg-sheet-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-sheet-section-title {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-semibold);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.54;
+}
+
+:root[data-shell='portal'] .msg-sheet-help {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.5;
+}
+
+:root[data-shell='portal'] .msg-sheet-card {
+  padding: 0.875rem 2rem;
+  border: 0;
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+}
+
+:root[data-shell='portal']:not(.dark) .msg-sheet-card {
+  background-color: var(--portal-surface-card);
+}
+
+:root[data-shell='portal'] .msg-toggle-card {
+  display: flex;
+  min-height: 3rem;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+:root[data-shell='portal'] .msg-toggle-label {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  letter-spacing: var(--portal-tracking-ui);
+}
+
+:root[data-shell='portal'] .msg-fields-card {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+:root[data-shell='portal'] .msg-users {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+:root[data-shell='portal'] .msg-user-row {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-user-text {
+  min-width: 0;
+  flex: 1;
+}
+
+:root[data-shell='portal'] .msg-user-name {
+  margin: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-semibold);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+:root[data-shell='portal'] .msg-user-desc {
+  margin: 0.1875rem 0 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] .msg-row-btn {
+  display: inline-flex;
+  height: 1.4375rem;
+  flex-shrink: 0;
+  align-items: center;
+  padding: 0.125rem 0.375rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background-color: var(--portal-raw-ink-10);
+  color: var(--portal-text-primary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.6;
+}
+
+:root[data-shell='portal']:not(.dark) .msg-row-btn {
+  background-color: var(--portal-raw-ink-7);
+  box-shadow: inset 0 0 0 1px var(--portal-stroke-control);
+}
+
+:root[data-shell='portal'] .msg-row-btn:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-14);
+}
+
+:root[data-shell='portal']:not(.dark) .msg-row-btn:hover:not(:disabled) {
+  background-color: var(--portal-raw-ink-10);
+}
+
+:root[data-shell='portal'] .msg-row-btn:disabled {
+  cursor: default;
+  opacity: var(--portal-text-quiet-opacity);
+}
+
+:root[data-shell='portal'] .msg-row-btn:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .msg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-field-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+:root[data-shell='portal'] .msg-field-label {
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-semibold);
+  letter-spacing: var(--portal-tracking-ui);
+}
+
+:root[data-shell='portal'] .msg-field-saved {
+  color: var(--portal-text-brand);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+}
+
+:root[data-shell='portal'] .msg-field-help {
+  margin: 0;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.45;
+}
+
+:root[data-shell='portal'] .msg-field-control {
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-field-input-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+:root[data-shell='portal'] .msg-field-input-row :is(input, [data-slot='input']) {
+  flex: 1;
+}
+
+:root[data-shell='portal'] .msg-quiet-link {
+  display: inline-flex;
+  width: max-content;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.5;
+}
+
+:root[data-shell='portal'] .msg-quiet-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+:root[data-shell='portal'] .msg-quiet-link:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .msg-advanced-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: none;
+  color: var(--portal-text-primary);
+  cursor: pointer;
+  text-align: start;
+}
+
+:root[data-shell='portal'] .msg-advanced-toggle > :last-child {
+  margin-inline-start: auto;
+}
+
+:root[data-shell='portal'] .msg-advanced-toggle:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .msg-sheet-footer {
+  display: flex;
+  min-height: 1.75rem;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.75rem;
+  margin-block-start: 0.25rem;
+}
+
+:root[data-shell='portal'] .msg-sheet-status {
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] .msg-sheet-save,
+:root[data-shell='portal'] .msg-sheet-cancel {
+  display: inline-flex;
+  min-height: 1.75rem;
+  align-items: center;
+  padding: 0 0.75rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.4;
+}
+
+:root[data-shell='portal'] .msg-sheet-save {
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  font-weight: var(--portal-weight-medium);
+}
+
+:root[data-shell='portal'] .msg-sheet-save:hover:not(:disabled) {
+  background: var(--portal-surface-brand-hover);
+}
+
+:root[data-shell='portal'] .msg-sheet-save:disabled {
+  background: var(--portal-surface-brand);
+  cursor: default;
+  opacity: var(--portal-opacity-disabled);
+}
+
+:root[data-shell='portal'] .msg-sheet-cancel {
+  background: none;
+  color: var(--portal-text-secondary);
+}
+
+:root[data-shell='portal'] .msg-sheet-cancel:hover {
+  color: var(--portal-text-primary);
+}
+
+:root[data-shell='portal'] .msg-sheet-save:focus-visible,
+:root[data-shell='portal'] .msg-sheet-cancel:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+:root[data-shell='portal'] .msg-blocked {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-compact-size);
+  letter-spacing: var(--portal-tracking-ui);
+  line-height: 1.5;
+}
+
+:root[data-shell='portal'] .msg-blocked p {
+  margin: 0;
+}
+
+:root[data-shell='portal'] .msg-code {
+  padding: 0.125rem 0.25rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-mono);
+  font-size: var(--portal-type-meta-size);
+}
+
+/* ── Narrow viewports (max-width 639.98px) ─────────────────────────────────────────────── */
+
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'] .conn-page.msg-page {
+    gap: 1.25rem;
+  }
+
+  :root[data-shell='portal'] .conn-grid.msg-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  :root[data-shell='portal'] .msg-sheet,
+  :root[data-shell='portal'] .conn-sheet.msg-sheet {
+    width: 100vw;
+    border-inline-start: 0;
+  }
+
+  :root[data-shell='portal'] .msg-sheet-head {
+    padding: 1.75rem 1rem 0;
+  }
+
+  :root[data-shell='portal'] .msg-sheet-body {
+    padding: 1rem 1rem 1.5rem;
+  }
+
+  :root[data-shell='portal'] .msg-sheet-card {
+    padding: 0.875rem 1rem;
+  }
 }

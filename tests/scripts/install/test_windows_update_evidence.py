@@ -78,7 +78,8 @@ def _collect(tmp_path: Path, fakes: str = "") -> tuple[subprocess.CompletedProce
     )
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     result = subprocess.run([powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded],
-                            capture_output=True, text=True, timeout=300, check=False)
+                            capture_output=True, text=True, encoding="utf-8", errors="replace",
+                            timeout=300, check=False)
     assert result.returncode == 0, result.stdout + result.stderr
     assert "collection failed" not in result.stdout, result.stdout
     return result, out

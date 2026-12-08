@@ -79,7 +79,7 @@ def set_run(value: bool, *, mark_profile_offered: bool = False, step: str | None
     if step is not None and step not in ("preferences", "model"):
         raise ValueError("Unknown setup step")
     from hermes_cli import config as config_mod
-    from hermes_cli.config_backend import create_config_if_absent, read_config_doc
+    from hermes_cli.config_backend import read_config_doc
     from hermes_cli.config_version_stamp import stamp_new_config
 
     path = _root_config()
@@ -99,7 +99,9 @@ def set_run(value: bool, *, mark_profile_offered: bool = False, step: str | None
             return
         if created:
             stamp_new_config(path.parent, config, pinned_out=pinned_notices)
-            if not create_config_if_absent(path, config):
+            try:
+                config_mod.atomic_config_write(path, config, create_only=True)
+            except FileExistsError:
                 pinned_notices.clear()
                 config = config_mod.read_user_config_raw(path)
                 if not _apply_onboarding_fields(

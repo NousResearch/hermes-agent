@@ -377,7 +377,9 @@ def _deny_rules_unverifiable(config) -> bool:
         text = get_config_path().read_text(encoding="utf-8-sig", errors="replace")  # config-reader: ok — only raw text survives a failed parse
     except OSError:
         return True
-    return _DENY_KEY_RE.search(text) is not None
+    # NULs: UTF-16/32 (Windows PowerShell 5.1 ``>`` / ``Out-File`` writes UTF-16) or binary bytes, which the
+    # loader cannot decode either and whose text hides a ``deny`` key from the regex.
+    return "\x00" in text or _DENY_KEY_RE.search(text) is not None
 
 
 def _get_approval_mode() -> str:

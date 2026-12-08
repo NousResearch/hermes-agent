@@ -412,6 +412,13 @@ class TestDenyRulesSurviveUnreadableConfig:
         finally:
             config_file.chmod(0o600)
 
+    def test_config_the_loader_cannot_decode_blocks(self, config_file):
+        """UTF-16 (Windows PowerShell 5.1 ``>`` / ``Out-File``) fails the loader's UTF-8 decode, and its
+        raw text spells ``d\\x00e\\x00n\\x00y``, so the key check alone cannot rule the rules out."""
+        config_file.write_bytes(self.DENY.encode("utf-16"))
+        for result in self._verdict("./scripts/deploy.sh production"):
+            assert result["approved"] is False and result["user_deny"] is True
+
     def test_unparseable_config_without_deny_stays_usable(self, config_file):
         config_file.write_text("display:\n  skin: default\n" + self.TYPO, encoding="utf-8")
         for result in self._verdict("ls -la"):

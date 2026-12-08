@@ -102,14 +102,30 @@ const controller: ModelMenuController = {
   setOptions: () => {}
 }
 
-// The composer's own footer rows (Follow default model, Refresh Models).
+// The composer menu's real chrome: a setup row above the search bar, and below the list the
+// compare/agents block plus the footer rows. Its height is what the list competes with, so the
+// fixture models it rather than leaving two tidy rows that flatter the available space.
+const header = (
+  <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+    Use a local or custom model
+  </DropdownMenuItem>
+)
+
 const footer = (
   <>
+    <div className="flex flex-col gap-0.5 px-2.5 py-2">
+      <span className="text-xs text-(--ui-text-tertiary)">Compare answers from several models</span>
+      <span className="text-xs text-(--ui-text-tertiary)">Agents: reviewer, researcher</span>
+      <span className="text-xs text-(--ui-text-tertiary)">Add custom model…</span>
+    </div>
     <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
       Follow default model
     </DropdownMenuItem>
     <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
       Refresh models
+    </DropdownMenuItem>
+    <DropdownMenuItem className={dropdownMenuRow} onSelect={event => event.preventDefault()}>
+      Edit models…
     </DropdownMenuItem>
   </>
 )
@@ -128,6 +144,7 @@ function Fixture() {
               <ModelCatalogMenu
                 controller={controller}
                 footer={footer}
+                header={header}
                 profile="default"
                 request={request}
                 sessionId={null}

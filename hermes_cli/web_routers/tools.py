@@ -345,6 +345,24 @@ async def toggle_toolset(name: str, body: ToolsetToggle, profile: Optional[str] 
         "post_setup_started": post_setup_started}
 
 
+def _selected_command_tts_row(config: dict) -> Optional[dict]:
+    """Readiness row for the selected ``tts.provider`` when it is a valid ``type: command`` entry
+    under ``tts.providers.<id>``. Readiness is config validity only: the command is never run,
+    nothing upstream is contacted, and the command string is never returned."""
+    from speech.command_provider import _resolve_command_provider_config
+
+    tts_config = config.get("tts") if isinstance(config, dict) else None
+    if not isinstance(tts_config, dict):
+        return None
+    provider = str(tts_config.get("provider") or "").strip()
+    if not provider or _resolve_command_provider_config(provider, tts_config) is None:
+        return None
+    return {
+        "name": provider, "badge": "", "tag": "", "env_vars": [], "post_setup": None,
+        "requires_nous_auth": False, "managed_nous_feature": None, "is_active": True,
+        "status": "ready", "tts_provider": provider}
+
+
 @router.get("/api/tools/toolsets/{name}/config")
 async def get_toolset_config(name: str, profile: Optional[str] = None):
     """Provider matrix + key status for a toolset's config panel (the CLI picker
@@ -403,6 +421,9 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # (tts.<key>.*) holding the provider's voice/model settings.
                         row["tts_provider"] = prov["tts_provider"]
                     providers.append(row)
+            if name == "tts" and (command_row := _selected_command_tts_row(config)):
+                providers.append(command_row)
+                active_provider = active_provider or command_row["name"]
             payload = {
                 "name": name, "has_category": cat is not None, "providers": providers,
                 "active_provider": active_provider}

@@ -1316,7 +1316,12 @@ export const en: Translations = {
       shortcutDesc: 'Needs at least one modifier, e.g. CommandOrControl+Shift+Space.',
       active: 'Shortcut is active.',
       takenBy: 'Another app already uses this shortcut — pick a different one.',
-      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.'
+      invalidShortcut: 'Not a valid shortcut. Include at least one modifier key.',
+      defaultTargetTitle: 'Quick Entry sends to',
+      defaultTargetDesc:
+        'Where the Send to picker points each time Quick Entry opens. You can still pick another chat before sending.',
+      defaultTargetCurrent: 'Current chat',
+      defaultTargetNew: 'New session'
     },
     credentials: {
       pasteKey: 'Paste key',

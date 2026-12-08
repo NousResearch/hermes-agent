@@ -914,7 +914,12 @@ export const zhHantSettings = {
       shortcutDesc: '至少需要一個修飾鍵，例如 CommandOrControl+Shift+Space。',
       active: '快速鍵已生效。',
       takenBy: '此快速鍵已被其他應用程式占用，請換一個。',
-      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。'
+      invalidShortcut: '不是有效的快速鍵。請至少包含一個修飾鍵。',
+      defaultTargetTitle: '快速輸入傳送至',
+      defaultTargetDesc:
+        '每次開啟快速輸入時「傳送至」選單預設的目標。傳送前仍可選擇其他對話。',
+      defaultTargetCurrent: '目前對話',
+      defaultTargetNew: '新工作階段'
     },
     credentials: {
       pasteKey: '貼上金鑰',

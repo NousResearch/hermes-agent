@@ -274,8 +274,9 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
       return () => ipcRenderer.removeListener('hermes:quick-entry:submit', listener)
     },
     // Main → quick window: you were just summoned (reset draft + refocus).
+    // Carries the default target the picker resets to.
     onShown: callback => {
-      const listener = () => callback()
+      const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:quick-entry:shown', listener)
 
       return () => ipcRenderer.removeListener('hermes:quick-entry:shown', listener)

@@ -371,6 +371,15 @@ export const SETTINGS_MANIFEST = {
       keywords: ['quick entry', 'shortcut', 'hotkey', 'keybind', 'chord'],
       available: canUseQuickEntry,
       copy: t => ({ label: t.settings.quickEntry.shortcutTitle, description: t.settings.quickEntry.shortcutDesc })
+    },
+    quickEntryDefaultTarget: {
+      subpage: 'desktop',
+      keywords: ['quick entry', 'new session', 'new chat', 'default', 'send to', 'destination'],
+      available: canUseQuickEntry,
+      copy: t => ({
+        label: t.settings.quickEntry.defaultTargetTitle,
+        description: t.settings.quickEntry.defaultTargetDesc
+      })
     }
   },
   keybinds: {

@@ -1064,7 +1064,12 @@ export const jaOverrides = {
       shortcutDesc: '修飾キーが 1 つ以上必要です（例: CommandOrControl+Shift+Space）。',
       active: 'ショートカットは有効です。',
       takenBy: 'このショートカットは他のアプリが使用しています。別のものを選んでください。',
-      invalidShortcut: '有効なショートカットではありません。修飾キーを 1 つ以上含めてください。'
+      invalidShortcut: '有効なショートカットではありません。修飾キーを 1 つ以上含めてください。',
+      defaultTargetTitle: 'Quick Entry の送信先',
+      defaultTargetDesc:
+        'Quick Entry を開くたびに「送信先」で選択される宛先です。送信前に別のチャットを選ぶこともできます。',
+      defaultTargetCurrent: '現在のチャット',
+      defaultTargetNew: '新しいセッション'
     },
     credentials: {
       pasteKey: 'キーを貼り付け',

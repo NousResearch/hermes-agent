@@ -1393,7 +1393,12 @@ export const zhOverrides = {
       shortcutDesc: '至少需要一个修饰键，例如 CommandOrControl+Shift+Space。',
       active: '快捷键已生效。',
       takenBy: '此快捷键已被其他应用占用，请换一个。',
-      invalidShortcut: '不是有效的快捷键。请至少包含一个修饰键。'
+      invalidShortcut: '不是有效的快捷键。请至少包含一个修饰键。',
+      defaultTargetTitle: '快速输入发送到',
+      defaultTargetDesc:
+        '每次打开快速输入时“发送到”选择器默认指向的位置。发送前仍可选择其他对话。',
+      defaultTargetCurrent: '当前对话',
+      defaultTargetNew: '新会话'
     },
     credentials: {
       pasteKey: '粘贴密钥',

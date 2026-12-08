@@ -1688,7 +1688,12 @@ export const frOverrides = {
       shortcutDesc: 'Nécessite au moins un modificateur, par ex. CommandOrControl+Shift+Espace.',
       active: 'Le raccourci est actif.',
       takenBy: 'Une autre application utilise déjà ce raccourci — choisissez-en un autre.',
-      invalidShortcut: 'Raccourci invalide. Incluez au moins une touche modificateur.'
+      invalidShortcut: 'Raccourci invalide. Incluez au moins une touche modificateur.',
+      defaultTargetTitle: 'Quick Entry envoie vers',
+      defaultTargetDesc:
+        'Destination choisie par le sélecteur « Envoyer vers » à chaque ouverture de Quick Entry. Vous pouvez toujours choisir une autre conversation avant d’envoyer.',
+      defaultTargetCurrent: 'Conversation actuelle',
+      defaultTargetNew: 'Nouvelle session'
     },
     credentials: {
       pasteKey: 'Coller la clé',

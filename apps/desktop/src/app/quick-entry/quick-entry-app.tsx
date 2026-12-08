@@ -8,6 +8,7 @@ import {
   type QuickComposerEvent,
   quickComposerReducer,
   type QuickComposerState,
+  quickEntryDefaultTarget,
   quickEntryResultEvent
 } from '@/store/quick-entry'
 
@@ -68,10 +69,22 @@ export function QuickEntryApp() {
   useEffect(() => {
     const api = window.hermesDesktop?.quickEntry
 
-    const offShown = api?.onShown(() => {
-      dispatch({ type: 'shown' })
+    const offShown = api?.onShown(payload => {
+      dispatch({
+        // An older shell sends no payload: keep the last known default.
+        defaultTarget:
+          payload?.defaultTarget === undefined ? undefined : quickEntryDefaultTarget(payload.defaultTarget),
+        type: 'shown'
+      })
       requestAnimationFrame(() => inputRef.current?.focus())
     })
+
+    // The first summon spawns the window without a `shown` event, so read the
+    // saved default once on mount. A failed read keeps the current-chat default.
+    void api
+      ?.getSettings?.()
+      ?.then(status => dispatch({ defaultTarget: quickEntryDefaultTarget(status?.defaultTarget), type: 'defaults' }))
+      .catch(() => undefined)
 
     const offState = api?.onState(payload => {
       dispatch({

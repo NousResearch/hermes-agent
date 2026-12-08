@@ -499,6 +499,8 @@ import {
 import {
   createQuickEntryShortcut,
   createQuickEntrySubmitRelay,
+  mergeQuickEntrySettingsPatch,
+  quickEntrySettingsStatus,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
 } from './quick-entry'
@@ -12804,8 +12806,12 @@ function showQuickEntryWindow() {
   repositionQuickEntryWindow(quickEntryWindow)
   quickEntryWindow.show()
   quickEntryWindow.focus()
-  // Re-summoned: tell the renderer to clear any stale draft and refocus.
-  quickEntryWindow.webContents.send('hermes:quick-entry:shown')
+  // Re-summoned: tell the renderer to clear any stale draft and refocus. The
+  // picker resets to the user's default target, read fresh so a change made in
+  // Settings while the window was hidden applies on this summon.
+  quickEntryWindow.webContents.send('hermes:quick-entry:shown', {
+    defaultTarget: readQuickEntrySettings().defaultTarget
+  })
 }
 
 function hideQuickEntryWindow() {
@@ -12846,7 +12852,7 @@ function applyQuickEntrySettings(settings) {
     rememberLog(`[quick-entry] shortcut ${state.shortcut} is not a valid accelerator`)
   }
 
-  return { ...state, enabled: settings.enabled }
+  return { ...state, defaultTarget: settings.defaultTarget, enabled: settings.enabled }
 }
 
 function closeQuickEntryWindow() {
@@ -15972,27 +15978,12 @@ ipcMain.on('hermes:keep-awake', (_event, value) => keepAwake.setMode(value))
 // accelerator — so both handlers return the state that ACTUALLY resulted,
 // including `registered: false` + `error: 'taken'` when another app owns the
 // chord. See electron/quick-entry.ts + store/quick-entry.
-ipcMain.handle('hermes:quick-entry:settings:get', async () => {
-  const settings = readQuickEntrySettings()
-  const state = quickEntryShortcut.current()
-
-  // Ground truth is what the last apply produced; the shortcut we report is the
-  // live one (a saved-but-rejected chord still shows what the user asked for).
-  return {
-    enabled: settings.enabled,
-    error: state.error,
-    registered: state.registered,
-    shortcut: settings.enabled ? state.shortcut : settings.shortcut
-  }
-})
+ipcMain.handle('hermes:quick-entry:settings:get', async () =>
+  quickEntrySettingsStatus(readQuickEntrySettings(), quickEntryShortcut.current())
+)
 
 ipcMain.handle('hermes:quick-entry:settings:set', async (_event, patch) => {
-  const current = readQuickEntrySettings()
-
-  const next = sanitizeQuickEntrySettings({
-    enabled: patch?.enabled === undefined ? current.enabled : patch.enabled === true,
-    shortcut: typeof patch?.shortcut === 'string' && patch.shortcut.trim() ? patch.shortcut : current.shortcut
-  })
+  const next = mergeQuickEntrySettingsPatch(readQuickEntrySettings(), patch)
 
   writeQuickEntrySettings(next)
 

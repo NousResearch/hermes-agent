@@ -1683,7 +1683,12 @@ export const esOverrides = {
       shortcutDesc: 'Necesita al menos un modificador, p. ej. CommandOrControl+Shift+Espacio.',
       active: 'El atajo está activo.',
       takenBy: 'Otra app ya usa este atajo — elige uno diferente.',
-      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.'
+      invalidShortcut: 'No es un atajo válido. Incluye al menos una tecla modificadora.',
+      defaultTargetTitle: 'Quick Entry envía a',
+      defaultTargetDesc:
+        'Destino que muestra el selector «Enviar a» cada vez que se abre Quick Entry. Puedes elegir otro chat antes de enviar.',
+      defaultTargetCurrent: 'Chat actual',
+      defaultTargetNew: 'Nueva sesión'
     },
     credentials: {
       pasteKey: 'Pegar clave',

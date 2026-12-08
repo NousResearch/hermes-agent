@@ -1062,7 +1062,12 @@ export const ruOverrides = {
       shortcutDesc: 'Нужен хотя бы один модификатор, например CommandOrControl+Shift+Space.',
       active: 'Горячий ключ активен.',
       takenBy: 'Это сочетание уже занято другим приложением — выберите другое.',
-      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.'
+      invalidShortcut: 'Некорректное сочетание. Включите хотя бы одну модифицирующую клавишу.',
+      defaultTargetTitle: 'Quick Entry отправляет в',
+      defaultTargetDesc:
+        'Куда указывает список «Отправить в» при каждом открытии Quick Entry. Перед отправкой можно выбрать другой чат.',
+      defaultTargetCurrent: 'Текущий чат',
+      defaultTargetNew: 'Новая сессия'
     },
     credentials: {
       pasteKey: 'Вставить ключ',

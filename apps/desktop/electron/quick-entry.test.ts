@@ -5,7 +5,10 @@ import {
   createQuickEntrySubmitRelay,
   DEFAULT_QUICK_ENTRY_SHORTCUT,
   type GlobalShortcutLike,
+  mergeQuickEntrySettingsPatch,
+  parseQuickEntryDefaultTarget,
   parseQuickEntryShortcut,
+  quickEntrySettingsStatus,
   quickEntryWindowBounds,
   sanitizeQuickEntrySettings
 } from './quick-entry'
@@ -205,8 +208,13 @@ describe('parseQuickEntryShortcut', () => {
 
 describe('sanitizeQuickEntrySettings', () => {
   it('defaults to enabled with the default shortcut', () => {
-    expect(sanitizeQuickEntrySettings(undefined)).toEqual({ enabled: true, shortcut: DEFAULT_QUICK_ENTRY_SHORTCUT })
+    expect(sanitizeQuickEntrySettings(undefined)).toEqual({
+      defaultTarget: 'current',
+      enabled: true,
+      shortcut: DEFAULT_QUICK_ENTRY_SHORTCUT
+    })
     expect(sanitizeQuickEntrySettings('not an object')).toEqual({
+      defaultTarget: 'current',
       enabled: true,
       shortcut: DEFAULT_QUICK_ENTRY_SHORTCUT
     })
@@ -214,6 +222,7 @@ describe('sanitizeQuickEntrySettings', () => {
 
   it('keeps an explicit disable and normalizes a stored shortcut', () => {
     expect(sanitizeQuickEntrySettings({ enabled: false, shortcut: 'alt+j' })).toEqual({
+      defaultTarget: 'current',
       enabled: false,
       shortcut: 'Alt+J'
     })
@@ -221,9 +230,16 @@ describe('sanitizeQuickEntrySettings', () => {
 
   it('falls back to the default when the stored shortcut is unusable', () => {
     expect(sanitizeQuickEntrySettings({ enabled: true, shortcut: 'Q' })).toEqual({
+      defaultTarget: 'current',
       enabled: true,
       shortcut: DEFAULT_QUICK_ENTRY_SHORTCUT
     })
+  })
+
+  it('keeps a saved new-session default and drops an unknown one', () => {
+    expect(sanitizeQuickEntrySettings({ defaultTarget: 'new' }).defaultTarget).toBe('new')
+    expect(sanitizeQuickEntrySettings({ defaultTarget: 'session-123' }).defaultTarget).toBe('current')
+    expect(sanitizeQuickEntrySettings({ defaultTarget: 7 }).defaultTarget).toBe('current')
   })
 
   it('treats a non-boolean enabled as off (only `true` opts in once present)', () => {
@@ -367,5 +383,49 @@ describe('quickEntryWindowBounds', () => {
 
   it('falls back to the origin without a work area', () => {
     expect(quickEntryWindowBounds()).toEqual({ height: 168, width: 640, x: 0, y: 0 })
+  })
+})
+
+describe('parseQuickEntryDefaultTarget', () => {
+  it('accepts only the two stable destinations', () => {
+    expect(parseQuickEntryDefaultTarget('current')).toBe('current')
+    expect(parseQuickEntryDefaultTarget('new')).toBe('new')
+    expect(parseQuickEntryDefaultTarget('s1')).toBeNull()
+    expect(parseQuickEntryDefaultTarget(undefined)).toBeNull()
+  })
+})
+
+describe('mergeQuickEntrySettingsPatch', () => {
+  const saved = { defaultTarget: 'new' as const, enabled: true, shortcut: 'Alt+J' }
+
+  it('changes only the fields the patch names', () => {
+    expect(mergeQuickEntrySettingsPatch(saved, { defaultTarget: 'current' })).toEqual({
+      ...saved,
+      defaultTarget: 'current'
+    })
+    expect(mergeQuickEntrySettingsPatch(saved, { enabled: false })).toEqual({ ...saved, enabled: false })
+    expect(mergeQuickEntrySettingsPatch(saved, { shortcut: 'alt+k' })).toEqual({ ...saved, shortcut: 'Alt+K' })
+  })
+
+  it('keeps the saved values for junk or a missing patch', () => {
+    expect(mergeQuickEntrySettingsPatch(saved, { defaultTarget: 'session-1', shortcut: '  ' })).toEqual(saved)
+    expect(mergeQuickEntrySettingsPatch(saved, undefined)).toEqual(saved)
+  })
+})
+
+describe('quickEntrySettingsStatus', () => {
+  it('reports the live shortcut while enabled and the saved one while disabled', () => {
+    const registration = { error: 'taken' as const, registered: false, shortcut: 'Alt+Space' }
+
+    expect(quickEntrySettingsStatus({ defaultTarget: 'new', enabled: true, shortcut: 'Alt+J' }, registration)).toEqual({
+      defaultTarget: 'new',
+      enabled: true,
+      error: 'taken',
+      registered: false,
+      shortcut: 'Alt+Space'
+    })
+    expect(
+      quickEntrySettingsStatus({ defaultTarget: 'current', enabled: false, shortcut: 'Alt+J' }, registration).shortcut
+    ).toBe('Alt+J')
   })
 })

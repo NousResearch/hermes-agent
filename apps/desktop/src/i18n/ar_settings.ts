@@ -694,7 +694,12 @@ export const arSettings = {
       shortcutDesc: 'يحتاج إلى مفتاح تعديل واحد على الأقل، مثل CommandOrControl+Shift+Space.',
       active: 'الاختصار مفعّل.',
       takenBy: 'يستخدم تطبيق آخر هذا الاختصار — اختر اختصارا مختلفا.',
-      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.'
+      invalidShortcut: 'ليس اختصارا صالحا. أضف مفتاح تعديل واحدا على الأقل.',
+      defaultTargetTitle: 'وجهة الإدخال السريع',
+      defaultTargetDesc:
+        'الوجهة التي تختارها قائمة «إرسال إلى» كلما فُتح الإدخال السريع. يمكنك اختيار محادثة أخرى قبل الإرسال.',
+      defaultTargetCurrent: 'المحادثة الحالية',
+      defaultTargetNew: 'جلسة جديدة'
     },
     credentials: {
       pasteKey: 'لصق المفتاح',

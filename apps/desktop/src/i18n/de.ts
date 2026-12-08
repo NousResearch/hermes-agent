@@ -1683,7 +1683,12 @@ export const deOverrides = {
       shortcutDesc: 'Benötigt mindestens eine Zusatztaste, z. B. CommandOrControl+Shift+Leertaste.',
       active: 'Das Tastaturkürzel ist aktiv.',
       takenBy: 'Eine andere App verwendet dieses Tastaturkürzel bereits — wählen Sie ein anderes.',
-      invalidShortcut: 'Kein gültiges Tastaturkürzel. Fügen Sie mindestens eine Zusatztaste hinzu.'
+      invalidShortcut: 'Kein gültiges Tastaturkürzel. Fügen Sie mindestens eine Zusatztaste hinzu.',
+      defaultTargetTitle: 'Quick Entry sendet an',
+      defaultTargetDesc:
+        'Worauf die Auswahl „Senden an“ bei jedem Öffnen von Quick Entry zeigt. Vor dem Senden können Sie weiterhin einen anderen Chat wählen.',
+      defaultTargetCurrent: 'Aktueller Chat',
+      defaultTargetNew: 'Neue Sitzung'
     },
     credentials: {
       pasteKey: 'Schlüssel einfügen',

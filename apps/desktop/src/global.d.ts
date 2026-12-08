@@ -26,6 +26,8 @@ import type {
   PetOverlayStatePayload
 } from './store/pet-overlay'
 import type {
+  QuickEntrySettingsPatch,
+  QuickEntryShownPayload,
   QuickEntryStatePush,
   QuickEntryStatus,
   QuickEntrySubmitPayload,
@@ -215,7 +217,7 @@ declare global {
         // Returns the resulting state — including `registered: false` +
         // `error: 'taken'` when another app already owns the chord, so a failed
         // registration surfaces in Settings instead of failing silently.
-        setSettings: (patch: { enabled?: boolean; shortcut?: string }) => Promise<QuickEntryStatus>
+        setSettings: (patch: QuickEntrySettingsPatch) => Promise<QuickEntryStatus>
         // Quick window → main: send this payload (main forwards it to the
         // primary renderer, which routes it to the target session and submits
         // through the normal prompt path) and hide.
@@ -234,8 +236,9 @@ declare global {
           callback: (payload: (QuickEntrySubmitPayload & { correlationId: string }) | string) => void
         ) => () => void
         // Quick window subscribes to "you were just summoned" so it can reset
-        // its draft and re-focus the input on every open.
-        onShown: (callback: () => void) => () => void
+        // its draft, re-focus the input, and point the picker at the user's
+        // default target on every open. Older shells send no payload.
+        onShown: (callback: (payload?: QuickEntryShownPayload) => void) => () => void
         // Quick window subscribes to the outcome of a submit whose relay timed
         // out (delivery is unknown until this arrives).
         onLateResult: (

@@ -191,7 +191,12 @@ const ACCELERATOR_PUNCTUATION = new Set([
 
 /** Why a shortcut string was rejected. The renderer maps these to copy. */
 export type QuickEntryShortcutError =
-  'empty' | 'invalid-key' | 'invalid-modifier' | 'no-key' | 'no-modifier' | 'reserved'
+  | 'empty'
+  | 'invalid-key'
+  | 'invalid-modifier'
+  | 'no-key'
+  | 'no-modifier'
+  | 'reserved'
 
 export type QuickEntryShortcutParse = { ok: false; reason: QuickEntryShortcutError } | { accelerator: string; ok: true }
 
@@ -348,8 +353,26 @@ function canonicalKey(key: string): string {
   return key
 }
 
+/**
+ * Where a freshly summoned Quick Entry window points its "Send to" picker.
+ * Only the two stable destinations are offered: a stored session id would go
+ * stale as soon as that session is archived or deleted.
+ */
+export type QuickEntryDefaultTarget = 'current' | 'new'
+
+const QUICK_ENTRY_DEFAULT_TARGETS: readonly QuickEntryDefaultTarget[] = ['current', 'new']
+
+/** Narrow an untrusted value (IPC patch, hand-edited JSON) to a known target. */
+export function parseQuickEntryDefaultTarget(raw: unknown): null | QuickEntryDefaultTarget {
+  return typeof raw === 'string' && (QUICK_ENTRY_DEFAULT_TARGETS as readonly string[]).includes(raw)
+    ? (raw as QuickEntryDefaultTarget)
+    : null
+}
+
 /** The persisted shape of `quick-entry.json` (main-process owned). */
 export interface QuickEntrySettings {
+  /** Picker default on every summon. Absent in files written by older builds. */
+  defaultTarget: QuickEntryDefaultTarget
   enabled: boolean
   shortcut: string
 }
@@ -357,17 +380,32 @@ export interface QuickEntrySettings {
 /**
  * Raw persisted JSON → usable settings. A malformed/absent file, or a shortcut
  * that no longer validates (hand-edited, or from a future build), falls back to
- * the default shortcut rather than leaving the feature un-summonable.
+ * the default shortcut rather than leaving the feature un-summonable. An unknown
+ * default target falls back to the current chat.
  */
 export function sanitizeQuickEntrySettings(raw: unknown): QuickEntrySettings {
   const record = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {}
   const parsed = parseQuickEntryShortcut(record.shortcut)
 
   return {
+    // Current chat stays the default, so existing users see no change.
+    defaultTarget: parseQuickEntryDefaultTarget(record.defaultTarget) ?? 'current',
     // Default ON: the feature is inert until the shortcut is pressed.
     enabled: record.enabled === undefined ? true : record.enabled === true,
     shortcut: parsed.ok ? parsed.accelerator : DEFAULT_QUICK_ENTRY_SHORTCUT
   }
+}
+
+/** Apply an untrusted settings patch from the renderer over the saved settings. */
+export function mergeQuickEntrySettingsPatch(current: QuickEntrySettings, patch: unknown): QuickEntrySettings {
+  const record = patch && typeof patch === 'object' ? (patch as Record<string, unknown>) : {}
+  const shortcut = typeof record.shortcut === 'string' && record.shortcut.trim() ? record.shortcut : current.shortcut
+
+  return sanitizeQuickEntrySettings({
+    defaultTarget: parseQuickEntryDefaultTarget(record.defaultTarget) ?? current.defaultTarget,
+    enabled: record.enabled === undefined ? current.enabled : record.enabled === true,
+    shortcut
+  })
 }
 
 /** The slice of Electron's `globalShortcut` we use (injected for testing). */
@@ -390,13 +428,31 @@ export interface QuickEntryRegistration {
 
 export type QuickEntryRegistrationError = 'invalid' | 'taken'
 
+/**
+ * What Settings reads. Ground truth is what the last apply produced; the
+ * shortcut reported is the live one (a saved-but-rejected chord still shows
+ * what the user asked for).
+ */
+export function quickEntrySettingsStatus(
+  settings: QuickEntrySettings,
+  registration: QuickEntryRegistration
+): QuickEntryRegistration & Pick<QuickEntrySettings, 'defaultTarget' | 'enabled'> {
+  return {
+    defaultTarget: settings.defaultTarget,
+    enabled: settings.enabled,
+    error: registration.error,
+    registered: registration.registered,
+    shortcut: settings.enabled ? registration.shortcut : settings.shortcut
+  }
+}
+
 export interface QuickEntryShortcutController {
   /** Registration state as of the last apply. */
   current(): QuickEntryRegistration
   /** Release the shortcut (quit / feature off). Idempotent. */
   dispose(): void
   /** Re-register to match `settings`. Returns the resulting state. */
-  apply(settings: QuickEntrySettings): QuickEntryRegistration
+  apply(settings: Pick<QuickEntrySettings, 'enabled' | 'shortcut'>): QuickEntryRegistration
 }
 
 /**

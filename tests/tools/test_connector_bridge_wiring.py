@@ -21,7 +21,7 @@ from tools.deferral import (
     dispatch_tool_search,
     resolve_underlying_call,
 )
-from tools.deferral import normalize_tool_call_entries
+from tools.deferral import _ECHO_ARGS_MAX_CHARS, normalize_tool_call_entries
 
 
 def _tool_search_description(tool_defs):
@@ -195,6 +195,20 @@ def test_normalize_flat_arguments_error_shows_corrected_shape():
         "name": "session_search",
         "arguments": {"query": "x"},
     }
+
+
+def test_normalize_flat_arguments_error_caps_huge_echo():
+    """#165836 review: a multi-MB stray value must not produce a multi-MB
+    error string; the echo is capped at _ECHO_ARGS_MAX_CHARS while the stray
+    key names stay in the message."""
+    entries, err = normalize_tool_call_entries(
+        {"calls": [{"name": "session_search", "query": "x" * 3_000_000}]}
+    )
+    assert entries == []
+    assert err is not None
+    assert "has keys ['query'] outside 'arguments'" in err
+    assert '"arguments": "{...}"' in err
+    assert len(err) <= _ECHO_ARGS_MAX_CHARS + 200
 
 
 # ---------------------------------------------------------------------------

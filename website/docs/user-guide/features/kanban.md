@@ -704,7 +704,7 @@ For the occasional quality-sensitive card, pin just that task back to a stronger
 
 ### Lifecycle plugin hooks
 
-Board transitions fire [plugin hooks](./hooks.md#plugin-hooks): `kanban_task_claimed`, `kanban_task_completed`, and `kanban_task_blocked`, each carrying `task_id` and `profile_name`. Hooks fire **after** the board DB change commits, so callbacks always see durable state. Note the process split: `kanban_task_claimed` fires in the **dispatcher** process, while `kanban_task_completed`/`kanban_task_blocked` fire in the **worker** process — register the hook in the dispatcher agent to observe every transition centrally.
+Board transitions fire [plugin hooks](./hooks.md#plugin-hooks): `kanban_task_claimed`, `kanban_task_completed`, and `kanban_task_blocked`, each carrying `task_id` and `profile_name`. Hooks fire **after** the board DB change commits, so callbacks always see durable state. `kanban_task_claimed` fires in the **dispatcher**. `kanban_task_completed` and a worker `block_task` fire in the **worker**. A circuit-breaker auto-block fires `kanban_task_blocked` too, in the process that recorded the failure (usually the dispatcher), with `source` set to `circuit_breaker`. Register the hook in the dispatcher to observe claims and breaker blocks centrally.
 
 ```python
 def register(ctx):

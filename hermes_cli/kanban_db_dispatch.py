@@ -1351,23 +1351,15 @@ def _record_task_failure(
     event_payload_extra: Optional[dict] = None,
     infrastructure: bool = False,
 ) -> bool:
-    """Record a non-success outcome and maybe trip the circuit breaker; every
-    non-success path funnels through here so ``consecutive_failures`` stays
-    consistent. Returns True when the task was auto-blocked.
+    """Record a non-success outcome and maybe trip the breaker so
+    ``consecutive_failures`` stays consistent. True when auto-blocked.
 
-    ``release_claim=True, end_run=True``: spawn-failure path (task still
-    running with an open run — restore source phase or ``blocked``, release
-    claim, close run). Both False: timeout/crash path (caller already restored
-    the phase and closed the run; only the counter moves, a trip flips to
-    ``blocked`` + ``gave_up``). Threshold: per-task ``max_retries`` >
-    ``failure_limit`` > ``DEFAULT_FAILURE_LIMIT``. ``force_trip`` trips
-    unconditionally (caller applied its own bounded-retry policy).
-
-    ``infrastructure=True``: the host refused the spawn (no restart-safe scope,
-    #114720) — nothing about the card ran, so the run and event are recorded
-    with ``infrastructure: true`` but ``consecutive_failures`` is left alone and
-    the breaker never trips; the card stays retryable and
-    :func:`check_respawn_guard` spaces the retries.
+    ``release_claim`` + ``end_run``: spawn failure (restore phase or
+    ``blocked``, drop the claim, close the run). Both False: timeout/crash
+    (caller already did that). Limit: per-task ``max_retries``, then
+    ``failure_limit``, then ``DEFAULT_FAILURE_LIMIT``. ``force_trip`` trips
+    unconditionally. ``infrastructure`` records the attempt without counting
+    or tripping (#114720). A trip fires ``kanban_task_blocked`` after commit.
     """
     if failure_limit is None:
         failure_limit = DEFAULT_FAILURE_LIMIT
@@ -1458,7 +1450,13 @@ def _record_task_failure(
         if event_payload_extra:
             payload.update(event_payload_extra)
         _kb._append_event(conn, task_id, "gave_up", payload, run_id=run_id)
-        return True
+        blocked_task = _kb.get_task(conn, task_id)
+    _kb._fire_task_hook(
+        "kanban_task_blocked", blocked_task, task_id, run_id,
+        reason=error, trigger_outcome=outcome, failures=failures,
+        effective_limit=effective_limit, source="circuit_breaker",
+    )
+    return True
 
 
 def _set_worker_pid(conn: sqlite3.Connection, task_id: str, pid: int, *, run_id=None, claim_lock=None) -> None:

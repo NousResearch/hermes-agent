@@ -4111,7 +4111,7 @@ def compress_context(
             # both); carry exactly that one row so the commit rewinds the durable original instead
             # of archiving it compacted=1 next to a fresh twin (display would show it twice). The
             # todo fold / user-anchor rows above keep their own class and are not carried.
-            carried_messages=[reinserted_reply] if reinserted_reply is not None else None,
+            carried_messages=reinserted_reply,
         )
         if commit.refused_prompt is not None:
             _restore_messages_snapshot(messages, messages_before_compression)

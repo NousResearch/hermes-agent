@@ -268,6 +268,31 @@ class TestFindTailCutByTokensAnchorsAssistant:
         ]
         assert any("VISIBLE REPLY" in (t or "") for t in tail_contents)
 
+    def test_multi_row_reply_anchors_leading_assistant_text_row(self, compressor):
+        """#166356: when a delivered reply is [text A + tool_call][tool][tool round][text B] and
+        the token-budget walk stops between A and B, the assistant anchor pulls cut_idx back to A."""
+        c = compressor
+        c.tail_token_budget = 120  # soft ceiling 180; fits A+t1 (~35 tok) but not t2 (~150 tok)
+        messages = [
+            {"role": "system", "content": "sys"},
+            {"role": "user", "content": "head"},
+            {"role": "user", "content": "old q"},
+            {"role": "assistant", "content": "old a"},
+            {"role": "user", "content": "explain and check"},
+            {"role": "assistant", "content": "PART 1 LEADING REPLY",
+             "tool_calls": [{"id": "c1", "function": {"name": "t", "arguments": "{}"}}]},
+            {"role": "tool", "content": "ok1", "tool_call_id": "c1"},
+            {"role": "assistant", "content": None,
+             "tool_calls": [{"id": "c2", "function": {"name": "t", "arguments": "{}"}}]},
+            {"role": "tool", "content": "x" * 700, "tool_call_id": "c2"},
+            {"role": "assistant", "content": "PART 2 FINAL REPLY"},
+            {"role": "user", "content": "next question"},
+        ]
+        cut = c._find_tail_cut_by_tokens(messages, head_end=2)
+        tail_contents = [m.get("content") for m in messages[cut:] if isinstance(m.get("content"), str)]
+        assert "PART 1 LEADING REPLY" in tail_contents
+        assert "PART 2 FINAL REPLY" in tail_contents
+
 # ---------------------------------------------------------------------------
 # End-to-end: compress() preserves the reply
 # ---------------------------------------------------------------------------

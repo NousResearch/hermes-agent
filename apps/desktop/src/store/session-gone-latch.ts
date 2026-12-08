@@ -79,7 +79,7 @@ export function isSessionGoneForBackgroundPolling(error: unknown): boolean {
     .replace(/^Error invoking remote method '[^']+':\s*Error:\s*/i, '')
     .replace(/^Error:\s*/i, '')
 
-  return /^(?:4001\s*[:,-]?\s*)?session not found[.!]?$/i.test(message)
+  return /^(?:4001\s*(?:[:,-]\s*)?)?session not found[.!]?$/i.test(message)
 }
 
 export function isSessionGone(sid: null | string | undefined): boolean {

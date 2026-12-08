@@ -1272,7 +1272,10 @@ export const deOverrides = {
       approvals: {
         mode: 'Genehmigungsmodus',
         timeout: 'Genehmigungs-Timeout',
-        mcpReloadConfirm: 'MCP-Neuladen bestätigen'
+        mcpReloadConfirm: 'MCP-Neuladen bestätigen',
+        askInLocalTurns: {
+          executeCode: 'Vor Skripten in lokalen Chats fragen'
+        }
       },
       commandAllowlist: 'Befehls-Whitelist',
       security: {
@@ -1442,7 +1445,11 @@ export const deOverrides = {
       fileReadMaxChars: 'Maximale Zeichenzahl, die Hermes aus einer Dateianfrage lesen kann.',
       approvals: {
         mode: 'Wie Hermes Befehle behandelt, die eine explizite Genehmigung benötigen.',
-        timeout: 'Wie lange Genehmigungsaufforderungen warten, bevor sie ablaufen.'
+        timeout: 'Wie lange Genehmigungsaufforderungen warten, bevor sie ablaufen.',
+        askInLocalTurns: {
+          executeCode:
+            'Fragt, bevor Hermes ein Skript (das Tool execute_code) in Chats ausführt, die Sie selbst in Desktop, der CLI, der TUI oder einem Editor schreiben. Ist diese Option aus, fragen nur die Befehle, die ein Skript an das Terminal sendet. Der Smart-Modus kann ein Skript trotzdem selbst genehmigen.'
+        }
       },
       security: {
         redactSecrets: 'Erkannte Geheimnisse nach Möglichkeit aus modellsichtbarem Inhalt ausblenden.'

@@ -789,7 +789,10 @@ export const jaOverrides = {
       approvals: {
         mode: '承認モード',
         timeout: '承認タイムアウト',
-        mcpReloadConfirm: 'MCP 再読み込みの確認'
+        mcpReloadConfirm: 'MCP 再読み込みの確認',
+        askInLocalTurns: {
+          executeCode: 'ローカルチャットでスクリプト実行前に確認'
+        }
       },
       commandAllowlist: 'コマンド許可リスト',
       security: {
@@ -941,7 +944,11 @@ export const jaOverrides = {
       fileReadMaxChars: 'Hermes が 1 回のファイル読み取りで取得できる最大文字数です。',
       approvals: {
         mode: '明示的な承認が必要なコマンドを Hermes がどう扱うかを設定します。',
-        timeout: '承認プロンプトがタイムアウトするまで待つ時間です。'
+        timeout: '承認プロンプトがタイムアウトするまで待つ時間です。',
+        askInLocalTurns: {
+          executeCode:
+            'Desktop、CLI、TUI、エディターで自分が入力したチャットで、Hermes がスクリプト (execute_code ツール) を実行する前に確認します。このスイッチがオフの場合、確認するのはスクリプトがターミナルに送るコマンドだけです。スマートモードでは、確認なしでスクリプトが承認されることがあります。'
+        }
       },
       security: {
         redactSecrets: '検出したシークレットを、可能な限りモデルから見える内容から隠します。'

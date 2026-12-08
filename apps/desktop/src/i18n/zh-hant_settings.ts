@@ -530,7 +530,10 @@ export const zhHantSettings = {
       approvals: {
         mode: '批准模式',
         timeout: '批准逾時',
-        mcpReloadConfirm: '確認 MCP 重新載入'
+        mcpReloadConfirm: '確認 MCP 重新載入',
+        askInLocalTurns: {
+          executeCode: '在本機聊天中執行腳本前詢問'
+        }
       },
       commandAllowlist: '指令允許清單',
       security: {
@@ -696,7 +699,11 @@ export const zhHantSettings = {
       fileReadMaxChars: 'Hermes 單次檔案讀取可讀取的最大字元數。',
       approvals: {
         mode: 'Hermes 如何處理需要明確批准的指令。',
-        timeout: '批准提示逾時前等待的時間。'
+        timeout: '批准提示逾時前等待的時間。',
+        askInLocalTurns: {
+          executeCode:
+            '在 Desktop、CLI、TUI 或編輯器中由你親自輸入的聊天裡，Hermes 執行腳本（execute_code 工具）前先詢問。此開關關閉時，只有腳本傳送到終端機的指令會詢問。智慧模式仍可能自行批准腳本。'
+        }
       },
       security: {
         redactSecrets: '盡可能從模型可見內容中隱藏偵測到的密鑰。'

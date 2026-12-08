@@ -1274,7 +1274,10 @@ export const esOverrides = {
       approvals: {
         mode: 'Modo de aprobación',
         timeout: 'Tiempo límite de aprobación',
-        mcpReloadConfirm: 'Confirmar recargas de MCP'
+        mcpReloadConfirm: 'Confirmar recargas de MCP',
+        askInLocalTurns: {
+          executeCode: 'Preguntar antes de ejecutar scripts en chats locales'
+        }
       },
       commandAllowlist: 'Lista de comandos permitidos',
       security: {
@@ -1446,7 +1449,11 @@ export const esOverrides = {
       fileReadMaxChars: 'Máximo de caracteres que Hermes puede leer en una solicitud de archivo.',
       approvals: {
         mode: 'Cómo maneja Hermes los comandos que necesitan aprobación explícita.',
-        timeout: 'Cuánto esperan los prompts de aprobación antes de vencer.'
+        timeout: 'Cuánto esperan los prompts de aprobación antes de vencer.',
+        askInLocalTurns: {
+          executeCode:
+            'Pregunta antes de que Hermes ejecute un script (la herramienta execute_code) en los chats que escribes tú en Desktop, la CLI, la TUI o un editor. Si este interruptor está desactivado, solo preguntan los comandos que el script envía a la terminal. El modo Inteligente aún puede aprobar un script por su cuenta.'
+        }
       },
       security: {
         redactSecrets: 'Oculta secretos detectados del contenido visible para el modelo cuando sea posible.'

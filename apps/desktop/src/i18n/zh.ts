@@ -997,7 +997,10 @@ export const zhOverrides = {
       approvals: {
         mode: '审批模式',
         timeout: '审批超时',
-        mcpReloadConfirm: '确认 MCP 重载'
+        mcpReloadConfirm: '确认 MCP 重载',
+        askInLocalTurns: {
+          executeCode: '本地聊天中运行脚本前询问'
+        }
       },
       commandAllowlist: '命令白名单',
       security: {
@@ -1163,7 +1166,11 @@ export const zhOverrides = {
       fileReadMaxChars: 'Hermes 单次文件读取可读取的最大字符数。',
       approvals: {
         mode: 'Hermes 如何处理需要显式审批的命令。',
-        timeout: '审批提示在超时前等待的时长。'
+        timeout: '审批提示在超时前等待的时长。',
+        askInLocalTurns: {
+          executeCode:
+            '在 Desktop、CLI、TUI 或编辑器中由你亲自输入的聊天里，Hermes 运行脚本（execute_code 工具）前先询问。此开关关闭时，只有脚本发送到终端的命令会询问。智能模式仍可能自行批准脚本。'
+        }
       },
       security: {
         redactSecrets: '尽可能从模型可见内容中隐藏检测到的密钥。'

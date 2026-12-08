@@ -1278,7 +1278,10 @@ export const frOverrides = {
       approvals: {
         mode: "Mode d'approbation",
         timeout: "Délai d'expiration de l'approbation",
-        mcpReloadConfirm: 'Confirmer les rechargements MCP'
+        mcpReloadConfirm: 'Confirmer les rechargements MCP',
+        askInLocalTurns: {
+          executeCode: "Demander avant d'exécuter des scripts dans les chats locaux"
+        }
       },
       commandAllowlist: "Liste d'autorisation des commandes",
       security: {
@@ -1449,7 +1452,11 @@ export const frOverrides = {
       fileReadMaxChars: 'Nombre maximal de caractères que Hermes peut lire dans une demande de fichier.',
       approvals: {
         mode: 'Comment Hermes gère les commandes nécessitant une approbation explicite.',
-        timeout: "Durée d'attente des invites d'approbation avant expiration."
+        timeout: "Durée d'attente des invites d'approbation avant expiration.",
+        askInLocalTurns: {
+          executeCode:
+            "Demande avant que Hermes exécute un script (l'outil execute_code) dans les chats que vous écrivez vous-même dans Desktop, la CLI, la TUI ou un éditeur. Si cette option est désactivée, seules les commandes qu'un script envoie au terminal demandent. Le mode Intelligent peut quand même approuver un script de lui-même."
+        }
       },
       security: {
         redactSecrets: "Masque les secrets détectés du contenu visible par le modèle lorsque c'est possible."

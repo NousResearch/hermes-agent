@@ -673,8 +673,8 @@ async function readFolderIdentity(
   const standalone = !marker && originJson ? packageOrigin(originJson) : undefined
 
   return {
-    // A unified package's desktop half ships opt-in, like its agent half.
-    defaultEnabled: marker ? false : undefined,
+    // Unified packages stay opt-in unless the operator selected this package for new Webapp clients.
+    defaultEnabled: marker ? (desktop?.desktopPluginPackageEnabledByDefault?.(marker.package) ?? false) : undefined,
     packageName: marker?.package,
     packageOrigin: marker ? marker.origin : standalone?.catalogName ? standalone : undefined,
     sourceFile: marker?.linkedSource ? `${marker.linkedSource}/plugin.js` : undefined

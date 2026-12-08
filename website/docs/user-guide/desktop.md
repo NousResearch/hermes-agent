@@ -848,6 +848,10 @@ the tab is on. A new or removed plugin folder shows up within seconds; an edited
 an agent+desktop package is copied into the folder by the host itself, so it also appears on a
 headless host that native Desktop never runs on.
 
+Unified packages are off until enabled in a browser. To opt trusted packages into the Webapp's
+defaults, set `webapp.default_desktop_plugins` to a list of agent package names in the serving host's
+root `config.yaml`. Each browser's explicit toggle takes precedence. The list affects only the Webapp.
+
 **Install** works from the Webapp too: **Capabilities → Plugins → Install** inspects the repository
 first, then has the host that serves the tab clone a desktop-only repository into that folder, under
 the same folder name native Desktop uses. The host installs exactly the commit the dialog showed (or

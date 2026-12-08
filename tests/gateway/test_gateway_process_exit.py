@@ -1,3 +1,7 @@
+import asyncio
+import os
+import signal
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -89,3 +93,46 @@ def test_exit_backstop_releases_pid_file_and_runtime_lock(monkeypatch):
     assert exc_info.value.code == 78
     remove_pid.assert_called_once_with()
     release_lock.assert_called_once_with()
+
+
+def _lingering_lifecycle(release):
+    """A finished start_gateway() that leaves a platform read blocked on the default executor (#165416)."""
+    async def start(*args, **kwargs):
+        asyncio.get_running_loop().run_in_executor(None, release.wait)
+        return True
+    return start
+
+
+def test_main_exits_when_a_worker_outlives_teardown(monkeypatch):
+    """asyncio.run joins the default executor after start_gateway() returns, so a blocked worker
+    kept the old gateway (and its host lock) alive past teardown: the exit must be bounded."""
+    import gateway.run_exit_backstop as backstop
+
+    release, codes = threading.Event(), []
+    monkeypatch.setattr(backstop, "POST_TEARDOWN_EXIT_GRACE_S", 0.0)
+    monkeypatch.setattr(gateway_run, "start_gateway", _lingering_lifecycle(release))
+    monkeypatch.setattr(gateway_run, "_exit_after_graceful_shutdown", lambda code: (codes.append(code), release.set()))
+    monkeypatch.setattr(gateway_run.sys, "argv", ["gateway.run"])
+    main = threading.Thread(target=gateway_run.main, daemon=True)
+    main.start()
+    main.join(timeout=10)
+
+    assert not main.is_alive()
+    assert codes[0] == 0
+
+
+def test_sigterm_after_teardown_forces_the_exit_now():
+    """A SIGTERM landing after teardown used to only re-run the finished stop: it must exit now."""
+    from gateway.run_exit_backstop import exit_after_teardown
+    from tests.waiting import wait_until
+
+    release, codes, default = threading.Event(), [], signal.getsignal(signal.SIGTERM)
+
+    def _signal_once_armed():
+        wait_until(lambda: signal.getsignal(signal.SIGTERM) is not default, timeout=10)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    threading.Thread(target=_signal_once_armed, daemon=True).start()
+    asyncio.run(exit_after_teardown(_lingering_lifecycle(release), grace_s=3600,
+                                    hard_exit=lambda code: (codes.append(code), release.set())))
+    assert codes == [0]

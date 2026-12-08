@@ -1438,7 +1438,7 @@ _PROVIDER_ALIASES: dict[str, str] = {
     "aigateway": "ai-gateway", "vercel": "ai-gateway", "vercel-ai-gateway": "ai-gateway",
     "opencode": "opencode-zen", "zen": "opencode-zen",
     "qwen-portal": "qwen-oauth", "qwen-cli": "qwen-oauth", "qwen-oauth": "qwen-oauth",
-    "qwen-plus": "qwen-subscription", "qwen-sub": "qwen-subscription",
+    "qwen-plus": "qwen-subscription", "qwen-pro": "qwen-subscription", "qwen-sub": "qwen-subscription",
     "qwen-cli-subscription": "qwen-subscription", "qwen-subscription": "qwen-subscription",
     "hf": "huggingface", "hugging-face": "huggingface", "huggingface-hub": "huggingface",
     "mimo": "xiaomi", "xiaomi-mimo": "xiaomi",

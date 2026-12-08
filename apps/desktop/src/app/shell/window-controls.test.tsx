@@ -111,8 +111,9 @@ describe('WindowControls', () => {
     expect(cluster.className).toContain('z-(--z-window-controls)')
     // Window drag must not eat the press or a double-click.
     expect(cluster.className).toContain('[-webkit-app-region:no-drag]')
+    // Keep physical - □ × order even when the document is RTL.
+    expect(cluster.getAttribute('dir')).toBe('ltr')
   })
-
 
   // The utility class above is the first line; this is the cascade contract. Windows/Linux
   // hit-test drag regions before the page, so the cluster and each button must declare

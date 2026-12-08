@@ -175,6 +175,18 @@ def consume_surface_switch_note(agent: Any) -> str:
     return _pop_turn_note(agent, "_surface_switch_note")
 
 
+def awareness_away_note(agent: Any) -> str:
+    """The "while you were away" note of awareness (awareness/comeback.py) for a person's first
+    message after being away; ``""`` otherwise. Never fails the turn."""
+    from awareness.comeback import away_note
+
+    try:
+        return away_note(agent)
+    except Exception:  # health: allow BLE001 -- a broken awareness store must never block the user's turn
+        logger.warning("awareness come-back note failed", exc_info=True)
+        return ""
+
+
 def consume_skills_index_note(agent: Any) -> str:
     """Pop the skills-index delta staged by the system-prompt restore; same channel as above."""
     return _pop_turn_note(agent, "_skills_index_note")
@@ -1003,7 +1015,7 @@ def _merge_gateway_notes(
     _turn_notes = "\n\n".join(
         part for part in (consume_gateway_turn_context_notes(agent), pop_plugin_notices(agent),
                           consume_surface_switch_note(agent),
-                          consume_skills_index_note(agent)) if part
+                          consume_skills_index_note(agent), awareness_away_note(agent)) if part
     )
     if not _turn_notes:
         return plugin_user_context

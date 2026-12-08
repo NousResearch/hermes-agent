@@ -261,9 +261,32 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         check_run()
         # Saved before its inputs are consumed: a crash after this point keeps the message.
         _save_notes(store, [text])
+        queue.write_state(queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it instead of a model call
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
         queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)
         return _deliver(store, _route(job, resolve_target(store)), text)
+    finally:
+        store.close()
+
+
+def compose_comeback() -> str:
+    """A short summary of what is waiting for the digest, for the user coming back (one aux call,
+    billed to the awareness session); ``""`` when nothing waits. The items stay for the digest."""
+    from awareness.digest import DigestInput, compose_digest
+    from awareness.notices import open_watcher_incidents
+    from awareness.session import ensure_session, open_store
+
+    items = tuple(queue.list_in_states(ChangeState.digest))
+    if not items:
+        return ""
+    store = open_store()
+    try:
+        session_id = ensure_session(store)
+        with _measured(store, session_id) as cost:
+            text, _composed = compose_digest(DigestInput(items=items, broken=tuple(open_watcher_incidents()),
+                                                         proposals=()))
+        queue.record_event("comeback_cost", items=len(items), cost_usd=cost.usd)
+        return text
     finally:
         store.close()
 

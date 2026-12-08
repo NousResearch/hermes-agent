@@ -1,0 +1,72 @@
+"""Behaviour contract for the come-back note: a person's first message after being away gets one
+"while you were away" summary of what awareness held, once; the daily digest's text is reused
+without a model call, otherwise one aux call; turns no person sent never get it."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from agent.turn_context import _merge_gateway_notes
+from awareness import digest, queue
+from awareness.comeback import away_note
+from awareness.consent import WatchAccount, set_watching
+from awareness.queue import Change, ChangeState, StateChange, commit_tick
+from hermes_time import now as hermes_now
+
+
+@pytest.fixture
+def waiting(monkeypatch):
+    """A watched account with one item waiting for the digest; counts the aux calls."""
+    set_watching(WatchAccount.parse("mcp:mail"), True)
+    commit_tick("mcp:mail", [Change(app="gmail", item_id="m1", kind="email",
+                                    summary={"from": "Dana <dana@acme.example>", "subject": "Invoice due"})], "1")
+    queue.set_states([StateChange("mcp:mail", "m1", ChangeState.digest)])
+    calls: list[int] = []
+
+    def compose(data):
+        calls.append(len(data.items))
+        return "Dana: invoice due Friday.", True
+
+    monkeypatch.setattr(digest, "compose_digest", compose)
+    return calls
+
+
+def _person(**extra) -> SimpleNamespace:
+    return SimpleNamespace(**{"platform": "cli", "session_id": "s1", "_delegate_depth": 0, **extra})
+
+
+def test_the_first_message_after_being_away_gets_one_summary(waiting):
+    now = hermes_now()
+    assert away_note(_person(), now=now - timedelta(hours=9)) == ""  # first message ever: nothing to compare
+    note = away_note(_person(), now=now)
+    assert "While you were away" in note and "Dana: invoice due Friday." in note
+    assert away_note(_person(), now=now + timedelta(minutes=2)) == ""  # once
+    assert waiting == [1]  # one aux call
+    assert queue.list_in_states(ChangeState.digest)  # the items still go to the digest
+
+
+def test_a_digest_composed_while_away_is_reused_without_a_model_call(waiting):
+    now = hermes_now()
+    away_note(_person(), now=now - timedelta(hours=10))
+    queue.write_state(queue.STATE_LAST_DIGEST, "Your awareness digest: Dana's invoice.")
+    assert "Dana's invoice" in away_note(_person(), now=now + timedelta(seconds=1))
+    assert waiting == []
+
+
+def test_turns_no_person_sent_neither_get_it_nor_count_as_coming_back(waiting):
+    now = hermes_now()
+    away_note(_person(), now=now - timedelta(hours=9))
+    for agent in (SimpleNamespace(platform="cron", session_id="c1", _delegate_depth=0),
+                  _person(_delegate_depth=1), _person(session_id="awareness")):
+        assert away_note(agent, now=now) == ""
+    assert "While you were away" in away_note(_person(), now=now)
+
+
+def test_every_surface_gets_it_through_the_turn_notes_seam(waiting):
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    agent = _person()
+    messages = [{"role": "user", "content": "morning"}]
+    assert "Dana: invoice due Friday." in _merge_gateway_notes(agent, messages, 0, "")

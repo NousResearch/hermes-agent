@@ -25,7 +25,8 @@ from hermes_time import now as _hermes_now
 __all__ = [
     "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
     "commit_tick", "count_changes_since", "drain_changes", "events_since", "hold_untriaged", "known_item_ids",
-    "list_changes", "list_in_states", "prune", "read_cursor", "record_event", "retire_account", "set_states", "take_for_triage",
+    "list_changes", "list_in_states", "prune", "read_cursor", "read_state", "record_event", "rekey_account",
+    "retire_account", "set_states", "take_for_triage", "write_state",
 ]
 
 _lock = threading.RLock()
@@ -175,6 +176,13 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              cursor     TEXT NOT NULL,
              updated_at TEXT NOT NULL
            )""")
+    # Small profile-wide values: when the user last spoke to Hermes, the last digest's text.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_state (
+             key        TEXT PRIMARY KEY,
+             value      TEXT NOT NULL,
+             updated_at TEXT NOT NULL
+           )""")
 
 
 @contextmanager
@@ -187,6 +195,30 @@ def _transaction() -> Iterator[sqlite3.Connection]:
     conn = open_db(path, db_label="cron/executions.db", synchronous_full=True, initialize=_initialize_schema)
     with _lock, transaction(conn, immediate=True) as tx:
         yield tx
+
+
+# awareness_state keys.
+STATE_LAST_SEEN = "user_last_seen"  # when the user last sent Hermes a message (the come-back note)
+STATE_LAST_DIGEST = "last_digest_text"  # the last daily digest, reused by the come-back note
+
+
+def read_state(key: str) -> Optional[tuple[str, str]]:
+    """``(value, updated_at)`` of a profile-wide awareness value, or None."""
+    with _transaction() as conn:
+        row = conn.execute("SELECT value, updated_at FROM awareness_state WHERE key=?", (key,)).fetchone()
+    return (row["value"], row["updated_at"]) if row is not None else None
+
+
+def write_state(key: str, value: str) -> Optional[str]:
+    """Store ``value`` under ``key``; returns the value it replaced (one transaction, so two
+    surfaces racing on the same first message see one previous value each, never the same)."""
+    now = _hermes_now().isoformat()
+    with _transaction() as conn:
+        row = conn.execute("SELECT value FROM awareness_state WHERE key=?", (key,)).fetchone()
+        conn.execute("""INSERT INTO awareness_state (key, value, updated_at) VALUES (?, ?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at""",
+                     (key, value, now))
+    return row["value"] if row is not None else None
 
 
 def read_cursor(account: str) -> Optional[str]:

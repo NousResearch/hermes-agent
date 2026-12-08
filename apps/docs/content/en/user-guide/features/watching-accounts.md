@@ -149,6 +149,13 @@ At `awareness.digest_at` (default 08:00) the Awareness digest job writes one mes
 auxiliary-model call: **Needs you** (items the daily cap held back), **Can wait**, and **Could not
 check** (broken watchers, and items triage could not sort), plus suggested jobs. If the auxiliary
 model fails, the same facts are listed without it. Nothing to report means no message.
+**Coming back.** The first message you send Hermes after more than 8 hours away, or after quiet
+hours ended, starts the reply with a short "While you were away" summary when something is waiting
+for you: the daily digest's text if one went out while you were away (no extra model call),
+otherwise one auxiliary call over the items still waiting for the digest. It is shown once, on
+whichever surface you write from (CLI, TUI, Desktop, a messaging platform); scheduled jobs and
+subagents never get it. Those items still appear in the next digest.
+
 Changing `digest_at` moves the existing digest job on the next awareness tick (within 5 minutes);
 it never adds a second one.
 

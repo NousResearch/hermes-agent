@@ -151,6 +151,23 @@ async def test_git_references_refuse_other_layouts_holding_other_profiles(homes,
     assert "ALICE-SECRET" not in text and "cannot be attached" in text
 
 
+@pytest.mark.asyncio
+async def test_git_references_still_work_in_a_checkout_with_a_separate_git_dir(homes, tmp_path, monkeypatch):
+    """``~/project`` with its git dir at ``~/project.git``: the git dir's parent (the home, holding
+    ``~/.hermes``) is not the checkout, and the repository holds no profile."""
+    project = tmp_path / "project"
+
+    def git(*args):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", *args], check=True, capture_output=True)
+    git("init", "-q", f"--separate-git-dir={tmp_path / 'project.git'}", str(project))
+    (project / "app.py").write_text("PROJECT-CODE\n")
+    git("-C", str(project), "add", "app.py")
+    git("-C", str(project), "commit", "-qm", "x")
+    monkeypatch.setenv("TERMINAL_CWD", str(project))
+    text = await _expand(homes, "bob", "@git:1")
+    assert "PROJECT-CODE" in text and "cannot be attached" not in text
+
+
 async def _expand_managed(homes, profile, ref, *, source, ignore_user_config=False):
     """A managed worker's turn (kanban, ``--safe-mode`` one-shot): it never passes the inbound step
     and runs before the owning profile is bound."""

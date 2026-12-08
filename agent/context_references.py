@@ -638,8 +638,15 @@ def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path
     top = rev_parse("--show-toplevel")
     if top is None:
         raise ValueError("this git repository has no work tree and cannot be attached here")
+    trees = {top}
+    if rev_parse("--git-dir") != common:
+        # A linked worktree reads the main repository's history. Only ``<checkout>/.git`` names
+        # that checkout; a bare or separate git dir does not record it.
+        if common.name != ".git":
+            raise ValueError("this worktree's main repository cannot be checked and cannot be attached here")
+        trees.add(common.parent)
     _root, own, others = _other_profile_homes(own_home)
-    for tree in {top, common.parent}:
+    for tree in trees:
         if any(deny_path_under(home, tree) or (deny_path_under(tree, home) and not deny_path_under(tree, own))
                for home in others):
             raise ValueError("this git repository holds other Hermes profiles and cannot be attached")

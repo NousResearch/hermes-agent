@@ -550,3 +550,20 @@ def test_diff_route_off_a_repository_stays_in_the_directory(client, tmp_path, ou
     resp = client.get(route, params={"path": str(plain), "file": "../notes.txt"})
     assert resp.status_code == 403
     assert "OUTSIDE-REPO-BODY" not in resp.text
+
+
+@pytest.mark.parametrize("route", _DIFF_ROUTES)
+@pytest.mark.parametrize("spelling", ["in-repo", "through-store"])
+def test_diff_route_refuses_credential_store_relocated_into_repo(client, repo, tmp_path, monkeypatch, route, spelling):
+    # ~/.ssh is a link to <repo>/keys: the key's resolved path names no credential directory.
+    keys = repo / "keys"
+    keys.mkdir()
+    (keys / "id_ed25519").write_text(_KEY, encoding="utf-8")
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / ".ssh").symlink_to(keys)
+    monkeypatch.setenv("HOME", str(home))
+    file = "keys/id_ed25519" if spelling == "in-repo" else str(home / ".ssh" / "id_ed25519")
+    resp = client.get(route, params={"path": str(repo), "file": file})
+    assert resp.status_code == 403
+    assert "SECRET-KEY-BODY" not in resp.text

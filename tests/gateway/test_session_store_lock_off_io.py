@@ -257,3 +257,39 @@ def test_stale_turn_marker_candidate_cannot_overwrite_concurrent_route_replaceme
     assert result == [None]
     assert upserts == [], f"stale candidate overwrote replacement row: {upserts}"
     assert store.peek_session_id(key) == "sid-replacement"
+
+
+def test_publish_external_route_fence_folds_cleanly_into_delayed_full_save(tmp_path, monkeypatch):
+    """Publishing an external route stores valid JSON in the fast-persistence watermark so a
+    delayed full-index save with an older snapshot generation folds in the authoritative route
+    without raising JSONDecodeError."""
+    import json
+    from types import SimpleNamespace
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
+    key = "agent:main:telegram:dm:42"
+    now = datetime.now(UTC)
+    old_entry = SessionEntry(session_key=key, session_id="sid-old", created_at=now, updated_at=now, origin=source)
+    new_entry = SessionEntry(session_key=key, session_id="sid-external", created_at=now, updated_at=now, origin=source)
+    store._entries[key] = old_entry
+
+    saved_payloads: list[dict[str, str]] = []
+    fake_p = SimpleNamespace(
+        routing=SimpleNamespace(
+            save_routing_entries=lambda rows, routing_scope=None: saved_payloads.append(dict(rows)),
+        )
+    )
+    monkeypatch.setattr(SessionStore, "_routing_persistence", property(lambda _self: fake_p))
+
+    with store._lock:
+        older_snapshot = store._routing_data_locked()
+        older_gen = store._next_routing_generation_locked()
+
+    store.publish_external_route(new_entry)
+    store._persist_routing_data(older_snapshot, older_gen)
+
+    assert len(saved_payloads) == 1
+    assert json.loads(saved_payloads[0][key])["session_id"] == "sid-external"

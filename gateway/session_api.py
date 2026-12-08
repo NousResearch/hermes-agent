@@ -288,39 +288,42 @@ def restore_api_session(authority, session_id):
     store = authority.runner.session_store
     target = authority.physical_target(SessionRef(authority.profile_id, session_id))
     entry.session_id = target
+    import json
     store._ensure_loaded()
-    while True:
+    entry_json = json.dumps(entry.to_dict())
+    with store._key_write_lock(entry.session_key):
         published_rev = None
-        with store._lock:
-            current = store._entries.get(entry.session_key)
-            if current is None or current.session_id == target:
-                if current is None:
-                    store._entries[entry.session_key] = entry
-                    published_rev = store._bump_key_revision_locked(entry.session_key)
+        while True:
+            with store._lock:
+                current = store._entries.get(entry.session_key)
+                if current is None or current.session_id == target:
+                    if current is None:
+                        store._entries[entry.session_key] = entry
+                        published_rev = store._bump_key_revision_locked(entry.session_key)
+                    break
+                observed_sid = current.session_id
+            # Perform SQLite lineage and replacement checks outside SessionStore._lock, then
+            # revalidate under _lock before either accepting or refusing so concurrent route
+            # changes or removals are never overwritten or falsely rejected.
+            allowed = (
+                observed_sid in persistence.lineage.lineage(session_id)
+                or _heal_replacement(persistence, session_id, observed_sid)
+            )
+            with store._lock:
+                now_current = store._entries.get(entry.session_key)
+                if now_current is None:
+                    continue  # route was concurrently removed; re-evaluate cleanly
+                if now_current.session_id == target:
+                    break
+                if now_current.session_id != observed_sid:
+                    continue  # route changed concurrently; re-verify against new holder
+                if not allowed:
+                    raise AuthorityRefusal('admission_conflict')
+                store._entries[entry.session_key] = entry
+                published_rev = store._bump_key_revision_locked(entry.session_key)
                 break
-            observed_sid = current.session_id
-        # Perform SQLite lineage and replacement checks outside SessionStore._lock, then
-        # revalidate under _lock before either accepting or refusing so concurrent route
-        # changes or removals are never overwritten or falsely rejected.
-        allowed = (
-            observed_sid in persistence.lineage.lineage(session_id)
-            or _heal_replacement(persistence, session_id, observed_sid)
-        )
-        with store._lock:
-            now_current = store._entries.get(entry.session_key)
-            if now_current is None:
-                continue  # route was concurrently removed; re-evaluate cleanly
-            if now_current.session_id == target:
-                break
-            if now_current.session_id != observed_sid:
-                continue  # route changed concurrently; re-verify against new holder
-            if not allowed:
-                raise AuthorityRefusal('admission_conflict')
-            store._entries[entry.session_key] = entry
-            published_rev = store._bump_key_revision_locked(entry.session_key)
-            break
-    if published_rev is not None:
-        store._fence_key_persistence(entry.session_key, published_rev)
+        if published_rev is not None:
+            store._fence_key_persistence(entry.session_key, published_rev, entry_json)
     from gateway.session_history_mount import is_history_mount
     live = authority.sessions.get(session_id)
     if live is None:

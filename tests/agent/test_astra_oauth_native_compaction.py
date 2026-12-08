@@ -1,4 +1,4 @@
-"""gpt-6-astra (and its ``-900k`` picker alias) and gpt-6.2-astra are eligible only on official
+"""gpt-6-astra (and its ``-900k`` picker alias), gpt-6.2-astra and gpt-6.2-sol are eligible only on official
 Codex OAuth (#103720).
 
 Both the destination capability (``resolve_native_compaction_capabilities``) and the
@@ -24,7 +24,10 @@ _CODEX = "https://chatgpt.com/backend-api/codex"
     ("gpt-6.2-astra", "openai", "https://api.openai.com/v1", False),
     ("gpt-6.2-astra", "openai-codex", "https://relay.example/v1", False),
     ("gpt-6.2-astra-900k", "openai-codex", _CODEX, False),
-    ("gpt-6.2-sol", "openai-codex", _CODEX, False),
+    ("gpt-6.2-sol", "openai-codex", _CODEX, True),
+    ("gpt-6.2-sol", "openai", "https://api.openai.com/v1", False),
+    ("gpt-6.2-sol", "openai-codex", "https://relay.example/v1", False),
+    ("gpt-6.2-sol-900k", "openai-codex", _CODEX, False),
     ("GPT-6-ASTRA", "openai-codex", "https://chatgpt.com:443/backend-api/codex/", True),
     ("gpt-6-astra-900k", "openai-codex", _CODEX, True),
     ("gpt-6-astra-900k", "openai-codex", "https://relay.example/v1", False),

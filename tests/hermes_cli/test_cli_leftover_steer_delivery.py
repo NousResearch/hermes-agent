@@ -98,6 +98,25 @@ def test_the_input_loop_sends_a_leftover_steer_as_literal_text(steer):
     pick.assert_not_called()
 
 
+def test_a_leftover_steer_of_stop_is_text_not_the_voice_stop_command():
+    """In voice mode a typed bare "stop" ends the voice chat; a handed-back /steer of "stop" is the
+    user's text for the model and must not switch voice mode off."""
+    cli, _agent = _cli_with([("answer", "stop")])
+    p_creds, p_route, p_init = _turn_patches(cli)
+    with p_creds, p_route, p_init:
+        cli.chat("first")
+    item = cli._pending_input.get_nowait()
+    cli._voice_mode = True
+    cli._app = MagicMock()
+    sent: list = []
+    with patch.object(cli, "_disable_voice_mode") as disable, \
+            patch.object(cli, "chat", side_effect=lambda message, **kw: sent.append(message)), \
+            patch.object(cli, "_tui_after_turn"):
+        cli._tui_process_one_input(item)
+    disable.assert_not_called()
+    assert sent == ["stop"]
+
+
 def _run_one_shot(cli):
     """The non-quiet one-shot run (``hermes chat -q ... --oneshot``) through ``_run_single_query_mode``."""
     p_creds, p_route, p_init = _turn_patches(cli)

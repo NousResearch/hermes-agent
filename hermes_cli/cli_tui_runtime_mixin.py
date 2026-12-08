@@ -119,8 +119,9 @@ class CLITuiRuntimeMixin:
             if _had_mouse_reports:
                 self._recover_terminal_input_modes(reason="mouse reports leaked into submitted input")
 
-        # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier).
-        if not is_voice_input and self._typed_voice_stop(user_input):
+        # A typed bare stop phrase ends an active voice chat (transcripts are checked earlier); a
+        # seeded or leftover-/steer "stop" is the user's text for the model.
+        if not is_voice_input and not is_seeded_query and self._typed_voice_stop(user_input):
             return
 
         # File drops are detected before any dispatch; seeded -q prompts are literal text.

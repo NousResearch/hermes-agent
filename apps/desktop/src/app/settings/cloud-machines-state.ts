@@ -41,6 +41,34 @@ export function cloudMachinesBridge(): CloudMachinesBridge | undefined {
   return native.bridge
 }
 
+/** What the serving gateway answers on a Hermes Cloud machine (`/api/cloud/machines`, 409). */
+export const CLOUD_MACHINE_CODE = 'hermes_cloud_machine'
+
+/**
+ * Whether the gateway behind `bridge` is a Hermes Cloud machine, read once from its machines
+ * snapshot: such a machine cannot list or open its owner's other machines, so the Webapp hides the
+ * Hermes Cloud mode there. False until the read answers.
+ */
+export function useOnHermesCloudMachine(bridge: CloudMachinesBridge | undefined): boolean {
+  const [onCloudMachine, setOnCloudMachine] = useState(false)
+
+  useEffect(() => {
+    if (!bridge) {
+      return
+    }
+
+    let live = true
+    bridge.snapshot().then(
+      () => undefined,
+      (error: unknown) => live && setOnCloudMachine(actionErrorCode(error) === CLOUD_MACHINE_CODE)
+    )
+
+    return () => void (live = false)
+  }, [bridge])
+
+  return onCloudMachine
+}
+
 export type CloudMachinesLoad =
   | { state: 'error' }
   | { state: 'tooOld' }

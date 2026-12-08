@@ -29,6 +29,13 @@ describe('GatewayModeSection in the redesign', () => {
     expect(onSelect).toHaveBeenCalledWith('cloud')
   })
 
+  it('leaves out the modes this host cannot offer', () => {
+    $shellChoice.set(true)
+    render(<GatewayModeSection disabled={false} hidden={['cloud']} mode="local" onSelect={vi.fn()} />)
+
+    expect(cards().map(card => card.dataset.mode)).toEqual(['remote', 'ssh', 'local'])
+  })
+
   it('offers no pick while the launch environment pins the connection', () => {
     $shellChoice.set(true)
     const onSelect = vi.fn()

@@ -10,6 +10,7 @@ import { notifyError } from '@/store/notifications'
 import { usePortalShell } from '@/store/shell-variant'
 import { clearAllSidebarSnapshots } from '@/store/sidebar-snapshot'
 
+import { cloudMachinesBridge, useOnHermesCloudMachine } from './cloud-machines-state'
 import { CloudModePanel } from './cloud-mode-panel'
 import { ConnectionsRegistrySection } from './connections-registry'
 import { type GatewayMode, GatewayModeSection } from './gateway-mode-section'
@@ -48,6 +49,10 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
   const activeConnectionId = useStore($activeConnectionId)
   const [mode, setMode] = useState<GatewayMode>(() => servedMode(registry, activeConnectionId))
   const [connectingId, setConnectingId] = useState<null | string>(null)
+  // A Hermes Cloud machine cannot open its owner's other machines: no Hermes Cloud mode there.
+  const onCloudMachine = useOnHermesCloudMachine(cloudMachinesBridge())
+  const hiddenModes: readonly GatewayMode[] = onCloudMachine ? ['cloud'] : []
+  const shownMode = hiddenModes.includes(mode) ? 'local' : mode
 
   useEffect(() => {
     let cancelled = false
@@ -151,8 +156,8 @@ export function WebappGatewaySettings({ embedded }: { embedded: boolean }) {
 
   const modeSection = (
     <>
-      <GatewayModeSection disabled={false} mode={mode} onSelect={setMode} />
-      {modePanels[mode]()}
+      <GatewayModeSection disabled={false} hidden={hiddenModes} mode={shownMode} onSelect={setMode} />
+      {modePanels[shownMode]()}
     </>
   )
 

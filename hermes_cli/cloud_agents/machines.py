@@ -129,14 +129,21 @@ def relist_now(account: Account, session: Session, is_self: SelfIdentity) -> Non
 
 def list_in_background(is_self: Optional[SelfIdentity] = None) -> None:
     """Start the install account's listing without waiting (a Nous sign-in just completed), under
-    the default profile's scope, so its machines are saved with no Machines page open."""
+    the default profile's scope, so its machines are saved with no Machines page open. A Hermes Cloud
+    machine lists nothing (:func:`state.refuse_on_cloud_machine`)."""
+    try:
+        state.refuse_on_cloud_machine()
+    except CloudAgentsError:
+        return
     with accounts.default_scope():
         for account, session in accounts.sessions(fresh=True):
             _start_relist(account, session, is_self or own_identity())
 
 
 def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
-    """Cached listings; stale ones re-list in the background (this waits for them at most 1 s)."""
+    """Cached listings; stale ones re-list in the background (this waits for them at most 1 s).
+    Refused on a Hermes Cloud machine (:func:`state.refuse_on_cloud_machine`)."""
+    state.refuse_on_cloud_machine()
     pairs = accounts.sessions()
     now = time.time()
     futures = [_start_relist(a, s, is_self) for a, s in pairs if state.store.is_stale(a.id, now, STALE_AFTER_S)]
@@ -146,7 +153,9 @@ def snapshot(is_self: SelfIdentity) -> dict[str, Any]:
 
 
 def refresh(account_id: Optional[str], is_self: SelfIdentity) -> dict[str, Any]:
-    """Re-list (single-flight: joins a re-list already running for the account), then the snapshot."""
+    """Re-list (single-flight: joins a re-list already running for the account), then the snapshot.
+    Refused on a Hermes Cloud machine (:func:`state.refuse_on_cloud_machine`)."""
+    state.refuse_on_cloud_machine()
     for account, session in accounts.sessions():
         if account_id in (None, "", account.id):
             relist_now(account, session, is_self)

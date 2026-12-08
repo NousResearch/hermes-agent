@@ -25,6 +25,20 @@ SCOPE_REFUSED = "insufficient_scope"
 SCOPE_REQUIRED = "cloud_scope_required"
 EXCHANGE_UNSUPPORTED = "exchange_unsupported"
 SCOPE_MESSAGE = "Sign in to Nous again to open machines from this account."
+#: What a Hermes Cloud machine answers its Machines page and every machine pass, without asking the Portal.
+CLOUD_MACHINE_REFUSED = "hermes_cloud_machine"
+CLOUD_MACHINE_MESSAGE = "This is a Hermes Cloud machine: open your other machines from Nous Portal."
+
+
+def refuse_on_cloud_machine() -> None:
+    """Raise the Cloud-machine refusal (409 ``hermes_cloud_machine``) on a Hermes Cloud machine
+    (:func:`hosting.on_hermes_cloud_machine`). Its own login is the machine's bootstrap session, which
+    the Portal never lets list or reach the owner's other machines, so every Machines-page poll would
+    otherwise be one refused Portal call."""
+    from hermes_cli.hosting import on_hermes_cloud_machine
+
+    if on_hermes_cloud_machine():
+        raise CloudAgentsError(CLOUD_MACHINE_MESSAGE, 409, CLOUD_MACHINE_REFUSED)
 #: Refusal codes that ask the user to sign in to Nous again (shared by the Webapp relay target).
 SIGN_IN_REFUSAL_CODES = frozenset({
     SCOPE_REFUSED,

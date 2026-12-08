@@ -178,7 +178,9 @@ def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gatew
     _refresh(http)
     assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1", "m2"}
 
-    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    # The machine id from config, not the machine env: a stamped env makes this a Hermes Cloud
+    # machine, whose Machines page is refused (test_a_cloud_machine_lists_no_machines...).
+    (home / "config.yaml").write_text("dashboard:\n  oauth:\n    client_id: agent:m1\n")
     monkeypatch.setenv("HERMES_DASHBOARD_PUBLIC_URL", "https://two.example.test/")
     snap = _refresh(http).json()
     assert snap["self"] == {"machineId": "m1"}
@@ -299,6 +301,22 @@ def test_a_cloud_machine_never_asks_the_portal_for_machine_passes(gateway, porta
     res = http.post("/api/cloud/agents/m1/token?account=user-1:o1")
     assert res.status_code == 409 and res.json()["detail"]["code"] == "hermes_cloud_machine"
     assert exchanges() == []
+
+
+def test_a_cloud_machine_lists_no_machines_and_its_machines_page_answers_locally(gateway, portal, monkeypatch):
+    """The Machines page's reads and the boot listing never reach the Portal on a Hermes Cloud machine:
+    the page gets 409 hermes_cloud_machine (the Webapp then hides the Hermes Cloud mode)."""
+    from hermes_cli.cloud_agents import machines
+
+    (http, home), (server, _url) = gateway, portal
+    _install_login(home, INSTALL)
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+
+    monkeypatch.setenv("HERMES_HOSTING", "nous_cloud")
+    for res in (http.get("/api/cloud/machines"), http.post("/api/cloud/machines/refresh")):
+        assert res.status_code == 409 and res.json()["detail"]["code"] == "hermes_cloud_machine"
+    machines.list_in_background()
+    assert server.seen == []
 
 
 def test_install_login_asks_for_the_cloud_scope_except_on_a_cloud_machine(gateway, portal, monkeypatch):

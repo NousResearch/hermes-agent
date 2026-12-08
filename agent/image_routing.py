@@ -514,6 +514,21 @@ def _sniff_mime_from_base64(data: str) -> Optional[str]:
         return None
 
 
+def data_url_labelled_by_bytes(url: Any) -> Any:
+    """``url`` re-declared as the type its bytes carry when they are a format every vision provider
+    takes and the label says otherwise; anything else (remote URLs, unrecognised or non-base64
+    payloads, correct labels) comes back unchanged. Providers check the label against the bytes
+    (Claude does on every route), so one mislabelled image 400s each request that replays it."""
+    if not isinstance(url, str) or not url.startswith("data:"):
+        return url
+    header, _, data = url.partition(",")
+    sniffed = _sniff_mime_from_base64(data) if ";base64" in header.lower() else None
+    declared = header[5:].split(";", 1)[0].strip().lower()
+    if sniffed not in _UNIVERSALLY_SUPPORTED_MIMES or {"image/jpg": "image/jpeg"}.get(declared, declared) == sniffed:
+        return url
+    return f"data:{sniffed};base64,{data}"
+
+
 # Formats every major vision provider accepts natively. Anything else is transcoded
 # to PNG before declaring media_type or the provider returns HTTP 400 and the turn
 # fails; chat platforms freely accept AVIF (Chromium screenshots), HEIC (iPhone),

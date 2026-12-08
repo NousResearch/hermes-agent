@@ -450,6 +450,24 @@ def _sanitize_message(
     return out_msg if strip_keys or remapped or copied_tool_calls is not None else None
 
 
+def _relabel_message_images(msg: Any, sanitized: dict | None) -> dict | None:
+    """``sanitized`` (else a copy of ``msg``) with each inline image declared as its bytes' type
+    (``data_url_labelled_by_bytes``); ``sanitized`` unchanged when no image is mislabelled. History
+    written before a producer was fixed still holds the wrong label, so the send boundary corrects it."""
+    base = sanitized if sanitized is not None else msg
+    content = base.get("content") if isinstance(base, dict) else None
+    if not isinstance(content, list):
+        return sanitized
+    from agent.image_routing import data_url_labelled_by_bytes
+    parts, changed = list(content), False
+    for i, part in enumerate(content):
+        image = part.get("image_url") if isinstance(part, dict) and part.get("type") == "image_url" else None
+        url = image.get("url") if isinstance(image, dict) else image
+        if (fixed := data_url_labelled_by_bytes(url)) is not url:
+            parts[i], changed = {**part, "image_url": {**image, "url": fixed} if isinstance(image, dict) else fixed}, True
+    return {**base, "content": parts} if changed else sanitized
+
+
 class ChatCompletionsTransport(ProviderTransport):
     """Transport for api_mode='chat_completions'."""
 
@@ -476,8 +494,8 @@ class ChatCompletionsTransport(ProviderTransport):
             carriers = carriers | {"reasoning_details"}
         strip_reasoning = frozenset({"reasoning_content", "reasoning", "reasoning_details"}) - carriers
         mistral_ids = _route_requires_mistral_tool_ids(provider, kwargs.get("model"), kwargs.get("base_url"))
-        sanitized_pairs = [(m, _sanitize_message(m, strip_extra_content, strip_reasoning, native_type,
-                                                 mistral_tool_ids=mistral_ids))
+        sanitized_pairs = [(m, _relabel_message_images(m, _sanitize_message(m, strip_extra_content, strip_reasoning,
+                                                                              native_type, mistral_tool_ids=mistral_ids)))
                            for m in messages]
         if all(s is None for _, s in sanitized_pairs):
             return messages

@@ -40,6 +40,17 @@ describe('turnWorkFold', () => {
     expect(fold?.cutoffs).toEqual({ a: 1, b: -1, c: -1 })
   })
 
+  it('ends the work at the last thought or call before the answer, so late work never folds it', () => {
+    const answer = { text: 'FINAL', type: 'text' }
+
+    // A thought arriving after the answer, in a bubble of its own: it folds, the answer stays.
+    expect(turnWorkFold([turnWorkRow('a', [thought, ran(110), answer]), turnWorkRow('b', [thought])])?.cutoffs).toEqual(
+      { a: 1, b: ALL_PARTS }
+    )
+    // The same thought landing in the answer's own bubble.
+    expect(turnWorkFold([turnWorkRow('a', [ran(110), answer, thought])])?.cutoffs).toEqual({ a: 0 })
+  })
+
   it('leaves a turn whose only calls stay outside the fold unfolded, so no empty "Worked for" line', () => {
     // Generated images stay in the chat when the work folds; a fold over them alone would open onto nothing.
     const image = { args: { prompt: 'orb' }, completedAt: 120, toolName: 'image_generate', type: 'tool-call' }

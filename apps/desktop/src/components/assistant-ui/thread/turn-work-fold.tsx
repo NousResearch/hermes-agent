@@ -17,7 +17,8 @@ import { isSilentTool, isVisibleWhenWorkFolded } from '@/lib/tool-render-class'
  * "Work" is everything up to the turn's last thought or tool call, across every
  * bubble the turn spans (the live view spreads one turn over several bubbles,
  * history folds it into one, and both have to agree). The prose after that is
- * the answer and stays put.
+ * the answer and stays put. A thought or call that lands after the answer (a
+ * late reasoning or tool event) folds too, but never takes the answer with it.
  */
 
 /** One message of a response, as the fold needs it. */
@@ -25,6 +26,10 @@ export interface TurnWorkRow {
   id: string
   /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
   lastWorkIndex: number
+  /** Index of the message's last non-empty text part; -1 when it holds none. */
+  lastTextIndex: number
+  /** Index of the last reasoning or drawn tool-call part before that text; -1 when there is none. */
+  lastWorkBeforeTextIndex: number
   /** Tool calls the fold hides: silent tools such as `todo` draw no row, and an image or a consent
    *  card stays outside the fold, so neither is work it can fold away. */
   tools: number
@@ -55,7 +60,21 @@ export interface TurnWorkFold {
  * the turn was not timed live (a reloaded chat).
  */
 export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): null | TurnWorkFold {
-  const boundary = rows.findLastIndex(row => row.lastWorkIndex >= 0)
+  // The answer is the turn's last text, and the work ends at the last thought or
+  // call before it. Measured from the last thought or call of all, a late
+  // reasoning or tool event landing after the answer folded the answer away.
+  const answer = rows.findLastIndex(row => row.lastTextIndex >= 0)
+  const answerRow = answer >= 0 ? rows[answer] : undefined
+  let boundary: number
+  let boundaryCut: number
+
+  if (answerRow && answerRow.lastWorkBeforeTextIndex >= 0) {
+    boundary = answer
+    boundaryCut = answerRow.lastWorkBeforeTextIndex
+  } else {
+    boundary = rows.slice(0, answer >= 0 ? answer : rows.length).findLastIndex(row => row.lastWorkIndex >= 0)
+    boundaryCut = boundary >= 0 ? rows[boundary]!.lastWorkIndex : -1
+  }
 
   if (boundary < 0 || !rows.some(row => row.tools > 0)) {
     return null
@@ -67,7 +86,10 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
   let durationS: number | undefined
 
   rows.forEach((row, index) => {
-    cutoffs[row.id] = index < boundary ? ALL_PARTS : index === boundary ? row.lastWorkIndex : -1
+    // A bubble of work after the answer bubble (a late thought or call) folds whole.
+    const lateWork = answer >= 0 && index > answer && row.lastWorkIndex >= 0
+
+    cutoffs[row.id] = index < boundary || lateWork ? ALL_PARTS : index === boundary ? boundaryCut : -1
 
     if (row.startedAt !== undefined) {
       startedAt = startedAt === undefined ? row.startedAt : Math.min(startedAt, row.startedAt)
@@ -94,6 +116,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
 interface WorkPart {
   args?: unknown
   completedAt?: number
+  text?: unknown
   timestamp?: number
   toolName?: string
   type: string
@@ -111,6 +134,8 @@ export const finiteSeconds = (value: unknown): number | undefined =>
 /** The fold's view of one message: its parts, plus the times stamped on the message itself. */
 export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkMessageTimes = {}): TurnWorkRow {
   let lastWorkIndex = -1
+  let lastTextIndex = -1
+  let lastWorkBeforeTextIndex = -1
   let tools = 0
   let userDevice = false
   const starts: number[] = []
@@ -123,6 +148,11 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
 
     if (part.type === 'reasoning' || drawnCall) {
       lastWorkIndex = index
+    }
+
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+      lastTextIndex = index
+      lastWorkBeforeTextIndex = lastWorkIndex
     }
 
     if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
@@ -164,6 +194,8 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   return {
     id,
     lastWorkIndex,
+    lastTextIndex,
+    lastWorkBeforeTextIndex,
     tools,
     userDevice,
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),

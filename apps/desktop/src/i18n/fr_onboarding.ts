@@ -86,7 +86,7 @@ export const frOnboarding: TranslationOverrides['onboarding'] = {
   externalPending: provider =>
     `${provider} se connecte via sa propre CLI. Exécutez cette commande dans un terminal, puis revenez et choisissez « Je me suis connecté » :`,
   qwenOAuthDiscontinued:
-    'La connexion OAuth de Qwen a été abandonnée. Exécutez cette commande dans un terminal, choisissez un fournisseur Qwen avec clé API, puis revenez et choisissez « Je me suis connecté » :',
+    'La connexion OAuth de Qwen a été abandonnée. Un abonnement Qwen Plus/Pro fonctionne toujours via la connexion CLI de Qwen : exécutez cette commande dans un terminal, puis choisissez Qwen Plus/Pro. Sinon, choisissez un fournisseur Qwen avec clé API, puis revenez et sélectionnez « Je me suis connecté » :',
   signedIn: 'Je me suis connecté',
   deviceCodeOpened: provider => `Nous avons ouvert ${provider} dans votre navigateur. Entrez ce code là-bas :`,
   reopenVerification: 'Rouvrir la page de vérification',

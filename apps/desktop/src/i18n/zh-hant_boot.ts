@@ -355,7 +355,7 @@ export const zhHantBoot = {
     waitingAuthorize: '等待您授權...',
     externalPending: provider => `${provider} 透過自己的 CLI 登入。請在終端機執行此指令，然後回來選擇「我已登入」：`,
     qwenOAuthDiscontinued:
-      'Qwen OAuth 登入已停用。請在終端機執行此指令，選擇使用 API 金鑰的 Qwen 提供者，然後回來選擇「我已登入」：',
+      'Qwen OAuth 登入已停用。Qwen Plus/Pro 訂閱仍可透過 Qwen CLI 登入使用：請在終端機運行此指令並選擇 Qwen Plus/Pro。否則請選擇使用 API 金鑰的 Qwen 提供者，然後回來選擇「我已登入」：',
     signedIn: '我已登入',
     deviceCodeOpened: provider => `已在瀏覽器中開啟 ${provider}。請在那裡輸入此代碼：`,
     reopenVerification: '重新開啟驗證頁面',

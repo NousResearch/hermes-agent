@@ -176,10 +176,12 @@ _NESTED_CHILDREN_NOTE = (
 
 def _build_child_system_prompt(
     *, workspace_path: Optional[str] = None, role: str = "leaf", max_spawn_depth: int = 2, child_depth: int = 1,
+    context_files: bool = True,
 ) -> str:
     """Focused system prompt for a child agent. role='orchestrator' appends a delegation-capability block (modeled on
     OpenClaw's buildSubagentSystemPrompt); its depth note is literal truth grounded in the passed config so the LLM
-    can't confabulate nesting."""
+    can't confabulate nesting. ``context_files=False`` leaves out the workspace's project context files (a fork
+    on the parent's route sends the parent's system prompt, which already carries them)."""
     # The goal and its context are the child's first user turn (``child_task_message``). Nothing
     # per-task belongs here: sibling children then send one identical system prompt, which is what
     # lets them read each other's prompt cache (tools included, on providers that order them after it).
@@ -199,7 +201,7 @@ def _build_child_system_prompt(
         with _quiet("subagent: workspace context-files load failed", exc_info=True):
             # See #64590.
             from agent.prompt_builder import build_context_files_prompt
-            _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True)
+            _ctx_files = build_context_files_prompt(cwd=str(workspace_path), skip_soul=True) if context_files else ""
         if _ctx_files.strip():
             parts.append(_CONTEXT_FILES_INTRO + _ctx_files.strip())
     parts.append(_COMPLETION_INSTRUCTIONS)

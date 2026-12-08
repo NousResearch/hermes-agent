@@ -117,6 +117,11 @@ def _get_independent_completions() -> bool:
     completion messages that land as each finishes. Off = one consolidated message when the whole call is done."""
     return is_truthy_value(_load_config().get("independent_completions", False))
 
+def _get_allow_fork() -> bool:
+    """delegation.allow_fork (bool, default True): a task may set ``fork`` to start its child from the parent's
+    conversation (agent/subagents/fork.py). Off = the field leaves the schema and a sent one runs the child blank."""
+    return is_truthy_value(_load_config().get("allow_fork", True), default=True)
+
 # delegation.gateway_mode: "background" (alias "async") always detaches; "inline" joins in the turn; anything else is
 # "auto". Read from the gateway turn's own (profile-scoped) user config, not from this process's config.
 _GATEWAY_MODES = {"inline": True, "background": False, "async": False}

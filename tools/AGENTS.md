@@ -162,9 +162,13 @@ so the model states the delivery choice in every call; the handler never enforce
 and the stall clock arms when the runner starts, so a queued unit is never judged stalled. Roles: `leaf` (default;
 no `delegate_task`, `clarify`, `memory`, `send_message`, `cronjob`; keeps `execute_code`) and
 `orchestrator` (keeps `delegate_task`; gated by `delegation.orchestrator_enabled`, bounded by
-`delegation.max_spawn_depth`, default 1). Config knobs under `delegation:`:
+`delegation.max_spawn_depth`, default 1). **Forks** (`tasks[i].fork`, `agent/subagents/fork.py`): the child's
+history is a copy of the parent's live transcript with the in-flight tool round closed; on the parent's route it also
+sends the parent's exact system prompt and `tools[]` (its first request reads the parent's prompt cache), so tools a
+child may not use stay advertised and are refused at dispatch (`_fork_tool_refusals`) — never strip them from a
+fork's `tools[]`. Config knobs under `delegation:`:
 `max_concurrent_children, independent_completions, gateway_mode, max_spawn_depth, child_timeout_seconds, orchestrator_enabled,
-subagent_auto_approve, inherit_mcp_toolsets, max_iterations, backend, backends`. **Routes:** `delegation.backend` picks a
+subagent_auto_approve, inherit_mcp_toolsets, max_iterations, allow_fork, backend, backends`. **Routes:** `delegation.backend` picks a
 delegation provider (`agent/delegation_provider.py`, `ctx.register_delegation_provider`; its settings live in
 `delegation.backends.<name>`) that answers each task's route (`agent/subagents/routes.py`: model/provider fields
 resolved like the `delegation` section, `service_tier` checked like `/fast` in `tuning.py`, or `profile` →

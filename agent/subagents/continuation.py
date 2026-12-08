@@ -205,6 +205,8 @@ def _start(
         if delegated_from := db.sessions.get(session_id).model_config.get("_delegate_from"):
             children[0][2]._session_init_model_config["_delegate_from"] = delegated_from
         children[0][2]._delegate_continue_history = history
+        from agent.subagents.fork import repin_continued_child
+        repin_continued_child(children[0][2], parent_agent, spec.get("fork"))  # its transcript opens with the parent's
         children[0][2]._delegate_run_origin = run_origin  # a parent's own continue ends automatic resumes of it
         from agent.subagents.resumable import hold_claim, last_workspace
         children[0][2]._delegate_continue_workspace = last_workspace(parent_agent, sid)

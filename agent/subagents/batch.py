@@ -421,6 +421,10 @@ def _dispatched_payload(batch: _Batch, units: list[tuple[_Batch, str]]) -> dict:
         payload["control_hint"] = _BACKGROUND_NOTES["control_hint"]
     if batch.refused:
         payload["refused"] = batch.refused
+    from agent.subagents.fork import fork_report
+    forks = [{"task_index": i, **report} for (i, _, c) in batch.children if (report := fork_report(c)) is not None]
+    if forks:  # which forks run on the parent's prompt-cache prefix, and why the rest do not
+        payload["forks"] = forks
     if batch.live_paths:
         payload["live_transcripts"] = list(batch.live_paths)
         payload["live_transcripts_hint"] = _BACKGROUND_NOTES["live_transcripts_hint"]

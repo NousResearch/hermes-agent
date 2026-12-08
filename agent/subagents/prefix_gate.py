@@ -6,7 +6,8 @@ every child's first request misses the provider cache and pays the full prefix. 
 readable once the writing response starts streaming, so the gate lets the batch's first child (the leader)
 run at once and holds the siblings that share its route until the leader's first response has started, it
 has finished, or the cap elapses, whichever comes first. The wait is gone the moment the cache can be read,
-so the cost of opting in is one time-to-first-token, not a fixed per-child sleep.
+so the cost of opting in is one time-to-first-token, not a fixed per-child sleep. A fork on the parent's route
+neither waits nor leads: it reads the prefix the parent's own last request wrote.
 """
 
 from __future__ import annotations
@@ -22,6 +23,12 @@ _POLL_S = 0.05
 
 def _route_key(child: Any) -> tuple:
     return tuple(getattr(child, attr, None) for attr in ("provider", "base_url", "model", "api_mode"))
+
+
+def _reads_parent_prefix(child: Any) -> bool:
+    """A fork on the parent's route sends the parent's own prefix, which the parent's last request already wrote:
+    it has nothing to wait for, and a sibling has nothing to read from it (agent/subagents/fork.py)."""
+    return getattr(getattr(child, "_delegate_fork", None), "prefix", None) == "shared"
 
 
 def _caches_prompts(child: Any) -> bool:
@@ -51,12 +58,14 @@ class PrefixCacheGate:
         """A gate for ``children`` (``(index, task, child)`` tuples), or None when there is nothing to share."""
         # The leader is always task 0 (it is submitted first, so it always gets a worker): an uncached task 0
         # leaves the batch ungated even when later tasks share a cached route with each other.
-        if max_wait_s <= 0 or len(children) < 2 or not _caches_prompts(children[0][2]):
+        leader = children[0][2] if children else None
+        if max_wait_s <= 0 or len(children) < 2 or not _caches_prompts(leader) or _reads_parent_prefix(leader):
             return None
         return cls(children[0][2], max_wait_s)
 
     def follows(self, child: Any) -> bool:
-        return child is not self.leader and _caches_prompts(child) and _route_key(child) == self._leader_route
+        return (child is not self.leader and _caches_prompts(child) and not _reads_parent_prefix(child)
+                and _route_key(child) == self._leader_route)
 
     def run(self, child: Any, run: Callable[[], Any], *, parent: Any = None) -> Optional[Any]:
         """Run ``run`` for ``child`` after the gate opens. Returns None, without running, when the child or

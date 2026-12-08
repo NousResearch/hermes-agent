@@ -711,7 +711,7 @@ def _build_result_entry(
     wins over the summary-presence heuristic (a fallback for legacy/mock results only)."""
     summary = result.get("final_response") or ""
     # A forked child's messages start with the parent's transcript (same dicts): its calls are not the child's work.
-    inherited = getattr(child, "_delegate_fork_history", None)
+    inherited = getattr(getattr(child, "_delegate_fork", None), "history", None)
     inherited_ids = {id(m) for m in inherited} if isinstance(inherited, list) else set()
     own_messages = [m for m in result.get("messages") or [] if id(m) not in inherited_ids]
     # "(empty)" is run_agent's give-up sentinel after repeated empty LLM
@@ -779,6 +779,10 @@ def _build_result_entry(
     _route = _route_report(child)
     if _route is not None:
         entry["route"] = _route
+    from agent.subagents.fork import fork_report, log_fork_outcome
+    if (_fork := fork_report(child)) is not None:
+        entry.update(_fork)
+        log_fork_outcome(child)
     if status == "failed":
         entry["error"] = result.get("error", "Subagent did not produce a response.")
         # Classified reason from the child loop (e.g. "rate_limit", "billing")
@@ -1074,11 +1078,9 @@ class _ChildRun:
         from agent.subagents.progress import child_task_message
         _brief = child_task_message(self.goal, getattr(child, "_delegate_context", None))
         task_text = self.goal if resume else _brief
-        fork_history = getattr(child, "_delegate_fork_history", None)
-        if isinstance(fork_history, list):
-            from agent.subagents.fork import frame_forked_goal
-            resume = {"conversation_history": fork_history}
-            task_text = frame_forked_goal(task_text, getattr(child, "_delegate_fork_instructions", None))
+        from agent.subagents.fork import fork_turn
+        if (forked := fork_turn(child, task_text)) is not None:
+            resume, task_text = {"conversation_history": forked[0]}, forked[1]
         user_message: Any = _build_child_goal_message(task_text, _images, child) if _images else task_text
 
         def _run_with_thread_capture():

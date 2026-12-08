@@ -195,6 +195,8 @@ def record_response_usage(
         "cache_write_tokens": canonical_usage.cache_write_tokens,
         "reasoning_tokens": canonical_usage.reasoning_tokens,
     }
+    if (fork := getattr(agent, "_delegate_fork", None)) is not None:  # a forked subagent's first-call cache read
+        fork.note_usage(usage_dict)
     # Capture the boundary latch before update_from_response() consumes it: only the real
     # prompt count right after a compaction rearms the budget.
     _completed_compaction_pending = bool(

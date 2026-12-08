@@ -86,7 +86,7 @@ Keep schemas forgiving: require only the fields you will actually read. Tasks wi
 ## How Subagent Context Works
 
 :::warning Critical: Subagents Know Nothing (unless forked)
-By default subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from the `goal` and `context` fields the parent agent populates when it calls `delegate_task`. A task with `context_mode: "fork"` is the exception; see [Forking the parent conversation](#fork-mode).
+By default subagents start with a **completely fresh conversation**. They have zero knowledge of the parent's conversation history, prior tool calls, or anything discussed before delegation. The subagent's only context comes from the `goal` and `context` fields the parent agent populates when it calls `delegate_task`. A task with `fork: true` is the exception; see [Forking the parent conversation](#fork-mode).
 :::
 
 One exception: when the parent has a resolved workspace directory, every subagent's system prompt embeds that workspace's **project context files** (`.hermes.md` > AGENTS.md chain > CLAUDE.md > `.cursorrules` — the same discovery and priority as the main agent's system prompt, each file capped at `context_file_max_chars` or 20,000 characters when that is unset; SOUL.md is excluded). Subagents working in a repo operate under the repo's own conventions without having to rediscover them.
@@ -114,19 +114,21 @@ The subagent's first message is your context followed by the goal. Its system pr
 
 ### Forking the parent conversation {#fork-mode}
 
-Set `context_mode: "fork"` on a task to start the child from the parent's conversation instead of a blank one: the user's exact words, files already read, and decisions made all carry over, so the parent does not have to compress them into `context`.
+Set `fork: true` on a task to start the child from the parent's conversation instead of a blank one: the user's exact words, files already read, and decisions made all carry over, so the parent does not have to compress them into `context`.
 
 ```python
 delegate_task(tasks=[{
     "goal": "Draft the migration for the schema we just agreed on",
-    "context_mode": "fork",
+    "fork": True,
 }])
 ```
 
 - The copy is taken when the parent calls `delegate_task`. Background children never see what the parent does afterwards.
 - The parent's in-flight tool calls are recorded as handed off inside the copy, and the child's goal is framed as its own task, so it does not redo the rest of the parent's request.
-- Use fork for workers that continue the current work. Keep the default `"blank"` for independent tasks and for reviewers or verifiers whose judgment should not inherit the parent's framing.
-- A fork re-sends the parent's (already compacted) transcript on the child's first request. When the child runs on the parent's model, provider and endpoint, it sends the parent's exact system prompt and tool list, so that request reads the parent's prompt cache.
+- Use fork for workers that continue the current work. Keep the default (`fork: false`) for independent tasks and for reviewers or verifiers whose judgment should not inherit the parent's framing.
+- A fork re-sends the parent's (already compacted) transcript on the child's first request. When the child runs on the parent's model, provider, endpoint, API mode and reasoning setting, it sends the parent's exact system prompt and tool list, so that request reads the parent's prompt cache. Tools a subagent may not use (`clarify`, `memory`, `delegate_task` at the depth limit, ...) stay in that tool list and are refused if called. A child pinned to another route by `delegation.provider` / `delegation.model` still gets the conversation, with its own system prompt (no cache reuse).
+- Each forked task's result carries `forked`, `fork_prefix` (`"shared"` or why not: `route_mismatch`, `profile_route`, `no_parent_prompt`) and `fork_first_call_tokens` (input / cache-read / cache-write tokens of its first request). A task that could not fork carries `forked: false` and `fork_fallback` (`disabled`, or `no_parent_turn` when `delegate_task` was not called from a model turn) and runs as a blank child.
+- `delegation.allow_fork: false` removes the field from `delegate_task` and runs every child blank.
 
 ### Forwarding Images to a Subagent
 

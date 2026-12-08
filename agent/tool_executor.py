@@ -705,6 +705,8 @@ def _dispatch_authorized_once(
     block_message, block_error_type = hosted_tool_refusal(ref.name), "hosted_tool_refused"
     if block_message is None:
         block_message, block_error_type = scope_block, "tool_scope_block"
+    if block_message is None and isinstance(refusals := getattr(agent, "_fork_tool_refusals", None), dict):
+        block_message, block_error_type = refusals.get(ref.name), "forked_subagent_tool_refused"
     if block_message is None:
         block_error_type = "plugin_block"
         resolve = lambda: _pre_tool_block(agent, ref)

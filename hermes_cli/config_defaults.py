@@ -1323,6 +1323,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # Background fan-outs return as ONE message when the whole call finishes. true = each task
         # (or `group`) returns on its own as it finishes — more new turns for the orchestrator.
         "independent_completions": False,
+        # A task may set `fork: true` to start its child from this conversation (same route = the parent's
+        # prompt cache is reused); false drops the field from delegate_task and runs every child blank.
+        "allow_fork": True,
         "gateway_mode": "auto",  # gateway: inline (join in the turn) | background | auto = inline where interim msgs are off
         # Orchestrator role controls. Depth floored at 1, no ceiling; each level multiplies cost.
         "max_spawn_depth": 1,  # 1 = flat, 2 = orchestrator→leaf, 3+ = deeper

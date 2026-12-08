@@ -39,7 +39,8 @@ def _build_top_level_description(*, independent_completions=None) -> str:
     if independent_completions is None:
         independent_completions = _get_independent_completions()
     delivery = _DELIVERY_INDEPENDENT if independent_completions else _DELIVERY_JOINED
-    return _DESCRIPTION_HEAD.format(delivery=delivery) + restrictions_rule + _DESCRIPTION_TAIL
+    fork_clause = " unless their task sets fork=true" if delegate_tool_config._get_allow_fork() else ""
+    return _DESCRIPTION_HEAD.format(delivery=delivery, fork_clause=fork_clause) + restrictions_rule + _DESCRIPTION_TAIL
 
 # The independent variant states the dispatch-time choice and its cost: a parent that meant to answer once but left
 # tasks ungrouped is woken per result and spends a filler turn on each.
@@ -72,8 +73,8 @@ _DESCRIPTION_HEAD = (
     "persist_on_release=True); /stop, /new, or process exit halts running subagents (whole tree); each returns an "
     "'interrupted' completion with partial output.\n\n"
     "RULES:\n"
-    "- Children know nothing of this conversation: pass everything needed via 'context', including any required "
-    "output language, tone, or style (e.g. \"respond in Chinese\").\n"
+    "- Children know nothing of this conversation{fork_clause}: pass everything needed via "
+    "'context', including any required output language, tone, or style (e.g. \"respond in Chinese\").\n"
     "- Child summaries are SELF-REPORTS, not verified facts: a child claiming \"uploaded successfully\" or "
     "\"file written\" may be wrong. For external side effects (uploads, remote writes, publishing), require a "
     "verifiable handle (URL, ID, absolute path) and verify it yourself before telling the user the operation "
@@ -96,6 +97,10 @@ def _build_dynamic_schema_overrides() -> dict:
     overrides_params["properties"] = {k: dict(v) for k, v in DELEGATE_TASK_SCHEMA["parameters"]["properties"].items()}
     tasks = overrides_params["properties"]["tasks"]
     tasks["maxItems"] = _get_max_concurrent_children()
+    if not delegate_tool_config._get_allow_fork():  # delegation.allow_fork: false
+        tasks["items"] = {**tasks["items"], "properties": {
+            k: v for k, v in tasks["items"]["properties"].items() if k != "fork"
+        }}
     if independent_completions:
         tasks["items"] = {**tasks["items"], "required": ["goal", "group"]}
     else:
@@ -151,13 +156,12 @@ DELEGATE_TASK_SCHEMA: dict[str, Any] = {
                             "Background THIS child needs: file paths, error messages, constraints. Each child "
                             "sees only its own context — repeat shared background in every task that needs it.",
                         ),
-                        "context_mode": _p(
-                            "string",
-                            "'blank' (default): the child knows nothing of this conversation. 'fork': the child starts from "
-                            "this conversation as it stands now, so no re-briefing; use it for workers continuing your current "
-                            "work, keep 'blank' for independent tasks and for reviewers/verifiers who must not inherit your "
-                            "framing. A fork re-sends this transcript and costs accordingly.",
-                            enum=["blank", "fork"],
+                        "fork": _p(
+                            "boolean",
+                            "true: the child starts from this conversation as it stands now (no re-briefing; leave out "
+                            "'context' already said here) and, on your own model, reuses your prompt cache. Use it for "
+                            "workers continuing your current work. Default false: a blank child, for independent tasks, "
+                            "smaller prompts, and reviewers/verifiers who must not inherit your framing.",
                         ),
                         "output_schema": _p(
                             "object",
@@ -286,7 +290,6 @@ registry.register(
         background=_model_background_value(args, kw.get("parent_agent")), output_schema=args.get("output_schema"),
         images=args.get("images"), action=args.get("action"), subagent_id=args.get("subagent_id"), message=args.get("message"),
         parent_agent=kw.get("parent_agent"),
-        context_mode=args.get("context_mode"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",

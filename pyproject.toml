@@ -524,6 +524,8 @@ google = [
   # pyasn1 0.6.5, google-auth 2.55.1.
   "httplib2==0.32.0",
   "pyasn1==0.6.5",
+  # httplib2 requires PySocks even for an HTTP proxy set via HTTPS_PROXY.
+  "PySocks>=1.7.1,<2",
 ]
 youtube = [
   # Required by skills/media/youtube-content and

@@ -41,7 +41,7 @@ describe('a sent attachment in the transcript', () => {
     const { container } = render(<DirectiveContent text="@file:/home/u/report.pdf @image:/home/u/gone.png" />)
 
     const chips = await waitFor(() => {
-      const found = container.querySelectorAll<HTMLButtonElement>('button[data-slot="aui_directive-chip"]')
+      const found = container.querySelectorAll<HTMLElement>('[role="button"][data-slot="aui_directive-chip"]')
       expect(found).toHaveLength(2)
 
       return found

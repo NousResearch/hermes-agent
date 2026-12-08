@@ -1,7 +1,7 @@
 'use client'
 
 import type { Unstable_DirectiveFormatter, Unstable_DirectiveSegment, Unstable_TriggerItem } from '@assistant-ui/core'
-import type { FC } from 'react'
+import type { FC, MouseEvent } from 'react'
 
 import { isPastedContentPath } from '@/app/chat/composer/large-paste'
 import { type I18nContextValue, useI18n } from '@/i18n'
@@ -427,8 +427,9 @@ export const DirectiveChip: FC<{
   type: string
   label: string
   id: string
+  nested?: boolean
   onClick?: () => void
-}> = ({ type, label, id, onClick }) => {
+}> = ({ type, label, id, nested, onClick }) => {
   const { t } = useI18n()
   // An `onClick` override is a bespoke activation, not the kind's link action —
   // an override must not turn its carrier into a link.
@@ -460,19 +461,37 @@ export const DirectiveChip: FC<{
     )
   }
 
-  return activate ? (
-    // Stop here: a chip inside a file-only bubble would otherwise also open the bubble's edit composer.
-    <button
+  if (!activate) {
+    return <span {...props}>{body}</span>
+  }
+
+  // Stopping the event keeps a chip click from also opening the bubble's edit composer.
+  const onClickChip = (event: MouseEvent) => {
+    event.stopPropagation()
+    activate()
+  }
+
+  // `nested`: a file-only turn renders its chips inside the bubble's own edit button, where a
+  // <button> is invalid markup, so the chip is a focusable span with button semantics.
+  return nested ? (
+    <span
       {...props}
-      onClick={event => {
-        event.stopPropagation()
-        activate()
+      onClick={onClickChip}
+      onKeyDown={event => {
+        if (event.key === 'Enter' || event.key === ' ') {
+          event.preventDefault()
+          event.stopPropagation()
+          activate()
+        }
       }}
-      type="button"
+      role="button"
+      tabIndex={0}
     >
       {body}
-    </button>
+    </span>
   ) : (
-    <span {...props}>{body}</span>
+    <button {...props} onClick={onClickChip} type="button">
+      {body}
+    </button>
   )
 }

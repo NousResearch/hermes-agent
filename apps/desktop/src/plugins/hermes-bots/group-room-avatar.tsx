@@ -10,5 +10,13 @@ export function RoomBotAvatar({ name, size = 24 }: { name: string; size?: number
   const appearance = botAppearance(name, meta?.[name])
   const photo = appearance.image && !isBackfilledFacePng(appearance.image) ? appearance.image : null
 
-  return <BotBadge color={avatarColor(appearance.color, name)} image={photo} name={name} shape={appearance.shape} size={size} />
+  return (
+    <BotBadge
+      color={avatarColor(appearance.color, name)}
+      image={photo}
+      name={name}
+      shape={appearance.shape}
+      size={size}
+    />
+  )
 }

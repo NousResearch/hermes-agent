@@ -14,6 +14,7 @@ had just cancelled.
 from typing import Any
 
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import inert_references
 
 
 def contact_text(contact) -> str:
@@ -27,7 +28,8 @@ def contact_text(contact) -> str:
     vcard = getattr(contact, "vcard", None)
     if vcard:
         parts += ["vCard:", vcard]
-    return "\n".join(parts)
+    # The contact's name and vCard are not the sender's words: shown, never read as ``@`` references.
+    return inert_references("\n".join(parts))
 
 
 class TelegramContactMixin:

@@ -50,7 +50,7 @@ from gateway.platforms._shared import (
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
 from gateway.platforms.helpers import (
-    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
+    MessageDeduplicator, clarify_text_with_choices, inert_references, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -3312,7 +3312,9 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             display = (name or uid).strip() or uid
             # Function replacement inserts the user-set name verbatim; as a template ``re`` would
             # parse backslashes/group refs (``dev\ops`` raises; ``\g<0>`` re-injects the mention).
-            text = re.sub(rf"<@{uid}(?:\|[^>]*)?>", lambda _m, _name=f"@{display}": _name, text)
+            # The member picks the name: ``@file:notes.txt`` or ``@diff`` must not become a reference.
+            mention = inert_references(f"@{display}")
+            text = re.sub(rf"<@{uid}(?:\|[^>]*)?>", lambda _m, _name=mention: _name, text)
         return text
 
     def _build_identity_prompt(self, team_id: str = "") -> str:
@@ -4356,7 +4358,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 section = f"{section}\n   _{att_footer}_"
             att_parts.append(section)
         if att_parts:
-            text = (text.strip() + "\n\n" + "\n\n".join(att_parts)).strip()
+            # The linked page wrote the preview, not the sender: its ``@`` references stay literal.
+            text = (text.strip() + "\n\n" + inert_references("\n\n".join(att_parts))).strip()
             logger.debug("Slack: appended %d link unfurl(s) to message text", len(att_parts))
         return text
 

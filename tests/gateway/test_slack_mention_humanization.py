@@ -94,6 +94,19 @@ async def test_handles_labelled_mention_form():
     assert out == "@Alice Example hi"
 
 
+@pytest.mark.parametrize("name", ["file:notes.txt", "diff", "bob @file:notes.txt"])
+@pytest.mark.asyncio
+async def test_display_name_never_renders_as_a_context_reference(name):
+    """A member picks their own display name; rendered as ``@name`` into the sender's text it must
+    not read a local file or run ``git diff`` when someone mentions them."""
+    from agent.context_references import parse_context_references
+
+    adapter = _adapter_with_names({"U07EVE": name})
+    out = await adapter._humanize_user_mentions("ask <@U07EVE> about it", chat_id="C1")
+    assert parse_context_references(out) == []
+    assert name.replace("@", "") in out.replace("@", "").replace("\uff20", "")
+
+
 @pytest.mark.asyncio
 async def test_backslash_in_display_name_does_not_raise():
     """A display name is arbitrary user-set text. Fed to ``re.sub`` as a

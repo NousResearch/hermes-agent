@@ -1,7 +1,7 @@
 name: hermes-monid
 title: Monid for Hermes
 repo: https://github.com/Adolanium/hermes-monid-plugin
-sha: b95d85ac10c35c7d07e5870466f846030c51e1e8
+sha: 95ee1f378c38ab7b1e85fa23405d57dae8357553
 description: >-
   Community Monid integration for Hermes Desktop and CLI connecting your agent
   to 4,300+ third-party tools and APIs across 111+ providers (maps, reviews,
@@ -85,14 +85,14 @@ tier: community
 category: desktop
 requires_hermes: ">=0.22.6"
 docs_url: https://github.com/Adolanium/hermes-monid-plugin#readme
-version: "0.9.1"
-image: https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/b95d85ac10c35c7d07e5870466f846030c51e1e8/docs/assets/catalog.png
+version: "0.9.4"
+image: https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/6d49a41f4c489f519803cce49fd4eb61190964b9/docs/assets/catalog.png
 screenshots:
-  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/b95d85ac10c35c7d07e5870466f846030c51e1e8/docs/assets/flow-board.jpg
-  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/b95d85ac10c35c7d07e5870466f846030c51e1e8/docs/assets/flow-map.jpg
-  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/b95d85ac10c35c7d07e5870466f846030c51e1e8/docs/assets/studio.jpg
-  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/b95d85ac10c35c7d07e5870466f846030c51e1e8/docs/assets/find-a-tool.jpg
-  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/b95d85ac10c35c7d07e5870466f846030c51e1e8/docs/assets/social.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/95ee1f378c38ab7b1e85fa23405d57dae8357553/docs/assets/flow-board.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/95ee1f378c38ab7b1e85fa23405d57dae8357553/docs/assets/flow-map.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/95ee1f378c38ab7b1e85fa23405d57dae8357553/docs/assets/studio.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/95ee1f378c38ab7b1e85fa23405d57dae8357553/docs/assets/find-a-tool.jpg
+  - https://raw.githubusercontent.com/Adolanium/hermes-monid-plugin/95ee1f378c38ab7b1e85fa23405d57dae8357553/docs/assets/social.jpg
 capabilities:
   provides_tools:
     - monid_quote

@@ -878,6 +878,9 @@ _SEQUENTIAL_DEADLINE_EXEMPT_TOOLS = frozenset({"delegate_task", "manage_connecti
 def _abandoned_sequential_result(agent, ref: _ToolCallRef, message: str, result_cls, **outcome) -> _ManagedToolResult:
     """Emit the terminal post_tool_call for a worker the sequential runner gave up on
     (timeout / interrupt) and wrap ``message`` in its marker ``result_cls``."""
+    if ref.name == "kanban_complete":
+        from hermes_cli.kanban_db_workspace import abandon_kanban_complete
+        abandon_kanban_complete(ref.name, ref.args)
     ref.emit_post(agent, message, **outcome)
     return _ManagedToolResult(result=result_cls(message), args=ref.args, middleware_trace=ref.trace, blocked=False, dispatched=True)
 
@@ -1543,9 +1546,7 @@ class _ConcurrentBatch:
 
 
 def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeout_s: float | None) -> tuple[str, float, Optional[str]]:
-    """Synthesize the result for a slot no worker filled (deadline, interrupt, or a thread
-    that never returned), emit its terminal post_tool_call, and return
-    ``(function_result, tool_duration, effect_disposition)``."""
+    """Synthesize a result for a slot no worker filled, emit post_tool_call, and return it."""
     if timed_out:
         suffix = f"{timeout_s:.1f}s" if timeout_s is not None else "the configured timeout"
         function_result = f"Error executing tool '{ref.name}': timed out after {suffix}"
@@ -1560,6 +1561,9 @@ def _unfinished_tool_result(agent, ref: _ToolCallRef, *, timed_out: bool, timeou
         function_result = f"Error executing tool '{ref.name}': thread did not return a result"
         outcome = dict(status="error", error_type="thread_missing_result", error_message=function_result)
         tool_duration, effect_disposition = 0.0, None
+    if ref.name == "kanban_complete":
+        from hermes_cli.kanban_db_workspace import abandon_kanban_complete
+        abandon_kanban_complete(ref.name, ref.args)
     ref.emit_post(agent, function_result, **outcome)
     return function_result, tool_duration, effect_disposition
 

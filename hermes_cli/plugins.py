@@ -170,7 +170,9 @@ VALID_HOOKS: set[str] = {
     "pre_transcription",
     # Kanban task observers (hermes_cli.kanban_db), fired AFTER the DB commit so a slow plugin never
     # holds the SQLite write lock; returns ignored. claimed fires in the DISPATCHER right before
-    # spawn; completed/blocked fire in the WORKER (or whichever process drove it). Kwargs: task_id,
+    # spawn; completed fires in the WORKER before workspace cleanup (an abandoned
+    # kanban_complete still fires once if the card is already done); blocked fires
+    # in the WORKER. Kwargs: task_id,
     # board, assignee, run_id, profile_name; completed adds summary, blocked adds reason.
     "kanban_task_claimed", "kanban_task_completed", "kanban_task_blocked",
     # Kanban worker/mutation/tick observers; returns ignored; fire sites short-circuit on

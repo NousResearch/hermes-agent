@@ -1,5 +1,9 @@
 """Task workspace lifecycle: scratch/dir/worktree resolution (incl. git worktree creation), post-completion cleanup with containment guards, worker tmux teardown and the first-use scratch-workspace tip.
 
+Also the once-per-run ``kanban_task_completed`` delivery: it runs before
+:func:`_cleanup_workspace`, and again from the tool runner if that cleanup
+is abandoned after the card is already ``done``.
+
 Split out of ``hermes_cli.kanban_db``; origin-resident helpers are reached
 late-bound via ``_kb`` (import-cycle breaking) so monkeypatching
 ``kanban_db.<name>`` keeps working.
@@ -829,6 +833,118 @@ def set_workspace_path(conn: sqlite3.Connection, task_id: str, path: Path | str)
 
 def set_branch_name(conn: sqlite3.Connection, task_id: str, branch_name: str) -> None:
     _set_task_column(conn, task_id, "branch_name", str(branch_name))
+
+
+# Durable once-per-run marker. Not a notifier kind: subscribers filter on
+# ``completed``, and this row only stops a second webhook when cleanup is
+# abandoned after the done commit.
+_COMPLETION_HOOK_KIND = "completion_hook_fired"
+_SUMMARY_UNSET = object()
+
+
+def _completion_hook_claimed(conn: sqlite3.Connection, task_id: str, run_id: int | None) -> bool:
+    if run_id is None:
+        row = conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id = ? AND kind = ? AND run_id IS NULL LIMIT 1",
+            (task_id, _COMPLETION_HOOK_KIND),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT 1 FROM task_events WHERE task_id = ? AND kind = ? AND run_id = ? LIMIT 1",
+            (task_id, _COMPLETION_HOOK_KIND, int(run_id)),
+        ).fetchone()
+    return row is not None
+
+
+def _claim_completed_hook(conn: sqlite3.Connection, task_id: str, run_id: int | None) -> bool:
+    """True when this caller won the single delivery for this done run."""
+    with _kb.write_txn(conn):
+        if _kb._task_status(conn, task_id) != "done":
+            return False
+        if _completion_hook_claimed(conn, task_id, run_id):
+            return False
+        _kb._append_event(conn, task_id, _COMPLETION_HOOK_KIND, None, run_id=run_id)
+        return True
+
+
+def _resolve_completed_hook_target(
+    conn: sqlite3.Connection, task_id: str, run_id: int | None, summary: object,
+) -> tuple[int | None, object]:
+    if run_id is not None and summary is not _SUMMARY_UNSET:
+        return run_id, summary
+    run = _kb.latest_run(conn, task_id) if run_id is None else _kb.get_run(conn, int(run_id))
+    if run_id is None and run is not None:
+        run_id = run.id
+    if summary is _SUMMARY_UNSET:
+        summary = run.summary if run is not None else None
+    return run_id, summary
+
+
+def fire_completed_hook_once(
+    conn: sqlite3.Connection, task_id: str, run_id: int | None, *, summary: object = _SUMMARY_UNSET,
+) -> bool:
+    """Fire ``kanban_task_completed`` once for a card already committed ``done``.
+
+    The claim commits before the hook, so the worker thread and an abandon or
+    timeout on the caller thread share one delivery and the callback never
+    holds the write lock. ``summary`` defaults to the closing run's summary
+    when the caller does not have the handoff (the abandon path). Returns
+    True when this call fired the hook.
+    """
+    run_id, summary = _resolve_completed_hook_target(conn, task_id, run_id, summary)
+    if not _claim_completed_hook(conn, task_id, run_id):
+        return False
+    _kb._fire_task_hook(
+        "kanban_task_completed", _kb.get_task(conn, task_id), task_id, run_id, summary=summary,
+    )
+    return True
+
+
+def _complete_args_task_id(args: object) -> str | None:
+    if isinstance(args, dict):
+        raw = args.get("task_id")
+        if raw is not None and str(raw).strip():
+            return str(raw).strip()
+    env = os.environ.get("HERMES_KANBAN_TASK", "").strip()
+    return env or None
+
+
+def _complete_args_board(args: object) -> str | None:
+    if isinstance(args, dict):
+        raw = args.get("board")
+        if isinstance(raw, str) and raw.strip():
+            return raw.strip()
+    return None
+
+
+def abandon_kanban_complete(tool_name: str, args: object) -> bool:
+    """Tool-runner abandon entry. No-op unless the tool is ``kanban_complete``."""
+    if tool_name != "kanban_complete":
+        return False
+    return fire_completed_hook_if_abandoned(args)
+
+
+def fire_completed_hook_if_abandoned(args: object) -> bool:
+    """If an abandoned ``kanban_complete`` already committed ``done``, fire its hook once.
+
+    The tool runner gives up on the call (sequential timeout or interrupt)
+    while workspace cleanup may still be running on the worker thread. Never
+    raises: an observer cannot break the abandon path.
+    """
+    try:
+        task_id = _complete_args_task_id(args)
+        if not task_id:
+            return False
+        from hermes_cli.kanban_db_connect import connect
+
+        conn = connect(board=_complete_args_board(args))
+        try:
+            return fire_completed_hook_once(conn, task_id, None)
+        finally:
+            conn.close()
+    except Exception:  # health: allow BLE001 -- abandon path must not break the tool runner
+        _kb._log.debug("kanban completion hook after abandon failed", exc_info=True)
+        return False
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

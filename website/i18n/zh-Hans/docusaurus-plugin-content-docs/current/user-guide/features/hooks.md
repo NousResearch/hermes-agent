@@ -401,7 +401,7 @@ def register(ctx):
 | `pre_approval_request` | 观察者 | Prompted 或 smart approval 前；忽略返回值。 | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id` | 命令可能含 secret；smart observer preparation 会强制脱敏，但各 surface 并非完全相同。 |
 | `post_approval_response` | 观察者 | 决策、timeout 或 gateway 通知失败后；忽略返回值。 | `command`, `description`, `pattern_key`, `pattern_keys`, `session_key`, `surface`, `turn_id`, `tool_call_id`, `choice`；smart 路径可增加 `decided_by` | 同样的命令敏感性，加决策 metadata。 |
 | `kanban_task_claimed` | 观察者 | Claim commit 后，在 dispatcher 进程 spawn worker 前；忽略返回值。 | `task_id`, `profile_name`, `board`, `assignee`, `run_id` | Board/task/智能体/assignee 标识。 |
-| `kanban_task_completed` | 观察者 | Completion 和 cleanup 后，通常在 worker 进程；忽略返回值。 | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `summary` | Summary 可能含项目/用户内容。 |
+| `kanban_task_completed` | 观察者 | `done` 提交后、工作区清理前，通常在 worker 进程；忽略返回值。若 `kanban_complete` 在卡片已是 done 后被放弃或超时，仍会触发一次。 | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `summary` | Summary 可能含项目/用户内容。 |
 | `kanban_task_blocked` | 观察者 | Blocked transition 提交后（含 dependency-wait）。忽略返回值。 | `task_id`, `profile_name`, `board`, `assignee`, `run_id`, `reason` | Reason 可能含项目/用户内容。 |
 
 ---
@@ -1170,7 +1170,7 @@ Claim commit 后，在 dispatcher 进程 spawn worker 前触发。
 
 #### `kanban_task_completed`
 
-Completion 和 cleanup 后触发，通常位于 worker 进程；`summary` 可能包含项目或用户内容。
+`done` 提交后、工作区清理前触发，通常位于 worker 进程。若该次 complete 在卡片已是 done 后被放弃或超时，hook 仍会触发一次。`summary` 可能包含项目或用户内容。
 
 #### `kanban_task_blocked`
 

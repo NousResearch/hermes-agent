@@ -102,7 +102,8 @@ def _comment(args: argparse.Namespace) -> int:
 
 
 def _approval(args: argparse.Namespace) -> int:
-    require_approval(_github(), os.environ["GITHUB_REPOSITORY"], args.run_id)
+    approvers = require_approval(_github(), os.environ["GITHUB_REPOSITORY"], args.run_id)
+    _write_outputs(args.github_output, {"approvers": ", ".join(approvers)})
     return 0
 
 

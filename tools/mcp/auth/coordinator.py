@@ -1169,7 +1169,8 @@ class MCPOAuthManager:
         cfg, storage = prepare_oauth_config(server_name, entry.server_url, entry.oauth_config)
         if get_dashboard_oauth_flow() is None and not _is_interactive() and not storage.has_cached_tokens():
             raise OAuthNonInteractiveError(
-                f"MCP OAuth for '{server_name}': non-interactive environment and no cached tokens found. "
+                f"MCP OAuth for '{server_name}': non-interactive environment and no cached tokens found "
+                f"(looked for {storage._tokens_path()}). "
                 f"Run `hermes mcp login {server_name}` interactively first to complete initial authorization."
             )
         return _HERMES_PROVIDER_CLS(

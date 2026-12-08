@@ -255,29 +255,30 @@ export function matchTurnFile(
     return undefined
   }
 
-  const targetKey = comparisonPath(target)
+  const keysFor = (value: string): string[] =>
+    repoRoot ? [comparisonPath(value), comparisonPath(relativeToRepoRoot(value, repoRoot))] : [comparisonPath(value)]
 
-  for (const file of files) {
-    const fileNorm = normalizeSlashes(file.path)
+  const exactBy = (normalize: (value: string) => string): ReviewTurnFile | undefined => {
+    const targetKeys = new Set(keysFor(normalize(target)))
 
-    if (comparisonPath(fileNorm) === targetKey) {
-      return file
-    }
-
-    if (repoRoot) {
-      const rel = relativeToRepoRoot(file.path, repoRoot)
-
-      if (comparisonPath(rel) === targetKey) {
-        return file
-      }
-    }
-
-    if (fileNorm.endsWith(`/${target}`) || target.endsWith(`/${fileNorm}`)) {
-      return file
-    }
+    return files.find(file => keysFor(normalize(normalizeSlashes(file.path))).some(key => targetKeys.has(key)))
   }
 
-  return undefined
+  // Exact matches across every entry first: a nested capture listed earlier
+  // (`/repo/src/app.ts`) must not answer the root row (`app.ts`) by suffix. The
+  // tool's own spelling wins over the dot-normalized one, since two captured
+  // spellings are two rows with their own diffs.
+  const exact = exactBy(value => value) ?? exactBy(withoutDotSegments)
+
+  if (exact) {
+    return exact
+  }
+
+  return files.find(file => {
+    const fileNorm = normalizeSlashes(file.path)
+
+    return fileNorm.endsWith(`/${target}`) || target.endsWith(`/${fileNorm}`)
+  })
 }
 
 /** Filter captured turn files to those belonging to `repoRoot` (if known). */

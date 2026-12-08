@@ -1688,5 +1688,114 @@ describe('non-repo detection, repo resolution, smart scope fallback, and turn di
       expect($reviewFallbackMode.get()).toBe(true)
       expect($reviewDiff.get()).toBe(captured)
     })
+
+    it('answers the root row with its own capture when a nested same-named capture comes first', async () => {
+      stubReview()
+      setGitRoot(async () => '/repo')
+
+      await openReviewForPath('/repo/app.ts', null, 'main', {
+        turnFiles: [turnFile('/repo/src/app.ts', 'nested body'), turnFile('/repo/app.ts', 'root body')]
+      })
+
+      expect([$reviewSelectedPath.get(), $reviewDiff.get()]).toEqual(['app.ts', 'root body'])
+    })
+
+    it('loads the live diff for a row picked while a refresh leaves the captured fallback', async () => {
+      const review = stubReview({ diff: vi.fn(async () => 'live body') })
+      setGitRoot(async () => '/repo')
+
+      await openReviewForPath('/repo/a.ts', null, 'main', {
+        turnFiles: [turnFile('/repo/a.ts', 'capture a'), turnFile('/repo/b.ts', 'capture b')]
+      })
+
+      const gate = deferred<{ base: null; files: HermesReviewFile[] }>()
+      review.list.mockImplementationOnce(() => gate.promise)
+
+      const pending = refreshReview()
+      await selectReviewFile($reviewFiles.get()[1])
+      gate.resolve({ base: null, files: [file('b.ts')] })
+      await pending
+
+      expect([$reviewSelectedPath.get(), $reviewDiff.get()]).toEqual(['b.ts', 'live body'])
+    })
+
+    it('keeps the persisted scope preference when the module reloads during an automatic pick', async () => {
+      stubReview({
+        list: vi.fn(async (_cwd: string, scope: string) => ({
+          base: null,
+          files: scope === 'branch' ? [file('a.ts')] : []
+        }))
+      })
+      setGitRoot(async () => '/repo')
+
+      selectReviewScope('uncommitted')
+      await openReviewForPath('/repo/a.ts', null, 'main', { turnFiles: [turnFile('/repo/a.ts', 'capture')] })
+
+      expect($reviewScope.get()).toBe('branch')
+
+      vi.resetModules()
+      const fresh = await import('./review')
+
+      expect(fresh.$reviewScope.get()).toBe('uncommitted')
+      fresh.closeReview()
+      expect(fresh.$reviewScope.get()).toBe('uncommitted')
+    })
+
+    it('keeps a tile card open that is still discovering when the primary chat switches', async () => {
+      stubReview()
+      const gate = deferred<null | string>()
+      setGitRoot(() => gate.promise)
+
+      const pending = openReviewForPath('/other/a.ts', '/other', 'tile:1', {
+        turnFiles: [turnFile('/other/a.ts', 'tile body')]
+      })
+
+      $selectedStoredSessionId.set('different-main-chat')
+      gate.resolve(null)
+      await pending
+
+      expect([$reviewScopeSource.get(), $reviewDiff.get()]).toEqual(['tile', 'tile body'])
+    })
+
+    it('cancels a primary card open begun over a tile when the primary chat switches', async () => {
+      stubReview()
+      openReview('/tile', 'tile:1')
+      await refreshReview()
+
+      const gate = deferred<null | string>()
+      setGitRoot(() => gate.promise)
+
+      const pending = openReviewForPath('/repo/a.ts', null, 'main', {
+        turnFiles: [turnFile('/repo/a.ts', 'old chat body')]
+      })
+
+      $selectedStoredSessionId.set('different-main-chat')
+      gate.resolve('/repo')
+      await pending
+
+      expect($reviewDiff.get()).not.toBe('old chat body')
+      expect($reviewScopeSource.get()).toBe('tile')
+      expect($reviewScopeCwd.get()).toBe('/tile')
+      expect($reviewScopeTarget.get()).toBe('tile:1')
+    })
+
+    it('lets revealing the chat folder supersede a pending card discovery', async () => {
+      stubReview()
+      openReview()
+      await refreshReview()
+
+      const gate = deferred<null | string>()
+      setGitRoot(() => gate.promise)
+
+      const pending = openReviewForPath('/other/a.ts', null, 'main', {
+        turnFiles: [turnFile('/other/a.ts', 'other body')]
+      })
+
+      revealReview(null, 'main')
+      gate.resolve('/other')
+      await pending
+
+      expect($reviewScopeCwd.get()).toBeNull()
+    })
   })
 })

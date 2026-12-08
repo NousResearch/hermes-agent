@@ -90,10 +90,27 @@ export function toggleReviewTreeMode(): void {
 // Diff scope for the review pane. 'uncommitted' (staged+unstaged+untracked) is
 // the review-before-commit default; 'branch' shows committed work vs the trunk
 // merge-base; 'lastTurn' shows everything (committed + uncommitted) since the
-// most recent turn began. Persisted like the tree-mode toggle.
-export const $reviewScope = persistentAtom<HermesReviewScope>(SCOPE_KEY, 'uncommitted', {
+// most recent turn began. The user's choice is persisted like the tree-mode
+// toggle; a card open's automatic pick ($reviewAutoScope) is not, so reviewing
+// one committed turn never leaves later opens or a relaunch on Last turn/Branch.
+const $reviewScopePref = persistentAtom<HermesReviewScope>(SCOPE_KEY, 'uncommitted', {
   decode: raw => (raw === 'branch' || raw === 'lastTurn' ? raw : 'uncommitted'),
   encode: value => value
+})
+
+const $reviewAutoScope = atom<HermesReviewScope | null>(null)
+
+const $reviewEffectiveScope = computed([$reviewScopePref, $reviewAutoScope], (pref, auto) => auto ?? pref)
+
+/** The scope the pane reads: the automatic pick while one is active, else the
+ *  user's preference. `set` is the user's choice: it persists and ends the pick.
+ *  A prototype view rather than a patched store, because the computed store
+ *  updates itself through its own `set`. */
+export const $reviewScope = Object.assign(Object.create($reviewEffectiveScope) as typeof $reviewEffectiveScope, {
+  set(scope: HermesReviewScope): void {
+    $reviewAutoScope.set(null)
+    $reviewScopePref.set(scope)
+  }
 })
 
 // HEAD sha per repo cwd, captured when the most recent turn started in that
@@ -197,10 +214,6 @@ let shipInfoSeq = 0
 let shipInfoLastCheckedAt = 0
 let suppressScopeMove = false
 let suppressOpenRefresh = false
-// The scope the user chose before the automatic fallback replaced it. $reviewScope
-// is persisted, so closeReview puts the choice back: reviewing one committed turn
-// must not leave every later ⌘G on Last turn or Branch.
-let scopeBeforeAuto: HermesReviewScope | null = null
 
 function setReviewOpenSilently(open: boolean): void {
   suppressOpenRefresh = true
@@ -275,8 +288,11 @@ function turnFilesForActiveRepo(repo: null | string): ReviewTurnFile[] {
 
 // Leave the read-only fallback. A captured diff on screen is not the live diff
 // of the same path, so drop it (keeping the path) and let the live read fetch it.
-function leaveFallbackMode(): void {
-  if ($reviewFallbackMode.get() || $reviewDiffFromTurn.get()) {
+// Returns true when it dropped a captured diff.
+function leaveFallbackMode(): boolean {
+  const dropped = $reviewFallbackMode.get() || $reviewDiffFromTurn.get()
+
+  if (dropped) {
     reviewSelectionSeq += 1
     $reviewDiff.set(null)
     $reviewDiffFromTurn.set(false)
@@ -284,6 +300,8 @@ function leaveFallbackMode(): void {
   }
 
   $reviewFallbackMode.set(false)
+
+  return dropped
 }
 
 function selectTurnDiffEntry(
@@ -410,10 +428,12 @@ function applyRefreshedFiles(
   }
 
   const ownsSelection = selectionSeq === reviewSelectionSeq
+  // A captured diff dropped here (even one the user picked mid-read) must be
+  // replaced by the live diff, not left as "No diff".
+  const dropped = leaveFallbackMode()
 
-  leaveFallbackMode()
   $reviewFiles.set(files)
-  reconcileSelection(files, ownsSelection ? reviewSelectionSeq : selectionSeq)
+  reconcileSelection(files, ownsSelection || dropped ? reviewSelectionSeq : selectionSeq)
 }
 
 export async function refreshReview(): Promise<boolean> {
@@ -519,7 +539,6 @@ function scheduleReviewRefresh(): void {
 export function selectReviewScope(scope: HermesReviewScope): void {
   // A newer choice: a card open still probing must not overwrite it.
   reviewOpenSeq += 1
-  scopeBeforeAuto = null
   $reviewFallbackMode.set(false)
   $reviewDiffFromTurn.set(false)
   $reviewScope.set(scope)
@@ -686,11 +705,8 @@ export function closeReview(): void {
   $reviewScopeCwd.set(null)
   $reviewScopeTarget.set('main')
 
-  if (scopeBeforeAuto) {
-    $reviewScope.set(scopeBeforeAuto)
-    scopeBeforeAuto = null
-  }
-
+  // The automatic pick belonged to that open; the user's scope comes back.
+  $reviewAutoScope.set(null)
   resetTurnContext()
   clearReviewSelection()
 }
@@ -733,10 +749,9 @@ function setAutoScope(scope: HermesReviewScope): void {
     return
   }
 
-  scopeBeforeAuto ??= current
   // A diff fetched under the previous scope is not this scope's diff.
   clearReviewSelection()
-  $reviewScope.set(scope)
+  $reviewAutoScope.set(scope === $reviewScopePref.get() ? null : scope)
 }
 
 interface ScopeCandidate {
@@ -976,11 +991,15 @@ interface TurnOpenParams {
 // switch must cancel it and re-read, since it carries the previous chat's turn
 // files; a superseded open or an ordinary refresh in flight is not such a read.
 let pendingTurnOpenSeq: null | number = null
+// Who started that card open. While it discovers, $reviewScopeSource still names
+// the previous pane owner, so a primary chat switch consults this instead.
+let pendingTurnOpenOwner: 'primary' | 'tile' = 'primary'
 
 async function openReviewFromTurn(params: TurnOpenParams): Promise<void> {
   const openSeq = (reviewOpenSeq += 1)
 
   pendingTurnOpenSeq = openSeq
+  pendingTurnOpenOwner = Boolean(params.scopeCwd?.trim()) || params.scopeTarget.trim() !== 'main' ? 'tile' : 'primary'
 
   try {
     await runTurnOpen(params, openSeq)
@@ -995,8 +1014,6 @@ async function runTurnOpen(params: TurnOpenParams, openSeq: number): Promise<voi
   const { options, scopeCwd, scopeTarget } = params
   const wasOpen = $reviewOpen.get()
   const target = scopeTarget.trim() || 'main'
-
-  $reviewScopeTarget.set(target)
 
   if (!wasOpen) {
     setReviewOpenSilently(true)
@@ -1019,6 +1036,9 @@ async function runTurnOpen(params: TurnOpenParams, openSeq: number): Promise<voi
     return
   }
 
+  // Take the composer target only once the open commits: a cancelled open must
+  // not leave the previous owner's pane on this target.
+  $reviewScopeTarget.set(target)
   $reviewTurnFiles.set(turnFiles)
   $reviewTurnRoots.set(rootByPath)
   $reviewDetectedRepos.set(repos)
@@ -1078,10 +1098,13 @@ export function revealReview(
   const target = scopeTarget.trim() || 'main'
   const trimmed = scopeCwd?.trim() || null
 
+  // A newer reveal, even of the context already shown, supersedes a card open
+  // still discovering its repo.
+  reviewOpenSeq += 1
+
   if (!wasOpen) {
     openReview(trimmed, target)
   } else if (($reviewScopeCwd.get() ?? null) !== trimmed || $reviewScopeTarget.get() !== target) {
-    reviewOpenSeq += 1
     $reviewScopeSource.set(trimmed ? 'tile' : 'session')
     leaveFallbackMode()
     $reviewScopeCwd.set(trimmed)
@@ -1506,9 +1529,23 @@ function onReviewRepoMoved(): void {
 
 function handlePrimarySessionChanged(): void {
   const source = $reviewScopeSource.get()
+  const pendingOwner = pendingTurnOpenSeq === reviewOpenSeq ? pendingTurnOpenOwner : null
 
-  // Tile-pinned review belongs to the tile, not the primary session.
+  // A tile's card open still discovering belongs to the tile, whatever the pane
+  // showed before it.
+  if (pendingOwner === 'tile') {
+    return
+  }
+
+  // Tile-pinned review belongs to the tile, not the primary session. A primary
+  // card open begun over it still carries the previous chat's turn files, so
+  // cancel that open and leave the tile's review as it is.
   if (source === 'tile') {
+    if (pendingOwner === 'primary') {
+      reviewOpenSeq += 1
+      $reviewLoading.set(false)
+    }
+
     return
   }
 

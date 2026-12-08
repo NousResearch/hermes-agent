@@ -18,6 +18,7 @@ import {
   useState
 } from 'react'
 
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import { useSessionView } from '@/app/chat/session-view'
 import { AnsiText } from '@/components/assistant-ui/ansi-text'
 import { MarkdownImage } from '@/components/assistant-ui/markdown-text'
@@ -474,6 +475,7 @@ function ToolEntry({ part }: ToolEntryProps) {
   const copy = t.assistant.tool
   const statusCopy = t.statusStack
   const messageId = useAuiState(s => s.message.id)
+  const messageIdAliases = useContext(MessageIdAliasContext)
   const messageRunning = useAuiState(selectMessageRunning)
   const embedded = useContext(ToolEmbedContext)
   const runDisclosureId = useContext(ToolRunDisclosureContext)
@@ -608,10 +610,21 @@ function ToolEntry({ part }: ToolEntryProps) {
 
     // A route switch can paint the previous assistant row while these atoms
     // already describe the next chat. Only that chat's own messages may feed it.
-    if (sessionId && $sessionMessages.get().some(message => message.id === messageId)) {
+    const storeId = messageIdAliases.realId(messageId)
+
+    if (sessionId && $sessionMessages.get().some(message => message.id === storeId)) {
       recordPreviewArtifact(sessionId, previewTarget, $sessionCwd.get() || '', $sessionStoredId.get() ?? sessionId)
     }
-  }, [$sessionCwd, $sessionRuntimeId, $sessionStoredId, $sessionMessages, messageId, previewTarget, view.status])
+  }, [
+    $sessionCwd,
+    $sessionRuntimeId,
+    $sessionStoredId,
+    $sessionMessages,
+    messageId,
+    messageIdAliases,
+    previewTarget,
+    view.status
+  ])
 
   const detailSections = useMemo(() => {
     if (!view.detail) {

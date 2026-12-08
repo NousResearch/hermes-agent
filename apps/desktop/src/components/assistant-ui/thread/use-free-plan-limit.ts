@@ -3,6 +3,7 @@ import { useStore } from '@nanostores/react'
 import { atom } from 'nanostores'
 import { createContext, useContext, useLayoutEffect, useState } from 'react'
 
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import type { SessionView } from '@/app/chat/session-view'
 import type { SubscriptionStateResponse } from '@/app/settings/billing/types'
 import type { ChatMessage } from '@/lib/chat-messages'
@@ -165,7 +166,9 @@ function useActiveOwner(turn: BoundTurn | null) {
 
 export function useFreePlanLimitCard(surface: ErrorSurface) {
   const turn = useContext(Turn)
-  const messageId = useAuiState(state => state.message.id)
+  // The bound turn names a store id; assistant-ui hands out presented ids.
+  const messageIdAliases = useContext(MessageIdAliasContext)
+  const messageId = messageIdAliases.realId(useAuiState(state => state.message.id))
   const bound = turn?.messageId === messageId ? turn : null
   const flow = bound?.flow
   const phase = useStore(flow?.phase ?? (bound ? blocked : inactive))

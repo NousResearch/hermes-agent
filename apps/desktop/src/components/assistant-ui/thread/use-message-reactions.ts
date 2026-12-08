@@ -1,8 +1,9 @@
 import { useAuiState, useMessageRuntime } from '@assistant-ui/react'
 import { registryBackendScopeKey } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type MouseEvent, useCallback } from 'react'
+import { type MouseEvent, use, useCallback } from 'react'
 
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import { useSessionView } from '@/app/chat/session-view'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -50,6 +51,7 @@ export function isTapbackDoubleClick(event: { detail: number; target: EventTarge
 /** Paint the tapback locally, then persist behind it. */
 function commitReaction(
   messageId: string,
+  storeId: string,
   role: ChatMessage['role'],
   rowId: number | undefined,
   reactions: MessageReaction[],
@@ -59,7 +61,7 @@ function commitReaction(
   // Flip the UI immediately — a tapback is direct manipulation and must never
   // wait on a round-trip. Persistence follows in the background.
   setLocalReaction(messageId, emoji)
-  void toggleMessageReaction({ id: messageId, role, rowId, reactions } as ChatMessage, emoji, 'user', sessionId)
+  void toggleMessageReaction({ id: storeId, role, rowId, reactions } as ChatMessage, emoji, 'user', sessionId)
 }
 
 /**
@@ -92,6 +94,7 @@ export function useMessageReactions(
   })
 
   const enabled = useStore($reactionsEnabled)
+  const messageIdAliases = use(MessageIdAliasContext)
   const localAll = useStore($localReactions)
   const agentAll = useStore($agentReactions)
   const sessionView = useSessionView()
@@ -116,8 +119,9 @@ export function useMessageReactions(
   return {
     enabled,
     react: useCallback(
-      (emoji: null | string) => commitReaction(messageId, role, rowId, reactions, emoji, sessionId),
-      [messageId, reactions, role, rowId, sessionId]
+      (emoji: null | string) =>
+        commitReaction(messageId, messageIdAliases.realId(messageId), role, rowId, reactions, emoji, sessionId),
+      [messageId, messageIdAliases, reactions, role, rowId, sessionId]
     ),
     reactions: mergeReactions(reactions, localAll[messageId], agentLive)
   }
@@ -137,6 +141,7 @@ export function useTapbackDoubleClick(
   role: ChatMessage['role']
 ): ((event: MouseEvent<HTMLElement>) => void) | undefined {
   const enabled = useStore($reactionsEnabled)
+  const messageIdAliases = use(MessageIdAliasContext)
   const messageRuntime = useMessageRuntime()
   const sessionView = useSessionView()
   const runtimeSessionId = useStore(sessionView.$runtimeId)
@@ -168,6 +173,7 @@ export function useTapbackDoubleClick(
 
       commitReaction(
         messageId,
+        messageIdAliases.realId(messageId),
         role,
         custom.rowId,
         reactions,
@@ -175,7 +181,7 @@ export function useTapbackDoubleClick(
         sessionId
       )
     },
-    [messageId, messageRuntime, role, sessionId]
+    [messageId, messageIdAliases, messageRuntime, role, sessionId]
   )
 
   return enabled ? onDoubleClick : undefined

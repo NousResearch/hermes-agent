@@ -1,5 +1,6 @@
-import { type RefObject, useEffect, useRef } from 'react'
+import { type RefObject, use, useEffect, useRef } from 'react'
 
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import { useSessionView } from '@/app/chat/session-view'
 
 import { EARLIER_TIMELINE_ID, TIMELINE_REVEAL_EVENT, type TimelineRevealRequest } from './timeline-data'
@@ -21,6 +22,7 @@ interface TimelineRevealOptions {
 export function useTimelineReveal(options: TimelineRevealOptions) {
   const view = useSessionView()
   const history = useTranscriptWindow()
+  const messageIdAliases = use(MessageIdAliasContext)
   const latest = useRef({ ...options, history })
   latest.current = { ...options, history }
 
@@ -61,7 +63,8 @@ export function useTimelineReveal(options: TimelineRevealOptions) {
                 message => message.rowId === rowId
               )
 
-        id = loaded?.id ?? id
+        // The DOM and the groups carry presented ids, the store its real ones.
+        id = loaded ? messageIdAliases.presentedId(loaded.id) : id
 
         if (find(id)) {
           return id
@@ -165,5 +168,5 @@ export function useTimelineReveal(options: TimelineRevealOptions) {
       current?.abort()
       viewport.removeEventListener(TIMELINE_REVEAL_EVENT, onReveal)
     }
-  }, [options.viewport, options.sessionKey, view])
+  }, [messageIdAliases, options.viewport, options.sessionKey, view])
 }

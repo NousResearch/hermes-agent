@@ -20,6 +20,7 @@ import {
   requestModelMenuToggle
 } from '@/app/chat/composer/focus'
 import { useComposerScope } from '@/app/chat/composer/scope'
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import { useSessionView } from '@/app/chat/session-view'
 import { SETTINGS_ROUTE } from '@/app/routes'
 import { useBillingApi } from '@/app/settings/billing/api'
@@ -1330,6 +1331,7 @@ function useReadAloudAction({
   const sessionId = useStore(view.$runtimeId)
   // A Bot chat's session owns its own (connection, profile) → its own TTS voice.
   const { connectionId, profile } = useComposerScope()
+  const messageIdAliases = useContext(MessageIdAliasContext)
 
   const readAloudStatus =
     voicePlayback.source === 'read-aloud' && voicePlayback.messageId === messageId ? voicePlayback.status : 'idle'
@@ -1350,12 +1352,22 @@ function useReadAloudAction({
 
       try {
         await playSpeechText(text, { connectionId, messageId, profile, source: 'read-aloud' })
-        markAssistantIdSpoken(sessionId, view.$messages.get(), messageId)
+        markAssistantIdSpoken(sessionId, view.$messages.get(), messageIdAliases.realId(messageId))
       } catch (error) {
         notifyError(error, copy.readAloudFailed)
       }
     },
-    [connectionId, copy.readAloudFailed, getFullText, getText, messageId, profile, sessionId, view.$messages]
+    [
+      connectionId,
+      copy.readAloudFailed,
+      getFullText,
+      getText,
+      messageId,
+      messageIdAliases,
+      profile,
+      sessionId,
+      view.$messages
+    ]
   )
 
   const onActivate = useCallback(

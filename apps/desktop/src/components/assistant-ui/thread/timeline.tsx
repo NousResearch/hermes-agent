@@ -1,7 +1,8 @@
 import { useAui, useAuiState } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type FC, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { type FC, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import { useSessionView } from '@/app/chat/session-view'
 import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { useI18n } from '@/i18n'
@@ -67,6 +68,8 @@ const ActiveThreadTimeline: FC = () => {
       .join('\n')
   )
 
+  // Store ids, shown as the ids the rendered messages carry (MessageIdAliases).
+  const messageIdAliases = useContext(MessageIdAliasContext)
   const previous = useRef<TimelineEntry[]>([])
 
   const entries = useMemo(() => {
@@ -75,7 +78,12 @@ const ActiveThreadTimeline: FC = () => {
     const rows: TimelineSourceMessage[] = all.length
       ? all
           .filter(m => m.role === 'user')
-          .map(m => ({ id: m.id, rowId: m.rowId, role: m.role, text: messageContentText(m.parts) }))
+          .map(m => ({
+            id: messageIdAliases.presentedId(m.id),
+            rowId: m.rowId,
+            role: m.role,
+            text: messageContentText(m.parts)
+          }))
       : auiRef.current
           .thread()
           .getState()
@@ -101,7 +109,7 @@ const ActiveThreadTimeline: FC = () => {
     const selected = history.isHistorical
       ? deriveTimelineEntries(
           (history.currentMessages ?? []).map(message => ({
-            id: message.id,
+            id: messageIdAliases.presentedId(message.id),
             rowId: message.rowId,
             role: message.role,
             text: messageContentText(message.parts)
@@ -130,6 +138,7 @@ const ActiveThreadTimeline: FC = () => {
     history.olderAvailable,
     history.currentMessages,
     history.isHistorical,
+    messageIdAliases,
     t.assistant.thread.showEarlier
   ])
 

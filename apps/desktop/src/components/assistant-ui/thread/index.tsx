@@ -1,8 +1,9 @@
 import './redesign.css'
 
 import { useStore } from '@nanostores/react'
-import { createContext, memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
+import { createContext, memo, use, useCallback, useContext, useMemo, useRef, useState } from 'react'
 
+import { MessageIdAliasContext } from '@/app/chat/message-id-aliases'
 import { ChatEmptySlot } from '@/components/assistant-ui/chat-empty-slot'
 import { AssistantMessage } from '@/components/assistant-ui/thread/assistant-message'
 import { ThreadMessageList } from '@/components/assistant-ui/thread/list'
@@ -93,6 +94,10 @@ export const Thread = memo(function Thread({
     onRetryFailedTurn = undefined
   }
 
+  // Message ids from assistant-ui are presented ids; the callbacks below act on
+  // the session store, which knows the real ones (MessageIdAliases).
+  const messageIdAliases = use(MessageIdAliasContext)
+
   const [restoreConfirmTarget, setRestoreConfirmTarget] = useState<
     (RestoreMessageTarget & { messageId: string }) | null
   >(null)
@@ -107,10 +112,12 @@ export const Thread = memo(function Thread({
     const { messageId, text, userOrdinal } = restoreConfirmTarget
 
     closeRestoreConfirm()
-    void Promise.resolve(onRestoreToMessage(messageId, { text, userOrdinal })).catch((error: unknown) => {
-      notifyError(error, 'Restore failed')
-    })
-  }, [closeRestoreConfirm, onRestoreToMessage, restoreConfirmTarget])
+    void Promise.resolve(onRestoreToMessage(messageIdAliases.realId(messageId), { text, userOrdinal })).catch(
+      (error: unknown) => {
+        notifyError(error, 'Restore failed')
+      }
+    )
+  }, [closeRestoreConfirm, messageIdAliases, onRestoreToMessage, restoreConfirmTarget])
 
   const requestRestoreConfirm = useCallback((messageId: string, target: RestoreMessageTarget) => {
     setRestoreConfirmTarget({ messageId, ...target })
@@ -133,8 +140,9 @@ export const Thread = memo(function Thread({
   // transcript — thousands of renders of a thread that was about to be
   // replaced, all of it before the resume RPC had even been sent. They
   // reach the edit composer through ThreadEditContext instead (see above).
-  const callbacksRef = useRef({ onBranchInNewChat, onCancel, onDismissError, onRestoreToMessage, onRetryFailedTurn })
-  callbacksRef.current = { onBranchInNewChat, onCancel, onDismissError, onRestoreToMessage, onRetryFailedTurn }
+  const callbacksRef = useRef({ messageIdAliases, onBranchInNewChat, onCancel, onDismissError, onRetryFailedTurn })
+  callbacksRef.current = { messageIdAliases, onBranchInNewChat, onCancel, onDismissError, onRetryFailedTurn }
+  const realId = (id: string) => callbacksRef.current.messageIdAliases.realId(id)
 
   // Only changes identity when one of the three values does, so Thread
   // re-renders for unrelated reasons never re-render the composer.
@@ -151,15 +159,19 @@ export const Thread = memo(function Thread({
       AssistantMessage: () => (
         <AssistantMessage
           onBranchInNewChat={
-            hasBranchInNewChat ? messageId => callbacksRef.current.onBranchInNewChat?.(messageId) : undefined
+            hasBranchInNewChat ? messageId => callbacksRef.current.onBranchInNewChat?.(realId(messageId)) : undefined
           }
-          onDismissError={hasDismissError ? messageId => callbacksRef.current.onDismissError?.(messageId) : undefined}
+          onDismissError={
+            hasDismissError ? messageId => callbacksRef.current.onDismissError?.(realId(messageId)) : undefined
+          }
         />
       ),
       SystemMessage: () => (
         <SystemMessage
           onRetryFailedTurn={
-            hasRetryFailedTurn ? parentId => callbacksRef.current.onRetryFailedTurn?.(parentId) : undefined
+            hasRetryFailedTurn
+              ? parentId => callbacksRef.current.onRetryFailedTurn?.(parentId === null ? null : realId(parentId))
+              : undefined
           }
         />
       ),

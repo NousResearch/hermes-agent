@@ -71,6 +71,7 @@ import { useComposerScopeMigration } from './hooks/use-composer-scope-migration'
 import { useConversationFileDrop } from './hooks/use-conversation-file-drop'
 import { shouldShowIntro } from './intro-visibility'
 import { useChatLanding, useClassicIntro, useComposerLanding } from './landing'
+import { MessageIdAliasContext, MessageIdAliases } from './message-id-aliases'
 import { ResumeExhaustedOverlay } from './resume-exhausted-overlay'
 import { isRouteSessionMismatch } from './route-session-state'
 import { useRuntimeMessageRepository } from './runtime-repository'
@@ -299,7 +300,21 @@ export function ChatRuntimeBoundary({
     runtimeId,
     storedSessionId: storedId
   })
-  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages)
+  const [messageIdAliases] = useState(() => new MessageIdAliases())
+  const aliasSessionRef = useRef(storedId)
+
+  // A session switch forgets the aliases before the next build: another
+  // session's durable rows must never inherit this one's presented ids. A
+  // draft gaining its stored id is the same transcript and keeps them.
+  if (storedId && storedId !== aliasSessionRef.current) {
+    if (aliasSessionRef.current) {
+      messageIdAliases.reset()
+    }
+
+    aliasSessionRef.current = storedId
+  }
+
+  const runtimeMessageRepository = useRuntimeMessageRepository(paintedMessages, messageIdAliases)
   // Subscribed (not read imperatively) so the "Show earlier" affordance
   // appears/retires as tail hydrations and backfill pages record their state.
   const transcriptTailStates = useStore($transcriptTailBySessionId)
@@ -404,11 +419,38 @@ export function ChatRuntimeBoundary({
     ]
   )
 
+  // assistant-ui hands back presented ids; the session store and the backend
+  // know the real ones (MessageIdAliases).
+  const realId = useCallback(
+    (id: string | null) => (id === null ? null : messageIdAliases.realId(id)),
+    [messageIdAliases]
+  )
+
+  const setThreadMessages = useCallback(
+    (next: readonly ThreadMessage[]) =>
+      onThreadMessagesChange(
+        next.map(message => {
+          const id = messageIdAliases.realId(message.id)
+
+          return id === message.id ? message : ({ ...message, id } as ThreadMessage)
+        })
+      ),
+    [messageIdAliases, onThreadMessagesChange]
+  )
+
+  const editMessage = useCallback(
+    (message: AppendMessage) =>
+      onEdit({ ...message, parentId: realId(message.parentId), sourceId: realId(message.sourceId) }),
+    [onEdit, realId]
+  )
+
+  const reloadMessage = useCallback((parentId: string | null) => onReload(realId(parentId)), [onReload, realId])
+
   const runtime = useIncrementalExternalStoreRuntime<ThreadMessage>({
     messageRepository: runtimeMessageRepository,
     isRunning: !isHistorical && busy,
     isDisabled: isHistorical,
-    setMessages: isHistorical ? undefined : onThreadMessagesChange,
+    setMessages: isHistorical ? undefined : setThreadMessages,
     onNew: async () => {
       // Submission is handled explicitly by ChatBar.
       // Keeping this no-op avoids duplicate prompt.submit calls.
@@ -422,16 +464,18 @@ export function ChatRuntimeBoundary({
     // already resolves its target against the live session store
     // (use-prompt-actions), never the display page, so the edit is correct;
     // sending one rewinds the live transcript and drops the page.
-    onEdit,
+    onEdit: editMessage,
     onCancel: isHistorical ? undefined : async () => onCancel(),
-    onReload: isHistorical ? undefined : onReload
+    onReload: isHistorical ? undefined : reloadMessage
   })
 
   return (
     <ComposerScopeProvider value={composerScope}>
       <TranscriptWindowProvider value={transcriptWindow}>
         <FreePlanLimitProvider value={freeLimit}>
-          <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+          <MessageIdAliasContext value={messageIdAliases}>
+            <AssistantRuntimeProvider runtime={runtime}>{children}</AssistantRuntimeProvider>
+          </MessageIdAliasContext>
         </FreePlanLimitProvider>
       </TranscriptWindowProvider>
     </ComposerScopeProvider>

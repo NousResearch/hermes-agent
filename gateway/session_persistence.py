@@ -120,7 +120,7 @@ class SessionPersistenceMixin:
         """Publish committed retirement; durable fences reject delayed saves."""
         with self._lock:
             targets = set(session_ids)
-            if not self._loaded:
+            if not self._loaded or not getattr(self, "_routing_db_loaded", False):
                 self._lazy("_retired_during_load", set).update(targets)
             self._drop_routes_locked(self._route_keys_for_sessions_locked(targets))
             for sid in targets:
@@ -424,7 +424,7 @@ class SessionPersistenceMixin:
             for key, data in loaded_held.items():
                 if data.get("session_id") not in retired_ids and key not in self._entries:
                     held.setdefault(key, data)
-            if retired_ids:
+            if retired_ids and db_load_succeeded:
                 retired_ids.clear()
             self._loaded = True
             self._routing_db_loaded = db_load_succeeded
@@ -470,13 +470,21 @@ class SessionPersistenceMixin:
         baseline = getattr(self, "_routing_fallback_baseline", None)
         if getattr(self, "_routing_db_loaded", False) or baseline is None:
             return False
+        retired_ids = getattr(self, "_retired_during_load", None) or set()
         current = self._routing_data_locked()
         held = self._lazy("_unparsed_routes", dict)
         for key, durable_entry, entry_json in parsed:
             if durable_entry is None:
+                if retired_ids:
+                    with contextlib.suppress(ValueError):
+                        raw = json.loads(entry_json)
+                        if isinstance(raw, dict) and raw.get("session_id") in retired_ids:
+                            continue
                 if key not in self._entries and (
                         key not in baseline or (key in held and held[key] == baseline[key])):
                     self._keep_unparsed_route(key, entry_json, held=held)
+                continue
+            if durable_entry.session_id in retired_ids:
                 continue
             if key not in baseline:
                 self._entries.setdefault(key, durable_entry)
@@ -485,6 +493,8 @@ class SessionPersistenceMixin:
             elif current[key] == baseline[key]:
                 self._entries[key] = durable_entry
                 held.pop(key, None)
+        if retired_ids:
+            retired_ids.clear()
         self._routing_db_loaded = True
         self._routing_fallback_baseline = None
         return True

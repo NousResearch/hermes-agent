@@ -111,3 +111,44 @@ def test_cold_load_does_not_resurrect_concurrently_retired_live_or_held_route(tm
 
     assert store.lookup_by_session_key(live_key) is None
     assert held_key not in (getattr(store, "_unparsed_routes", None) or {})
+
+
+def test_reconcile_recovered_routing_does_not_resurrect_retired_db_only_routes(tmp_path, monkeypatch):
+    """If ``retire_runtime_sessions`` runs while fallback reconciliation is reading recovered
+    ``state.db`` rows outside ``SessionStore._lock``, neither live nor held DB-only rows are
+    resurrected on publication."""
+    import json
+    from types import SimpleNamespace
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = False
+    store._routing_fallback_baseline = {}
+
+    in_db_read = threading.Event()
+    release_db_read = threading.Event()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
+    live_key = "agent:main:telegram:dm:42"
+    held_key = "agent:main:unregistered_plugin:dm:99"
+    now = datetime.now(UTC)
+    live_entry = SessionEntry(session_key=live_key, session_id="retired-rec-live", created_at=now, updated_at=now, origin=source)
+    held_json = json.dumps({"session_key": held_key, "session_id": "retired-rec-held", "origin": {"platform": "unregistered_plugin"}})
+
+    def slow_load_routing_entries(*, routing_scope=None):
+        in_db_read.set()
+        assert release_db_read.wait(5.0)
+        return {live_key: json.dumps(live_entry.to_dict()), held_key: held_json}
+
+    fake_persistence = SimpleNamespace(routing=SimpleNamespace(load_routing_entries=slow_load_routing_entries))
+    monkeypatch.setattr(SessionStore, "_routing_persistence", property(lambda _self: fake_persistence))
+    reconciler = threading.Thread(target=store.list_sessions, daemon=True)
+    reconciler.start()
+    try:
+        assert in_db_read.wait(5.0)
+        store.retire_runtime_sessions(["retired-rec-live", "retired-rec-held"])
+    finally:
+        release_db_read.set()
+        reconciler.join(5.0)
+
+    assert store.lookup_by_session_key(live_key) is None
+    assert held_key not in (getattr(store, "_unparsed_routes", None) or {})

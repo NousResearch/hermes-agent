@@ -122,6 +122,109 @@ def test_good_backup_is_written_only_for_the_active_home(homes, tmp_path):
     assert list((home / "backups" / "config").glob("config.yaml.good.*"))
 
 
+def test_a_repeated_read_is_the_callers_own_copy(homes):
+    """Callers edit what they get (model switches, env bridges): an edit at any depth of one read,
+    served from the unchanged file, reaches neither the next read nor one handed out before it."""
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, managed = homes
+    _write(home / "config.yaml", """
+        model:
+          default: user/model
+        gateway:
+          access:
+            - name: admins
+              users: ["1", "2"]
+        toolsets: [web, files]
+        """)
+    _write(managed / "config.yaml", MANAGED_YAML)
+    pristine = {
+        "model": {"default": "user/model", "base_url": "https://managed.example"},
+        "gateway": {"access": [{"name": "admins", "users": ["1", "2"]}]},
+        "toolsets": ["web", "files"],
+        "display": {"skin": "managed-skin"},
+    }
+    first = load_user_config_effective(home / "config.yaml")
+    assert first == pristine
+    first["gateway"]["access"][0]["users"].clear()
+    first["model"]["default"] = "first/model"
+    earlier = load_user_config_effective(home / "config.yaml")
+
+    edited = load_user_config_effective(home / "config.yaml")
+    edited["model"]["default"] = "edited/model"
+    edited["gateway"]["access"][0]["users"].append("3")
+    edited["gateway"]["access"].append({"name": "added"})
+    edited["toolsets"].clear()
+    edited["display"]["skin"] = "edited-skin"
+    edited["added"] = {"section": True}
+    del edited["model"]["base_url"]
+
+    assert earlier == pristine
+    assert load_user_config_effective(home / "config.yaml") == pristine
+
+
+def test_a_strict_read_between_repeated_reads_changes_nothing(homes):
+    """A ``fail_closed`` read re-checks a file that reached the cache through ``read_raw_config()``;
+    the reads after it are served as the ones before."""
+    from hermes_cli.config import read_raw_config
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, _ = homes
+    _write(home / "config.yaml", USER_YAML)
+    read_raw_config()
+    before = load_user_config_effective(home / "config.yaml")
+
+    assert load_user_config_effective(home / "config.yaml", fail_closed=True) == before
+    after = load_user_config_effective(home / "config.yaml")
+    after["model"]["default"] = "edited/model"
+    assert load_user_config_effective(home / "config.yaml") == before
+
+
+def test_a_repeated_read_copies_values_that_are_not_plain_containers(homes):
+    """YAML can yield more than dicts, lists and scalars (a ``!!set``, a date): a repeated read
+    still hands each caller its own, and the types survive."""
+    import datetime
+
+    from hermes_cli.config_effective import load_user_config_effective
+
+    home, _ = homes
+    _write(home / "config.yaml", """
+        myplugin:
+          tags: !!set {alpha, beta}
+          since: 2026-01-02
+        """)
+    pristine = {"myplugin": {"tags": {"alpha", "beta"}, "since": datetime.date(2026, 1, 2)}}
+    assert load_user_config_effective(home / "config.yaml") == pristine
+
+    edited = load_user_config_effective(home / "config.yaml")
+    edited["myplugin"]["tags"].add("gamma")
+
+    assert load_user_config_effective(home / "config.yaml") == pristine
+
+
+def test_a_repeated_read_keeps_one_object_reachable_twice_as_one_object(homes, monkeypatch):
+    """Today's pipeline rebuilds every dict and list, so no container is reachable twice; if a
+    later step shares one, each caller's copy still has it once (as ``copy.deepcopy`` gives),
+    and it is still the caller's own."""
+    from hermes_cli import config_effective
+
+    home, _ = homes
+    _write(home / "config.yaml", "model:\n  default: user/model\n")
+
+    def shared(raw):
+        users = ["1"]
+        return {"admins": {"users": users}, "owners": {"users": users}}
+
+    monkeypatch.setattr(config_effective, "_effective", shared)
+    config_effective.load_user_config_effective(home / "config.yaml")
+
+    edited = config_effective.load_user_config_effective(home / "config.yaml")
+    edited["admins"]["users"].append("2")
+
+    assert edited["owners"]["users"] == ["1", "2"]
+    assert config_effective.load_user_config_effective(home / "config.yaml") == shared({})
+
+
 def _reset_caches_keep_last_good():
     import hermes_cli.config as cfg
     from hermes_cli import config_effective

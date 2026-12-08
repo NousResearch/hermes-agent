@@ -112,6 +112,7 @@ Every `ctx.*` API below is available inside a plugin's `register(ctx)` function.
 | Dispatch tools from commands | `ctx.dispatch_tool(name, args)` — invokes a registered tool with parent-agent context auto-wired |
 | Add CLI commands | `ctx.register_cli_command(name, help, setup_fn, handler_fn)` — adds `hermes <plugin> <subcommand>` |
 | Inject messages | `ctx.inject_message(content, role="user", session_key=... \| origin=...)` - see [Injecting Messages](#injecting-messages) |
+| Inject a keyed message with a durable acknowledgement | `ctx.inject_message_durable(content, session_key=..., delivery_id=...)` - see [Durable keyed injection](#durable-keyed-injection-ctxinject_message_durable) |
 | Post and edit a status message | `handle = ctx.post_message(text)`, then `handle.edit(text)` — see [Posting a live message](#posting-a-live-message) |
 | Post a card with no model turn | `ctx.post_card({"text": ..., "directive": ...}, session_key=...)` — see [Posting a card](#posting-a-card) |
 | Ship data files | `Path(__file__).parent / "data" / "file.yaml"` |
@@ -1224,6 +1225,28 @@ Starting a session with `origin` (gateway mode only):
 Ink TUI (`hermes --tui`) and the desktop / dashboard chat are a third host. They do not set the classic CLI reference and they do not register on the messaging-gateway injector — those two hosts stay separate so a live gateway cannot clobber the TUI (or the reverse). Pass the session's durable `session_key` (the `ses_…` id), not the ephemeral UI session id. Hermes queues the text on that session's prompt queue: a busy session keeps the message for the next turn, an idle session starts one. A key that is not a live TUI session is left for the messaging gateway when one is running, and is never rerouted to a different chat.
 
 This enables plugins like remote control viewers, messaging bridges, or webhook receivers to feed messages into the conversation from external sources.
+
+### Durable keyed injection (`ctx.inject_message_durable`)
+
+`inject_message` answers `True` once a host accepted the request; the turn may still be refused afterwards. A plugin that redelivers its own events (a broker that retries until acknowledged) needs to know the message is committed and must not create a second turn on a retry. Call it from a worker thread, never from the gateway's event loop:
+
+```python
+ok = ctx.inject_message_durable(
+    "Decision recorded: option A",
+    session_key="agent:main:discord:dm:123456789",
+    delivery_id="evt-0193",  # the plugin's own id for this delivery
+)
+```
+
+**Signature:** `ctx.inject_message_durable(content: str, *, session_key: str, delivery_id: str) -> bool`
+
+- `True` means the gateway's session authority committed the message to that session's durable queue: this call created the entry, or an earlier call with the same `delivery_id` and the same `content` already had, including before a gateway restart. A retry never starts a second turn.
+- The same `delivery_id` with a different `content` or a different `session_key` returns `False` and queues nothing. `delivery_id` is 1–128 characters of letters, digits, `.`, `_`, `:` and `-`, starting with a letter or digit; it is scoped to the plugin and its profile, and is bound to the first `session_key` it was committed for.
+- The acknowledgement covers the queued message, not the turn it starts: a turn that ran and was interrupted (for example by a restart) is not re-run because of a retry, and its tool calls or replies are not made exactly-once by this API.
+- The session must be an existing gateway session of the plugin's own profile, and the same `allow_gateway_injection` permission and authorisation checks as `inject_message` apply.
+- `False` in every other case, with nothing queued anywhere: no live gateway, no session authority for the plugin's profile, a refused admission, the permission not granted, or no answer within 30 seconds. There is no fallback to the classic CLI, TUI or unkeyed path. After a timeout the message may still have been committed; retry with the same `delivery_id` and `content`.
+- Under `plugins.isolation: host` the method exists but raises, like `post_card`.
+- On an older Hermes without this method, check with `hasattr(ctx, "inject_message_durable")` and treat its absence as not committed.
 
 Gateway injection can send an agent response to an external messaging platform. It is disabled by default for every plugin. Grant it per plugin in `config.yaml`:
 

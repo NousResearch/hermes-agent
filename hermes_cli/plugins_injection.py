@@ -2,7 +2,10 @@
 gateway (existing ``session_key`` or a new session at ``origin``)."""
 from __future__ import annotations
 
+import concurrent.futures
+import inspect
 import logging
+import time
 from collections.abc import Mapping
 from typing import Any, Optional
 
@@ -68,3 +71,55 @@ def inject_plugin_message(
     except Exception:
         logger.warning("inject_message: gateway scheduling failed for plugin %s", ctx.plugin_id, exc_info=True)
         return False
+
+
+_DURABLE_TIMEOUT_S = 30.0
+_DURABLE_POLL_S = 0.25  # how often a waiting thread checks that the gateway loop is still there
+
+
+def inject_plugin_message_durable(ctx: Any, content: str, *, session_key: str, delivery_id: str) -> bool:
+    """``PluginContext.inject_message_durable``: only the live gateway's session authority answers.
+
+    ``True`` is the authority's committed admission of ``(plugin, delivery_id)`` for this session key and
+    body, created by this call or already there. Everything else is ``False`` and leaves nothing behind
+    in another host: no classic CLI queue, TUI host or unkeyed adapter path stands in, because none of
+    them can commit the keyed row. ``False`` after scheduling (timeout, the loop stopping) may still
+    have committed; retrying the same id and body answers from that row."""
+    if not ctx._gateway_injection_allowed():
+        logger.warning("inject_message_durable: gateway injection denied for plugin %s; set "
+                       "plugins.entries.%s.allow_gateway_injection: true to allow it", ctx.plugin_id, ctx.plugin_id)
+        return False
+    from hermes_cli.plugin_messages import _gateway_loop, _on_gateway_loop
+    runner, loop = _gateway_loop()
+    admit = getattr(runner, "_admit_durable_plugin_injection", None)
+    if admit is None or loop is None:
+        logger.warning("inject_message_durable: no live gateway with durable admission is available")
+        return False
+    if _on_gateway_loop():
+        logger.warning("inject_message_durable: called from the gateway event loop; call it from a worker thread")
+        return False
+    from hermes_cli.plugin_cards import _schedule
+    coro = admit(content=content, session_key=session_key, delivery_id=delivery_id,
+                 plugin_id=ctx.plugin_id, plugin_home=ctx._manager.home_path)
+    future = _schedule(runner, loop, coro)
+    if future is None:
+        return False
+    deadline = time.monotonic() + _DURABLE_TIMEOUT_S
+    while True:
+        try:
+            return future.result(max(0.0, min(_DURABLE_POLL_S, deadline - time.monotonic()))) is True
+        except concurrent.futures.TimeoutError:
+            if loop.is_closed():
+                future.cancel()
+                if inspect.getcoroutinestate(coro) == inspect.CORO_CREATED:
+                    coro.close()  # the loop dropped its callbacks without ever starting the task
+                return False
+            if time.monotonic() >= deadline:
+                logger.warning("inject_message_durable: no answer within %.0fs for plugin %s; retry the same "
+                               "delivery id", _DURABLE_TIMEOUT_S, ctx.plugin_id)
+                return False
+        except concurrent.futures.CancelledError:
+            return False
+        except Exception:  # the admission's own failure: not committed as far as this call can tell
+            logger.warning("inject_message_durable: admission failed for plugin %s", ctx.plugin_id, exc_info=True)
+            return False

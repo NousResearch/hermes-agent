@@ -439,6 +439,14 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
         from hermes_cli.plugins_injection import inject_plugin_message
         return inject_plugin_message(self, content, role, session_key=session_key, origin=origin)
 
+    def inject_message_durable(self, content: str, *, session_key: str, delivery_id: str) -> bool:
+        """Commit *content* as a plugin turn of the gateway session ``session_key`` under the plugin's
+        own ``delivery_id``; blocks a worker thread until the session authority answers. ``True`` only
+        when the durable admission committed (now, or by an earlier call with the same body). Contract:
+        plugins_injection.py, plugin docs."""
+        from hermes_cli.plugins_injection import inject_plugin_message_durable
+        return inject_plugin_message_durable(self, content, session_key=session_key, delivery_id=delivery_id)
+
     def session_cwd(self) -> str:
         """The calling session's recorded cwd, never the gateway's own (``plugin_session``)."""
         from hermes_cli.plugin_session import context_cwd

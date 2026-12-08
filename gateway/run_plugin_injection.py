@@ -13,6 +13,7 @@ import concurrent.futures
 import contextlib
 import contextvars
 import logging
+import re
 import weakref
 from pathlib import Path
 from typing import Any, Mapping, Optional
@@ -26,6 +27,8 @@ logger = logging.getLogger("gateway.run")
 
 # First element of the identity a plugin's FIFO admission carries (``_admit_plugin_injection``).
 _PLUGIN_PRODUCER = "plugin"
+# A plugin-chosen delivery id (``inject_message_durable``): one token, bounded, no separators of its own.
+_DELIVERY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
 def _plugin_admission(row) -> bool:
@@ -516,3 +519,118 @@ class GatewayPluginInjectionMixin:
         logger.info("Plugin message injection admitted: plugin=%s session=%s session_id=%s",
                     plugin_id, session_key, session_id)
         return True
+
+    async def _admit_durable_plugin_injection(
+        self, *, content: str, session_key: str, delivery_id: str, plugin_id: str, plugin_home: Optional[Path],
+    ) -> bool:
+        """``PluginContext.inject_message_durable`` on the gateway loop: commit the plugin turn into the
+        session's durable FIFO under ``(plugin, delivery_id)`` through the plugin profile's own session
+        authority, after the profile and authorization checks ``inject_message`` runs. ``True`` is the
+        committed row, created now or by an earlier call with the same target and body. There is no
+        adapter lane to fall back to: no authority, a refusal, or the id already committed for another
+        session key or another body is ``False``."""
+        if not _durable_request_ok(content, session_key, delivery_id):
+            logger.warning("Plugin durable injection refused: plugin=%s malformed content, session key or delivery id",
+                           plugin_id)
+            return False
+        from gateway.session_authorities import authority_for_home
+        authority = authority_for_home(self, plugin_home) if plugin_home is not None else None
+        if authority is None or not self._plugin_injection_accepting():
+            logger.warning("Plugin durable injection refused: plugin=%s no accepting session authority serves its "
+                           "profile home %s", plugin_id, plugin_home)
+            return False
+        entry = await self.async_session_store.lookup_by_session_key(session_key)
+        target = self._durable_injection_target(entry, session_key, plugin_home=plugin_home, plugin_id=plugin_id)
+        if target is None:
+            return False
+        source, adapter = target
+        import json
+        from gateway.session_automation import AdmissionReplay
+        from persistence.core.errors import AuthorityRefusal
+        # The plugin and its own delivery id, never a uuid and never the target: the same id offered for
+        # another session key must find the row it already committed and be refused, not queue a second.
+        identity = json.dumps([_PLUGIN_PRODUCER, plugin_id, "delivery", delivery_id], separators=(",", ":"))
+        principal, owner = "automation:" + session_key, authority.logical_owner(entry.session_id)
+        replay = AdmissionReplay()
+        async with _durable_lock(self), self._plugin_injection_scope(source, plugin_home):
+            # Held across the read and the write so two calls with one id cannot both see no row.
+            rows = await asyncio.to_thread(_delivery_rows, authority, identity)
+            verdict = _delivery_verdict(rows, principal, owner, content)
+            if verdict is not None:
+                if verdict is False:
+                    logger.warning("Plugin durable injection refused: plugin=%s delivery=%s already committed for "
+                                   "another session key or body", plugin_id, delivery_id)
+                    return False
+                replay.created = False  # committed under this route before it moved to another conversation
+            else:
+                event = MessageEvent(
+                    text=content, message_type=MessageType.TEXT, source=source, internal=True,
+                    allow_gateway_control=False, message_id=identity,
+                    metadata={"gateway_session_key": session_key, "gateway_session_id": entry.session_id},
+                )
+                if source.platform != Platform.LOCAL:
+                    prime_revived_egress(adapter, event)
+                try:
+                    await authority.admit_automation(adapter, event, identity, replay=replay)
+                except AuthorityRefusal as exc:
+                    # The store's digest also covers the route snapshot taken at admission, which can move
+                    # before a retry; the identity and the body are what the plugin named.
+                    same = exc.reason == "admission_conflict" and _same_delivery(
+                        await asyncio.to_thread(_delivery_rows, authority, identity), principal, content)
+                    if not same:
+                        logger.warning("Plugin durable injection refused by the session authority: plugin=%s "
+                                       "session=%s delivery=%s (%s)", plugin_id, session_key, delivery_id, exc.reason)
+                        return False
+                    replay.created = False
+        logger.info("Plugin durable injection admitted: plugin=%s session=%s delivery=%s %s", plugin_id, session_key,
+                    delivery_id, "queued" if replay.created else "duplicate")
+        return True
+
+    def _durable_injection_target(self, entry, session_key: str, *, plugin_home: Optional[Path], plugin_id: str):
+        """``(source, adapter)`` a durable plugin turn of *entry* is admitted with, after the checks the
+        keyed ``inject_message`` dispatch runs (a local session live in the plugin's profile; a messaging
+        session of that profile its stored route is authorized for today), or ``None`` (logged there)."""
+        if entry is None or entry.origin is None:
+            return None
+        from gateway.session_identity import replace_source
+        source = replace_source(self._restored_source(entry))
+        if source.platform == Platform.LOCAL:
+            live = self._plugin_local_session(source, session_key, plugin_home=plugin_home, plugin_id=plugin_id)
+            return None if live is None else (live.source, self._adapter_for_source(live.source))
+        if not (self._plugin_messaging_session_owned(session_key, plugin_home=plugin_home, plugin_id=plugin_id)
+                and self._plugin_injection_authorized(source, plugin_id=plugin_id, target=f"session={session_key}")):
+            return None
+        adapter = self._delivery_adapter_for(source)
+        return None if adapter is None else (source, adapter)
+
+
+def _durable_request_ok(content, session_key, delivery_id) -> bool:
+    return (isinstance(content, str) and bool(content) and isinstance(session_key, str) and bool(session_key)
+            and isinstance(delivery_id, str) and _DELIVERY_ID.fullmatch(delivery_id) is not None)
+
+
+def _durable_lock(runner) -> asyncio.Lock:
+    lock = getattr(runner, "_plugin_durable_lock", None)
+    if lock is None:
+        lock = runner._plugin_durable_lock = asyncio.Lock()
+    return lock
+
+
+def _delivery_rows(authority, identity: str):
+    from gateway.session_persistence import authority_persistence
+    return authority_persistence(authority).admissions.match(request_id=identity)
+
+
+def _delivery_verdict(rows, principal: str, owner: str, content: str) -> Optional[bool]:
+    """``None``: no row of this delivery yet, or only this conversation's own (the store answers that
+    one exactly). ``False``: a row under another session key, or another body. ``True``: this route's
+    row with this body in an earlier conversation of the route (``/new`` rotated it), never queued again."""
+    if not rows:
+        return None
+    if any(row.principal_id != principal or row.payload.get("text") != content for row in rows):
+        return False
+    return None if any(row.target_session_id == owner for row in rows) else True
+
+
+def _same_delivery(rows, principal: str, content: str) -> bool:
+    return bool(rows) and all(row.principal_id == principal and row.payload.get("text") == content for row in rows)

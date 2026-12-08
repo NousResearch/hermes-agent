@@ -8,6 +8,7 @@ import {
 } from './connection-config'
 import type { ConnectionRegistry } from './connection-registry'
 import { matchingConnectionId, type StoredRoute } from './connection-route-identity'
+import type { RemoteGatewayTunnelConfig } from './remote-gateway-tunnel'
 
 type RouteSource = 'env' | 'profile' | 'registry' | 'settings'
 
@@ -30,6 +31,7 @@ export type DesktopRemoteRoute =
       /** A desktop plugin's launcher on this computer serves this profile route. */
       launcher?: { plugin: string }
       org?: string
+      sshTunnel?: RemoteGatewayTunnelConfig
       source: RouteSource
       token?: unknown
       url: string
@@ -90,7 +92,8 @@ function profileOverrideRoute(
       org: kind === 'cloud' ? String(profileConfig?.org || '').trim() || undefined : undefined,
       source: 'profile' as const,
       token: override.token,
-      url: override.url
+      url: override.url,
+      sshTunnel: override.sshTunnel
     },
     override.launcher ? undefined : matchingConnectionId(registry, route, 'unique')
   )
@@ -185,7 +188,8 @@ export function resolveDesktopRemoteRoute({
       org: kind === 'cloud' ? String(config.remote?.org || '').trim() || undefined : undefined,
       source: 'settings' as const,
       token: config.remote?.token,
-      url: String(config.remote?.url || '')
+      url: String(config.remote?.url || ''),
+      sshTunnel: config.remote?.sshTunnel
     },
     matchingConnectionId(registry, route, 'primary')
   )
@@ -240,6 +244,7 @@ function resolveRegistryPrimaryRoute(registry: ConnectionRegistry): DesktopRemot
     authMode: normAuthMode(entry.authMode),
     connectionId: entry.id,
     headers: entry.headers,
+    sshTunnel: entry.sshTunnel,
     kind: entry.kind,
     org: entry.kind === 'cloud' ? String(entry.org || '').trim() || undefined : undefined,
     source: 'registry',

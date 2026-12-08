@@ -26,7 +26,7 @@ export const esRedesign: RedesignOverlay = {
         'Esto desconecta la cuenta para todos los agentes que usan la misma cuenta de Nous, no solo para este agente. Puedes volver a conectarla cuando quieras.',
       nousLine: 'Las apps de Nous siguen a tu cuenta, no al agente.',
       rulesSignIn: 'Inicia sesión para cambiar lo que el agente puede hacer aquí.',
-      appSwitch: (name: string) => `El agente puede usar ${name}`,
+      appSwitch: (name: string) => `El agente puede usar ${name}`
     },
     accounts: {
       removeBody:
@@ -218,6 +218,10 @@ export const esRedesign: RedesignOverlay = {
       }
     },
     connections: {
+      sshTunnel: {
+        description:
+          'Accede a esta máquina mediante SSH. La URL es la de Hermes en el loopback del host SSH (p. ej. http://127.0.0.1:9119). Hermes nunca lo inicia ni lo detiene.'
+      },
       title: 'Máquinas registradas',
       intro:
         'Gestiona este dispositivo y cada máquina con Hermes a la que puede llegar mediante conexiones remotas, SSH o Cloud.',

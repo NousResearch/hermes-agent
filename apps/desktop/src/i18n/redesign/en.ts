@@ -288,6 +288,10 @@ export const enRedesign: RedesignOverlay = {
       }
     },
     connections: {
+      sshTunnel: {
+        description:
+          'Reach this machine through SSH. The URL is Hermes on the SSH host’s loopback (e.g. http://127.0.0.1:9119). Hermes never starts or stops it.'
+      },
       title: 'Registered machines',
       intro:
         'Manage this device and every machine running Hermes it can reach through remote, SSH, or Cloud connections.',

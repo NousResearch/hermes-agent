@@ -225,6 +225,10 @@ export const deRedesign: RedesignOverlay = {
       }
     },
     connections: {
+      sshTunnel: {
+        description:
+          'Diesen Rechner über SSH erreichen. Die URL ist Hermes auf dem Loopback des SSH-Hosts (z. B. http://127.0.0.1:9119). Hermes startet oder stoppt es nie.'
+      },
       title: 'Registrierte Rechner',
       intro:
         'Verwalten Sie dieses Gerät und jeden Rechner mit Hermes, den es über Remote-, SSH- oder Cloud-Verbindungen erreichen kann.',
@@ -791,7 +795,8 @@ export const deRedesign: RedesignOverlay = {
     },
     approvalMode: {
       perProfile: 'Pro Agent',
-      perProfileDescription: 'Genehmigungsmodi werden pro Agent festgelegt. Öffne einen Agenten, um seinen Modus zu ändern.'
+      perProfileDescription:
+        'Genehmigungsmodi werden pro Agent festgelegt. Öffne einen Agenten, um seinen Modus zu ändern.'
     },
     statusbar: {
       gateway: 'Rechner',

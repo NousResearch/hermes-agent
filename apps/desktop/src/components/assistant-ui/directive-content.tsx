@@ -15,6 +15,7 @@ import { downscaleDataUrlForPreview, FALLBACK_PLACEHOLDER } from '@/lib/image-re
 import { gatewayMediaDataUrl, isBlockedRemoteFileMediaPath, isRemoteGateway, mediaKind, mediaName } from '@/lib/media'
 
 import { DirectiveChip, hermesDirectiveFormatter, SessionRefChip, SlashChip } from './directive-text'
+import { unwrapReferenceValue } from './reference-kinds'
 
 /*
  * The sent-message renderer for directive text. It lives apart from the
@@ -45,19 +46,27 @@ type MentionSegment = Extract<Unstable_DirectiveSegment, { kind: 'mention' }>
  *  recording is the thing itself, whichever ref kind carried it: the composer
  *  sends a picked image as `@image:`, but a file-picker image, a video or an
  *  audio clip arrives as `@file:`, and a chip naming it was a dead end. */
-function mentionDisplay(segment: MentionSegment): 'chip' | 'image' | 'playback' {
-  if (segment.type === 'image') {
+function mentionDisplay({ id, type }: { id: string; type: string }): 'chip' | 'image' | 'playback' {
+  if (type === 'image') {
     return 'image'
   }
 
   // UNC / remote-host paths are never auto-read on render (silent SMB auth); they stay a chip.
-  if (segment.type !== 'file' || isBlockedRemoteFileMediaPath(segment.id)) {
+  if (type !== 'file' || isBlockedRemoteFileMediaPath(id)) {
     return 'chip'
   }
 
-  const kind = mediaKind(segment.id)
+  const kind = mediaKind(id)
 
   return kind === 'image' ? 'image' : kind === 'audio' || kind === 'video' ? 'playback' : 'chip'
+}
+
+/** Whether an attachment ref renders as a picture or player rather than a chip. A file-only turn
+ *  puts its chips inside the bubble's edit button, so media refs keep the row under it instead. */
+export function isMediaAttachmentRef(ref: string): boolean {
+  const match = /^@(file|image):(.+)$/.exec(ref.trim())
+
+  return Boolean(match) && mentionDisplay({ id: unwrapReferenceValue(match![2]), type: match![1] }) !== 'chip'
 }
 
 const ABSOLUTE_PATH_RE = /^(?:[a-z][a-z\d+.-]*:|\/|~|[a-z]:[\\/]|\\\\)/i
@@ -143,7 +152,7 @@ const FileRefChip: FC<{ id: string; label: string; type?: string }> = ({ id, lab
 
   return (
     <>
-      <DirectiveChip id={id} label={label} onClick={open} type={type} />
+      <DirectiveChip id={id} label={label} nested onClick={open} type={type} />
       {openFailed && <OpenMediaFailedNote name={label} />}
     </>
   )

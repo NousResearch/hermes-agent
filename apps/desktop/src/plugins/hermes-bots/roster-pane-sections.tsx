@@ -1,4 +1,3 @@
-import { host } from '@hermes/plugin-sdk'
 import type { ReactNode } from 'react'
 
 import { botRosterKey } from './data'
@@ -9,7 +8,6 @@ import type { ResolvedRosterGatewaySection } from './roster-sections'
 import type { BotMeta, GroupChat, RosterRow } from './types'
 import type { $botSections, SectionDialogState } from './user-sections'
 import {
-  deleteBotSection,
   GROUP_DRAG_PREFIX,
   groupDragKey,
   groupRowsBySection,
@@ -18,7 +16,7 @@ import {
   moveGroupChatsToSection,
   UNASSIGNED_SECTION_KEY
 } from './user-sections'
-import { SectionDropZone, UserSectionHeader } from './user-sections-ui'
+import { removeBotSectionWithUndo, SectionDropZone, UserSectionHeader } from './user-sections-ui'
 
 interface RosterSectionRenderersProps {
   b: ReturnType<typeof useBots>
@@ -49,19 +47,9 @@ export function rosterSectionRenderers({
   renderGroupRow,
   sortedGroupRows
 }: RosterSectionRenderersProps) {
-  const removeSection = (id: string) => {
-    const name = userSections.find(section => section.id === id)?.name || ''
-    const { members, undo } = deleteBotSection(id, roster)
-
-    // No confirmation: nothing is lost (the bots fall back to Unassigned) and
-    // the toast's Undo puts the section and its members back.
-    host.notify({
-      action: { label: b.sections.undo, onClick: undo },
-      durationMs: 8_000,
-      kind: 'info',
-      message: b.sections.deleted(name, members.length)
-    })
-  }
+  // No confirmation: nothing is lost (the bots fall back to Unassigned) and
+  // the toast's Undo puts the section and its members back.
+  const removeSection = (id: string) => removeBotSectionWithUndo(id, roster, b)
 
   // USER SECTIONS — composed with the gateway sections, not instead of them.
   // The gateway headings own the top level whenever the roster shows more

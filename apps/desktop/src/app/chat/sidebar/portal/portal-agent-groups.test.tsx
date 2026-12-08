@@ -1,5 +1,5 @@
 import type * as PluginSdk from '@hermes/plugin-sdk'
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -17,6 +17,7 @@ import { $botSections } from '@/plugins/hermes-bots/user-sections'
 import { $hiddenSidebarAgents, $hiddenSidebarAgentsExpanded } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { previewInterfaceMode } from '@/store/interface-mode'
+import { $notifications } from '@/store/notifications'
 import { $portalAgentOrderByMachine } from '@/store/portal-agent-order'
 import * as profile from '@/store/profile'
 import {
@@ -489,6 +490,85 @@ describe('Bot Mode roster sections', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Research' }))
     expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['section', 'studio', 'r']), false)
+  })
+
+  it('deletes a section from its heading’s ⋯ menu: members fall back to Unassigned, Undo puts them back', async () => {
+    stubMenuDomApis()
+    $notifications.set([])
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'r', name: 'Research' }
+    ])
+    // Nothing in the roster: the members are listed only through made-up rows, which the delete
+    // must still reach.
+    $botMeta.set({ ...filed('studio', 'research', 'r'), ...filed('studio', 'drafts', 'w') })
+    mount([
+      agent('studio', 'default', 'Studio'),
+      agent('studio', 'drafts', 'Studio'),
+      agent('studio', 'research', 'Studio')
+    ])
+
+    const b = botsText()
+
+    // Writing is first: it can go down, not up.
+    fireEvent.pointerDown(screen.getByRole('button', { name: b.sections.options('Writing') }), {
+      button: 0,
+      ctrlKey: false
+    })
+    expect((await screen.findByRole('menuitem', { name: b.sections.moveUp })).hasAttribute('data-disabled')).toBe(true)
+    fireEvent.click(screen.getByRole('menuitem', { name: en.common.delete }))
+
+    await waitFor(() => expect($botMeta.get()['studio::drafts']?.sectionId).toBeNull())
+    expect($botSections.get().map(section => section.name)).toEqual(['Research'])
+    expect(sectionsShown()).toEqual([
+      ['Research', 'research · Studio'],
+      [expect.stringMatching(/unassigned/i), 'default · Studio', 'drafts · Studio']
+    ])
+
+    // No confirm: the toast says what went and carries the Undo.
+    const toast = $notifications.get()[0]!
+    expect(toast.message).toBe(b.sections.deleted('Writing', 1))
+    expect(toast.action?.label).toBe(b.sections.undo)
+    act(() => toast.action!.onClick())
+
+    await waitFor(() => expect($botMeta.get()['studio::drafts']?.sectionId).toBe('w'))
+    expect($botSections.get().map(section => section.name)).toEqual(['Writing', 'Research'])
+    await waitFor(() =>
+      expect(sectionsShown()).toEqual([
+        ['Writing', 'drafts · Studio'],
+        ['Research', 'research · Studio'],
+        [expect.stringMatching(/unassigned/i), 'default · Studio']
+      ])
+    )
+  })
+
+  it('renames and reorders a section from its heading’s right-click menu', async () => {
+    stubMenuDomApis()
+    $botSections.set([
+      { id: 'w', name: 'Writing' },
+      { id: 'r', name: 'Research' }
+    ])
+    $botMeta.set({ ...filed('studio', 'research', 'r'), ...filed('studio', 'drafts', 'w') })
+    mount([agent('studio', 'drafts', 'Studio'), agent('studio', 'research', 'Studio')])
+
+    const b = botsText()
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Research' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: b.sections.moveUp }))
+    expect($botSections.get().map(section => section.id)).toEqual(['r', 'w'])
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: 'Research' }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: b.sections.rename }))
+    const input = await screen.findByRole('textbox', { name: b.sections.nameLabel })
+    fireEvent.change(input, { target: { value: 'Papers' } })
+    fireEvent.click(screen.getByRole('button', { name: en.common.save }))
+
+    expect($botSections.get()).toEqual([
+      { id: 'r', name: 'Papers' },
+      { id: 'w', name: 'Writing' }
+    ])
+    // The rename re-stamps the members, so the new name reaches other desktops.
+    await waitFor(() => expect($botMeta.get()['studio::research']).toMatchObject({ sectionName: 'Papers' }))
   })
 
   it('files the window machine’s agents by its own unscoped roster rows when there is no fleet union', () => {

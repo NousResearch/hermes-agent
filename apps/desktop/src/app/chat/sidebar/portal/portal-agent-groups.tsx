@@ -43,6 +43,7 @@ import { $sessionTiles } from '@/store/session-states'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { tileOwnerRoute } from '../../session-tile-owner'
+import { AgentSectionMenu } from '../agent-section-menu'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
@@ -651,12 +652,17 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           key={block.key}
           role="group"
         >
-          <PortalSectionHeader
-            count={block.rows.length}
-            label={block.name || b.sections.unassigned}
-            onToggle={query || props.filtering ? undefined : () => props.onToggle(id, open)}
-            open={open}
-          />
+          <AgentSectionMenu agents={agents} id={block.id} name={block.name}>
+            {action => (
+              <PortalSectionHeader
+                action={action}
+                count={block.rows.length}
+                label={block.name || b.sections.unassigned}
+                onToggle={query || props.filtering ? undefined : () => props.onToggle(id, open)}
+                open={open}
+              />
+            )}
+          </AgentSectionMenu>
           {open &&
             block.rows.map(agent =>
               renderCard(agent, machineKey, block.rows, `${machineKey}:${block.key}`, deviceOpen)

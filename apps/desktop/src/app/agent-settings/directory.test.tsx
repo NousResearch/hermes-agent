@@ -1,5 +1,5 @@
 import { QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, type RenderOptions, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, type RenderOptions, screen, waitFor, within } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -18,6 +18,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import type * as FleetRosterStore from '@/store/fleet-roster'
 import { refreshFleetRoster } from '@/store/fleet-roster'
+import { $notifications } from '@/store/notifications'
 import type * as ProfileStore from '@/store/profile'
 import { $profiles, refreshProfiles } from '@/store/profile'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -595,6 +596,62 @@ describe('Bot Mode roster sections on the Agents page', () => {
       ])
     )
     expect(ops.getAttribute('data-drop-hover')).toBeNull()
+  })
+
+  it('deletes an empty section from its heading’s ⋯ menu, and Undo brings it back', async () => {
+    stubMenuDomApis()
+    $notifications.set([])
+    $botSections.set([
+      { id: 'r', name: 'Research' },
+      { id: 'w', name: 'Writing' },
+      { id: 'o', name: 'Ops' }
+    ])
+    mountDirectory()
+    const b = botsText()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: b.sections.options('Ops') }), {
+      button: 0,
+      ctrlKey: false
+    })
+    // Ops is last: it can go up, not down.
+    expect((await screen.findByRole('menuitem', { name: b.sections.moveDown })).hasAttribute('data-disabled')).toBe(
+      true
+    )
+    fireEvent.click(screen.getByRole('menuitem', { name: en.common.delete }))
+
+    expect($botSections.get().map(section => section.id)).toEqual(['r', 'w'])
+    await waitFor(() => expect(screen.queryByRole('group', { name: 'Ops' })).toBeNull())
+    const toast = $notifications.get()[0]!
+    expect(toast.message).toBe(b.sections.deleted('Ops', 0))
+
+    act(() => toast.action!.onClick())
+    expect($botSections.get().map(section => section.id)).toEqual(['r', 'w', 'o'])
+    expect(await screen.findByRole('group', { name: 'Ops' })).toBeTruthy()
+  })
+
+  it('deletes a filed section while searching, reaching members the search hides', async () => {
+    stubMenuDomApis()
+    roster.agents = [
+      ...agents,
+      ...Array.from({ length: 6 }, (_, index) => ({
+        id: `s${index}`,
+        label: `Spare ${index}`,
+        profile: `spare-${index}`,
+        connectionId: 'alpha',
+        gateway: 'Laptop'
+      }))
+    ]
+    $botMeta.set({ 'alpha::literature': { sectionId: 'r' }, 'alpha::spare-0': { sectionId: 'r' } })
+    $botSections.set([{ id: 'r', name: 'Research' }])
+    mountDirectory()
+    fireEvent.change(screen.getByRole('textbox', { name: en.profiles.title }), { target: { value: 'liter' } })
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: `${en.common.collapse}: Research` }))
+    fireEvent.click(await screen.findByRole('menuitem', { name: en.common.delete }))
+
+    await waitFor(() => expect($botMeta.get()['alpha::spare-0']?.sectionId).toBeNull())
+    expect($botMeta.get()['alpha::literature']?.sectionId).toBeNull()
+    expect($botSections.get()).toEqual([])
   })
 })
 

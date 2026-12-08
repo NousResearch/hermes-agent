@@ -360,11 +360,13 @@ class _MovingAuthServer:
         self.login_wipe()
         asyncio.run(login_device(self.name, self.MCP_URL, {"client_id": "configured", "client_secret": self.SECRET}))
 
-    def forget_binding_as_before_the_fix(self) -> None:
-        """Reduce the stored state to what a Hermes from before configured-client bindings wrote."""
+    def forget_binding_as_before_the_fix(self, *, connected_since: bool = True) -> None:
+        """Reduce the stored state to what a Hermes from before configured-client bindings wrote. Its
+        device login stamps an ``issuer`` on the client record, which its next connect rewrites away."""
         storage = HermesTokenStorage(self.name)
         storage._client_binding_path().unlink()
-        for path, key in ((storage._client_info_path(), "issuer"), (storage._tokens_path(), "hermes_issuer")):
+        stripped = ((storage._client_info_path(), "issuer"),) if connected_since else ()
+        for path, key in (*stripped, (storage._tokens_path(), "hermes_issuer")):
             data = json.loads(path.read_text())
             data.pop(key, None)
             path.write_text(json.dumps(data))
@@ -446,16 +448,19 @@ def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(h
     as1, as2, origin = "https://as1.example.com", "https://as2.example.com", "https://mcp.example.com"
     tenant_a, tenant_b = f"{as1}/tenant-a", f"{as1}/tenant-b"  # two authorization servers on one host
     for name, first_at, issuer_path, before_the_fix, moved_to in (
-            ("device", as1, "", False, as2), ("device_no_prm_path_issuer", None, "/oauth", False, as2),
-            ("device_before_the_fix", as1, "", True, as2),
-            ("device_before_the_fix_path_issuer", None, "/oauth", True, as2),
-            ("device_before_the_fix_other_tenant", tenant_a, "", True, tenant_b)):
+            ("device", as1, "", None, as2), ("device_no_prm_path_issuer", None, "/oauth", None, as2),
+            ("device_before_the_fix", as1, "", "connected", as2),
+            ("device_before_the_fix_not_yet_connected", as1, "", "fresh", as2),
+            ("device_before_the_fix_path_issuer", None, "/oauth", "connected", as2),
+            ("device_before_the_fix_path_issuer_not_yet_connected", None, "/oauth", "fresh", as2),
+            ("device_before_the_fix_other_tenant", tenant_a, "", "connected", tenant_b),
+            ("device_before_the_fix_other_tenant_not_yet_connected", tenant_a, "", "fresh", tenant_b)):
         srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
         srv.current, srv.issuer_path = first_at, issuer_path
         srv.device_login()
         assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
         if before_the_fix:
-            srv.forget_binding_as_before_the_fix()
+            srv.forget_binding_as_before_the_fix(connected_since=before_the_fix == "connected")
         srv.current, srv.issuer_path = moved_to, ""
         srv.device_login()
         assert srv.secret_posts_outside(first_at or origin) == [], name

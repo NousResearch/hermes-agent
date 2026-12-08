@@ -87,6 +87,14 @@ def test_qwen_pro_alias_registered_in_both_tables():
     assert _PROVIDER_ALIASES["qwen-pro"] == "qwen-subscription"
     profile = providers.get_provider_profile("qwen-pro")
     assert profile is not None and profile.name == "qwen-subscription"
+    # providers.normalize_provider must agree with auth.resolve_provider for the same
+    # names: doctor's provider audit and the fallback list normalize through it.
+    from hermes_cli.auth import resolve_provider
+    from hermes_cli.providers import ALIASES, normalize_provider
+    for alias in ("qwen-plus", "qwen-pro", "qwen-sub", "qwen-cli-subscription"):
+        assert ALIASES[alias] == "qwen-subscription", alias
+        assert normalize_provider(alias) == "qwen-subscription", alias
+        assert resolve_provider(alias) == "qwen-subscription", alias
 
 
 def test_pool_entry_defaults_to_subscription_endpoint():

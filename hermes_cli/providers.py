@@ -127,6 +127,10 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "opencode": ("opencode-zen", "zen"), "opencode-go": ("go", "opencode-go-sub"), "kilo": ("kilocode", "kilo-code", "kilo-gateway"),
     "deepseek": ("deep-seek",), "alibaba": ("dashscope", "aliyun", "qwen", "alibaba-cloud"),
     "alibaba-coding-plan": ("alibaba_coding", "alibaba-coding", "alibaba_coding_plan"),
+    # The Qwen CLI subscription login's aliases: the plugin declares them and
+    # hermes_cli.auth._PROVIDER_ALIASES maps them; this table must agree, or a caller
+    # that normalizes before consulting the registry sees an unknown provider id.
+    "qwen-subscription": ("qwen-plus", "qwen-pro", "qwen-sub", "qwen-cli-subscription"),
     "huggingface": ("hf", "hugging-face", "huggingface-hub"), "novita": ("novita-ai", "novitaai"),
     "xiaomi": ("mimo", "xiaomi-mimo"), "tencent-tokenhub": ("tencent", "tokenhub", "tencent-cloud", "tencentmaas"),
     "tencent-tokenplan": ("tokenplan", "tencent-lkeap"),

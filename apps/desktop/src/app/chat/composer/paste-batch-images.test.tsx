@@ -23,7 +23,8 @@ const state: ChatBarState = {
   voice: { enabled: false, active: false }
 }
 
-const image = (name: string, bytes: string) => new File([new Uint8Array([...new TextEncoder().encode(bytes)])], name, { type: 'image/png' })
+const image = (name: string, bytes: string) =>
+  new File([new Uint8Array([...new TextEncoder().encode(bytes)])], name, { type: 'image/png' })
 
 function Harness({
   onAttachImageBlob,

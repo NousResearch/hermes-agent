@@ -162,7 +162,13 @@ describe('tabStripVisibleForZone', () => {
 
 describe('resolveDisplayedGroupPanes', () => {
   const contributions: Record<string, Contribution> = {
-    files: { area: 'panes', data: { collapsible: true, placement: 'right' }, id: 'files', render: () => null, title: 'Files' },
+    files: {
+      area: 'panes',
+      data: { collapsible: true, placement: 'right' },
+      id: 'files',
+      render: () => null,
+      title: 'Files'
+    },
     plugin: { area: 'panes', data: { placement: 'main' }, id: 'plugin', render: () => null, title: 'Plugin' },
     workspace: {
       area: 'panes',

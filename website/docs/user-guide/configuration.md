@@ -3475,6 +3475,24 @@ onboarding:
 - `run` — whether the desktop app opens first-run setup on the next launch: the sessionless guide with **Redesigned interface** enabled, or the classic onboarding chat otherwise. Unset means only on a fresh install (no sessions and no agents yet). Hermes writes `true` when onboarding starts and `false` when it is finished or skipped. It always lives in the default agent's `config.yaml`, whichever agent the app runs. Set `false` to suppress automatic setup; managed installs can pin it to `false` to prevent manual reruns too.
 - `step` — internal resume position for the sessionless guide. Finishing or skipping clears it. Leave it to the app rather than editing it manually.
 
+## Desktop accessibility
+
+```yaml
+desktop:
+  renderer_accessibility: false
+```
+
+`desktop.renderer_accessibility` defaults to `false`: Electron detects assistive
+technology normally. Set `true` to force the renderer accessibility tree on macOS
+and Windows for dictation tools that cannot otherwise reach the composer. Forcing
+it can interfere with Magnet window management on macOS; unexpected speech in
+third-party Windows apps has also been reported. `false` stops forcing the tree
+without disabling native assistive technology detection. Linux is unaffected.
+Desktop reads this from the default profile's `config.yaml`; fully quit and
+relaunch the app after changing it. An explicit
+`HERMES_DESKTOP_RENDERER_ACCESSIBILITY` environment value takes precedence.
+See [Desktop accessibility compatibility](./desktop.md#dictation-and-accessibility-compatibility).
+
 ## Webapp
 
 The gateway can serve the [Desktop workspace in a browser](./desktop.md#use-the-desktop-workspace-from-a-browser) on its own HTTP/WebSocket listener. Running `hermes webapp` turns it on automatically; if you edit `config.yaml` directly, restart the gateway (`hermes gateway restart`) for changes to apply.

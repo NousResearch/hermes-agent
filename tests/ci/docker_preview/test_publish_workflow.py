@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
+from scripts.ci.docker_preview.approval import APPROVAL_ENVIRONMENT
 from scripts.ci.docker_preview.publish import PUBLISH_ENVIRONMENT
 from tests.ci import _gha_expr as gha
 from tests.ci.workflow_steps import is_checkout
@@ -72,7 +73,8 @@ def test_secrets_only_in_environment_jobs_from_main():
     with_secrets = {name for name, job in wf["jobs"].items() if "secrets." in text(job)}
     with_environment = {name: job["environment"] for name, job in wf["jobs"].items() if "environment" in job}
     assert with_secrets == {"push", "manifest"}
-    assert with_environment == {"push": PUBLISH_ENVIRONMENT, "manifest": PUBLISH_ENVIRONMENT}
+    assert with_environment == {"approve": APPROVAL_ENVIRONMENT, "push": PUBLISH_ENVIRONMENT,
+                                "manifest": PUBLISH_ENVIRONMENT}
     for name, job in wf["jobs"].items():
         assert isinstance(job.get("permissions"), dict), name
         assert all(value in ("read", "none") for key, value in job["permissions"].items()
@@ -210,15 +212,15 @@ def test_push_runs_only_when_decide_says_publish(publish_output, runs):
     job = jobs()["push"]
     ctx = {**context(), "needs": {"decide": {"result": "success", "outputs": {"publish": publish_output}}},
            "__status__": status(["success"])}
-    assert job.get("needs") in ("decide", ["decide"])
+    assert set(needs_of(job)) == {"decide", "approve"}
     assert gha.condition(job.get("if", "success()"), ctx) is runs
 
 
 def test_manifest_runs_only_after_every_push_leg():
     job = jobs()["manifest"]
-    assert set(job.get("needs") or []) == {"decide", "push"}
+    assert set(job.get("needs") or []) == {"decide", "approve", "push"}
     for push_result, runs in (("success", True), ("failure", False), ("skipped", False)):
-        ctx = {**context(), "__status__": status(["success", push_result])}
+        ctx = {**context(), "__status__": status(["success", "success", push_result])}
         assert gha.condition(job.get("if", "success()"), ctx) is runs
 
 
@@ -235,7 +237,7 @@ def test_the_comment_follows_a_publish_or_an_earlier_one(comment, publish, manif
     needs = {"decide": {"result": "success", "outputs": {"comment": comment, "publish": publish}},
              "manifest": {"result": manifest}}
     ctx = {**context(), "needs": needs, "__status__": status(["success", manifest])}
-    assert set(job.get("needs") or []) == {"decide", "manifest"}
+    assert set(job.get("needs") or []) == {"decide", "approve", "manifest"}
     assert gha.condition(job.get("if", "success()"), ctx) is runs
 
 
@@ -246,3 +248,75 @@ def test_a_cancelled_publish_run_does_not_comment():
              "manifest": {"result": "skipped"}}
     ctx = {**context(), "needs": needs, "__status__": {**status(["success", "skipped"]), "cancelled": True}}
     assert gha.condition(job.get("if", "success()"), ctx) is False
+
+
+def needs_of(job):
+    needs = job.get("needs") or []
+    return [needs] if isinstance(needs, str) else list(needs)
+
+
+def upstream(name):
+    """Every job ``name`` waits for, directly or through another job."""
+    seen, todo = set(), [name]
+    while todo:
+        for need in needs_of(jobs()[todo.pop()]):
+            if need not in seen:
+                seen.add(need)
+                todo.append(need)
+    return seen
+
+
+def job_runs(job, ctx):
+    """A job's ``if:`` as GitHub runs it: without a status function it means ``success() && (if)``."""
+    expr = job.get("if", "success()")
+    if not re.search(r"\b(success|failure|always|cancelled)\(\)", str(expr)):
+        expr = f"success() && ({expr})"
+    return gha.condition(expr, ctx)
+
+
+def test_the_approve_job_waits_in_the_approval_environment_without_secrets():
+    job = jobs().get("approve") or {}
+    assert job.get("environment") == APPROVAL_ENVIRONMENT
+    assert needs_of(job) == ["decide"]
+    # Asked for exactly when there is something to publish.
+    assert job.get("if") == jobs()["push"].get("if")
+    # The environment and the run's approvals need Actions: read; the checkout of main's
+    # scripts needs Contents: read. Nothing else, and nothing to write.
+    assert job.get("permissions") == {"actions": "read", "contents": "read"}
+    assert "secrets." not in text(job)
+    checks = [step for step in steps_of(job) if "docker_preview approval" in step.get("run", "")]
+    assert len(checks) == 1
+    assert gha.render(checks[0]["env"]["GH_TOKEN"], context()) == "ghs_token"
+    assert '--run-id "$GITHUB_RUN_ID"' in checks[0]["run"]
+    assert '--github-output "$GITHUB_OUTPUT"' in checks[0]["run"]
+    ctx = {"steps": {checks[0]["id"]: {"outputs": {"approvers": "octocat"}}}}
+    assert gha.render(job["outputs"]["approvers"], ctx) == "octocat"
+
+
+def test_nothing_that_holds_the_docker_hub_token_runs_before_an_approval():
+    holders = [name for name, job in jobs().items()
+               if "secrets." in text(job) or job.get("environment") == PUBLISH_ENVIRONMENT]
+    assert holders
+    for name in holders:
+        assert "approve" in upstream(name), name
+
+
+@pytest.mark.parametrize("name", ["push", "manifest"])
+@pytest.mark.parametrize("approval", ["failure", "skipped", "cancelled"])
+def test_push_and_manifest_wait_for_a_passed_approval(name, approval):
+    job = jobs()[name]
+    results = {"decide": "success", "approve": approval, "push": "success"}
+    ctx = {**context(), "needs": {"decide": {"result": "success", "outputs": {"publish": "true"}}},
+           "__status__": status([results[need] for need in needs_of(job)])}
+    assert job_runs(job, ctx) is False
+    # The same job with the approval passed does run.
+    ctx["__status__"] = status([{**results, "approve": "success"}[need] for need in needs_of(job)])
+    assert job_runs(job, ctx) is True
+
+
+def test_the_comment_names_whoever_approved_this_run():
+    job = jobs()["comment"]
+    step = next(step for step in steps_of(job) if "docker_preview comment" in step.get("run", ""))
+    ctx = {**context(), "needs": {"approve": {"outputs": {"approvers": "octocat, hubot"}}}}
+    assert {key: gha.render(value, ctx) for key, value in step["env"].items()}.get("APPROVED_BY") == "octocat, hubot"
+    assert '--approved-by "$APPROVED_BY"' in step["run"]

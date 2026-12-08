@@ -648,17 +648,18 @@ def _mirror_turn_to_memory(
             )
 
 
-def _settle_leftover_steer(agent, result, interrupted) -> None:
+def _settle_leftover_steer(agent, result) -> None:
     """Hand back a leftover /steer and clear the interrupt at turn end.
 
     A /steer landing after the final assistant turn has no tool batch to drain into; hand it
     back so it becomes the next user turn instead of being lost. A gateway transfer (ticketed)
     stays buffered: the claim's settlement returns it to its own queue place. The user's own Stop
     is the exception: handing a steer back would start the turn they just stopped, so it is
-    dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it)."""
+    dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it). Read live,
+    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too."""
     from agent.interrupt_control import is_user_stop
 
-    if interrupted and is_user_stop(agent):
+    if is_user_stop(agent):
         agent.clear_interrupt(hard_cancel=True)
         return
     leftover = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
@@ -901,7 +902,7 @@ def finalize_turn(
     agent._reused_response_text = None
     if interrupted and agent._interrupt_message:
         result["interrupt_message"] = agent._interrupt_message
-    _settle_leftover_steer(agent, result, interrupted)
+    _settle_leftover_steer(agent, result)
     agent._stream_callback = None  # don't leak into future calls
 
     # A voice turn's model route ends with the turn: memory sync and the background review

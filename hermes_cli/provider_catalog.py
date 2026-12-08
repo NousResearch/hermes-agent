@@ -93,6 +93,11 @@ def provider_catalog() -> list[ProviderDescriptor]:
             api_key_vars, base_url_var = _split_env_vars(tuple(prof.env_vars))
         else:
             api_key_vars, base_url_var = (), ""
+        # An OAuth/SDK provider carries no API-key vars, so neither branch above reached its
+        # registry-declared endpoint override (`bedrock`, `qwen-subscription`): the dashboard's
+        # Keys/Env page then listed the provider with no way to set the base URL it honors.
+        if not base_url_var and cfg and cfg.base_url_env_var:
+            base_url_var = cfg.base_url_env_var
         label = (prof.display_name if prof else "") or entry.label or slug
         signup_url = (prof.signup_url if prof else "") or ""
         if not signup_url and api_key_vars:

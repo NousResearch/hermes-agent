@@ -31,6 +31,7 @@ sidebar_position: 1
 | **xAI Grok OAuth（SuperGrok）** | `hermes model` → "xAI Grok OAuth (SuperGrok / Premium+)"——浏览器登录，无需 API key。参见[指南](../guides/xai-grok-oauth.md) |
 | **Qwen Cloud（阿里 DashScope）** | `~/.hermes/.env` 中的 `DASHSCOPE_API_KEY`（provider: `alibaba`） |
 | **阿里云（Coding Plan）** | `DASHSCOPE_API_KEY`（provider: `alibaba-coding-plan`，别名：`alibaba_coding`）——独立计费 SKU，不同端点 |
+| **Qwen Plus/Pro** | `hermes model` → "Qwen Plus/Pro (Qwen CLI login)"（provider: `qwen-subscription`，别名：`qwen-plus`/`qwen-pro`/`qwen-sub`；复用 Qwen Code CLI 的订阅登录——参见 [Qwen Plus/Pro（Qwen CLI 登录）](#qwen-plusproqwen-cli-登录)） |
 | **Kilo Code** | `~/.hermes/.env` 中的 `KILOCODE_API_KEY`（provider: `kilocode`） |
 | **小米 MiMo** | `~/.hermes/.env` 中的 `XIAOMI_API_KEY`（provider: `xiaomi`，别名：`mimo`、`xiaomi-mimo`） |
 | **腾讯 TokenHub** | `~/.hermes/.env` 中的 `TOKENHUB_API_KEY`（provider: `tencent-tokenhub`，别名：`tencent`、`tokenhub`、`tencentmaas`） |

@@ -229,7 +229,7 @@ def _remove_qwen_subscription_device_code(provider: str, removed) -> RemovalResu
     suppress_credential_source(provider, "qwen-cli-subscription")
     result.hints.extend([
         "Suppressed qwen-cli-subscription credential — it will not be re-seeded.",
-        "Note: Qwen CLI subscription credentials still live in ~/.qwen/subscription_credentials.json",
+        "Note: Qwen Plus/Pro subscription credentials still live in ~/.qwen/subscription_credentials.json",
         "Run `hermes auth add qwen-subscription` to re-enable if needed.",
     ])
     return result

@@ -498,9 +498,13 @@ def _detect_active_provider_index(providers: list, config: dict, *, force_fresh:
     """Return the index of the currently active provider, or 0."""
     from hermes_cli.tools_config import _provider_env_ready
 
+    # Match the configured backend across the whole list first: an earlier row whose key is merely
+    # present must not win over the row the config says is actually serving. "Env vars are present" is
+    # only a fallback for when nothing is active yet, so scan every row before falling back to it.
     for i, p in enumerate(providers):
         if _is_provider_active(p, config, force_fresh=force_fresh):
             return i
+    for i, p in enumerate(providers):
         if p.get("env_vars", []) and _provider_env_ready(p):  # fallback: env vars present → likely configured
             return i
     return 0

@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
@@ -342,8 +343,14 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     "lockfile. I've already gone ahead and regenerated it, and the tests are passing again locally."
 
   let replyReady: boolean
+  // Audible spans are module state keyed by time: each test runs an hour after
+  // the last, so one test's played reply is outside every later echo window.
+  let clock = Date.now()
 
   beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] })
+    clock += 3_600_000
+    vi.setSystemTime(clock)
     replyReady = false
     monitorCalls.length = 0
     vi.clearAllMocks()
@@ -355,6 +362,7 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     $voicePlayback.set({ ...$voicePlayback.get(), status: 'idle' })
     $autoSpeakReplies.set(false)
     cleanup()
+    vi.useRealTimers()
   })
 
   /** Deliver a barge capture with playback provenance independent of current playback. */
@@ -444,11 +452,16 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     return convo
   }
 
-  /** The playback store's view of one sentence: audio flowed, then stopped. */
-  const playOneSentence = () => {
+  /** What the playback layer records for one sentence whose audio really
+   *  started: `speaking`, an audible span for that text, then the end. */
+  const playSentence = (text: string) => {
     $voicePlayback.set({ ...$voicePlayback.get(), status: 'speaking' })
+    markSpeechAudible(text)()
     $voicePlayback.set({ ...$voicePlayback.get(), status: 'idle' })
   }
+
+  const firstSentence = "Sure, here's a summary of what we found."
+  const lastSentence = "I've already gone ahead and regenerated it, and the tests are passing again locally."
 
   // HADESK-565: the barge recorder's pre-roll holds the sentences that already
   // played, so a trip between two sentences (nothing playing that instant)
@@ -467,7 +480,7 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
 
     if (audioPlayed) {
-      act(playOneSentence)
+      act(() => playSentence(lastSentence))
     }
 
     const monitor = monitorCalls.at(-1)
@@ -497,7 +510,7 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     ['yes', 'Yes.', true]
   ])('post-playback take %j after reply %j is submitted: %s', async (transcript, replyText, submitted) => {
     playSpeechTextMock.mockImplementationOnce(async () => {
-      playOneSentence()
+      playSentence(replyText)
 
       return true
     })
@@ -524,7 +537,33 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
       expect(onSubmit).not.toHaveBeenCalledWith(transcript)
     }
   })
+
+  // HADESK-565 review: only text whose audio started may suppress. One played
+  // sentence does not make the queued remainder audible, so a user who says
+  // words from a sentence that never played is heard, in a sentence gap and
+  // while the reply is still speaking.
+  it.each([false, true])('a trip after only the first sentence played keeps words from the rest (during playback %s)', async duringPlayback => {
+    playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
+
+    const said = 'the build failed because of a missing dependency'
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(said)
+
+    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+    act(() => playSentence(firstSentence))
+
+    const monitor = monitorCalls.at(-1)
+
+    act(() => {
+      monitor?.onSpeech(duringPlayback)
+    })
+    await act(async () => {
+      monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
+  })
 })
+
 
 // #44263 — the "Read replies aloud" toggle ($autoSpeakReplies, the store the
 // settings toggle writes, seeded once from voice.auto_tts) must govern the

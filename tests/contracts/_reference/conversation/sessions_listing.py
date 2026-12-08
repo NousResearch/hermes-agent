@@ -61,6 +61,10 @@ _CRON_REQUEST_PREFIX = "cron:"
 _LEGACY_CRON_RUN_ID = re.compile(r"^cron_(.+)_\d{8}_\d{6}$")
 _LEGACY_CRON_STAMP = re.compile(r"[0-9]{8}_[0-9]{6}")
 _RECEIPT_PREFIX = "binding:"
+# User rows stamped with these display_kinds are machinery, not a genuine turn (an internal
+# notification or a background producer's completion notice). Mirrors
+# gateway.response_filters.MACHINERY_DISPLAY_KINDS; the reference stays independent of gateway/.
+_MACHINERY_DISPLAY_KINDS = frozenset({"internal_notification", "process_complete", "async_delegation_complete"})
 
 
 def recency_key(last_active: Optional[float]) -> tuple[bool, float]:
@@ -230,10 +234,22 @@ class SessionListingMixin:
         return superseded, heads
 
     def _lineage_head(self, scope: ProfileScope, starts: list[str]) -> str:
-        """The reset segment that represents the conversation: the latest with messages, else the
-        latest. Stored rows, not the counter: a folded segment still holds a transcript, while an
-        auto-reset successor holds none."""
+        """The reset segment that represents the conversation: the latest holding a genuine user
+        turn, else the latest holding any rows, else the latest. Stored rows, not the counter: a
+        folded segment still holds a transcript, an auto-reset successor holds none, and a
+        background successor holds only machinery rows (a process_complete ack, no turn a user
+        spoke). The any-rows tier keeps an empty successor from representing a conversation whose
+        only content is machinery."""
         transcripts = self._transcripts(scope)
+        for candidate in reversed(starts):
+            transcript = transcripts.get(candidate)
+            if transcript is None:
+                continue
+            if any(row.message.role == "user" and row.message.display_kind not in _MACHINERY_DISPLAY_KINDS
+                   for row in transcript.rows):
+                return candidate
+        # No genuine user turn anywhere: the latest segment holding any rows still represents the
+        # conversation; an empty successor must not take it from a machinery-only owner.
         for candidate in reversed(starts):
             transcript = transcripts.get(candidate)
             if transcript is not None and transcript.rows:

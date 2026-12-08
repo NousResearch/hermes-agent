@@ -81,6 +81,42 @@ def test_an_empty_auto_reset_successor_leaves_the_conversation_to_the_last_segme
     assert _listed(store, SessionQuery(order=SessionOrder.LAST_ACTIVE)) == {owner: (None, (owner, "auto-1"))}
 
 
+def test_a_machinery_only_successor_leaves_the_conversation_to_the_last_segment_a_user_spoke_in(backend, scope_a):
+    # CONTRACT: a background-process successor holds only machinery rows (a process_complete ack, no genuine user turn); the representative is then the latest segment holding a genuine user turn, so the listing keeps the conversation the machinery-only head would otherwise hide.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-bg")
+    store.messages.append(owner, NewMessage(role="user", content="the question", timestamp=1796600000.0))
+    store.messages.append(owner, NewMessage(role="assistant", content="the answer", timestamp=1796600001.0))
+    _reset(store, epoch, owner, "bg-1", binding)
+    store.messages.append(SessionId("bg-1"), NewMessage(role="user", content="process complete", display_kind="process_complete", timestamp=1796600002.0))
+    store.messages.append(SessionId("bg-1"), NewMessage(role="assistant", content="done", timestamp=1796600003.0))
+    assert _listed(store) == {owner: (None, (owner, "bg-1"))}
+    assert _listed(store, SessionQuery(order=SessionOrder.LAST_ACTIVE)) == {owner: (None, (owner, "bg-1"))}
+
+
+def test_an_empty_successor_never_represents_a_lineage_whose_only_content_is_machinery(backend, scope_a):
+    # CONTRACT: when no segment holds a genuine user turn, the representative is the latest segment holding any rows; an empty auto-reset successor must not take the conversation from a machinery-only owner, which the zero-row floor would otherwise hide.
+    store = backend.open(scope_a)
+    epoch = begin(store)
+    owner, binding = _local(store, epoch, "req-machinery-owner")
+    store.messages.append(owner, NewMessage(role="user", content="process complete", display_kind="process_complete", timestamp=1796600000.0))
+    store.messages.append(owner, NewMessage(role="assistant", content="done", timestamp=1796600001.0))
+    _reset(store, epoch, owner, "auto-1", binding)
+    assert _listed(store) == {owner: (None, (owner, "auto-1"))}
+    assert _listed(store, SessionQuery(order=SessionOrder.LAST_ACTIVE)) == {owner: (None, (owner, "auto-1"))}
+
+
+def test_the_machinery_display_kind_mirrors_never_drift_from_the_gateway_canonical_set():
+    # The persistence and reference copies of MACHINERY_DISPLAY_KINDS mirror gateway/response_filters.py because neither layer may import gateway/. If the canonical set grows and a mirror is not updated, the listing silently starts treating the new machinery kind as a genuine user turn.
+    from gateway.response_filters import MACHINERY_DISPLAY_KINDS
+    from persistence.sqlite.conversation._store import local
+    from tests.contracts._reference.conversation import sessions_listing
+
+    assert local._MACHINERY_DISPLAY_KINDS == MACHINERY_DISPLAY_KINDS
+    assert sessions_listing._MACHINERY_DISPLAY_KINDS == MACHINERY_DISPLAY_KINDS
+
+
 def test_the_representative_is_the_latest_segment_with_messages_not_the_first(backend, scope_a):
     # CONTRACT: with transcripts in earlier segments and an empty successor, the latest segment holding a transcript represents the conversation, not the creation segment and not the empty head.
     store = backend.open(scope_a)

@@ -423,10 +423,6 @@ def handle_function_call(
     # inline; tool_call is unwrapped so every downstream hook (pre/post, edit
     # approval, guardrails) sees the real tool name, never the bridge.
     if function_name in {"tool_search", "tool_describe"}:
-        function_args, blocked = _pre_dispatch_guards(function_name, function_args, skip_pre_tool_call_hook, ids, trace)
-        if blocked is not None:
-            result, error_type, error_message = blocked
-            return _emit(result, status="blocked", error_type=error_type, error_message=error_message)
         _emit_on_tool_start_hook(function_name=function_name, function_args=function_args, ids=ids,
                                  middleware_trace=trace)
     bridged = _dispatch_bridge_tool(function_name, function_args, enabled_toolsets, disabled_toolsets, ids)

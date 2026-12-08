@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { pathToFileUrl } from '@hermes/shared'
+import DOMPurify from 'dompurify'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const { readDesktopFileDataUrl } = vi.hoisted(() => ({ readDesktopFileDataUrl: vi.fn() }))
@@ -122,6 +123,87 @@ describe('remote HTML previews', () => {
     const payload = btoa(String.fromCharCode(...new TextEncoder().encode(html)))
 
     expect(remoteHtmlPreviewDocument(`data:text/html;base64,${payload}`)).toContain(html)
+  })
+
+  it('preserves inline style blocks with tag-like comments, strings, SVG data URIs, CDO tokens, and compact range queries', () => {
+    const html = [
+      '<!doctype html>',
+      '<html><head><style>',
+      '/* Usage: add <body>, <link rel="stylesheet" href="/theme.css">, and <div class="sky"></div> */',
+      '<!-- body { background: #241b2f; } -->',
+      'div/*<body>*/.card { color: rgb(255, 126, 219); }',
+      '.badge::before { content: "<b>ok</b> \\<tag> <0> <a < b <"; }',
+      `.svg-q { background-image: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg'></svg>"); }`,
+      '.svg-u { background-image: url(data:image/svg+xml,<svg></svg>); }',
+      '.tw-\\[\\<600px\\] { width: 100%; } .tw-\\[\\"q\\"\\] { height: 2px; } /* <div> */ .after-q { display: flex; }',
+      '@media (width<600px) { .narrow { display: block; } }',
+      '@container (300px<width<900px) { .mid { opacity: 1; } }',
+      '</style></head>',
+      '<body><div class="card"><a href="https://example.test">link</a></div><script>window.ran = 1</script></body></html>'
+    ].join('\n')
+    const payload = btoa(String.fromCharCode(...new TextEncoder().encode(html)))
+
+    const sanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${payload}`)
+    const parsed = new DOMParser().parseFromString(sanitized ?? '', 'text/html')
+    const css = parsed.querySelector('style')?.textContent ?? ''
+
+    expect(css).toContain('background: #241b2f;')
+    expect(css).toContain('div/**/.card { color: rgb(255, 126, 219); }')
+    expect(css).toContain('content: "\\3c b>ok\\3c /b> \\3c tag> \\3c 0> \\3c a \\3c  b \\3c ";')
+    expect(css).toContain(`url("data:image/svg+xml,\\3c svg xmlns='http://www.w3.org/2000/svg'>\\3c /svg>")`)
+    expect(css).toContain('url(data:image/svg+xml,\\3c svg>\\3c /svg>)')
+    expect(css).toContain(
+      '.tw-\\[\\3c 600px\\] { width: 100%; } .tw-\\[\\"q\\"\\] { height: 2px; } /**/ .after-q { display: flex; }'
+    )
+    expect(css).toContain('@media (width< 600px)')
+    expect(css).toContain('@container (300px< width< 900px)')
+    expect(css).not.toMatch(/<[/\w!]/)
+    expect(parsed.querySelector('script')).toBeNull()
+    expect(parsed.querySelector('a')?.getAttribute('href')).toBeNull()
+  })
+
+  it('keeps comments without tag-like sequences intact and leaves global DOMPurify hooks untouched', () => {
+    const html =
+      '<!doctype html><html><head><style>/* safe comment */ body { color: #111; }</style></head><body></body></html>'
+    const sanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(html)}`)
+
+    expect(sanitized).toContain('/* safe comment */ body { color: #111; }')
+    expect(
+      DOMPurify.sanitize(
+        '<!doctype html><html><head><style>/* <body> */ body{color:red}</style></head><body></body></html>',
+        {
+          WHOLE_DOCUMENT: true
+        }
+      )
+    ).not.toContain('<style')
+  })
+
+  it.each([
+    [
+      'raw HTML tag in style',
+      '<!doctype html><html><head><style><img src=x onerror=alert(1)></style></head><body></body></html>'
+    ],
+    [
+      'raw script tag in style',
+      '<!doctype html><html><head><style><script>alert(1)</script></style></head><body></body></html>'
+    ],
+    ['SVG foreign-namespace style', '<svg><style>/* <div> */<img src=x onerror=alert(1)></style></svg>'],
+    [
+      'SVG foreignObject nested style',
+      '<svg><foreignObject><style>/* <div> */<img src=x onerror=alert(1)></style></foreignObject></svg>'
+    ],
+    [
+      'style close breakout',
+      '<!doctype html><html><head><style>body{color:red}/*</style><script>alert(1)</script>*/</style></head><body></body></html>'
+    ]
+  ])('still strips unsafe markup in %s', (_label, html) => {
+    const sanitized = remoteHtmlPreviewDocument(`data:text/html;base64,${btoa(html)}`)
+    const parsed = new DOMParser().parseFromString(sanitized ?? '', 'text/html')
+
+    expect(sanitized).not.toContain('<script')
+    expect(sanitized).not.toContain('onerror')
+    expect(sanitized).not.toContain('alert(1)')
+    expect(parsed.querySelector('script')).toBeNull()
   })
 
   it('stages remote HTML before opening it in the system browser', async () => {

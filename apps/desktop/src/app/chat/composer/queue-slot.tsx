@@ -3,13 +3,13 @@ import type { ReactNode } from 'react'
 import type { HermesGateway } from '@/hermes'
 import type { Translations } from '@/i18n'
 import { useStoresSelector } from '@/lib/use-session-slice'
-import { type QueuedPromptEntry, removeQueuedPrompt, unparkQueuedPrompts } from '@/store/composer-queue'
+import { type QueuedPromptEntry, removeQueuedPrompt } from '@/store/composer-queue'
 import { notifyError } from '@/store/notifications'
 import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 import { $sessionStates, $sessionTiles, storedSessionIdForRuntimeId } from '@/store/session-states'
 
 import type { QueueEditState } from './composer-utils'
-import { cancelQueuedPrompt, discardLostPrompt } from './discard-lost-prompt'
+import { cancelQueuedPrompt, discardLostPrompt, resumeParkedQueue, steerQueuedPrompt } from './discard-lost-prompt'
 import { QueuePanel } from './queue-panel'
 
 export interface ComposerQueueSlotInputs {
@@ -123,16 +123,34 @@ export function renderComposerQueueSlot({
       }
       onEdit={beginQueuedEdit}
       onResume={() => {
-        unparkQueuedPrompts(activeQueueSessionKey)
-
-        // Idle → kick the head immediately; busy → the settle drain
-        // takes over now that the park is lifted.
-        if (!busy) {
-          void drainNextQueued()
-        }
+        // The owner holds its own queue after a Stop: it releases it there first, or it never runs.
+        resumeParkedQueue(sessionId, activeQueueSessionKey, gateway?.request.bind(gateway)).then(
+          () => {
+            // Idle → kick the head immediately; busy → the settle drain
+            // takes over now that the park is lifted.
+            if (!busy) {
+              void drainNextQueued()
+            }
+          },
+          (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
+        )
       }}
       onSendNow={id => void sendQueuedNow(id)}
-      onSteerNow={id => void steerQueuedNow(id)}
+      onSteerNow={id => {
+        // A server row is steered by its owner, which consumes the admission so it never also runs;
+        // the pending fanout retires the card.
+        if (queuedPrompts.find(entry => entry.id === id)?.serverStatus) {
+          if (gateway) {
+            steerQueuedPrompt(sessionId, activeQueueSessionKey, id, gateway.request.bind(gateway)).catch(
+              (error: unknown) => notifyError(error, t.composer.queueStuckTitle)
+            )
+          }
+
+          return
+        }
+
+        void steerQueuedNow(id)
+      }}
       parked={queueParked}
     />
   ) : null

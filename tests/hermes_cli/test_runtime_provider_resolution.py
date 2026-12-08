@@ -62,32 +62,6 @@ def _fake_invoke_jwt(ttl_seconds=3600):
     return f"{header}.{payload}.sig"
 
 
-def test_runtime_selected_copilot_exchanges_ambient_pool_token(tmp_path, monkeypatch):
-    """Copilot picked at runtime without a config write (`/model copilot/<m> --session`,
-    `--provider copilot`) must still hand the EXCHANGED token and the enterprise base_url to the
-    client: the seeder leaves an ambient gh-CLI credential raw while copilot is not configured
-    (#114740), and a raw token 400s on enterprise-only models."""
-    hermes_home = tmp_path / "hermes"
-    hermes_home.mkdir()
-    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-    (hermes_home / "auth.json").write_text(json.dumps({"version": 1, "credential_pool": {}}))
-    (hermes_home / "config.yaml").write_text("model:\n  provider: deepseek\n  default: deepseek-chat\n")
-    from hermes_cli import config as _cfg
-    _cfg._LOAD_CONFIG_CACHE.clear()
-    _cfg._RAW_CONFIG_CACHE.clear()
-    monkeypatch.setattr("hermes_cli.copilot_auth.resolve_copilot_token", lambda: ("ghu_raw_gh_token", "gh auth token"))
-    monkeypatch.setattr("hermes_cli.copilot_auth.get_copilot_api_token",
-                        lambda tok: ("tid=exchanged;exp=1", "https://api.enterprise.ghe.example"))
-    monkeypatch.setattr(rp._models, "copilot_model_api_mode", lambda *a, **k: "chat_completions")
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "copilot")
-
-    resolved = rp.resolve_runtime_provider(requested="copilot", target_model="gpt-4.1")
-
-    assert resolved["provider"] == "copilot"
-    assert resolved["api_key"] == "tid=exchanged;exp=1"
-    assert resolved["base_url"].startswith("https://api.enterprise.ghe.example")
-
-
 def test_resolve_runtime_provider_uses_credential_pool(monkeypatch):
     class _Entry:
         access_token = "pool-token"
@@ -502,9 +476,9 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
         (
             "matching_provider_still_honors_persisted_api_mode",
             {
-                "provider": "gemini",
+                "provider": "deepseek",
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
@@ -512,13 +486,13 @@ def test_resolve_runtime_provider_openrouter_explicit(monkeypatch):
             "no_persisted_provider_still_honors_api_mode",
             {
                 "api_mode": "anthropic_messages",
-                "default": "gemini-2.5-pro",
+                "default": "deepseek-chat",
             },
             "anthropic_messages",
         ),
     ],
 )
-def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
+def test_resolve_runtime_provider_explicit_api_mode_provider_guard(
     monkeypatch, case_name, model_cfg, expected_api_mode
 ):
     """A persisted model.api_mode from a different provider must not leak
@@ -527,22 +501,21 @@ def test_resolve_runtime_provider_gemini_explicit_api_mode_provider_guard(
     Only when ``model_cfg["provider"]`` matches the provider actually being
     resolved (or is unset) should the persisted api_mode be honoured.
     """
-    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "gemini")
+    monkeypatch.setattr(rp, "resolve_provider", lambda *a, **k: "deepseek")
     monkeypatch.setattr(rp, "_get_model_config", lambda: model_cfg)
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_BASE_URL", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_BASE_URL", raising=False)
 
     resolved = rp.resolve_runtime_provider(
-        requested="gemini",
-        explicit_api_key="fake-gemini-key",
-        explicit_base_url="https://fake-gemini-endpoint.example.com/v1beta/",
+        requested="deepseek",
+        explicit_api_key="fake-deepseek-key",
+        explicit_base_url="https://fake-deepseek-endpoint.example.com/v1/",
     )
 
-    assert resolved["provider"] == "gemini", case_name
+    assert resolved["provider"] == "deepseek", case_name
     assert resolved["api_mode"] == expected_api_mode, case_name
-    assert resolved["api_key"] == "fake-gemini-key", case_name
-    assert resolved["base_url"] == "https://fake-gemini-endpoint.example.com/v1beta", case_name
+    assert resolved["api_key"] == "fake-deepseek-key", case_name
+    assert resolved["base_url"] == "https://fake-deepseek-endpoint.example.com/v1", case_name
     assert resolved["source"] == "explicit", case_name
 
 

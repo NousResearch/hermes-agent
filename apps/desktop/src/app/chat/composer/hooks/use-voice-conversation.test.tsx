@@ -1,6 +1,7 @@
 import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { markSpeechAudible } from '@/lib/voice-audible-speech'
 import type { BargeMonitorCallbacks } from '@/lib/voice-barge-in'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled } from '@/store/voice-prefs'
@@ -53,7 +54,11 @@ const micHandle = {
 }
 
 vi.mock('./use-mic-recorder', () => ({
-  useMicRecorder: () => ({ handle: micHandle, level: 0, recording: false })
+  useMicRecorder: () => ({
+    handle: micHandle,
+    levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+    recording: false
+  })
 }))
 
 vi.mock('@/i18n', () => ({
@@ -205,7 +210,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
 
     act(() => {
-      monitorCalls.at(-1)?.onSpeech()
+      monitorCalls.at(-1)?.onSpeech(false)
     })
 
     expect(onInterrupt).toHaveBeenCalledTimes(1)
@@ -225,7 +230,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     const monitor = monitorCalls.at(-1)
 
     act(() => {
-      monitor?.onSpeech()
+      monitor?.onSpeech(false)
     })
 
     // Interrupt lands → the turn ends → busy flips false.
@@ -251,7 +256,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     hook.rerender({ busy: false })
 
     act(() => {
-      monitorCalls.at(-1)?.onSpeech()
+      monitorCalls.at(-1)?.onSpeech(true)
     })
 
     expect(onInterrupt).not.toHaveBeenCalled()
@@ -270,7 +275,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     const monitor = monitorCalls.at(-1)
 
     act(() => {
-      monitor?.onSpeech()
+      monitor?.onSpeech(false)
     })
     hook.rerender({ busy: false })
 
@@ -330,7 +335,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
 
 // #126708 — over speakers the reply bleeds into the mic and trips the
 // playback-phase barge. The CLI drops a capture that matches what it was
-// speaking (tools/voice_mode_transcript.is_tts_echo); the desktop loop must
+// speaking (speech/voice_mode_transcript.is_tts_echo); the desktop loop must
 // too, instead of submitting Hermes' own words as an "interrupting" user turn.
 describe('useVoiceConversation TTS echo guard (#126708)', () => {
   const spokenReply =
@@ -338,8 +343,14 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     "lockfile. I've already gone ahead and regenerated it, and the tests are passing again locally."
 
   let replyReady: boolean
+  // Audible spans are module state keyed by time: each test runs an hour after
+  // the last, so one test's played reply is outside every later echo window.
+  let clock = Date.now()
 
   beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ['Date'] })
+    clock += 3_600_000
+    vi.setSystemTime(clock)
     replyReady = false
     monitorCalls.length = 0
     vi.clearAllMocks()
@@ -349,11 +360,16 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
 
   afterEach(() => {
     $voicePlayback.set({ ...$voicePlayback.get(), status: 'idle' })
+    $autoSpeakReplies.set(false)
     cleanup()
+    vi.useRealTimers()
   })
 
-  /** Barge while `spokenReply` is (or is not) audibly playing, then deliver the capture. */
-  const bargeWith = async (transcript: string, { playing }: { playing: boolean }) => {
+  /** Deliver a barge capture with playback provenance independent of current playback. */
+  const bargeWith = async (
+    transcript: string,
+    { playing, duringPlayback = playing }: { playing: boolean; duringPlayback?: boolean }
+  ) => {
     const convo = renderConversation({
       pendingResponse: () => (replyReady ? { id: 'reply-1', pending: false, text: spokenReply } : null),
       transcript
@@ -371,7 +387,7 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     $voicePlayback.set({ ...$voicePlayback.get(), status: playing ? 'speaking' : 'idle' })
 
     act(() => {
-      monitor?.onSpeech()
+      monitor?.onSpeech(duringPlayback)
     })
     // The barged reply is consumed (settleAfterSpeech) and the turn ends.
     replyReady = false
@@ -387,9 +403,10 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     return { ...convo, startsBefore }
   }
 
-  it('drops a playback-phase capture that is a fragment of the reply being spoken', async () => {
+  it.each([true, false])('drops playback echo delivered with current playback %s', async playing => {
     const { onSubmit, startsBefore } = await bargeWith('the build failed because of a missing dependency', {
-      playing: true
+      playing,
+      duringPlayback: true
     })
 
     // The mic re-arms for a real turn…
@@ -401,8 +418,11 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
     expect(takeVoicePlaybackInterrupted).toHaveBeenCalledTimes(1)
   })
 
-  it('still submits a genuine interjection captured during playback', async () => {
-    const { onSubmit } = await bargeWith('actually can you also check my calendar for tomorrow', { playing: true })
+  it.each([true, false])('submits a genuine playback interjection with current playback %s', async playing => {
+    const { onSubmit } = await bargeWith('actually can you also check my calendar for tomorrow', {
+      playing,
+      duringPlayback: true
+    })
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('actually can you also check my calendar for tomorrow'))
     expect(takeVoicePlaybackInterrupted).not.toHaveBeenCalled()
@@ -413,7 +433,185 @@ describe('useVoiceConversation TTS echo guard (#126708)', () => {
 
     await waitFor(() => expect(onSubmit).toHaveBeenCalledWith('the build failed because of a missing dependency'))
   })
+
+  /** Kick off a turn, then let its reply start speaking (status `speaking`). */
+  const speakReply = async (transcript: string, replyText = spokenReply) => {
+    $autoSpeakReplies.set(true)
+    const convo = renderConversation({
+      pendingResponse: () => (replyReady ? { id: 'reply-1', pending: false, text: replyText } : null),
+      transcript
+    })
+
+    await act(async () => {
+      await convo.hook.result.current.start()
+    })
+    await enterThinking(convo.hook)
+    replyReady = true
+    convo.hook.rerender({ busy: false })
+
+    return convo
+  }
+
+  /** What the playback layer records for one sentence whose audio really
+   *  started: `speaking`, an audible span for that text, then the end. */
+  const playSentence = (text: string) => {
+    $voicePlayback.set({ ...$voicePlayback.get(), status: 'speaking' })
+    markSpeechAudible(text)()
+    $voicePlayback.set({ ...$voicePlayback.get(), status: 'idle' })
+  }
+
+  const firstSentence = "Sure, here's a summary of what we found."
+  const lastSentence = "I've already gone ahead and regenerated it, and the tests are passing again locally."
+
+  // HADESK-565: the barge recorder's pre-roll holds the sentences that already
+  // played, so a trip between two sentences (nothing playing that instant)
+  // still transcribes the reply's own words. Before any audio played (slow TTS
+  // setup) there is nothing to echo, and the same words are a real turn.
+  it.each<[string, boolean]>([
+    ['after a sentence played', true],
+    ['while TTS setup is still pending', false]
+  ])('a trip between sentences %s drops reply echo: %s', async (_label, audioPlayed) => {
+    // The next sentence never resolves, so the loop stays in `speaking`.
+    playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
+
+    const echo = "I've already gone ahead and regenerated it and the test are passing again"
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(echo)
+
+    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+
+    if (audioPlayed) {
+      act(() => playSentence(lastSentence))
+    }
+
+    const monitor = monitorCalls.at(-1)
+
+    act(() => {
+      monitor?.onSpeech(false)
+    })
+    await act(async () => {
+      monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+
+    if (audioPlayed) {
+      await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+      expect(onSubmit).not.toHaveBeenCalledWith(echo)
+    } else {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(echo))
+    }
+  })
+
+  // HADESK-565: a take that opens right after playback ends still hears the
+  // reply's tail over speakers; genuine short answers in the same spot are kept,
+  // even when the reply itself was that word.
+  it.each<[string, string, boolean]>([
+    ["and the test are passing again locally. I've already gone ahead", spokenReply, false],
+    ['yes', spokenReply, true],
+    ['yes', 'Yes.', true]
+  ])('post-playback take %j after reply %j is submitted: %s', async (transcript, replyText, submitted) => {
+    playSpeechTextMock.mockImplementationOnce(async () => {
+      playSentence(replyText)
+
+      return true
+    })
+
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(transcript, replyText)
+
+    // The reply finishes playing and the loop re-opens the mic.
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['t'], { type: 'audio/webm' }),
+      durationMs: 1_200,
+      heardSpeech: true,
+      speechStartedAt: Date.now()
+    })
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+
+    if (submitted) {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(transcript))
+    } else {
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      expect(onSubmit).not.toHaveBeenCalledWith(transcript)
+    }
+  })
+
+  // HADESK-565 review: only text whose audio started may suppress. One played
+  // sentence does not make the queued remainder audible, so a user who says
+  // words from a sentence that never played is heard: in a sentence gap, while
+  // the reply is still speaking, and after a synthesis stall longer than the
+  // recorder's pre-roll (nothing audible in the capture at all).
+  it.each<[boolean, number]>([
+    [false, 0],
+    [true, 0],
+    [true, 6_000]
+  ])('a trip after only the first sentence played keeps words from the rest (during playback %s, gap %i ms)', async (duringPlayback, gapMs) => {
+    playSpeechTextMock.mockImplementationOnce(() => new Promise<boolean>(() => {}))
+
+    const said = 'the build failed because of a missing dependency'
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(said)
+
+    await waitFor(() => expect(hook.result.current.status).toBe('speaking'))
+    act(() => playSentence(firstSentence))
+    vi.setSystemTime(Date.now() + gapMs)
+
+    const monitor = monitorCalls.at(-1)
+
+    act(() => {
+      monitor?.onSpeech(duringPlayback)
+    })
+    await act(async () => {
+      monitor?.onUtterance?.(new Blob(['e'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(said))
+  })
+
+  // HADESK-565 review: the post-playback window is measured from when speech
+  // was captured, not when the mic opened. The mic re-opens right after the
+  // question; the user answers eight seconds later, in the reply's own words.
+  it.each<[string, number, boolean]>([
+    ['at mic open', 0, false],
+    ['eight seconds later', 8_000, true]
+  ])('a take whose speech starts %s (+%i ms) after the reply is submitted: %s', async (_label, onsetMs, submitted) => {
+    const question = 'Should I use the staging server or production?'
+    const answer = 'Use the staging server'
+
+    playSpeechTextMock.mockImplementationOnce(async () => {
+      playSentence(question)
+
+      return true
+    })
+
+    const { hook, onSubmit, onTranscribeAudio } = await speakReply(answer, question)
+
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    const openedAt = Date.now()
+
+    vi.setSystemTime(openedAt + onsetMs + 1_000)
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['t'], { type: 'audio/webm' }),
+      durationMs: onsetMs + 1_000,
+      heardSpeech: true,
+      speechStartedAt: openedAt + onsetMs
+    })
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(onTranscribeAudio).toHaveBeenCalledTimes(2))
+
+    if (submitted) {
+      await waitFor(() => expect(onSubmit).toHaveBeenCalledWith(answer))
+    } else {
+      await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+      expect(onSubmit).not.toHaveBeenCalledWith(answer)
+    }
+  })
 })
+
 
 // #44263 — the "Read replies aloud" toggle ($autoSpeakReplies, the store the
 // settings toggle writes, seeded once from voice.auto_tts) must govern the
@@ -549,7 +747,7 @@ describe('useVoiceConversation parks an undeliverable barge transcript (#123357)
     const monitor = monitorCalls.at(-1)
 
     act(() => {
-      monitor?.onSpeech()
+      monitor?.onSpeech(false)
     })
 
     // The interrupt never settles: busy stays true through the whole window.

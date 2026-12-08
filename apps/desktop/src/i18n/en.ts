@@ -1,43 +1,66 @@
+// health: allow FILE_LINES -- locale data: translated copy for the usage-window plan UI (allowance gauges, multiplier/Free chips, the limit card), one key per string
 import { FIELD_DESCRIPTIONS, FIELD_LABELS } from '@/app/settings/constants'
 
 import { enAppTour } from './en_app_tour'
-import { enAuxTasks } from './en_aux_tasks'
+import { enApproval } from './en_approval'
+import { enBackupTransfer } from './en_backup_transfer'
 import { enBilling } from './en_billing'
 import { enBoot } from './en_boot'
+import { enCatalog } from './en_catalog'
 import { enCatalogInstall } from './en_catalog_install'
 import { enClarify } from './en_clarify'
+import { enCloudSignIn } from './en_cloud_sign_in'
 import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
+import { enCronControl } from './en_cron_control'
+import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
+import { enErrorCard } from './en_error_card'
+import { enErrorCodes } from './en_error_codes'
+import { enExternalOpenFailed } from './en_external_open'
 import { enFirstRun } from './en_first_run'
+import { enGatewayAutostart } from './en_gateway_autostart'
+import { enGatewayHost } from './en_gateway_host'
+import { enGithubPrLink } from './en_github_pr'
+import { enInbox } from './en_inbox'
+import { enLinearIssueLink } from './en_linear_issue'
 import { enLocalModels } from './en_local_models'
+import { enMemoryLayers } from './en_memory_layers'
 import { enModelMenu } from './en_model_menu'
+import { enModelSettings } from './en_model_settings'
 import { enNotices } from './en_notices'
+import { enNotifications } from './en_notifications'
 import { enOnboarding } from './en_onboarding'
+import { enPersonalities } from './en_personalities'
+import { enPluginPreviewAccess } from './en_plugin_preview_access'
+import { enPluginUpdate } from './en_plugin_update'
+import { enPluginUpdateAll } from './en_plugin_update_all'
+import { enPreviewWeb } from './en_preview_web'
 import { enProjects } from './en_projects'
+import { enSandbox } from './en_sandbox'
 import { enSharedMetrics } from './en_shared_metrics'
 import { enThemePicker } from './en_theme_picker'
 import { enUninstallSection } from './en_uninstall_section'
 import { enUpdateChannel } from './en_update_channel'
+import { enUpdateWait } from './en_update_wait'
+import { simplifiedAgentsCopy } from './simplified-agents'
 import type { Translations } from './types'
 
 export const en: Translations = {
-  externalOpenFailed: {
-    title: 'Couldn’t open this link',
-    message: 'No browser is registered to open this address. Copy the link and open it manually.',
-    copyUrl: 'Copy link',
-    close: 'Close',
-    missing: {
-      title: 'File not found',
-      message: 'This file does not exist — it may have been deleted or moved, or it lives on another machine.'
-    }
-  },
+  simplifiedAgents: simplifiedAgentsCopy['en'],
+  externalOpenFailed: enExternalOpenFailed,
+  githubPrLink: enGithubPrLink,
+  linearIssueLink: enLinearIssueLink,
   sharedMetrics: enSharedMetrics,
+  sandbox: enSandbox,
+  gatewayAutostart: enGatewayAutostart,
   appTour: enAppTour,
+  inbox: enInbox,
   firstRun: enFirstRun,
   // English editorial copy stays in the shipped JSONL; other locales override it.
   intro: { stock: {}, custom: () => [] },
   connectors: enConnectorCard,
 
+  catalog: enCatalog,
   // `connectors.*` above stays the onboarding and chat vocabulary; these are the page's own, and the two are not shared.
   connectorsPage: {
     title: 'Connectors',
@@ -65,12 +88,9 @@ export const en: Translations = {
 
     card: {
       kindManaged: 'Managed',
-      kindCatalog: 'MCP · Catalog',
       kindCustom: 'MCP · Custom',
       kindPlugin: (plugin: string) => `MCP · Plugin ${plugin}`,
       inCatalog: 'In the Hermes catalog',
-      hostedTwin: 'Managed version available',
-      alsoLocal: 'Also runs on this device',
       open: (name: string) => `Open ${name}`,
       turnServerOn: (name: string) => `Turn ${name} on`,
       turnServerOff: (name: string) => `Turn ${name} off`,
@@ -99,7 +119,6 @@ export const en: Translations = {
       verb: {
         authenticate: 'Authenticate',
         connect: 'Connect',
-        install: 'Install',
         openLogs: 'Open logs',
         reconnect: 'Reconnect',
         stopWaiting: 'Stop waiting',
@@ -180,14 +199,8 @@ export const en: Translations = {
       removeServerTitle: (name: string) => `Remove ${name}?`,
       removeServerBody: 'The entry leaves mcp.json on this computer. Nothing else is deleted.',
       appSwitch: (name: string) => `Hermes can use ${name}`,
-      waysTitle: (name: string) => `Where ${name} runs`,
-      wayNotConnected: (name: string) => `Not connected yet. Sign in to ${name} in your browser.`,
-      wayHosted: 'Managed',
-      bothOn: (name: string) => `Both are on, so Hermes sees every ${name} tool twice.`,
-      turnOffLocal: 'Turn off the local server',
       providedByPlugin: (plugin: string) => `Provided by plugin ${plugin}`,
       openPlugins: 'Open the Plugins tab',
-      // Verbatim, by decision of the design of record.
       nousLine: 'Nous apps follow your account, not the profile.',
       rulesReadOnly: 'Rules cannot be changed right now.',
       rulesAppOff: (name: string) => `Turn ${name} on to change its tools.`,
@@ -206,7 +219,6 @@ export const en: Translations = {
 
     tools: {
       title: 'Tools',
-      notInstalledBody: 'Install it on this device to see the tools it brings.',
       summaryTitle: (name: string) => `What Hermes may do with ${name}`,
       summaryPreviewTitle: (name: string) => `What Hermes could do with ${name} once you connect`,
       summaryCount: (count: number) => `${count} tool${count === 1 ? '' : 's'}`,
@@ -360,6 +372,11 @@ export const en: Translations = {
     off: 'Off'
   },
 
+  chatAgentChip: {
+    hideAgentName: 'Hide agent name',
+    showAgentName: 'Show agent name'
+  },
+
   fileMenu: {
     revealFinder: 'Reveal in Finder',
     revealExplorer: 'Reveal in File Explorer',
@@ -421,6 +438,10 @@ export const en: Translations = {
       disabledMessage: name => `${name} MCP disabled. Re-enable it any time from Capabilities → MCP.`,
       disableFailed: name => `Could not disable ${name} MCP.`
     },
+    configIssues: {
+      title: 'Problems in config.yaml',
+      message: count => `Hermes found ${count} problem${count === 1 ? '' : 's'} in config.yaml. Those settings may be ignored until they are fixed.`
+    },
     errors: {
       elevenLabsNeedsKey: 'Voice input needs an ElevenLabs key. Add one in Settings → Keys.',
       elevenLabsRejectedKey: "ElevenLabs didn't accept your API key. Update it in Settings → Keys, then try again.",
@@ -431,6 +452,10 @@ export const en: Translations = {
       methodNotAllowed:
         "Hermes' background service is out of step with the app, probably after an update. Restart it to fix this.",
       microphonePermission: 'Microphone permission was denied.',
+      errorPage: (status: null | number) =>
+        status === null
+          ? 'The server returned an error. Try again.'
+          : `The server returned an error (${status}). Try again.`,
       openaiRejectedApiKey: "OpenAI didn't accept your API key. Update it in Settings → Keys, then try again.",
       openaiTtsNeedsKey: 'Voice needs an OpenAI key. Add one in Settings → Keys.',
       codeSkewRestartRequired:
@@ -451,6 +476,8 @@ export const en: Translations = {
       microphoneConstraintsUnsupported: 'Microphone constraints are not supported by this device.',
       microphoneFailed: 'Microphone failed',
       microphoneInUse: 'Microphone is already in use by another app.',
+      microphoneNeedsHttps:
+        'The microphone needs a secure connection. Open the Webapp over HTTPS, or through an SSH tunnel to 127.0.0.1, to use it.',
       microphonePermissionDenied: 'Microphone permission was denied.',
       microphoneStartFailed: 'Could not start microphone recording.',
       microphoneUnsupported: 'This runtime does not support microphone recording.',
@@ -475,6 +502,14 @@ export const en: Translations = {
       approvalTitleNamed: session => `Approval needed — ${session}`,
       approveAction: 'Approve',
       rejectAction: 'Reject',
+      accessTitle: 'Folder access needed',
+      accessTitleNamed: session => `Folder access needed — ${session}`,
+      accessReadBody: folder => `Read only: ${folder}`,
+      accessReadWriteBody: folder => `Read and write: ${folder}`,
+      networkTitle: 'Website access needed',
+      networkTitleNamed: session => `Website access needed — ${session}`,
+      allowAction: 'Allow',
+      denyAction: 'Deny',
       inputTitle: 'Input needed',
       inputTitleNamed: session => `Input needed — ${session}`,
       inputBody: 'Hermes is waiting for your response.',
@@ -564,6 +599,8 @@ export const en: Translations = {
       'nav.artifacts': 'Open artifacts',
       'nav.cron': 'Open scheduled jobs',
       'nav.agents': 'Open agents',
+      'nav.back': 'Go back',
+      'nav.forward': 'Go forward',
       'session.new': 'New session',
       'session.newTab': 'New session tab',
       'session.newWindow': 'New window',
@@ -650,6 +687,7 @@ export const en: Translations = {
       'profile.prev': 'Previous profile',
       'profile.toggleAll': 'Toggle all-profiles view',
       'profile.create': 'Create profile',
+      'agents.new': 'New profile (Profiles page)',
       'composer.send': 'Send message',
       'composer.newline': 'Insert newline',
       'composer.steer': 'Steer the running turn',
@@ -711,7 +749,7 @@ export const en: Translations = {
       advancedOutput: 'Output limits',
       advancedDelegation: 'Subagents',
       advancedDesktop: 'Desktop & startup',
-      gatewayConnection: 'This window',
+      gatewayConnection: 'Primary gateway',
       gatewayDevices: 'Saved connections',
       gatewayManagedUpdates: 'Remote updates',
       gatewayManagedUpdatesUnavailable: 'Remote updates need a desktop version with managed SSH update support.',
@@ -756,9 +794,14 @@ export const en: Translations = {
       keybinds: 'Keyboard Shortcuts',
       keysTools: 'Tools',
       keysSettings: 'Settings',
+      keysCustom: 'Custom',
       mcp: 'MCP',
       archivedChats: 'Archived Chats',
       sessions: 'Sessions',
+      usage: 'Usage',
+      system: 'System',
+      backup: 'Backup & Transfer',
+      backupOnly: 'Backup',
       about: 'About',
       billing: 'Billing',
       notifications: 'Notifications',
@@ -773,6 +816,7 @@ export const en: Translations = {
       failed: 'failed',
       kinds: { bundled: 'bundled', disk: 'on disk', runtime: 'runtime' },
       installModal: {
+        runInBackground: 'Run in background',
         installFromGit: 'Install from Git',
         reviewRepository: 'Review repository',
         repoPlaceholder: 'https://github.com/owner/repo',
@@ -788,6 +832,17 @@ export const en: Translations = {
         versionLabel: 'Version',
         reviewedPin: sha => (sha ? `Reviewed pin ${sha}` : 'Reviewed pin'),
         latestCommit: 'Latest commit',
+        sourceMoved: sha =>
+          sha
+            ? `The repository changed since you reviewed it. Review the new version (commit ${sha}) before installing it.`
+            : 'The repository changed since you reviewed it. Reading the new version…',
+        legacyBackendConfirm:
+          'This backend is older than this app, so it cannot guarantee that the version you reviewed is the one that gets installed: if the repository changed since, the newer version installs instead. Update the backend to get that guarantee.',
+        installAnyway: 'Install anyway',
+        partialInstall: sha =>
+          sha
+            ? `Only part of this plugin is installed: the agent half is in at commit ${sha}, but the desktop half could not follow because the repository changed since you reviewed it. Turn on Force reinstall under Advanced to replace both halves with the version shown, or Cancel to keep only the agent half.`
+            : 'Only part of this plugin is installed: the agent half is in, but the desktop half could not follow because the repository changed since you reviewed it. Turn on Force reinstall under Advanced to replace both halves with the version shown, or Cancel to keep only the agent half.',
         nothingToInstall: 'This package has nothing to install here.',
         includesHeading: 'This package includes',
         agentLabel: 'Agent plugin',
@@ -877,9 +932,19 @@ export const en: Translations = {
       optional: '(optional)',
       createdOn: date => `Added ${date}`,
       deleteAction: 'Remove saved item',
+      editAction: 'Edit saved item',
+      editTitle: 'Edit saved item',
+      editDescription: 'Saved secrets are never shown again. Leave a secret field blank to keep its saved value.',
+      editConfirm: 'Save changes',
+      saving: 'Saving…',
+      updated: 'Saved item updated',
+      keepSecretPlaceholder: 'Leave blank to keep',
+      editUnsupported:
+        'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',
       otpPlaceholder: 'Base32 secret or otpauth:// link',
-      otpHint: 'The "setup key" the site shows when you enable 2FA. With it saved, Hermes generates the codes itself.',
+      otpHint:
+        'The "setup key" the site shows when you enable 2FA. With it saved, Hermes generates the codes itself.',
       twoFactorBadge: '2FA auto',
       deleteTitle: 'Delete this item?',
       deleteDescription: label => `"${label}" will be removed. This cannot be undone.`,
@@ -908,51 +973,7 @@ export const en: Translations = {
         masterPasswordPlaceholder: 'Master password'
       }
     },
-    notifications: {
-      title: 'Notifications',
-      intro: 'OS notifications (not in-app toasts). Per device.',
-      enableAll: 'Enable notifications',
-      enableAllDesc: 'Off silences every notification below.',
-      focusedHint: 'Completion alerts only fire while Hermes is in the background.',
-      kinds: {
-        approval: {
-          label: 'Approval needed',
-          description: 'A command is waiting for you to approve or reject it.'
-        },
-        input: {
-          label: 'Input needed',
-          description: 'Hermes asked a question or needs a password or secret.'
-        },
-        turnDone: {
-          label: 'Response ready',
-          description: 'A turn finished while Hermes was in the background.'
-        },
-        turnError: {
-          label: 'Turn failed',
-          description: 'Background turn errors.'
-        },
-        backgroundDone: {
-          label: 'Background task finished',
-          description: 'A backgrounded terminal command completed.'
-        },
-        credits: {
-          label: 'Credit alerts',
-          description: 'Credit access is paused or restored.'
-        },
-        plugin: {
-          label: 'Plugin notifications',
-          description: 'A desktop plugin sent a notification while Hermes was in the background.'
-        }
-      },
-      test: 'Send test notification',
-      testTitle: 'Hermes',
-      testBody: 'Notifications are working.',
-      testSent: 'Test sent. If nothing appears, check your OS notification permissions and Focus/Do Not Disturb.',
-      testUnsupported: 'This system does not support native notifications.',
-      completionSoundTitle: 'Completion Sound',
-      completionSoundDesc: 'Plays when an agent turn finishes. Pick a preset and preview it here.',
-      completionSoundPreview: 'Preview'
-    },
+    notifications: enNotifications,
     sections: {
       model: 'Model',
       chat: 'Chat',
@@ -974,9 +995,16 @@ export const en: Translations = {
     modeOptions: {
       light: { label: 'Light', description: 'Bright desktop surfaces' },
       dark: { label: 'Dark', description: 'Low-glare workspace' },
-      system: { label: 'System', description: 'Follow OS appearance' }
+      system: { label: 'Auto', description: 'Follow OS appearance' }
     },
     appearance: {
+      redesign: {
+        toolViewTitle: 'Tool calls',
+        toolViewDesc: 'Simple hides raw tool payloads; Technical shows full input/output.',
+        product: 'Simple',
+        introSplashTitle: 'Welcome screen',
+        embedsTitle: 'Link previews'
+      },
       chatTextScaleTitle: 'Chat Text Size',
       chatTextScaleDesc:
         'Scales conversation text and the message editor relative to UI Scale. Sidebars and controls stay the same size.',
@@ -1052,7 +1080,7 @@ export const en: Translations = {
         'How chat messages and the composer choose their direction. Auto follows the first letter of each paragraph; pick a direction when mixed text lines up the wrong way. Code always stays left-to-right.',
       textDirection: { auto: 'Auto', rtl: 'Right-to-left', ltr: 'Left-to-right' },
       introSplashTitle: 'Intro Splash',
-      introSplashDesc: 'The wordmark and prompt shown on an empty chat.',
+      introSplashDesc: 'The logo and prompt shown on an empty chat.',
       modelPricingTitle: 'Model Pricing',
       modelPricingDesc: 'Show input, output, and cache-read prices per million tokens in the model picker.',
       reactionsTitle: 'Message Reactions',
@@ -1141,6 +1169,9 @@ export const en: Translations = {
     fieldLabels: FIELD_LABELS,
     fieldDescriptions: FIELD_DESCRIPTIONS,
     uninstallSection: enUninstallSection,
+    backup: enBackupTransfer,
+    memoryLayers: enMemoryLayers,
+    personalities: enPersonalities,
     customEndpoints: {
       active: 'Active',
       apiKeySet: 'API key set',
@@ -1187,7 +1218,13 @@ export const en: Translations = {
       screenRecording: 'Screen Recording',
       driverHealth: 'Driver health'
     },
-    about: { updates: 'Updates', channel: enUpdateChannel },
+    about: {
+      updates: 'Updates',
+      channel: enUpdateChannel,
+      prestageTitle: 'Prepare updates in the background',
+      prestageDesc: 'Download and stage app updates while Hermes runs so restarting takes seconds.',
+      prestageFailed: 'Could not save background update setting'
+    },
     config: {
       minimizeToTrayTitle: 'Minimize to tray',
       minimizeToTrayDesc:
@@ -1230,6 +1267,9 @@ export const en: Translations = {
       voiceShortcutHintTitle: 'Voice recording shortcut',
       voiceShortcutHintDesc:
         'Set the voice recording shortcut in Settings → Keyboard Shortcuts ("Start / stop voice conversation"). The voice.record_key config value only applies to the CLI and TUI.',
+      desktopReadAloudTitle: 'Read replies aloud in this app',
+      desktopReadAloudDesc:
+        'Speak each finished reply in Desktop. Same switch as the composer button; it applies to every open window, and turning it off stops a reply mid-sentence. "Read Responses Aloud" below is for messaging and the CLI.',
       showOptions: 'Show options'
     },
     hudModifier: {
@@ -1301,9 +1341,10 @@ export const en: Translations = {
     // v2 multi-connection registry: Settings → Gateways.
     connections: {
       title: 'Registered gateways',
-      intro: 'Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.',
+      intro:
+        'Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.',
       stagedNote:
-        'Switch gateways from Sessions. Profiles, chats, messaging, and cron jobs stay with their gateway; work on other gateways keeps running.',
+        'Every gateway stays connected. Profiles, chats, messaging, and cron jobs stay with their gateway, and Sessions can show all of them at once.',
       launchModeTitle: 'At startup, return to Sessions on the last-used gateway',
       launchModeDesc: 'When off, Sessions opens on the Primary gateway.',
       searchPlaceholder: 'Search gateways…',
@@ -1328,14 +1369,18 @@ export const en: Translations = {
       updateAllRunning: 'Updating all instances…',
       updateAllDone: 'Updates dispatched',
       updateAllFailed: 'Update fan-out failed',
+      updateAllConfirmTitle: 'Update Hermes everywhere?',
+      updateAllConfirmDesc:
+        'Hermes updates and restarts on each of these. Turns running on them stop until it is back.',
       updateSkippedCloud: 'Managed by Hermes Cloud',
+      updateSkippedTargetChanged: 'Not updated: it now points at a different address than the one you confirmed',
       kindLocal: 'Local',
       kindRemote: 'Remote gateway',
       kindCloud: 'Hermes Cloud',
       kindSsh: 'SSH',
       kindLocalDesc: 'The Hermes runtime managed by this app.',
       kindRemoteDesc: 'A Hermes gateway reachable over HTTP(S) — LAN, Tailscale, or the internet.',
-      kindCloudDesc: 'A hosted instance discovered through your Hermes Cloud account.',
+      kindCloudDesc: 'A Hermes Cloud machine, saved automatically once you sign in.',
       kindSshDesc: 'A Hermes install reached over SSH.',
       labelTitle: 'Name',
       labelDesc: 'Required. Shown everywhere this instance appears; must be unique (e.g. “Homelab”, “Work laptop”).',
@@ -1355,7 +1400,7 @@ export const en: Translations = {
       sameBackendHint: (label: string) => `Same backend as “${label}”`,
       localAddHint: 'Local is unavailable: the managed local connection already exists (there is only ever one).',
       cloudAddHint:
-        'Tip: signing in under Hermes Cloud above discovers your agents automatically — use this form only to register a known instance URL by hand.',
+        'Tip: signing in under Hermes Cloud above adds your machines automatically — use this form only to register a known machine URL by hand.',
       save: 'Save connection',
       saving: 'Saving…',
       cancel: 'Cancel',
@@ -1381,9 +1426,7 @@ export const en: Translations = {
     },
     gateway: {
       loading: 'Loading gateway settings...',
-      unavailableTitle: 'Gateway settings unavailable',
-      unavailableDesc:
-        'Connection settings can only be changed from the Hermes Desktop app on the computer running it.',
+      ...enGatewayHost,
       title: 'Gateway Connection',
       envOverride: 'env override',
       intro:
@@ -1399,40 +1442,9 @@ export const en: Translations = {
       remoteAuthHint: 'Hosted gateways use OAuth or a username and password; self-hosted ones may use a session token.',
       cloudTitle: 'Hermes Cloud',
       cloudDesc: 'Sign in once to Hermes Cloud and pick from the agents on your account — no URL to paste.',
-      cloudSignInTitle: 'Hermes Cloud',
-      cloudSignIn: 'Sign in to Hermes Cloud',
-      cloudSignedIn: 'Signed in to Hermes Cloud',
-      cloudNeedsSignIn: 'Sign in to Hermes Cloud to discover the agents on your account.',
-      cloudSignedInDesc: 'You are signed in. Pick an agent below; the session refreshes automatically.',
-      cloudAgentsTitle: 'Your agents',
-      cloudOrgPickerTitle: 'Choose an organization',
-      cloudOrgSelect: 'Select',
-      cloudOrgChange: 'Change org',
-      cloudOrgRole: role => `Role: ${role}`,
-      cloudLoadingAgents: 'Loading your agents…',
-      cloudNoAgents: {
-        before: 'No agents found on this account. Create one in the ',
-        linkText: 'Nous portal',
-        after: ', then refresh.'
-      },
-      cloudRefresh: 'Refresh',
-      cloudConnect: 'Connect',
-      cloudSavedTitle: 'Saved Cloud gateways',
-      cloudSavedDesc:
-        'Use a saved gateway without changing your default. Sign in below to add instances. Manage names and sign-in in the saved connections list.',
-      cloudUseSaved: 'Use gateway',
-      cloudActive: 'Active in this window',
-      cloudConnecting: 'Connecting…',
-      cloudDiscoverFailed: 'Could not load your Hermes Cloud agents',
+      ...enCloudSignIn,
       cloudConnectFailed: 'Could not connect to that agent',
       cloudSignInFailed: 'Hermes Cloud sign-in failed',
-      cloudSignedOutTitle: 'Signed out of Hermes Cloud',
-      cloudSignedOutMessage: 'Cleared the Hermes Cloud session.',
-      cloudConnectedTitle: 'Connected',
-      cloudConnectedPill: 'Connected',
-      cloudConnectedTo: name => `Connected to ${name}.`,
-      cloudAgentProvisioning: 'Provisioning…',
-      cloudStatusLabel: status => `Status: ${status}`,
       remoteUrlTitle: 'Remote URL',
       remoteUrlDesc: 'Base URL for the remote dashboard backend. Path prefixes are supported, for example /hermes.',
       probing: 'Checking how this gateway authenticates…',
@@ -1533,11 +1545,27 @@ export const en: Translations = {
     keys: {
       loading: 'Loading API keys and credentials...',
       failedLoad: 'API keys failed to load',
-      empty: 'Nothing configured in this category yet.'
+      empty: 'Nothing configured in this category yet.',
+      customTitle: 'Custom Keys',
+      customHint:
+        'Environment variables in .env that Hermes doesn\'t define itself. Use them for skills, scripts, MCP servers or your own tools.',
+      addCustomKey: 'Add a custom key',
+      customKeyName: 'Variable name',
+      customKeyNamePlaceholder: 'e.g. MY_SERVICE_API_KEY',
+      customKeyExists: 'A variable with this name already exists.',
+      invalidKeyName: 'Use letters, numbers and underscores only (must start with a letter or underscore).',
+      add: 'Add'
     },
     search: {
       placeholder: 'Search all settings…',
-      pill: 'Search'
+      pill: 'Search',
+      menuPlaceholder: 'Search settings…',
+      menuLabel: 'Search settings',
+      appearancePlaceholder: 'Search appearance…',
+      advancedPlaceholder: 'Search advanced…',
+      noResults: (query: string) => `No settings match “${query}”`,
+      searchAll: 'Search all settings',
+      agentPrefix: 'Agent'
     },
     profileScope: {
       appliesTo: 'Applies to',
@@ -1556,9 +1584,6 @@ export const en: Translations = {
       serverJson: 'Server JSON',
       remove: 'Remove',
       test: 'Test connection',
-      catalogLoading: 'Loading MCP catalog...',
-      catalogInstallFailed: name => `Failed to install ${name}`,
-      catalogEnvRequired: 'Fill in the required values before installing.',
       capabilitySummary: (tools, prompts, resources) =>
         `${[`${tools} tools`, ...(prompts ? [`${prompts} prompts`] : []), ...(resources ? [`${resources} resources`] : [])].join(', ')} enabled`,
       costTokens: tokens => `~${tokens} tok/call`,
@@ -1587,64 +1612,7 @@ export const en: Translations = {
       deepLinkErrorUrl: 'Only http:// and https:// server URLs are allowed.',
       deepLinkErrorTooLarge: 'The config payload exceeds the 32KB limit.'
     },
-    model: {
-      setupProviderFallback: 'provider',
-      setUpProvider: name => `Set up ${name}`,
-      staleAuxBefore: (count, names) => `${count} auxiliary task${count === 1 ? '' : 's'} (${names}) still run on `,
-      staleAuxAfter: ', not your main model.',
-      staleAuxOtherProviders: 'other providers',
-      moaEnabled: 'Enabled',
-      moaSetDefault: 'Set default',
-      moaNewPresetPlaceholder: 'new preset',
-      moaAddPreset: 'Add preset',
-      customModel: 'Custom model…',
-      customModelPlaceholder: 'Model id',
-      chooseFromList: 'Choose from list',
-      moaDefault: 'Default:',
-      moaReferenceToggle: (enabled, index) => `${enabled ? 'Disable' : 'Enable'} reference ${index}`,
-      moaReferenceTitle: index => `Reference ${index}`,
-      moaAddReference: 'Add reference model',
-      loading: 'Loading model configuration...',
-      appliesDesc: 'Applies to new sessions. Use the model picker in the composer to hot-swap the active chat.',
-      provider: 'Provider',
-      model: 'Model',
-      applying: 'Applying...',
-      mainAppliedTitle: 'Main model updated',
-      mainAppliedMessage: model => `New sessions will use ${model}.`,
-      defaultsLabel: 'Defaults',
-      reasoning: 'Reasoning',
-      reasoningOff: 'Off',
-      speed: 'Speed',
-      speedStandard: 'Standard',
-      defaultsFailed: 'Failed to save model defaults',
-      loadFailed: 'Could not load models',
-      restartRequired: 'This backend is running old code after an update. Restart it to load the new code.',
-      restartBackend: 'Restart backend',
-      restartingBackend: 'Restarting backend...',
-      restartFailed: 'Could not restart the backend',
-      auxiliaryTitle: 'Auxiliary models',
-      resetAllToMain: 'Reset all to main',
-      staleAuxDismiss: "Don't show again",
-      auxiliaryDesc: 'Helper tasks run on the main model by default. Assign a dedicated model to any task to override.',
-      setToMain: 'Set to main',
-      change: 'Change',
-      autoUseMain: 'auto · use main model',
-      inheritMainEffort: 'inherit · main model effort',
-      inheritsFrom: task => `inherits ${task}`,
-      followTask: task => `Follow ${task}`,
-      providerDefault: '(provider default)',
-      fallbackAdd: 'Add fallback',
-      fallbackEmpty: 'No fallback models — the default model is used unless it fails.',
-      notInCatalog: "isn't in this provider's model list — calls may fall back to a backup.",
-      moaTitle: 'Mixture of Agents',
-      moaPreset: 'Preset',
-      moaDescription:
-        'Configure named presets that appear as models under the Mixture of Agents provider. The aggregator is the acting model — it runs every step of the tool loop, and almost all of the run’s cost is billed to its provider. References only advise once per user turn by default.',
-      moaAggregator: 'Aggregator',
-      moaAggregatorBilled: 'acting model · billed for the run',
-      moaReferenceHint: 'advises once per turn by default',
-      tasks: enAuxTasks
-    },
+    model: enModelSettings,
     localModels: enLocalModels,
     billing: {
       perMonth: amount => `${amount}/mo`,
@@ -1712,15 +1680,16 @@ export const en: Translations = {
 
         plan: 'Plan',
         paymentAndCredits: 'Payment & credits',
-        usage: 'Usage'
+        usage: 'Plan limits'
       },
       usage: {
-        title: 'Usage'
+        title: 'Plan limits'
       },
       buyCredits: {
         customAmount: 'Custom credit amount',
         title: 'Buy credits now',
         buyButton: 'Buy',
+        portalAction: 'Buy credits',
         processing: 'Processing… checking settlement',
         added: amount => `${amount} added. Balance is refreshing.`,
         retry: 'Retry',
@@ -1747,6 +1716,15 @@ export const en: Translations = {
         cancel: 'Cancel',
         effectScheduled: (targetName, effectiveAt, creditsDelta) =>
           `Change to ${targetName} — takes effect ${effectiveAt}. No charge now; you keep your current plan until then.${creditsDelta ? ` Monthly credits change: ${creditsDelta}.` : ''}`
+      },
+      keepGoingOnCredits: {
+        title: 'Keep going on credits',
+        description: 'Use your credits when included usage runs out. Off: Hermes waits for the reset.',
+        approveInBrowser: 'Approve Remote Spending in your browser to change this. It applies as soon as you approve.',
+        openAgain: 'Open again',
+        cancel: 'Cancel',
+        approvedRetry: "Remote Spending is approved, but the change didn't save.",
+        tryAgain: 'Try again'
       },
       autoReload: {
         threshold: 'Threshold',
@@ -1783,6 +1761,8 @@ export const en: Translations = {
           description: 'Manage the card used for top-ups and subscription renewals.',
           addAction: 'Add payment method',
           updateAction: 'Update',
+          manageAction: 'Manage',
+          managePaymentMethodAction: 'Manage payment method',
           provenance: {
             autoRefill: 'auto-refill card',
             customerDefault: 'customer default',
@@ -1825,6 +1805,20 @@ export const en: Translations = {
             captionDefault: 'Default ceiling',
             captionSpending: 'Monthly remote spending',
             valueUsed: (spent, limit) => `${spent} of ${limit} used`
+          },
+          window: {
+            today: 'Today',
+            week: 'This week',
+            month: 'This month',
+            topTier: 'Large models (monthly)',
+            barLabel: title => `${title} included usage used`,
+            captionPaused: 'Paused: subscription payment failed',
+            captionPausedOther: 'Paused: see Billing in the Portal',
+            captionTopTierUsedUp: 'Monthly allowance used up, credits cover the rest',
+            captionTopTierUsedUpKeepGoingOff: 'Monthly allowance used up, other included models still work',
+            captionResetsIn: duration => `Resets in ${duration}`,
+            captionIncluded: 'Included usage',
+            valueUsed: percent => `${percent} used`
           }
         },
         planCard: {
@@ -1940,6 +1934,14 @@ export const en: Translations = {
       removeTerminalRunning: provider => `Running ${provider} disconnect in the terminal…`,
       removedTitle: 'Account removed',
       removedMessage: provider => `${provider} was removed.`,
+      revokeFailedTitle: 'Local credentials removed — remote revocation failed',
+      revokeFailedMessage: provider => `Local sign-in for ${provider} was removed, but remote revocation failed.`,
+      revokeFailedMessageWithUrl: (provider, url) => `Local sign-in for ${provider} was removed, but remote revocation failed. Revoke access at ${url}.`,
+      manageConnections: 'Manage connected apps',
+      signOutLocal: 'Sign out on this device',
+      disconnectAccount: 'Disconnect account',
+      signOutConfirm: 'Other devices signed in to this account stay connected.',
+      disconnectConfirm: 'This revokes Hermes\' access with the provider and removes credentials on this device.',
       failedRemove: provider => `Could not remove ${provider}`,
       noProviderKeys: 'No provider API keys available.',
       searchKeys: 'Search providers…',
@@ -1971,7 +1973,8 @@ export const en: Translations = {
       defaultDirTitle: 'Default project directory',
       defaultDirDesc:
         'New sessions start in this folder unless you pick another. Leave it unset to use your home directory.',
-      defaultDirUpdated: 'Default project directory updated — start a new chat (Ctrl/⌘+N) for it to take effect',
+      defaultDirUpdated: shortcut =>
+        `Default project directory updated — start a new chat${shortcut ? ` (${shortcut})` : ''} for it to take effect`,
       defaultsTo: label => `Defaults to ${label}.`,
       change: 'Change',
       choose: 'Choose',
@@ -2079,17 +2082,29 @@ export const en: Translations = {
         switchedToLocal: 'Terminal commands now run locally. Applies to new sessions.'
       },
       browserRealProfile: {
+        unavailable:
+          'Not available: the machine running Hermes has no Chrome, Edge, Brave or Chromium set as its default browser, so there is no profile to copy. Cloud agents never have one.',
+        unavailableNoProfile:
+          'Not available yet: the default browser on the machine running Hermes has never been opened, so it has no profile to copy. Open it once to create one, then come back.',
         label: 'Use My Real Browser Profile',
         description:
-          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with. Your live profile is never opened directly. Applies to new sessions.",
+          "Copies your default browser's logins and cookies into a managed snapshot the agent browses with, and signs the in-app Browser tab in with them too. Your live profile is never opened directly. Applies to new sessions.",
         enabledTitle: 'Real-profile browsing on',
         enabledMessage: 'New sessions will browse with a snapshot of your default browser profile.',
         disabledTitle: 'Real-profile browsing off',
-        disabledMessage: 'The profile snapshot will be deleted; new sessions use a clean browser.',
+        disabledMessage:
+          'The profile snapshot will be deleted and the in-app browser signed out of it; new sessions use a clean browser.',
         failedSave: 'Could not save the real-profile setting',
+        reimportSignins: 'Re-import sign-ins',
+        signinsImportedTitle: 'In-app browser sign-ins',
+        signinsImported: count =>
+          `Signed the in-app browser in with ${count} cookie${count === 1 ? '' : 's'} from your browser profile.`,
+        signinsRemote:
+          'This backend runs on another machine, so its browser profile is not imported into the in-app browser.',
+        signinsFailed: 'Could not import sign-ins into the in-app browser',
         prompt: {
           title: 'Stay signed in to your sites',
-          body: 'Let Hermes browse with a snapshot of your default browser profile, so sites open already signed in.',
+          body: 'Let Hermes browse with a snapshot of your default browser profile, so sites open already signed in, both for the agent and in the in-app Browser tab.',
           bulletSnapshot: 'Cookies and logins are copied into a managed snapshot.',
           bulletLiveProfile: 'Your live browser profile is never opened directly.',
           bulletLocal: 'Nothing leaves this computer.',
@@ -2101,18 +2116,18 @@ export const en: Translations = {
     }
   },
 
-  skillDeepLink: {
-    installTitle: (name: string) => `Install “${name}”?`,
-    installDescription: 'This skill will be available in new sessions. Only install sources you trust.',
-    installTo: 'Install to',
-    thisComputer: 'This computer',
-    installing: 'Installing…',
-    installComplete: (name: string) => `“${name}” installed`,
-    destinationChanged: 'The destination changed. Close this dialog and open the install link again.',
-    installed: 'Installed',
-    source: 'Source'
-  },
+  skillDeepLink: enSkillDeepLink,
   skills: {
+    inventoryScopeHint:
+      'Installations are scoped to the selected agent and machine. Agent-specific tool enablement and overrides live in Agent settings. Hosted connector accounts are shared by agents using the same Nous account.',
+    agentScopeHint: 'Changes apply only to this agent. Existing conversations keep their current tools.',
+    toolSecretsHint:
+      'API keys, endpoints and providers used by this agent. Provider sign-ins can be shared across agents; hosted connector accounts are shared by agents using the same Nous account.',
+    openAgentSettings: 'Profile settings',
+    openToolLibrary: 'Browse the tool library',
+    remotePluginHint:
+      'Open this profile on its gateway to manage its plugins. Plugin installation uses the connected gateway.',
+    showAllToolsets: (count: number) => `Show all ${count}`,
     tabSkills: 'Skills',
     tabToolsets: 'Tools',
     configuringProfile: 'Configuring:',
@@ -2166,6 +2181,10 @@ export const en: Translations = {
     edit: 'Edit',
     archive: 'Archive',
     skillArchivedTitle: 'Skill archived',
+    lock: 'Lock',
+    locked: 'Locked',
+    lockHint: "The agent can't change this skill while it's locked. You can still edit it yourself.",
+    unlockedHint: 'Lock to stop the agent from changing this skill. You can still edit it yourself.',
     skillArchivedMessage: 'Restorable via hermes curator restore.',
     tabPlugins: 'Plugins',
     plugins: {
@@ -2197,6 +2216,13 @@ export const en: Translations = {
       emptyHint: 'Browse the catalog below and install a reviewed plugin with one click.',
       loadFailed: 'Could not load agent plugins',
       toggleFailed: (name: string) => `Could not toggle ${name}`,
+      restartRequired: 'Restart required',
+      restartRequiredTip: 'Restart Hermes for this plugin to take effect.',
+      restartRequiredToast: (name: string) => `${name} is on. Restart Hermes for it to take effect.`,
+      restartRequiredBanner: (count: number, names: string) =>
+        count === 1
+          ? `${names} needs a Hermes restart to take effect.`
+          : `${count} plugins need a Hermes restart to take effect: ${names}.`,
       toolsetOn: (name: string, profile: string) => `${name} agent tools enabled for ${profile}`,
       toolsetOff: (name: string, profile: string) => `${name} agent tools disabled for ${profile}`,
       toolsetToggleFailed: (name: string) =>
@@ -2214,23 +2240,14 @@ export const en: Translations = {
         unsupported_gpu: 'GPU not supported',
         unknown: 'status unknown'
       },
-      catalogTitle: 'Plugin catalog',
-      catalogBrowse: 'Browse',
-      catalogHide: 'Hide the catalog browser',
-      catalogHint:
-        'Hit "+ Add to this Agent" on any plugin — reviewed entries install at their pinned commit into the selected profile. Bundled agent+desktop plugins offer both halves.',
       alreadyInstalled: (name: string) => `${name} is already installed in this profile.`,
       catalogProvenance: (sha: string) => `Installed from the Hermes catalog${sha ? ` at pin ${sha}` : ''}.`,
       pinnedProvenance: (sha: string) =>
         `Pinned to commit ${sha}. Updates are refused until it is reinstalled with a new pin.`,
       pinnedBadge: (sha: string) => `pinned @ ${sha}`,
-      updateToPin: (sha: string) => `Update to ${sha}`,
-      updateFailed: (name: string) => `Could not update ${name}`,
-      updated: (name: string) => `${name} updated to the current catalog pin. Restart the gateway to apply.`,
-      updateConsentTitle: (name: string) => `${name} asks for more`,
-      updateConsentBody: (name: string, sha: string) =>
-        `The new catalog pin of ${name} (${sha}) adds surfaces the installed version does not have. Apply it only if you trust them:`,
-      updateConsentConfirm: 'Apply update',
+      ...enPluginUpdate,
+      ...enPluginUpdateAll,
+      ...enPluginPreviewAccess,
       uninstall: 'Uninstall',
       uninstallTip: (name: string, profile: string) => `Uninstall ${name} from ${profile}`,
       uninstallConfirmTitle: (name: string) => `Uninstall ${name}?`,
@@ -2254,6 +2271,7 @@ export const en: Translations = {
         saved: (name: string) => `${name} settings saved.`,
         saveFailed: (name: string) => `Could not save ${name} settings`,
         required: 'Required',
+        optional: '(optional)',
         secretSet: '•••••••• (set)',
         secretStoredAs: (env: string) =>
           `Stored in the profile's .env as ${env}, never in config.yaml; leave blank to keep the current value.`
@@ -2310,10 +2328,6 @@ export const en: Translations = {
       openLog: 'Open log',
       actionLog: 'Action log',
       alreadyInstalled: (name: string) => `"${name}" is already installed`,
-      pickerTitle: 'Skills Hub',
-      pickerBrowse: 'Browse the full hub',
-      pickerHide: 'Hide the hub browser',
-      pickerHint: 'Hit "+ Add to this Agent" on any skill — it installs and appears in the list above.',
       loadFailed: 'Skill hub failed to load',
       previewFailed: 'Skill preview failed',
       scanFailed: 'Security scan failed',
@@ -2349,6 +2363,7 @@ export const en: Translations = {
     importedBadge: 'imported map',
     resetToMine: 'Back to my map'
   },
+  gatewayGroupOpen: enGatewayGroupOpen,
   agents: {
     extendedTranscript: 'Extended transcript',
     transcriptTruncated: 'Showing the latest 16 KiB',
@@ -2409,6 +2424,15 @@ export const en: Translations = {
     commandCenter: 'Command Center',
     appearance: 'Appearance',
     settings: 'Settings',
+    allAgents: 'All agents',
+    agentLabel: 'Agent',
+    portalBilling: 'Billing and credits are managed in Portal',
+    status: 'Status',
+    troubleshooting: 'Troubleshooting',
+    logs: 'Logs',
+    thisDevice: 'This device',
+    activeChats: 'Active chats',
+    versionLabel: 'Version',
     changeTheme: 'Change theme',
     changeColorMode: 'Change color mode…',
     pets: {
@@ -2481,7 +2505,7 @@ export const en: Translations = {
     },
     sectionEntries: {
       sessions: { title: 'Sessions panel', detail: 'Search, pin, and manage sessions' },
-      system: { title: 'System panel', detail: 'Gateway status, logs, restart/update' },
+      system: { title: 'System panel', detail: 'Gateway status, logs, and diagnostics' },
       usage: { title: 'Usage panel', detail: 'Token, cost, and skill activity' }
     },
     providerNavigate: 'Navigate',
@@ -2544,7 +2568,10 @@ export const en: Translations = {
       backup: 'Create backup',
       backupDesc: 'Zip config, memories, skills, and sessions',
       debugShare: 'Debug share',
-      debugShareDesc: 'Upload a redacted report + logs, get shareable links (auto-deletes in 6h)',
+      debugShareDesc: 'Upload a summary (versions, config keys, error counts; no log text), get a shareable link (auto-deletes in 6h)',
+      debugShareConfirm: 'Upload debug report to a public paste?',
+      debugShareConfirmDesc:
+        'Uploads a summary to a public paste service: Hermes, Python and OS versions, connected platform and toolset names, config key names (no values) and warning/error counts. It contains no log lines or message text. Pastes auto-delete after 6 hours; if paste.rs is unreachable, the dpaste.com fallback keeps them public for 1 day and they cannot be deleted early.',
       debugShareRunning: 'Uploading debug report...',
       debugShareLinks: 'Share links',
       debugShareFailed: 'Debug share failed',
@@ -2561,9 +2588,6 @@ export const en: Translations = {
       resume: 'Resume',
       runNow: 'Run now',
       memoryData: 'Memory data',
-      memoryDataDesc: 'Built-in memory files injected into every session',
-      memoryProvider: name => `Active provider: ${name}`,
-      builtinMemory: 'built-in',
       memoryFile: 'Agent memory (MEMORY.md)',
       userFile: 'User profile (USER.md)',
       bytes: size => size,
@@ -2582,6 +2606,32 @@ export const en: Translations = {
   },
 
   messaging: {
+    sections: { setUp: 'Set up', notSetUp: 'Not set up' },
+    manage: 'Manage',
+    setUp: 'Set up',
+    filter: 'Filter',
+    filterShow: 'Show',
+    clearSearch: 'Clear search',
+    waitingChip: count => `${count} waiting`,
+    turnOn: name => `Turn on ${name}`,
+    noChanges: 'No changes to save',
+    emptyTitle: 'No messaging platforms found',
+    emptyQuery: query => `No platforms match “${query}”.`,
+    emptyBody: 'Try another search or filter.',
+    catalog: {
+      sectionTitle: 'Available to install',
+      badges: { official: 'Official', verified: 'Verified' },
+      notInstalled: 'Not installed',
+      intro: (name: string) => `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
+      disclosure: 'Disclosure:',
+      install: 'Install',
+      installing: 'Installing…',
+      installed: (name: string) => `${name} installed`,
+      installedDetail: 'Enter its credentials to connect it.',
+      installFailed: (name: string) => `Could not install ${name}`,
+      lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      runCommand: 'Install it from a terminal:',
+    },
     search: 'Search messaging...',
     statusFilter: {
       all: 'All',
@@ -2625,6 +2675,8 @@ export const en: Translations = {
     replaceValue: 'Replace current value',
     openDocs: 'Open docs',
     clearField: key => `Clear ${key}`,
+    clearConfirmTitle: key => `Clear ${key}?`,
+    clearConfirmDesc: platform => `${platform} loses this saved value. Paste it again to restore it.`,
     addListEntry: 'Add another',
     removeListEntry: 'Remove',
     listEntryPlaceholder: 'Enter an ID',
@@ -2666,6 +2718,37 @@ export const en: Translations = {
     restartFailedManualDetail: 'Try Restart again; if it still fails, open the logs and send diagnostics.',
     restartAgain: 'Restart again',
     openLogs: 'Open logs',
+    relayLink: {
+      title: 'Team Gateway',
+      badge: 'No bot token needed',
+      intro: (platform: string) =>
+        `${platform} reaches this agent through the shared Hermes bot. Link your ${platform} account to it and message the bot to talk to your agent.`,
+      link: (platform: string) => `Link ${platform}`,
+      linkAnother: (platform: string) => `Link another ${platform} account`,
+      linkedAccounts: 'Linked accounts',
+      unlink: 'Unlink',
+      unlinkFailed: 'Couldn’t unlink that account',
+      unlinkConfirmTitle: 'Unlink this account?',
+      unlinkConfirmDesc: (account, platform) =>
+        `${account} can no longer message Hermes on ${platform} until it links again.`,
+      stepOpen: (platform: string) => `1. Scan the code with your phone, or open the bot in ${platform}.`,
+      stepSend: '2. Send the bot this message from the account you want to link:',
+      open: (platform: string) => `Open ${platform}`,
+      copy: 'Copy message',
+      copied: 'Copied',
+      copyFailed: (command: string) => `Copy failed. Type ${command} instead.`,
+      waiting: 'Waiting for the bot to see your message. The code works once.',
+      linked: (platform: string) => `${platform} account linked. Message the bot to talk to your agent.`,
+      expired: 'That code expired before it was used. Get a new code and try again.',
+      refused: (platform: string) => `${platform} refused the link. Get a new code and try again.`,
+      qrAlt: (platform: string) => `QR code for the shared ${platform} bot`,
+      managed: 'Managed by Team Gateway',
+      managedNote: (platform: string) => `Team Gateway carries messaging on this deployment, so the gateway turns the direct ${platform} connection off at every start. To run it alongside the relay, set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in the gateway's environment (a direct connection keeps the instance from scaling to zero and can deliver messages twice).`,
+      managedIntro: "This agent's accounts are linked from Nous Portal.",
+      openPortal: 'Link accounts in Nous Portal',
+      noNewAccount: (platform: string) =>
+        `The code is no longer active and no new account appeared. If your ${platform} account isn't listed, get a new code and try again.`
+    },
     telegramQr: {
       title: 'Choose how to connect your Telegram bot',
       subtitle: 'Both options connect a bot you control and save its credentials only to this Hermes installation.',
@@ -2829,6 +2912,14 @@ export const en: Translations = {
     fieldSkillsPlaceholder: 'comma-separated skill names (optional)',
     fieldDeliver: 'Deliver to',
     fieldDeliverOnly: 'Deliver payload only',
+    fieldSignature: 'Signature',
+    fieldSignatureHint: 'The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.',
+    signatureOptions: {
+      generic: 'Generic (timestamped)',
+      github: 'GitHub',
+      gitlab: 'GitLab',
+      linear: 'Linear'
+    },
     fieldPrompt: 'Prompt',
     fieldPromptPlaceholder: 'Instructions for the agent when this webhook fires (optional)',
     nameRequired: 'Name required',
@@ -2861,8 +2952,11 @@ export const en: Translations = {
     exported: 'Profile exported',
     failedImport: 'Failed to import profile',
     failedExport: 'Failed to export profile',
+    exportNeedsHost: name =>
+      `The browser can't save a profile archive. On the Hermes host, run: hermes profile export ${name}`,
     allProfiles: 'All profiles',
     showAllProfiles: 'Show all profiles',
+    notServedHere: 'Not served here',
     switchToProfile: name => `Switch to ${name}`,
     switchToConnection: name => `Switch to ${name}`,
     switchConnectionFailed: name => `Could not connect to ${name}`,
@@ -2873,14 +2967,10 @@ export const en: Translations = {
       gateway: gateway => `Profiles on ${gateway}`,
       gatewayUnreachable: gateway => `${gateway} · unreachable`,
       onGateway: (name, gateway) => `${name} · ${gateway}`,
-      switchTo: (name, gateway) => `Switch to ${name} on ${gateway}`,
+      switchTo: (name, gateway) => `Open ${name} on ${gateway}`,
       deleteOn: gateway => ` on ${gateway}`,
       localDevice: 'This device (local backend — installs Hermes if missing, otherwise opens a fresh session)',
-      switchDeviceTitle: 'Switch to This device?',
-      switchDeviceDesc:
-        'This opens a fresh session on this computer. The conversation you are in stays on the other gateway.',
-      switchDeviceConfirm: 'Switch',
-      installDeviceTitle: 'Switch to This device?',
+      installDeviceTitle: 'Install Hermes on This device?',
       installDeviceDesc:
         'This will install Hermes locally, then open a fresh session on this computer. Nothing is installed until you confirm.',
       installDeviceConfirm: 'Install locally',
@@ -2895,6 +2985,8 @@ export const en: Translations = {
     remoteOverride: {
       menuItem: 'Connect to a remote host…',
       badge: (host: string) => `Runs on ${host}`,
+      runHere: 'Run on this computer…',
+      sandboxed: 'Sandboxed',
       title: (profile: string) => `Connect ${profile} to a remote host`,
       description: 'Sessions in this profile will run on the remote Hermes you point it at, instead of this computer.',
       urlLabel: 'Remote address',
@@ -3011,6 +3103,7 @@ export const en: Translations = {
   },
 
   cron: {
+    control: enCronControl,
     close: 'Close cron',
     title: 'Scheduled jobs',
     count: count => `${count} ${count === 1 ? 'job' : 'jobs'}`,
@@ -3081,8 +3174,7 @@ export const en: Translations = {
     // Replaces `next` when the stored next_run_at is already past the scheduler grace (#114309).
     overdueSince: 'Overdue since:',
     noRuns: 'No runs yet',
-    // Queued trigger feedback in Run History: the backend accepted the trigger
-    // but has not materialized the run session yet (#70826).
+    // Queued trigger feedback in Run History: the backend accepted the trigger but has not materialized the run session yet (#70826).
     queuedRun: 'Queued run',
     manage: 'Manage',
     showRuns: 'Show runs',
@@ -3221,6 +3313,9 @@ export const en: Translations = {
       profile: 'Profile',
       project: 'Project',
       archived: 'Archived',
+      source: 'Source',
+      hideMessagingChats: 'Hide messaging chats',
+      messagingChatsHidden: 'Messaging chats hidden',
       resetToDefaults: 'Reset to defaults',
       expandAll: 'Expand all',
       collapseAll: 'Collapse all',
@@ -3259,7 +3354,8 @@ export const en: Translations = {
       capabilities: 'Capabilities',
       messaging: 'Messaging',
       artifacts: 'Artifacts',
-      cron: 'Scheduled jobs'
+      cron: 'Scheduled jobs',
+      inbox: 'Inbox'
     },
     searchAria: 'Search sessions',
     searchPlaceholder: 'Search sessions…',
@@ -3298,6 +3394,7 @@ export const en: Translations = {
     showMoreIn: (count, label) => `Show ${count} more in ${label}`,
     loading: 'Loading…',
     loadMore: 'Load more',
+    loadOlder: 'Load older',
     loadCount: step => `Load ${step} more`,
     messageCount: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
     toolCallCount: count => `${count} ${count === 1 ? 'tool call' : 'tool calls'}`,
@@ -3310,6 +3407,7 @@ export const en: Translations = {
       copyId: 'Copy ID',
       export: 'Export',
       branchFrom: 'Branch',
+      branchTag: branch => `branch ${branch}`,
       rename: 'Rename…',
       archive: 'Archive',
       unarchive: 'Unarchive',
@@ -3318,6 +3416,9 @@ export const en: Translations = {
       hideTabBar: 'Hide tab bar',
       openInNewTab: 'Open in new tab',
       openInSplit: 'Open in split',
+      alreadyOpen: 'Already open',
+      // Spoken name for the disabled row item: visible text plus why it cannot be used.
+      openInNewTabAlreadyOpen: 'Open in new tab, unavailable, already open',
       copyIdFailed: 'Could not copy session ID',
       sessionActions: 'Session actions',
       sessionRunning: 'Session running',
@@ -3326,8 +3427,27 @@ export const en: Translations = {
       finishedUnread: 'Finished — unread',
       backgroundRunning: 'Background task running',
       draftSession: 'Draft — nothing sent yet',
+      statusWorking: 'Working',
+      statusNeedsYou: 'Needs you',
+      statusNeedsInput: 'Needs input',
+      statusDelegatingSimple: count => `${count} running`,
+      statusDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagent' : 'subagents'}`,
+      statusBackgroundSimple: 'Running',
+      statusBackgroundAdvanced: 'Background job',
+      popoverWorkingSimple: count => `Writing reply · ${count} ${count === 1 ? 'task' : 'tasks'} running`,
+      popoverWorkingAdvanced: count => `Writing reply · ${count} ${count === 1 ? 'subagent' : 'subagents'} running`,
+      popoverDelegatingSimple: count => `Finishing up · ${count} ${count === 1 ? 'task' : 'tasks'} left`,
+      popoverDelegatingAdvanced: count => `${count} ${count === 1 ? 'subagent' : 'subagents'} running`,
+      taskStatusRunning: 'Running',
+      taskStatusDone: 'Done',
+      srDelegatingSimple: count => `reply ready, ${count} ${count === 1 ? 'task' : 'tasks'} still running`,
+      srDelegatingAdvanced: count => `reply ready, ${count} ${count === 1 ? 'subagent' : 'subagents'} still running`,
+      srAllTasksDoneSimple: 'all tasks done',
+      srAllTasksDoneAdvanced: 'all subagents done',
+      rollupNeedsYou: count => `${count} needs you`,
+      rollupWorking: count => `${count} working`,
+      rollupRunning: count => `${count} running`,
       handoffOrigin: platform => `Handed off from ${platform}`,
-      continuationOrigin: 'Automatic continuation — this conversation was compressed and continued',
       ownedByProfile: profile => `Profile: ${profile}`,
       renamed: 'Renamed',
       renameFailed: 'Rename failed',
@@ -3362,10 +3482,14 @@ export const en: Translations = {
 
   composer: {
     message: 'Message',
-    wakingProfile: profile => `Waking up ${profile}…`,
+    switchingProfile: profile => `Switching to ${profile}…`,
+    switchingProfileSlow: 'Still connecting. Messages you send now will wait and go to this agent.',
+    switchProfileFailed: profile => `Couldn’t switch to ${profile}`,
+    willSendTo: profile => `Will send to ${profile}`,
     placeholderStarting: 'Starting Hermes...',
     placeholderReconnecting: 'Reconnecting to Hermes…',
     placeholderFollowUp: 'Send follow-up',
+    browseAllSessions: 'Browse all sessions…',
     newSessionPlaceholders: [
       'What are we building?',
       'Give Hermes a task',
@@ -3405,6 +3529,7 @@ export const en: Translations = {
     stopDictation: 'Stop dictation',
     transcribingDictation: 'Transcribing dictation',
     voiceControls: 'Voice',
+    sessionControls: 'Session controls',
     voiceEngine: 'Voice chat engine',
     voiceEngineChained: 'Speech-to-text + Hermes voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to Hermes)',
@@ -3416,6 +3541,8 @@ export const en: Translations = {
     speakReplies: 'Read replies aloud',
     stopSpeakingReplies: 'Stop reading replies aloud',
     wakeWord: phrase => `Wake word "${phrase}"`,
+    wakeWordLabel: 'Wake word',
+    wakeWordHint: phrase => `Say "${phrase}" to start`,
     wakeWordListening: phrase => `Wake word: "${phrase}" — listening`,
     wakeWordOff: phrase => `Wake word: "${phrase}" — off`,
     wakeWordPausedVoice: phrase => `Wake word: "${phrase}" — paused during voice chat`,
@@ -3457,25 +3584,19 @@ export const en: Translations = {
       '/queue': 'Queue a prompt for the next turn, or list/edit/rm/move/clear queued prompts',
       '/steer': 'Inject a message after the next tool call without interrupting',
       '/goal': 'Set a standing goal Hermes works on across turns until achieved',
-      '/heartbeat': 'Set a recurring prompt that re-enters this session when idle',
       '/refine': 'Review this conversation now and save lessons to memory/skills',
       '/review': 'Spawn an independent subagent to review the work just discussed (PR, code, docs)',
       '/loop': 'Re-run a prompt on a recurring interval in this session',
       '/plan': 'Write a markdown implementation plan to .hermes/plans/ without executing anything',
       '/moa': 'Run one prompt through the default Mixture of Agents preset, then restore your model',
-      '/subgoal': 'Add or manage extra criteria on the active goal',
       '/status': 'Show current session status',
-      '/egress': 'Show Docker egress proxy status',
       '/context':
         'Show detailed context window view with usage gauge, category breakdown, compression stats, and throughput',
       '/whoami': 'Show your slash command access (admin / user)',
       '/profile': 'Switch the active Hermes profile',
-      '/codex-runtime': 'Toggle codex app-server runtime for OpenAI/Codex models',
       '/personality': 'Set a predefined personality',
-      '/battery': 'Toggle a color-coded battery indicator in the status bar',
       '/timestamps': 'Toggle [HH:MM] timestamps on messages and /history',
       '/diff': 'Show git changes in the working directory',
-      '/focus': 'Toggle focus view — show only your prompt and the final response',
       '/yolo': 'Toggle YOLO — auto-approve dangerous commands',
       '/approvals': 'Show or set the persistent dangerous-command approval mode',
       '/reasoning': 'Reasoning effort or display [<level> [--global]|show|hide|full|clamp]',
@@ -3490,14 +3611,12 @@ export const en: Translations = {
       '/init': 'Generate or update AGENTS.md project instructions from a repo scan',
       '/suggestions': 'Review suggested automations (accept/dismiss)',
       '/blueprint': 'Set up an automation from a blueprint template',
-      '/browser': 'Manage the agent browser [connect|disconnect|status|use]',
+      '/browser': 'Manage the agent browser [connect|disconnect|status]',
       '/palette': 'Open the fuzzy command palette (also Ctrl+P)',
       '/usage': 'Show token usage and rate limits; `reset` redeems a banked Codex limit reset',
-      '/subscription': 'View your Nous plan and change it in the browser',
-      '/topup': 'Show your Nous balance and manage billing on the portal',
       '/platform': 'Pause, resume, or list a failing gateway platform',
       '/version': 'Show Hermes Agent version',
-      '/debug': 'Upload debug report (system info + logs) and get shareable links',
+      '/debug': 'Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links',
       '/model': 'Switch the model for this session'
     },
     hotkeyDescs: {
@@ -3536,7 +3655,8 @@ export const en: Translations = {
     restoreImageDraft: 'Restore image draft',
     queueCancelFailed: "Couldn't remove the queued turn",
     queueLostDiscard: 'Discard',
-    queueLostDiscardTip: 'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',
+    queueLostDiscardTip:
+      'The gateway restarted mid-turn and cannot finish this one. Discard it so the queued turns behind it run.',
     queueResume: 'Resume',
     queueResumeTip: 'Paused by Stop — resume sending the queued turns',
     queueStuckTitle: 'Queued message not sent',
@@ -3574,43 +3694,38 @@ export const en: Translations = {
     snippetsDesc: 'Pick a starter prompt to drop into the composer.',
     dropFiles: 'Drop files to attach',
     dropSession: 'Drop to link this chat',
-    mcpSuggestions: {
-      label: server => `Add ${server}`,
-      tip: keyword => `Suggested because you mentioned “${keyword}” — click to connect`,
-      connecting: server => `Connecting ${server}…`,
-      cancelTip: 'Click to cancel',
-      added: server => `Added ${server}`,
-      addedTip: 'Connected — its tools are ready in this chat',
-      connectFailed: server => `Could not connect ${server}`
-    },
-    skillSuggestions: {
-      label: skill => `Use skill: ${skill}`,
-      tip: skill => `You mentioned “${skill}” — click to lead with that skill`,
-      done: skill => `Added /${skill}`,
-      doneTip: 'The skill loads when you send'
-    },
-    githubSuggestions: {
-      label: 'Set up GitHub',
-      tip: 'GitHub works through the gh CLI skills here — click to connect your account',
-      done: 'Added /github-auth',
-      doneTip: 'Send the message and the agent walks you through GitHub sign-in'
-    },
-    repairSuggestions: {
-      label: server => `Reconnect ${server}`,
-      tip: server => `A ${server} call just failed with a connection error`,
-      working: server => `Reconnecting ${server}…`,
-      workingTip: 'Click to cancel',
-      done: server => `Reconnected ${server}`,
-      doneTip: 'Fresh credentials are live in this chat',
-      failed: server => `Could not reconnect ${server}`
-    },
-    cronSuggestions: {
-      label: 'Schedule this',
-      tip: phrase => `“${phrase}” sounds recurring — run it on a schedule instead`,
-      prefix: 'Set this up as a scheduled job:',
-      done: 'Marked for scheduling',
-      doneTip: 'Send it and the agent creates the job'
-    },
+    messageHermes: 'Message Hermes',
+    portalPlaceholders: [
+      agent => `Ask ${agent} anything`,
+      agent => `Give ${agent} a task`,
+      agent => `Automate something with ${agent}`
+    ],
+    talkToHermes: 'Talk to Hermes',
+    dictate: 'Dictate',
+    cancelDictation: 'Cancel dictation',
+    stopAndSend: 'Stop and send',
+    dictationStarted: 'Dictation started',
+    dictationAdded: 'Dictation added to your message',
+    dictationCanceled: 'Dictation canceled',
+    hermesWorking: 'Hermes is working',
+    stopAnnouncement: 'Stopped',
+    hermesListening: agent => `${agent} is listening…`,
+    hermesTalking: agent => `${agent} is talking…`,
+    announceListening: agent => `${agent} is listening`,
+    announceTalking: agent => `${agent} is talking`,
+    hermesMuted: agent => `${agent} is muted`,
+    voiceConversationEnded: 'Voice conversation ended',
+    fileAdded: name => `${name} added`,
+    voiceOptions: 'Voice options',
+    voiceSettings: 'Voice settings',
+    addFilesOrLinks: 'Add files or links',
+    filesAndPhotos: 'Files and photos',
+    link: 'Link',
+    attachTipSimple: paste => `Drag files or paste (${paste})`,
+    attachTipAdvanced: '@ for files, / for commands',
+    moreOptions: 'More options',
+    changeModel: 'Change model',
+    queuedForRun: 'Queued · sends when this run finishes',
     snippets: {
       codeReview: {
         label: 'Code review',
@@ -3635,6 +3750,8 @@ export const en: Translations = {
     showStack: 'Show status stack',
     agents: 'Agents',
     background: count => `${count} Background`,
+    backgroundTask: 'Background task',
+    subagent: 'Subagent',
     goalActive: 'Goal active',
     goalBlocked: 'Goal blocked',
     goalDone: 'Goal done',
@@ -3644,6 +3761,7 @@ export const en: Translations = {
     todos: (done, total) => `Tasks ${done}/${total}`,
     previousTodos: (done, total) => `Previous tasks ${done}/${total}`,
     running: 'Running',
+    tasksRunning: count => `${count} task${count === 1 ? '' : 's'} running`,
     stop: 'Stop',
     dismiss: 'Dismiss',
     exit: code => `exit ${code}`,
@@ -3781,6 +3899,10 @@ export const en: Translations = {
       branchOffFrom: base => `New branch from ${base}`,
       switchTo: branch => `Switch to ${branch}`,
       switchFailed: branch => `Could not switch to ${branch}`,
+      branchInFolder: (branch, folder) => `${branch}, checked out in ${folder}`,
+      sessionBranches: count => (count === 1 ? '1 branch' : `${count} branches`),
+      sessionBranchesTitle: 'Branches this chat is working on',
+      mainLane: 'This chat',
       worktrees: 'Worktrees'
     }
   },
@@ -3820,6 +3942,8 @@ export const en: Translations = {
     openDownloadPage: 'Open download page',
     latestBody: 'You’re running the latest version.',
     latestBodyBackend: 'The backend is running the latest version.',
+    latestBodyBackendTrack: track => `The backend is running the latest version (${track}).`,
+    latestBodyBackendAhead: track => `The backend is ahead of the latest release (${track}).`,
     allSetTitle: 'You’re all set',
     availableTitle: 'New update available',
     availableBody: 'A new version of Hermes is ready to install.',
@@ -3829,6 +3953,9 @@ export const en: Translations = {
     availableBodyAppInstaller:
       'A new version of Hermes is ready. Hermes will close, Windows will finish the update, and Hermes will reopen on its own.',
     updateNow: 'Update now',
+    restartToUpdate: 'Restart to update',
+    updateStagedReady: 'Update ready — restart to apply',
+    updatePreparingBackground: 'Preparing update in the background…',
     maybeLater: 'Maybe later',
     moreChanges: count => `+ ${count} more change${count === 1 ? '' : 's'} included.`,
     copyFullLog: 'Copy full changelog',
@@ -3887,6 +4014,7 @@ export const en: Translations = {
     changeLogOther: 'Other improvements',
     changeLogFallbackLabel: 'In this update',
     changeLogFallbackItem: 'Improvements and fixes',
+    wait: enUpdateWait,
     applyStatus: {
       preparing: 'Updating backend…',
       pulling: 'Backend updating…',
@@ -3925,6 +4053,8 @@ export const en: Translations = {
     versionDetailsTitle: 'Version details',
     versionDetailsBody: 'This install is managed outside the app. Update it the same way you installed it.',
     versionDetailsVersion: 'Version',
+    versionDetailsClient: 'This device',
+    versionDetailsBackend: 'Connected backend',
     versionDetailsCommit: 'Commit',
     versionDetailsBuildOrigin: 'Build Origin',
     versionDetailsDistribution: 'Distribution',
@@ -4042,28 +4172,25 @@ export const en: Translations = {
     signIn: 'Sign in',
     signInHeading: 'Sign in with a Nous account to unlock more models and tools.',
     settingUp: 'Setting up free inference…',
-    codeBody: 'Enter this code in your browser to finish signing in.',
-    copyLink: 'Copy link',
-    doNotShare: 'Do not share this code.',
+    finishInBrowser: 'Finish in your browser',
+    doNotShare: 'Do not share it.',
+    openPageAgain: 'Open page again',
     waiting: 'Waiting for sign-in…',
     finishingHeading: 'Finishing sign-in…',
     finishingBody: 'Approved in the browser. Collecting your account tokens.',
-    signedInAs: email => `Signed in as ${email}`,
+    signedInAsLabel: 'Signed in as',
     signedIn: 'Signed in.',
     completedBody: 'Your account now carries inference and tools.',
+    reconnect: 'Reconnect',
+    openConnectors: 'Open Connectors',
     defaultModel: 'Default model',
     change: 'Change',
     done: 'Done',
     notNow: 'Not now',
     tryAgain: 'Try again',
-    startAgain: 'Start again',
     didNotComplete: "Sign-in didn't finish",
-    rejectedBody: "No problem, you're still on the free Nous service. Sign in whenever you're ready.",
-    supersededBody: 'A newer sign-in code replaced this one. Use the newest one, or start again.',
     timedOutHeading: 'That sign-in link has expired',
     timedOutBody: "Start again whenever you're ready. You're still on the free Nous service.",
-    retiredBody:
-      "Your session ended before the sign-in finished. Hermes will start a new one; then sign in again whenever you're ready.",
     errorBody: "Sign-in didn't finish. Try again whenever you're ready.",
     busyHeading: 'Almost there',
     busyBody: wait =>
@@ -4119,7 +4246,30 @@ export const en: Translations = {
     wasPrice: 'was',
     customModel: 'Custom model',
     addCustomModelAction: 'Add custom model…',
-    customModelPlaceholder: 'Type a model id, e.g. openai/gpt-5'
+    customModelPlaceholder: 'Type a model id, e.g. openai/gpt-5',
+    today: 'Today',
+    week: 'Week',
+    month: 'Month',
+    topTier: 'Large models (monthly)',
+    included: 'Every model below is included',
+    pausedRenewal: 'paused: renewal unpaid',
+    pausedOther: 'paused',
+    includedUsedUp: 'Included usage used up',
+    limitReached: name => `${name.charAt(0).toUpperCase()}${name.slice(1)} limit reached`,
+    limitNames: { day: 'daily', month: 'monthly', top_tier: 'monthly large-model', week: 'weekly' },
+    limitThenCredits: 'paid models now use your credits (pay as you go)',
+    limitThenCreditsLarge: 'Large models now use your credits (pay as you go)',
+    limitThenWait: 'only Free models until then',
+    limitThenWaitLarge: 'Large models paused until then',
+    percentUsed: percent => `${percent} used`,
+    resetsIn: duration => `resets in ${duration}`,
+    usageFree: 'Free',
+    usageBasis: model => `1× = ${model} price`,
+    usageMultiplierTip: (multiplier, model) =>
+      `Uses about ${multiplier}× as much of your plan's usage per request as ${model}.`,
+    usageLessTip: model => `Uses less of your plan's usage per request than ${model}.`,
+    sectionRecommended: 'Recommended',
+    sectionOther: 'Other models'
   },
 
   modelVisibility: {
@@ -4158,9 +4308,14 @@ export const en: Translations = {
       ultra: 'Ultra',
       sendsOnRoute: (level: string) => `sends ${level} on this route`,
       updateFailed: 'Model option update failed',
-      fastFailed: 'Fast mode update failed'
+      fastFailed: 'Fast mode update failed',
+      daybreak: 'Daybreak',
+      daybreakFailed: 'Daybreak update failed',
+      extendedContext: (size: string) => `${size} context`
     },
     gatewayMenu: {
+      connectionLabel: 'Connection',
+      inferenceLabel: 'Inference',
       gateway: 'Gateway',
       connected: 'Connected',
       connecting: 'Connecting',
@@ -4174,9 +4329,27 @@ export const en: Translations = {
       connection: label => `Connection: ${label}`,
       recentActivity: 'Recent activity',
       viewAllLogs: 'View all logs →',
-      messagingPlatforms: 'Messaging platforms'
+      messagingPlatforms: 'Messaging platforms',
+      machineStatus: (machine, status) => `${machine} status: ${status}`,
+
+      address: 'Address',
+      deviceActions: device => `Device details and actions: ${device}`,
+      expandAgentsFor: device => `Expand agents for ${device}`,
+      collapseAgentsFor: device => `Collapse agents for ${device}`,
+      openInSettings: 'Open in settings',
+      ordering: 'Ordering',
+      troubleshootConnection: 'Troubleshoot connection',
+      viewActivity: 'View activity',
+      reconnectDevice: 'Reconnect this device',
+      checkAgain: 'Check again',
+      switchToMachine: 'Switch to this gateway',
+      machineSettings: 'Gateways',
+      restartTitle: 'Restart the gateway?',
+      restartBody: 'Turns running on this gateway stop. It comes back in a few seconds and reconnects on its own.'
     },
     approvalMode: {
+      perProfile: 'Per profile',
+      perProfileDescription: 'Approval modes are set per profile. Open a bot or profile to change its mode.',
       title: 'Approval mode',
       ariaLabel: mode => `Approval mode: ${mode}`,
       manual: 'Manual',
@@ -4208,6 +4381,12 @@ export const en: Translations = {
       closeCommandCenter: 'Close Command Center',
       openCommandCenter: 'Open Command Center',
       showTerminal: 'Show terminal',
+      promptCacheLive: 'Cache live',
+      promptCacheCold: 'Cache cold',
+      promptCacheLiveTitle: until =>
+        `Prompt cache is live until ${until} — your next message reuses it, so it costs less and starts faster`,
+      promptCacheColdTitle: 'Prompt cache is cold — your next message re-processes the whole prompt at full price',
+      togglePromptCache: 'Prompt cache',
       hideTerminal: 'Hide terminal',
       gateway: 'Gateway',
       backend: 'Backend',
@@ -4238,6 +4417,9 @@ export const en: Translations = {
       toggleWorkspace: 'Workspace',
       cacheHitRateTitle: 'Prompt cache hit rate this session — cached tokens cost less, so higher is cheaper',
       tokensPerSecondTitle: 'Output tokens per second, averaged over the last 10 model calls',
+      togglePlanUsage: 'Plan usage',
+      planUsageTitle: (used, resetsIn) =>
+        `${used} of your plan's usage used${resetsIn ? ` · resets in ${resetsIn}` : ''} · open Billing`,
       agents: 'Agents',
       closeAgents: 'Close agents',
       openAgents: 'Open agents',
@@ -4272,6 +4454,15 @@ export const en: Translations = {
           subagent_definitions: 'Subagent definitions',
           system_prompt: 'System prompt',
           tool_definitions: 'Tool definitions'
+        },
+        compact: {
+          action: 'Compact conversation',
+          busyHint: 'Finish or stop the current reply first',
+          confirm: 'Compact',
+          hint: 'Summarize older context to make room. Continue in this same conversation.',
+          question: 'Compress this chat into a summary?',
+          questionNamed: title => `Compress “${title}” into a summary?`,
+          working: 'Compacting…'
         },
         empty: 'No context data yet',
         loading: 'Loading breakdown…',
@@ -4338,6 +4529,17 @@ export const en: Translations = {
     terminalNew: 'New terminal',
     terminalCloseOthers: 'Close others',
     terminalCloseAll: 'Close all',
+    terminalNewOn: 'New terminal on…',
+    terminalGatewayRemoved: 'Removed gateway',
+    terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
+    terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
+    terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
+    terminalDropUploadFailed: name => `Could not upload ${name}`,
+    terminalDropTooLargeTitle: 'Too large to upload',
+    terminalDropTooLarge: (names, limit) => `Each file can be up to ${limit}. Not uploaded: ${names}`,
+    terminalDropControlTitle: 'Not typed into the terminal',
+    terminalDropControl: paths => `These names hold control characters the shell would act on as keys: ${paths}`,
+    terminalDropUnquotable: (shell, paths) => `No safe way to type these names in ${shell}: ${paths}`,
     addToChat: 'Add to chat'
   },
 
@@ -4403,60 +4605,7 @@ export const en: Translations = {
       sentTitle: 'Sent to chat',
       sentMessage: count => `${count} log entr${count === 1 ? 'y' : 'ies'} added to composer`
     },
-    web: {
-      appFailedToBoot: 'Preview app failed to boot',
-      serverNotFound: 'Server not found',
-      remoteLoopback:
-        'This address points at the machine running your agent, not this one. The browser pane loads pages locally, so a remote dev server needs a port forward or a reachable hostname.',
-      failedToLoad: 'Preview failed to load',
-      tryAgain: 'Try again',
-      restarting: 'Hermes is restarting...',
-      askRestart: 'Ask Hermes to restart the server',
-      lookingRestart: taskId => `Hermes is looking for a preview server to restart (${taskId})`,
-      restartingTitle: 'Restarting preview server',
-      restartingMessage: 'Hermes is working in the background. Watch the preview console for progress.',
-      startRestartFailed: message => `Could not start server restart: ${message}`,
-      restartFailed: 'Server restart failed',
-      hideConsole: 'Hide preview console',
-      showConsole: 'Show preview console',
-      hideDevTools: 'Hide preview DevTools',
-      openDevTools: 'Open preview DevTools',
-      goBack: 'Back',
-      goForward: 'Forward',
-      reload: 'Reload page',
-      address: 'Address',
-      addressPlaceholder: 'Enter address',
-      blankPageBody: 'Type an address above to browse, or ask Hermes to open a page.',
-      finishedRestarting: message => `Hermes finished restarting the preview server${message ? `: ${message}` : ''}`,
-      failedRestarting: message => `Server restart failed: ${message}`,
-      unknownError: 'unknown error',
-      restartedTitle: 'Preview server restarted',
-      reloadingNow: 'Reloading the preview now.',
-      restartFailedTitle: 'Preview restart failed',
-      restartFailedMessage: 'Hermes could not restart the server.',
-      stillWorking:
-        'Hermes is still working, but no restart result has arrived yet. The server command may be running in the foreground.',
-      workspaceReloading: 'Workspace changed, reloading preview',
-      fileChanged: url => `File changed, reloading preview: ${url}`,
-      filesChanged: (count, url) => `${count} file changes, reloading preview: ${url}`,
-      watchFailed: message => `Could not watch preview file: ${message}`,
-      moduleMimeDescription:
-        'Module scripts are being served with the wrong MIME type. This usually means a static file server is serving a Vite/React app instead of the project dev server.',
-      loadFailedConsole: (code, message) => `Load failed${code ? ` (${code})` : ''}: ${message}`,
-      unreachableDescription: 'The preview page could not be reached.',
-      openTarget: url => `Open ${url}`,
-      fallbackTitle: 'Preview',
-      annotate: 'Annotate',
-      annotateOn: 'Stop annotating',
-      annotateNeedPage: 'Open a page in the in-app browser first.',
-      annotateFailed: 'Could not start annotation mode',
-      commenting: 'Commenting',
-      addComments: count => (count === 1 ? 'Add 1 comment' : `Add ${count} comments`),
-      commentPlaceholder: 'Add a comment...',
-      commentTitle: n => `Comment ${n}`,
-      saveComment: 'Save',
-      cancelComment: 'Cancel comment'
-    }
+    web: enPreviewWeb
   },
 
   interfaceMode: {
@@ -4470,6 +4619,12 @@ export const en: Translations = {
     advanced: {
       label: 'Advanced',
       description: 'For developers. Terminal, files, diffs, statusbar and layouts, as you set them.'
+    },
+    actions: {
+      switchToAdvanced: 'Switch to Advanced mode',
+      switchToSimple: 'Switch to Simple mode',
+      currentlySimple: 'Currently Simple',
+      currentlyAdvanced: 'Currently Advanced'
     }
   },
 
@@ -4480,6 +4635,7 @@ export const en: Translations = {
     hideStripTab: title => `Hide ${title}`,
     zoneMenuLabel: title => `Zone options for ${title}`,
     lastTabKeptTitle: 'Last tab stays',
+    resizePanes: 'Resize panes',
     lastTabKeptBody: 'This zone needs at least one visible tab. Show another tab first, or collapse the whole sidebar.',
     toggleStripTab: title => `Toggle ${title} tab`,
     minimize: 'Minimize',
@@ -4520,7 +4676,8 @@ export const en: Translations = {
     saveApply: 'Save & apply',
     notExpressible: 'this arrangement interlocks (pinwheel) — not expressible as nested splits yet',
     zoneCount: count => `${count} zones`,
-    tabCount: count => `${count} tabs`
+    tabCount: count => `${count} tab${count === 1 ? '' : 's'}`,
+    tabActions: title => `Actions for ${title}`
   },
 
   contextMenu: {
@@ -4551,6 +4708,7 @@ export const en: Translations = {
     thread: {
       loadingSession: 'Loading session',
       showEarlier: 'Show earlier messages',
+      showNewer: 'Show newer messages',
       loadingResponse: 'Hermes is loading a response',
       loadingLocalModel: model => `Loading ${model} into memory`,
       processingPrompt: 'Processing prompt',
@@ -4562,6 +4720,8 @@ export const en: Translations = {
       thought: 'Thought',
       thoughtBriefly: 'Thought briefly',
       thoughtFor: duration => `Thought for ${duration}`,
+      worked: 'Worked',
+      workedFor: duration => `Worked for ${duration}`,
       turnDuration: duration => `This turn took ${duration}`,
       today: time => `Today, ${time}`,
       yesterday: time => `Yesterday, ${time}`,
@@ -4571,201 +4731,64 @@ export const en: Translations = {
       branchNewChat: 'Branch in new chat',
       react: 'React',
       dismissError: 'Dismiss error',
+      responseContinuing: 'Continuing…',
       responseStopped: 'Response stopped',
-      errorLayers: {
-        auth: 'Sign-in problem',
-        billing: 'Out of credits',
-        disk: 'Disk full',
-        endpoint: "Can't reach your model server",
-        gateway: 'Hermes hit a problem',
-        generic: "Hermes couldn't finish this reply",
-        provider: 'The AI service returned an error',
-        runtime: 'Hermes hit a problem',
-        streaming: 'The reply was cut off'
+      contentRefusedNotice: "This message was refused by the model's safety filter — try a different query.",
+      failedTurnRetry: {
+        before: 'Your request was not processed. ',
+        action: 'Send it again',
+        after: ' if you still want me to carry it out.'
       },
-      errorLayerBodies: {
-        auth: 'The AI service rejected your sign-in. Check the credentials for this provider, then send your message again.',
-        billing: 'Your account has no credits left for this provider. Top up or switch provider, then send again.',
-        disk: 'Your disk is full, so Hermes could not save this conversation. Free some space, then retry.',
-        endpoint:
-          "Hermes can't reach your custom model server. Check that it is running, then send your message again.",
-        gateway:
-          'Hermes hit an internal problem starting this reply. Send your message again; if it keeps happening, send diagnostics.',
-        generic: 'Something went wrong while Hermes was replying. Retry, or copy the details if it keeps happening.',
-        provider: 'The AI service could not complete this request. Retry in a moment or switch provider.',
-        runtime:
-          'Hermes hit an internal problem starting this reply. Send your message again; if it keeps happening, send diagnostics.',
-        streaming: 'The connection dropped before the reply finished. Retry to send it again.'
-      },
-      errorCodes: {
-        auth: {
-          title: provider => `${provider} rejected your sign-in`,
-          body: provider =>
-            `The credentials saved for ${provider} were not accepted. Fix them in Settings or switch provider, then send your message again.`
-        },
-        auth_permanent: {
-          title: provider => `${provider} rejected your sign-in`,
-          body: provider =>
-            `The credentials saved for ${provider} are invalid or were revoked. Update them or switch provider, then send your message again.`
-        },
-        billing: {
-          title: 'Out of credits',
-          body: provider => `Your ${provider} account has no credits left. Top up or switch provider, then send again.`
-        },
-        rate_limit: {
-          title: 'The AI service is busy',
-          body: provider => `${provider} is limiting requests right now. Wait a minute, then retry.`
-        },
-        upstream_rate_limit: {
-          title: 'The AI service is busy',
-          body: provider => `${provider} is limiting requests right now. Wait a minute, then retry.`
-        },
-        overloaded: {
-          title: 'The AI service is overloaded',
-          body: provider => `${provider} is having problems right now. Retry in a moment or switch provider.`
-        },
-        server_error: {
-          title: 'The AI service had a problem',
-          body: provider => `${provider} returned a server error. Retry in a moment or switch provider.`
-        },
-        timeout: {
-          title: 'Could not reach the AI service',
-          body: provider =>
-            `${provider} could not be reached or did not answer in time. Check your internet connection, then retry.`
-        },
-        stream_drop: {
-          title: 'The reply was cut off',
-          body: 'The connection dropped before the reply finished. Retry to send it again.'
-        },
-        no_reply: {
-          title: "The reply didn't finish",
-          body: 'Hermes ended this turn without a reply. Retry to send it again.'
-        },
-        upstream_blocked: {
-          title: 'A firewall blocked the request',
-          body: provider =>
-            `A firewall or CDN in front of ${provider} blocked the request before it reached the model — your key is probably fine. Set a User-Agent header via the provider's extra_headers in Settings, or switch provider, then send your message again.`
-        },
-        ssl_cert_verification: {
-          title: 'Secure connection failed',
-          body: provider =>
-            `Hermes could not verify the secure connection to ${provider}. Check your network or proxy settings, or switch provider, then send your message again.`
-        },
-        context_overflow: {
-          title: 'This conversation is too long',
-          body: 'The conversation no longer fits the model. Compress it or start a new chat, then send again.'
-        },
-        payload_too_large: {
-          title: 'This message is too large',
-          body: 'The request was too big for the model. Compress the conversation or start a new chat, then send again.'
-        },
-        model_not_found: {
-          title: 'This model is not available',
-          body: provider =>
-            `${provider} does not offer this model on your account. Choose another model, then send your message again.`
-        },
-        provider_policy_blocked: {
-          title: 'This model is blocked by your account settings',
-          body: provider =>
-            `${provider} would not route this request under your account's data or privacy settings. Choose another model or switch provider.`
-        },
-        content_policy_blocked: {
-          title: 'The AI service declined this request',
-          body: provider => `${provider} would not answer this message. Edit it and send again.`
-        },
-        format_error: {
-          title: 'The AI service rejected the request',
-          body: provider =>
-            `${provider} did not accept how this request was built. Switch provider or send diagnostics so we can look into it.`
-        },
-        truncated: {
-          title: 'The reply was cut short',
-          body: 'The model stopped before finishing. Retry to get a complete reply.'
-        },
-        invalid_response: {
-          title: 'The AI service sent an unreadable reply',
-          body: provider => `${provider} returned something Hermes could not read. Retry in a moment.`
-        },
-        empty_response: {
-          title: 'The AI service sent an empty reply',
-          body: provider => `${provider} returned nothing for this message. Retry in a moment.`
-        },
-        loop_error: {
-          title: 'Hermes got stuck in a loop',
-          body: 'The reply kept repeating the same steps, so Hermes stopped it. Retry, or start a new chat if it happens again.'
-        },
-        SESSION_NOT_OWNED: {
-          title: 'This chat is open somewhere else',
-          body: 'This chat is currently open in another Hermes window or terminal. Close it there and send your message again, or start a new chat here.'
-        },
-        disk_full: {
-          title: 'Disk full',
-          body: 'Your disk is full, so Hermes could not save this conversation. Free some space, then retry.'
-        },
-        // Nous free tier. The body is normally the backend's own sentence (it names the wait
-        // and the way forward); these bodies stand in for an older backend that sent none.
-        free_tier_disabled: {
-          title: 'Using Hermes without signing in is switched off right now',
-          body: "Sign in with a Nous account to keep chatting, it's free."
-        },
-        free_tier_rate_limited: {
-          title: "You've used up the allowance for chatting without signing in",
-          body: "It refreshes shortly. Sign in with a Nous account for a bigger allowance, it's free."
-        },
-        free_tier_at_capacity: {
-          title: 'Chatting without signing in is really busy right now',
-          body: "Sign in to skip the queue, it's free, or try again in a little while."
-        },
-        free_tier_model_not_free: {
-          title: "That model isn't available without signing in",
-          body: "Hermes uses the free model for now. Sign in with a Nous account for more models, it's free."
-        },
-        free_tier_route: {
-          title: "Hermes couldn't reach the free model on this route",
-          body: "Sign in with a Nous account, it's free, or check the NOUS_INFERENCE_BASE_URL setting."
-        },
-        free_tier_outage: {
-          title: 'The free model is having trouble responding right now',
-          body: 'Try sending your message again in a minute.'
-        },
-        free_tier_refused: {
-          title: "Hermes couldn't send that without signing in",
-          body: 'Signing in with a Nous account is free.'
-        }
-      },
+      ...enErrorCard,
+      errorCodes: enErrorCodes,
       errorAuthKinds: {
         api_key: {
           title: provider => `${provider} rejected your API key`,
-          body: provider => `The key saved for ${provider} is invalid or was revoked. Update it, then retry.`
+          body: () => 'The saved key is invalid or was revoked. Update it, then send your message again.'
         },
         oauth: {
-          title: provider => `Your ${provider} sign-in expired`
+          title: provider => `Sign in to ${provider} again`
         }
       },
-      errorDetails: 'Details',
+      errorDetails: 'View error details',
+      errorHideDetails: 'Hide error details',
+      errorDetailsCopy: 'Copy details',
+      errorCopyRaw: 'Copy error',
+      errorContinue: 'Continue',
+      errorOpenProviderSettings: provider => `Open ${provider} settings`,
+      errorOpenSetupGuide: 'Open setup guide',
+      errorSetupGuideLink: 'Setup guide',
+      errorOpenModelSettings: 'Open model settings',
+      errorStartNewChatLink: 'Start a new chat',
+      errorChooseModelLink: 'Choose another model',
+      errorRetryAtResetShort: time => `Retry at ${time}`,
+      errorRateLimitResetBody: (provider, time) => `You've hit ${provider}'s rate limit. It resets at ${time}.`,
       errorGenericProvider: 'The AI service',
       errorToastTitle: "Hermes couldn't finish the reply",
       errorRetry: 'Retry',
-      errorLimitResets: time => `Limit resets at ${time}`,
-      errorRetryAtReset: time => `Retry when the limit resets (${time})`,
       errorRetryScheduled: (time, wait) => `Retrying at ${time} — in ${wait}`,
       errorRetryScheduledCancel: 'Cancel',
       errorStartNewSession: 'Start new session',
       errorSwitchProvider: 'Switch provider',
       errorChooseModel: 'Choose a model',
+      errorSwitchToModel: (model, note) => (note ? `Switch to ${model} (${note})` : `Switch to ${model}`),
+      errorSwitchModelFailed: 'Could not switch model',
+      errorUseCredits: 'Turn on Keep going on credits',
+      errorUseCreditsFailed: 'Could not turn on Keep going on credits',
+      errorAddCredits: 'Add credits',
+      errorOpenBillingSettings: 'Open billing settings',
       errorCompressConversation: 'Compress conversation',
       errorCompressFailed: 'Could not compress the conversation',
       errorOpenHermesFolder: 'Open Hermes folder',
       errorOpenHermesFolderFailed: 'Could not open the Hermes folder',
       errorUpdateApiKey: 'Update API key',
       errorSignInAgain: provider => `Sign in to ${provider} again`,
-      errorSignInFreeTier: 'Sign in with a Nous account',
-      errorOauthExpired: provider =>
-        `Your ${provider} sign-in has expired or was revoked. Sign in again to keep chatting.`,
+      errorSignInFreeTier: 'Sign in or sign up for Nous Portal',
+      errorConnectProvider: 'Use a different provider',
+      errorOauthExpired: provider => `Your ${provider} sign-in expired or was revoked. Sign in again to keep chatting.`,
       errorOpenLogs: 'Open logs',
       errorOpenLogsFailed: 'Could not open the logs folder',
       errorOpenDesktopLogs: 'Open Desktop logs',
-      errorCopyDiagnostics: 'Copy error details',
       errorSendDiagnostics: 'Send diagnostics',
       filesChanged: count => (count === 1 ? '1 file changed' : `${count} files changed`),
       reviewChanges: 'Review',
@@ -4777,6 +4800,8 @@ export const en: Translations = {
       readAloudFullResponseHint: 'Shift-click: read the full response',
       editMessage: 'Edit message',
       expandMessage: 'Expand message',
+      pinPrompts: 'Pin prompts',
+      unpinPrompts: 'Unpin prompts',
       scrollToBottom: 'Scroll to bottom',
       stop: 'Stop',
       restorePrevious: 'Restore previous checkpoint',
@@ -4791,27 +4816,7 @@ export const en: Translations = {
       sendEdited: 'Send edited message',
       attachingFile: 'Attaching…'
     },
-    approval: {
-      gatewayDisconnected:
-        'Hermes is offline right now. The command is still waiting for your answer (until the approval timeout). Reconnect, then send it again.',
-      sendFailed: 'Could not send your answer',
-      reconnect: 'Reconnect',
-      timedOutSystemLine:
-        'Approval timed out — the command was not run. Ask Hermes to try again, or raise the limit in Settings → Safety → Approval timeout.',
-      openSafetySettings: 'Open Safety settings',
-      run: 'Run',
-      command: 'Command',
-      commandDetails: 'Command details',
-      moreOptions: 'More approval options',
-      allowSession: 'Allow this session',
-      alwaysAllowMenu: 'Always allow…',
-      jumpToApproval: 'Approval needed',
-      reject: 'Reject',
-      alwaysTitle: 'Always allow this command?',
-      alwaysDescription: pattern =>
-        `This adds the “${pattern}” pattern to your permanent allowlist (~/.hermes/config.yaml). Hermes won’t ask again for commands like this — in this session or any future one.`,
-      alwaysAllow: 'Always allow'
-    },
+    approval: enApproval,
     clarify: enClarify,
     themePicker: enThemePicker,
     catalogInstall: enCatalogInstall,
@@ -4827,6 +4832,10 @@ export const en: Translations = {
       authorized: server => `Authorized ${server}`,
       failed: server => `Setup failed for ${server}`,
       toolCount: count => (count === 1 ? '1 tool' : `${count} tools`),
+      launchCommand: target => `Runs: ${target}`,
+      launchRemote: target => `Connects to: ${target}`,
+      launchEnv: keys => `Env: ${keys}`,
+      launchCwd: dir => `Working dir: ${dir}`,
       envRequired: 'Fill in the required credentials first',
       sendFailed: 'Could not send MCP setup response',
       reloadFailed: 'Server saved, but reloading MCP tools failed — they load next session',
@@ -4844,6 +4853,7 @@ export const en: Translations = {
       copyFile: 'Copy file',
       copyPath: 'Copy path',
       failedCalls: (count: number) => `${count} tool call${count === 1 ? '' : 's'} failed`,
+      notRecordedCalls: (count: number) => `${count} more tool call${count === 1 ? '' : 's'} not recorded`,
       skillActivity: {
         loading: 'Loading skill',
         loaded: 'Loaded skill',
@@ -4870,6 +4880,12 @@ export const en: Translations = {
       resultUnavailable: 'Result unavailable',
       resultInterrupted: 'Interrupted',
       memoryWriteNoted: 'Memory write noted',
+      previewSummary: size => `Showing preview (${size} total)`,
+      previewSummaryUnknown: 'Showing preview',
+      showAllOutput: 'Show all',
+      loadingFullOutput: 'Loading…',
+      loadFullOutputFailed: 'Could not load full output',
+      retryLoadFullOutput: 'Try again',
       actions: {
         read: 'Read',
         reading: 'Reading',
@@ -4939,10 +4955,11 @@ export const en: Translations = {
     gatewayDisconnected: 'Hermes is offline right now. Reconnect, then send it again.',
     reconnect: 'Reconnect',
     sudoSendFailed: 'Could not send sudo password',
+    sudoRequestClosed: 'The command stopped waiting for the password. Run it again.',
     secretSendFailed: 'Could not send secret',
     sudoTitle: 'Administrator password',
     sudoDesc:
-      'Review the command before entering your sudo password. Your password is sent to the agent running it and cached for this session.',
+      'Review the command before entering your sudo password. Hermes keeps it in memory and passes it to sudo, not to the model, for this command and any later sudo command in this session. The command output still goes to the model.',
     sudoCommandUnavailable:
       'This agent did not provide the command. Cancel if you cannot verify it in the conversation.',
     sudoInstallDesc:
@@ -4981,7 +4998,11 @@ export const en: Translations = {
 
   desktop: {
     audioReadFailed: 'Could not read recorded audio',
+    sessionOpenFailed: "Couldn't open this session",
     sessionUnavailable: 'Session unavailable',
+    sessionOwnerConflictTitle: "Couldn't open this chat",
+    sessionOwnerConflictBody:
+      'Another chat with the same ID is already open. Close it first, or open this chat in a new window.',
     createSessionFailed: 'Could not create a new session',
     promptFailed: 'Prompt failed',
     providerCredentialRequired: 'Add a provider credential before sending your first message.',
@@ -4989,6 +5010,7 @@ export const en: Translations = {
     slashCommandIgnoredTitle: 'Command not sent',
     slashCommandIgnoredBody:
       'Slash commands cannot be combined with attachments. Remove the attachment or send the command separately.',
+    steerAttachmentsIgnoredBody: "Steer can't carry attachments; use /queue or send it after the turn.",
     desktopCommands: 'Desktop commands',
     skillCommandsAvailable: count => `${count} skill commands available.`,
     warningLine: message => `warning: ${message}`,
@@ -5005,6 +5027,7 @@ export const en: Translations = {
     setProfileFailed: 'Failed to set profile',
     sttDisabled: 'Speech-to-text is disabled in settings.',
     stopFailed: 'Stop failed',
+    stopRetry: 'Retry',
     regenerateFailed: 'Regenerate failed',
     editFailed: 'Edit failed',
     editTurnUnavailable: 'This turn is no longer in server history (it may have been compressed away).',
@@ -5053,6 +5076,8 @@ export const en: Translations = {
     openImage: 'Open image',
     downloadImage: 'Download image',
     savingImage: 'Saving image',
+    previousImage: 'Previous image',
+    nextImage: 'Next image',
     zoomIn: 'Zoom in',
     zoomOut: 'Zoom out',
     resetZoom: 'Reset zoom',
@@ -5060,6 +5085,7 @@ export const en: Translations = {
     imageAttach: 'Image attach',
     imageWriteFailed: 'Failed to write image to disk.',
     imageAttachFailed: 'Image attach failed',
+    attachFailed: 'Attach failed',
     pastedContent: 'Pasted content',
     pasteAttachFailed: 'Could not attach pasted text',
     attachImages: 'Attach images',
@@ -5067,6 +5093,7 @@ export const en: Translations = {
     noClipboardImage: 'No image found in clipboard',
     clipboardPasteFailed: 'Clipboard paste failed',
     dropFiles: 'Drop files',
+    dropFilesMore: (count: number) => `and ${count} more`,
     handoff: {
       pickPlatform: 'Choose a destination',
       success: platform => `Handed off to ${platform}. Resume here anytime.`,
@@ -5123,6 +5150,17 @@ export const en: Translations = {
         text: 'Files, terminal, review and the in-app browser share the right side.'
       }
     }
+  },
+
+  pageDescriptions: {
+    library: 'Images, files and links your agents made or saved, all in one place.',
+    agent: 'What this agent can do, what it knows, and when it works on its own.',
+    providers: 'The AI services your agents run on. Sign in with an account or add a key.',
+    toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
+    mainModel: 'The model new chats start with, and how hard it thinks.',
+    behavior: 'How your agents talk to you and what they show in a chat.',
+    projectsDiscovery:
+      'Where your agents work on this computer, and which folders Hermes checks for projects.'
   },
 
   errors: {

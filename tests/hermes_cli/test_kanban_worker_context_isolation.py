@@ -34,7 +34,7 @@ def _owner_policy(monkeypatch, task_id, home, config):
     """Build the owner's frozen launch policy for the task's live claim."""
     from contextlib import closing
 
-    from gateway.session_contract import Principal
+    from gateway.session_contract import SessionActor
     from gateway.session_kanban import build_kanban_policy
 
     monkeypatch.setattr(
@@ -44,7 +44,7 @@ def _owner_policy(monkeypatch, task_id, home, config):
         kb.recompute_ready(conn)
         task = kb.claim_task(conn, task_id)
     assert task is not None
-    actor = Principal("owner", str(home), frozenset({"session:create"}), "transport")
+    actor = SessionActor("owner", str(home), frozenset({"session:create"}), "transport")
     connection = SimpleNamespace(
         authority=SimpleNamespace(profile_id=str(home)), actor=actor, native_owner=True
     )

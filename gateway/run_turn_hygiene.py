@@ -91,6 +91,24 @@ class GatewayTurnHygieneMixin:
             "hygiene_failure_cooldown_seconds", hs.failure_cooldown_seconds, float, allow_zero=True,
         )
 
+    def _hygiene_default_settings(self):
+        return self._HygieneSettings(
+            model="anthropic/claude-sonnet-4.6", threshold_pct=0.85, compression_enabled=True,
+            hard_msg_limit=5000, timeout_seconds=30.0, total_ceiling_seconds=600.0,
+            max_turn_hold_seconds=10.0, failure_cooldown_seconds=300.0, config_context_length=None,
+            provider=None, base_url=None, api_key=None, data={},
+        )
+
+    def _hygiene_turn_hold_budget(self) -> float:
+        """``compression.hygiene_max_turn_hold_seconds`` alone: the knob read without the model and
+        credential resolution the full hygiene settings pay for."""
+        from gateway.run import _load_gateway_config
+        hs = self._hygiene_default_settings()
+        data = _load_gateway_config()
+        if isinstance(data, dict):
+            self._hmwa_hygiene_read_config(hs, data)
+        return hs.max_turn_hold_seconds
+
     async def _hmwa_hygiene_settings(self, source, session_key):
         """Resolve model/provider/context-length + hygiene knobs (fail-soft: errors keep defaults).
 
@@ -98,12 +116,7 @@ class GatewayTurnHygieneMixin:
         for sessions that grew between turns. ``max_turn_hold_seconds`` bounds the TURN wait
         (compressor keeps running detached, commit fenced); kept below transport idle-timeouts."""
         from gateway.run import _load_gateway_config
-        hs = self._HygieneSettings(
-            model="anthropic/claude-sonnet-4.6", threshold_pct=0.85, compression_enabled=True,
-            hard_msg_limit=5000, timeout_seconds=30.0, total_ceiling_seconds=600.0,
-            max_turn_hold_seconds=10.0, failure_cooldown_seconds=300.0, config_context_length=None,
-            provider=None, base_url=None, api_key=None, data={},
-        )
+        hs = self._hygiene_default_settings()
         try:
             hs.data = _load_gateway_config()
             if hs.data:
@@ -175,10 +188,8 @@ class GatewayTurnHygieneMixin:
         with image_cost_context(learned_image_token_cost(hs.model, hs.base_url)):
             if session_entry.last_prompt_tokens <= 0:
                 from agent.usage_anchor import persisted_anchor_tokens
-                _session_db = getattr(self, "_session_db", None)
-                _anchored = persisted_anchor_tokens(
-                    getattr(_session_db, "_db", _session_db), session_entry.session_id, history,
-                )
+                _store = getattr(self, "persistence", None)
+                _anchored = persisted_anchor_tokens(_store, session_entry.session_id, history, persistence=_store)
             if session_entry.last_prompt_tokens > 0:
                 _approx_tokens, _token_source = session_entry.last_prompt_tokens, "actual"
             elif _anchored is not None:
@@ -195,17 +206,16 @@ class GatewayTurnHygieneMixin:
             # failing compression is not re-triggered on every restart.
             # The in-memory dict was reset on every restart, re-triggering the same failing compression and
             # wedging session storage (#74136).
-            _session_db = getattr(self, "_session_db", None)
-            _getter = getattr(getattr(_session_db, "_db", _session_db), "get_compression_failure_cooldown", None)
-            if _getter is not None:
-                _cooldown_state = None
+            _store = getattr(self, "persistence", None)
+            if _store is not None:
+                _cooldown, _now = None, time.time()
                 with suppress(Exception):
-                    _cooldown_state = _getter(session_entry.session_id)
-                if _cooldown_state and _cooldown_state.get("remaining_seconds", 0) > 0:
+                    _cooldown = _store.messages.read_compression_cooldown(session_entry.session_id, _now)
+                if _cooldown is not None and _cooldown.until - _now > 0:
                     logger.info(
                         "Session hygiene: skipping compression for %s; "
                         "previous failure cooldown active for %.1fs",
-                        session_entry.session_id, _cooldown_state["remaining_seconds"],
+                        session_entry.session_id, _cooldown.until - _now,
                     )
                     _needs_compress = False
 
@@ -318,8 +328,9 @@ class GatewayTurnHygieneMixin:
 
     async def _hmwa_hygiene_notify(self, source, meta, message, what):
         """Best-effort user notice on the hygiene thread; failure is logged, never raised."""
+        from gateway.bot_peer_notices import automatic_notices_allowed
         try:
-            _adapter = self._delivery_adapter_for(source)
+            _adapter = self._delivery_adapter_for(source) if automatic_notices_allowed(source) else None
             if _adapter and source.chat_id:
                 await _adapter.emit_warning(source.chat_id, message, metadata=meta,
                                             logical_platform=source.platform)
@@ -336,7 +347,7 @@ class GatewayTurnHygieneMixin:
         )
         _record_hygiene_cooldown(self, session_id, _hyg_cooldown, reason)
 
-    async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source):
+    async def _hmwa_hygiene_on_turn_hold(self, attempt, hs, session_entry, session_key, source, exc):
         """``except HygieneTurnHoldExceeded`` body: keep or cancel the worker's commit admission,
         notify the user, and re-raise; returns the compressed transcript only when the worker
         was already committing.
@@ -416,9 +427,9 @@ class GatewayTurnHygieneMixin:
         await self._hmwa_hygiene_notify(
             source, attempt.meta, t("gateway.compress.turnhold_deferred"), "compression-turnhold notice",
         )
-        raise
+        raise exc
 
-    async def _hmwa_hygiene_on_timeout(self, attempt, hs, session_entry, session_key, source):
+    async def _hmwa_hygiene_on_timeout(self, attempt, hs, session_entry, session_key, source, exc):
         """``except asyncio.TimeoutError`` body: cancel at the commit fence, record the failure
         cooldown, warn the user, and re-raise; returns the compressed transcript only when the
         worker crossed the commit boundary first."""
@@ -453,7 +464,7 @@ class GatewayTurnHygieneMixin:
                 "Session hygiene compression for session %s was cancelled at the "
                 "commit fence; continuing without compression", session_entry.session_id,
             )
-            raise
+            raise exc
         _hyg_elapsed = time.monotonic() - attempt.wait_started
         if _hyg_total_exhausted:
             logger.warning(
@@ -475,7 +486,7 @@ class GatewayTurnHygieneMixin:
             ),
             "compression-timeout warning",
         )
-        raise
+        raise exc
 
     def _hmwa_hygiene_on_unwind(self, attempt, hs, session_entry, session_key):
         """``except BaseException`` body (caller re-raises): revoke commit admission BEFORE the host
@@ -663,11 +674,13 @@ class GatewayTurnHygieneMixin:
 
     async def _hmwa_hygiene_build_agent(self, _hyg_model, _hyg_runtime, session_entry):
         """Build the detached hygiene ``AIAgent`` with the live session's system prompt. Returns
-        ``(agent, sync_session_db)``."""
+        ``(agent, storage interface handle)``."""
         from gateway.run import _GATEWAY_HYGIENE_PLATFORM, _seed_hygiene_system_prompt
+        from agent.prompt_caching import refresh_auto_cache_ttl
         from run_agent import AIAgent
         try:
-            _hyg_session_row = await self._session_db.get_session(session_entry.session_id)
+            _hyg_record = await self.persistence.aio.sessions.get(session_entry.session_id)
+            _hyg_session_row = {"system_prompt": _hyg_record.system_prompt} if _hyg_record is not None else None
         except Exception as exc:
             _hyg_session_row = None
             logger.warning(
@@ -675,7 +688,7 @@ class GatewayTurnHygieneMixin:
                 "Preserving an empty prompt so the live turn rebuilds it with its "
                 "configured providers.", session_entry.session_id, exc, exc_info=True,
             )
-        _hyg_session_db = getattr(self._session_db, "_db", self._session_db)
+        _hyg_session_db = getattr(self, "persistence", None)
         # With compression.checkpoint_required on, load the memory provider so the checkpoint exists
         # before any mutation; otherwise keep the fast path (no provider init).
         from hermes_cli.config import load_config as _load_cfg
@@ -687,13 +700,14 @@ class GatewayTurnHygieneMixin:
         _hyg_agent = AIAgent(
             **_hyg_runtime, model=_hyg_model, max_iterations=4, quiet_mode=True,
             skip_memory=not _hyg_checkpoint_required, enabled_toolsets=["memory"],
-            session_id=session_entry.session_id, session_db=_hyg_session_db,
+            session_id=session_entry.session_id, persistence=_hyg_session_db,
         )
         _seed_hygiene_system_prompt(_hyg_agent, _hyg_session_row)
         # The stamp only marks this agent as no real surface. Since #104414 Platform is not a
         # restore-identity field, so it no longer forces the next live turn to rebuild; the seed's
         # retain flag is what keeps the reduced-toolset build out of the session row (#122822).
         _hyg_agent.platform = _GATEWAY_HYGIENE_PLATFORM
+        refresh_auto_cache_ttl(_hyg_agent)
         return _hyg_agent, _hyg_session_db
 
     async def _hmwa_hygiene_detached_attempt(
@@ -710,9 +724,14 @@ class GatewayTurnHygieneMixin:
             # Hygiene owns the session binding, so prefer in-place compaction over minting a
             # continuation child. Without a SessionDB this stays False.
             _hyg_agent.compression_in_place = True
-            _bind_hyg_state = getattr(getattr(_hyg_agent, "context_compressor", None), "bind_session_state", None)
+            _hyg_engine = getattr(_hyg_agent, "context_compressor", None)
+            _bind_hyg_state = getattr(_hyg_engine, "bind_session_state", None)
             if callable(_bind_hyg_state):
-                _bind_hyg_state(_hyg_session_db, session_entry.session_id)
+                from agent.conversation_compression import context_engine_persistence, context_engine_session_db
+
+                # A plugin engine rebinds the SessionDB the agent bound it with, which the agent's close() closes.
+                _bind_hyg_state(context_engine_session_db(_hyg_agent, _hyg_session_db), session_entry.session_id,
+                                **context_engine_persistence(_bind_hyg_state, _hyg_session_db))
             # Never finalize on close() — that would end the live gateway session row.
             _hyg_agent._end_session_on_close = False
             _hyg_agent._print_fn = lambda *a, **kw: None
@@ -743,10 +762,10 @@ class GatewayTurnHygieneMixin:
             attempt.wait_started = time.monotonic()
             try:
                 _compressed = await self._hmwa_hygiene_wait_for_summary(attempt, hs, session_entry)
-            except HygieneTurnHoldExceeded:
-                _compressed = await self._hmwa_hygiene_on_turn_hold(attempt, hs, session_entry, session_key, source)
-            except TimeoutError:
-                _compressed = await self._hmwa_hygiene_on_timeout(attempt, hs, session_entry, session_key, source)
+            except HygieneTurnHoldExceeded as exc:
+                _compressed = await self._hmwa_hygiene_on_turn_hold(attempt, hs, session_entry, session_key, source, exc)
+            except TimeoutError as exc:
+                _compressed = await self._hmwa_hygiene_on_timeout(attempt, hs, session_entry, session_key, source, exc)
             except BaseException:
                 self._hmwa_hygiene_on_unwind(attempt, hs, session_entry, session_key)
                 raise

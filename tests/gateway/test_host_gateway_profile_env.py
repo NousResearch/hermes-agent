@@ -8,6 +8,7 @@ and a duplicate refusal must say which claim came from the environment.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Sequence
 
@@ -98,16 +99,15 @@ class TestProfileEnvIsNotThePrimaryClaim:
         )
         monkeypatch.setattr("hermes_cli.profiles.get_active_profile_name", lambda: "worker")
 
-        async def fake_start(profile_name, profile_home, claimed):
+        async def fake_start(profile_name, profile_home, claimed, batch):
             started.append(profile_name)
-            return 1
 
-        monkeypatch.setattr(runner, "_start_one_profile_adapters", fake_start)
+        monkeypatch.setattr(runner, "_prepare_one_profile_adapters", fake_start)
         monkeypatch.setattr(
             "gateway.run_profile_reconcile.profile_serve_signature", lambda _home: "signature",
         )
 
-        assert await runner._start_secondary_profile_adapters() == 1
+        assert await runner._start_secondary_profile_adapters() == 0
         assert started == ["worker"]
 
 
@@ -135,6 +135,24 @@ class TestHostGatewaySpawnEnv:
         env = GatewayShutdownMixin._restart_watcher_env()
         assert env.get("HERMES_HOME") == str(worker_home)
         assert env.get("TELEGRAM_BOT_TOKEN") == _WORKER_TOKEN
+
+    def test_restart_watcher_restores_checkout_pythonpath(self, tmp_path, monkeypatch):
+        """The watcher env builders strip Hermes-owned PYTHONPATH entries; the
+        restart watcher must get the running checkout's root back, or the
+        respawned `hermes gateway restart` fails with "No module named
+        'hermes_cli'" (#152714)."""
+        from gateway.run_shutdown import GatewayShutdownMixin
+
+        _default_home, worker_home = _two_homes(tmp_path)
+        _inherit_worker_env(monkeypatch, worker_home)
+        user_lib = tmp_path / "user-lib"
+        user_lib.mkdir()
+        monkeypatch.setenv("PYTHONPATH", str(user_lib))
+        env = GatewayShutdownMixin._restart_watcher_env()
+        repo_root = str(Path(__file__).resolve().parents[2])
+        pythonpath = env.get("PYTHONPATH", "").split(os.pathsep)
+        assert pythonpath[0] == repo_root
+        assert str(user_lib) in pythonpath
 
     def test_restart_watcher_does_not_inherit_profile_token(self, tmp_path, monkeypatch):
         """The detached restart child is built with served_profile_child_env, not os.environ.copy()."""
@@ -182,7 +200,7 @@ class TestSettledHostRecordDecidesRestart:
         self, tmp_path, monkeypatch,
     ):
         """The updater sits on the named profile's home; the host record proves hostness."""
-        from hermes_cli.gateway import _restart_argv_is_host_gateway
+        from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
 
         _default_home, worker_home = _two_homes(tmp_path)
         self._publish_live_host_record(
@@ -190,7 +208,7 @@ class TestSettledHostRecordDecidesRestart:
         )
         _inherit_worker_env(monkeypatch, worker_home)
 
-        assert _restart_argv_is_host_gateway(
+        assert restart_argv_is_host_gateway(
             ["python", "-m", "hermes_cli.main", "gateway", "run"]
         ), "a live host multiplexer's selector-less argv must replay as the host"
 
@@ -198,14 +216,14 @@ class TestSettledHostRecordDecidesRestart:
         self, tmp_path, monkeypatch,
     ):
         """No live host record + a named-profile home => the argv is that profile's."""
-        from hermes_cli.gateway import _restart_argv_is_host_gateway
+        from hermes_cli.gateway_restart_env import restart_argv_is_host_gateway
 
         _default_home, worker_home = _two_homes(tmp_path)
         (worker_home / "config.yaml").write_text("gateway: {}\n", encoding="utf-8")
         _inherit_worker_env(monkeypatch, worker_home)
         monkeypatch.setenv("HERMES_GATEWAY_LOCK_DIR", str(tmp_path / "empty-locks"))
 
-        assert not _restart_argv_is_host_gateway(
+        assert not restart_argv_is_host_gateway(
             ["python", "-m", "hermes_cli.main", "gateway", "run"]
         ), "without settled proof a named-home process must not mint host authority"
 

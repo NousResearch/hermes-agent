@@ -5,12 +5,32 @@ from __future__ import annotations
 import math
 from typing import Any, Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, Field, SecretStr, StrictBool, StrictInt, field_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
+
+
+#: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
+#: personalities. Advertised on ``/api/status`` as ``config_unset`` so a client offers a removal only
+#: where the backend performs it. Widen deliberately: every other key is a setting, cleared by value.
+UNSETTABLE_CONFIG_BLOCKS: tuple[tuple[str, ...], ...] = (("personalities",), ("agent", "personalities"))
 
 
 class ConfigUpdate(BaseModel):
     config: dict
     profile: Optional[str] = None
+    # Keys to remove after the merge, each a path of segments (``["personalities", "poet"]``):
+    # the deep merge can add and change entries but never drop one.
+    unset: list[list[str]] = Field(default_factory=list)
+
+    @field_validator("unset")
+    @classmethod
+    def _only_unsettable_entries(cls, paths: list[list[str]]) -> list[list[str]]:
+        """One named entry of an allowed block per path; anything else (a whole section, a setting)
+        refuses the request before anything is written."""
+        for path in paths:
+            if not path or tuple(path[:-1]) not in UNSETTABLE_CONFIG_BLOCKS or not path[-1].strip():
+                raise ValueError(f"cannot unset {'.'.join(path) or '(empty path)'}: only an entry of "
+                                 + ", ".join(".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS))
+        return paths
 
 class EnvVarUpdate(BaseModel):
     key: str
@@ -65,6 +85,9 @@ class MessagingPlatformUpdate(BaseModel):
     # Explicit body profile beats the switcher's query param (same as other scoped writes).
     profile: Optional[str] = None
 
+class MessagingCatalogInstall(BaseModel):
+    profile: Optional[str] = None
+
 class TelegramOnboardingStart(BaseModel):
     bot_name: Optional[str] = None
 
@@ -76,6 +99,7 @@ class WhatsAppOnboardingStart(BaseModel):
     mode: Optional[str] = "bot"
     allowed_users: Optional[str] = ""
     profile: Optional[str] = None
+    reset_session: bool = False
 
 class WhatsAppOnboardingApply(BaseModel):
     mode: Optional[str] = None
@@ -101,6 +125,13 @@ class ManagedDirectoryCreate(BaseModel):
 class ManagedFileDelete(BaseModel):
     path: str
     recursive: bool = False
+
+class FileTicketRequest(BaseModel):
+    """POST /api/files/ticket — the exact query the ticketed download/stream URL carries."""
+    route: Literal["download", "stream"]
+    path: str
+    profile: Optional[str] = None
+    session_id: Optional[str] = None
 
 class ModelAssignment(BaseModel):
     """POST /api/model/set — assign a provider/model to a slot.
@@ -176,6 +207,13 @@ class MoaConfigPayload(_MoaReferenceControls):
 class FsWriteText(BaseModel):
     path: str
     content: str
+    #: The session the file was read for: its /workspace is that session's sandbox.
+    session_id: Optional[str] = None
+
+
+class FsRename(BaseModel):
+    path: str
+    name: str
 
 class GitPathBody(BaseModel):
     path: str
@@ -227,9 +265,12 @@ class LearningNodeEdit(BaseModel):
     profile: Optional[str] = None
 
 class DebugShareRequest(BaseModel):
-    # Redaction scrubs credential-shaped tokens before logs leave the machine; opt-out only.
+    # Set by the client only after the user confirmed the public upload; missing/false is refused
+    # so an empty POST can never publish logs (#94876).
+    consent: bool = False
+    # Accepted for compatibility: the public summary carries no log text, so it is always "redacted".
     redact: bool = True
-    lines: int = 200  # recent log lines in the summary tail (full logs are separate)
+    lines: int = 200  # recent log lines scanned for the summary's error counts
 
 class TTSSpeakRequest(BaseModel):
     text: str
@@ -247,9 +288,9 @@ class TTSLeaseRequest(BaseModel):
     active: bool = True
 
 class STTLeaseRequest(BaseModel):
-    """POST /api/audio/stt-lease: ``lease`` names the voice-input session holding the lease
-    (``desktop:voice-input:<renderer>``); ``active`` True acquires + pre-loads the local
-    STT model, False releases. Unlike TTS, release never unloads (shared engine)."""
+    """POST /api/audio/stt-lease: ``lease`` names the voice-input session
+    (``desktop:voice-input:<renderer>``); ``active`` True pre-loads the local STT model,
+    False is a no-op. Unlike TTS, nothing unloads (shared engine)."""
     lease: str
     active: bool = True
 
@@ -267,6 +308,12 @@ class SessionImport(BaseModel):
     sessions: list[dict[str, Any]]
     profile: Optional[str] = None
 
+class ProjectMembershipEdit(BaseModel):
+    """Explicit tri-state project membership update on ``PATCH /api/sessions/{id}``."""
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["assigned", "detached", "auto"]
+    project_id: Optional[str] = None
+
 class SessionRename(BaseModel):
     request_id: Optional[str] = None
     expected_revision: Optional[StrictInt] = Field(None, ge=0)
@@ -277,6 +324,7 @@ class SessionRename(BaseModel):
     pinned: Optional[StrictBool] = None  # durable "keep" (Desktop pins); exempt from auto_archive
     # Read-state watermark (sessions.last_read_at): True = unread, False = read now, None = leave.
     unread: Optional[StrictBool] = None
+    project_membership: Optional[ProjectMembershipEdit] = None
     profile: Optional[str] = None  # session owned by another profile (opens its state.db)
 
 class SessionOwnerBackfill(BaseModel):
@@ -333,6 +381,13 @@ class CronJobCreate(BaseModel):
     enabled_toolsets: Optional[list[str]] = None
     workdir: Optional[str] = None
     no_agent: bool = False
+    # Validated in cron.jobs.create_job (unknown IANA zone / out-of-range grace -> 400).
+    timezone: Optional[str] = None
+    grace_minutes: Optional[int | str] = None
+    # Missed-run policy: true runs one catch-up, false skips; omitted follows the default.
+    catch_up: Optional[StrictBool] = None
+    # Header/footer wrapping: None inherits cron.wrap_response; a bool overrides it per job.
+    wrap_response: Optional[StrictBool] = None
 
 class CronJobUpdate(BaseModel):
     updates: dict
@@ -361,10 +416,9 @@ class MCPEnabledToggle(BaseModel):
     enabled: bool
     profile: Optional[str] = None
 
-class MCPCatalogInstall(BaseModel):
-    name: str
-    env: dict[str, str] = {}  # KEY=VALUE for entries declaring required env vars
-    enable: bool = True
+class MCPServerToolsUpdate(BaseModel):
+    include: Optional[list[str]] = None
+    exclude: Optional[list[str]] = None
     profile: Optional[str] = None
 
 class PairingApprove(BaseModel):
@@ -389,6 +443,8 @@ class WebhookCreate(BaseModel):
     deliver_only: bool = False
     deliver_chat_id: Optional[str] = None
     secret: Optional[str] = None  # omit to auto-generate
+    # Omitted: new routes are pinned to generic, an edit keeps the stored pin.
+    signature: Optional[Literal["generic", "github", "gitlab", "linear"]] = None
 
 class WebhookEnabledToggle(BaseModel):
     enabled: bool
@@ -406,12 +462,16 @@ class MemoryReset(BaseModel):
 
 class BackupRequest(BaseModel):
     output: Optional[str] = None  # defaults to a timestamped zip in the home dir
+    # `hermes backup --routines-paused`: the archive's jobs arrive paused on any receiver (a transfer).
+    routines_paused: bool = False
 
 class ImportRequest(BaseModel):
     archive: str
     # --force: the spawned `hermes import` has stdin=DEVNULL, so its "Continue? [y/N]" prompt would
     # hit EOF and abort; the dashboard confirms in its own modal.
     force: bool = False
+    # --keep-host: replace the agent but keep what its host provisioned (Hermes Cloud transfer/undo).
+    keep_host: bool = False
 
 class HookCreate(BaseModel):
     event: str
@@ -452,6 +512,9 @@ class ProfileCreate(BaseModel):
     # Profile-builder additions, applied best-effort AFTER the profile dir exists (a hiccup never 500s).
     mcp_servers: list[MCPServerCreate] = []
     keep_skills: list[str] = []  # skills to KEEP: non-empty = replace semantics (unlisted seeded ones disabled)
+    # The Desktop bot page's "Share keys & accounts" defaults (hermes_cli.profile_provision).
+    mirror_credentials: bool = True
+    share_auth: bool = True
     # Installed async via `hermes -p <name> skills install` (skills_hub.SKILLS_DIR is import-time-bound,
     # so HERMES_HOME can't redirect it); PIDs go back for the UI to poll.
     hub_skills: list[str] = []
@@ -486,6 +549,11 @@ class ProfileDescribeAuto(BaseModel):
 class SkillToggle(BaseModel):
     name: str
     enabled: bool
+    profile: Optional[str] = None
+
+class SkillLock(BaseModel):
+    name: str
+    locked: bool
     profile: Optional[str] = None
 
 class SkillCreate(BaseModel):
@@ -526,6 +594,20 @@ class TerminalBackendSelect(BaseModel):
     backend: str
     profile: Optional[str] = None
 
+class DelegationBackendSelect(BaseModel):
+    backend: str
+    profile: Optional[str] = None
+
+class DelegationModelMapUpdate(BaseModel):
+    options: list[dict[str, Any]]
+    default: Optional[str] = None
+    profile: Optional[str] = None
+
+class DelegationProfileRoutesUpdate(BaseModel):
+    profiles: list[dict[str, Any]]
+    default: Optional[str] = None
+    profile: Optional[str] = None
+
 class RawConfigUpdate(BaseModel):
     yaml_text: str
     profile: Optional[str] = None
@@ -552,3 +634,19 @@ class _PluginProvidersPutBody(BaseModel):
 class _PluginVisibilityBody(BaseModel):
     hidden: bool
 
+class _PluginAutoUpdateBody(BaseModel):
+    enabled: bool
+
+
+
+class CloudMachinesRefresh(BaseModel):
+    """``POST /api/cloud/machines/refresh``: one account, or every account when omitted."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    accountId: Optional[str] = Field(None, min_length=1, max_length=512)
+
+
+class CloudAgentTokenRequest(BaseModel):
+    """``POST /api/cloud/agents/{id}/token``: ``rejectedToken`` names the pass the machine just
+    answered 401 to, so the answer is never that pass again."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rejectedToken: Optional[str] = Field(None, max_length=16384)

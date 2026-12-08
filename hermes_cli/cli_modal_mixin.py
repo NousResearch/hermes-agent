@@ -20,6 +20,14 @@ from typing import Optional
 
 _TIMED_OUT = object()  # sentinel returned by _poll_modal_queue when the deadline passes
 
+
+def _raise_if_unanswered(result) -> None:
+    """A vault panel that timed out was never answered: not the user's decline (ESC / empty Enter is)."""
+    if result is _TIMED_OUT:
+        # health: allow PLC0415 -- the vault store costs ~30 ms; only a timed-out vault panel needs it
+        from agent.vault_backends.unlock import VaultPromptUnavailable
+        raise VaultPromptUnavailable
+
 # Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
 _CONFIRM_ALIASES = {
     "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
@@ -40,6 +48,55 @@ def _approval_outcome_label(result) -> str:
     return t(key) if key else str(result)
 
 
+class ClarifyLine:
+    """The one owner of the clarify panel. A turn and a plugin command running beside it (``ctx.ask_choice``)
+    can ask at once; they show one at a time, in the order they asked, each keyed by the asking thread so a
+    gateway withdrawal (``request.cancel``) reaches the question it settles, shown or still waiting.
+    Withdrawal is state on the asker's ticket, checked and acted on under the line's lock wherever the
+    question stands: waiting (``enter`` returns None), handed the panel but not yet showing it (``show``
+    refuses), or showing (``withdraw`` returns the panel state to close)."""
+
+    def __init__(self):
+        self._turns = threading.Condition()
+        self._line: list[dict] = []
+
+    def enter(self) -> Optional[dict]:
+        """Block until every earlier asker is done; the caller's ticket, or None when withdrawn while waiting."""
+        ticket = {"owner": threading.get_ident(), "withdrawn": False, "state": None}
+        with self._turns:
+            self._line.append(ticket)
+            self._turns.wait_for(lambda: ticket["withdrawn"] or self._line[0] is ticket)
+            if ticket["withdrawn"]:
+                self._line.remove(ticket)
+                self._turns.notify_all()
+                return None
+        return ticket
+
+    def show(self, ticket: dict, state: dict, install) -> bool:
+        """Run ``install`` (puts ``state`` on screen) unless the ticket was withdrawn; False when it was."""
+        with self._turns:
+            if ticket["withdrawn"]:
+                return False
+            ticket["state"] = state
+            install()
+            return True
+
+    def leave(self, ticket: dict) -> None:
+        with self._turns:
+            self._line.remove(ticket)
+            self._turns.notify_all()
+
+    def withdraw(self, owner) -> Optional[dict]:
+        """Withdraw ``owner``'s question; the panel state it is showing (the caller closes it), else None."""
+        with self._turns:
+            for ticket in self._line:
+                if ticket["owner"] == owner:
+                    ticket["withdrawn"] = True
+                    self._turns.notify_all()
+                    return ticket["state"]
+        return None
+
+
 def _approval_gate_on(key: str) -> bool:
     """Read ``approvals.<key>`` (default on); any load failure keeps the prompt enabled."""
     from cli import load_cli_config
@@ -55,7 +112,7 @@ def _approval_gate_on(key: str) -> bool:
 
 def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
                    persist_failed_msg=None):
-    """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload-mcp).
+    """Shared once/always/cancel confirm behind ``approvals.<key>`` (destructive slash, /reload mcp).
 
     Returns ``"once"`` without prompting when the gate is off; ``None`` on cancel / no input /
     unrecognized answer (already reported to the user). Picking "always" persists the opt-out.
@@ -347,12 +404,14 @@ class CLIModalMixin:
                 "selected": 0,
                 "response_queue": response_queue}
             self._slash_confirm_deadline = _time.monotonic() + timeout
+            self._sync_program_status()  # repaints via the throttled path, not _paint_now
             self._invalidate()
 
         def _teardown_modal() -> None:
             self._slash_confirm_state = None
-            self._slash_confirm_deadline = 0
+            self._slash_confirm_deadline = 0.0
             self._restore_modal_input_snapshot()
+            self._sync_program_status()
             self._invalidate()
 
         def _run_on_app_loop(fn) -> bool:
@@ -392,7 +451,7 @@ class CLIModalMixin:
             return
         state["response_queue"].put(value)
         self._slash_confirm_state = None
-        self._slash_confirm_deadline = 0
+        self._slash_confirm_deadline = 0.0
         self._invalidate()
 
     def _normalize_slash_confirm_choice(
@@ -494,7 +553,8 @@ class CLIModalMixin:
         if not state:
             return
         rows = self._command_palette_visible_entries()
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         if not (0 <= selected < len(rows)):
             self._close_command_palette()
             return
@@ -594,30 +654,11 @@ class CLIModalMixin:
         self._paint_now()
 
     # --- Connection setup --------------------------------------------------
-    def _connection_operation(self, payload):
-        from tools.connectors import live
-
-        session_key = getattr(self, "session_id", "") or ""
-        op_id = str(payload.get("op_id") or "")
-        return live.get(session_key, op_id) or live.current(session_key)
-
-    def _connection_install_hook(self) -> bool:
-        from tools.connectors.operation import ConnectionOperation
-
-        if ConnectionOperation.on_change is not None:
-            return False
-        ConnectionOperation.on_change = self._connection_on_change
-        return True
-
-    def _connection_restore_hook(self) -> None:
-        from tools.connectors.operation import ConnectionOperation
-
-        if ConnectionOperation.on_change == self._connection_on_change:
-            ConnectionOperation.on_change = None
-
+    # The gateway runs the manage_connections operation; this card renders its connection.request /
+    # connection.update events (delivered on the agent thread) and answers through the agent's
+    # connection.respond / connectors.connect calls, never an in-process operation.
     def _connection_close(self) -> None:
         self._connection_state = None
-        self._connection_restore_hook()
         self._restore_modal_input_snapshot()
         self._paint_now()
 
@@ -713,78 +754,83 @@ class CLIModalMixin:
     def _connection_callback(self, payload):
         if not isinstance(payload, dict):
             return
-        self._capture_modal_input_snapshot()
-        installed = self._connection_install_hook()
-        self._connection_show_target(payload, 0)
         state = self._connection_state
-        if state is None:
+        if state is not None and state["payload"].get("op_id") == payload.get("op_id"):
+            # A replay-gap re-open of the card already shown: apply it as an update so the active
+            # target, field and unsent input survive; an identical snapshot changes nothing.
+            if int(payload.get("seq") or 0) > int(state["payload"].get("seq") or 0):
+                self._connection_on_change(payload)
             return
-        state["owns_hook"] = installed
-        state["tool_thread_id"] = threading.current_thread().ident
-        if state["phase"] != "waiting":
+        if state is None:
+            self._capture_modal_input_snapshot()
+        targets = payload.get("targets") or []
+        # Open on the first app that still needs the user, not one already connected or skipped.
+        index = next((i for i, item in enumerate(targets) if item.get("state") not in {"connected", "skipped"}), 0)
+        self._connection_show_target(payload, index)
+        state = self._connection_state
+        if state is not None and state["phase"] != "waiting":
             self._ring_bell(prompt=True, context=t("cli.connect.bell_context"))
-        return
+
+    def _connection_send(self, call, *args) -> None:
+        """One card answer to the gateway, off the UI thread; its outcome arrives as connection.update."""
+        state = self._connection_state
+        agent = getattr(self, "agent", None)
+        if not state or agent is None:
+            self._connection_close()
+            return
+        op_id = state["payload"].get("op_id")
+
+        def _run() -> None:
+            from hermes_cli.gateway_client import GatewayClientError
+            try:
+                getattr(agent, call)(*args)
+            except GatewayClientError as exc:  # the gateway refused or was unreachable: say so on the card
+                current = self._connection_state
+                if current and current["payload"].get("op_id") == op_id:
+                    current["target"] = {**current["target"], "detail": str(exc) or t("cli.connect.cannot_restart")}
+                    current["phase"] = "failed"
+                    self._paint_now()
+
+        from agent.memory_provider import spawn_context_thread
+        spawn_context_thread(_run, name="hermes-connection-answer").start()
 
     def _connection_answer(self, *, approve: bool) -> None:
         state = self._connection_state
         if not state:
             return
         target = state["target"]
-        operation = self._connection_operation(state["payload"])
-        if operation is None:
-            self._connection_close()
-            return
         name = str(target.get("name") or "")
         answer = {"name": name, "status": "approved" if approve else "skipped"}
         if approve:
             answer["env"] = dict(state.get("drafts", {}).get(name, {}))
-        from tools.connectors.mcp import apply_answer
-
-        # The backend applies the answer on this thread, and its change hook sets the next phase
-        # (the URL step, the form again for a missing field) before apply_answer returns. Set the
-        # waiting phase first so it cannot overwrite that.
         state["phase"] = "waiting"
-        apply_answer(operation, json.dumps({"targets": [answer]}))
         self._paint_now()
+        self._connection_send("connection_respond", state["payload"].get("op_id"), {"targets": [answer]})
 
     def _connection_retry(self) -> None:
         state = self._connection_state
         if not state:
             return
-        operation = self._connection_operation(state["payload"])
-        if operation is None:
-            self._connection_close()
-            return
         target = state["target"]
-        if target.get("kind") == "connector" and target.get("state") in {"failed", "expired"}:
-            from tools.connectors.run import reissue
-
-            state["phase"] = "waiting"
-            if reissue(operation, [str(target.get("name") or "")]) is not None:
-                target["detail"] = t("cli.connect.cannot_restart")
-                state["phase"] = "failed"
-            self._paint_now()
-            return
-        if target.get("state") in {"pending", "failed", "expired"}:
-            # Connect on a failed row is the same attempt with the values now in the draft.
+        if not (target.get("kind") == "connector" and target.get("state") in {"failed", "expired"}) \
+                and target.get("state") in {"pending", "failed", "expired"}:
+            # Connect on a pending or failed install row is the same attempt with the draft's values.
             self._connection_answer(approve=True)
             return
-        from tools.connectors.mcp import retry
-
+        # A dead sign-in link (or any other re-run): the gateway re-mints it on the open operation.
         state["phase"] = "waiting"
-        retry(operation, [str(target.get("name") or "")])
         self._paint_now()
+        self._connection_send("connection_retry", str(target.get("name") or ""))
 
     def _connection_continue(self) -> None:
+        # Stays open (waiting) until the gateway's settling update closes it, so a refused answer
+        # shows on the card instead of vanishing with it.
         state = self._connection_state
         if not state:
             return
-        operation = self._connection_operation(state["payload"])
-        if operation is not None:
-            from tools.connectors.mcp import apply_answer
-
-            apply_answer(operation, json.dumps({"settled_by": "continue"}))
-        self._connection_close()
+        state["phase"] = "waiting"
+        self._paint_now()
+        self._connection_send("connection_respond", state["payload"].get("op_id"), {"settled_by": "continue"})
 
     def _connection_open_url(self) -> None:
         state = self._connection_state
@@ -795,21 +841,21 @@ class CLIModalMixin:
         self._connection_answer(approve=False)
 
     def _connection_interrupt(self) -> None:
-        state = self._connection_state
-        if state:
-            from tools.interrupt import set_interrupt
-
-            operation = self._connection_operation(state["payload"])
-            set_interrupt(True, thread_id=state.get("tool_thread_id"))
-            if operation is not None:
-                operation.wake.set()
+        # The turn's interrupt reaches the gateway, which ends the operation; only the card is ours.
         self._connection_close()
 
-    def _connection_on_change(self, operation, _change, snapshot) -> None:
+    def _connection_on_change(self, snapshot) -> None:
         state = self._connection_state
-        if not state or operation.op_id != state["payload"].get("op_id"):
+        if not state or not isinstance(snapshot, dict):
             return
-        if snapshot.get("settled_at") is not None:
+        if "op_id" not in snapshot and snapshot.get("settled"):
+            self._connection_close()  # a replay-gap recovery found no open operation: the card is stale
+            return
+        if snapshot.get("op_id") != state["payload"].get("op_id"):
+            return
+        if int(snapshot.get("seq") or 0) < int(state["payload"].get("seq") or 0):
+            return  # an older frame than the one the card holds
+        if snapshot.get("settled") or snapshot.get("settled_at") is not None:
             self._connection_close()
             return
         active_name = state["target"].get("name")
@@ -824,6 +870,9 @@ class CLIModalMixin:
         elif target_state == "failed":
             state["phase"] = "failed"
         elif target_state == "pending" and self._connection_fields(target):
+            if state["phase"] == "form":
+                state["payload"] = snapshot  # still being filled in: keep the field and unsent input
+                return
             # The backend refused the answer because a required field is still empty: reopen the
             # form on the first one it named, over the draft the panel kept.
             missing = {field.get("name") for field in self._connection_fields(target)}
@@ -1004,9 +1053,19 @@ class CLIModalMixin:
         """Clarify-tool platform callback (agent thread, #18450): the batch panel (A-compact) shows
         all questions, one active, and blocks until the key bindings lock every answer. Returns
         ``{"answers": {qid: raw | None}, "outcome"}`` (None = skipped): ``submitted`` when every
-        question is locked, ``timed_out`` when the deadline expires, ``cancelled`` on an interrupt."""
+        question is locked, ``timed_out`` when the deadline expires, ``cancelled`` on an interrupt.
+        Concurrent askers (a mid-turn plugin command beside the turn) wait their turn in ``_clarify_line``."""
+        ticket = self._clarify_line.enter()
+        if ticket is None:  # its request was withdrawn before the panel reached it
+            return {"answers": {}, "outcome": "cancelled"}
+        try:
+            return self._clarify_panel(questions, ticket)
+        finally:
+            self._clarify_line.leave(ticket)
+
+    def _clarify_panel(self, questions, ticket):
         from cli import CLI_CONFIG, _DIM, _RST, _cprint
-        from tools.clarify_gateway import resolve_clarify_timeout
+        from approval.clarify_gateway import resolve_clarify_timeout
 
         timeout = resolve_clarify_timeout(CLI_CONFIG)
         response_queue = queue.Queue()
@@ -1022,9 +1081,13 @@ class CLIModalMixin:
             "selected": 0,
             "multi_select": False,
             "selected_indices": None}
-        self._clarify_state = state
-        self._clarify_batch_set_active(state, 0)
-        self._clarify_deadline = None if timeout <= 0 else _time.monotonic() + timeout
+
+        def install() -> None:
+            self._clarify_state = state
+            self._clarify_batch_set_active(state, 0)
+            self._clarify_deadline = None if timeout <= 0 else _time.monotonic() + timeout
+        if not self._clarify_line.show(ticket, state, install):  # withdrawn at the handoff
+            return {"answers": {}, "outcome": "cancelled"}
         self._ring_bell(prompt=True, context=t("cli.clarify.bell_context"))
         self._paint_now()
 
@@ -1037,6 +1100,29 @@ class CLIModalMixin:
         self._clarify_teardown()
         _cprint(f"\n{_DIM}{t('cli.clarify.timed_out_locked_answers', timeout=timeout)}{_RST}")
         return {"answers": partial, "outcome": "timed_out"}
+
+    def _withdraw_gateway_modal(self, method, owner=None) -> None:
+        """The gateway withdrew the server request this CLI's modal is answering (``request.cancel``:
+        another viewer completed it, or its wait ended): close that modal as if cancelled locally, so
+        the blocked agent thread returns. Called from the gateway connection's thread. ``owner`` is the
+        thread asking: its clarify question may still wait behind another asker's, which stays open."""
+        # Each modal's response queue is an unbounded queue.Queue: put() never blocks or raises.
+        if method == "clarify" and owner is not None:
+            state = self._clarify_line.withdraw(owner)  # a question not yet showing never opens
+            if state is not None:
+                if self._clarify_state is state:
+                    self._clarify_teardown()
+                state["response_queue"].put(None)
+            return
+        if method == "clarify" and self._clarify_state:
+            state = self._clarify_state
+            self._clarify_teardown()
+            state["response_queue"].put(None)
+        elif method in ("sudo", "vault.unlock_prompt", "vault.save_login", "vault.code") and self._sudo_state:
+            # The vault prompts reuse the sudo panel's state and queue; "" ends them as declined.
+            self._sudo_state["response_queue"].put("")
+        elif method == "secret" and getattr(self, "_secret_state", None):
+            self._cancel_secret_capture()
 
     def _sudo_password_callback(self) -> str:
         """Prompt for a sudo password through the prompt_toolkit UI (agent thread); clarify-style
@@ -1126,7 +1212,8 @@ class CLIModalMixin:
         state = self._approval_state
         if not state:
             return
-        selected = state.get("selected", 0)
+        raw_selected = state.get("selected", 0)
+        selected = raw_selected if isinstance(raw_selected, int) else 0
         choices = state.get("choices")
         if not isinstance(choices, list):
             choices = []
@@ -1135,9 +1222,10 @@ class CLIModalMixin:
         chosen = choices[selected]
         if chosen == "view":
             state["show_full"] = True
-            state["choices"] = [choice for choice in choices if choice != "view"]
-            if state["selected"] >= len(state["choices"]):
-                state["selected"] = max(0, len(state["choices"]) - 1)
+            new_choices = [choice for choice in choices if choice != "view"]
+            state["choices"] = new_choices
+            if selected >= len(new_choices):
+                state["selected"] = max(0, len(new_choices) - 1)
             self._invalidate()
             return
         state["response_queue"].put(chosen)
@@ -1163,6 +1251,7 @@ class CLIModalMixin:
         self._paint_now()
         if result is _TIMED_OUT or not result:
             _cprint(f"\n{_DIM}  {t('cli.secret.stays_locked', name=display_name)}{_RST}")
+            _raise_if_unanswered(result)
             return ""
         _cprint(f"\n{_DIM}  {t('cli.secret.unlocking_for_session', name=display_name)}{_RST}")
         return result
@@ -1189,6 +1278,7 @@ class CLIModalMixin:
             self._paint_now()
             if result is _TIMED_OUT or not result:
                 _cprint(f"\n{_DIM}  {t('cli.secret.login_not_saved', site=site)}{_RST}")
+                _raise_if_unanswered(result)
                 return None
             answer[step] = result
         _cprint(f"\n{_DIM}  {t('cli.secret.login_saved', site=site)}{_RST}")
@@ -1212,6 +1302,7 @@ class CLIModalMixin:
         self._paint_now()
         if result is _TIMED_OUT or not result:
             _cprint(f"\n{_DIM}  {t('cli.secret.code_not_entered', site=site)}{_RST}")
+            _raise_if_unanswered(result)
             return ""
         _cprint(f"\n{_DIM}  {t('cli.secret.code_entered', site=site)}{_RST}")
         return result

@@ -26,8 +26,11 @@ _PLATFORMS = [
             "   (System Console → Integrations → Bot Accounts must be enabled)",
             "2. Give it a username (e.g. hermes) and copy the bot token",
             "3. Works with any self-hosted Mattermost instance — enter your server URL",
-            "4. To find your user ID: click your avatar (top-left) → Profile",
-            "   Your user ID is displayed there — click it to copy.",
+            "4. Find your user ID (the profile dialog does not show it):",
+            "   Admins: System Console → User Management → Users → open your user.",
+            "   Anyone: while logged in, open <server>/api/v4/users/me in a browser tab.",
+            "   With the bot token: GET <server>/api/v4/users/username/<your-username>.",
+            "   Copy the \"id\" field. /users/me with the bot token returns the bot's ID.",
             "   ⚠ This is NOT your username — it's a 26-character alphanumeric ID.",
             "5. To get a channel ID: click the channel name → View Info → copy the ID",
         ],
@@ -37,9 +40,10 @@ _PLATFORMS = [
             {"name": "MATTERMOST_TOKEN", "prompt": "Bot token", "password": True,
              "help": "Paste the bot token from step 2 above."},
             {"name": "MATTERMOST_ALLOWED_USERS", "prompt": "Allowed user IDs (comma-separated)",
-             "password": False, "is_allowlist": True, "help": "Your Mattermost user ID from step 4 above."},
+             "password": False, "is_allowlist": True,
+             "help": "Your user ID from step 4 above (26 characters, not your @username)."},
             {"name": "MATTERMOST_HOME_CHANNEL",
-             "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /set-home)",
+             "prompt": "Home channel ID (for cron/notification delivery, or empty to set later with /sethome)",
              "password": False, "help": "Channel ID where Hermes delivers cron results and notifications."},
             {"name": "MATTERMOST_REPLY_MODE",
              "prompt": "Reply mode — 'off' for flat messages, 'thread' for threaded replies (default: off)",
@@ -50,14 +54,16 @@ _PLATFORMS = [
 ]
 
 
-def _all_platforms() -> list[dict]:
+def _all_platforms(catalog: bool = False) -> list[dict]:
     """Built-in ``_PLATFORMS`` plus registry plugin platforms (same dict shape, source in
     ``_registry_entry``). Plugins are discovered here (idempotent) so the setup menu works without a
     running gateway; user-installed ones still need ``plugins.enabled`` (untrusted code). Matrix is
-    hidden on Windows: python-olm has no wheel or native build (use WSL)."""
+    hidden on Windows: python-olm has no wheel or native build (use WSL). ``catalog`` (the pick menus)
+    appends the catalog platforms nothing loaded provides yet (``_catalog_platform``): picking one
+    installs it first. Status summaries leave it off: a row that is not installed is no progress."""
     try:
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()
+        from hermes_cli.catalog_platform_listing import refresh_platform_plugins
+        refresh_platform_plugins()  # a plugin installed since the menu last drew (background default install)
     except Exception as e:
         _gw().logger.debug("plugin discovery failed during platform enumeration: %s", e)
 
@@ -73,16 +79,32 @@ def _all_platforms() -> list[dict]:
     for entry in platform_registry.all_entries():
         if entry.name in by_key or (hide_matrix and entry.name == "matrix"):
             continue
-        platforms.append({
-            "key": entry.name, "label": entry.label, "emoji": entry.emoji,
-            "token_var": entry.required_env[0] if entry.required_env else "",
-            "install_hint": entry.install_hint, "_registry_entry": entry,
-        })
+        platforms.append(_registry_row(entry))
+    if catalog:
+        from hermes_cli.catalog_platform_listing import available_catalog_platforms
+        provided = {name for p in platforms for name in (p["key"], getattr(p.get("_registry_entry"), "plugin_name", ""))}
+        platforms += [{"key": row.name, "label": row.title, "emoji": "📦", "token_var": "", "_catalog_platform": row}
+                      for row in available_catalog_platforms(provided)]
     return platforms
+
+
+def _registry_row(entry) -> dict:
+    return {
+        "key": entry.name, "label": entry.label, "emoji": entry.emoji,
+        "token_var": entry.required_env[0] if entry.required_env else "",
+        "install_hint": entry.install_hint, "_registry_entry": entry,
+    }
+
+
+def _catalog_status(row) -> str:
+    status = f"not installed · {row.badge}"
+    return status if not row.blocked else f"{status} · cannot install here"
 
 
 def _platform_status(platform: dict) -> str:
     """Plain-text status string; uncolored because ANSI codes break curses menu width math."""
+    if (row := platform.get("_catalog_platform")) is not None:
+        return _catalog_status(row)
     entry = platform.get("_registry_entry")
     if entry is not None:
         # Prefer is_connected (env + config.yaml) over check_fn (a coarse deps gate). Never fall back
@@ -108,12 +130,12 @@ def _set_platform_unauthorized_dm_behavior(platform_key: str, behavior: str) -> 
     _gw().write_platform_config_field(platform_key, "unauthorized_dm_behavior", behavior, raw=True)
 
 
-def _print_setup_header(title: str) -> None:
+def print_setup_header(title: str) -> None:
     print()
     print(_gw().color(f"  ─── {title} Setup ───", _gw().Colors.CYAN))
 
 
-def _confirm_reconfigure(label: str, *env_vars: str) -> bool:
+def confirm_reconfigure(label: str, *env_vars: str) -> bool:
     """False when ``label`` is already configured (all ``env_vars`` set) and the user declines."""
     if all(_gw().get_env_value(v) for v in env_vars):
         print()
@@ -122,19 +144,19 @@ def _confirm_reconfigure(label: str, *env_vars: str) -> bool:
     return True
 
 
-def _offer_home_channel(home_var: str, user_id: str, what: str) -> None:
+def offer_home_channel(home_var: str, user_id: str, what: str) -> None:
     """Offer to persist ``user_id`` as ``home_var`` (e.g. "your Telegram user ID")."""
     if _gw().prompt_yes_no(f"  Use {what} ({user_id}) as the home channel?", True):
         _gw().save_env_value(home_var, user_id)
         _gw().print_success(f"  Home channel set to {user_id}")
 
 
-def _save_env_values(**values: str) -> None:
+def save_env_values(**values: str) -> None:
     for name, value in values.items():
         _gw().save_env_value(name, value)
 
 
-def _prompt_csv(prompt_text: str, default: str) -> str:
+def prompt_csv(prompt_text: str, default: str) -> str:
     """Comma-separated ID prompt with whitespace stripped."""
     return _gw().prompt(prompt_text, default, password=False).replace(" ", "")
 
@@ -256,14 +278,14 @@ def _setup_standard_platform(platform: dict):
     """Interactive setup for Telegram, Discord, or Slack."""
     from hermes_cli.setup_hidden_env import is_setup_hidden_env as _is_setup_hidden_env
     emoji, label, token_var = platform["emoji"], platform["label"], platform["token_var"]
-    _print_setup_header(f"{emoji} {label}")
+    print_setup_header(f"{emoji} {label}")
 
     instructions = platform.get("setup_instructions")
     if instructions:
         print()
         _gw()._print_info_lines(*(f"  {line}" for line in instructions))
 
-    if not _confirm_reconfigure(label, token_var):
+    if not confirm_reconfigure(label, token_var):
         return
 
     auto_token_saved, auto_owner_user_id = False, None
@@ -311,7 +333,7 @@ def _setup_standard_platform(platform: dict):
     if allowed_val_set and not home_val and label == "Telegram":
         first_id = allowed_val_set.split(",")[0].strip()
         if first_id:
-            _offer_home_channel(home_var, first_id, "your user ID")
+            offer_home_channel(home_var, first_id, "your user ID")
 
     print()
     _gw().print_success(f"{emoji} {label} configured!")
@@ -321,14 +343,19 @@ def _builtin_setup_fn(key: str):
     """Resolve a built-in platform's setup function; late-bound to dodge the hermes_cli.setup cycle."""
     from hermes_cli import setup as _s
     return {
-        # telegram/discord/slack/whatsapp/dingtalk/feishu/wecom setup_fns come from their plugins.
+        # telegram/discord/slack/whatsapp/feishu setup_fns come from their plugins.
         "webhooks": _gw().setup_platforms._setup_webhooks,
     }.get(key)
 
 
 def _configure_platform(platform: dict) -> None:
     """Plugin ``setup_fn`` -> built-in by key -> ``_setup_standard_platform`` (``vars``) -> env-var hint.
-    Bundled plugins auto-load; user plugins must already be in ``plugins.enabled``."""
+    Bundled plugins auto-load; user plugins must already be in ``plugins.enabled``. A catalog row
+    installs its plugin first (:func:`_install_catalog_pick`), then configures what it registered."""
+    if (row := platform.get("_catalog_platform")) is not None:
+        for installed in _install_catalog_pick(row):
+            _configure_platform(installed)
+        return
     entry = platform.get("_registry_entry")
     fn = entry.setup_fn if entry is not None else None
     if fn is None:
@@ -341,7 +368,7 @@ def _configure_platform(platform: dict) -> None:
         return
 
     label = platform.get("label", platform["key"])
-    _print_setup_header(f"{platform.get('emoji', '🔌')} {label}")
+    print_setup_header(f"{platform.get('emoji', '🔌')} {label}")
     required = entry.required_env if entry else []
     if required:
         _gw().print_info(f"  Set these env vars in ~/.hermes/.env: {', '.join(required)}")
@@ -349,6 +376,39 @@ def _configure_platform(platform: dict) -> None:
         _gw().print_info(f"  Configure {label} in config.yaml under gateway.platforms.{platform['key']}")
     if platform.get("install_hint"):
         _gw().print_info(f"  {platform['install_hint']}")
+
+
+def _install_catalog_pick(row) -> list[dict]:
+    """Say what a catalog platform is, install it on a yes and return the setup rows of the platforms
+    it registered. Blocked or failed: the reason and the one command to run, and nothing to configure."""
+    from hermes_cli.catalog_platform_listing import BLOCKED_SENTENCES, install_catalog_platform
+    from gateway.platform_registry import platform_registry
+    print_setup_header(f"📦 {row.title}")
+    _gw().print_info(f"  {row.summary}")
+    if row.disclosure:
+        _gw().print_info(f"  Disclosure: {row.disclosure}")
+    if row.blocked:
+        _gw().print_warning(f"  {row.title} is not installed. {BLOCKED_SENTENCES[row.blocked]}")
+        _gw().print_info(f"  Install it with: {row.install_command}")
+        return []
+    question = f"  {row.title} is a plugin from the Hermes catalog. Install and enable it now?"
+    if not _gw().prompt_yes_no(question, True):
+        _gw().print_info(f"  Skipped. Install it later with: {row.install_command}")
+        return []
+    _gw().print_info(f"  Installing '{row.name}' from the plugin catalog...")
+    result = install_catalog_platform(row.name)
+    if not result["ok"]:
+        _gw().print_error(f"  Could not install '{row.name}': {result['error']}")
+        _gw().print_info(f"  Install it with: {result['install_command'] or row.install_command}")
+        return []
+    done = "is already installed and enabled" if result.get("already_installed") else "is installed and enabled"
+    _gw().print_success(f"  The '{result['plugin_name']}' plugin {done}.")
+    for warning in result.get("warnings") or ():
+        _gw().print_warning(f"  {warning}")
+    rows = [_registry_row(entry) for key in result["platforms"] if (entry := platform_registry.get(key)) is not None]
+    if not rows:
+        _gw().print_info("  It registered no messaging platform in this process; run 'hermes gateway setup' again.")
+    return rows
 
 
 def _wizard_offer_service_action(action: str, question: str, failed_label: str, **kwargs) -> None:
@@ -441,7 +501,7 @@ def _wizard_platform_loop() -> None:
         print()
         _gw().print_header("Messaging Platforms")
 
-        platforms = _gw()._all_platforms()
+        platforms = _gw()._all_platforms(catalog=True)
         menu_items = [f"{p['emoji']} {p['label']}  ({_platform_status(p)})" for p in platforms] + ["Done"]
         choice = _gw().prompt_choice("Select a platform to configure:", menu_items, len(menu_items) - 1)
         if choice == len(platforms):

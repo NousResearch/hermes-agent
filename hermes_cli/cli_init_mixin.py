@@ -5,15 +5,17 @@ Mixin split out of ``cli.py``; bound onto ``HermesCLI`` via the MRO.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import logging
 import os
 import queue
 import threading
 from datetime import datetime
+from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.fallback_config import get_fallback_chain
-from hermes_state_ids import new_session_id
 from pathlib import Path
 from rich.console import Console
+from session_rules.session_ids import new_session_id
 from typing import Any, Dict, List, Optional
 from utils import base_url_host_matches, base_url_hostname, is_truthy_value
 
@@ -40,9 +42,19 @@ def _adopt_gateway_toolsets(cli, store):
 def _gateway_launch(cli):
     """This run's explicit launch flags as gateway ``session.create`` policy (main handed them to AIAgent)."""
     explicit_model = getattr(cli, "_explicit_model_override", False)
-    provider = getattr(cli, "_explicit_provider", None)
-    return {"model": cli.model if explicit_model else None,
-            "provider": provider if explicit_model and provider not in {None, "", "auto"} else None,
+    # Without -m only a TYPED `--provider` is a pick (a config-default alias's provider is the gateway's to
+    # resolve), and only for a NEW session: on a resume the frozen route stands. Its model is never sent:
+    # the owner fills the entry default, which must not be alias-decoded like a typed -m.
+    provider = getattr(cli, "_explicit_provider" if explicit_model else "_typed_provider", None)
+    resumed = getattr(cli, "_resumed", False)
+    if provider in {"", "auto"} or (not explicit_model and resumed):
+        provider = None
+    model = cli.model if explicit_model else None
+    alias_route = None if explicit_model or resumed else getattr(cli, "_default_alias_route", None)
+    if alias_route:
+        model, provider = alias_route["model"], alias_route["provider"]
+    return {"model": model,
+            "provider": provider,
             "api_key": getattr(cli, "_explicit_api_key", None),
             "base_url": getattr(cli, "_explicit_base_url", None),
             # Only a typed -t; the gateway resolves the profile default and the coding posture (#138670).
@@ -87,6 +99,28 @@ def _record_shell_hook_consent():
         logger.warning("shell-hook consent check failed", exc_info=True)
 
 
+@contextmanager
+def lease_handed_over(cli, held):
+    """Run a gateway attach without this CLI's own active-session lease, then re-claim it.
+
+    A row the gateway has not imported yet (a legacy / in-process session) is imported under the
+    active-session registry lock, which refuses (``runtime_coordination_required``) while ANY live
+    lease holds the id, including this process's own. The block may move ``cli.session_id`` to the
+    id the gateway returned: the lease is re-claimed for that id (main's exclusivity is kept), or
+    for the unchanged id when the block raises."""
+    if not held:
+        yield
+        return
+    cli._release_active_session()
+    try:
+        yield
+    except BaseException:
+        cli._claim_active_session("cli", stderr=True)
+        raise
+    if not cli._claim_active_session("cli", stderr=True):
+        raise RuntimeError("session_already_owned")
+
+
 class CLIInitMixin:
     """HermesCLI constructor phases: display options, model/provider routing, turn limits, toolsets, checkpoints, prompt/reasoning, runtime state, session store and UI state."""
 
@@ -95,13 +129,15 @@ class CLIInitMixin:
         from cli import CLI_CONFIG, _configure_output_history, _int_or
         self.console = Console()
         self.config = CLI_CONFIG
-        display = CLI_CONFIG["display"]
+        # A local /reasoning show|hide or /footer saves the per-platform ``cli`` key: read it (T7).
+        from gateway.display_config import local_display_config
+        display = local_display_config(CLI_CONFIG["display"])
         self.compact = compact if compact is not None else display.get("compact", False)
         # tool_progress: "off" | "new" | "all" | "verbose"; YAML 1.1 parses bare `off` as False.
         _raw_tp = display.get("tool_progress", "all")
         self.tool_progress_mode = "off" if _raw_tp is False else str(_raw_tp)
-        # focus_view (/focus) is display-only: snaps tool_progress to "off" (stashing the
-        # pre-focus mode for /focus off); never changes what is sent to the model.
+        # focus_view (/verbose focus) is display-only: snaps tool_progress to "off" (stashing the
+        # pre-focus mode for /verbose focus off); never changes what is sent to the model.
         self._focus_view_enabled = bool(display.get("focus_view", False))
         self._focus_saved_tool_progress = self._focus_last_counted_tool = None
         self._focus_hidden_lines = 0
@@ -113,14 +149,19 @@ class CLIInitMixin:
         self.resume_display = display.get("resume_display", "full")  # "full" | "minimal"
         self.bell_on_complete = display.get("bell_on_complete", False)
         self.bell_on_prompt = display.get("bell_on_prompt", False)  # bell when a blocking modal opens
+        self.program_status_enabled = bool(display.get("program_status", True))
+        self.program_resume_enabled = bool(display.get("program_resume", True))
         self.show_reasoning = display.get("show_reasoning", True)
         self.reasoning_full = display.get("reasoning_full", False)
         _configure_output_history(
             enabled=display.get("persistent_output", True),
             max_lines=display.get("persistent_output_max_lines", 200),
         )
+        from hermes_cli.cli_modern_layout import busy_input_mode_from_config, layout_from_config, set_active
+        self._modern_layout = layout_from_config(display)  # display.cli_layout: modern | classic
+        set_active(self._modern_layout)
         # busy_input_mode: "interrupt" (redirect the run) | "queue" (next turn) | "steer" (inject mid-run).
-        _bim = str(display.get("busy_input_mode", "interrupt")).strip().lower()
+        _bim = busy_input_mode_from_config(display)
         self.busy_input_mode = _bim if _bim in ("queue", "steer") else "interrupt"
 
         # verbose ONLY controls global DEBUG logging; tool_progress="verbose" is independent
@@ -134,6 +175,7 @@ class CLIInitMixin:
         self.final_response_markdown = _frm if _frm in {"render", "strip", "raw"} else "strip"
 
         self._inline_diffs_enabled = display.get("inline_diffs", True)
+        self._inline_images_mode = display.get("inline_images", "auto")
 
         # Per-turn accounting: CLI-only chrome riding the tool-progress feed.
         self._turn_summary_enabled = bool(display.get("turn_summary", True))
@@ -218,7 +260,13 @@ class CLIInitMixin:
         # --api-key wins; otherwise a URL-bearing startup alias carries its own credential.
         # See #28660.
         self._explicit_api_key = api_key or _startup_api_key_override or None
+        self._typed_api_key = api_key or None  # a startup resume it cannot bind is refused; an alias's falls back
         self._explicit_base_url = base_url or _startup_base_url_override or None
+        # A URL-bearing `model.default` alias already sends its endpoint (and key) as launch policy, so its
+        # model and provider go with them: the owner never decodes a model beside an explicit endpoint.
+        self._default_alias_route = (
+            {"model": self.model, "provider": _startup_provider_override or None}
+            if _startup_base_url_override and not (model or provider or base_url) else None)
 
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
@@ -228,6 +276,7 @@ class CLIInitMixin:
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
         self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
+        self._typed_provider = provider or None  # `--provider` itself: the only pick a launch without -m sends
         # `--provider <custom>` without `-m` uses that entry's default_model, else the global
         # default goes to the custom endpoint and the compressor gets the wrong context length.
         # Explicit `-m` still wins. See #86978.
@@ -363,6 +412,8 @@ class CLIInitMixin:
     def _init_runtime_state(self, resume):
         """Session store + all per-run mutable state (queues, overlays, pet/voice/status-bar fields)."""
         from cli import _hermes_home
+        from hermes_cli.left_core_migration import serve_notices_on_stderr
+        serve_notices_on_stderr()
         # A signature change across turns (/model, credential rotation) rebuilds the agent.
         self._active_agent_route_signature = None
         self.agent: Optional[Any] = None  # initialized on first use
@@ -405,7 +456,7 @@ class CLIInitMixin:
             # the store before relying on resume.
             self._session_db_unavailable = True
             logger.warning("Failed to initialize SessionDB — session will NOT be indexed for search: %s", e)
-            from hermes_state_user_copy import describe_storage_failure, storage_failure_details
+            from storage_user_copy import describe_storage_failure, storage_failure_details
             from agent.i18n import t
             failure = describe_storage_failure(e)
             def _present_store_warning():
@@ -428,26 +479,24 @@ class CLIInitMixin:
         if getattr(self, "_gateway_session_open", False) or not isinstance(store, GatewaySessionStore):
             return
         launch = _gateway_launch(self)
-        # A resumed row this gateway has not imported yet (a legacy / in-process session) is imported
-        # under the active-session registry lock, which refuses while ANY live lease holds the id —
-        # including this process's own, claimed before the first turn. Hand the slot over around the
-        # attach, then re-claim it for the id the gateway returned (main's exclusivity is kept).
         held = getattr(self, "_resumed", False) and getattr(self, "_active_session_lease", None) is not None
         _record_shell_hook_consent()
-        if held:
-            self._release_active_session()
-        sid = store.open_session(self, launch)
-        self._gateway_session_open = True
-        from hermes_cli import gateway_plugin_commands, tools_config
-        tools_config._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
-        _adopt_gateway_toolsets(self, store)
-        from hermes_cli.gateway_tools import bind_session
-        bind_session(self, store.connection)  # the session's processes, before _init_agent's chat proxy
-        if sid and sid != self.session_id:
-            self.session_id = sid
-            getattr(self, "_write_terminal_breadcrumb", lambda: None)()
-        if held and not self._claim_active_session("cli", stderr=True):
-            raise RuntimeError("session_already_owned")
+        from hermes_cli.gateway_owner_restart import through_owner_restart
+        with lease_handed_over(self, held):
+            # An owner draining for a restart refuses session.create: wait for its successor.
+            sid = through_owner_restart(self, store, lambda: store.open_session(self, launch))
+            self._gateway_session_open = True
+            from hermes_cli import gateway_plugin_commands
+            from tools import toolsets
+            toolsets_mod: Any = toolsets
+            toolsets_mod._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
+            toolsets_mod._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
+            _adopt_gateway_toolsets(self, store)
+            from hermes_cli.gateway_tools import bind_session
+            bind_session(self, store.connection)  # the session's processes, before _init_agent's chat proxy
+            if sid and sid != self.session_id:
+                self.session_id = sid
+                getattr(self, "_write_terminal_breadcrumb", lambda: None)()
 
     def _new_session_id(self, now, *, branch_of=None, title=None):
         """The id main mints for /new (``new_session_id``) and /branch (``mint_session_id``). On a gateway
@@ -459,22 +508,22 @@ class CLIInitMixin:
         from hermes_cli.gateway_session_store import GatewaySessionStore
         store = getattr(self, "_session_db", None)
         if not isinstance(store, GatewaySessionStore) or not getattr(self, "_gateway_session_open", False):
-            from hermes_state_ids import new_session_id
             return new_session_id(now)
+        from hermes_cli.gateway_owner_restart import through_owner_restart
         if branch_of:
-            child = store.branch(branch_of, title)
+            child = through_owner_restart(self, store, lambda: store.branch(branch_of, title))
             # Main's with_session_yolo: a live /yolo carries onto the branch. The gateway's child starts
             # without the parent's toggle, so set it there too (/branch moves the CLI's own flag over).
             # Approvals run on the gateway, so this write is not toggle_session_yolo's best-effort persist:
             # a failure raises before the child shows YOLO locally.
-            from tools.approval import enable_session_yolo, is_session_yolo_enabled
+            from approval.gate import enable_session_yolo, is_session_yolo_enabled
             if is_session_yolo_enabled(branch_of):
                 store.set_session_yolo(child, True)
                 enable_session_yolo(child)
             return child
         # The run's other launch flags hold for every session it opens, as main's one AIAgent did across /new.
         launch = {key: value for key, value in _gateway_launch(self).items() if key not in _ROUTE_FLAGS}
-        sid = store.create(launch, record_cwd=False)
+        sid = through_owner_restart(self, store, lambda: store.create(launch, record_cwd=False))
         self.session_id = sid
         return sid
 
@@ -484,6 +533,8 @@ class CLIInitMixin:
         self._pending_input = queue.Queue()
         self._interrupt_queue = queue.Queue()
         self._agent_running = self._should_exit = False
+        self._detach_on_exit = False  # Ctrl+D mid-turn: leave the gateway turn running (LC-6b)
+        self._viewer_disconnected = False  # SIGHUP/SIGTERM: drop the socket, never close the session
         self._last_turn_interrupted = False  # /goal never auto-queues on a Ctrl+C'd turn
         self._terminal_io_broken = False  # stdout EIO: freeze UI paints instead of spinning
         self._delete_session_on_exit = False  # /exit --delete
@@ -501,6 +552,7 @@ class CLIInitMixin:
         self._slash_confirm_state = self._model_picker_state = None
         self._clarify_deadline = self._sudo_deadline = self._approval_deadline = self._slash_confirm_deadline = 0
         self._approval_lock = threading.Lock()
+        self._clarify_line = ClarifyLine()  # a turn and a mid-turn plugin command take turns on the panel
         try:  # composer placeholder chosen once so it stays stable on screen
             from hermes_cli.tips import get_random_composer_placeholder
             self._composer_placeholder = get_random_composer_placeholder()

@@ -1,12 +1,12 @@
 import { useStore } from '@nanostores/react'
-import type { ReactNode } from 'react'
+import type { ReactElement, ReactNode } from 'react'
 
 import type { DesktopVersionInfo, RuntimeSource } from '@/global'
 import { useI18n } from '@/i18n'
 import { distributionLabelKey } from '@/lib/distribution-label'
 import { ExternalLink } from '@/lib/external-link'
 import { shortVersion } from '@/lib/version-label'
-import { $updateStatus, sourceUpdateTrack } from '@/store/updates'
+import { $updateStatus, sourceUpdateTrack, type SourceUpdateTrack } from '@/store/updates'
 
 /**
  * Human label for an external build's runtime source: the resolution rung
@@ -19,10 +19,9 @@ function runtimeSourceLabel(source: RuntimeSource): string {
 }
 
 /** What this source install follows (stable, main or a branch); packages render nothing. */
-function ChannelRow({ action }: { action?: ReactNode }) {
+function ChannelRow({ action, track }: { action?: ReactNode; track: SourceUpdateTrack | null }) {
   const { t } = useI18n()
   const c = t.settings.about.channel
-  const track = sourceUpdateTrack(useStore($updateStatus))
 
   if (!track) {
     return null
@@ -41,14 +40,96 @@ function ChannelRow({ action }: { action?: ReactNode }) {
   )
 }
 
+/** One side of a client/backend pair; a side that did not answer renders nothing. */
+function SideVersionRow({ label, value }: { label: string; value?: string }) {
+  if (!value) {
+    return null
+  }
+
+  return (
+    <div className="flex justify-between gap-4">
+      <dt className="text-muted-foreground">{label}</dt>
+      <dd>v{shortVersion(value)}</dd>
+    </div>
+  )
+}
+
+/** Whether the details view has anything to render. A caller that names the participant
+ *  versions itself (`showVersions={false}`) uses this to skip an otherwise empty disclosure. */
+export function hasVersionDetailRows(
+  version: DesktopVersionInfo,
+  { channel = false, showVersions = true }: { channel?: boolean; showVersions?: boolean } = {}
+): boolean {
+  return (
+    showVersions ||
+    Boolean(
+      version.commit ||
+        channel ||
+        version.source ||
+        version.distribution === 'nix' ||
+        version.distribution === 'docker' ||
+        distributionLabelKey(version) ||
+        version.hermesRuntime?.type === 'embedded' ||
+        version.hermesRuntime?.type === 'external' ||
+        version.installId
+    )
+  )
+}
+
+/** The participant versions. The redesign's Version card already names each one, so it hides these. */
+function VersionRows({ show, version }: { show: boolean; version: DesktopVersionInfo }): ReactElement | null {
+  const { t } = useI18n()
+  const u = t.updates
+
+  if (!show) {
+    return null
+  }
+
+  return (
+    <>
+      <div className="flex justify-between gap-4">
+        <dt className="text-muted-foreground">{u.versionDetailsVersion}</dt>
+        <dd>
+          {version.appVersion ? `v${shortVersion(version.appVersion)}` : u.versionUnavailable}
+          {version.dirty && <span className="text-warning"> (!)</span>}
+        </dd>
+      </div>
+      <SideVersionRow label={u.versionDetailsClient} value={version.clientVersion} />
+      <SideVersionRow label={u.versionDetailsBackend} value={version.backendVersion} />
+    </>
+  )
+}
+
+interface VersionDetailsProps {
+  version: DesktopVersionInfo
+  channelAction?: ReactNode
+  /** False when the caller already names each participant (the redesign's Version card). */
+  showVersions?: boolean
+}
+
 /**
  * Shared build-provenance display. Reads from `$desktopVersion`
  * (populated from the build stamp / `hermes:version` IPC), so every
  * surface — the About settings page, the updates overlay — shows the
  * same version, branch, commit, distribution, runtime, and install id
- * from one source of truth.
+ * from one source of truth. Renders nothing when it has no rows.
  */
-export function VersionDetails({ version, channelAction }: { version: DesktopVersionInfo; channelAction?: ReactNode }) {
+export function VersionDetails(props: VersionDetailsProps): ReactElement | null {
+  const track = sourceUpdateTrack(useStore($updateStatus))
+
+  if (!hasVersionDetailRows(props.version, { channel: Boolean(track), showVersions: props.showVersions })) {
+    return null
+  }
+
+  return <VersionDetailsList {...props} track={track} />
+}
+
+function VersionDetailsList({
+  channelAction,
+  showVersions = true,
+  track,
+  version
+}: VersionDetailsProps & { track: SourceUpdateTrack | null }): ReactElement {
   const { t } = useI18n()
   const u = t.updates
 
@@ -80,13 +161,7 @@ export function VersionDetails({ version, channelAction }: { version: DesktopVer
 
   return (
     <dl className="grid gap-2 rounded-lg border border-border/70 bg-muted/20 px-3 py-3 text-sm">
-      <div className="flex justify-between gap-4">
-        <dt className="text-muted-foreground">{u.versionDetailsVersion}</dt>
-        <dd>
-          {version.appVersion ? `v${shortVersion(version.appVersion)}` : u.versionUnavailable}
-          {version.dirty && <span className="text-warning"> (!)</span>}
-        </dd>
-      </div>
+      <VersionRows show={showVersions} version={version} />
       {version.commit && (
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsCommit}</dt>
@@ -102,7 +177,7 @@ export function VersionDetails({ version, channelAction }: { version: DesktopVer
           </dd>
         </div>
       )}
-      <ChannelRow action={channelAction} />
+      <ChannelRow action={channelAction} track={track} />
       {source && (
         <div className="flex justify-between gap-4">
           <dt className="text-muted-foreground">{u.versionDetailsBuildOrigin}</dt>

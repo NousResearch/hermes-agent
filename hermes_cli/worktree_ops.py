@@ -4,7 +4,6 @@ Every git call goes through ``_git``/``_git_out``/``_git_quiet`` (UTF-8 text, ca
 bounded timeout). Classification helpers fail SAFE toward "preserve". ``cli`` re-exports
 these names; ``_cprint`` is imported lazily from ``cli`` to avoid a cycle.
 """
-import atexit
 import concurrent.futures
 import json
 import logging
@@ -19,7 +18,14 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional
 
-from hermes_cli._subprocess_compat import kill_process_tree, noninteractive_git_env
+from hermes_cli._subprocess_compat import _git_argv0_unusable, noninteractive_git_env
+from hermes_cli.git_commit_graph import (
+    claim_commit_graph_refresh,
+    claim_maintenance_slot,
+    common_git_dir,
+    refresh_commit_graph,
+    run_bounded_git,
+)
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
@@ -126,85 +132,38 @@ _REPACK_LOCK = "hermes-repack.lock"
 
 
 def _claim_repack_slot(git_dir: Path) -> bool:
-    """Exactly one process per clone gets to repack per ``_REPACK_MIN_INTERVAL``.
-
-    The lock file's mtime is the stamp: younger than the interval means another launch is
-    repacking (or just tried and timed out) — skip. A stale lock is taken over by ``replace``,
-    which only one of N racing processes can win; the O_EXCL create then serializes against a
-    process that found no lock at all.
-    """
-    lock = git_dir / _REPACK_LOCK
-    try:
-        st = lock.stat()
-    except FileNotFoundError:
-        pass
-    else:
-        if time.time() - st.st_mtime < _REPACK_MIN_INTERVAL:
-            return False
-        try:
-            lock.replace(lock.with_suffix(".stale"))
-        except OSError:
-            return False
-    try:
-        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        return False
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(f"{os.getpid()}\n")
-    lock.with_suffix(".stale").unlink(missing_ok=True)
-    return True
+    """Exactly one process per clone gets to repack per ``_REPACK_MIN_INTERVAL``."""
+    return claim_maintenance_slot(git_dir, _REPACK_LOCK, _REPACK_MIN_INTERVAL)
 
 
 def _run_bounded_repack(repo_root: str) -> None:
-    """Incremental geometric repack whose whole process tree dies with the timeout or with us.
-
-    ``repack`` forks ``pack-objects``; ``subprocess.run(timeout=)`` killed only the parent and
-    left the grandchild packing for days, and a daemon thread's child outlived the CLI the same
-    way. A new session/process group + ``atexit`` reaps both cases.
-    """
-    cmd = ["git", "repack", "-d", "--geometric=2", "--write-midx", "--quiet"]
-    if os.name == "posix":
-        cmd = ["nice", "-n", "19", *cmd]
-        group_kw: dict = {"process_group": 0}
-    else:
-        group_kw = {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
-    proc = subprocess.Popen(cmd, cwd=repo_root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, **group_kw)
-
-    def _reap() -> None:
-        if proc.poll() is None:
-            kill_process_tree(proc)
-
-    atexit.register(_reap)
-    try:
-        proc.wait(timeout=_REPACK_TIMEOUT)
-    except subprocess.TimeoutExpired:
-        _reap()
-        logger.info("git repack exceeded %ds; killed (next attempt in %dh)", _REPACK_TIMEOUT, _REPACK_MIN_INTERVAL // 3600)
+    """Incremental geometric repack whose whole process tree dies with the timeout or with us."""
+    run_bounded_git(repo_root, ["repack", "-d", "--geometric=2", "--write-midx", "--quiet"], _REPACK_TIMEOUT)
 
 
 def _maintain_pack_health(repo_root: str) -> None:
-    """Repack the object store when pack files sprawl (background thread, fail-soft).
+    """Repack on pack sprawl and keep the commit-graph fresh (background thread, fail-soft).
 
     ``gc --auto`` only fires at 50 packs; past a few dozen, every object lookup scans every
     pack index and worktree creation can blow its timeout under concurrent load.
     """
     try:
-        pack_dir = Path(repo_root) / ".git" / "objects" / "pack"
-        if not pack_dir.is_dir():
+        # A linked worktree's or submodule's ``.git`` is a file; its objects live in the common dir.
+        git_dir = common_git_dir(repo_root)
+        pack_dir = git_dir / "objects" / "pack" if git_dir else None
+        if pack_dir is None or not pack_dir.is_dir():
             return
         packs = len(list(pack_dir.glob("*.pack")))
-        if packs < _PACK_SPRAWL_THRESHOLD:
-            return
-        if not _claim_repack_slot(pack_dir.parent.parent):
-            return
-        from hermes_cli.gitlock import clear_stale_tmp_packs
-        clear_stale_tmp_packs(Path(repo_root))
-        logger.info("git pack sprawl (%d packs) — repacking in background", packs)
-        _run_bounded_repack(repo_root)
-        # Repacking can strand now-duplicated admin files; prune on the same pass.
-        _git(["worktree", "prune"], repo_root, timeout=60, check=False,
-             stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+        if packs >= _PACK_SPRAWL_THRESHOLD and _claim_repack_slot(git_dir):
+            from hermes_cli.gitlock import clear_stale_tmp_packs
+            clear_stale_tmp_packs(git_dir)
+            logger.info("git pack sprawl (%d packs) — repacking in background", packs)
+            _run_bounded_repack(repo_root)
+            # Repacking can strand now-duplicated admin files; prune on the same pass.
+            _git(["worktree", "prune"], repo_root, timeout=60, check=False,
+                 stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+        if claim_commit_graph_refresh(git_dir):
+            refresh_commit_graph(repo_root, git_dir)
     except Exception as e:
         logger.debug("pack maintenance skipped: %s", e)
 
@@ -415,14 +374,34 @@ def _worktree_add(repo_root: str, wt_path: Path, branch_name: str, base_ref: str
     return base_ref, base_label
 
 
+def _record_branch_owner(repo_root: str, branch_name: str) -> None:
+    """Record the creating session, and the profile home whose store holds it, on the branch.
+
+    Branch config outlives the tree (usually gone by the time the pruner sees the branch) and
+    ``git branch -D`` drops it with the ref. The home goes with the id because the repo is
+    shared while every profile has its own session store. No session id bound yet records
+    nothing; that branch falls back to the age gate. Best effort: an unrecorded branch is kept.
+    """
+    from gateway.session_context import get_session_env
+
+    session_id = get_session_env("HERMES_SESSION_ID").strip()
+    if not session_id:
+        return
+    for key, value in (("hermes-session", session_id), ("hermes-home", str(get_hermes_home()))):
+        _git_quiet(["config", f"branch.{branch_name}.{key}", value], repo_root,
+                   log="Failed to record the owning session on the branch")
+
+
 def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
                     name: Optional[str] = None, retain_db=None) -> Optional[dict[str, str]]:
     """Create an isolated git worktree -> ``{path, branch, repo_root, base}``, or None on failure.
 
     *sync_base* branches from the fetched remote tip (``_resolve_worktree_base``), else local
     HEAD. *name* replaces the random ``hermes-<id>``; named trees lack the ``hermes-`` prefix so
-    the pruner ages them on its slower schedule. *retain_db* (``--tui -w``) names the profile
-    store in the lock: the tree outlives its launcher while a session there can resume in it.
+    the pruner ages them on its slower schedule. *retain_db* (``-w``, ``--tui -w``) records the tree
+    for resume and names the profile store in the lock. A ``--tui -w`` tree outlives its launcher
+    while a session there can resume in it; a classic ``-w`` row's cwd is the repo root, so its
+    reaped clean tree is recreated on resume instead.
 
     Set ``worktree_sync: false`` in config to branch from local ``HEAD`` (the pre-#10760-followup behavior).
     """
@@ -457,6 +436,9 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
         return None
     base_ref, base_label = added
     _copy_worktree_includes(repo_root, wt_path)
+    # Bind the branch to this session now: the association has to outlive the tree,
+    # which is gone by the time the pruner comes to reap the branch.
+    _record_branch_owner(repo_root, branch_name)
 
     # Lock so other processes (and `git worktree remove`) see it is in use; fail-soft.
     try:
@@ -466,6 +448,11 @@ def _setup_worktree(repo_root: str | None = None, sync_base: bool = True,
     except Exception as e:
         logger.debug("git worktree lock failed (non-fatal): %s", e)
 
+    from hermes_cli.worktree_registry import record_worktree_repo
+    record_worktree_repo(repo_root)
+    if retain_db is not None:  # a -w tree: a resume may recreate it once quit removed it (N8)
+        from hermes_cli.tui_worktree_resume import record_tui_worktree
+        record_tui_worktree({"path": str(wt_path), "branch": branch_name, "repo_root": repo_root})
     _cprint(f"\033[32m✓ Worktree created:\033[0m {wt_path}")
     print(f"  Branch: {branch_name}")
     print(f"  Base:   {base_label}")
@@ -556,7 +543,9 @@ def _worktree_is_dirty(worktree_path: str, repo_root, timeout: int = 10) -> bool
 
     Untracked ``.worktreeinclude`` directory symlinks back to the main checkout *repo_root* are
     ignored: they are our own scaffolding, and counting them would keep every worktree of such a
-    repo forever.
+    repo forever. ``status.showUntrackedFiles=no`` is overridden (it would hide new files), and
+    skip-worktree / assume-unchanged files whose bytes differ from the index count as changes
+    (``git status`` trusts both flags).
     """
     from hermes_cli._subprocess_compat import noninteractive_repo_git_env
     try:
@@ -564,13 +553,14 @@ def _worktree_is_dirty(worktree_path: str, repo_root, timeout: int = 10) -> bool
         env = noninteractive_repo_git_env(worktree_path)
         if env is None:
             return True
-        result = _git(["status", "--porcelain", "-z"], worktree_path, timeout=timeout,
-                      stdin=subprocess.DEVNULL, env=env)
+        result = _git(["status", "--porcelain", "-z", "--untracked-files=normal"], worktree_path,
+                      timeout=timeout, stdin=subprocess.DEVNULL, env=env)
         if result.returncode != 0:
             return True
         entries = [e for e in result.stdout.split("\0") if e]
         if not entries:
-            return False
+            from hermes_cli.worktree_retention import hidden_index_edits
+            return bool(hidden_index_edits(worktree_path))
         if any(not e.startswith("?? ") for e in entries):
             return True
         include_links = _include_symlink_paths(worktree_path, repo_root)
@@ -790,7 +780,7 @@ def _worktree_branch_pushed_exact(
         return False
 
 
-# ``hermes pid=<pid>`` (classic launch), ``hermes pid=<pid> db=<state.db>`` (``--tui -w`` launch)
+# ``hermes pid=<pid>`` (``/worktree new``), ``hermes pid=<pid> db=<state.db>`` (``-w`` / ``--tui -w`` launch)
 # and ``hermes session=<id> db=<state.db>`` (re-lock when the TUI exits). Read raw from the admin
 # dir: plain ``list --porcelain`` C-quotes a reason holding a backslash, a quote, a control or a
 # non-ASCII byte (every Windows path), and the ``db=`` path would never parse.
@@ -814,37 +804,103 @@ def _retain_worktree_for_session(repo_root: str, worktree_path: str, session_id:
     return result.returncode == 0
 
 
-def _retained_tree_is_live(db_path: str, worktree_path: str) -> bool:
-    """Whether a session that can still be resumed has its frozen cwd inside the retained tree:
-    a row with history or pending gateway work. A missing store means the profile is gone;
-    unreadable fails SAFE (live)."""
-    import sqlite3
-    from urllib.parse import quote
-
-    path = Path(db_path)
-    if not path.is_file():
-        return False
-    def key(value) -> str:  # native path identity: Windows is case-insensitive, either separator
+def _inside_tree(worktree_path: str):
+    """``inside(path) -> 0/1``: *path* is the tree or under it (native path identity: Windows is
+    case-insensitive, either separator; the tree's own spelling and its resolved one)."""
+    def key(value) -> str:
         return os.path.normcase(str(value)).replace("\\", "/").rstrip("/")
 
     roots = {key(Path(worktree_path)), key(Path(worktree_path).resolve())}
 
     def inside(cwd) -> int:
         return int(bool(cwd) and any(key(cwd) == r or key(cwd).startswith(r + "/") for r in roots))
-    try:
-        conn = sqlite3.connect(f"file:{quote(str(path))}?mode=ro", uri=True, timeout=2)
+    return inside
+
+
+def _retention_store() -> Path:
+    """What a ``-w`` tree's lock names as its sessions' store: the store's file, or the profile home of a store
+    without one (both open as a reader)."""
+    from persistence_assembly import profile_scope, store_location
+    scope = profile_scope(home=get_hermes_home())
+    return store_location(scope) or scope.profile_dir
+
+
+def _retained_store(db_path: str) -> Optional[Path]:
+    """The store a retention record names, when it exists: a store file, or the home of a store without one."""
+    path = Path(db_path)
+    if path.is_dir():
+        from persistence_assembly import profile_scope, store_exists
+        return path if store_exists(profile_scope(home=path)) else None
+    return path if path.is_file() else None
+
+
+def _tree_still_served(db_path: str, worktree_path: str) -> Optional[str]:
+    """Why the gateway still needs a ``--tui -w`` tree the launcher is about to remove, or None.
+
+    Beyond pending admissions (``_retained_tree_is_live(pending_only=True)``): scheduled work for a
+    session inside it (an active loop, heartbeat or goal continuation), another viewer still holding
+    such a session (its row was not ended by the quit), or an enabled cron job that runs in the tree
+    (``workdir``) or is bound to such a session's local chat. Reads only; unreadable fails SAFE."""
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
+
+    path = _retained_store(db_path)
+    chats: frozenset = frozenset()
+    if path is not None:
         try:
-            conn.create_function("hermes_inside_tree", 1, inside, deterministic=True)
-            row = conn.execute(
-                "SELECT 1 FROM sessions s WHERE hermes_inside_tree(s.cwd) AND (s.message_count>0 OR EXISTS ("
-                "SELECT 1 FROM session_admissions a WHERE a.target_session_id=s.id AND a.status!='terminal')) "
-                "LIMIT 1").fetchone()
-        finally:
-            conn.close()
-    except sqlite3.Error as exc:
+            with open_persistence_reader(path, patience_s=2) as store:
+                facts = store.maintenance.tree_served_sessions(worktree_path)
+        except STORE_FAILURES as exc:
+            logger.debug("retained worktree serve check failed (%s); keeping tree", exc)
+            return "unreadable"
+        if facts.served:
+            return "session"
+        chats = facts.chat_ids
+    return "cron" if _cron_bound_to_tree(worktree_path, chats) else None
+
+
+def _cron_bound_to_tree(worktree_path: str, chats: set) -> bool:
+    """An enabled, non-terminal cron job whose ``workdir`` is inside the tree, or whose origin is
+    the local chat of a session there. Reads ``jobs.json`` directly (``load_jobs`` may repair-write);
+    an unreadable store fails SAFE."""
+    try:
+        from cron.jobs import _current_cron_store, _parse_jobs_file, is_job_runnable, is_terminal_job
+        jobs_file = _current_cron_store().jobs_file
+        if not jobs_file.exists():
+            return False
+        data, _ = _parse_jobs_file(jobs_file)
+    except Exception as exc:  # health: allow BLE001 -- an unreadable cron store keeps the tree (fail safe)
+        logger.debug("cron store unreadable (%s); keeping tree", exc)
+        return True
+    jobs = data.get("jobs") if isinstance(data, dict) else data
+    inside = _inside_tree(worktree_path)
+    for job in jobs if isinstance(jobs, list) else ():
+        if not isinstance(job, dict) or not is_job_runnable(job) or is_terminal_job(job):
+            continue
+        origin = job.get("origin") if isinstance(job.get("origin"), dict) else {}
+        if inside(job.get("workdir")) or (
+                str(origin.get("platform") or "").lower() == "local" and str(origin.get("chat_id") or "") in chats):
+            return True
+    return False
+
+
+def _retained_tree_is_live(db_path: str, worktree_path: str, *, pending_only: bool = False) -> bool:
+    """Whether a session that can still be resumed has its frozen cwd inside the retained tree:
+    a row with history or pending gateway work (*pending_only*: pending work alone, the exiting
+    ``--tui -w`` launcher's "is the gateway still using it" check). A missing store means the
+    profile is gone; unreadable fails SAFE (live)."""
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
+
+    path = _retained_store(db_path)
+    if path is None:
+        return False
+    try:
+        with open_persistence_reader(path, patience_s=2) as store:
+            return store.maintenance.retained_tree_is_live(worktree_path, pending_only=pending_only)
+    except STORE_FAILURES as exc:
         logger.debug("retained worktree session check failed (%s); keeping tree", exc)
         return True
-    return row is not None
 
 
 def _worktree_lock_reason(repo_root: str, worktree_path: str, timeout: int):
@@ -874,11 +930,13 @@ def _worktree_lock_is_live(repo_root: str, worktree_path: str, timeout: int = 10
     """Lock state: ``"live"`` (owning pid runs / a resumable session works in the tree),
     ``"dead"`` (pid and sessions gone / non-hermes reason), None (unlocked).
 
-    ``hermes -w`` locks with reason ``hermes pid=<pid>``; ``worktree remove --force`` refuses
-    locked trees, so a crashed session's lock would keep its tree forever. A ``--tui -w`` tree
-    also names its profile's ``state.db`` from creation, so a launcher killed with its terminal
-    (SIGHUP skips the exit re-lock) still keeps the tree. Fails SAFE toward "live", including
-    a ``hermes`` reason this version cannot parse.
+    A Hermes tree locks with reason ``hermes pid=<pid>``; ``worktree remove --force`` refuses
+    locked trees, so a crashed session's lock would keep its tree forever. A ``-w`` tree
+    also names its profile's ``state.db`` from creation, so a ``--tui -w`` launcher killed with
+    its terminal (SIGHUP skips the exit re-lock) still keeps the tree while a resumable session's
+    row cwd is inside it. A classic ``-w`` row's cwd is the repo root: its tree is only recorded,
+    and a reaped clean one is recreated on resume. Fails SAFE toward "live", including a
+    ``hermes`` reason this version cannot parse.
     """
     try:
         found, reason = _worktree_lock_reason(repo_root, worktree_path, timeout)
@@ -907,18 +965,45 @@ def _worktree_lock_is_live(repo_root: str, worktree_path: str, timeout: int = 10
     return "dead" if pid is not None else "live"  # a session lock without its store: unverifiable
 
 
-def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float) -> list:
+# Trees Hermes names itself (``hermes -w`` sessions, subagent isolation) age on the base tier.
+_AUTO_TREE_PREFIXES = ("hermes-", "subagent-")
+
+
+def prune_tier_hours(name: str, max_age_hours: float) -> float:
+    """Idle hours before a tree may be reclaimed: *max_age_hours* for Hermes-made trees
+    (``hermes-*``, ``subagent-*``), 3x for deliberately named ones."""
+    return max_age_hours if name.startswith(_AUTO_TREE_PREFIXES) else max_age_hours * 3
+
+
+def resumable_pins() -> dict:
+    """``{realpath: reason}`` for trees a resumable subagent still owns (``agent.subagents.resumable``);
+    empty when the records cannot be read (the sweep then behaves as before)."""
+    try:
+        from agent.subagents.resumable import pinned_worktrees
+        return pinned_worktrees()
+    except Exception:
+        logger.debug("resumable subagent pins unreadable", exc_info=True)
+        return {}
+
+
+def _prune_candidates(worktrees_dir: Path, max_age_hours: int, now: float, pins: Optional[dict] = None) -> list:
     """Phase 1, stat-only age filter -> ``[(entry, mtime, force)]`` for trees past their soft cutoff.
 
-    Kanban trees (``t_<hex>``) belong to the kanban gc. ``hermes-*`` trees age on *max_age_hours*,
-    deliberately named trees at 3x; *force* marks the hard (3x) tier.
+    Kanban trees (``t_<hex>``) belong to the kanban gc. Hermes-made trees age on *max_age_hours*,
+    deliberately named trees at 3x (``prune_tier_hours``); *force* marks the hard (3x) tier. A tree a
+    resumable subagent pins (*pins*, default ``resumable_pins()``) is never a candidate while the pin lasts.
     """
+    from agent.subagents.resumable import pin_reason
     kanban_re = re.compile(r"^t_[0-9a-f]+$")
+    pins = resumable_pins() if pins is None else pins
     candidates: list = []
     for entry in sorted(worktrees_dir.iterdir()):
         if not entry.is_dir() or kanban_re.match(entry.name):
             continue
-        tier_hours = max_age_hours if entry.name.startswith("hermes-") else max_age_hours * 3
+        if pins and (why := pin_reason(str(entry), pins)):
+            logger.info("Keeping worktree %s: %s", entry.name, why)
+            continue
+        tier_hours = prune_tier_hours(entry.name, max_age_hours)
         try:
             mtime = entry.stat().st_mtime
             if mtime > now - (tier_hours * 3600):
@@ -1001,6 +1086,14 @@ def _classify_prune_candidates(repo_root: str, candidates: list) -> list:
 _PRESERVE_REASONS = {"dirty": "uncommitted changes", "unpushed": "unpushed commits"}
 
 
+def removal_blocked(path: str) -> Optional[tuple[str, str]]:
+    """``(keep-action, reason)`` when deleting the clean tree at *path* would lose something no
+    branch holds (``worktree_retention.removal_blocker``: a checked-out submodule, an embedded
+    repository, a per-worktree ref); unverifiable counts as blocked."""
+    from hermes_cli.worktree_retention import removal_blocker
+    return removal_blocker(path)
+
+
 def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: float) -> tuple[list, set]:
     """Phase 3, serial unlock / remove / branch -D -> ``(preserved_stale, kept_branches)``.
 
@@ -1017,6 +1110,14 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
             continue
         if verdict == "locked-live":
             logger.debug("Skipping live-locked worktree: %s", entry.name)
+            continue
+        blocked = removal_blocked(str(entry))
+        if blocked:
+            preserved_stale.append(f"{entry.name} ({blocked[1]})")
+            continue
+        from hermes_cli.worktree_sweep import pinned_now
+        if pinned := pinned_now(str(entry)):  # a continue pinned it after the plan was made
+            logger.info("Keeping worktree %s: %s", entry.name, pinned)
             continue
 
         if lock_state == "dead":
@@ -1044,12 +1145,14 @@ def _reap_prune_verdicts(repo_root: str, verdicts: list, stale_work_cutoff: floa
 def _prune_stale_worktrees(repo_root: str, max_age_hours: int = 24) -> None:
     """Remove stale worktrees and orphaned branches on startup.
 
-    Guards at every tier and age: dirty trees are never removed; unpushed commits are never
-    removed UNLESS patch-equivalent to upstream, the PR is MERGED on GitHub, or the head EXACTLY
-    matches origin (tree reaped, branch kept). Live-locked trees are skipped; dead locks are
-    unlocked first. Trees preserved >7 days are listed in one WARNING so work can't rot silently.
-    Phases: ``_prune_candidates`` -> ``_classify_prune_candidates`` -> ``_reap_prune_verdicts``
-    -> ``_prune_orphaned_branches``.
+    Default (``worktrees.archive_dirty: true``): ``worktree_sweep.run_sweep`` — an idle dirty or
+    unpushed tree past its tier is archived to ``refs/hermes/archive/<tree>`` and then removed;
+    live trees (lock owner or any process inside) and Kanban trees are never touched.
+    ``archive_dirty: false`` (no size budget) runs the classic pass below: dirty trees are never
+    removed; unpushed commits are never removed UNLESS patch-equivalent to upstream, the PR is
+    MERGED on GitHub, or the head EXACTLY matches origin (tree reaped, branch kept). Live-locked
+    trees are skipped; dead locks are unlocked first. Phases: ``_prune_candidates`` ->
+    ``_classify_prune_candidates`` -> ``_reap_prune_verdicts`` -> ``_prune_orphaned_branches``.
     """
     try:
         _prune_stale_worktree_trees(repo_root, max_age_hours)
@@ -1074,19 +1177,28 @@ def _reclaim_orphan_install_states() -> None:
 
 
 def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
+    if _git_argv0_unusable(["git"]):
+        return  # macOS's CLT stub: each git below would open Apple's install dialog
     worktrees_dir = Path(repo_root) / ".worktrees"
     if not worktrees_dir.exists():
-        _prune_orphaned_branches(repo_root)
+        _prune_orphaned_branches(repo_root, max_age_hours=max_age_hours)
         return
 
     # Shallow clones make every aged tree read as unpushed forever; deepen once (fail-soft).
     if _repo_is_shallow(repo_root):
         _deepen_shallow_repo(repo_root)
 
+    from hermes_cli import worktree_sweep
+    settings = worktree_sweep.sweep_settings()
+    if not worktree_sweep.classic_mode(settings):
+        worktree_sweep.run_sweep(repo_root, max_age_hours, settings)
+        _warn_worktree_footprint(repo_root)
+        return
+
     now = time.time()
     candidates = _prune_candidates(worktrees_dir, max_age_hours, now)
     if not candidates:
-        _prune_orphaned_branches(repo_root)
+        _prune_orphaned_branches(repo_root, max_age_hours=max_age_hours)
         return
 
     verdicts = _classify_prune_candidates(repo_root, candidates)
@@ -1097,23 +1209,138 @@ def _prune_stale_worktree_trees(repo_root: str, max_age_hours: int) -> None:
                        "(run `hermes worktree prune` to review and reclaim): %s",
                        len(preserved_stale), ", ".join(sorted(preserved_stale)))
 
-    _prune_orphaned_branches(repo_root, protect=kept_branches)
+    _prune_orphaned_branches(repo_root, protect=kept_branches, max_age_hours=max_age_hours)
+    _warn_worktree_footprint(repo_root)
 
-    # The conservative startup pass accumulates trees it can never reclaim; say so once per launch.
+
+def _warn_worktree_footprint(repo_root: str) -> None:
+    """The startup pass can leave trees it may not reclaim; say so once per launch."""
     try:
         from hermes_cli.worktree_gc import worktrees_summary
 
-        count, size_mb = worktrees_summary(repo_root)
+        count, size_mb = worktrees_summary(repo_root, size_below_count=10)
         if count >= 10 or (size_mb or 0) >= 5120:
-            size_txt = f"{size_mb / 1024:.1f}GB" if size_mb else "unknown size"
-            logger.warning(".worktrees/ holds %d tree(s) (%s) — run `hermes worktree list` "
+            size_txt = f" ({size_mb / 1024:.1f}GB)" if size_mb else ""
+            logger.warning(".worktrees/ holds %d tree(s)%s — run `hermes worktree list` "
                            "to audit and `hermes worktree prune` to reclaim safely.", count, size_txt)
     except Exception:
         logger.debug("worktree summary failed", exc_info=True)
 
 
-def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> None:
-    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*."""
+def _branch_owners(repo_root: str) -> dict:
+    """Branch -> ``(session id, profile home)`` as :func:`_record_branch_owner` wrote them; home is
+    ``""`` when not recorded. {} on failure."""
+    try:
+        listing = _git_out(["config", "--get-regexp", r"^branch\..*\.hermes-(session|home)$"], repo_root)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    fields: dict = {}
+    for line in (listing or "").splitlines():
+        key, _, value = line.partition(" ")
+        # ``git config`` lower-cases the variable, never the subsection (the branch name).
+        name, _, var = key[len("branch."):].rpartition(".")
+        fields.setdefault(name, {})[var.lower()] = value.strip()
+    return {name: (f["hermes-session"], f.get("hermes-home", ""))
+            for name, f in fields.items() if name and f.get("hermes-session")}
+
+
+def _owner_archived(owners: dict) -> dict:
+    """Branch -> True when its owner's store archived the session, False while it is live.
+
+    A branch is absent when that is unknown: no row (rows are written on the first turn, after
+    the tree exists) or a store that cannot be read. Each owner is looked up in the store of the
+    profile home recorded with it, so the answer does not depend on which profile runs the pass.
+    """
+    from persistence.core.errors import STORE_FAILURES
+    from persistence_assembly import open_persistence_reader
+
+    by_home: dict = {}
+    for branch, (session_id, home) in owners.items():
+        by_home.setdefault(home or str(get_hermes_home()), []).append((branch, session_id))
+    archived: dict = {}
+    for home, rows in by_home.items():
+        try:
+            with open_persistence_reader(Path(home)) as store:
+                for branch, session_id in rows:
+                    record = store.sessions.get(session_id)
+                    if record is not None:
+                        archived[branch] = bool(record.archived)
+        except (*STORE_FAILURES, OSError, ValueError):
+            logger.debug("session store under %s unreadable; keeping its branches", home, exc_info=True)
+    return archived
+
+
+def _branch_tip_dates(repo_root: str) -> dict:
+    """Branch -> age in unix seconds; an absent entry is kept. {} when undatable.
+
+    Age is the branch's newest activity: ``max(tip commit date, last ref update)``. The
+    commit date alone dates the BASE it was cut from, so a lane branched moments ago off
+    a quiet repo's main (or a ``pr-*`` head fetched from an old commit) reads as days old;
+    a branch without a readable reflog is therefore left undatable, not dated by its tip.
+    """
+    try:
+        refs = _git_out(["for-each-ref", "--format=%(refname:short)%09%(committerdate:unix)",
+                         "refs/heads"], repo_root)
+        common_dir = _git_out(["rev-parse", "--path-format=absolute", "--git-common-dir"], repo_root)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    if not refs or not common_dir:
+        return {}
+    dates: dict = {}
+    for line in refs.split("\n"):
+        name, _, stamp = line.partition("\t")
+        name, stamp = name.strip(), stamp.strip()
+        if not name or not stamp.isdigit():
+            continue
+        try:
+            dates[name] = max(int(stamp), (Path(common_dir) / "logs" / "refs" / "heads" / name).stat().st_mtime)
+        except OSError:
+            continue
+    return dates
+
+
+def _stale_orphans(repo_root: str, orphaned: list, max_age_hours: int) -> list:
+    """The orphans whose time is up: a recorded owner's session is archived, or (no owner
+    recorded at all) the branch's last activity is older than *max_age_hours*. A live or
+    unresolvable owner keeps its branch at any age, and an undatable ownerless one is kept."""
+    owners = _branch_owners(repo_root)
+    archived = _owner_archived({b: owners[b] for b in orphaned if b in owners})
+    ages = _branch_tip_dates(repo_root)
+    cutoff = time.time() - max_age_hours * 3600
+    return [b for b in orphaned
+            if (archived.get(b) is True if b in owners else ages.get(b, float("inf")) <= cutoff)]
+
+
+def _holding_unique_commits(repo_root: str, branches: list) -> set:
+    """The *branches* holding a commit that no remote-tracking ref and no local trunk reaches;
+    ``branch -D`` would leave those commits with nothing pointing at them. A git failure counts
+    the branch in (keep)."""
+    held = set(branches)
+    try:
+        exclusions = ["--remotes"]
+        trunk = _worktree_local_trunk(repo_root)
+        if trunk:
+            exclusions.append(trunk)
+        for branch in branches:
+            # One ``--not``: everything after it is an exclusion.
+            out = _git_out(["rev-list", "--max-count=1", f"refs/heads/{branch}", "--not", *exclusions],
+                           repo_root, timeout=15)
+            if out == "":
+                held.discard(branch)
+    except (OSError, subprocess.SubprocessError):
+        logger.debug("orphan branch reachability check failed; keeping the rest", exc_info=True)
+    return held
+
+
+def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None,
+                             max_age_hours: int = 24) -> None:
+    """Delete local ``hermes/hermes-*`` and ``pr-*`` branches with no worktree, except *protect*,
+    once :func:`_stale_orphans` says their time is up and :func:`_holding_unique_commits` says
+    deleting them loses no commit.
+
+    A branch is worktree-less before its work is done (the ref exists before its tree, and a tree
+    can be reaped on an earlier pass), so being an orphan alone never deletes it.
+    """
     try:
         listing = _git_out(["branch", "--format=%(refname:short)"], repo_root)
         if listing is None:
@@ -1145,8 +1372,15 @@ def _prune_orphaned_branches(repo_root: str, protect: Optional[set] = None) -> N
 
     if not orphaned:
         return
-    for i in range(0, len(orphaned), 50):
-        _git_quiet(["branch", "-D"] + orphaned[i:i + 50], repo_root, timeout=30,
+
+    stale = _stale_orphans(repo_root, orphaned, max_age_hours)
+    kept = _holding_unique_commits(repo_root, stale)
+    if kept:
+        logger.debug("Keeping %d orphaned branch(es) holding commits no remote or trunk has", len(kept))
+    reapable = [b for b in stale if b not in kept]
+    for i in range(0, len(reapable), 50):
+        _git_quiet(["branch", "-D"] + reapable[i:i + 50], repo_root, timeout=30,
                    log="Failed to prune orphaned branches",
                    stdin=subprocess.DEVNULL, env=noninteractive_git_env())
-    logger.debug("Pruned %d orphaned branches", len(orphaned))
+    if reapable:
+        logger.debug("Pruned %d orphaned branch(es)", len(reapable))

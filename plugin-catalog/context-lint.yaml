@@ -1,0 +1,17 @@
+name: context-lint
+repo: https://github.com/Shikhyy/hermes-context-lint
+sha: "dd18d8891c4a8bab122f82053a30e2106e1190dc"
+title: Context Lint
+description: "Lints the context files Hermes loads into every prompt (AGENTS.md, CLAUDE.md, .hermes.md, .cursorrules, .cursor/rules, SOUL.md) for credentials written into them and for references to project files that no longer exist, as the context_lint tool and the /context-lint command. Disclosure — read-only: it reads those files (up to 1 MB each) in the current project and SOUL.md in HERMES_HOME, or a file or folder passed as `path` after Hermes' own read denylist check; it walks the project's file names (not their contents) to match partial paths; it runs Hermes' redactor over lines in memory and reports only file names and line numbers, never the matched text; and it makes no network requests, runs no subprocesses, calls no model and writes no files."
+maintainer: Shikhyy
+tier: community
+category: tools
+requires_hermes: ">=0.23.5"
+docs_url: https://github.com/Shikhyy/hermes-context-lint/blob/dd18d8891c4a8bab122f82053a30e2106e1190dc/README.md
+version: "0.1.0"
+capabilities:
+  provides_tools:
+    - context_lint
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

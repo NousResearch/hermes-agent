@@ -5,7 +5,7 @@ description: "What to do when Hermes says another process holds an old copy of t
 
 # Session storage recovery
 
-Hermes keeps every conversation in one SQLite file per profile, `state.db`, with two
+Hermes keeps every conversation in one SQLite file per agent, `state.db`, with two
 sidecar files SQLite manages itself: `state.db-wal` (the write-ahead log) and `state.db-shm`.
 Several Hermes processes can share that file safely — the gateway, the Desktop app, the
 dashboard, cron, and CLI commands all write through SQLite's own locking.
@@ -22,7 +22,7 @@ refusal exists precisely so nothing gets lost.
 
 ## The fix in three steps
 
-1. **Quit every Hermes process on that profile.** Desktop app, gateway, dashboard, cron:
+1. **Quit every Hermes process on that agent.** Desktop app, gateway, dashboard, cron:
 
    ```bash
    hermes gateway stop          # add -p <profile> for a named profile
@@ -78,7 +78,9 @@ Override with --force if you accept the risk.
 
 `--dry-run` previews are never blocked. `--force` runs anyway — use it only when you know
 the listed processes are idle (a reader you started yourself, for example). The same check
-runs when you type `sessions optimize` in the Desktop console.
+runs when you type `sessions optimize` in the Desktop console. `optimize-storage` keeps watching
+while it runs: whenever another process holds the database (under `--force`, or one that opens it
+mid-run) it pauses between chunks so that process's writes get through, which makes it much slower.
 
 `hermes sessions prune` is the exception while the gateway is running: the gateway owns
 `state.db`, so prune shows its preview from a read-only view and the gateway itself deletes

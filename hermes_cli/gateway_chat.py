@@ -4,12 +4,16 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
+import logging
 import os
 from pathlib import Path
 import sys
 import uuid
 
-from hermes_cli.gateway_client import GatewayClientError, connect_gateway
+from hermes_cli.gateway_client import RESUME_KEY_MISMATCH, GatewayClientError, connect_gateway
+from hermes_cli.gateway_connection import RESUME_REFUSALS
+
+logger = logging.getLogger(__name__)
 
 # These options change execution or require frontend facilities not yet exposed by
 # the authority. Reject them, rather than mutate process-wide gateway settings.
@@ -57,6 +61,26 @@ def shell_client_env() -> dict:
     from hermes_cli.config import get_config_path
     from hermes_cli.config_effective import load_user_config_effective
     return collect_client_env(config=load_user_config_effective(get_config_path()))
+
+
+def program_resume_enabled(args) -> bool:
+    """Whether this launch reports OSC 7577 Program Resume: a pane token and ``display.program_resume``
+    not false. A bypass launch reads no profile, so its setting is the default."""
+    from hermes_cli.terminal_notify import osc7577_token
+
+    if osc7577_token() is None:
+        return False
+    if bypass_launch(args):
+        return True
+    try:
+        from hermes_cli.config import get_config_path
+        from hermes_cli.config_effective import load_user_config_effective
+
+        display = (load_user_config_effective(get_config_path()) or {}).get("display") or {}
+    except Exception:
+        logger.debug("program resume: config unreadable, using the default", exc_info=True)
+        display = {}
+    return display.get("program_resume", True) is not False
 
 
 def client_env_policy(parameters) -> dict:
@@ -133,8 +157,7 @@ async def _resume(client, args, **params):
         return await client.rpc("session.resume", **params, **({"api_key": key} if key else {}))
     except GatewayClientError as exc:
         if key and str(exc) == "admission_conflict":
-            raise GatewayClientError("--api-key on resume must be the key this session was launched with "
-                                     "(a session launched without --api-key keeps its profile credentials).") from None
+            raise GatewayClientError(RESUME_KEY_MISMATCH) from None
         raise
 
 
@@ -147,7 +170,7 @@ async def _resume_latest(client, args):
         try:
             return await _resume(client, args, session_id=crumb)
         except GatewayClientError as exc:
-            if str(exc) not in {"not_found", "permission_denied"}:
+            if str(exc) not in RESUME_REFUSALS:
                 raise
     workspace = await asyncio.to_thread(_workspace_key, _caller_cwd(args))
     try:
@@ -199,7 +222,8 @@ async def run_gateway_chat(args, emitter=None):
             # Finite runs are stored as ``oneshot`` (hidden from human pickers, still CLI history);
             # an explicit ``--source`` always wins. A remote gateway predating the label stores ``cli``.
             sources = contract.get("sources", [])
-            source = getattr(args, "source", None) or ("oneshot" if oneshot and "oneshot" in sources else "cli")
+            from agent.session_source import create_surface
+            source = create_surface(getattr(args, "source", None) or ("oneshot" if oneshot and "oneshot" in sources else "cli"))
             if source not in sources:
                 raise GatewayClientError(f"Gateway does not support source {source!r}")
             parameters = contract.get("parameters", [])
@@ -229,14 +253,21 @@ async def run_gateway_chat(args, emitter=None):
             await asyncio.to_thread(write_breadcrumb, snapshot["stored_session_id"])
         if emitter is not None:
             emitter.bind_session(snapshot["stored_session_id"])
+        from hermes_cli.program_resume import bypass_flags
         view = GatewayChatView(client, snapshot, quiet=quiet, emitter=emitter,
-                               usage_file=getattr(args, "usage_file", None))
+                               usage_file=getattr(args, "usage_file", None),
+                               resumed=bool(getattr(args, "resume", None) or title or latest),
+                               program_resume=program_resume_enabled(args), resume_flags=bypass_flags(args))
         view.launch_api_key = getattr(args, "api_key", None)  # /new keeps this launch's key
         view.unattended = isinstance(oneshot_prompt, str)
         view.resume_footer = oneshot and not quiet
         if (getattr(args, "resume", None) or title or latest) and not quiet:
+            from agent.context_compressor import MODEL_ONLY_DISPLAY_METADATA_KEY
             for row in snapshot.get("messages", []):
-                if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str):
+                # A micro-compaction merge (model_only) is not printed: its original prompts are.
+                metadata = row.get("display_metadata")
+                merged = isinstance(metadata, dict) and metadata.get(MODEL_ONLY_DISPLAY_METADATA_KEY)
+                if row.get("role") in {"user", "assistant"} and isinstance(row.get("content"), str) and not merged:
                     print(f"{row['role']}: {row['content']}")
         return await view.run(query, oneshot=oneshot)
 
@@ -263,7 +294,7 @@ def resume_policy_error(keys):
 
 def exit_on_resume_refusal(exc):
     """A refused resume is a usage error on every classic path (interactive startup's copy): ``Error:``, exit 2."""
-    if isinstance(exc, GatewayClientError) and str(exc).startswith(_RESUME_POLICY_MISMATCH):
+    if isinstance(exc, GatewayClientError) and str(exc).startswith((_RESUME_POLICY_MISMATCH, RESUME_KEY_MISMATCH)):
         print(f"Error: {exc}", file=sys.stderr)
         raise SystemExit(2) from None
 
@@ -286,7 +317,8 @@ def _requested_policy(args):
         if not policy["skills"]:
             policy.pop("skills")
     if getattr(args, "source", None):
-        policy["source"] = args.source
+        from agent.session_source import create_surface
+        policy["source"] = create_surface(args.source)
     return policy
 
 

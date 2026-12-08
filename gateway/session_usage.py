@@ -8,8 +8,10 @@ call and at turn end of a local-viewer turn, and returned by the ``session.stats
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import dataclasses
+import time
 
 _COUNTERS = (("input_tokens", "session_input_tokens"), ("output_tokens", "session_output_tokens"),
              ("cache_read_tokens", "session_cache_read_tokens"),
@@ -57,6 +59,23 @@ def _rate_limit(agent):
     return None
 
 
+def plan_gauge(agent) -> dict | None:
+    """Window plans only: the allowance the status bar shows at a glance (today's, else the one that binds),
+    from the reply headers the agent already tracks — no extra round trip, None for everyone else."""
+    with contextlib.suppress(Exception):
+        state = getattr(agent, "_credits_state", None)
+        if getattr(state, "is_usage_window", False) is True:  # `is True`: a Mock agent's attribute is not a plan
+            binding = state.binding_gauge
+            day = next((g for g in state.gauges if g.id == "day" and g.scope == "all"), None)
+            # A full allowance is what blocks, so it wins over today's; a passed reset is no longer current.
+            gauge = binding if binding is not None and binding.full else (day or binding)
+            reset = getattr(gauge, "resets_at_ms", None)
+            if gauge is not None and not (isinstance(reset, int) and 0 < reset <= int(time.time() * 1000)):
+                return {"id": gauge.id, "label": gauge.label, "used_bp": int(gauge.used_bp),
+                        "resets_at_ms": gauge.resets_at_ms}
+    return None
+
+
 def usage_stats(agent) -> dict:
     """The frozen ``session.usage`` / ``session.stats`` dict; zeros before the first turn built an agent."""
     stats: dict = {key: int(getattr(agent, attr, 0) or 0) for key, attr in _COUNTERS}
@@ -71,7 +90,7 @@ def usage_stats(agent) -> dict:
             tps = _finite(sum(outputs[-n:]) / total) if total > 0 else None
     active = 0
     with contextlib.suppress(Exception):
-        from tools.async_delegation import active_count
+        from agent.subagents.background import active_count
         active = active_count()
     base = getattr(agent, TURN_BASE_ATTR, None)
     stats.update(avg_latency_s=avg_latency, tokens_per_s=tps,
@@ -80,7 +99,48 @@ def usage_stats(agent) -> dict:
                  model=str(getattr(agent, "model", "") or ""), provider=str(getattr(agent, "provider", "") or ""),
                  fallback_model=(str(getattr(agent, "model", "") or "") or None)
                  if getattr(agent, "_fallback_activated", False) is True else None)
+    if (gauge := plan_gauge(agent)) is not None:  # absent off a window plan, as on the embedded path
+        stats["plan_gauge"] = gauge
+    if (warm_until := safe_warm_until(agent)) is not None:
+        stats["prompt_cache_warm_until"] = warm_until
     return stats
+
+
+def safe_warm_until(agent) -> float | None:
+    """The live/cold indicator's end (``prompt_cache_warm_until``); None when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import prompt_cache_warm_until
+        warm_until = prompt_cache_warm_until(agent) if agent is not None else None
+        return round(warm_until, 3) if warm_until is not None else None
+    return None
+
+
+def stored_warm_until(authority, ref) -> float | None:
+    """:func:`safe_warm_until` for a session no agent holds (a resume after a restart): its saved clock,
+    checked against the stored context generation and route. None when unknown, never raises."""
+    with contextlib.suppress(Exception):
+        from agent.prompt_cache_clock import current_generation, stored_prompt_cache_warm_until
+        from gateway.session_persistence import authority_persistence
+        from gateway.session_tui_reads import _context_id, _saved_route
+        store = authority_persistence(authority)
+        tip = _context_id(authority, ref)
+        row = store.sessions.get(tip)
+        if row is not None:
+            warm_until = stored_prompt_cache_warm_until(row.prompt_cache_clock, session_id=tip,
+                                                        generation=current_generation(store.usage, tip),
+                                                        saved_route=_saved_route(row))
+            return round(warm_until, 3) if warm_until is not None else None
+    return None
+
+
+def status_bar_extras(agent) -> dict:
+    """The embedded ``_get_usage`` view's ``plan_gauge`` and ``cache_warm_until``, each only when known."""
+    extras: dict = {}
+    if (gauge := plan_gauge(agent)) is not None:
+        extras["plan_gauge"] = gauge
+    if (warm_until := safe_warm_until(agent)) is not None:
+        extras["cache_warm_until"] = warm_until
+    return extras
 
 
 def carried_compression_count(live, agent=None) -> int:
@@ -92,12 +152,43 @@ def carried_compression_count(live, agent=None) -> int:
     return max(carried if isinstance(carried, int) else 0, own if isinstance(own, int) else 0)
 
 
-def note_compression(authority, ref, live) -> None:
-    """A committed (never an exact-retried) compress: one more compaction than the evicted agent saw."""
-    agent = None
-    with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
-        agent = authority.agent(ref)
+def note_compression(authority, ref, live, agent=None) -> None:
+    """A committed (never an exact-retried) compress: one more compaction than the evicted agent saw
+    (``agent``: the session's agent when the caller already holds it, e.g. one an eviction released)."""
+    if agent is None:
+        with contextlib.suppress(AttributeError, KeyError):  # a runner without an agent cache has none
+            agent = authority.agent(ref)
     live.compression_count = carried_compression_count(live, agent) + 1
+
+
+def _transcript_mark(authority, ref) -> tuple:
+    """What the published compacted size priced: the tip, its newest active row, and the model calls the
+    store counted. A later turn (any surface) records a call; a rewind retires the newest rows."""
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_tui_reads import _context_id
+    store = authority_persistence(authority)
+    tip = _context_id(authority, ref)
+    row = store.sessions.get(tip)
+    calls = int(row.as_session_row().get("api_call_count") or 0) if row is not None else None
+    return tip, store.messages.active_watermark(tip).last_active, calls
+
+
+def compacted_context(authority, ref, live, agent) -> dict:
+    """The compacted size ``publish_compacted_context`` showed, for readers that would otherwise answer 0
+    (no agent since the compaction evicted it, or one not used yet), while the transcript it priced is
+    the one stored: {} once a turn's call measured it or a rewind removed rows. Never raises."""
+    record = getattr(live, "compacted_context", None)
+    if not record or (agent is not None and getattr(agent, "session_api_calls", 0)):
+        return {}
+    with contextlib.suppress(Exception):
+        tip, newest, calls = _transcript_mark(authority, ref)
+        was_tip, was_newest, was_calls = record["mark"]
+        if tip == was_tip and calls == was_calls and newest is not None and was_newest is not None \
+                and newest >= was_newest:
+            return dict(record["stats"])
+    if live.compacted_context is record:  # a newer compaction's record, published during these reads, stays
+        live.compacted_context = None
+    return {}
 
 
 def seed_compression_count(live, agent) -> None:
@@ -124,7 +215,7 @@ def tui_usage(stats: dict) -> dict:
         usage.update(context_used=used, context_max=maximum,
                      context_percent=max(0, min(100, round(used / maximum * 100))),
                      context_source=source, context_estimated=source != "provider_usage")
-    if stats.get("context_length") is not None:
+    if stats.get("context_source") is not None:  # a compressor, sized or not (``_get_usage``'s ``if comp``)
         usage["compressions"] = stats.get("compression_count") or 0
     prompt_total, cache_read = stats.get("prompt_tokens") or 0, stats.get("cache_read_tokens") or 0
     if prompt_total > 0 and cache_read > 0:
@@ -134,7 +225,38 @@ def tui_usage(stats: dict) -> dict:
             usage[key] = round(float(stats[source_key]), 1)
     if isinstance(stats.get("active_subagents"), int):
         usage["active_subagents"] = stats["active_subagents"]
+    if isinstance(stats.get("plan_gauge"), dict):
+        usage["plan_gauge"] = stats["plan_gauge"]
+    if isinstance(stats.get("prompt_cache_warm_until"), (int, float)):
+        usage["cache_warm_until"] = stats["prompt_cache_warm_until"]
     return usage
+
+
+def usage_frame(stats: dict) -> dict:
+    """The ``session.usage`` event payload: BOTH views of the same counters, in one frame.
+
+    ``SessionUsagePayload`` (``tui_gateway/contracts/events.py``) allows either view — the TUI
+    ``usage`` object (``server._start_usage_ticker``) or the session-cumulative counters at the top
+    level — and the readers on the far end want different halves. The classic CLI
+    (``hermes_cli.gateway_connection.SessionState.apply_event``) keeps the top-level counters
+    whenever they are present and ignores the nested view; ACP (``acp_adapter.gateway_server``)
+    reads only the top level; a Desktop bundle older than ``usageFromTick`` reads only
+    ``payload.usage``, so its context / cache-hit / tokens-per-second meters render their empty
+    placeholder for as long as the frame carries the counters alone. Publishing both serves every
+    viewer from one frame, and leaves the counters untouched for every existing consumer.
+
+    ``usage`` is the standard status-bar projection of the embedded ticker's ``server._get_usage``
+    view, with two exceptions: ``dev_credits_spent_micros`` (``HERMES_DEV_CREDITS`` only) is not
+    carried, and ``avg_latency_s`` / ``avg_tps`` are rounded from the counters' two decimals rather
+    than the raw values, so they can differ by 0.1 at a rounding boundary. A Desktop bundle that
+    reads only ``payload.usage`` fills its meters here too. The
+    top-level counters on this event are deprecated: new viewers read ``usage`` (or call
+    ``session.stats`` for the counters). Before they can be dropped, these readers must move off
+    them: the classic CLI's ``SessionState.apply_event`` → ``GatewayAgent.apply_session_usage``,
+    ACP's ``_project_usage`` (``usage_update`` / ``turn_usage``), and the flat branch of
+    ``usageFromTick`` (Desktop and Ink).
+    """
+    return {"usage": tui_usage(stats), **stats}
 
 
 def publish_usage(turn, agent, *, record: bool = False) -> None:
@@ -145,7 +267,7 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
         return
     with contextlib.suppress(Exception):
         stats = usage_stats(agent)
-        turn._publish_execution("session.usage", stats)
+        turn._publish_execution("session.usage", usage_frame(stats))
         if record:
             from gateway.session_results import execution_result
             captured = execution_result.get()
@@ -153,13 +275,154 @@ def publish_usage(turn, agent, *, record: bool = False) -> None:
                 captured["session_usage"] = stats
 
 
+def idle_usage_publisher(owner, agent):
+    """The agent's ``prompt_cache_callback`` for a local viewer's session: one ``session.usage`` frame on the
+    session's own stream, which outlives the turn's execution, so a keep-alive between turns moves every
+    viewer's live/cold indicator (and the totals it billed) instead of leaving it to go cold at the old end.
+    An agent the session no longer runs (``/model``, ``/new`` evicted it mid-refresh) publishes nothing."""
+    if owner is None:
+        return None
+    authority, session_id, _generation = owner
+
+    def publish() -> None:
+        from gateway.session_contract import SessionRef
+        live = authority.sessions.get(session_id)
+        if live is not None and authority.agent(SessionRef(authority.profile_id, session_id)) is agent:
+            live.event_stream.publish(session_id, usage_frame(usage_stats(agent)), event_type="session.usage")
+    return publish
+
+
+def publish_cold_cache(live, session_id) -> None:
+    """Tell a session's viewers its prompt cache is cold now: a committed model switch, compaction or reset
+    rewrote the prefix, and the evicted agent that held the old window will publish nothing more."""
+    live.compacted_context = None  # the rewrite this frame reports replaced what a compaction showed
+    live.event_stream.publish(session_id, {"prompt_cache_warm_until": 0.0}, event_type="session.usage")
+
+
+def publish_compacted_context(runner, session_key, compacted_id, compacting_agent, messages,
+                              session_agent=None):
+    """A compaction no viewer's turn ran (cache edge, idle, a messaging ``/compress``) committed: record
+    the compacted transcript's size (an estimate until the next request reports real usage) as what
+    ``session.stats`` and resume snapshots answer, and return the send of one partial frame telling the
+    session's viewers (cold cache, that size, the count). The caller sends it once the old agent is
+    evicted, so a snapshot read when the frame lands agrees with it. None without a live session (a
+    messaging-only chat); never raises into the compaction."""
+    with contextlib.suppress(Exception):
+        from agent.conversation_compression_manual import estimate_request_tokens
+        from gateway.session_contract import SessionRef
+        from gateway.session_detached import _route_authority
+        # The conversation that compacted (its id from before the commit), never the key's current
+        # route: a /resume during the summary points the key at another conversation.
+        authority = _route_authority(runner, runner.session_store, session_key)
+        if authority is None:
+            return
+        owner = authority.logical_owner(compacted_id)
+        if (live := authority.sessions.get(owner)) is None:
+            return
+        ref = SessionRef(authority.profile_id, owner)
+        # The session's own agent prices the system prompt and tools its next request sends; the
+        # throwaway agent that compacted loads the default toolsets and would overstate them. An
+        # eviction-triggered compaction already released it from the cache, so the job passes it in.
+        own = session_agent or authority.agent(ref)
+        priced_by = own or compacting_agent
+        note_compression(authority, ref, live, own)
+        frame: dict = {"prompt_cache_warm_until": 0.0, "compression_count": live.compression_count}
+        tokens = estimate_request_tokens(priced_by, messages)
+        length = max(0, getattr(priced_by.context_compressor, "context_length", 0) or 0)
+        if tokens > 0:
+            shown = min(tokens, length) if length else tokens
+            frame.update(last_prompt_tokens=shown, context_tokens=shown, context_source="local_estimate")
+        if length:
+            frame["context_length"] = length
+        live.compacted_context = None
+        with contextlib.suppress(Exception):  # unmarked (no store to read): readers keep answering as before
+            live.compacted_context = {"mark": _transcript_mark(authority, ref), "stats": {key: frame[key] for key in (
+                "last_prompt_tokens", "context_tokens", "context_source", "context_length") if key in frame}}
+        return lambda: live.event_stream.publish(owner, frame, event_type="session.usage")
+    return None
+
+
+_STORED_COUNTERS = ("input_tokens", "output_tokens", "cache_read_tokens", "cache_write_tokens", "reasoning_tokens")
+
+
+def _stored_stats(row: dict) -> dict:
+    """A session row's cumulative counters in ``usage_stats``' shape. The row's ``input_tokens`` excludes cache
+    reads and writes, so the prompt total adds them back for the cache hit rate."""
+    counts = {key: int(row.get(key) or 0) for key in _STORED_COUNTERS}
+    return {**counts, "prompt_tokens": counts["input_tokens"] + counts["cache_read_tokens"] + counts["cache_write_tokens"],
+            "completion_tokens": counts["output_tokens"], "total_tokens": counts["input_tokens"] + counts["output_tokens"],
+            "api_calls": int(row.get("api_call_count") or 0), "model": row.get("model") or ""}
+
+
+def snapshot_usage(authority, ref, agent) -> dict | None:
+    """The status-bar ``usage`` a resume / ``session.info`` snapshot carries, so a viewer switching to the
+    session paints its own cache hit and ``t/s`` instead of the last-viewed session's. An agent that has
+    called the model answers as its ``session.usage`` frames do; otherwise (no agent since a restart, or one
+    not used yet) the stored row answers, with no ``t/s`` since latency is not stored."""
+    if agent is not None and getattr(agent, "session_api_calls", 0):
+        result = usage_stats(agent)
+        result["compression_count"] = carried_compression_count(authority.sessions.get(ref.session_id), agent)
+        return tui_usage(result)
+    from gateway.session_persistence import authority_persistence
+    row = authority_persistence(authority).sessions.get(ref.session_id)
+    if row is None:
+        return None
+    live = authority.sessions.get(ref.session_id)
+    usage = tui_usage({**_stored_stats(row.as_session_row()), **compacted_context(authority, ref, live, agent),
+                       "compression_count": carried_compression_count(live, agent)})
+    # An agent built but not used yet restores the saved clock itself; with none, the store answers.
+    warm_until = safe_warm_until(agent) if agent is not None else stored_warm_until(authority, ref)
+    if warm_until is not None:
+        usage["cache_warm_until"] = warm_until
+    return usage
+
+
+async def account_usage(connection, ref, params):
+    """``session.account_usage {session_id}``: the CLI's /usage account blocks for the route this
+    session runs (``_session_runtime``: its agent's, else the one its next turn resolves, so
+    ``provider: auto`` is the saved login), fetched off the loop in the owning profile's scope:
+    the provider's plan limits, then the Nous section whenever Nous is signed in (``nous_usage_view``), with
+    the same read's dollar model on a Nous route (``nous_usage``: the classic CLI's two-bar block)."""
+    import asyncio
+    from agent.account_usage import account_limit_lines
+    from agent.account_usage_nous import nous_usage_view
+    from agent.billing_usage import usage_model_wire
+    from agent.billing_links import is_nous_inference_route
+    from gateway.session_authorities import owner_scope
+    from gateway.session_llm_oneshot import _session_runtime
+    from hermes_cli.auth import AuthError
+    await connection.authority.resolve(connection.actor, ref)
+    authority = connection.authority
+    runtime = _session_runtime(authority, ref)
+    credits_state = getattr(authority.agent(ref), "_credits_state", None)  # the last reply's Nous gauges
+
+    def fetch():
+        with owner_scope(authority):
+            try:
+                route = runtime() or {}
+            except AuthError:  # signed out: no route to report limits or a Nous balance for
+                route = {}
+            provider, base_url = route.get("provider") or "", route.get("base_url") or ""
+            lines = account_limit_lines(provider, base_url=base_url or None, api_key=route.get("api_key"))
+            nous_route = is_nous_inference_route(provider, base_url)
+            nous, usage = nous_usage_view(nous_route=nous_route, credits_state=credits_state)
+        dollars = usage_model_wire(usage)
+        return {"lines": lines, "nous_lines": nous, "nous_route": nous_route} | ({"nous_usage": dollars} if dollars else {})
+    return await asyncio.to_thread(fetch)
+
+
 async def stats(connection, ref, params):
     """``session.stats {session_id}``: the same dict ``session.usage`` carries."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
     if set(params) - {"session_id", "profile"}:
-        raise RuntimeStoreError("invalid_params")
+        raise AuthorityRefusal("invalid_params")
     await connection.authority.resolve(connection.actor, ref)
     agent = connection.authority.agent(ref)
-    result = usage_stats(agent)
-    result["compression_count"] = carried_compression_count(connection.authority.sessions.get(ref.session_id), agent)
+    live = connection.authority.sessions.get(ref.session_id)
+    result = usage_stats(agent) | await asyncio.to_thread(compacted_context, connection.authority, ref, live, agent)
+    result["compression_count"] = carried_compression_count(live, agent)
+    if agent is None:
+        warm_until = await asyncio.to_thread(stored_warm_until, connection.authority, ref)
+        if warm_until is not None:
+            result["prompt_cache_warm_until"] = warm_until
     return result

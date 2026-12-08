@@ -6,15 +6,50 @@
 import contextlib
 import difflib
 import inspect
+import ntpath
+import posixpath
 import re
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Callable, Dict, List, NamedTuple, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
     from tools.file_operations_common import PatchResult
 
 from tools.file_operations_common import PatchResult
+
+
+class PatchShape(Enum):
+    """The two edits a ``patch`` tool call can carry. Values are the legacy ``mode`` names."""
+    REPLACE = "replace"
+    V4A = "patch"
+
+
+PATCH_SHAPE_ERROR = (
+    "patch takes one of two shapes: path + old_string + new_string (find-and-replace), "
+    "or patch alone (a V4A '*** Begin Patch' ... '*** End Patch' body). Send one and leave "
+    "the other's fields out."
+)
+
+
+def patch_shape(args: Mapping[str, Any]) -> Optional[PatchShape]:
+    """Which edit a ``patch`` call carries, read from its arguments; ``None`` when they fit
+    neither shape, or both and no string ``mode`` of ``"replace"`` or ``"patch"`` picks one.
+
+    Models that fill every schema field send unused ones as ``""`` or ``null``, so only a
+    non-empty value counts. ``new_string`` is no signal: ``""`` is a real deletion. The
+    unadvertised ``mode`` argument only breaks a tie, so recorded calls that sent a ``path``
+    alongside a V4A body replay as they did.
+    """
+    body = args.get("patch")
+    v4a = isinstance(body, str) and bool(body) and not body.isspace()
+    replace = bool(args.get("path")) or bool(args.get("old_string"))
+    if v4a != replace:
+        return PatchShape.V4A if v4a else PatchShape.REPLACE
+    if not v4a:
+        return None
+    mode = args.get("mode")
+    return {"replace": PatchShape.REPLACE, "patch": PatchShape.V4A}.get(mode) if isinstance(mode, str) else None
 
 
 class OperationType(Enum):
@@ -146,32 +181,90 @@ def _hint_ambiguity(content: str, hint: str, tail: str = "") -> tuple[int, str]:
     return n, f"context hint '{hint}' is ambiguous ({n} occurrences){tail}" if n > 1 else ""
 
 
+def _overlay_key(path: str, file_ops: Any) -> str:
+    """One validation-overlay key per backend file, however the patch spells it.
+
+    Lexical only (the parser cannot resolve paths on a remote backend): ``x``, ``./x``,
+    ``a//x`` and ``<cwd>/x`` share a key, so a second op on an alias validates against the
+    first op's simulated result instead of the stale on-disk file. Never merge two real files:
+    on POSIX ``..`` is kept, because the kernel resolves it AFTER following symlinks
+    (``sub/link/../f`` is ``real/f`` when ``link`` points into ``real/``); Windows collapses
+    ``..`` lexically and is case-insensitive, so only a Windows backend gets ntpath folding.
+    Keys the path the backend opens: the backend's own ``_expand_path`` (``~`` -> its HOME, a
+    host path under a docker workspace mount -> the container path) runs first. A trailing
+    ``/`` or ``/.`` needs a directory, so it keeps a marker and never shares the file's key.
+    """
+    env = getattr(file_ops, "env", None)
+    cwd = getattr(env, "cwd", None) or getattr(file_ops, "cwd", None)
+    cwd = cwd if isinstance(cwd, str) else ""
+    path = path.strip()
+    expand = getattr(file_ops, "_expand_path", None)
+    expanded = expand(path) if callable(expand) else None
+    path = expanded if isinstance(expanded, str) and expanded else path
+    if _backend_is_windows(env, cwd):
+        tail = "\\" if re.search(r"[\\/]\.?[\\/]*$", path) else ""
+        return ntpath.normcase(ntpath.normpath(ntpath.join(cwd, path))) + tail
+    raw = posixpath.join(cwd, path) if cwd.startswith("/") else path
+    segments = [seg for seg in raw.split("/") if seg not in ("", ".")]
+    tail = "/" if segments and raw.split("/")[-1] in ("", ".") else ""
+    return ("/" if raw.startswith("/") else "") + "/".join(segments) + tail
+
+
+def _backend_is_windows(env: Any, cwd: str) -> bool:
+    """A local env on a Windows host, or a backend whose cwd is a drive path. Remote
+    sandboxes (docker, ssh, modal ...) are POSIX shells even when Hermes runs on Windows."""
+    from terminal_backends.local import _IS_WINDOWS
+    return bool(_IS_WINDOWS and getattr(env, "is_local", False)) or bool(
+        re.match(r"^[A-Za-z]:[\\/]", cwd))
+
+
+def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
+    """The refusal a Delete or Move entry meets when applied, checked by the same ``file_ops`` on the same paths,
+    so a refused entry fails validation before any operation of the patch runs (#156063)."""
+    if op.operation == OperationType.DELETE:
+        return file_ops.entry_write_denied(op.file_path, verb="Delete")
+    if op.operation == OperationType.MOVE:
+        return next(filter(None, (file_ops.entry_write_denied(p, verb="Move") for p in (op.file_path, op.new_path) if p)),
+                    None)
+    return None
+
+
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
     """Dry-run every operation -> error strings (empty = safe). UPDATE hunks are simulated in
     order so later hunks see post-earlier-hunk content, exactly as apply will."""
     from tools.fuzzy_match import fuzzy_find_and_replace, is_already_applied
     errors: list[str] = []
     real_change_count = 0
-    # Overlay so inter-op state validates (a MOVE creating the path a later UPDATE targets).
+    # Overlay so inter-op state validates (a MOVE creating the path a later UPDATE targets),
+    # keyed by _overlay_key so path aliases share one entry.
     pending_content: dict = {}
     removed_paths: set = set()
 
-    def _read(path: str) -> tuple[Optional[str], Optional[str]]:
-        if path in pending_content:
-            return pending_content[path], None
-        if path in removed_paths:
-            return None, "file not found"
+    def _read_checked(path: str) -> tuple[Optional[str], Optional[str], bool]:
+        """(content, error, too_large): too_large means the file exists on disk but is past
+        read_file_raw's cap; the patch's own overlay always answers first."""
+        key = _overlay_key(path, file_ops)
+        if key in pending_content:
+            return pending_content[key], None, False
+        if key in removed_paths:
+            return None, "file not found", False
         r = file_ops.read_file_raw(path)
-        return (None, r.error) if r.error else (r.content, None)
+        if r.error:
+            return None, r.error, bool(getattr(r, "_too_large", False))
+        return r.content, None, False
+
+    def _read(path: str) -> tuple[Optional[str], Optional[str]]:
+        return _read_checked(path)[:2]
 
     def _occupied(path: str) -> Optional[str]:
         """Why an Add target or Move destination is not free, or None. Only a read that reports
         the path absent (``not_found``) frees it: a read that FAILED (no byte transport, a
         directory, an unreadable file) says nothing about what is there, and taking it as free
         writes over the file the check exists to protect."""
-        if path in pending_content:
+        key = _overlay_key(path, file_ops)
+        if key in pending_content:
             return "exists"
-        if path in removed_paths:
+        if key in removed_paths:
             return None
         r = file_ops.read_file_raw(path)
         if not r.error:
@@ -181,8 +274,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
     def _validate_update(op: PatchOperation) -> None:
         nonlocal real_change_count
         simulated, read_err = _read(op.file_path)
-        if read_err:
-            errors.append(f"{op.file_path}: {read_err}")
+        if read_err or simulated is None:
+            errors.append(f"{op.file_path}: {read_err or 'file content unavailable'}")
             return
         for hunk_index, hunk in enumerate(op.hunks, start=1):
             search_lines, replace_lines = _split_hunk(hunk)
@@ -213,19 +306,25 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
                     f"{op.file_path}: hunk {hunk_index} {label} not found"
                     + (f" — {match_error}" if match_error else "")
                     + _no_match_hint(match_error, search_pattern, simulated))
-        pending_content[op.file_path] = simulated
+        pending_content[_overlay_key(op.file_path, file_ops)] = simulated
 
     def _remove(path: str) -> None:
-        removed_paths.add(path)
-        pending_content.pop(path, None)
+        key = _overlay_key(path, file_ops)
+        removed_paths.add(key)
+        pending_content.pop(key, None)
 
     for op in operations:
         if op.operation == OperationType.UPDATE:
             _validate_update(op)
             continue
         real_change_count += 1
+        if denied := _entry_refusal(op, file_ops):
+            errors.append(denied)
+            continue
         if op.operation == OperationType.DELETE:
-            if _read(op.file_path)[1]:
+            # A file over read_file_raw's cap exists; Delete needs no content, so it stays legal.
+            _content, read_err, too_large = _read_checked(op.file_path)
+            if read_err and not too_large:
                 errors.append(f"{op.file_path}: file not found for deletion")
             else:
                 _remove(op.file_path)
@@ -242,7 +341,7 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             elif dst_taken:
                 errors.append(f"{op.new_path}: {dst_taken}")
             elif not src_err:  # only a cleanly-validated move updates the overlay
-                pending_content[op.new_path] = src_content if src_content is not None else ""
+                pending_content[_overlay_key(op.new_path, file_ops)] = src_content if src_content is not None else ""
                 _remove(op.file_path)
         elif op.operation == OperationType.ADD:
             # An Add must create a NEW file. If the target already exists, write_file
@@ -258,8 +357,8 @@ def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> lis
             elif add_taken:
                 errors.append(f"{op.file_path}: {add_taken}")
             else:
-                removed_paths.discard(op.file_path)
-                pending_content[op.file_path] = '\n'.join(
+                removed_paths.discard(_overlay_key(op.file_path, file_ops))
+                pending_content[_overlay_key(op.file_path, file_ops)] = '\n'.join(
                     line.content for hunk in op.hunks for line in hunk.lines if line.prefix == '+')
     if not errors and real_change_count == 0:
         errors.append("Patch contains no changes (only context lines were provided)")
@@ -301,7 +400,7 @@ def _unified_diff(path: str, old: str, new: Optional[str]) -> str:
 def apply_v4a_operations(operations: list[PatchOperation], file_ops: Any) -> PatchResult:
     """Two-phase: validate everything, then apply (atomic on validation failure). A phase-2
     failure (validate/apply race) carries a ``git diff`` note since state may be inconsistent.
-    ``file_ops`` needs read_file_raw/write_file/delete_file/move_file."""
+    ``file_ops`` needs read_file_raw/write_file/delete_file/move_file, and entry_write_denied for Delete/Move."""
 
     def _bullets(errs: list[str]) -> str:
         return "\n".join(f"  • {e}" for e in errs)
@@ -380,10 +479,12 @@ def _apply_add(op: PatchOperation, file_ops: Any) -> ApplyResult:
 def _apply_delete(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Delete a file, producing a real unified diff of the removed content."""
     read_result = file_ops.read_file_raw(op.file_path)  # re-read guards validate/apply races
-    if read_result.error:
+    too_large = getattr(read_result, "_too_large", False)  # exists, just past the read cap: no diff
+    if read_result.error and not too_large:
         return _fail(f"Cannot delete {op.file_path}: file not found")
     result = file_ops.delete_file(op.file_path)
-    diff = _unified_diff(op.file_path, read_result.content, None) or f"# Deleted: {op.file_path}"
+    diff = (None if too_large else _unified_diff(op.file_path, read_result.content, None)) \
+        or f"# Deleted: {op.file_path}"
     return _fail(result.error) if result.error else ApplyResult(True, diff)
 
 
@@ -420,9 +521,10 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Apply each hunk via fuzzy replace, then write once."""
     from tools.fuzzy_match import boundary_note, fuzzy_find_and_replace, is_already_applied
     read_result = file_ops.read_file_raw(op.file_path)  # raw: no line numbers / truncation
-    if read_result.error:
-        return _fail(f"Cannot read file: {read_result.error}")
-    current_content = new_content = read_result.content
+    if read_result.error or read_result.content is None:
+        return _fail(f"Cannot read file: {read_result.error or 'file content unavailable'}")
+    current_content: str = read_result.content
+    new_content: str = current_content
     notes: list[str] = []  # escape-drift corrections, appended by fuzzy_find_and_replace
     strategies: list[str] = []  # the fuzzy strategies that located the hunks
     for hunk in op.hunks:
@@ -431,14 +533,15 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
             continue
         search_pattern, replacement = '\n'.join(search_lines), '\n'.join(replace_lines)
         if not search_lines:
-            new_content, err = _insert_addition_only(new_content, hunk, replacement)
-            if err:
-                return _fail(err)
+            inserted, err = _insert_addition_only(new_content, hunk, replacement)
+            if err or inserted is None:
+                return _fail(err or "Could not insert addition-only hunk")
+            new_content = inserted
             continue
         new_content, count, strategy, error = fuzzy_find_and_replace(
             new_content, search_pattern, replacement, replace_all=False, correction_notes=notes)
         if not (error and count == 0):
-            if count > 0:
+            if count > 0 and strategy is not None:
                 strategies.append(strategy)
             continue
         # Retry inside a window around the context hint, if any.
@@ -450,7 +553,8 @@ def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
                 new_content[window_start:window_end], search_pattern, replacement, replace_all=False,
                 correction_notes=notes)
             if count > 0:
-                strategies.append(strategy)
+                if strategy is not None:
+                    strategies.append(strategy)
                 new_content = new_content[:window_start] + window_new + new_content[window_end:]
                 error = None
         if error:

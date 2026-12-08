@@ -41,7 +41,7 @@ def profile(tmp_path, monkeypatch):
     monkeypatch.setenv("GATEWAY_RELAY_PLATFORMS", "slack")
     monkeypatch.setenv("GATEWAY_RELAY_IDP_TOKEN_URL", "https://identity.example/token")
     monkeypatch.setenv("SLACK_BOT_TOKEN", "native-test-token")
-    monkeypatch.setattr("hermes_cli.plugins.discover_plugins", lambda: None)
+    # Discovery stays live: Slack's SLACK_BOT_TOKEN env row is declared by its bundled plugin entry.
     monkeypatch.setattr(GatewayStartupMixin, "_register_config_hooks", lambda *a, **k: None)
     platform_registry.unregister("relay")
     yield tmp_path
@@ -136,6 +136,21 @@ def test_malformed_user_yaml_drops_the_yaml_layer_for_both_readers(profile, monk
     relay it then refuses to register."""
     (profile / "config.yaml").write_text("platforms: [\n")
     write_disable(profile, "managed", monkeypatch)
+    config = load_gateway_config()
+
+    assert relay.relay_explicitly_disabled() is False
+    assert config.platforms[Platform.RELAY].enabled is True
+    assert relay.relay_url() == URL
+
+
+@pytest.mark.parametrize("extra", [None, [1]], ids=["null", "list"])
+def test_malformed_platform_extra_drops_the_yaml_layer_for_both_readers(profile, extra):
+    """One platform's non-mapping ``extra`` makes the loader drop config.yaml; the predicate must
+    drop it too instead of raising, or a standalone cron run fails delivery to every destination.
+    The relay block comes FIRST: the loader must not keep the blocks merged before the bad one."""
+    (profile / "config.yaml").write_text(
+        "platforms:\n  relay:\n    enabled: false\n"
+        f"  discord:\n    enabled: false\n    extra: {json.dumps(extra)}\n")
     config = load_gateway_config()
 
     assert relay.relay_explicitly_disabled() is False

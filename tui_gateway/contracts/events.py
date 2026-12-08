@@ -15,10 +15,12 @@ closed, so a drifted emitter fails the suite (``registry.check_payload`` raises 
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Payload, WireEnum
-from .common import MessageReaction, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
+from .common import MessageReaction, PlanGauge, SessionLiveInfo, SubagentStatus, ToolLabel, ToolLabelKind, Usage
 from .config_free_tier_control import FreeTierChallengePayload, SessionControlSnapshot
 from .registry import event
 
@@ -58,6 +60,17 @@ class GatewayReadyPayload(Payload):
     # WebSocket transport bound to a session authority: session verbs speak the canonical wire
     # (``runtime.describe`` / ``session.create source=…``), so an explicit attach must negotiate it.
     session_authority: bool | None = None
+    #: Content etag of ``skin`` (``change_watcher.skin_etag``): a client that already holds this
+    #: skin body can tell it is unchanged without comparing the body. Reconnects are the case this
+    #: exists for; a first connect has no cache either way.
+    skin_etag: str = ""
+    #: This connection serves ``client.hello``: the client may fold its first frame into ONE
+    #: round trip (capabilities + every session's replay + ``open_requests``) instead of a
+    #: ``client.capabilities`` call plus one ``session.events.since`` per session. False/absent on a
+    #: backend (or transport) that does not, and the client keeps the legacy sequence on the same
+    #: socket. Advertised per CONNECTION — the authority answers ``client.hello``, so a socket with
+    #: no session authority does not advertise it.
+    resumed_handshake: bool | None = None
 
 
 event("gateway.ready", GatewayReadyPayload,
@@ -112,9 +125,11 @@ event("free_tier.challenge", FreeTierChallengePayload,
 
 
 class ErrorPayload(Payload):
-    """Every ``_emit("error", …)`` site sets exactly ``message``."""
+    """Session-level error event (``tui_gateway/session_registry.py`` and pre-turn refusals)."""
 
     message: str
+    code: str | None = None
+    error_surface: ErrorSurface | None = None
 
 
 event("error", ErrorPayload, doc="A session-level failure outside a turn (agent init, model switch, compression, resume).")
@@ -142,6 +157,9 @@ class MessageStartPayload(Payload):
     display_text: str | None = None
     notification_category: str | None = None
     text: str | None = None
+    #: ``stream_segments.TurnSegments`` identity of the prompt turn; a client that sees the same id again is
+    #: looking at a re-sent frame of the turn it already has, not a new turn.
+    turn_id: str | None = None
 
 
 event("message.start", MessageStartPayload,
@@ -161,9 +179,15 @@ class StreamDeltaPayload(Payload):
 class MessageDeltaPayload(StreamDeltaPayload):
     """``message.delta``. A session-authority local-viewer turn also publishes ``text: null``: the
     reply segment boundary (the agent's ``stream_delta_callback(None)``, before tool lines) that
-    closes the classic CLI's reply box. Every other viewer ignores an empty chunk."""
+    closes the classic CLI's reply box. Every other viewer ignores an empty chunk.
+
+    A prompt turn stamps ``turn_id`` + ``segment`` (interim seals before it) + ``offset`` (UTF-16 code
+    units of that segment already sent): a client drops a re-sent chunk it already applied."""
 
     text: str | None
+    turn_id: str | None = None
+    segment: int | None = None
+    offset: int | None = None
 
 
 event("message.delta", MessageDeltaPayload, doc="One streamed chunk of the assistant reply (null text: segment boundary).")
@@ -177,6 +201,9 @@ class MessageInterimPayload(Payload):
 
     text: str
     already_streamed: bool
+    #: The turn and segment this seal closes; a re-sent seal of a closed segment is not a new bubble.
+    turn_id: str | None = None
+    segment: int | None = None
 
 
 event("message.interim", MessageInterimPayload,
@@ -191,9 +218,40 @@ class TurnStatus(WireEnum):
     interrupted = "interrupted"
 
 
+class UsageLimitSuggestion(Payload):
+    """``agent/plan_limits.py::ModelSuggestion`` — a recommended model that still works past the limit."""
+
+    model: str
+    label: str
+    note: str                    # "free" | "included"
+    provider: str = "nous"
+
+
+class UsageLimitCredits(Payload):
+    """``agent/plan_limits.py::CreditsOption`` — ``use_credits`` (turn on Keep going), ``add_credits``, or
+    ``add_credits_and_keep_going`` (both: Keep going is off and there is no balance)."""
+
+    action: str
+
+
+class UsageLimit(Payload):
+    """``agent/plan_limits.py::LimitHit`` — a usage-window plan's limit: what ran out, when it resets, and
+    the one-click ways on (switch to a recommended model, use / add credits)."""
+
+    gauge_id: str
+    scope: str
+    limit_name: str
+    resets_at_ms: int | None = None
+    message: str
+    suggestions: list[UsageLimitSuggestion] = Field(default_factory=list)
+    credits: UsageLimitCredits | None = None
+    current_model: str = ""
+
+
 class ErrorSurface(Payload):
     """``agent/error_surface.py::_surface`` — advisory {layer, code, retryable} (+ identity, + auth hint,
-    + ``resets_at`` epoch seconds when the provider named when its limit lifts)."""
+    + ``resets_at`` epoch seconds when the provider named when its limit lifts, + ``usage_limit`` on a
+    usage-window plan's limit, or ``org_id`` and an external ``billing_url`` on ``free_plan_limit``)."""
 
     layer: str
     code: str
@@ -201,7 +259,13 @@ class ErrorSurface(Payload):
     provider: str | None = None
     model: str | None = None
     resets_at: float | None = None
+    billing_url: str | None = None
+    org_id: str | None = None
+    usage_limit: UsageLimit | None = None
     model_config = Payload.model_config | {"extra": "allow"}
+
+
+ErrorPayload.model_rebuild()
 
 
 class BillingBlock(Payload):
@@ -236,7 +300,7 @@ class PersistedTurn(Payload):
 
 class MessageCompletePayload(Payload):
     """``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /
-    ``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text`` only) /
+    ``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /
     ``compute_host_bridge`` (``text`` + ``status``)."""
 
     text: str | JsonValue = ""
@@ -256,6 +320,8 @@ class MessageCompletePayload(Payload):
     error_surface: ErrorSurface | None = None
     partial: bool | None = None
     persisted_turn: PersistedTurn | None = None
+    #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
+    paused: bool | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")
@@ -272,9 +338,13 @@ event("status.update", StatusUpdatePayload, doc="Transient status line (kind: st
 
 
 class SessionUsagePayload(Payload):
-    """``server._start_usage_ticker`` (``usage``), or a canonical local viewer's session-cumulative
-    counters (``gateway/session_usage.py::usage_stats``, the ``session.stats`` dict) at the top level:
-    published after every API call and at turn end, what main's classic CLI read off its agent."""
+    """``usage``: the status-bar view (``server._get_usage``), sent by the embedded backend's ticker
+    (``server._start_usage_ticker``) and by a canonical local viewer's gateway after every API call
+    and at turn end (``gateway/session_usage.py::usage_frame``). Read this.
+
+    Deprecated: the top-level session-cumulative counters (``usage_stats``, the ``session.stats``
+    dict) that the gateway frame also carries. They are kept for existing readers; new readers use
+    ``usage``, or ``session.stats`` for the raw counters. The embedded ticker never sends them."""
 
     usage: Usage | None = None
     input_tokens: int | None = None
@@ -300,6 +370,8 @@ class SessionUsagePayload(Payload):
     model: str | None = None
     provider: str | None = None
     fallback_model: str | None = None
+    plan_gauge: PlanGauge | None = None
+    prompt_cache_warm_until: float | None = None
 
 
 event("session.usage", SessionUsagePayload, doc="Mid-turn usage tick; message.complete carries the authoritative final usage.")
@@ -331,6 +403,23 @@ class ReviewSummaryPayload(Payload):
 
 
 event("review.summary", ReviewSummaryPayload, doc="Background review of the last turn finished.")
+
+
+class PluginCardDirectivePayload(Payload):
+    name: str
+    attrs: dict[str, str] = Field(default_factory=dict)
+
+
+class PluginCardPayload(Payload):
+    """``gateway.session_completion_notes`` after a plugin card's note row committed."""
+
+    plugin_id: str
+    card_id: str
+    text: str
+    directive: PluginCardDirectivePayload | None = None
+
+
+event("plugin.card", PluginCardPayload, doc="A plugin posted a card into the session (a note, no model turn).")
 
 
 class AgentPrintPayload(Payload):
@@ -378,6 +467,7 @@ class ToolCompletePayload(Payload):
     todos: list[JsonValue] | None = None
     revision: int | None = None
     labels: list[ToolLabel] | None = None
+    image_path: str | None = None  # local image the call produced or looked at (agent.terminal_image.tool_image_path)
 
 
 event("tool.complete", ToolCompletePayload, doc="A tool call finished: parsed result, summary, optional diff / todo snapshot.")
@@ -403,6 +493,21 @@ class ToolOutputRiskPayload(Payload):
 
 
 event("tool.output_risk", ToolOutputRiskPayload, doc="Tool output was classified as risky (prompt-injection / secret findings).")
+
+
+class ToolProgressPayload(Payload):
+    """``tools.context.tool_progress_payload`` — an MCP server's
+    ``notifications/progress`` for a running call, throttled to one per 500 ms per call."""
+
+    tool_id: str
+    name: str
+    progress: float
+    total: float | None = None
+    percent: int | None = None
+    message: str | None = None
+
+
+event("tool.progress", ToolProgressPayload, doc="Live progress of a running tool call (MCP notifications/progress).")
 
 
 class TodoUpdatedPayload(Payload):
@@ -434,7 +539,13 @@ class NotificationShowPayload(Payload):
 
 
 class NotificationClearPayload(Payload):
+    """``scope`` names what ended. ``session``: the emitting session no longer needs the notice (it left the
+    Nous route, or its free model suppresses the line). ``account``: the account recovered, for every session
+    of this backend/profile. A client showing one notice per key for many sessions withdraws only those claims
+    and dismisses once no owner remains. Absent (older gateways): the notice is withdrawn outright."""
+
     key: str
+    scope: Literal["session", "account"] | None = None
 
 
 event("notification.show", NotificationShowPayload, doc="Show / replace a keyed out-of-band notice (toast or status bar).")
@@ -560,7 +671,7 @@ event("preview.restart.progress", PreviewRestartProgressPayload, doc="Progress l
 
 
 class SubagentOutputTailEntry(Payload):
-    """``tools/delegate_tool_results.py::_extract_output_tail`` row."""
+    """``agent/subagents/results.py::_extract_output_tail`` row."""
 
     tool: str
     preview: str
@@ -654,7 +765,7 @@ class PreviewOpenPayload(Payload):
 
 
 class PreviewClosePayload(Payload):
-    """``tools/preview_tool.py`` / ``tools/close_preview_tool.py``; ``url`` '' closes every tab."""
+    """``tools/preview_tool.py``; ``url`` '' closes every tab."""
 
     url: str = ""
 
@@ -706,31 +817,6 @@ class BrowserProgressPayload(Payload):
 
 
 event("browser.progress", BrowserProgressPayload, doc="Browser (CDP) connect / install progress line.")
-
-
-# ── browser controller (gateway/browser_control_broker frames re-enveloped as events) ─────────
-
-
-class BrowserControllerCommandPayload(Payload):
-    """``gateway/browser_control_broker.py`` FRAME_COMMAND params."""
-
-    command_id: str
-    action: str
-    arguments: dict[str, JsonValue]
-    controller_id: str | None = None
-    browser_profile_id: str | None = None
-    tool_call_id: str | None = None
-
-
-class BrowserControllerCancelPayload(Payload):
-    """``gateway/browser_control_broker.py::_cancel_frame``."""
-
-    command_id: str
-    tool_call_id: str | None = None
-
-
-event("browser.controller.command", BrowserControllerCommandPayload, doc="Dispatch one browser action to the attached controller.")
-event("browser.controller.cancel", BrowserControllerCancelPayload, doc="Withdraw a pending controller command.")
 
 
 # ── voice ─────────────────────────────────────────────────────────────────────────────────────
@@ -815,32 +901,87 @@ event("pet.hatch.progress", PetHatchProgressPayload, doc="Pet hatch (row drawing
 
 
 class ChangeSignalPayload(OpenPayload):
-    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet.changed."""
+    """``change_watcher._CHANGE_WATCHES`` payload fn — ``{}`` for every watch except pet/groups/sessions/projects."""
+
+
+class ProfileSessionsChangePayload(Payload):
+    """Per-profile delta inside a ``sessions.changed`` broadcast."""
+
+    profile: str
+    seq: int
+    session_ids: list[str] | None = None
+    deleted_ids: list[str] | None = None
+    full_refresh: bool = False
+    tree_changed: bool = False
+
+
+class SessionsChangedPayload(OpenPayload):
+    """``change_watcher._sessions_changed_payload``: names affected profile(s), monotonic
+    per-profile ``seq``, and changed/deleted ``session_id``s (or ``full_refresh: true`` when
+    rows cannot be attributed individually). All fields are optional so legacy empty ``{}``
+    payloads remain valid in both directions."""
+
+    profiles: list[str] | None = None
+    changes: list[ProfileSessionsChangePayload] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
+
+
+class ProjectsChangedPayload(OpenPayload):
+    """``change_watcher._projects_changed_payload``: names affected profile(s) and monotonic
+    per-profile ``seq`` when ``projects.db`` moves. Empty ``{}`` remains valid for older gateways."""
+
+    profiles: list[str] | None = None
+    profile_seqs: dict[str, int] | None = None
+    full_refresh: bool | None = None
+    broadcast_id: str | None = None
 
 
 event("cron.changed", ChangeSignalPayload, doc="cron/jobs.json moved; refetch the cron list.")
-event("sessions.changed", ChangeSignalPayload, doc="state.db moved; refetch the session list.")
+event("sessions.changed", SessionsChangedPayload,
+      doc="state.db moved; names affected profile(s) and changed chat ids (empty {} = legacy full refresh).")
 event("platforms.changed", ChangeSignalPayload, doc="gateway_state.json moved; refetch platform status.")
-event("projects.changed", ChangeSignalPayload, doc="projects.db moved; refetch the project list + tree.")
+event("projects.changed", ProjectsChangedPayload,
+      doc="projects.db moved; names affected profile(s) (empty {} = legacy full refresh).")
 event("pairing.changed", ChangeSignalPayload, doc="Pairing state moved; refetch pairing.")
+event("skills.changed", ChangeSignalPayload,
+      doc="A skill root moved (installed/removed elsewhere); refetch commands.catalog from the gateway.")
 event("bot_relay.outbox.pending", ChangeSignalPayload, doc="A bot-relay outbox envelope is queued; drain it.")
 
 
+# ── groups.changed (names the rooms that moved) ──────────────────────────────────────────────
+
+
+class GroupsChangedPayload(OpenPayload):
+    """``change_watcher._groups_changed_payload``: the rooms whose log, tasks or live status moved; absent
+    when something process-wide moved (every open room re-reads). ``broadcast_id`` names one broadcast: the
+    same frame reaches a window once per open socket, and a copy needs no second read."""
+
+    room_ids: list[str] | None = None
+    broadcast_id: str | None = None
+
+
+event("groups.changed", GroupsChangedPayload,
+      doc="A Group Chat log, task or live status moved; an open room re-reads its log delta and groups.state.")
+
+
 __all__ = [
-    "BillingBlock", "BillingStepUpVerificationPayload", "BrowserControllerCancelPayload",
-    "BrowserControllerCommandPayload", "BrowserProgressPayload", "ChangeSignalPayload", "ErrorPayload",
-    "ErrorSurface", "FreeTierChallengePayload", "GatewayReadyPayload",
+    "BillingBlock", "BillingStepUpVerificationPayload", "BrowserProgressPayload", "ChangeSignalPayload", "ErrorPayload",
+    "ErrorSurface", "FreeTierChallengePayload", "GatewayReadyPayload", "GroupsChangedPayload",
     "MessageCompletePayload", "MessageInterimPayload", "MessageReaction", "MessageReactionPayload", "MoaAggregatingPayload",
     "MoaPhasePayload", "MoaProgressPayload", "MoaReferencePayload", "NoticePayload",
     "NotificationClearPayload", "NotificationShowPayload", "OpenPayload", "PaneRevealPayload",
     "PetChangedPayload", "PetGenerateProgressPayload", "PetHatchProgressPayload", "PreviewClosePayload",
-    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ReactionPayload", "ResumePhaseStatus",
+    "PreviewOpenPayload", "PreviewRestartProgressPayload", "ProfileSessionsChangePayload",
+    "ProjectsChangedPayload", "ReactionPayload", "ResumePhaseStatus",
     "ReviewSummaryPayload", "SessionControlSnapshot", "SessionControlUpdatePayload",
-    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload", "SessionUsagePayload",
+    "SessionReclaimedPayload", "SessionResumeProgressPayload", "SessionTitlePayload",
+    "SessionUsagePayload", "SessionsChangedPayload",
     "SetupReadyPayload", "SideAgentCompletePayload", "SkinPayload", "StatusUpdatePayload",
     "StreamDeltaPayload", "SubagentEventPayload", "SubagentOutputTailEntry", "TerminalClosePayload",
     "TerminalOutputPayload", "TipShowPayload", "TodoUpdatedPayload", "ToolCompletePayload",
-    "ToolGeneratingPayload", "ToolLabel", "ToolLabelKind", "ToolOutputRiskPayload", "ToolStartPayload",
+    "ToolGeneratingPayload", "ToolLabel", "ToolLabelKind", "ToolOutputRiskPayload", "ToolProgressPayload",
+    "ToolStartPayload",
     "TurnStatus", "VoicePartialPayload", "VoiceStatusPayload",
     "VoiceTranscriptPayload", "WakeDetectedPayload",
 ]

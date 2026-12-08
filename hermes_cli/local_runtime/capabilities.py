@@ -37,6 +37,29 @@ def is_managed_provider(provider: str, base_url: str = "") -> bool:
     return False
 
 
+def _managed_entry(provider: str, base_url: str, model_id: str):
+    """The catalog entry of a model this route serves from the managed server, else None."""
+    from hermes_cli.local_runtime.catalog import entry_for_model
+
+    entry = entry_for_model(model_id) if model_id else None
+    return entry if entry is not None and is_managed_provider(provider, base_url) else None
+
+
+def managed_reasoning_efforts(provider: str, base_url: str, model_id: str) -> tuple[str, ...] | None:
+    """Reasoning-effort levels the chat template of this managed model accepts. None when the
+    catalog lists none for the model (its template takes any level, or the model is not from the
+    catalog) and when the route is someone else's server."""
+    entry = _managed_entry(provider, base_url, model_id)
+    return entry.reasoning_efforts if entry is not None and entry.reasoning_efforts else None
+
+
+def managed_reasoning_effort_overrides(provider: str, base_url: str, model_id: str) -> dict[str, str] | None:
+    """The level this managed model is sent for a level its chat template lacks, where its catalog
+    entry names one. None otherwise: the nearest weaker accepted level stands in."""
+    entry = _managed_entry(provider, base_url, model_id)
+    return entry.reasoning_effort_overrides if entry is not None and entry.reasoning_effort_overrides else None
+
+
 def _props_modalities(model_id: str) -> bool | None:
     """Ask the running server whether this loaded child sees images. None when the server is down,
     the model isn't loaded, or the build doesn't report modalities."""

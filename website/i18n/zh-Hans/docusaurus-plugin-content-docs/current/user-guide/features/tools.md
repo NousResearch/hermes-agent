@@ -26,7 +26,7 @@ Hermes 内置了丰富的工具注册表，涵盖网页搜索、浏览器自动�
 | **Web** | `web_search`, `web_extract` | 搜索网页并提取页面内容。 |
 | **X 搜索** | `x_search` | 通过 xAI 内置的 `x_search` Responses 工具搜索 X（Twitter）帖子和话题——需要 xAI 凭据（SuperGrok OAuth 或 `XAI_API_KEY`）；默认关闭，可通过 `hermes tools` → 🐦 X (Twitter) Search 启用。 |
 | **终端与文件** | `terminal`, `process`, `read_file`, `patch` | 执行命令并操作文件。 |
-| **浏览器** | `browser_navigate`, `browser_snapshot`, `browser_vision` | 支持文本和视觉的交互式浏览器自动化。 |
+| **浏览器** | `browser_exec`, `browser_cdp`, `browser_dialog`, `browser_vault` | 浏览器自动化：`browser_exec` 通过 CDP 用 Python 驱动 Chromium（支持截图）。Camofox 浏览器是独立的目录插件（`hermes plugins install camofox`）。 |
 | **媒体** | `vision_analyze`, `image_generate`, `video_generate`, `video_analyze`, `text_to_speech` | 多模态分析与生成。`video_generate` 和 `video_analyze` 需手动启用（通过 `hermes tools` 或 `--toolsets` 添加 `video_gen` / `video` 工具集）。 |
 | **Agent 编排** | `todo`, `clarify`, `execute_code`, `delegate_task` | 规划、澄清、代码执行及子 Agent 委托。 |
 | **记忆与召回** | `memory`, `session_search` | 持久化记忆与会话搜索。 |
@@ -203,14 +203,14 @@ PTY 模式（`pty=true`）可启用 Codex 和 Claude Code 等交互式 CLI 工�
 
 ## 已完成后台进程的结果
 
-后台命令完成后，其退出状态和捕获的输出会保留在当前配置档案中。
+后台命令完成后，其退出状态和捕获的输出会保留在当前智能体中。
 无头父进程退出或 Hermes 重启后，请恢复启动该命令的会话（或其上下文压缩后的
 延续会话），再使用原始 `session_id` 调用 `process(action="log")` 读取输出、
 调用 `process(action="poll")` 查看退出状态。即使知道完整进程标识，其他会话
 或未绑定所属会话的请求也不能读取保留的结果。`process(action="list")`
 也会列出当前任务或会话的保留结果。
 
-每个配置档案在 `logs/process-results/` 下最多保留最近 **64 个已完成结果**，
+每个智能体在 `logs/process-results/` 下最多保留最近 **64 个已完成结果**，
 自完成起保存不超过 **7 天**。每份记录最多包含滚动输出末尾的 **200,000 个字符**，
 始终使用终端的敏感信息脱敏规则，即使实时输出的脱敏功能已关闭。
 后续读取或写入结果时会清理过期记录。

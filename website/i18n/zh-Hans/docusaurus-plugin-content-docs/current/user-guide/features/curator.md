@@ -235,7 +235,7 @@ hermes curator restore <skill-name>
 
 Curator 默认开启。若要关闭：
 
-- **仅针对某个 profile：** 编辑 `~/.hermes/config.yaml`（或当前活跃 profile 的配置），设置 `curator.enabled: false`。
+- **仅针对某个智能体：** 编辑 `~/.hermes/config.yaml`（或当前活跃智能体的配置），设置 `curator.enabled: false`。
 - **仅针对单次运行：** `hermes curator pause`——暂停跨会话持久有效；使用 `resume` 重新启用。
 
 Curator 在 `min_idle_hours` 未经过时也会拒绝运行，因此在活跃的开发机器上，它自然只会在安静时段运行。

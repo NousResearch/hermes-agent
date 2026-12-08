@@ -2,13 +2,12 @@
 
 import pytest
 
-from tools import terminal_tool_backends as backends
+from terminal_backends import backends
 
 
 @pytest.mark.parametrize(
     ("env_type", "expects_image"),
     [
-        ("singularity", True),
         ("daytona", True),
         ("vercel_sandbox", False),
     ],

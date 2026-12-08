@@ -1,8 +1,10 @@
+// @vitest-environment jsdom
 import { type GatewayEvent } from '@hermes/shared'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { HermesGateway } from '@/api/client'
 
+import { connectionWire } from './connection-wire'
 import {
   activeGateway,
   activeGatewayConnectionId,
@@ -53,6 +55,8 @@ class NetworkSocket extends EventTarget {
 
       this.readyState = NetworkSocket.OPEN
       this.dispatchEvent(new Event('open'))
+      // A real gateway's first frame after accept; empty = a legacy (non-authority) peer.
+      this.receive({ jsonrpc: '2.0', method: 'event', params: { type: 'gateway.ready', payload: {} } })
     }, 1)
   }
 
@@ -106,13 +110,17 @@ class NetworkSocket extends EventTarget {
     }, 1)
   }
 
-  private finishClose(code: number): void {
+  relayClose(code: number, reason: string): void {
+    setTimeout(() => this.finishClose(code, reason), 1)
+  }
+
+  private finishClose(code: number, reason = ''): void {
     if (this.readyState === NetworkSocket.CLOSED) {
       return
     }
 
     this.readyState = NetworkSocket.CLOSED
-    this.dispatchEvent(new CloseEvent('close', { code, wasClean: code === 1000 }))
+    this.dispatchEvent(new CloseEvent('close', { code, reason, wasClean: code === 1000 }))
   }
 }
 
@@ -196,10 +204,13 @@ describe('background remote turn reconnect', () => {
     await expect(submitted).resolves.toEqual({ status: 'streaming' })
     const remote = sockets.filter(socket => socket.url === remoteUrl)
     expect(remote).toHaveLength(1)
-    expect(remote[0].requests).toEqual([
+    // The capabilities handshake answers the gateway's ready frame; the turn itself is one submit.
+    expect(remote[0].requests.filter(request => request.method !== 'client.capabilities')).toEqual([
       expect.objectContaining({ method: 'prompt.submit', params: expect.objectContaining({ session_id: sessionId }) })
     ])
     expect(liveSecondaryConnectionIds()).toEqual(new Set([owner.connectionId]))
+    // The secondary publishes the wire its owner connection negotiated, which the composer reads.
+    expect(connectionWire(owner.connectionId)).toBe('legacy')
     const started = publish('message.start', {})
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({ ...started, connectionId: owner.connectionId }))
     onEvent.mockClear()
@@ -317,4 +328,28 @@ describe('background remote turn reconnect', () => {
       expect(sockets.filter(socket => socket.url === remoteUrl)).toHaveLength(2)
     }
   )
+
+  it.each([
+    { code: 4513, reason: 'gateway_unavailable: starting' },
+    { code: 4514, reason: 'gateway_lost' }
+  ])('logs relay close $code and runs reconnect backoff to reopen the secondary', async ({ code, reason }) => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const opened = openGatewayForAgent(owner.connectionId, owner.profile)
+    await vi.advanceTimersByTimeAsync(10)
+    await opened
+
+    const initial = sockets.filter(socket => socket.url === remoteUrl)[0]
+    expect(initial.readyState).toBe(NetworkSocket.OPEN)
+
+    initial.relayClose(code, reason)
+    await vi.advanceTimersByTimeAsync(5)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(`code=${code}`))
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(reason))
+
+    // Backoff timer runs and opens a replacement socket.
+    await vi.advanceTimersByTimeAsync(5_000)
+    const after = sockets.filter(socket => socket.url === remoteUrl)
+    expect(after).toHaveLength(2)
+    expect(after[1].readyState).toBe(NetworkSocket.OPEN)
+  })
 })

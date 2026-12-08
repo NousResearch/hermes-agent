@@ -403,6 +403,15 @@ def test_doctor_does_not_count_a_home_outside_the_profile_tree_as_the_default_pr
     assert "Vercel auth refused" not in out
 
 
+def test_doctor_counts_another_spelling_of_the_default_home_as_the_default_profile(monkeypatch):
+    """``profile_name_for_home`` compares spellings, so a context-bound path to the default home that differs
+    only by case on a case-insensitive volume names no profile; it is still the default directory."""
+    monkeypatch.setattr("hermes_cli.vercel_auth.recorded_served_profiles", lambda *a, **kw: ["default"])
+    monkeypatch.setattr("hermes_cli.vercel_auth.profile_name_for_home", lambda home: None)
+    out = _vercel_doctor_output(monkeypatch, _MUX, None, "", {"VERCEL_OIDC_TOKEN": "oidc-secret-value"})
+    assert "Vercel auth refused by the multi-profile gateway" in out
+
+
 def _vercel_doctor_output(monkeypatch, default_cfg, profile_cfg, dotenv, env, mark=None):
     """``hermes doctor`` output with the Vercel backend selected; ``mark(root, home)`` runs after the
     profile is written."""

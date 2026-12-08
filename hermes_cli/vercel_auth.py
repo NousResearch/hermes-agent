@@ -30,6 +30,14 @@ class VercelAuthStatus:
     gateway_unknown: str = ""
 
 
+def _same_directory(a, b) -> bool:
+    """Whether two paths are the same existing directory, however spelled; False when either is unreadable."""
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
 def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     """The triple names the backend's routed create finds unset for this profile when the default profile's
     multi-profile gateway serves it (``()`` when it finds all three), or ``None`` when that gateway does not
@@ -40,7 +48,10 @@ def _gateway_missing_token_vars() -> Optional[tuple[str, ...]]:
     recorded = recorded_served_profiles(get_default_hermes_root())
     if recorded is not None:
         # A live default gateway recorded who it serves: that, not the roster it could serve, decides.
-        served = profile_name_for_home(home) in recorded
+        name = profile_name_for_home(home)
+        if name is None and _same_directory(home, get_default_hermes_root()):
+            name = "default"  # a differently spelled path to the default home (case-insensitive volume)
+        served = name in recorded
     else:
         key = hermes_home_key(home)
         served = default_gateway_multiplexes() and any(

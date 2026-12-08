@@ -39,18 +39,35 @@ def pending_slot(job: dict[str, Any], now: datetime, manual_fire: bool) -> Optio
     """The still-future scheduled instant an explicit run-now must leave in place, or None when
     this fire IS the scheduled occurrence (a tick, a provider fire, or a run-now once the slot
     is already due: nothing to preserve, no double fire)."""
+    from cron.monitor_backoff import enabled
+
     stored = job.get("next_run_at")
     if job.get("manual_run_at") == stored:  # trigger_job replaced next_run_at with "now"
-        return _future_slot(job.get(RESTORE_KEY), now)
+        stored = job.get(RESTORE_KEY)
+    if manual_fire and enabled(job):
+        return stored  # the scheduled scan still owns a due/held slot
     return _future_slot(stored, now) if manual_fire else None
 
 
-def stamp_claim(job: dict[str, Any], slot: str) -> None:
+def stamp_claim(job: dict[str, Any], slot: str, *, preserve_due: bool = False) -> None:
     """Mark the fresh ``fire_claim`` as an extra fire and put ``next_run_at`` back on *slot* in the
     same save, so the scheduled occurrence survives a crash before ``mark_job_run``."""
     job["fire_claim"][_CLAIM_KEY] = slot
+    if preserve_due:
+        job["fire_claim"]["preserve_due"] = True
     job["next_run_at"] = slot
     job.pop(RESTORE_KEY, None)
+
+
+def stamp_claim_without_slot(job: dict[str, Any]) -> None:
+    """Mark a manual fire as extra when no scheduled slot exists yet (for example, force-running
+    a paused recurring job). The caller establishes the job's next authored slot separately."""
+    job["fire_claim"][_CLAIM_KEY] = True
+
+
+def preserves_due(job: dict[str, Any]) -> bool:
+    claim = job.get("fire_claim")
+    return isinstance(claim, dict) and claim.get("preserve_due") is True
 
 
 def is_extra(job: dict[str, Any]) -> bool:
@@ -66,7 +83,10 @@ def held_markers(job: dict[str, Any]) -> dict[str, Any]:
     claim popped RESTORE_KEY in its own save, so a ``queued`` job at completion was triggered
     after the claim (``fire_claim.at`` cannot tell: the heartbeat refreshes it). That trigger is
     its own run-now, so the caller puts these back after the outcome clears the markers."""
-    return {key: job[key] for key in _MARKERS if key in job} if queued(job) else {}
+    held = {key: job[key] for key in _MARKERS if key in job} if queued(job) else {}
+    if preserves_due(job) and "pending_slot" in job:
+        held["pending_slot"] = job["pending_slot"]
+    return held
 
 
 def reschedule(job: dict[str, Any], at: str) -> None:

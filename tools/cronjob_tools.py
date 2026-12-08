@@ -758,6 +758,7 @@ def _action_create(a: dict[str, Any]) -> str:
             reasoning_effort=a["reasoning_effort"], interpreter=a["interpreter"],
             timezone=_normalize_optional_job_value(a["timezone"]),
             grace_minutes=a["grace_minutes"],
+            monitor_backoff_max_minutes=a["monitor_backoff_max_minutes"],
             pinned=bool(a["pinned"]),
             failure_deliver=_resolve_cron_context_deliver(_normalize_deliver_param(a["failure_deliver"])),
             catch_up=a["catch_up"], wrap_response=_wrap_response_override(a["wrap_response"]),
@@ -1016,6 +1017,8 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
             kind = (_pick(updates, job, "schedule") or {}).get("kind")
             if kind != "cron":
                 return "grace_minutes only applies to cron schedules."
+    if a["monitor_backoff_max_minutes"] is not None:
+        updates["monitor_backoff_max_minutes"] = a["monitor_backoff_max_minutes"]
     if a["schedule"] is not None:
         parsed_schedule = parse_schedule(a["schedule"], timezone=_pick(updates, job, "timezone"))
         updates["schedule"] = parsed_schedule
@@ -1132,7 +1135,8 @@ def cronjob(
     pinned: Optional[bool] = None,
     interpreter: Optional[str] = None,
     timezone: Optional[str] = None,
-    grace_minutes: Optional[int | str] = None) -> str:
+    grace_minutes: Optional[int | str] = None,
+    monitor_backoff_max_minutes: Optional[int | str] = None) -> str:
     """Unified cron job management tool."""
     a = dict(locals())
     try:
@@ -1239,6 +1243,10 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
                 "type": "string",
                 "description": "Optional change-detector that gates the agent: an http(s) URL (fetched each tick) or a script path (same rules as `script`, run each tick) — cheap, no LLM. Output identical to the previous tick skips the agent run entirely; changed output wakes the agent with a diff injected into the prompt. First tick always runs (baseline). Output must be deterministic (no timestamps) or every tick looks changed. Incompatible with no_agent. On update, '' clears."
             },
+            "monitor_backoff_max_minutes": {
+                "type": ["integer", "null"],
+                "description": "Optional cap for adaptive polling of a recurring monitor. Must be at least the schedule cadence in minutes. Unchanged observations double the interval up to this cap, bounded by local midnight. On update, null disables."
+            },
             "no_agent": {
                 "type": "boolean",
                 "default": False,
@@ -1298,13 +1306,16 @@ def check_cronjob_requirements() -> bool:
 _HANDLER_FORWARDED_ARGS = (
     "job_id", "prompt", "schedule", "name", "repeat", "deliver", "failure_deliver", "skill", "skills", "reason",
     "script", "context_from", "continuity", "enabled_toolsets", "workdir", "no_agent", "attach_to_session",
-    "paused_reason", "pinned", "timezone", "grace_minutes", "catch_up", "wrap_response")
+    "paused_reason", "pinned", "timezone", "grace_minutes", "catch_up", "wrap_response", "monitor_backoff_max_minutes")
 
 
 def _cronjob_handler(args, **kw):
     """Model-tool dispatch: resolves the one model-facing ``monitor`` field into the stored
     ``monitor_script``/``monitor_url`` pair (legacy field names still accepted)."""
     _mon_script, _mon_url = _split_monitor_arg(args.get("monitor"), args.get("monitor_script"), args.get("monitor_url"))
+    forwarded = {key: args.get(key) for key in _HANDLER_FORWARDED_ARGS}
+    if "monitor_backoff_max_minutes" in args and args["monitor_backoff_max_minutes"] is None:
+        forwarded["monitor_backoff_max_minutes"] = ""
     return cronjob(
         action=args.get("action", ""),
         include_disabled=args.get("include_disabled", True),
@@ -1312,7 +1323,7 @@ def _cronjob_handler(args, **kw):
         monitor_url=_mon_url,
         session_id=kw.get("session_id"),
         paused=args.get("paused", False),
-        **{key: args.get(key) for key in _HANDLER_FORWARDED_ARGS},
+        **forwarded,
     )
 
 

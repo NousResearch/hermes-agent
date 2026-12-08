@@ -384,6 +384,9 @@ class CronJobCreate(BaseModel):
     # Validated in cron.jobs.create_job (unknown IANA zone / out-of-range grace -> 400).
     timezone: Optional[str] = None
     grace_minutes: Optional[int | str] = None
+    monitor_script: Optional[str] = None
+    monitor_url: Optional[str] = None
+    monitor_backoff_max_minutes: Optional[StrictInt | str] = None
     # Missed-run policy: true runs one catch-up, false skips; omitted follows the default.
     catch_up: Optional[StrictBool] = None
     # Header/footer wrapping: None inherits cron.wrap_response; a bool overrides it per job.

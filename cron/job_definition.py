@@ -6,6 +6,8 @@ into a live one (profile distributions) import this rather than duplicating the 
 """
 from typing import Any, Dict
 
+from cron import monitor_backoff
+
 from cron.jobs import _apply_schedule_update, _jobs_lock, is_job_runnable, load_jobs, parse_schedule, save_jobs
 from cron.jobs_time import normalize_timezone, prune_inherited_knobs
 from cron.quota_hold import clear_state as _clear_quota_hold
@@ -16,7 +18,7 @@ JOB_DEFINITION_FIELDS = frozenset({
     "script", "no_agent", "monitor_script", "monitor_url", "context_from",
     "schedule", "schedule_display", "deliver", "origin", "enabled_toolsets",
     "workdir", "attach_to_session", "reasoning_effort", "failure_deliver",
-    "timezone", "grace_minutes", "catch_up", "wrap_response",
+    "timezone", "grace_minutes", "catch_up", "wrap_response", monitor_backoff.CAP_FIELD,
 })
 
 
@@ -39,6 +41,8 @@ def merge_job_definition(local: dict[str, Any], authored: dict[str, Any]) -> dic
 
     if isinstance(merged.get("schedule"), str):
         merged["schedule"] = parse_schedule(merged["schedule"], timezone=merged)
+
+    monitor_backoff.refresh_definition(local, merged)
 
     # A zone change moves every wall-clock occurrence exactly like an expr change: the instant on
     # file belongs to the old zone and the next scan would re-anchor past it without firing.

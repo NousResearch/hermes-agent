@@ -42,7 +42,7 @@ from cron.jobs_normalize import (
 )
 from cron import jobs_time
 from cron.scheduler_ownership import _claim_owner_is_dead
-from cron import extra_fire, jobs_error_text, store_health
+from cron import extra_fire, jobs_error_text, monitor_backoff, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
 
 logger = logging.getLogger(__name__)
@@ -1034,10 +1034,13 @@ def _job_is_stale_error_recurring(
 _cron_cadence_cache: dict[str, Optional[float]] = {}
 
 
-def _schedule_cadence_seconds(schedule: dict[str, Any]) -> Optional[float]:
+def _schedule_cadence_seconds(
+    schedule: dict[str, Any], *, base: Optional[datetime] = None,
+) -> Optional[float]:
     """Approximate schedule period in seconds, or None (croniter missing / malformed expr). Cron
     results are cached per expr because this runs under ``_jobs_lock`` every tick; the gap can vary
-    with base time for irregular exprs, acceptable for a staleness *threshold*."""
+    with base time for irregular exprs. An explicit base measures the upcoming wall-clock cadence
+    without using the staleness cache."""
     if not isinstance(schedule, dict):
         return None
     kind = schedule.get("kind")
@@ -1052,15 +1055,17 @@ def _schedule_cadence_seconds(schedule: dict[str, Any]) -> Optional[float]:
     expr = schedule.get("expr")
     if not expr:
         return None
-    if expr in _cron_cadence_cache:
+    if base is None and expr in _cron_cadence_cache:
         return _cron_cadence_cache[expr]
     try:
-        it = croniter(expr, _hermes_now())
+        it = croniter(expr, _hermes_now() if base is None else base.replace(tzinfo=None))
         first = it.get_next(datetime)
         gap = (it.get_next(datetime) - first).total_seconds()
         result = gap if gap > 0 else None
     except Exception:
         result = None
+    if base is not None:
+        return result
     # Hard bound so deleted/edited exprs can't grow the cache unboundedly in a long-lived gateway.
     if len(_cron_cadence_cache) >= 256:
         _cron_cadence_cache.clear()
@@ -1808,6 +1813,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    monitor_backoff_max_minutes: Optional[int | str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1915,6 +1921,10 @@ def create_job(
     ):
         if value is not None:
             job[key] = value
+
+    if monitor_backoff_max_minutes is not None:
+        job[monitor_backoff.CAP_FIELD] = monitor_backoff_max_minutes
+        monitor_backoff.refresh_definition({}, job)
 
     with _jobs_lock():
         save_jobs(load_jobs() + [job])
@@ -2132,6 +2142,8 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
                 updated["schedule"], timezone=updated.get("timezone"))
             if recomputed is not None:
                 updated["next_run_at"] = recomputed
+        if any(key in updates for key in monitor_backoff.DEFINITION_FIELDS):
+            monitor_backoff.refresh_definition(job, updated)
         if {"schedule", "next_run_at", "enabled", "state", "timezone"}.intersection(updates):
             # An explicit schedule/lifecycle rewrite supersedes any occurrence the dispatcher
             # left unclaimed — pause/resume/edit must not resurrect a slot from before the edit.
@@ -2533,24 +2545,25 @@ def mark_job_run(
         now = _hermes_now().isoformat()
         extra = extra_fire.is_extra(job)  # read before the outcome clears the claim
         held = extra_fire.held_markers(job) if extra else {}
+        preserve_due = extra_fire.preserves_due(job)
         _record_run_outcome(job, success, error, delivery_error, status, now, silent=silent)
         job.update(held)  # a run-now queued mid-run is its own fire, not this one
         if execution_id is not None:  # retire ids recovery can no longer replay; latest stays last
             from cron.scheduler_authority import replayable_completions as live
             job["canonical_completions"] = [*live(job_id, job.get("canonical_completions")), execution_id]
-        if extra:  # a manual run: repeat budget and pending occurrence untouched
-            extra_fire.settle(job, now)
-        else:
+        if not extra:
             _advance_after_run(job, now, ladder_rung=ladder_rung)
+        elif not preserve_due:
+            extra_fire.settle(job, now)
         from cron import quota_hold
         from cron.unreachable_retry import clear_state, plan_retry
 
-        if not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
+        if not preserve_due and not success and (model_unreachable or storage_busy) and not is_terminal_job(job):
             plan_retry(job, cause="storage_busy" if storage_busy else "model_unreachable")
         else:
             # Any run past the transient gate (either outcome) resets the re-run ladder.
             clear_state(job)
-        if not success and quota_hold_seconds and not is_terminal_job(job):
+        if not preserve_due and not success and quota_hold_seconds and not is_terminal_job(job):
             quota_hold.plan_hold(job, quota_hold_seconds, recover_consumed_fire=recover_consumed_fire)
         else:
             quota_hold.clear_state(job)
@@ -2726,9 +2739,24 @@ def _machine_id() -> str:
     return f"{host}:{os.getpid()}"
 
 
+def _settle_claim_schedule(
+    job: dict[str, Any], *, now: datetime, slot: Optional[str], manual_fire: bool, adaptive: bool,
+) -> None:
+    if slot:
+        extra_fire.stamp_claim(job, slot, preserve_due=adaptive)
+        return
+    if adaptive and manual_fire:
+        extra_fire.stamp_claim_without_slot(job)
+    if job.get("schedule", {}).get("kind") in {"cron", "interval"}:
+        nxt = compute_next_run(job["schedule"], now.isoformat(), timezone=job.get("timezone"))
+        if nxt:
+            job["next_run_at"] = nxt
+
+
 def claim_job_for_fire(
     job_id: str, *, claim_ttl_seconds: int = FIRE_CLAIM_TTL_SECONDS, force: bool = False,
     manual: bool = False, return_job: bool = False, occurrence: Optional[str] = None,
+    prepare_execution: Optional[Callable[[Optional[str]], None]] = None,
 ) -> bool | dict[str, Any]:
     """Atomically claim a job for one external 'fire' (multi-machine at-most-once); True iff THIS
     caller won (``CronScheduler.fire_due``: exactly one of N replicas runs a job). Under the
@@ -2738,7 +2766,8 @@ def claim_job_for_fire(
     resume: no occurrence stamp, so the still-pending ``next_run_at`` slot is not skipped. Lose if a claim younger than
     ``claim_ttl_seconds`` exists (the TTL lets another fire reclaim after a crash; mark_job_run
     clears the claim). Otherwise stamp ``fire_claim`` and, for recurring jobs, advance
-    ``next_run_at``; a re-delivery naming a slot a run already took (``occurrence``) loses too."""
+    ``next_run_at``; a re-delivery naming a slot a run already took (``occurrence``) loses too.
+    Optional receipt preparation runs under the fence after admission and before saving the claim."""
     def apply(jobs, _i, job):
         if is_terminal_job(job) and not _is_recoverable_error_job(job):
             return False
@@ -2755,7 +2784,17 @@ def claim_job_for_fire(
         # scheduler tick ``next_run_at`` is the NEXT occurrence, not the one being run, so
         # stamping it would make completed_occurrence() skip that slot when it arrives.
         manual_fire = force or manual or job.get("manual_run_at") == job.get("next_run_at")
-        instant = None if manual_fire else scheduled_instant(job.get("next_run_at"))
+        adaptive = monitor_backoff.enabled(job)
+        stored_slot = job.get("next_run_at")
+        slot_at = stored_slot
+        if not manual_fire and adaptive:
+            slot_at = monitor_backoff.admit_claim_slot(job, jobs, occurrence, now)
+            if slot_at is None:
+                return False
+        elif occurrence and isinstance(job.get("pending_slot"), dict):
+            if scheduled_instant(job["pending_slot"].get("scheduled_at")) == scheduled_instant(occurrence):
+                slot_at = occurrence
+        instant = None if manual_fire else scheduled_instant(slot_at)
         # A tick only fires when now >= next_run_at (_evaluate_due_job), so a claim BEFORE the stored
         # occurrence is a manual / dashboard / webhook fire and stays occurrence-free. Binding it would
         # make run_one_job stamp that FUTURE instant completed: later manual fires are refused ("Job is
@@ -2776,22 +2815,27 @@ def claim_job_for_fire(
                     job["next_run_at"] = nxt
                     save_jobs(jobs)
             return False
+        if prepare_execution is not None:
+            prepare_execution(instant)
         if force:
             _activate_job_record(job)
         # Per-acquisition token: a process may legitimately reclaim its own stale lease, and the
         # previous runner must not heartbeat the new claim merely because hostname + PID match.
         job["fire_claim"] = {"at": now.isoformat(), "by": f"{_machine_id()}:{uuid.uuid4().hex}"}
         # Claimed: the occurrence is now owned by a run (its ledger row + fire claim carry it).
-        job.pop("pending_slot", None)
-        if slot := extra_fire.pending_slot(job, now, manual_fire):
-            extra_fire.stamp_claim(job, slot)  # off-schedule: the pending occurrence stays
-        elif job.get("schedule", {}).get("kind") in {"cron", "interval"}:
-            nxt = compute_next_run(
-                job["schedule"], now.isoformat(), timezone=job.get("timezone"))
-            if nxt:
-                job["next_run_at"] = nxt
+        slot = extra_fire.pending_slot(job, now, manual_fire)
+        if not (adaptive and slot is not None):
+            job.pop("pending_slot", None)
+        _settle_claim_schedule(
+            job, now=now, slot=slot, manual_fire=manual_fire, adaptive=adaptive,
+        )
+        snapshot = dict(copy.deepcopy(job), _scheduled_instant=instant) if return_job else True
+        if adaptive and manual_fire and monitor_backoff.state(job).get("hold_until"):
+            # Invalidate the old hold durably before observing. Even if the observation's
+            # state write fails, its old hold cannot suppress scheduled polling.
+            job["monitor_state"] = monitor_backoff.reset(monitor_backoff.state(job))
         save_jobs(jobs)
-        return dict(copy.deepcopy(job), _scheduled_instant=instant) if return_job else True
+        return snapshot
 
     return _under_fire_fence(job_id, lambda: _with_job(job_id, apply, False))
 
@@ -3177,6 +3221,27 @@ def _restore_unclaimed_slot(job: dict[str, Any], scan: _DueScan) -> Optional[str
     return slot
 
 
+def _skip_held_due_occurrences(
+    job: dict[str, Any], scan: _DueScan, next_run: str, zone: Any,
+) -> Optional[str]:
+    if not monitor_backoff.enabled(job):
+        return next_run
+    slot = _parse_aware(next_run, zone)
+    if slot is None or _instant_after(slot, scan.now):
+        return next_run
+    hold = monitor_backoff.held_until(job, slot, scan.now)
+    if hold is None:
+        return next_run
+    target = monitor_backoff.skip_target(job, slot, hold, scan.now)
+    if target is None:
+        return next_run
+    monitor_backoff.log_skip(job, next_run, hold)
+    job["next_run_at"] = target
+    scan.persist(job["id"], next_run_at=target)
+    parsed_target = _parse_aware(target, zone)
+    return None if parsed_target is not None and _instant_after(parsed_target, scan.now) else target
+
+
 def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float) -> bool:
     """Decide whether one enabled, non-terminal job fires this tick, persisting any repairs.
     Ordering matters: recover missing next_run_at, repair timezone shifts, re-arm stale-error
@@ -3192,6 +3257,8 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     ):
         return False
 
+    if monitor_backoff.enabled(job) and _claim_is_live(job.get("fire_claim"), now, FIRE_CLAIM_TTL_SECONDS):
+        return False  # An in-flight observation may still update the hold.
     next_run = _restore_unclaimed_slot(job, scan) or job.get("next_run_at") or _recover_missing_next_run(job, scan)
     if not next_run:
         return False
@@ -3199,6 +3266,10 @@ def _evaluate_due_job(job: dict[str, Any], scan: _DueScan, run_claim_ttl: float)
     # stale-lattice predicates below compare wall clocks, so the profile zone would make a due
     # occurrence look future-dated and re-anchor past it (the job then never fires).
     zone = jobs_time.zone_for_job(job)
+    if job.get("manual_run_at") != next_run:
+        next_run = _skip_held_due_occurrences(job, scan, next_run, zone)
+        if next_run is None:
+            return False
     raw_next_run_dt = datetime.fromisoformat(next_run)
     d = _DueJob(job, scan, next_run, raw_next_run_dt, _ensure_aware(raw_next_run_dt, zone))
     kind = d.kind

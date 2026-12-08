@@ -341,7 +341,12 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             timezone=_cron_optional_text(body.timezone),
             grace_minutes=body.grace_minutes,
             wrap_response=body.wrap_response,
-            **{key: getattr(body, key) for key in ("paused", "paused_reason", "catch_up")
+            **({"monitor_script": _normalize_dashboard_cron_script(body.monitor_script, profile_home)}
+               if "monitor_script" in body.model_fields_set else {}),
+            **({"monitor_url": _cron_optional_text(body.monitor_url)}
+               if "monitor_url" in body.model_fields_set else {}),
+            **{key: getattr(body, key)
+               for key in ("paused", "paused_reason", "catch_up", "monitor_backoff_max_minutes")
                if key in body.model_fields_set})
     except HTTPException:
         raise

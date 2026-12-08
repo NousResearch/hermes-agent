@@ -154,7 +154,7 @@ def _mode_guidance_notes(job: dict[str, Any], user_deliver: Optional[str]) -> li
     notes: list[str] = []
     if job.get("monitor_script") or job.get("monitor_url"):
         notes.append(
-            "Monitor mode: the source runs first each tick and its output is "
+            "Monitor mode: the source runs first at each poll and its output is "
             "hashed as exact bytes — unchanged output suppresses the agent run "
             "(silent no_change tick), changed output injects a MONITOR CHANGE "
             "DETECTED diff into the prompt. The first tick always runs as "
@@ -507,7 +507,7 @@ def _validate_context_from_refs(refs: list[Any]) -> Optional[str]:
 # Optional fields echoed by _format_job only when truthy (order = JSON key order).
 _FORMAT_JOB_OPTIONAL_KEYS = (
     "script", "reasoning_effort", "monitor_script", "monitor_url",
-    "monitor_state", "no_agent", "enabled_toolsets", "workdir", "interpreter", "timezone")
+    "monitor_state", "monitor_backoff_max_minutes", "no_agent", "enabled_toolsets", "workdir", "interpreter", "timezone")
 
 
 def _format_job(job: dict[str, Any]) -> dict[str, Any]:

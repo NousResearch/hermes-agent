@@ -18,6 +18,8 @@ import logging
 from dataclasses import dataclass
 from typing import Optional
 
+from cron import extra_fire, monitor_backoff
+
 logger = logging.getLogger(__name__)
 
 # Prompt-injection caps: unified diff, and new-output block (mirrors the 8k context_from truncation
@@ -157,18 +159,27 @@ def check_monitor(job: dict) -> MonitorOutcome:
 
     On change (or first run) the new hash + snapshot are persisted BEFORE the agent runs — detection
     time is the state boundary, so a failed agent run doesn't re-alert on the same content forever.
-    On failure nothing is persisted.
+    A source failure resets adaptive polling and keeps the last successful hash.
     """
+    from cron.jobs import _hermes_now
+
     job_id = str(job.get("id") or "")
+    previous = monitor_backoff.state(job)
+    adaptive = monitor_backoff.enabled(job)
     ok, output = _run_monitor_source(job)
     if not ok:
+        if adaptive:
+            _persist_monitor_state(job, monitor_backoff.reset(previous))
         return MonitorOutcome(ok=False, error=output)
 
     new_hash = hash_monitor_output(output)
-    raw_state = job.get("monitor_state")
-    last_hash = raw_state.get("last_output_hash") if isinstance(raw_state, dict) else None
-
+    last_hash = previous.get("last_output_hash")
     if last_hash is not None and new_hash == last_hash:
+        if adaptive:
+            # The claim invalidates a manual run's old hold before observing. An unchanged
+            # manual observation may restore that hold, without extending or escalating it.
+            state = previous if extra_fire.is_extra(job) else monitor_backoff.after_unchanged(job, _hermes_now())
+            _persist_monitor_state(job, state)
         return MonitorOutcome(ok=True, changed=False)
 
     first_run = last_hash is None
@@ -193,23 +204,30 @@ def check_monitor(job: dict) -> MonitorOutcome:
             f"### Diff (previous → current)\n\n```diff\n{diff}\n```\n\n" + current
         )
 
-    _persist_monitor_state(job_id, new_hash, output)
+    _persist_monitor_state(job, {
+        "last_output_hash": new_hash,
+        "last_changed_at": _hermes_now().isoformat(),
+    }, output)
     return MonitorOutcome(ok=True, changed=True, first_run=first_run, context_block=context_block)
 
 
-def _persist_monitor_state(job_id: str, new_hash: str, output: str) -> None:
-    from cron.jobs import _hermes_now, update_job
+def _persist_monitor_state(job: dict, state: dict, output: str | None = None) -> None:
+    from cron.jobs import _with_job, save_jobs
 
-    _write_last_output(job_id, output)
+    job_id = str(job.get("id") or "")
+    owner = (job.get("fire_claim") or {}).get("by")
+
+    def apply(records, _index, stored):
+        if owner and (stored.get("fire_claim") or {}).get("by") != owner:
+            return
+        if any(stored.get(key) != job.get(key) for key in monitor_backoff.DEFINITION_FIELDS):
+            return  # The observation was taken under a different definition.
+        stored["monitor_state"] = state
+        save_jobs(records)
+        if output is not None:
+            _write_last_output(job_id, output)
+
     try:
-        update_job(
-            job_id,
-            {
-                "monitor_state": {
-                    "last_output_hash": new_hash,
-                    "last_changed_at": _hermes_now().isoformat(),
-                }
-            },
-        )
+        _with_job(job_id, apply)
     except Exception as exc:
         logger.warning("Monitor: failed to persist state for %r: %s", job_id, exc)

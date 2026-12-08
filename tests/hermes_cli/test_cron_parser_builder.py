@@ -55,3 +55,23 @@ def test_cron_timezone_and_grace_flags():
     assert edited.grace_minutes == ""
 
     assert parser.parse_args(["cron", "edit", "j"]).timezone is None
+
+
+def test_cli_monitor_backoff_create_edit_and_clear(monkeypatch):
+    from cron.jobs import get_job, list_jobs
+    from hermes_cli import cron
+
+    monkeypatch.setattr(cron, "_warn_if_gateway_not_running", lambda: None)
+    parser = _build()
+    args = parser.parse_args([
+        "cron", "create", "every 5m", "Report changes", "--monitor-url", "https://example.org",
+        "--monitor-backoff-max-minutes", "25", "--paused",
+    ])
+    assert cron.cron_create(args) == 0
+    job, = list_jobs(include_disabled=True)
+    assert job["monitor_backoff_max_minutes"] == 25
+
+    for value, expected in [("4", 25), ("60", 60), ("", None)]:
+        args = parser.parse_args(["cron", "edit", job["id"], "--monitor-backoff-max-minutes", value])
+        assert cron.cron_edit(args) == (1 if value == "4" else 0)
+        assert get_job(job["id"]).get("monitor_backoff_max_minutes") == expected

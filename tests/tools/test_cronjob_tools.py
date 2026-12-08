@@ -834,3 +834,22 @@ class TestScheduleKnobToolSurface:
             action="create", prompt="x", schedule="every 2h", grace_minutes=30))
         assert created["success"] is False
         assert "grace_minutes" in created["error"]
+
+
+def test_tool_monitor_backoff_create_update_and_clear():
+    from cron.jobs import get_job
+    from tools.cronjob_tools import _cronjob_handler
+
+    created = json.loads(_cronjob_handler({
+        "action": "create", "prompt": "Report changes", "schedule": "every 5m",
+        "monitor": "https://example.org", "monitor_backoff_max_minutes": 25, "paused": True,
+    }))
+    assert created["success"]
+    job_id = created["job_id"]
+    assert get_job(job_id)["monitor_backoff_max_minutes"] == 25
+    for value, success, expected in [(True, False, 25), (40, True, 40), (None, True, None)]:
+        updated = json.loads(_cronjob_handler({
+            "action": "update", "job_id": job_id, "monitor_backoff_max_minutes": value,
+        }))
+        assert updated["success"] is success
+        assert get_job(job_id).get("monitor_backoff_max_minutes") == expected

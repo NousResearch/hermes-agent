@@ -288,13 +288,25 @@ def restore_api_session(authority, session_id):
     store = authority.runner.session_store
     target = authority.physical_target(SessionRef(authority.profile_id, session_id))
     entry.session_id = target
-    with store._lock:
-        store._ensure_loaded_locked()
-        current = store._entries.get(entry.session_key)
-        if current is not None and current.session_id not in persistence.lineage.lineage(session_id):
-            if not _heal_replacement(persistence, session_id, current.session_id):
+    store._ensure_loaded()
+    while True:
+        with store._lock:
+            current = store._entries.get(entry.session_key)
+            if current is None or current.session_id == target:
+                store._entries[entry.session_key] = current if current is not None else entry
+                break
+            observed_sid = current.session_id
+        # Perform SQLite lineage and replacement checks outside SessionStore._lock.
+        if observed_sid not in persistence.lineage.lineage(session_id):
+            if not _heal_replacement(persistence, session_id, observed_sid):
                 raise AuthorityRefusal('admission_conflict')
-        store._entries[entry.session_key] = current if current is not None and current.session_id == target else entry
+        with store._lock:
+            now_current = store._entries.get(entry.session_key)
+            if now_current is None or now_current.session_id == observed_sid:
+                store._entries[entry.session_key] = entry
+                break
+            if now_current.session_id == target:
+                break
     from gateway.session_history_mount import is_history_mount
     live = authority.sessions.get(session_id)
     if live is None:

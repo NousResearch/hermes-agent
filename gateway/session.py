@@ -876,6 +876,7 @@ class SessionStore(
         self._routing_db_loaded = False
         self._routing_fallback_baseline: Optional[dict[str, Any]] = None
         self._lock = MemoryLock('session_store', threading.Lock())  # guards _entries / _loaded only
+        self._load_lock = threading.Lock()  # initial load / fallback reconcile, never held with _lock
         self._save_lock = threading.Lock()  # whole-index persistence, never held with _lock
         # Fast (single-entry) and full saves share one generation counter so they are totally
         # ordered; _fast_persisted_entries: key -> (revision, entry_json) since the last rewrite.
@@ -1255,8 +1256,9 @@ class SessionStore(
 
     def get_session_metadata(self, session_key: str, key: str, default: Any = None) -> Any:
         """Return a metadata value stored on a live session entry."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             return default if entry is None else entry.metadata.get(key, default)
 
     def set_session_metadata(self, session_key: str, key: str, value: Any) -> bool:
@@ -1299,8 +1301,9 @@ class SessionStore(
 
     def get_model_override(self, session_key: str) -> Optional[dict[str, str]]:
         """Return the persisted /model override for *session_key*, if any."""
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             return dict(entry.model_override) if entry and entry.model_override else None
 
     def reset_session(self, session_key: str, display_name: Optional[str] = None) -> Optional[SessionEntry]:
@@ -1532,8 +1535,8 @@ class SessionStore(
 
     def list_sessions(self, active_minutes: Optional[int] = None) -> list[SessionEntry]:
         """List all sessions, optionally filtered by activity."""
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             entries = list(self._entries.values())
         if active_minutes is not None:
             cutoff = _now() - timedelta(minutes=active_minutes)
@@ -1546,23 +1549,25 @@ class SessionStore(
         """Return the active session entry for a persisted session ID, if any."""
         if not session_id:
             return None
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             return next((e for e in self._entries.values() if e.session_id == session_id), None)
 
     def lookup_by_session_key(self, session_key: str) -> Optional[SessionEntry]:
         """Return the persisted routing entry for an exact session key."""
         if not session_key:
             return None
+        self._ensure_loaded()
         with self._lock:
-            return self._entry_locked(session_key)
+            return self._entries.get(session_key)
 
     def peek_session_id(self, session_key: str) -> Optional[str]:
         """Lock-held accessor for the key -> session_id mapping (None if unknown)."""
         if not session_key:
             return None
+        self._ensure_loaded()
         with self._lock:
-            entry = self._entry_locked(session_key)
+            entry = self._entries.get(session_key)
             return entry.session_id if entry else None
 
 

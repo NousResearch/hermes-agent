@@ -1,0 +1,79 @@
+"""Wave 2A: SessionStore._ensure_loaded() and hot read-only accessors never hold SessionStore._lock
+across SQLite or filesystem I/O (and concurrent cold-load + write never clobbers newer entries)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+import threading
+
+from gateway.config import GatewayConfig, Platform
+from gateway.session import SessionEntry, SessionSource, SessionStore
+
+
+def _make_store(tmp_path) -> SessionStore:
+    sessions_dir = tmp_path / "sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+    return SessionStore(sessions_dir, GatewayConfig())
+
+
+def test_cold_load_does_not_hold_session_store_lock_during_db_read(tmp_path, monkeypatch):
+    """While one thread is blocked inside the SQLite routing load, another thread can acquire
+    ``SessionStore._lock`` immediately without waiting on the database read."""
+    store = _make_store(tmp_path)
+    in_db_read = threading.Event()
+    release_db_read = threading.Event()
+    acquired = threading.Event()
+
+    def slow_load(entries, held):
+        in_db_read.set()
+        assert release_db_read.wait(5.0)
+        return True
+
+    def try_lock():
+        with store._lock:
+            acquired.set()
+
+    monkeypatch.setattr(store, "_load_routing_rows_into", slow_load)
+    loader = threading.Thread(target=store.list_sessions, daemon=True)
+    loader.start()
+    try:
+        assert in_db_read.wait(5.0)
+        probe = threading.Thread(target=try_lock, daemon=True)
+        probe.start()
+        assert acquired.wait(2.0), "SessionStore._lock was held across SQLite routing load"
+        probe.join(2.0)
+    finally:
+        release_db_read.set()
+        loader.join(5.0)
+
+
+def test_cold_load_preserves_entry_written_concurrently_before_publish(tmp_path, monkeypatch):
+    """If another thread inserts a route under ``SessionStore._lock`` while cold loading reads
+    older DB rows outside the lock, publishing the cold load never overwrites the newer entry."""
+    store = _make_store(tmp_path)
+    in_db_read = threading.Event()
+    release_db_read = threading.Event()
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="42", user_id="u1")
+    key = "agent:main:telegram:dm:42"
+    now = datetime.now(UTC)
+    old_entry = SessionEntry(session_key=key, session_id="old-db-sid", created_at=now, updated_at=now, origin=source)
+    new_entry = SessionEntry(session_key=key, session_id="new-concurrent-sid", created_at=now, updated_at=now, origin=source)
+
+    def slow_load(entries, held):
+        entries[key] = old_entry
+        in_db_read.set()
+        assert release_db_read.wait(5.0)
+        return True
+
+    monkeypatch.setattr(store, "_load_routing_rows_into", slow_load)
+    loader = threading.Thread(target=store.lookup_by_session_key, args=(key,), daemon=True)
+    loader.start()
+    try:
+        assert in_db_read.wait(5.0)
+        with store._lock:
+            store._entries[key] = new_entry
+    finally:
+        release_db_read.set()
+        loader.join(5.0)
+
+    assert store.peek_session_id(key) == "new-concurrent-sid"

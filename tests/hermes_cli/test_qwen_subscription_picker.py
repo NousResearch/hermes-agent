@@ -18,7 +18,7 @@ from hermes_cli.auth_constants import (
 )
 
 
-def _write_creds(tmp_path, access_token="***"):
+def _write_creds(tmp_path, access_token="***", expires_in_seconds=3600):
     qwen_dir = tmp_path / ".qwen"
     qwen_dir.mkdir(parents=True, exist_ok=True)
     path = qwen_dir / "subscription_credentials.json"
@@ -28,7 +28,8 @@ def _write_creds(tmp_path, access_token="***"):
         "clientId": QWEN_SUBSCRIPTION_CLIENT_ID,
         "tokens": {"access_token": access_token, "refresh_token": "***",
                    "token_type": "Bearer", "scope": "model:invoke profile:read",
-                   "expires_in": 3600, "expiresAt": int((time.time() + 3600) * 1000)},
+                   "expires_in": expires_in_seconds,
+                   "expiresAt": int((time.time() + expires_in_seconds) * 1000)},
         "models": ["qwen4-max"],
     }), encoding="utf-8")
     return path
@@ -84,6 +85,46 @@ def test_picker_catalog_force_refresh_performs_zero_token_posts(sub_env, tmp_pat
         ids = _picker_hook()(True)
     assert ids == ["qwen4-max", "qwen3.8-max"]
     assert post.call_count == 0  # a fresh token must not be re-minted on a catalog open
+
+
+def test_picker_catalog_near_expiry_token_performs_zero_token_posts(sub_env, tmp_path):
+    """The skew window is a redemption too: a token inside the CLI's 30 s expiry skew must not
+    be re-minted by a catalog fetch. This is the passive path — ``hermes status`` enumerates
+    authenticated providers through this hook and the disk cache's SWR warmer calls it with
+    ``force_refresh=True`` from a daemon thread — so a refresh here rewrites the shared
+    credential file and rotates the single-use grant out from under the Qwen Code CLI (#68004)."""
+    from hermes_cli.auth_constants import QWEN_SUBSCRIPTION_REFRESH_SKEW_SECONDS
+
+    path = _write_creds(tmp_path, expires_in_seconds=max(QWEN_SUBSCRIPTION_REFRESH_SKEW_SECONDS - 5, 1))
+    before = path.read_bytes()
+    with patch("httpx.get", return_value=_Response(payload=_CATALOG)), \
+         patch("httpx.post", return_value=_Response(payload=_TOKEN)) as post:
+        ids = _picker_hook()(True)
+    assert ids == ["qwen4-max", "qwen3.8-max"]  # the stored token still serves the probe
+    assert post.call_count == 0
+    assert path.read_bytes() == before  # the shared CLI file was never rewritten
+
+
+@pytest.mark.parametrize("force_refresh", [False, True])
+def test_picker_catalog_resolves_credentials_read_only(sub_env, tmp_path, monkeypatch, force_refresh):
+    """Pin the contract itself, not one token lifetime: every catalog fetch resolves with
+    ``refresh_if_expiring=False``, whichever way the caller set ``force_refresh``."""
+    import hermes_cli.auth_qwen_subscription as auth_sub
+
+    _write_creds(tmp_path)
+    calls = []
+    real = auth_sub.resolve_qwen_subscription_runtime_credentials
+
+    def recording(**kwargs):
+        calls.append(kwargs)
+        return real(**kwargs)
+
+    monkeypatch.setattr(auth_sub, "resolve_qwen_subscription_runtime_credentials", recording)
+    with patch("httpx.get", return_value=_Response(payload=_CATALOG)), \
+         patch("httpx.post", return_value=_Response(payload=_TOKEN)):
+        _picker_hook()(force_refresh)
+    assert calls and all(c.get("refresh_if_expiring") is False for c in calls), calls
+    assert all(c.get("force_refresh") is False for c in calls), calls
 
 
 def test_picker_catalog_fingerprint_stable_across_fetch(sub_env, tmp_path, monkeypatch):

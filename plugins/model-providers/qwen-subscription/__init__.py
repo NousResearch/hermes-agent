@@ -65,11 +65,23 @@ def _picker_catalog(force_refresh: bool):
     None when signed out or nothing is cached: the generic profile path then serves
     ``fallback_models``. Credential lookup and token refresh stay with the auth module.
 
-    The credential layer always resolves with ``force_refresh=False``: a catalog open must
-    not redeem the rotating grant (the CLI's own fetch refreshes only near expiry). Catalog
-    freshness is handled upstream — ``cached_provider_model_ids`` bypasses the disk cache when
-    ``force_refresh`` is set — so the flag never reaches the credential layer. With no refresh
-    write on catalog fetches the credential fingerprint stays stable and the disk row serves.
+    The credential layer always resolves READ-ONLY — ``force_refresh=False`` and
+    ``refresh_if_expiring=False``: a catalog open must not redeem the rotating grant, and the
+    near-expiry refresh is a redemption like any other. Passing only the first flag left the
+    skew window open, so a token inside the CLI's 30 s skew was re-minted by the most passive
+    caller there is — ``hermes status`` lists authenticated providers through this hook, and
+    the disk cache's SWR warmer calls it with ``force_refresh=True`` from a daemon thread.
+    Either one rewrote ``~/.qwen/subscription_credentials.json`` and rotated the single-use
+    grant out from under the Qwen Code CLI's own login (#68004).
+
+    A near-expiry token is now used as-is: the probe either succeeds or degrades to the
+    CLI-cached ids below. Refreshing stays where a live token is actually needed — the
+    explicit picker gate (``get_qwen_subscription_auth_status``), the turn path
+    (``runtime_provider``'s OAuth spec) and the 401 self-heal (``refresh_runtime_credentials``).
+    Catalog freshness is handled upstream — ``cached_provider_model_ids`` bypasses the disk
+    cache when ``force_refresh`` is set — so the flag never reaches the credential layer. With
+    no refresh write on catalog fetches the credential fingerprint stays stable and the disk
+    row serves.
     """
     from hermes_cli.auth_constants import AuthError
     from hermes_cli.auth_qwen_subscription import (
@@ -77,7 +89,8 @@ def _picker_catalog(force_refresh: bool):
         resolve_qwen_subscription_runtime_credentials,
     )
     try:
-        creds = resolve_qwen_subscription_runtime_credentials(force_refresh=False)
+        creds = resolve_qwen_subscription_runtime_credentials(
+            force_refresh=False, refresh_if_expiring=False)
     except AuthError:
         return qwen_subscription_cached_models() or None
     import httpx

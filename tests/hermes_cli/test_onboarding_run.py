@@ -161,3 +161,20 @@ def test_set_run_on_existing_unstamped_config_leaves_version_untouched(root):
     config = read_user_config_raw(root / "config.yaml")
     assert "_config_version" not in config
     assert config["onboarding"]["run"] is False
+
+
+def test_named_profile_root_creation_sends_browser_notice_to_root(root, monkeypatch):
+    from hermes_cli.left_core_migration import claim_kept_notices
+
+    work = root / "profiles" / "work"
+    work.mkdir(parents=True)
+    (root / ".env").write_text("AGENT_BROWSER_PROFILE=rel-profile\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(work))
+
+    onboarding_run.set_run(True)
+
+    assert claim_kept_notices() == []
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    notices = claim_kept_notices()
+    assert len(notices) == 1
+    assert "browser.user_data_dir" in notices[0]

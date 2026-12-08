@@ -132,15 +132,17 @@ def _redact_enabled() -> bool:
 # Known API key prefixes -- match the prefix + contiguous token chars.
 # Every pattern MUST start with a literal prefix: _PREFIX_SUBSTRINGS (the cheap
 # pre-screen gate) is derived from these literals and must stay false-negative-free.
+# Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
+# ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
+# a single dot, so the body ends on its last non-dot char (sentence punctuation
+# is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
+# mask is left alone by a second redaction pass instead of collapsing to
+# ``***``. Kept free of nested unbounded repeats so the pattern passes the
+# same structural gate plugins must. Named because the URL guard
+# (agent/redaction/url.py) exempts word slugs from this one pattern only.
+_GENERIC_SK_PATTERN = r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}"
 _PREFIX_PATTERNS = [
-    # Some provider-issued ``sk-`` keys carry dot-delimited body segments (Alibaba
-    # ``sk-sp-…``/``sk-ws-…``). Each unit is one body char optionally preceded by
-    # a single dot, so the body ends on its last non-dot char (sentence punctuation
-    # is never consumed) and can never span ``..``: the ``sk-pro...EFGH`` display
-    # mask is left alone by a second redaction pass instead of collapsing to
-    # ``***``. Kept free of nested unbounded repeats so the pattern passes the
-    # same structural gate plugins must.
-    r"sk-[A-Za-z0-9_-](?:\.?[A-Za-z0-9_-]){9,}",
+    _GENERIC_SK_PATTERN,
     # Context7 API keys: a fixed vendor prefix (``ctx7sk-``) plus an opaque body.
     # The generic ``sk-`` family cannot catch it: the matcher's lookbehind
     # rejects a prefix preceded by a word char, and here the ``sk-`` sits inside
@@ -586,6 +588,12 @@ _PYTHON_REPR_FIELD_RE = re.compile(
     r"|(?P<double_prefix>[bB]?)\"(?P<double_value>(?:\\.|[^\"\\])+)\""
     r")"
 )
+# A bare number under a JSON/repr key (``"api_key": 918273645546372819``, escaped forms too): YAML
+# loads an all-digit credential as int and json.dumps/repr print it unquoted, past every rule above.
+# A match starts only at the first backslash of a run: a start inside it rescans the run (quadratic).
+# The closing run is captured on its own: an opening run longer than it (``\\\"api_key\": n``, a
+# literal backslash before an escaped quote) is the same key at the closing run's depth.
+_NUMERIC_FIELD_RE = re.compile(r"""(?<!\\)(\\*+)(["'])([A-Za-z0-9_.\-]{1,128}+)(\\*+)\2(\s*+:\s*+)-?\d[\d.eE+\-]*+(?![\w.])""")
 
 # Terminal/process output normally uses ``code_file=True`` to preserve source.
 # Add repr masking only to high-confidence diagnostic lines: pytest assertion
@@ -1137,8 +1145,21 @@ def _redact_python_repr_fields(text: str) -> str:
     return _PYTHON_REPR_FIELD_RE.sub(_sub, text)
 
 
+def _redact_numeric_field(m: re.Match) -> str:
+    """Quote-and-mask a bare number whose key passes the shared JSON/repr credential-key policy."""
+    opening, quote, key, esc, sep = m.groups()
+    if len(esc) > len(opening) or not _is_numeric_secret_key(key):
+        return m.group(0)
+    return f"{opening}{quote}{key}{esc}{quote}{sep}{esc}{quote}***{esc}{quote}"
+
+
+def _is_numeric_secret_key(key: str) -> bool:
+    """The key policy ``_NUMERIC_FIELD_RE`` masks under; redact_structured checks it before a text pass."""
+    return bool(_JSON_KEY_NAMES_FULL_RE.fullmatch(key) or _is_python_repr_secret_key(_JSON_VALUE_SUFFIX_RE.sub("", key)))
+
+
 def _redact_python_diagnostic_repr_fields(text: str) -> str:
-    """Mask repr fields only on pytest/error lines in source-preserving output."""
+    """Mask repr fields and bare numeric credentials only on pytest/error lines in source-preserving output."""
     lines = text.splitlines(keepends=True)
     for index, line in enumerate(lines):
         ending = ""
@@ -1152,7 +1173,8 @@ def _redact_python_diagnostic_repr_fields(text: str) -> str:
         if match is None:
             match = _PYTHON_EXCEPTION_LINE_RE.match(body_line)
         if match is not None:
-            lines[index] = match.group("prefix") + _redact_python_repr_fields(match.group("body")) + ending
+            body = _redact_python_repr_fields(match.group("body"))
+            lines[index] = match.group("prefix") + _NUMERIC_FIELD_RE.sub(_redact_numeric_field, body) + ending
     return "".join(lines)
 
 
@@ -1365,6 +1387,8 @@ def _redact_assignments(text: str, *, mask_nonreusable: bool = False) -> str:
     # above never sees them — the traceback / pytest-introspection leak shape.
     if ":" in text and "'" in text:
         text = _redact_python_repr_fields(text)
+    if ":" in text:
+        text = _NUMERIC_FIELD_RE.sub(_redact_numeric_field, text)
 
     # YAML after JSON; unwrap scalars before the shared assignment gate so
     # quoted programmatic env lookups retain the same exemption as bare ones.
@@ -1791,7 +1815,7 @@ def redact_terminal_output(output: str, command: str | None = None, *, force: bo
     # Source-preserving output still gets the Python-repr pass on high-confidence
     # diagnostic lines (pytest ``E   `` introspection, final exception lines): that is
     # where {'BRAVE_API_KEY': '…'} leaks, not in source dumps.
-    if code_file and (force or _redact_enabled()) and ":" in redacted and "'" in redacted:
+    if code_file and (force or _redact_enabled()) and ":" in redacted and ("'" in redacted or '"' in redacted):
         redacted = _redact_python_diagnostic_repr_fields(redacted)
     return redacted
 

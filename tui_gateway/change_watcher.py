@@ -4,12 +4,28 @@ rebound onto server.py's globals at install time (method_ctx.bind_module)."""
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import itertools
+import json
+import os
+import threading
+import time
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from .change_notice_log import ChangeNoticeLog
 from .method_ctx import HandlerRegistry, bind_module
 
+if TYPE_CHECKING:
+    _served_profile_homes: set[Path]
+
+    def profile_name_for_home(home: Path) -> str | None: ...
+
 _registry = HandlerRegistry()
+_change_notice_log = ChangeNoticeLog()
+_sessions_broadcast_count = itertools.count(1)
+_projects_broadcast_count = itertools.count(1)
 
 
 def resolve_skin() -> dict:
@@ -34,6 +50,48 @@ def skin_payload(config: dict) -> dict:
             "customCSS": skin.custom_css}
     except Exception:  # health: allow BLE001 -- moved unchanged from resolve_skin (main keeps the same handler): a broken skin file boots the default theme
         return {}
+
+
+def skin_etag(payload: dict) -> str:
+    """Content etag of a resolved skin payload (``""`` for an empty/failed resolution).
+
+    ``gateway.ready.skin_etag`` and the folded handshake's ``skin_etag`` carry it, so a client that
+    already holds this skin can tell it is unchanged without comparing the body.
+    """
+    if not payload:
+        return ""
+    try:
+        blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    except (TypeError, ValueError):
+        return ""
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()[:16]
+
+
+#: ``(home, skin signature, resolver)`` → ``(payload, etag)`` of one resolution. ``resolve_skin()`` is
+#: config I/O plus the skin engine's parse, and EVERY connect asked for it; the signature is the same
+#: one the watcher broadcasts on, so a name switch or a live colour edit still resolves, and a swapped
+#: resolver never serves another's answer. Bounded: the key space is (homes × skin states), and a
+#: stale entry is never served (the key includes the signature). The payload is shared and read-only
+#: by convention — consumers serialise it.
+_skin_resolution: dict[tuple, tuple[dict, str]] = {}
+_skin_resolution_lock = threading.Lock()
+_SKIN_RESOLUTION_MAX = 8
+
+
+def resolve_skin_with_etag() -> tuple[dict, str]:
+    """``(skin, etag)`` for the active skin, resolved at most once per skin signature."""
+    resolver = resolve_skin
+    key = (str(_watcher_home()), _skin_sig(), resolver)
+    with _skin_resolution_lock:
+        hit = _skin_resolution.get(key)
+        if hit is not None:
+            return hit
+        payload = resolver()
+        resolved = (payload, skin_etag(payload) if isinstance(payload, dict) else "")
+        if len(_skin_resolution) >= _SKIN_RESOLUTION_MAX:
+            _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
+        _skin_resolution[key] = resolved
+        return resolved
 
 
 # (name, user-file mtime) of the last skin broadcast: ``skin.changed`` fires on a name
@@ -81,7 +139,9 @@ def _files_sig(paths) -> tuple:
 def _skin_sig() -> tuple[str, float | None]:
     """(active skin name, its user-file mtime). Built-ins have no file, so only
     their name moves; a user skin's mtime lets an in-place color edit repaint too."""
-    name = str((_load_cfg().get("display") or {}).get("skin") or "default")
+    from hermes_cli.skin_engine import configured_skin_name
+
+    name = configured_skin_name(_load_cfg())
     try:
         return name, (_watcher_home() / "skins" / f"{name}.yaml").stat().st_mtime
     except OSError:
@@ -285,8 +345,74 @@ def _watched_homes() -> tuple[Path, ...]:
     return (_watcher_home(), *_served_profile_homes)
 
 
+_RESOLVED_PATHS_MAX = 256
+_resolved_paths_cache: dict[str, Path] = {}
+_watched_homes_cache: tuple[tuple, dict[str, Path]] | None = None
+
+
+def _resolve_path_cached(path: Path) -> Path:
+    """Resolve *path* once per raw path string (bounded cache). Profile homes and SQLite store
+    paths are stable across 0.5 s watcher ticks; uncached ``Path.resolve()`` accounted for ~14%
+    of active gateway CPU on multi-profile hosts (#165013)."""
+    key = str(path)
+    cached = _resolved_paths_cache.get(key)
+    if cached is not None:
+        return cached
+    resolved = path.resolve()
+    if len(_resolved_paths_cache) >= _RESOLVED_PATHS_MAX:
+        _resolved_paths_cache.clear()
+    _resolved_paths_cache[key] = resolved
+    return resolved
+
+
+def _profile_name_for_watched_home(home: Path, launch_home: Path, launch_resolved: Path | None = None) -> str:
+    """Canonical profile id for one watched home (``'default'`` for the launch home unless
+    it is itself a named profile directory under ``profiles/<name>``)."""
+    name = profile_name_for_home(home)
+    if name:
+        return name
+    with contextlib.suppress(OSError):
+        target = _resolve_path_cached(launch_home) if launch_resolved is None else launch_resolved
+        if _resolve_path_cached(home) == target:
+            return "default"
+    return home.name or "default"
+
+
+def _watched_profile_homes() -> dict[str, Path]:
+    """``{profile_name: home_path}`` across the launch home and served sibling homes, cached
+    while the launch home and served-profile set are unchanged."""
+    global _watched_homes_cache
+    launch = _watcher_home()
+    served_snapshot = tuple(sorted(_served_profile_homes, key=str))
+    cache_key = (str(launch), tuple(map(str, served_snapshot)), profile_name_for_home)
+    cached = _watched_homes_cache
+    if cached is not None and cached[0] == cache_key:
+        return dict(cached[1])
+    launch_resolved = _resolve_path_cached(launch)
+    homes: dict[str, Path] = {_profile_name_for_watched_home(launch, launch, launch_resolved): launch}
+    seen_resolved = {launch_resolved}
+    for root in served_snapshot:
+        resolved = _resolve_path_cached(root)
+        if resolved in seen_resolved:
+            continue
+        seen_resolved.add(resolved)
+        name = _profile_name_for_watched_home(root, launch, launch_resolved)
+        homes.setdefault(name, root)
+    _watched_homes_cache = (cache_key, homes)
+    return dict(homes)
+
+
+def _reset_change_notice_state() -> None:
+    """Reset per-profile change-notice sequence counters and watcher caches (test isolation)."""
+    global _watched_homes_cache
+    _change_notice_log.reset()
+    _change_backoff.clear()
+    _resolved_paths_cache.clear()
+    _watched_homes_cache = None
+
+
 def _sessions_sig():
-    """Session-table content across the active and served profile stores.
+    """Per-profile session-table signatures across the active and served profile stores.
 
     Messaging-gateway turns and cron runs are written by other processes that
     never touch this gateway's transports, so their session rows are the shared
@@ -294,12 +420,65 @@ def _sessions_sig():
     unrelated state.db writes such as gateway heartbeats.
     """
     from persistence_assembly import profile_scope, store_location
-    locations = (store_location(profile_scope(home=root)) for root in _watched_homes())
-    return tuple(None if location is None else _session_db_content_sig(location) for location in locations)
+    from tui_gateway.change_notice_log import ProfileSessionSig
+
+    sigs: dict[str, ProfileSessionSig] = {}
+    for profile, root in _watched_profile_homes().items():
+        location = store_location(profile_scope(home=root))
+        db_identity = None if location is None else _db_identity(location)
+        content_sig = None if location is None else _session_db_content_sig(location)
+        sigs[profile] = ProfileSessionSig(
+            db_path=location,
+            db_identity=db_identity,
+            sig=content_sig,
+        )
+    return sigs
+
+
+def _seed_sessions_fingerprints(sigs: dict) -> None:
+    """Populate initial row fingerprints once at watcher seed so the first post-boot write
+    attributes exact changed ``session_id``s without scanning on idle or heartbeat ticks."""
+    from tui_gateway.change_notice_log import read_session_fingerprints
+
+    for entry in sigs.values():
+        entry.fingerprints = {} if entry.sig is None else read_session_fingerprints(entry.db_path)
+
+
+def _sessions_changed_payload(before: dict, after: dict) -> dict | None:
+    """Profile- and chat-scoped ``sessions.changed`` payload: names only the profile(s) whose
+    signature moved, assigns monotonic per-profile ``seq`` numbers, and carries changed/deleted
+    ``session_id``s (or ``full_refresh: true`` when rows cannot be attributed individually)."""
+    from tui_gateway.change_notice_log import diff_profile_sessions
+    from tui_gateway.event_replay import replay_epoch
+
+    changes: list[dict] = []
+    for profile in sorted(before.keys() | after.keys()):
+        prev = before.get(profile)
+        curr = after.get(profile)
+        if prev == curr:
+            if prev is not None and curr is not None:
+                curr.fingerprints = prev.fingerprints
+            continue
+        if prev is None and curr is not None and curr.sig is None:
+            curr.fingerprints = {}
+            continue
+        delta = diff_profile_sessions(profile, prev, curr, _change_notice_log)
+        if delta is not None:
+            changes.append(delta)
+    if not changes:
+        return None
+    payload: dict = {
+        "profiles": [entry["profile"] for entry in changes],
+        "changes": changes,
+        "broadcast_id": f"{replay_epoch()}:{next(_sessions_broadcast_count)}",
+    }
+    if all(entry["full_refresh"] for entry in changes):
+        payload["full_refresh"] = True
+    return payload
 
 
 def _projects_sig():
-    """Per-file stat signature of projects.db (+ WAL) for the watcher home and every served
+    """Per-profile stat signature of projects.db (+ WAL) for the watcher home and every served
     sibling profile. The CLI and other windows write projects.db directly — nothing in
     their process touches this gateway's transports — so the file is the only shared
     signal, exactly like state.db (#53046, #56757).
@@ -307,14 +486,32 @@ def _projects_sig():
     An empty WAL is skipped: every WAL-mode reader creates one and the last close deletes it, so
     counting it turned each projects.tree read into a projects.changed that triggered more reads.
     A commit still moves the signature, as WAL frames and then as the checkpointed DB file."""
-    paths = []
-    for root in _watched_homes():
-        paths.append(root / "projects.db")
+    sigs: dict[str, tuple] = {}
+    for profile, root in _watched_profile_homes().items():
+        paths = [root / "projects.db"]
         wal = root / "projects.db-wal"
         with contextlib.suppress(OSError):
             if wal.stat().st_size:
                 paths.append(wal)
-    return _files_sig(paths)
+        fsig = _files_sig(paths)
+        if fsig:
+            sigs[profile] = fsig
+    return sigs
+
+
+def _projects_changed_payload(before: dict, after: dict) -> dict | None:
+    """Profile-scoped ``projects.changed`` payload naming only the profile(s) whose ``projects.db`` moved."""
+    from tui_gateway.event_replay import replay_epoch
+
+    moved = sorted(profile for profile in (before.keys() | after.keys()) if before.get(profile) != after.get(profile))
+    if not moved:
+        return None
+    return {
+        "profiles": moved,
+        "profile_seqs": {profile: _change_notice_log.next_projects_seq(profile) for profile in moved},
+        "full_refresh": True,
+        "broadcast_id": f"{replay_epoch()}:{next(_projects_broadcast_count)}",
+    }
 
 
 def _pairing_sig():
@@ -378,7 +575,7 @@ def _bot_relay_outbox_sig():
     return _bot_relay_outbox_seen or None
 
 
-def _room_rows_sig(target, placement, _path, _mtime) -> dict:
+def _room_rows_sig(target, placement, _path, _mtime) -> tuple[dict, bool]:
     """Per live room in one store: what ``groups.log`` and ``groups.state`` read from it. ``target`` is a live
     store handle, or the ``state.db`` a read-only handle opens."""
     from gateway.hosted_room_driver import room_change_rows
@@ -408,7 +605,7 @@ def _groups_sig() -> dict:
     services = live_room_services()
     # Each file with how it is read: a served home's own store, the install's shared room store through the
     # active home, and each room service's store through its own handle; a store with no file is skipped.
-    stores = {Path(path).resolve(): reader for path, reader in (
+    stores = {_resolve_path_cached(Path(path)): reader for path, reader in (
         *((location, (location, "profile"))
           for location in (store_location(profile_scope(home=root)) for root in _watched_homes())),
         (default_db_path(), (store_location(profile_scope()), "shared")),
@@ -450,7 +647,7 @@ def _wake_room_drivers() -> None:
     _groups_woken_heads.update(heads)
     for service in live_room_services():
         with contextlib.suppress(Exception):  # health: allow BLE001 -- a stopped service must not stop the watcher
-            if str(Path(service.db_path).resolve()) in moved:
+            if str(_resolve_path_cached(Path(service.db_path))) in moved:
                 service.wakeup()
 
 
@@ -487,6 +684,41 @@ def _skills_sig():
     return published_scopes_signature()
 
 
+def _skills_changed_payload(before, after) -> dict | None:
+    """Emit ``{}`` only when a scope's skill signature moved: an already-observed scope against the
+    previous poll, a newly watched scope against the baseline its command map was published at.
+
+    Opening a session in a new profile or repo publishes a new scope row (and LRU eviction drops
+    an old one) without any skill changing on disk; treating scope-set churn as a change made
+    every conversation switch broadcast ``skills.changed`` to every connected client.
+    """
+    if not isinstance(before, tuple) or not isinstance(after, tuple):
+        return {}
+    try:
+        before_map = {(home, project): sig for home, project, sig in before}
+        after_map = {(home, project): sig for home, project, sig in after}
+    except (TypeError, ValueError):
+        return {}
+    for scope, sig in after_map.items():
+        if scope in before_map:
+            if before_map[scope] != sig:
+                return {}
+        elif scope[0] and _new_scope_moved_since_publish(scope, sig):
+            return {}
+    return None
+
+
+def _new_scope_moved_since_publish(scope, sig) -> bool:
+    """A scope new to the watcher compares against the baseline its command map was published at:
+    a skill installed between a client's catalog fetch and the watcher's first sighting of that
+    scope would otherwise be absorbed into the seed signature and never reach the client."""
+    try:
+        from agent.skill_commands import published_scope_baseline_differs
+        return published_scope_baseline_differs(scope[0], scope[1], sig)
+    except Exception:  # health: allow BLE001 -- a failed baseline lookup degrades to the old seed-silently behavior
+        return False
+
+
 # event → (check interval, signature fn, payload fn). Signatures are stat-cheap; the interval
 # keeps pricier probes (pet resolves the sheet off disk) off the 0.5s tick. cron/jobs.json
 # moves on edits AND scheduler ticks; gateway_state.json is where the messaging gateway
@@ -494,14 +726,14 @@ def _skills_sig():
 _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]] = {
     "pet.changed": (2.0, _pet_sig, _pet_changed_payload),
     "cron.changed": (1.0, lambda: _home_mtime_ns("cron", "jobs.json"), dict),
-    "sessions.changed": (0.5, _sessions_sig, dict),
+    "sessions.changed": (0.5, _sessions_sig, dict, _sessions_changed_payload),
     # Projects created/switched by CLI or agent tooling write projects.db without any
     # state.db movement, so sessions.changed never fires and the desktop Projects
     # sidebar goes stale until a manual refresh (#56757).
     "platforms.changed": (2.0, _platforms_sig, dict),
-    "projects.changed": (2.0, _projects_sig, dict),
+    "projects.changed": (2.0, _projects_sig, dict, _projects_changed_payload),
     "pairing.changed": (2.0, _pairing_sig, dict),
-    "skills.changed": (2.0, _skills_sig, dict),
+    "skills.changed": (5.0, _skills_sig, dict, _skills_changed_payload),
     # 1s so a queued DM envelope reaches the Desktop's push-triggered drain fast.
     "bot_relay.outbox.pending": (1.0, _bot_relay_outbox_sig, dict),
     # An open room view re-reads its log delta + status on this; its slow poll is only the backstop.
@@ -513,35 +745,102 @@ _CHANGE_WATCHES: dict[str, tuple[float, Any, Any] | tuple[float, Any, Any, Any]]
 # trailing edge included (a floored change keeps its old signature, re-fires later).
 _CHANGE_BROADCAST_FLOOR_S = {"sessions.changed": 2.0, "platforms.changed": 5.0, "groups.changed": 1.0}
 
+# Duty-cycle guard + idle backoff for live monotonic polls (#163930, #165447). A slow signature
+# probe (e.g. walking many profile skill trees) must rest at least ``elapsed * factor`` (capped at
+# ``_MAX_PROBE_BACKOFF_S``) after completion instead of spinning back-to-back on every 0.5 s tick.
+_PROBE_COST_BACKOFF_FACTOR = 20.0
+_MAX_PROBE_BACKOFF_S = 60.0
+_IDLE_BACKOFF_MAX_S: dict[str, float] = {"skills.changed": 30.0}
+
 _change_sigs: dict[str, Any] = {}
 _change_checked_at: dict[str, float] = {}
 _change_broadcast_at: dict[str, float] = {}
+_change_backoff: dict[str, float] = {}
+
+
+def _update_probe_backoff(event: str, base_interval: float, elapsed: float, *, changed: bool) -> None:
+    """Compute the next live-poll delay after a probe finishes: cost-aware duty-cycle cap plus
+    gentle exponential idle backoff for directory-walking watches."""
+    idle_cap = _IDLE_BACKOFF_MAX_S.get(event)
+    if idle_cap is None:
+        _change_backoff[event] = base_interval
+        return
+    cost_floor = min(max(0.0, elapsed) * _PROBE_COST_BACKOFF_FACTOR, _MAX_PROBE_BACKOFF_S)
+    if not changed:
+        prev = _change_backoff.get(event, base_interval)
+        idle_next = min(max(base_interval, prev) * 2.0, idle_cap)
+    else:
+        idle_next = base_interval
+    _change_backoff[event] = max(base_interval, cost_floor, idle_next)
+
+
+def _due_watch_interval(event: str, interval: float) -> float:
+    if event not in _change_checked_at:
+        return interval
+    return max(interval, _change_backoff.get(event, interval))
+
+
+def _process_watch_event(event: str, interval: float, sig_fn, payload_fn, diff_fn, *, clock) -> None:
+    """Evaluate one due change watch, update backoff/timestamps, and broadcast if changed.
+    *clock* returns the current monotonic time (the probe's cost is ``finish - start``)."""
+    started = clock()
+    try:
+        sig = sig_fn()
+    except Exception:  # health: allow BLE001 -- a failing signature probe must never kill the shared change-watcher thread or skip sibling watches
+        finished = clock()
+        _change_checked_at[event] = finished
+        _update_probe_backoff(event, interval, finished - started, changed=False)
+        return
+    finished = clock()
+    elapsed = max(0.0, finished - started)
+    _change_checked_at[event] = finished
+
+    def _finish(changed: bool) -> None:
+        _update_probe_backoff(event, interval, elapsed, changed=changed)
+
+    if event not in _change_sigs:
+        if event == "sessions.changed" and isinstance(sig, dict):
+            with contextlib.suppress(Exception):  # health: allow BLE001 -- seeding is best-effort; a failed seed falls back to full_refresh on the next move
+                _seed_sessions_fingerprints(sig)
+        _change_sigs[event] = sig
+        _finish(changed=True)
+        return
+    if sig == _change_sigs[event]:
+        _finish(changed=False)
+        return
+    floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
+    if floor and finished - _change_broadcast_at.get(event, -floor) < floor:
+        _finish(changed=True)
+        return  # floored: old signature stays so it re-fires when the window opens
+    before = _change_sigs[event]
+    try:
+        payload = diff_fn(before, sig) if diff_fn is not None else payload_fn()
+    except Exception:  # health: allow BLE001 -- a failing payload builder must never kill the shared change-watcher thread; leave sig unconsumed so the next tick retries
+        _finish(changed=True)
+        return
+    _change_sigs[event] = sig
+    if payload is None:
+        _finish(changed=False)
+        return
+    _finish(changed=True)
+    _change_broadcast_at[event] = finished
+    with contextlib.suppress(Exception):
+        _broadcast_global_event(event, payload)
 
 
 def _broadcast_watched_changes(now: float | None = None) -> None:
     """One pass: recompute due signatures, broadcast events whose signature moved.
-    First sighting seeds silently so a gateway boot never fires a refresh storm."""
-    now = time.monotonic() if now is None else now
-    for event, (interval, sig_fn, payload_fn, *diff_fn) in _CHANGE_WATCHES.items():
-        if now - _change_checked_at.get(event, -interval) < interval:
+    First sighting seeds silently so a gateway boot never fires a refresh storm. *now* pins the
+    clock for the whole pass (same due/backoff rules as the live ``time.monotonic()`` loop)."""
+    clock = time.monotonic if now is None else (lambda: now)
+    for event, (interval, sig_fn, payload_fn, *diff_slot) in _CHANGE_WATCHES.items():
+        check_now = clock()
+        due_interval = _due_watch_interval(event, interval)
+        if check_now - _change_checked_at.get(event, -due_interval) < due_interval:
             continue
-        _change_checked_at[event] = now
-        try:
-            sig = sig_fn()
-        except Exception:
-            continue
-        if event not in _change_sigs:
-            _change_sigs[event] = sig
-            continue
-        floor = _CHANGE_BROADCAST_FLOOR_S.get(event, 0.0)
-        if sig == _change_sigs[event]:
-            continue
-        if floor and now - _change_broadcast_at.get(event, -floor) < floor:
-            continue  # floored: old signature stays so it re-fires when the window opens
-        before, _change_sigs[event] = _change_sigs[event], sig
-        _change_broadcast_at[event] = now
-        with contextlib.suppress(Exception):
-            _broadcast_global_event(event, diff_fn[0](before, sig) if diff_fn else payload_fn())
+        _process_watch_event(
+            event, interval, sig_fn, payload_fn, diff_slot[0] if diff_slot else None, clock=clock,
+        )
 
 
 _skin_watcher_started = False

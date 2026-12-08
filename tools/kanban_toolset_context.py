@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterable, Iterator, Optional
+from typing import Generator, Iterable, Optional
 
 _requested: ContextVar[Optional[bool]] = ContextVar("kanban_toolset_requested", default=None)
 
@@ -19,7 +19,7 @@ def kanban_toolset_requested() -> Optional[bool]:
 
 
 @contextmanager
-def scoped_kanban_toolset_selection(toolsets: Optional[Iterable[str]]) -> Iterator[None]:
+def scoped_kanban_toolset_selection(toolsets: Optional[Iterable[str]]) -> Generator[None, None, None]:
     """An all/default selection is not an explicit workflow opt-in."""
     token = _requested.set("kanban" in (toolsets or ()))
     try:

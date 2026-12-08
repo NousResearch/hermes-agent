@@ -3,7 +3,7 @@ import type { BundledLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
 
-interface EditorCopy {
+export interface EditorCopy {
   general: string
   access: string
   runtime: string
@@ -553,9 +553,14 @@ const general = {
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 
-export function useAgentSettingsEditorCopy() {
-  const { locale } = useI18n()
+export const agentSettingsEditorCopy = (locale: string) => {
   const bundled = isBundledLocale(locale) ? locale : 'en'
 
   return { ...copy[bundled], duplicate: duplicate[bundled], generalPage: general[bundled] }
+}
+
+export function useAgentSettingsEditorCopy() {
+  const { locale } = useI18n()
+
+  return agentSettingsEditorCopy(locale)
 }

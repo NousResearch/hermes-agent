@@ -202,7 +202,7 @@ OpenAI Responses API 格式。通过 `previous_response_id` 支持服务端对�
 
 ### GET /v1/models
 
-将 agent 列为可用模型。广播的模型名称默认为 [profile](../profiles.md) 名称（默认 profile 则为 `hermes-agent`）。大多数前端进行模型发现时需要此端点。
+将 agent 列为可用模型。广播的模型名称默认为 [智能体](../profiles.md) 名称（默认智能体则为 `hermes-agent`）。大多数前端进行模型发现时需要此端点。
 
 ### GET /v1/capabilities
 
@@ -234,7 +234,7 @@ OpenAI Responses API 格式。通过 `previous_response_id` 支持服务端对�
 
 ### GET /health/detailed
 
-面向监控和控制平面的已认证就绪检查。它会报告当前 profile 的配置、状态数据库、已配置模型、磁盘空间、gateway/platform 状态、活跃 API run、待处理进程完成通知和活跃 delegation 的有限状态。响应只暴露状态与计数，不包含配置值、凭据、路径、命令、队列载荷或原始错误。
+面向监控和控制平面的已认证就绪检查。它会报告当前智能体的配置、状态数据库、已配置模型、磁盘空间、gateway/platform 状态、活跃 API run、待处理进程完成通知和活跃 delegation 的有限状态。响应只暴露状态与计数，不包含配置值、凭据、路径、命令、队列载荷或原始错误。
 
 公开的 `/health` 路由仍是低开销的存活探针，不运行就绪检查。就绪状态降级时仍返回 HTTP 200；请检查顶层 `status` 和 `readiness.checks` 字段。
 
@@ -355,7 +355,7 @@ API 服务器提供对 hermes-agent 工具集的完整访问权限，**包括终
 | `API_SERVER_HOST` | `127.0.0.1` | 绑定地址（默认仅限本地） |
 | `API_SERVER_KEY` | _（无）_ | 认证用 Bearer token |
 | `API_SERVER_CORS_ORIGINS` | _（无）_ | 逗号分隔的允许浏览器来源 |
-| `API_SERVER_MODEL_NAME` | _（profile 名称）_ | `/v1/models` 上的模型名称。默认为 profile 名称，默认 profile 则为 `hermes-agent`。 |
+| `API_SERVER_MODEL_NAME` | _（智能体名称）_ | `/v1/models` 上的模型名称。默认为智能体名称，默认智能体则为 `hermes-agent`。 |
 
 ### config.yaml
 
@@ -415,9 +415,9 @@ API_SERVER_CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
 | OpenAI Python SDK | — | `OpenAI(base_url="http://localhost:8642/v1")` |
 | curl | — | 直接 HTTP 请求 |
 
-## 使用 Profiles 的多用户设置
+## 使用智能体的多用户设置 {#使用-profiles-的多用户设置}
 
-要为多个用户提供各自隔离的 Hermes 实例（独立的配置、记忆、技能），请使用 [profiles](../profiles.md)：
+要为多个用户提供各自隔离的 Hermes 实例（独立的配置、记忆、技能），请使用 [智能体](../profiles.md)：
 
 ```bash
 # 为每个用户创建 profile
@@ -443,7 +443,7 @@ hermes -p alice gateway &
 hermes -p bob gateway &
 ```
 
-每个 profile 的 API 服务器自动将 profile 名称作为模型 ID 广播：
+每个智能体的 API 服务器自动将智能体名称作为模型 ID 广播：
 
 - `http://localhost:8643/v1/models` → 模型 `alice`
 - `http://localhost:8644/v1/models` → 模型 `bob`

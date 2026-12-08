@@ -77,7 +77,7 @@ print(js("[...document.querySelectorAll('article h2 a')].slice(0, 10).map(a => a
 **使用哪个 Chromium。** Hermes 按顺序选择第一个存在的：
 
 1. `browser.executable_path`（如已设置）。
-2. Hermes 包管理器安装的 Chromium（Chrome for Testing）——安装脚本和 `hermes update` 默认会安装它。
+2. Hermes 包管理器安装的 Chromium（Chrome for Testing）——源码安装脚本和 `hermes update` 默认会安装它。桌面应用安装包（macOS、Windows 和 Linux）不预装它：首次使用浏览器时会自动下载（约 200 MB，受 `security.allow_lazy_installs` 控制）到 Hermes 的可写工具目录（macOS/Linux 为 `~/.hermes/tools`，Windows 为 `%LOCALAPPDATA%\hermes\tools`）。
 3. 官方 Docker 镜像中的 `/etc/hermes/chromium-executable-path`。
 4. `PATH` 上的系统 `chromium` / `chromium-browser`（Android/Termux，以及包管理器没有 Chromium 构建的平台）。
 
@@ -328,9 +328,9 @@ google-chrome \
 
 - [在 Hermes 中使用 MCP](../../guides/use-mcp-with-hermes.md#wsl2-bridge-hermes-in-wsl-to-windows-chrome)
 
-## Bot Desktop 屏幕
+## 智能体屏幕 {#bot-desktop-屏幕}
 
-当 gateway 运行 [Bot Desktop 屏幕](bot-screen.md)时，机器人的浏览器与 Dock 上的 **Browser** 图标是同一个有头 Chromium，每个机器人一个持久 profile，因此您可以接管、登录某个网站，再把会话交还给 Agent。profile 位置以及 `browser.executable_path` / `browser.user_data_dir` 在那里的作用，请参阅该页面。
+当机器运行[智能体屏幕](bot-screen.md)时，智能体的浏览器与 Dock 上的 **Browser** 图标是同一个有头 Chromium，每个智能体一个持久浏览器 profile，因此您可以接管、登录某个网站，再把会话交还给 Agent。profile 位置以及 `browser.executable_path` / `browser.user_data_dir` 在那里的作用，请参阅该页面。
 
 ## 配套工具
 

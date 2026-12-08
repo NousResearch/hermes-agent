@@ -126,8 +126,20 @@ describe('useDesktopIntegrations', () => {
     document.body.replaceChildren()
   })
 
+  type RenderProps = {
+    activeProfile: string
+    creatingSessionRef?: { current: boolean }
+    locationPathname: string
+    profileReady: boolean
+    resumeExhaustedSessionId: string | null
+    resumeLastSession: boolean | null
+    routedSessionId: string | null
+    sessions: readonly SessionInfo[]
+  }
+
   function render({
     activeProfile = 'default',
+    creatingSessionRef,
     locationPathname = '/',
     profileReady = false,
     resumeExhaustedSessionId = null as string | null,
@@ -135,28 +147,22 @@ describe('useDesktopIntegrations', () => {
     resumeLastSession = true as boolean | null,
     routedSessionId = null as string | null,
     sessions = [] as readonly SessionInfo[]
-  } = {}) {
-    return renderHook(
+  }: Partial<RenderProps> = {}) {
+    return renderHook<void, RenderProps>(
       ({
         activeProfile,
+        creatingSessionRef,
         locationPathname,
         profileReady,
         resumeExhaustedSessionId,
         resumeLastSession,
         routedSessionId,
         sessions
-      }: {
-        activeProfile: string
-        locationPathname: string
-        profileReady: boolean
-        resumeExhaustedSessionId: string | null
-        resumeLastSession: boolean | null
-        routedSessionId: string | null
-        sessions: readonly SessionInfo[]
       }) =>
         useDesktopIntegrations({
           activeProfile,
           chatOpen: false,
+          creatingSessionRef,
           hasPreview: false,
           locationPathname,
           navigate,
@@ -171,6 +177,7 @@ describe('useDesktopIntegrations', () => {
       {
         initialProps: {
           activeProfile,
+          creatingSessionRef,
           locationPathname,
           profileReady,
           resumeExhaustedSessionId,
@@ -238,6 +245,7 @@ describe('useDesktopIntegrations', () => {
 
       result.rerender({
         activeProfile: 'default',
+        creatingSessionRef: { current: false },
         locationPathname: '/',
         profileReady: true,
         resumeExhaustedSessionId: null,
@@ -247,6 +255,181 @@ describe('useDesktopIntegrations', () => {
       })
 
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
+    })
+
+    it('does not hijack an in-flight new-session create when profileReady arrives mid-submit', () => {
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
+      const creatingSessionRef = { current: false }
+      const sessions = [session({ id: 'remembered-session', profile: 'default' })]
+
+      const result = render({ creatingSessionRef, profileReady: false, sessions })
+
+      // User submits on `/` before boot publishes renderer.ready.
+      creatingSessionRef.current = true
+      result.rerender({
+        activeProfile: 'default',
+        creatingSessionRef,
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions
+      })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      // Even after session.create finishes, the cold-start latch stays closed. A new list
+      // identity re-runs the effect, as a session refresh would.
+      creatingSessionRef.current = false
+      result.rerender({
+        activeProfile: 'default',
+        creatingSessionRef,
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [...sessions]
+      })
+
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('still remembers an open session route when the latch closes during a create', () => {
+      render({
+        creatingSessionRef: { current: true },
+        locationPathname: '/deep-session',
+        profileReady: true,
+        routedSessionId: 'deep-session',
+        sessions: [session({ id: 'deep-session', profile: 'default' })]
+      })
+
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('deep-session')
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/deep-session')
+    })
+
+    describe('late by-id remembered-session lookup', () => {
+      // A remembered delegate child is unlisted, so restore resolves it by id to
+      // its listed parent: the late lookup reaches the restore branch instead of
+      // clearing an id the list never had.
+      const sessions = [
+        session({ id: 'parent-session', profile: 'default' }),
+        session({ id: 'other-session', profile: 'default' })
+      ]
+
+      const deferLookup = () => {
+        let resolveLookup!: (value: unknown) => void
+
+        vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveLookup = resolve
+            })
+        )
+
+        // A macrotask turn drains the whole by-id promise chain, whichever branch it takes.
+        return () =>
+          act(async () => {
+            resolveLookup(
+              session({
+                id: 'delegate-child',
+                parent_session_id: 'parent-session',
+                profile: 'default',
+                source: 'subagent'
+              })
+            )
+            await new Promise(resolve => setTimeout(resolve, 0))
+          })
+      }
+
+      beforeEach(() => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'delegate-child')
+      })
+
+      // The per-test reset leaves the URL alone, and later restore tests read the live hash.
+      afterEach(() => {
+        window.history.replaceState(null, '', '/')
+      })
+
+      it('restores the resolved parent when nothing happened on `/` meanwhile', async () => {
+        const settleLookup = deferLookup()
+
+        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+        await settleLookup()
+
+        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
+      })
+
+      it('does not hijack a create that started while the lookup was in flight', async () => {
+        const settleLookup = deferLookup()
+        const creatingSessionRef = { current: false }
+
+        render({ creatingSessionRef, profileReady: true, sessions })
+        creatingSessionRef.current = true
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not hijack a route the user opened while the lookup was in flight', async () => {
+        const settleLookup = deferLookup()
+        const result = render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+
+        result.rerender({
+          activeProfile: 'default',
+          creatingSessionRef: { current: false },
+          locationPathname: '/other-session',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: 'other-session',
+          sessions
+        })
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('restores like the listed path when the user left `/` only before the lookup started', async () => {
+        const settleLookup = deferLookup()
+        const result = render({
+          creatingSessionRef: { current: false },
+          locationPathname: '/other-session',
+          routedSessionId: 'other-session',
+          sessions
+        })
+        const onFreshChat: RenderProps = {
+          activeProfile: 'default',
+          creatingSessionRef: { current: false },
+          locationPathname: '/',
+          profileReady: false,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions
+        }
+
+        // Booted on a deep link, back on the fresh chat before boot publishes renderer.ready.
+        result.rerender(onFreshChat)
+        result.rerender({ ...onFreshChat, profileReady: true })
+        await settleLookup()
+
+        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
+      })
+
+      it('does not hijack a route a direct hash write opened before the route effect ran', async () => {
+        const settleLookup = deferLookup()
+
+        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+        // Tour steps and settings deep links assign location.hash; HashRouter re-renders this
+        // hook only on the next event, so the lookup can settle while the props still say `/`.
+        window.location.hash = '#/other-session'
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
     })
   })
 
@@ -1186,6 +1369,31 @@ describe('useDesktopIntegrations', () => {
         resolveRefresh()
         await Promise.resolve()
         expect($hydratingSecondaryConnections.get().has('local')).toBe(false)
+
+        // HADESK-439: a later transient offline -> online roster flap on an already-hydrated
+        // secondary refreshes sessions silently without flashing "Loading…" again.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', error: 'timed out', kind: 'ssh', label: 'ham.sdhost.cc', reachable: false }
+          ]
+        })
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(3)
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
       } finally {
         unmount()
       }

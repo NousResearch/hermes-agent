@@ -10,7 +10,7 @@ import { type AgentSettingsLayoutCopy, useAgentSettingsLayoutCopy } from '../age
 
 import { fieldCopyForSchemaKey } from './field-copy'
 import { ListRow } from './primitives'
-import { SettingsDisclosure } from './settings-card'
+import { SettingsCard, SettingsDisclosure, SettingsGroup } from './settings-card'
 
 type GroupLabel = keyof AgentSettingsLayoutCopy['groups'] | 'conversation' | 'listening' | 'speaking'
 type SummaryKey = keyof AgentSettingsLayoutCopy['summaries']
@@ -95,10 +95,9 @@ export function AgentConfigFields({ advancedExtra, sectionId, fields, renderFiel
       {groups
         .filter(group => group.fields.length > 0)
         .map(group => (
-          <section key={group.key}>
-            <h3>{group.label}</h3>
-            <div className="agent-config-card agent-settings-card">{group.fields.map(renderField)}</div>
-          </section>
+          <SettingsGroup key={group.key} title={group.label}>
+            <SettingsCard className="agent-config-card">{group.fields.map(renderField)}</SettingsCard>
+          </SettingsGroup>
         ))}
       {(advanced.length > 0 || sectionId === 'voice' || advancedExtra) && (
         <SettingsDisclosure

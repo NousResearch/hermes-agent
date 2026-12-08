@@ -817,7 +817,7 @@ async def disconnect_oauth_provider(
 # Sessions are in-memory (single-process), expire after 15 min, GC'd on /start.
 
 
-def _validate_oauth_profile(profile: Optional[str]) -> str:
+def _validate_oauth_profile(profile: Optional[str]) -> Optional[str]:
     """Validate the requested profile (404 via ``_resolve_profile_dir``) and return its name."""
     profile_name = _oauth_profile_name(profile)
     if profile_name:

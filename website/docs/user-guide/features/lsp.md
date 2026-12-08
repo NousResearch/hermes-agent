@@ -1,13 +1,13 @@
 ---
 sidebar_position: 16
 title: "LSP — Semantic Diagnostics"
-description: "Real language servers (pyright, gopls, rust-analyzer, …) wired into the post-write lint check used by write_file and patch."
+description: "Real language servers (ty, tsrs, gopls, rust-analyzer, …) wired into the post-write lint check used by write_file and patch."
 ---
 
 # Language Server Protocol (LSP)
 
-Hermes runs full language servers — pyright, gopls, rust-analyzer,
-typescript-language-server, clangd, and ~20 more — as background
+Hermes runs full language servers — ty, tsrs, gopls, rust-analyzer,
+clangd, and ~20 more — as background
 subprocesses and feeds their semantic diagnostics into the post-write
 lint check used by `write_file` and `patch`. When the agent edits a
 file, it sees exactly the errors that edit introduced — not just
@@ -36,10 +36,11 @@ Concretely, on every successful `write_file` or `patch`:
 1. Hermes performs the write, then sends the new content to the language
    server. The write waits for the verdict only while the whole tool call
    stays under about 80 ms.
-2. Hermes asks for the verdict directly where the server supports it:
-   TypeScript (`typescript-language-server`) answers a synchronous
-   diagnostics request, and pyright answers a document pull. Warm servers
-   usually reply in 10–90 ms. When the verdict has diagnostics, Hermes
+2. Hermes asks for the verdict directly where the server supports it
+   (a document pull or a synchronous diagnostics request). The default
+   Python and TypeScript checkers, ty and tsrs, are native binaries that
+   usually reply to a warm edit in under 20 ms, so the verdict lands in
+   the write's own result. When the verdict has diagnostics, Hermes
    compares them against the verdict on the pre-edit content and keeps
    only the new ones.
 3. A verdict that arrives inside that window appears in the tool result's
@@ -49,7 +50,10 @@ Concretely, on every successful `write_file` or `patch`:
    tries to finish the turn while a check is still running, Hermes waits
    up to 5 s for it. Any problems it finds go to the model as a new
    message before the answer is accepted, so a one-shot `hermes chat -q`
-   run still sees them. Earlier messages are never rewritten.
+   run still sees them. Earlier messages are never rewritten. A late
+   verdict is dropped when the file was changed since by something other
+   than `write_file` / `patch` (a shell command, a script, an editor),
+   because it would describe code the agent no longer has.
 
 If the same file is edited again before its check finishes, the newer
 check runs against the older edit's baseline. Errors the first edit
@@ -118,7 +122,9 @@ lsp.trusted_workspaces`, and `hermes lsp status` marks those servers
 
 | Server | Untrusted workspace |
 |---|---|
+| ty | `untrustedWorkspace: true` (no uv project integration) |
 | pyright | `VIRTUAL_ENV` or the Hermes-managed Python, never the project's `.venv`/`venv` |
+| tsrs | unchanged: it loads no tsserver plugins, does no type acquisition and runs no project code |
 | typescript-language-server | `tsserver.path` pinned to the TypeScript next to the server; skipped if there is none |
 | svelte-language-server | `isTrusted: false` (no `svelte.config.js`, no project `svelte`/`prettier`) |
 | bash-language-server, yaml-language-server, dockerfile-ls, intelephense | unchanged: they run no project code (yaml-language-server may fetch the JSON schemas a file names) |
@@ -146,8 +152,8 @@ lsp:
 
 | Language | Server | Auto-install |
 |----------|--------|--------------|
-| Python | `pyright-langserver` | npm |
-| TypeScript / JavaScript / JSX / TSX | `typescript-language-server` | npm |
+| Python | `ty` (Astral), then `pyright-langserver` | pip (ty), npm (pyright) |
+| TypeScript / JavaScript / JSX / TSX | `tsrs` (TypeScript 7 checker in Rust), then `typescript-language-server` | npm |
 | Vue | `@vue/language-server` | npm |
 | Svelte | `svelte-language-server` | npm |
 | Astro | `@astrojs/language-server` | npm |
@@ -156,7 +162,7 @@ lsp:
 | C / C++ | `clangd` | manual (LLVM) |
 | Bash / Zsh | `bash-language-server` | npm |
 | YAML | `yaml-language-server` | npm |
-| Lua | `lua-language-server` | manual (GitHub releases) |
+| Lua | `emmylua_ls` when installed, else `lua-language-server` | manual (GitHub releases) |
 | PHP | `intelephense` | npm |
 | Laravel Blade (`.blade.php`) | `laravel-lsp` | manual (composer) |
 | OCaml | `ocaml-lsp` | manual (opam) |
@@ -174,6 +180,41 @@ lsp:
 | Kotlin | `kotlin-language-server` | manual |
 | Java | `jdtls` | manual |
 | PowerShell | `PowerShellEditorServices` (`pwsh` host) | manual (release zip) |
+
+Where a language lists two servers, the first serves the file and the
+second takes over when the first is disabled
+(`lsp.servers.ty.disabled: true`), cannot be installed, or fails for
+that project (crash, timeout). Pinning a server's binary with
+`lsp.servers.<id>.command` makes that server the first choice, so
+`lsp.servers.pyright.command: [...]` keeps a project on pyright.
+Disabling the second server turns the language off entirely:
+`lsp.servers.typescript.disabled: true` also stops tsrs, and
+`lsp.servers.pyright.disabled: true` also stops ty.
+
+The fast checker also steps aside for a project that depends on the
+old one, so that project is checked exactly as before:
+
+- tsrs implements TypeScript 7, which removed every option TypeScript 6
+  deprecated. A project whose `tsconfig.json` (or anything it extends or
+  references) sets `baseUrl`, `outFile`, `downlevelIteration`,
+  `ignoreDeprecations`, `target: es5`, `moduleResolution: node`/`node10`/`classic`,
+  `module: amd`/`umd`/`system`/`none`, or turns off `esModuleInterop`,
+  `allowSyntheticDefaultImports` or `alwaysStrict` gets
+  typescript-language-server.
+- ty does not read pyright's settings, so a project with
+  `pyrightconfig.json`, `[tool.pyright]` or `[tool.basedpyright]` gets
+  pyright, unless it also configures ty (`ty.toml` or `[tool.ty]`).
+
+ty and tsrs were picked by measurement on this repository: ty caught the
+same planted errors as pyright with about a quarter of its memory
+(275 MB vs 1.07 GB) and answered edits in 17 ms instead of 400 ms; tsrs
+checked the 550k-line Desktop app in 0.6–1.3 s instead of 36 s, at about
+1 GB instead of 2.5 GB, answering edits in about 20 ms.
+
+For Python, missing-attribute reports on `self` inside a class whose
+name ends in `Mixin` are not shown: the host class that defines those
+attributes is not visible to the checker, so the report is almost
+always wrong and models "fix" it by inventing the attribute.
 
 For "manual" entries, install the server through whatever toolchain
 manager makes sense for that language (rustup, ghcup, opam, brew,
@@ -219,7 +260,7 @@ auto-install recipe; `hermes lsp status` shows `manual-only` until the
 binary is found.
 
 A few servers are installed alongside a peer dependency that npm
-won't auto-pull. `typescript-language-server` and `@vue/language-server`
+won't auto-pull. `typescript-language-server` (the TypeScript fallback) and `@vue/language-server`
 require the `typescript` SDK importable from the same `node_modules`
 tree — Hermes installs `typescript@6` (the last JavaScript-based line;
 TypeScript 7 is the Go port and ships no `tsserver.js`) together with
@@ -395,12 +436,12 @@ staging dir.
 
 Nothing is ever installed to `/usr/local/`, `~/.local/`, or any other
 shared location — the staging dir is fully Hermes-owned and is
-removed when you reset the profile.
+removed when you reset the agent.
 
 ## Performance characteristics
 
 LSP servers are **lazy-spawned** on first use. Editing a Python file
-in a project that's never seen `.py` traffic spawns pyright; the
+in a project that's never seen `.py` traffic spawns ty; the
 spawn takes 1-3 seconds for most servers (rust-analyzer can take 10+
 on a cold project). Subsequent edits in the same workspace re-use
 the running server.
@@ -408,7 +449,7 @@ the running server.
 The LSP layer adds a few milliseconds to clean writes when no
 diagnostics are emitted. When diagnostics are emitted, the wait
 budget is `wait_timeout` seconds — typically the server responds in
-tens of milliseconds for pyright/tsserver and a few seconds for
+tens of milliseconds for ty/tsrs and a few seconds for
 rust-analyzer mid-indexing. Each edit waits twice (a pre-edit
 baseline snapshot for the delta, then the post-edit re-check), so a
 server that never answers costs at most `2 × wait_timeout` per edit.
@@ -453,7 +494,7 @@ reaper, so `idle_timeout: 0` also disables deleted-root reaping; the
 worktree-removal release always runs. A multi-root server only drops the
 vanished folder and keeps serving its sibling roots.
 
-Servers that support multi-root workspaces (currently pyright) run as a
+Servers that support multi-root workspaces (currently ty and pyright) run as a
 **single process** per Hermes process: the first Python project spawns
 it, and every further project root — for example sibling git worktrees
 edited by parallel subagents — is attached to that same server as an
@@ -488,8 +529,9 @@ install the binary manually through the language's normal toolchain.
 Some servers ship as thin wrappers around an external CLI for actual
 diagnostics — they spawn cleanly and accept requests but never emit
 errors when the sidecar binary is missing. The most common case is
-`bash-language-server`, which delegates diagnostics to `shellcheck`.
-When `hermes lsp status` shows a `Backend warnings` section, install
+`bash-language-server`, which delegates diagnostics to `shellcheck`;
+without `shellcheck` on PATH Hermes does not start it at all, since it
+would only hold memory. When `hermes lsp status` shows a `Backend warnings` section, install
 the named tool through your OS package manager:
 
 ```

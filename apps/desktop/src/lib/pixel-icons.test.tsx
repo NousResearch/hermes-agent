@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 
 import { Codicon } from '@/components/ui/codicon'
 import { ToolIcon } from '@/components/ui/tool-icon'
-import { ArrowBarToLeft, Plus, Settings } from '@/lib/icons'
+import { ArrowBarToLeft, Bookmark, BookmarkFilled, Plus, Settings, Zap, ZapFilled } from '@/lib/icons'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { CODICON_PIXEL, RTL_MIRRORED } from './pixel-icons'
@@ -103,6 +103,58 @@ describe('shell-aware icons', () => {
     const { container } = render(<Codicon name="python" />)
 
     expect(container.querySelector('i.codicon-python')).not.toBeNull()
+  })
+
+  it('gives star-full its own filled pixel glyph, leaving star-empty the outline', () => {
+    $shellChoice.set(true)
+    const { container } = render(
+      <>
+        <Codicon name="star-full" />
+        <Codicon name="star-empty" />
+      </>
+    )
+
+    const [filled, outline] = container.querySelectorAll('svg')
+
+    expect(filled.dataset.pixelIcon).toBe('star-filled')
+    expect(outline.dataset.pixelIcon).toBe('star')
+    expect(filled.innerHTML).not.toBe(outline.innerHTML)
+
+    // The solid twin fills the outline star's silhouette: the top tip (a 2×2
+    // cap at x11–13) and the full-width arms (x1–23 at y7–11) are present, so
+    // the glyph reads as a balanced star rather than the old rect blob
+    // (#HADESK-579).
+    const solid = filled.querySelector('path')?.getAttribute('d') ?? ''
+
+    expect(solid).toContain('M11 1h2v2h-2Z')
+    expect(solid).toContain('M1 7h22v4H1Z')
+  })
+
+  it('gives bookmark and zap their own filled pixel glyphs, leaving the base aliases hollow', () => {
+    $shellChoice.set(true)
+    const { container } = render(
+      <>
+        <BookmarkFilled />
+        <Bookmark />
+        <ZapFilled />
+        <Zap />
+      </>
+    )
+
+    const [bookmarkFilled, bookmark, zapFilled, zap] = container.querySelectorAll('svg')
+
+    expect(bookmarkFilled.dataset.pixelIcon).toBe('bookmark-filled')
+    expect(bookmark.dataset.pixelIcon).toBe('bookmark')
+    expect(zapFilled.dataset.pixelIcon).toBe('zap-filled')
+    expect(zap.dataset.pixelIcon).toBe('zap')
+
+    // Different geometry, not merely a different class: the filled twins are solid.
+    expect(bookmarkFilled.innerHTML).not.toBe(bookmark.innerHTML)
+    expect(zapFilled.innerHTML).not.toBe(zap.innerHTML)
+    expect(bookmarkFilled.querySelector('path')?.getAttribute('d')).not.toBe(
+      bookmark.querySelector('path')?.getAttribute('d')
+    )
+    expect(zapFilled.querySelector('path')?.getAttribute('d')).not.toBe(zap.querySelector('path')?.getAttribute('d'))
   })
 
   it('swaps Tabler aliases with the shell and carries size through', () => {

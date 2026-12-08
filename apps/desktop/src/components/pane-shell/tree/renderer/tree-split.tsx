@@ -22,10 +22,18 @@ import {
 import { beginSashDrag, endSashDrag } from '@/components/pane-shell/geometry'
 import { useContributions } from '@/contrib/react/use-contributions'
 import { useI18n } from '@/i18n'
+import { browserUiScale } from '@/lib/browser-zoom'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { rafCoalesce } from '@/lib/raf-coalesce'
 import { cn } from '@/lib/utils'
-import { $paneStates, type PaneStateSnapshot, setPaneHeightOverride, setPaneWidthOverride } from '@/store/panes'
+import {
+  $paneStates,
+  clearPaneHeightOverride,
+  clearPaneWidthOverride,
+  type PaneStateSnapshot,
+  setPaneHeightOverride,
+  setPaneWidthOverride
+} from '@/store/panes'
 import { PREVIEW_TILE_PREFIX } from '@/store/preview-explicit'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -256,7 +264,8 @@ export function TreeSplit({
     }
 
     const rect = container.getBoundingClientRect()
-    const totalPx = horizontal ? rect.width : rect.height
+    const scale = browserUiScale(container, rect)
+    const totalPx = (horizontal ? rect.width : rect.height) / scale
     const totalWeight = node.weights.reduce((a, b) => a + b, 0) || 1
     const pxPerWeight = totalPx / totalWeight
 
@@ -267,7 +276,7 @@ export function TreeSplit({
     const sizeOf = (el: HTMLElement) => {
       const r = el.getBoundingClientRect()
 
-      return horizontal ? r.width : r.height
+      return (horizontal ? r.width : r.height) / scale
     }
 
     const sideFor = (child: LayoutNode, wrapper: HTMLElement, edge: 'start' | 'end') => {
@@ -464,7 +473,7 @@ export function TreeSplit({
       }
     }
 
-    return { foldFor, foldPlan, foldSides, planFor, sashTracks, settlePlan }
+    return { foldFor, foldPlan, foldSides, planFor, sashTracks, scale, settlePlan }
   }
 
   const startSash = useCallback(
@@ -481,7 +490,7 @@ export function TreeSplit({
         return
       }
 
-      const { foldFor, foldPlan, foldSides, planFor, sashTracks, settlePlan } = model
+      const { foldFor, foldPlan, foldSides, planFor, sashTracks, scale, settlePlan } = model
       const handle = e.currentTarget
       const { pointerId } = e
       const start = horizontal ? e.clientX : e.clientY
@@ -595,7 +604,7 @@ export function TreeSplit({
       let done = false
 
       const onMove = (ev: PointerEvent) => {
-        const shift = (horizontal ? ev.clientX : ev.clientY) - start
+        const shift = ((horizontal ? ev.clientX : ev.clientY) - start) / scale
         const direction = Math.sign(shift) as -1 | 0 | 1
 
         lastFold = foldFor(shift)
@@ -751,7 +760,7 @@ export function TreeSplit({
         return
       }
 
-      const setOverride = horizontal ? setPaneWidthOverride : setPaneHeightOverride
+      const resetOverride = horizontal ? clearPaneWidthOverride : clearPaneHeightOverride
 
       for (const [child, edge] of [
         [node.children[aIndex], 'end'],
@@ -760,7 +769,7 @@ export function TreeSplit({
         const zone = edgeFixedZone(child, edge, axis, trackCtx)
 
         for (const paneId of zone ? shownPaneIds(zone, trackCtx) : []) {
-          setOverride(paneId, undefined)
+          resetOverride(paneId)
         }
       }
 
@@ -768,7 +777,7 @@ export function TreeSplit({
       const weights = preset ?? [...node.weights]
 
       const rect = container.getBoundingClientRect()
-      const totalPx = horizontal ? rect.width : rect.height
+      const totalPx = (horizontal ? rect.width : rect.height) / browserUiScale(container, rect)
       let pinned = false
 
       for (const i of [aIndex, bIndex]) {

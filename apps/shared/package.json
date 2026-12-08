@@ -41,10 +41,10 @@
   },
   "types": "./src/index.ts",
   "scripts": {
-    "lint": "eslint src/",
-    "lint:fix": "eslint src/ --fix",
+    "lint": "oxlint --deny-warnings src/",
+    "lint:fix": "oxlint --fix src/",
     "fix": "pnpm run lint:fix",
-    "typecheck": "tsc -p . --noEmit && tsc -p tsconfig.node.json --noEmit",
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit && node ../../scripts/build/run-tsrs.mjs -p tsconfig.node.json --noEmit",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
     "test": "vitest run"
   },

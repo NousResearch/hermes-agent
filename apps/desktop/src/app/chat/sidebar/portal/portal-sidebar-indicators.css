@@ -270,9 +270,9 @@
   z-index: var(--portal-layer-popover);
   display: flex;
   width: 18rem;
-  max-width: calc(100vw - 1rem);
+  max-width: calc(100vw / var(--browser-ui-scale, 1) - 1rem);
   /* A long batch scrolls its task list inside the window's 8px margins rather than running off it. */
-  max-height: calc(100dvh - 1rem);
+  max-height: calc(100dvh / var(--browser-ui-scale, 1) - 1rem);
   flex-direction: column;
   border: 1px solid var(--portal-stroke-floating);
   border-radius: var(--portal-sidebar-popover-radius);
@@ -340,6 +340,7 @@
   color: var(--portal-text-primary);
   font-family: var(--portal-font-mono);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 .portal-subagent-popover-row[data-done='true'] .portal-subagent-popover-id {
@@ -353,8 +354,9 @@
 .portal-subagent-popover-state {
   flex-shrink: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
+  font-weight: var(--portal-weight-display);
 }
 
 /* ── Reduced motion & renderer-animations-paused (WCAG 2.2.2) ───────────────────────────────── */

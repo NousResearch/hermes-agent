@@ -9,7 +9,7 @@ import json
 import logging
 import os
 import tomllib
-from typing import Callable, Dict, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 
 from tools.file_operations_common import ExecuteResult, LintResult
 
@@ -141,6 +141,16 @@ class LintMixin:
     """Post-write syntax lint + LSP diagnostics. Requires ``_exec``,
     ``_has_command``, ``_escape_shell_arg``, ``_escape_native_tool_arg`` and
     ``env`` from the host class."""
+
+    if TYPE_CHECKING:
+        env: Any
+        cwd: str
+
+        def _exec(self, command: str, cwd: Optional[str] = None, timeout: Optional[int] = None,
+                  stdin_data: Optional[str] = None) -> ExecuteResult: ...
+        def _has_command(self, cmd: str) -> bool: ...
+        def _escape_shell_arg(self, arg: str, translate_path: bool = True) -> str: ...
+        def _escape_native_tool_arg(self, arg: str) -> str: ...
 
     def _check_lint(self, path: str, content: Optional[str] = None) -> LintResult:
         """Syntax-check ``path``: in-process linter when one matches the
@@ -320,6 +330,14 @@ class LintMixin:
         detection, disabled-server set, broken-pair short-circuit). Any failure →
         False so the shell linter still runs."""
         return bool(self._lsp_call("enabled_for", path, False))
+
+    def _record_tool_write(self, path: str, content: str) -> None:
+        """Note every successful host-side file-tool write, lint verdict or not: a queued late LSP
+        verdict about the file is dropped only once it changes outside the file tools
+        (``agent.lsp.deferred.pop_notes``)."""
+        if self._lsp_local_only():
+            from agent.lsp import deferred  # health: allow PLC0415 -- agent.lsp's facade loads the LSP service; keep it off tool-registration import
+            deferred.record_write(os.path.abspath(path), content)
 
     def _maybe_lsp_diagnostics(self, path: str, *, pre_content: Optional[str] = None,
                                post_content: Optional[str] = None, started: Optional[float] = None) -> str:

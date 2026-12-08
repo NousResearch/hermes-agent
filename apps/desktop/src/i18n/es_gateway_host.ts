@@ -58,6 +58,22 @@ export const esGatewayHost: GatewayHostTranslations = {
     noLan: 'Este ordenador no tiene una dirección de red a la que puedan llegar otros dispositivos.',
     modePublic: 'Mi propia URL',
     modePublicDetail: port =>
-      `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`
+      `Una dirección HTTPS que ya tengas, como Tailscale Serve o un túnel, que reenvíe a http://127.0.0.1:${port}.`,
+    multiAccount: providers =>
+      `El inicio de sesión con ${providers} puede admitir más de una cuenta. Quien inicia sesión actúa como tú, con los mismos chats, memoria, agente y terminal. Da a cada persona su propio perfil o instancia de Hermes.`,
+    multiAccountDocs: 'Un solo dueño por Hermes'
+  },
+  userDevice: {
+    section: 'Tu ordenador',
+    title: 'Ejecución en este ordenador',
+    description:
+      'Permite que los agentes de tus otras máquinas y de Hermes Cloud ejecuten comandos, lean y editen archivos y usen apps en este ordenador. Las aprobaciones de comandos de Hermes siguen aplicándose.',
+    modes: { off: 'Desactivado', ask: 'Preguntar siempre', always: 'Permitir siempre' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'Se necesita Git for Windows para ejecutar comandos aquí. Instálalo desde git-scm.com y reinicia Hermes.',
+    computerUseOn: 'El uso del ordenador está disponible.',
+    computerUseOff: 'El uso del ordenador no está instalado en este ordenador.',
+    failed: 'No se pudo cambiar este ajuste'
   }
 }

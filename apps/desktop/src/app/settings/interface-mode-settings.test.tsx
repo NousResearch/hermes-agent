@@ -25,13 +25,19 @@ describe('InterfaceModeSettings', () => {
 
       return { ...actual, PORTAL_SHELL_RELEASE_ENABLED: false }
     })
-    const { InterfaceModeSettings: KilledSettings } = await import('./interface-mode-settings')
-    const { settingSearchTargets } = await import('./settings-manifest')
 
-    render(<KilledSettings />)
-    expect(screen.queryByText(en.simplifiedAgents.title)).toBeNull()
-    expect(screen.getByText(en.interfaceMode.title)).toBeTruthy()
-    expect(settingSearchTargets(en, false).some(target => target.label === en.simplifiedAgents.title)).toBe(false)
+    try {
+      const { InterfaceModeSettings: KilledSettings } = await import('./interface-mode-settings')
+      const { settingSearchTargets } = await import('./settings-manifest')
+
+      render(<KilledSettings />)
+      expect(screen.queryByText(en.simplifiedAgents.title)).toBeNull()
+      expect(screen.getByText(en.interfaceMode.title)).toBeTruthy()
+      expect(settingSearchTargets(en, false).some(target => target.label === en.simplifiedAgents.title)).toBe(false)
+    } finally {
+      vi.doUnmock('@hermes/shared')
+      vi.resetModules()
+    }
   })
 
   it('omits the shell toggle when includeShellToggle is false so Appearance Advanced does not duplicate it', () => {

@@ -756,7 +756,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def list_plugin_skills(self, plugin_name: str) -> list[str]:
         """Return sorted bare names of all skills registered by *plugin_name*."""
         prefix = f"{plugin_name}:"
-        return sorted(e["bare_name"] for qn, e in self._plugin_skills.items() if qn.startswith(prefix))
+        return sorted(e["bare_name"] for qn, e in list(self._plugin_skills.items()) if qn.startswith(prefix))
 
     def list_plugin_skill_metadata(self) -> list[dict[str, Any]]:
         """Return progressive-disclosure metadata for registered plugin skills."""
@@ -776,7 +776,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
 
     def get_portable_mcp_servers(self) -> dict[str, dict[str, Any]]:
         """Return a defensive copy of enabled portable MCP server configs."""
-        return {name: dict(config) for name, config in self._portable_mcp_servers.items()}
+        return {name: dict(config) for name, config in list(self._portable_mcp_servers.items())}
 
     def get_portable_mcp_server_plugins(self) -> dict[str, str]:
         return dict(self._portable_mcp_server_plugins)
@@ -784,7 +784,7 @@ class PluginManager(PluginLoaderMixin, PluginDispatchMixin, PluginLedgerMixin):
     def get_portable_mcp_server_descriptions(self) -> dict[str, str]:
         """Map each portable MCP server name to its owning plugin manifest description."""
         out: dict[str, str] = {}
-        for server_name, plugin_key in self._portable_mcp_server_plugins.items():
+        for server_name, plugin_key in list(self._portable_mcp_server_plugins.items()):
             loaded = self._plugins.get(plugin_key)
             desc = (getattr(getattr(loaded, "manifest", None), "description", "") or "").strip()
             if desc:
@@ -842,7 +842,7 @@ def _clear_plugin_submodules(manager: Optional[PluginManager]) -> None:
     """
     if manager is None:
         return
-    for loaded in getattr(manager, "_plugins", {}).values():  # tolerates test-double managers
+    for loaded in list(getattr(manager, "_plugins", {}).values()):  # tolerates test-double managers
         module_name = getattr(getattr(loaded, "module", None), "__name__", None)
         if not module_name or not module_name.startswith(f"{_NS_PARENT}."):
             continue
@@ -1540,7 +1540,7 @@ def get_plugin_toolset_default_platforms() -> dict[str, frozenset[str]]:
     from tools.registry import registry
     scoped: dict[str, set[str]] = {}
     everywhere: set[str] = set()
-    for tool_name in manager._plugin_tool_names:
+    for tool_name in list(manager._plugin_tool_names):
         if (entry := registry.get_entry(tool_name)) is None:
             continue
         if platforms := entry.default_platforms:
@@ -1563,7 +1563,7 @@ def get_plugin_toolsets() -> list[tuple]:
     # Group plugin tool names by their toolset, then map each toolset back to the plugin that
     # registered it (first owner wins) for the description.
     toolset_tools: dict[str, list[str]] = {}
-    for tool_name in manager._plugin_tool_names:
+    for tool_name in list(manager._plugin_tool_names):
         entry = registry.get_entry(tool_name)
         # A toolset that tools/toolsets.py declares stays a core toolset when a plugin adds a tool to it,
         # the rule tools.toolsets._get_plugin_toolset_names applies. Counted as a plugin toolset it would
@@ -1571,7 +1571,7 @@ def get_plugin_toolsets() -> list[tuple]:
         if entry and entry.toolset not in TOOLSETS:
             toolset_tools.setdefault(entry.toolset, []).append(entry.name)
     toolset_plugin: dict[str, LoadedPlugin] = {}
-    for loaded in manager._plugins.values():
+    for loaded in list(manager._plugins.values()):
         for tool_name in loaded.tools_registered:
             entry = registry.get_entry(tool_name)
             if entry and entry.toolset in toolset_tools:

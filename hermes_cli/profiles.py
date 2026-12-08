@@ -2245,13 +2245,12 @@ def rename_profile(old_name: str, new_name: str) -> Path:
             _stop_gateway_process(old_dir)
         _stop_bot_desktop(old_dir)
         live_mux, old_identity = _live_default_multiplexer(), old_dir.lstat()
+        mark_named_profile_deleted(old_dir, incomplete=True)  # a bound writer can't rebuild it; create can't replace it
         if live_mux:
-            mark_named_profile_deleted(old_dir, incomplete=True)  # create never replaces it mid-move
             _notify_multiplexer(old_canon)
         shutdown_mcp_servers(scope=hermes_home_key(old_dir))
         if live_mux and not wait_profile_unowned(old_dir):  # same owner wait as delete_profile
             raise RuntimeError("a running gateway still owns this profile; retry the rename once it settles")
-        mark_named_profile_deleted(old_dir, incomplete=True)  # a writer bound to it can't rebuild it
         publish_staging(old_dir, new_dir, lambda: _profile_exists_error(new_canon, new_dir))  # a racing publish wins
         renamed = True
     finally:
@@ -2261,7 +2260,8 @@ def rename_profile(old_name: str, new_name: str) -> Path:
                 moved = os.path.samestat(new_dir.lstat(), old_identity)
         if moved:
             clear_named_profile_deleted(new_dir)
-            mark_named_profile_deleted(old_dir, incomplete=unfinished_delete)  # the move landed: settled
+            if not unfinished_delete:  # the move landed: settle, never re-create a record a create cleared
+                record_delete_finished(old_dir)
         elif not unfinished_delete and old_dir.is_dir():  # an unfinished delete, or a home a racing delete took
             clear_named_profile_deleted(old_dir)
             if live_mux:

@@ -404,6 +404,11 @@ def profile_tombstone_path(profile_home: Path) -> Path:
     return profile_home.parent / _DELETED_PROFILES_DIR / profile_home.name
 
 
+def archived_tombstone_name(parts: tuple[str, ...]) -> str | None:
+    """The profile name a backup member's normalized *parts* record as deleted or renamed, else None."""
+    return parts[2] if len(parts) == 3 and parts[:2] == ("profiles", _DELETED_PROFILES_DIR) else None
+
+
 def named_profile_is_deleted(profile_home: str | Path) -> bool:
     return profile_tombstone_path(Path(profile_home)).exists()
 
@@ -498,10 +503,11 @@ def restoring_profile_homes():
 
 
 def _refuse_retired_profile_home(event: str, args: tuple) -> None:
-    """Audit hook: no ``os.mkdir`` in this process creates a missing named profile home whose delete or
-    rename left its record in ``profiles/.deleted/``. ``Path.mkdir``, ``os.makedirs``, ``shutil.copytree``
-    and ``make_user_dir`` all end in ``os.mkdir``, so a writer still bound to the old home gets
-    ``FileNotFoundError`` however it spelled the path. Create, import and distribution install clear the
+    """Audit hook: an ``os.mkdir`` in this process does not create a missing named profile home of this
+    process's root whose delete or rename left its record in ``profiles/.deleted/``. ``Path.mkdir``,
+    ``os.makedirs``, ``shutil.copytree`` and ``make_user_dir`` all end in ``os.mkdir``, so a writer still
+    bound to the old home gets ``FileNotFoundError`` for an absolute or cwd-relative path, within the
+    limits below. Best effort, not a security boundary: when this root cannot be read it allows the mkdir. Create, import and distribution install clear the
     record when they bring a name back, as before this guard. A backup restore runs with the guard off
     (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
     covered: a ``dir_fd``-relative mkdir, a path with a ``..`` component, a path through a symlink to
@@ -509,8 +515,8 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
     between this check and the mkdir. A home one of those makes keeps its record: list and serve skip
     it, and create replaces it (or names it as an unfinished delete when it holds identity files).
 
-    Installed at import, the one side effect besides tool registration that AGENTS.md allows: every
-    process that can reach a profile home imports this module, and an explicit install per entry point
+    Installed at import, the one side effect besides tool registration that AGENTS.md allows: Hermes
+    entry points that reach a profile home import this module, and an explicit install per entry point
     would leave each entry point that misses it unguarded."""
     if event != "os.mkdir" or _RESTORING.get():
         return
@@ -518,7 +524,10 @@ def _refuse_retired_profile_home(event: str, args: tuple) -> None:
         path = os.fsdecode(args[0])
     except TypeError:
         return
-    if args[2] != -1 and not os.path.isabs(path):  # relative to a dir_fd; no Hermes creator uses one
+    if os.path.isabs(path):
+        if "profiles" not in path:  # fast path: most mkdirs are nowhere near a profiles dir
+            return
+    elif args[2] != -1:  # relative to a dir_fd; no Hermes creator uses one
         return
     raw, path = path, os.path.normpath(os.path.abspath(path))
     parent, name = os.path.split(path)

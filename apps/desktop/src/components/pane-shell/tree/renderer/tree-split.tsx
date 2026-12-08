@@ -257,8 +257,17 @@ export function TreeSplit({
   // own, so without this it had no floor along this split's axis and a sibling
   // squeezed everything in it, the chat included, to nothing. Its floor is what
   // its visible children need: the largest across its orientation, the sum along it.
+  // A minimized zone is only its 28px strip along the section and asks nothing across.
   const sectionFloor = (section: SplitNode): PaneSizing => {
-    const kids = section.children.filter(kid => !isCollapsed(kid)).map(kid => sizingFor(kid, null))
+    const row = section.orientation === 'row'
+
+    const kids = section.children
+      .filter(kid => !isCollapsed(kid))
+      .map(kid =>
+        kid.type === 'group' && kid.minimized
+          ? { minWidth: row ? MINIMIZED_TRACK : undefined, minHeight: row ? undefined : MINIMIZED_TRACK }
+          : sizingFor(kid, null)
+      )
 
     const floor = (pick: (s: PaneSizing) => string | undefined, along: boolean) => {
       const mins = kids.map(s => (s ? pick(s) : undefined)).filter((v): v is string => Boolean(v))
@@ -267,8 +276,8 @@ export function TreeSplit({
     }
 
     return {
-      minWidth: floor(s => s.minWidth, section.orientation === 'row'),
-      minHeight: floor(s => s.minHeight, section.orientation === 'column')
+      minWidth: floor(s => s.minWidth, row),
+      minHeight: floor(s => s.minHeight, !row)
     }
   }
 

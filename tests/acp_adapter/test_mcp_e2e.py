@@ -219,7 +219,7 @@ class TestMcpRegistrationE2E:
 
         config = {"tools": {"tool_search": {"enabled": "on", "defer": ["stub_memory_search"]}}}
         servers = [McpServerStdio(name="srv", command="/bin/test", args=[], env=[])]
-        with patch("tools.mcp.discovery.register_mcp_servers", return_value=[]), \
+        with patch("tools.mcp.manager.register_mcp_servers", return_value=[]), \
              patch("tools.schemas.get_tool_definitions", return_value=[{"function": {"name": "terminal"}}]), \
              patch("hermes_cli.config.load_config", return_value=config), \
              patch("hermes_cli.config.load_config_readonly", return_value=config):

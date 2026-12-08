@@ -497,7 +497,7 @@ Set `HERMES_QWEN_BASE_URL` only if the portal endpoint relocates (default: `http
 
 ### Qwen Plus/Pro (Qwen CLI login)
 
-The paid **Qwen Plus** subscription login in the current Qwen Code CLI is a separate provider: `qwen-subscription` (aliases `qwen-plus`, `qwen-pro`, `qwen-sub`, `qwen-cli-subscription`). The **Qwen Pro** plan signs in through the same CLI flow and writes the same credential file, so it is covered by this provider under either name. It reads `~/.qwen/subscription_credentials.json` — the file a Qwen Plus sign-in writes — refreshes the token through `auth.qwen.ai` with the CLI's own protocol, and routes inference to `https://api.qwen.ai/compatible-mode/v1`. This is **not** the discontinued free-tier `qwen-oauth` login; the two use different files, endpoints, and billing. A Qwen Plus account billed separately from Alibaba Cloud Token Plan / Coding Plan works here on its own subscription quota.
+The paid **Qwen Plus/Pro** subscription login in the current Qwen Code CLI is a separate provider: `qwen-subscription` (aliases `qwen-plus`, `qwen-pro`, `qwen-sub`, `qwen-cli-subscription`). The **Qwen Pro** plan signs in through the same CLI flow and writes the same credential file, so it is covered by this provider under either name. It reads `~/.qwen/subscription_credentials.json` — the file a Qwen Plus/Pro sign-in writes — refreshes the token through `auth.qwen.ai` with the CLI's own protocol, and routes inference to `https://api.qwen.ai/compatible-mode/v1`. This is **not** the discontinued free-tier `qwen-oauth` login; the two use different files, endpoints, and billing. A Qwen Plus/Pro account billed separately from Alibaba Cloud Token Plan / Coding Plan works here on its own subscription quota.
 
 Sign in with the Qwen Code CLI (run `qwen`, then /auth) or from Hermes, then pick
 **Qwen Plus/Pro (Qwen CLI login)** in `hermes model`: the model flow reuses an existing CLI login, or
@@ -506,10 +506,10 @@ runs Hermes' own device-code sign-in against `auth.qwen.ai` (writing a CLI-compa
 provider's singleton credential.
 
 To keep a second account warm as a relay, register an additional independent account — either
-choose **Add another account (keep existing)** when picking Qwen Plus in `hermes model`, or run:
+choose **Add another account (keep existing)** when picking Qwen Plus/Pro in `hermes model`, or run:
 
 ```bash
-# Registers a NEW independent Qwen Plus account as its own credential-pool entry, with its own
+# Registers a NEW independent Qwen Plus/Pro account as its own credential-pool entry, with its own
 # refresh token. It never reuses or overwrites the shared CLI singleton, so adding a second
 # account keeps the first; the pool relays to the next healthy account when one is depleted.
 hermes auth add qwen-subscription

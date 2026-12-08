@@ -436,9 +436,7 @@ export function activeGatewayRoute(): { connectionId: null | string; profile: st
  * NOT the restarted backend and keep their bindings; everything else re-resumes.
  */
 export function liveSecondaryConnectionIds(): Set<string> {
-  return new Set(
-    [...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!)
-  )
+  return new Set([...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!))
 }
 
 /** Open secondary gateway scopes (`entry.scope`) spared when the primary socket reconciles. */
@@ -833,7 +831,10 @@ async function reconnectSecondary(entry: Secondary, wake = false): Promise<void>
 
 function createSecondary(profile: string, connectionId: null | string = null): Secondary {
   // Stall probe reads the forced-wake probe's work signal (#95327); `entry` is set before it runs.
-  const gateway = new HermesGateway({ dialTarget: () => entry.connection, workingSessionCount: () => secondaryWorkCount(entry) })
+  const gateway = new HermesGateway({
+    dialTarget: () => entry.connection,
+    workingSessionCount: () => secondaryWorkCount(entry)
+  })
   const scope = registryBackendScopeKey(connectionId, profile)
 
   const entry: Secondary = {

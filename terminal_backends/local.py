@@ -22,6 +22,7 @@ from pathlib import Path
 from agent.runtime_cwd import process_cwd
 from agent.turn_lineage import mark_turn_child_env
 from hermes_constants import get_process_hermes_home
+from terminal_backends import terminal_scope
 from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
@@ -451,8 +452,7 @@ def build_subprocess_env(
     Under multiplex semantics it then overlays the bound secret scope (the routed profile's own
     ``.env`` + source values, which never enter ``os.environ``) and re-applies the managed keys,
     all BEFORE the scrub, so those values pass the same scrub / passthrough rules as any other."""
-    from terminal_backends.terminal_scope import get_terminal_scope
-    scoped = get_terminal_scope() is not None
+    scoped = terminal_scope.get_terminal_scope() is not None
     # A supplied mapping is intentional, even when its values equal os.environ.
     # Callers passing a curated inherited snapshot must identify its provenance.
     explicit_mode = bool((extra or {}).get("TERMINAL_HOME_MODE") or

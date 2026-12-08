@@ -967,16 +967,21 @@ jobs:
     # downstream of every job that writes the public R2 objects: publish-bundles and
     # publish-canary and the ordered publication pass in complete (which also waits for
     # publication, publish-docker and the packaged smokes), plus the Linux feed and evidence
-    # jobs. always() so a red run still purges what it did overwrite; it is skipped when no
-    # publication job ran, so a run that never got past its tests purges nothing.
+    # jobs. always() so a red run still purges what it did overwrite. A stable run purges when
+    # a bundle publication ran (even red: it may have overwritten objects) or when complete went
+    # green: its sequencer pass also finishes older releases and repairs Linux feeds on runs
+    # that publish no bundles (Docker-only). A canary publishes only through publish-canary.
+    # Otherwise nothing was published and nothing is purged.
     needs: [admit, publish-bundles, publish-canary, publish-linux-updater, stage-linux-evidence,
             complete]
     if: >-
       always() && !cancelled()
       && needs.admit.result == 'success'
-      && contains(fromJSON('["stable", "canary"]'), needs.admit.outputs.policy)
-      && (contains(fromJSON('["success", "failure"]'), needs.publish-bundles.result)
-          || contains(fromJSON('["success", "failure"]'), needs.publish-canary.result))
+      && (needs.admit.outputs.policy == 'canary'
+          && contains(fromJSON('["success", "failure"]'), needs.publish-canary.result)
+          || needs.admit.outputs.policy == 'stable'
+          && (contains(fromJSON('["success", "failure"]'), needs.publish-bundles.result)
+              || needs.complete.result == 'success'))
     # A purge failure must not redden the release: the sequencer reads this run's conclusion
     # to decide whether to rerun it, and the published bytes are already correct in R2.
     continue-on-error: true

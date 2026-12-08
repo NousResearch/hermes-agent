@@ -76,6 +76,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Reconcile stable drafts and protected heads
+        id: sequencer
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.sequencer
         env:
@@ -94,7 +95,10 @@ jobs:
           MS_STORE_HOLD: ${{ vars.MS_STORE_HOLD }}
       - name: Purge the CDN77 cache of every R2 object this run wrote
         # The pass can move stable heads outside any Stable Release run's own purge-cdn job.
-        # Presentation of the freshest bytes, never a reason to fail the reconcile.
+        # Also after a failed pass: it may have replaced feeds and heads before a later check
+        # failed. Skipped only when the pass never started (an earlier setup step failed) or the
+        # run was cancelled. Never a reason to fail the reconcile.
+        if: ${{ !cancelled() && steps.sequencer.conclusion != 'skipped' }}
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

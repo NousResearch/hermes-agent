@@ -21,6 +21,7 @@ import os
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -607,8 +608,22 @@ def check_discord_requirements() -> bool:
     Intents = _Intents
     commands = _commands
     DISCORD_AVAILABLE = True
+    _rebind_sibling_discord(_discord)
     _define_discord_view_classes()
     return True
+
+
+def _rebind_sibling_discord(module: Any) -> None:
+    """Point the split-out adapter modules at the lazily installed discord.py.
+
+    Each ``adapter_*`` mixin module guards ``import discord`` with ``discord = None`` and is imported
+    with this adapter, so when discord.py arrives later via ``ensure_import`` their binding stays
+    ``None`` and e.g. slash authorization raises ``'NoneType' object has no attribute 'DMChannel'``.
+    """
+    prefix = __name__.rpartition(".")[0] + "."
+    for name, mod in list(sys.modules.items()):
+        if name.startswith(prefix) and mod is not None and getattr(mod, "discord", module) is None:
+            vars(mod)["discord"] = module
 
 
 def _build_allowed_mentions(extra: Optional[dict] = None):

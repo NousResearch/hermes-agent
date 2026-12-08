@@ -4387,10 +4387,15 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 continue
             if att_footer:
                 section = f"{section}\n   _{att_footer}_"
-            att_parts.append(section)
+            # The linked page wrote a preview, not the sender: its ``@`` references stay literal. A table the
+            # sender pasted (an attachment of table blocks and nothing else) stays theirs, like a top-level one.
+            blocks = att.get("blocks") or []
+            preview = (header or att_text or att_fallback or att_footer
+                       or att.get("original_url") or att.get("app_unfurl_url"))
+            pasted_table = not preview and all(isinstance(b, dict) and b.get("type") == "table" for b in blocks)
+            att_parts.append(section if pasted_table else inert_references(section))
         if att_parts:
-            # The linked page wrote the preview, not the sender: its ``@`` references stay literal.
-            text = (text.strip() + "\n\n" + inert_references("\n\n".join(att_parts))).strip()
+            text = (text.strip() + "\n\n" + "\n\n".join(att_parts)).strip()
             logger.debug("Slack: appended %d link unfurl(s) to message text", len(att_parts))
         return text
 
@@ -5004,6 +5009,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         media_text_inlined: list[bool] = [False] * len(media_urls)
         notices: list[str] = []
         own_files = sum(isinstance(f, dict) for f in event.get("files") or [])
+        # A forwarded file can also sit on the event itself; the dedupe keeps that copy, so match by id too.
+        forwarded = {f.get("id") for f in files_with_forwarded(None, event.get("attachments")) if f.get("id")}
         sender = event.get("user")
         for i, f in enumerate(files_with_forwarded(event.get("files"), event.get("attachments"))):
             if f.get("file_access") == "check_file_info":
@@ -5024,7 +5031,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 cached_path, media_type, injection = cached
                 # A forwarded file, or another member's upload shared onto this message ("Share file"), is
                 # its uploader's text, not the sender's: path note only.
-                if i >= own_files or f.get("user") not in (None, "", sender):
+                if i >= own_files or f.get("id") in forwarded or f.get("user") not in (None, "", sender):
                     injection = ""
                 media_urls.append(cached_path)
                 media_types.append(media_type)

@@ -29,9 +29,10 @@ from agent.skill_utils import (
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
-    _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
-    _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
-    _validate_delete_target, _is_background_review, _refusal as _err)
+    _background_review_absorption_guard, _background_review_delete_guard, _background_review_preflight,
+    _background_review_read_before_write_guard, _containing_skills_root, _curator_consolidation_delete_guard,
+    _is_path_redirect, _pinned_guard, _validate_delete_target, _is_background_review, _refusal as _err,
+    mark_background_review_skill_written)
 from tools.skill_manager_batch import (
     _PATCH_EITHER_OR, _PATCH_NEEDS_NEW_STRING, _PATCH_NEEDS_OLD_STRING, _op_shape_error, _skill_manage_batch)
 from tools.skill_manager_scan import (
@@ -423,6 +424,7 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     atomic_write_text(target, content, preserve_mode=True, create_mode=0o644)
     scan_error = _security_scan_skill(skill_dir, baseline, scope)
     if not scan_error:
+        mark_background_review_skill_written(skill_dir)
         return None
     if original is not None:
         atomic_write_text(target, original, preserve_mode=True)
@@ -589,9 +591,13 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
     if absorbed_target:
         if absorbed_target == name:
             return _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
-        if not _find_skill(absorbed_target):
+        if not (umbrella := _find_skill(absorbed_target)):
             return _err(f"absorbed_into='{absorbed_target}' does not exist. "
                         f"Create or patch the umbrella skill first, then retry the delete.")
+        if umbrella["path"].resolve() == skill_dir.resolve():  # a category/name alias of the skill itself
+            return _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
+        if guard := _background_review_absorption_guard(name, absorbed_target, umbrella["path"]):
+            return guard
     skills_root = _containing_skills_root(skill_dir)
     if unsafe := _validate_delete_target(skill_dir):  # defense-in-depth before rmtree
         return _err(unsafe)

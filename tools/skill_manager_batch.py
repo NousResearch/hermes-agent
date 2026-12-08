@@ -10,6 +10,9 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from tools.skill_manager_guards import (
+    _background_review_write_marks_snapshot, _restore_background_review_write_marks)
+
 logger = logging.getLogger("tools.skill_manager_tool")
 
 _BATCH_OP_ACTIONS = {"create", "patch", "write_file", "remove_file"}
@@ -264,6 +267,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
         # Single-op path with the gate bypassed (the batch already cleared/staged it).
         results = []
         rollback_failed = False
+        write_marks = _background_review_write_marks_snapshot()
         token = _smt._skill_gate_bypass.set(True)
         try:
             for i, op in enumerate(operations):
@@ -275,6 +279,7 @@ def _skill_manage_batch(operations, default_name: str | None = None, task_id: st
                     parsed = {"success": False, "error": "unparseable op result"}
                 if not parsed.get("success"):
                     note, rollback_failed = _rollback(snapshots, _smt._find_skill, results)
+                    _restore_background_review_write_marks(write_marks)
                     fail = {  # key order is wire-visible
                         "success": False,
                         "error": (f"operations[{i}] ({op['action']} on '{names[i]}') failed: "

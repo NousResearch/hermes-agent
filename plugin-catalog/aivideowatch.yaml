@@ -1,7 +1,7 @@
 name: aivideowatch
 title: AIVideoWatch
 repo: https://github.com/watchingyourback1/ai-video-pricing-index
-sha: 81ab616f1b900ab6549e88580fd9950779aa0d15
+sha: 7dc02e95955c9fac8fbf471c26940de2227a15c4
 subdir: kiro-power
 version: "1.1.0"
 description: |

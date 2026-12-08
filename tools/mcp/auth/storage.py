@@ -444,11 +444,13 @@ class HermesTokenStorage:
             return
         client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())
         client_id = client.get("client_id") if isinstance(client, dict) and not client.get("issuer") else None
-        if not isinstance(tokens, dict):
+        if not (isinstance(client_id, str) and client_id and isinstance(tokens, dict)):
             return
-        meta = _read_json(self._meta_path())
-        recorded = tokens.get("hermes_issuer") or (meta.get("issuer") if isinstance(meta, dict) else None)
-        if isinstance(client_id, str) and client_id and isinstance(recorded, str) and recorded:
+        recorded = tokens.get("hermes_issuer")
+        if not recorded:
+            meta = self.load_oauth_metadata()  # an unreadable cache reads as absent
+            recorded = str(meta.issuer) if meta is not None else None
+        if isinstance(recorded, str) and recorded:
             _write_json(self._client_binding_path(), {"client_id": client_id, "evidence": recorded})
 
     def forget_configured_client(self) -> None:

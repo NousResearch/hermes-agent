@@ -298,21 +298,24 @@ class _MovingAuthServer:
         if url.path.startswith("/.well-known/"):
             if not self.serve_metadata and origin == "https://mcp.example.com":
                 return response(404)
+            tail = url.path.partition("/.well-known/oauth-authorization-server")[2]  # a path-scoped server
+            server = f"{origin}{tail}"
             return response(200, json={
-                "issuer": f"{origin}{self.issuer_path}", "authorization_endpoint": f"{origin}/authorize",
-                "token_endpoint": f"{origin}/token", "device_authorization_endpoint": f"{origin}/device",
-                "registration_endpoint": f"{origin}/register", "response_types_supported": ["code"],
+                "issuer": f"{server}{self.issuer_path}", "authorization_endpoint": f"{server}/authorize",
+                "token_endpoint": f"{server}/token", "device_authorization_endpoint": f"{server}/device",
+                "registration_endpoint": f"{server}/register", "response_types_supported": ["code"],
                 "code_challenge_methods_supported": ["S256"]})
-        if url.path == "/register":
+        server, _, endpoint = f"{origin}{url.path}".rpartition("/")
+        if endpoint == "register":
             return response(201, json={**json.loads(request.content), "client_id": f"dcr-{url.netloc}",
                                        "token_endpoint_auth_method": "none"})
         form = {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
-        self.token_posts.append((origin, form.get("client_id", ""), self.SECRET in (
+        self.token_posts.append((server, form.get("client_id", ""), self.SECRET in (
             form.get("client_secret"), *self._basic_secret(request.headers.get("authorization", "")))))
-        if url.path == "/device":
+        if endpoint == "device":
             return response(200, json={"device_code": "dc", "user_code": "UC", "interval": 0.01, "expires_in": 60,
-                                       "verification_uri": f"{origin}/verify"})
-        return response(200, json={"access_token": f"at-{origin}", "token_type": "Bearer", "expires_in": 3600})
+                                       "verification_uri": f"{server}/verify"})
+        return response(200, json={"access_token": f"at-{server}", "token_type": "Bearer", "expires_in": 3600})
 
     @staticmethod
     def _basic_secret(header: str) -> tuple[str, ...]:
@@ -438,24 +441,52 @@ def test_configured_client_binding_covers_servers_without_prm_and_pre_binding_si
 
 def test_configured_client_binding_covers_device_sign_ins_and_resets_on_remove(hermes_home, monkeypatch) -> None:
     import argparse
-    from hermes_cli.mcp_config import _save_mcp_server, cmd_mcp_remove
+    from hermes_cli.mcp_config import _remove_mcp_server, _save_mcp_server, cmd_mcp_remove
 
     as1, as2, origin = "https://as1.example.com", "https://as2.example.com", "https://mcp.example.com"
-    for name, first_at, issuer_path, before_the_fix in (
-            ("device", as1, "", False), ("device_no_prm_path_issuer", None, "/oauth", False),
-            ("device_before_the_fix", as1, "", True), ("device_before_the_fix_path_issuer", None, "/oauth", True)):
+    tenant_a, tenant_b = f"{as1}/tenant-a", f"{as1}/tenant-b"  # two authorization servers on one host
+    for name, first_at, issuer_path, before_the_fix, moved_to in (
+            ("device", as1, "", False, as2), ("device_no_prm_path_issuer", None, "/oauth", False, as2),
+            ("device_before_the_fix", as1, "", True, as2),
+            ("device_before_the_fix_path_issuer", None, "/oauth", True, as2),
+            ("device_before_the_fix_other_tenant", tenant_a, "", True, tenant_b)):
         srv = _MovingAuthServer(hermes_home, monkeypatch, name=name)
         srv.current, srv.issuer_path = first_at, issuer_path
         srv.device_login()
         assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
         if before_the_fix:
             srv.forget_binding_as_before_the_fix()
-        srv.current, srv.issuer_path = as2, ""
+        srv.current, srv.issuer_path = moved_to, ""
         srv.device_login()
         assert srv.secret_posts_outside(first_at or origin) == [], name
         srv.current, srv.issuer_path = first_at, issuer_path
         srv.device_login()
         assert srv.token_posts[-1] == (first_at or origin, "configured", True), name
+
+    # Evidence on the tokens needs no discovery cache: an unreadable one must not block the sign-in.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="unreadable_cache")
+    srv.device_login()
+    srv.forget_binding_as_before_the_fix()
+    storage = HermesTokenStorage("unreadable_cache")
+    storage._tokens_path().write_text(json.dumps({**json.loads(storage._tokens_path().read_text()),
+                                                  "hermes_issuer": as1}))
+    storage._meta_path().chmod(0)
+    try:
+        srv.current = as2
+        srv.device_login()
+    finally:
+        storage._meta_path().chmod(0o600)
+    assert srv.secret_posts_outside(as1) == []
+
+    # Dashboard/TUI removal keeps the stored sign-in, so it must keep the tie too.
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="removed_in_dashboard")
+    assert _save_mcp_server("removed_in_dashboard", {"url": srv.MCP_URL})
+    srv.connect()
+    assert _remove_mcp_server("removed_in_dashboard")
+    assert _save_mcp_server("removed_in_dashboard", {"url": srv.MCP_URL})
+    srv.current = as2
+    srv.connect()
+    assert srv.secret_posts_outside(as1) == []
 
     # `hermes mcp remove` is the documented reset: a re-added entry signs in fresh wherever it points.
     srv = _MovingAuthServer(hermes_home, monkeypatch, name="removed")

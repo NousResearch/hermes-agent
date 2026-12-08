@@ -324,17 +324,19 @@ def bind_configured_client(context: Any, client_id: str | None, issuer: str | No
 def settle_configured_client_evidence(storage: Any, client_id: str | None, advertised: str | None) -> str | None:
     """The binding for a configured client signed in before bindings existed, from the issuer its tokens
     recorded (``HermesTokenStorage.record_configured_client_evidence``): *advertised* when the recorded
-    issuer names it in a shape the sign-in flow accepts (itself, its origin, the Entra template) or lives on
-    the same host (a device sign-in accepts a path-scoped issuer; the secret stays on that host either
-    way), else the recorded issuer itself, so the SDK registers a new client at the new server (also when
-    nothing is advertised to compare with). None without evidence."""
+    issuer names it in a shape the sign-in flow accepts (itself, its origin, the Entra template) or
+    *advertised* is the bare origin of the host the evidence lives on (a device sign-in on a server without
+    PRM accepts a path-scoped issuer there; that host serves both), else the recorded issuer itself, so the
+    SDK registers a new client at the new server (also when nothing is advertised to compare with). Two
+    path-scoped servers on one host are different servers. None without evidence."""
     recorded = (storage.configured_client_evidence(client_id)
                 if isinstance(storage, HermesTokenStorage) and client_id else None)
     if not recorded:
         return None
-    same_host = advertised and urlsplit(recorded)[:2] == urlsplit(advertised)[:2]
+    target = urlsplit(advertised or "")
+    host_root = target.path in ("", "/") and urlsplit(recorded)[:2] == target[:2]
     names = advertised and _metadata_names_server(SimpleNamespace(issuer=recorded), advertised)
-    return advertised if same_host or names else recorded
+    return advertised if advertised and (host_root or names) else recorded
 
 
 def enforce_refresh_token_issuer(context: Any) -> None:

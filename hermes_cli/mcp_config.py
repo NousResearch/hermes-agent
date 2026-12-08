@@ -280,8 +280,6 @@ def _remove_mcp_server(name: str) -> bool:
     if not servers:
         config.pop("mcp_servers", None)
     save_config(config)
-    from tools.mcp.auth import HermesTokenStorage
-    HermesTokenStorage(name).forget_configured_client()  # a re-added entry with the same name starts unbound
     return True
 
 
@@ -1064,15 +1062,17 @@ def cmd_mcp_remove(args):
     if not _confirm(f"Remove server '{name}'?", default=True):
         _info("Cancelled.")
         return
-    # Tokens first: their cleanup keeps evidence of the old server, which removing the entry then drops.
+    _remove_mcp_server(name)
+    _success(f"Removed '{name}' from config")
     try:
         from tools.mcp.auth.coordinator import get_manager
         get_manager().remove(name)
         _success("Cleaned up OAuth tokens")
     except Exception:
         pass
-    _remove_mcp_server(name)
-    _success(f"Removed '{name}' from config")
+    # Only a removal that also wiped the sign-in may drop its server tie: a re-added entry starts unbound.
+    from tools.mcp.auth import HermesTokenStorage
+    HermesTokenStorage(name).forget_configured_client()
 
 
 def cmd_mcp_list(args=None):

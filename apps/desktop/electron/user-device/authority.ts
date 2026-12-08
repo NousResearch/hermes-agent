@@ -26,7 +26,7 @@ import {
 import type { DeviceExecSpec, RunningDeviceExec } from './executor'
 
 /** How long a grant lives: a once-grant covers one tool call, a session grant one working day. */
-export const GRANT_TTL_S: Record<DeviceGrantScope, number> = { once: 15 * 60, session: 12 * 60 * 60 }
+export const GRANT_TTL_S: Record<DeviceGrantScope, number> = { once: 2 * 60, session: 12 * 60 * 60 }
 
 const DEFAULT_TIMEOUT_S = 180
 const MAX_TIMEOUT_S = 24 * 60 * 60

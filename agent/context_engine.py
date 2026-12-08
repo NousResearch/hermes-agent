@@ -142,7 +142,7 @@ class ContextEngine(ABC):
         self, request_messages: list[dict[str, Any]], *, conversation_messages: list[dict[str, Any]] | None = None,
         incoming_message: dict[str, Any] | None = None, budget_tokens: int = 0,
         progress: Callable[[str], None] | None = None, cancelled: Callable[[], bool] | None = None,
-    ) -> list[dict[str, Any]]:
+    ) -> list[dict[str, Any]] | None:
         """Optionally *select* (replace) the context for THIS request, pre-generation.
 
         Runs on every provider request (also retries), independent of

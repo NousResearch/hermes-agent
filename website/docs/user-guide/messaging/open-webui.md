@@ -87,7 +87,7 @@ First launch takes 15–30 seconds: Open WebUI downloads sentence-transformer em
 
 ### 5. Open the UI
 
-Go to **http://localhost:3000**. Create your admin account (the first user becomes admin). You should see your agent in the model dropdown (named after your profile, or **hermes-agent** for the default profile). Start chatting!
+Go to **http://localhost:3000**. Create your admin account (the first user becomes admin). You should see your agent in the model dropdown (listed under its name, or **hermes-agent** for the default agent). Start chatting!
 
 ## Docker Compose Setup
 
@@ -134,7 +134,7 @@ If you prefer to configure the connection through the UI instead of environment 
 7. Click the **checkmark** to verify the connection
 8. **Save**
 
-Your agent model should now appear in the model dropdown (named after your profile, or **hermes-agent** for the default profile).
+Your agent model should now appear in the model dropdown (listed under its name, or **hermes-agent** for the default agent).
 
 :::warning
 Environment variables only take effect on Open WebUI's **first launch**. After that, connection settings are stored in its internal database. To change them later, use the Admin UI or delete the Docker volume and start fresh.
@@ -173,7 +173,7 @@ Open WebUI currently manages conversation history client-side even in Responses 
 When you send a message in Open WebUI:
 
 1. Open WebUI sends a `POST /v1/chat/completions` request with your message and conversation history
-2. Hermes Agent creates a server-side `AIAgent` instance using the API server's profile, model/provider config, memory, skills, and configured API-server toolsets
+2. Hermes Agent creates a server-side `AIAgent` instance using the API server's agent, model/provider config, memory, skills, and configured API-server toolsets
 3. The agent processes your request — it may call tools (terminal, file operations, web search, etc.) on the API-server host
 4. As tools execute, **inline progress messages stream to the UI** so you can see what the agent is doing (e.g. `` `💻 ls -la` ``, `` `🔍 Python 3.12 release` ``)
 5. The agent's final text response streams back to Open WebUI
@@ -231,13 +231,13 @@ Make sure your `OPENAI_API_KEY` in Open WebUI matches the `API_SERVER_KEY` in He
 Open WebUI persists OpenAI-compatible connection settings in its own database after first launch. If you accidentally saved a wrong key in the Admin UI, fixing the environment variables alone is not enough — update or delete the saved connection in **Admin Settings → Connections**, or reset the Open WebUI data directory / database.
 :::
 
-## Multi-User Setup with Profiles
+## Multi-User Setup with Agents {#multi-user-setup-with-profiles}
 
-To run separate Hermes instances per user — each with their own config, memory, and skills — use [profiles](../profiles.md). Each profile runs its own API server on a different port and automatically advertises the profile name as the model in Open WebUI.
+To run separate Hermes instances per user — each with their own config, memory, and skills — use [agents](../profiles.md). Each agent runs its own API server on a different port and automatically advertises the agent name as the model in Open WebUI.
 
-### 1. Create profiles and configure API servers
+### 1. Create agents and configure API servers {#1-create-profiles-and-configure-api-servers}
 
-`API_SERVER_*` are env vars, not YAML config keys, so write them to each profile's `.env`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
+`API_SERVER_*` are env vars, not YAML config keys, so write them to each agent's `.env`. Pick ports outside the default-platform range (`8644` is the webhook adapter, `8645` is wecom-callback, `8646` is msgraph-webhook), e.g. `8650+`:
 
 ```bash
 hermes profile create alice
@@ -264,7 +264,7 @@ hermes -p bob gateway &
 
 ### 3. Add connections in Open WebUI
 
-In **Admin Settings** → **Connections** → **OpenAI API** → **Manage**, add one connection per profile:
+In **Admin Settings** → **Connections** → **OpenAI API** → **Manage**, add one connection per agent:
 
 | Connection | URL | API Key |
 |-----------|-----|---------|
@@ -274,7 +274,7 @@ In **Admin Settings** → **Connections** → **OpenAI API** → **Manage**, add
 The model dropdown will show `alice` and `bob` as distinct models. You can assign models to Open WebUI users via the admin panel, giving each user their own isolated Hermes agent.
 
 :::tip Custom Model Names
-The model name defaults to the profile name. To override it, set `API_SERVER_MODEL_NAME` in the profile's `.env`:
+The model name defaults to the agent name. To override it, set `API_SERVER_MODEL_NAME` in the agent's `.env`:
 ```bash
 hermes -p alice config set API_SERVER_MODEL_NAME "Alice's Agent"
 ```

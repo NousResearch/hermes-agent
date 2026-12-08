@@ -49,8 +49,12 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
 
     def inspect(self, identifier: str) -> Optional[SkillMeta]:
         parsed = self._parse_identifier(identifier)
-        entry = self._index_entry(parsed["index_url"], parsed["skill_name"]) if parsed else None
-        skill_md = self._fetch_text(f"{parsed['skill_url']}/SKILL.md") if entry else None
+        if parsed is None:
+            return None
+        entry = self._index_entry(parsed["index_url"], parsed["skill_name"])
+        if entry is None:
+            return None
+        skill_md = self._fetch_text(f"{parsed['skill_url']}/SKILL.md")
         if skill_md is None:
             return None
         fm = _parse_frontmatter(skill_md)
@@ -73,7 +77,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
         files = entry.get("files", ["SKILL.md"])
         if not isinstance(files, list) or not files:
             files = ["SKILL.md"]
-        downloaded: dict[str, str] = {}
+        downloaded: dict[str, str | bytes] = {}
         for rel_path in files:
             if not isinstance(rel_path, str) or not rel_path:
                 continue
@@ -107,6 +111,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
 
     def _parse_identifier(self, identifier: str) -> Optional[dict]:
         raw = identifier.removeprefix("well-known:")
+        explicit = raw != identifier
         if not raw.startswith(("http://", "https://")):
             return None
         parsed_url = urlparse(raw)
@@ -118,7 +123,9 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
             skill_url = f"{base_url}/{skill_name}"
         else:
             skill_url = clean_url[:-len("/SKILL.md")] if clean_url.endswith("/SKILL.md") else clean_url.rstrip("/")
-            if f"{self.BASE_PATH}/" not in skill_url:
+            # A bare URL is claimed only under BASE_PATH; a ``well-known:`` one is what _wrap_identifier
+            # recorded for an index at any path, so it must read back or check/update lose the skill.
+            if not explicit and f"{self.BASE_PATH}/" not in skill_url:
                 return None
             base_url, skill_name = skill_url.rsplit("/", 1)
         return {"index_url": f"{base_url}/index.json", "base_url": base_url,
@@ -138,7 +145,7 @@ class WellKnownSkillSource(GuardedFetchMixin, SkillSource):
                 return None
             return {"index_url": index_url, "base_url": index_url[:-len("/index.json")], "skills": skills}
 
-        return _memo_json(f"well_known_index_{hashlib.md5(index_url.encode()).hexdigest()}", compute,
+        return _memo_json(f"well_known_index_{hashlib.md5(index_url.encode(), usedforsecurity=False).hexdigest()}", compute,
                           valid=lambda c: isinstance(c, dict) and isinstance(c.get("skills"), list))
 
     def _index_entry(self, index_url: str, skill_name: str) -> Optional[dict]:

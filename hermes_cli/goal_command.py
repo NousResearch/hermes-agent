@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 import logging
+import re
 from typing import Callable
 
 from hermes_cli import goals
@@ -78,11 +79,26 @@ def _wait(mgr, arg):
     return GoalCommandResult(f"⏳ Goal parked on pid {pid}{suffix}. Loop pauses until it exits.")
 
 
+# Value: a double- or single-quoted path (kept whole) or a bare comma-separated list.
+_FREEZE_FLAG = re.compile(r"""--freeze(?:=|\s+)(?:"([^"]*)"|'([^']*)'|(\S+))\s*""")
+
+
 def _gate_add(mgr, arg):
-    gate = mgr.add_gate(arg)
+    # Leading ``--freeze <path>[,<path>]`` flags (repeatable); everything after them is the command.
+    freeze: list[str] = []
+    while match := _FREEZE_FLAG.match(arg):
+        quoted = match.group(1) if match.group(1) is not None else match.group(2)
+        values = [quoted] if quoted is not None else match.group(3).split(",")
+        if not all(values):
+            # Dropping it would add the gate with less protection than was asked for.
+            raise ValueError("--freeze needs a path")
+        freeze.extend(values)
+        arg = arg[match.end():]
+    gate = mgr.add_gate(arg, freeze=freeze) if freeze else mgr.add_gate(arg)
+    frozen = (f" Frozen: {', '.join(gate.frozen)} (any edit to them fails the gate)." if freeze else "")
     return GoalCommandResult(f"⚿ Gate added: $ {gate.command} "
                              f"({gate.max_retries} retries, {gate.timeout_seconds}s timeout). "
-                             "It must pass before the goal can complete.")
+                             f"It must pass before the goal can complete.{frozen}")
 
 
 def _gate_remove(mgr, arg):
@@ -94,18 +110,53 @@ def _gate_clear(mgr, arg):
     return GoalCommandResult(f"✓ Cleared {count} gate{'s' if count != 1 else ''}.")
 
 
+def _subgoals(mgr, arg, render):
+    if not mgr.has_goal():
+        return GoalCommandResult(render("gateway.subgoal.no_goal", "No active goal. Set one with /goal <text>."))
+    return GoalCommandResult(f"{mgr.status_line()}\n{mgr.render_subgoals()}")
+
+
+def _subgoal_add(mgr, arg, render):
+    if not arg:
+        return GoalCommandResult("Usage: /goal add <criterion> (use /goal -- <text> for a goal that starts with 'add')",
+                                 error=True)
+    text = mgr.add_subgoal(arg)
+    return GoalCommandResult(render("gateway.subgoal.added", "✓ Added subgoal {index}: {text}",
+                                    index=len(mgr.state.subgoals), text=text))
+
+
+def _subgoal_remove(mgr, arg, render):
+    if arg.lower() == "all":
+        count = mgr.clear_subgoals()
+        if not count:
+            return GoalCommandResult(render("gateway.subgoal.none_to_clear", "No subgoals to clear."))
+        key = "gateway.subgoal.cleared_one" if count == 1 else "gateway.subgoal.cleared_other"
+        return GoalCommandResult(render(key, "✓ Cleared {count} subgoal" + ("." if count == 1 else "s."), count=count))
+    try:
+        index = int(arg)
+    except ValueError:
+        return GoalCommandResult("Usage: /goal remove <N|all> (N is the 1-based subgoal number from /goal subgoals; "
+                                 "use /goal -- <text> for a goal that starts with 'remove')", error=True)
+    removed = mgr.remove_subgoal(index)
+    return GoalCommandResult(render("gateway.subgoal.removed", "✓ Removed subgoal {index}: {text}",
+                                    index=index, text=removed))
+
+
+# The /subgoal forms as /goal verbs: ``add <text>``, ``remove <N|all>``, bare ``subgoals`` lists them.
+_SUBGOAL_HANDLERS = {"add": _subgoal_add, "remove": _subgoal_remove}
+
 _GATE_HANDLERS = {"add": _gate_add, "remove": _gate_remove, "rm": _gate_remove, "clear": _gate_clear}
 _EXACT_HANDLERS = {
     "": _status, "status": _status, "show": _show, "pause": _pause,
     "resume": _resume, "continue": _resume, "unpause": _resume,
-    "clear": _clear, "stop": _clear, "done": _clear, "unwait": _unwait,
+    "clear": _clear, "stop": _clear, "done": _clear, "unwait": _unwait, "subgoals": _subgoals,
 }
 # Non-destructive control verbs: with trailing words the verb still wins, so
 # `/goal resume last goal` resumes instead of silently replacing the goal text.
 # clear/stop/done stay out — guessing wrong would end a goal the user meant to keep.
-_BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "status", "show", "unwait"})
+_BARE_CONTROL_VERBS = frozenset({"resume", "continue", "unpause", "pause", "status", "show", "unwait", "subgoals"})
 # First words that make a command goal control (the gateway busy path dispatches these).
-_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate"}
+_CONTROL_FIRST_WORDS = _BARE_CONTROL_VERBS | {"wait", "gate", *_SUBGOAL_HANDLERS}
 
 
 def _bare_control(mgr, verb, rest, render):
@@ -122,7 +173,8 @@ def _gate(mgr, arg, authorize_gate):
     verb, rest = tokens[0].lower(), tokens[1].strip() if len(tokens) > 1 else ""
     handler = _GATE_HANDLERS.get(verb)
     if handler is None or (verb == "clear" and rest) or (verb != "clear" and not rest):
-        return GoalCommandResult("Usage: /goal gate [list | add <command> | remove <N> | clear]", error=True)
+        return GoalCommandResult("Usage: /goal gate [list | add [--freeze <path>] <command> | remove <N> | clear]",
+                                 error=True)
     # Gates run shell commands without a later approval. The adapter must explicitly
     # authorize creation; recovery commands remain available to non-admin senders.
     if verb == "add" and (denial := authorize_gate()):
@@ -172,6 +224,13 @@ def _set(mgr, arg, *, drafting, last_user_message, render, progress):
     return GoalCommandResult(output, goals.goal_kick_prompt(state.goal, last_user_message), kickoff=True)
 
 
+def is_subgoal_form(arg: str) -> bool:
+    """Whether this /goal command is a /subgoal form (``add``, ``remove``, ``subgoals``): the
+    gateway gates it on the ``goal-add`` slash permission too."""
+    words = arg.strip().split(None, 1)
+    return bool(words) and (words[0].lower() in _SUBGOAL_HANDLERS or words[0].lower() == "subgoals")
+
+
 def is_goal_control(arg: str) -> bool:
     """Whether this command controls an existing goal rather than replacing it."""
     normalized = arg.strip().lower()
@@ -209,6 +268,11 @@ def dispatch_goal_command(
         if verb == "gate":
             prefix = "/goal gate"
             return _gate(mgr, rest, authorize_gate)
+        if subgoal_handler := _SUBGOAL_HANDLERS.get(verb):
+            prefix = f"/goal {verb}"
+            if not mgr.has_goal():
+                return _subgoals(mgr, "", render)
+            return subgoal_handler(mgr, rest, render)
         return _set(mgr, rest if verb == "draft" else arg,
                     drafting=verb == "draft", last_user_message=last_user_message,
                     render=render, progress=progress)

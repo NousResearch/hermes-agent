@@ -61,7 +61,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     """
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
-    from pm.plugin_declarations import read_python_declaration
+    from pm.plugin_declarations import needs_workspace_member, read_python_declaration, unsatisfied_requirements
     from pm.workspace import enabled_plugin_dirs, install_node_sidecar
 
     if (target / "node_modules").is_dir() and (staged / "package.json").is_file() and (
@@ -75,8 +75,12 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     if target.resolve() not in enabled_plugin_dirs(installing=target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
     before, after = read_python_declaration(target), read_python_declaration(staged)
-    added = tuple(spec for spec in after.install_requirements if spec not in before.install_requirements)
-    if not added and not (after.installs_packages and not before.installs_packages):
+    after_needs = needs_workspace_member(after)
+    if not after_needs:
+        return
+    before_needs = needs_workspace_member(before)
+    added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in before.install_requirements)
+    if not added and before_needs:
         return
     if not interactive:
         raise pc.PluginOperationError(
@@ -97,6 +101,7 @@ def update_plugin(
     scan_decision_cb: Callable[[Any], bool] | None = None,
     carry_user_files: Callable[[Path], list[str]] | None = None,
     surface_gate: Callable[[dict, Path], None] = lambda _manifest, _staged: None,
+    scan_notes: list[str] | None = None,
 ) -> str:
     """Prepare a catalog re-pin or custom Git pull without changing the live tree.
 
@@ -108,7 +113,8 @@ def update_plugin(
     manifest validation, example-file generation, dependency preparation and publication; it
     returns the carried paths so a scan block can attribute findings to them.
     *surface_gate(manifest, staged)* may raise (``RepinConsentRequired`` for a widened plugin) to
-    refuse the candidate before it is scanned or published."""
+    refuse the candidate before it is scanned or published. *scan_notes* collects the maintainer-reviewed
+    findings a catalog re-pin's scan let through, for the caller's ``warnings``."""
     import tempfile
 
     from hermes_cli import plugins_cmd as pc
@@ -197,8 +203,12 @@ def update_plugin(
                 raise pc.PluginOperationError(
                     f"The updated plugin renamed itself to '{installed_name}', but that plugin already exists.")
             pc._check_manifest_version(manifest, installed_name)
+            # A catalog re-pin checked out exactly ``catalog_entry.sha``, so its reviewed findings apply
+            # (to files still holding the pinned bytes: the scan drops them for carried-over files).
             pc._scan_merged_tree(staged, source, merged, force=force, scan_decision_cb=scan_decision_cb,
-                                 reviewed_pin=catalog_entry is not None)
+                                 reviewed_pin=catalog_entry is not None,
+                                 reviewed=catalog_entry.reviewed_scan_findings if catalog_entry else (),
+                                 notes=scan_notes)
             pc._copy_example_files(staged, pc._console())
             _refresh_declared_dependencies(target, staged, manifest, interactive=interactive)
             if tree_digest(target) != before:

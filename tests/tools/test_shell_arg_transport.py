@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from tools.environments.local import LocalEnvironment, _find_bash
+from terminal_backends.local import LocalEnvironment, _find_bash
 from tools.file_operations import ShellFileOperations
 
 

@@ -209,7 +209,7 @@ NPM 包安装到 `<HERMES_HOME>/lsp/node_modules/`，bin 符号链接位于上�
 Go 二进制文件通过 `go install` 安装，`GOBIN` 指向暂存目录。
 
 任何内容都不会安装到 `/usr/local/`、`~/.local/` 或其他共享位置——暂存目录完全由
-Hermes 管理，重置 profile 时会被删除。
+Hermes 管理，重置智能体时会被删除。
 
 ## 性能特性
 

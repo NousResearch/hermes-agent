@@ -127,7 +127,7 @@ is ever typed as browser input.
 - **CLI**: `hermes vault list`, `hermes vault add`, `hermes vault rm <handle>`,
   `hermes vault sources`, `hermes vault key`.
 
-Items live encrypted under `~/.hermes/vault/`, scoped to the profile. Labels,
+Items live encrypted under `~/.hermes/vault/`, scoped to the agent. Labels,
 site origins and login identifiers are visible metadata; passwords and card
 values never leave the vault except into the page.
 
@@ -156,20 +156,20 @@ vault:
 
 With `keychain` and no reachable keychain (a headless Linux server, an SSH
 session without a desktop keyring), a new vault's key goes to `vault.key` as
-before, with a warning in the log. Each profile gets its own keychain entry,
-named in `~/.hermes/vault/vault.keyref` (which holds no secret). A profile
+before, with a warning in the log. Each agent gets its own keychain entry,
+named in `~/.hermes/vault/vault.keyref` (which holds no secret). An agent
 made with `hermes profile create --clone-all` gets an entry of its own while it
 is being created, so the original moving its key back to a file later cannot
 leave the copy without a key; if the keychain cannot be reached at that moment,
 the clone is refused with a message instead of sharing the original's entry. A
-renamed profile switches to an entry of its own the first time it opens its
+renamed agent switches to an entry of its own the first time it opens its
 vault, and never deletes the entry it came from.
 
 What changes in keychain mode:
 
 - **Backups and copies hold the vault without its key.** `hermes backup`, a
   synced or copied `~/.hermes`, or a disk image no longer carries everything
-  needed to open the vault. Before moving a profile to another machine, run
+  needed to open the vault. Before moving an agent to another machine, run
   `hermes vault key migrate --to file`.
 - **The keychain may ask.** macOS can ask whether Hermes may use the entry
   (for example after an update replaces Hermes' Python), and a locked Linux
@@ -212,6 +212,11 @@ tab through its REST evaluate endpoint, only when `CAMOFOX_URL` is loopback or
 HTTPS. In the Hermes Desktop in-app Browser the fill goes to that exact tab
 through the Desktop's authenticated preview request channel, with the same
 origin checks; saved authenticator codes are bound to the login's origins too.
+A browser with no CDP endpoint Hermes can attach to (a direct Browser Use Cloud
+session started without one) and the Lightpanda engine cannot be filled: the
+vault refuses with `supervisor_required` or `engine_unsupported` instead of
+asking you to open a page that is already open. Use the local browser,
+`/browser connect`, or `browser.engine: auto` for saved logins.
 
 **Does not:** protect against the page itself. Once a password is typed into a
 site, that site (and any script it runs) has it, exactly as when you type it

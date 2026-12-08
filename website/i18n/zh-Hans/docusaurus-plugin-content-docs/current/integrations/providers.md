@@ -153,7 +153,7 @@ GitHub Copilot 提供商（`copilot` 对应 Copilot API，`copilot-acp` 对应�
 hermes plugins install github-copilot
 ```
 
-已在使用 `copilot` 或 `copilot-acp` 的 profile（主模型、回退、辅助任务、委托、MoA 或 cron）会在 `hermes update` 或下一次启动 agent 或网关时自动安装该插件。
+已在使用 `copilot` 或 `copilot-acp` 的智能体（主模型、回退、辅助任务、委托、MoA 或 cron）会在 `hermes update` 或下一次启动 agent 或网关时自动安装该插件。
 
 使用 `hermes auth add copilot`（设备码登录）登录，或设置 `COPILOT_GITHUB_TOKEN`、`GH_TOKEN` 或 `GITHUB_TOKEN`。插件不再读取 `gh` CLI 或 Copilot CLI 的登录信息：如果你此前依赖它们，请运行 `hermes auth add copilot`。
 
@@ -316,18 +316,13 @@ Bedrock 底层使用 **Converse API**——请求被转换为 Bedrock 的模型�
 
 ### Qwen Portal（OAuth）
 
-阿里巴巴 Qwen Portal，支持基于浏览器的 OAuth 登录。在 `hermes model` 中选择 **Qwen OAuth (Portal)**，通过浏览器登录，Hermes 会持久化刷新 token。
+:::warning 已停用
+Qwen 已于 2026-04-15 停止 Qwen OAuth 免费层，当前 Qwen CLI 不再提供该登录，也不再写入 `~/.qwen/oauth_creds.json`，新的登录无法完成。如需继续使用 Qwen 模型，请在 `hermes model` 中选择 API key 提供商：**Alibaba Cloud (Token Plan)**（`alibaba-token-plan`）、**Alibaba Cloud (Coding Plan)**（`alibaba-coding-plan`）或 **Qwen Cloud**（`alibaba`，`DASHSCOPE_API_KEY`）。Qwen Plus 订阅登录（`~/.qwen/subscription_credentials.json`）暂不支持（[#156945](https://github.com/NousResearch/hermes-agent/issues/156945)）。
+:::
 
-```bash
-hermes model
-# → 选择"Qwen OAuth (Portal)"
-# → 浏览器打开；使用阿里巴巴账户登录
-# → 确认——凭据保存到 ~/.hermes/auth.json
+`qwen-oauth` 读取旧版 Qwen CLI 免费层登录写入的 token 文件（`~/.qwen/oauth_creds.json`），仅在该登录的已有 token 仍被接受时可用。Hermes 会原地刷新该 token，但无法创建新的登录。
 
-hermes chat   # 使用 portal.qwen.ai/v1 端点
-```
-
-或配置 `config.yaml`：
+使用已有 token 时，配置 `config.yaml`：
 ```yaml
 model:
   provider: "qwen-oauth"
@@ -337,7 +332,7 @@ model:
 仅在 portal 端点迁移时才需设置 `HERMES_QWEN_BASE_URL`（默认：`https://portal.qwen.ai/v1`）。
 
 :::tip Qwen OAuth 与 Qwen Cloud（阿里 DashScope）
-`qwen-oauth` 使用面向消费者的 Qwen Portal，通过 OAuth 登录——适合个人用户。`alibaba` 提供商使用 Qwen Cloud（阿里 DashScope），需要 `DASHSCOPE_API_KEY`——适合程序化/生产工作负载。两者都路由到 Qwen 系列模型，但端点不同。
+`qwen-oauth` 通过旧版 Qwen CLI 登录使用面向消费者的 Qwen Portal，该登录已停用。`alibaba` 提供商使用 Qwen Cloud（阿里 DashScope），需要 `DASHSCOPE_API_KEY`——适合程序化/生产工作负载。两者都路由到 Qwen 系列模型，但端点不同。
 :::
 
 ### 阿里云（Coding Plan）

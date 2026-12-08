@@ -4,7 +4,7 @@ sanitized exactly like docker does (#101013)."""
 
 import tools.file_tools as ft
 from tools import terminal_tool
-import tools.terminal_tool_config as ttc
+import terminal_backends.config as ttc
 
 
 def _capture_create(monkeypatch):

@@ -1,0 +1,29 @@
+name: palate
+repo: https://github.com/Gens-ai/palate
+sha: d698eaacc86da2e9a71718cc3fed058e16bc6ee2
+description: "A palate is the instrument that does the matching, and it sharpens as the record fills. Now working for Hermes. It suggests two kinds of thing today: a film or show for tonight, and somewhere to hike or camp this weekend. Both work the same way, from your own local record of what you chose, what you turned down, and the reason in each case, and the ledger is built so that further domains fit the same shape. The refusals are the half nobody keeps and the half that predicts anything: a star rating cannot tell you that you bail on slow films when you are tired but seek them out on a free Sunday. Mood is held apart from taste throughout, so something can suit you and still be wrong for tonight, and be offered another night with the blocker named. The order of operations differs between the two on purpose. For films and TV, taste leads and tonight's constraints filter afterwards: runtime against the time you have, how much attention a thing demands, and what is actually free on the services you have, where availability covers subscriptions, free ad-supported tiers, library access and your own files, rentals are opt in per storefront so Amazon can count while others do not, and since the data carries no prices none is invented. For hiking and camping the order is reversed, because a bad film recommendation wastes an evening and a bad trail recommendation can waste a day: the forecast for the date you asked about, National Weather Service hazard alerts compared against that day's window, daylight computed for that place, river stage against its flood thresholds, and any closure you recorded all gate before anything is ranked at all. Anything that could not be verified is withheld rather than offered, because missing data is not an all clear. Camping is judged on the overnight low rather than the daytime forecast. It never calls a trail safe: it reports what was checked, when, and by whom, and it names what no feed covers at all, including the fact that no machine-readable source publishes most land's own closure decisions. Across both domains it reports an affinity only when the evidence supports one, and says so plainly when it does not. Picks are spread across the things you liked rather than six neighbours of whichever one came first, and each says how strong the match is, so the best of a thin pool is never dressed up as a recommendation. A positive preference needs three verdicts behind it before it counts, while a single negative counts immediately, because acting on a thin negative costs one suggestion and acting on a thin positive costs a day out. What the two domains share is the ledger; what they deliberately do not share is the scoring, since a film is judged on pace, register and craft and a trail on solitude, exposure and effort. No account and no hosted service. Disclosure — the film half calls only api.themoviedb.org, sending the titles and ids you ask about plus discovery filters (search, keywords, credits, runtimes and JustWatch-licensed watch-provider availability), never your verdicts, reasons, ratings or services; the hiking half calls api.weather.gov with a place's coordinates for forecasts and hazard alerts, api.water.noaa.gov with a USGS gauge number you assigned for river stage, nominatim.openstreetmap.org with a place name or address you typed including your home location, and overpass-api.de (falling back to overpass.openstreetmap.fr) with a bounding box around that home point to find trailheads, so those last two tell OpenStreetMap's public servers roughly where you live; developer.nps.gov and ridb.recreation.gov are contacted only if you set your own free key for them, and those keys are dropped on any redirect to another host; palate_region set_page fetches the closures-page URL it is given once to check it answers 200, refusing local, private and cloud-metadata addresses on every redirect, unless verify is false; reads your TMDB, NPS and RIDB keys only from plugins.entries.palate.settings; palate_import reads only the single CSV path you name, honours Hermes' read denylist and refuses anything
+  that is not a Letterboxd or Trakt export; stores its ledger, TMDB cache and cached weather, alert and river readings in the plugin's own data folder; palate_export writes one JSON file to the path you choose, refusing paths on Hermes' write denylist, paths inside the Hermes home, names not ending in .json and any existing file that is not an earlier Palate export; no hooks, background work, subprocesses or telemetry."
+maintainer: Gens-ai
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/Gens-ai/palate#readme
+version: "0.6.0"
+image: https://raw.githubusercontent.com/Gens-ai/palate/d698eaacc86da2e9a71718cc3fed058e16bc6ee2/assets/marketplace.png
+readme: true
+title: Palate
+capabilities:
+  provides_tools:
+    - palate_pick
+    - palate_verdict
+    - palate_seen
+    - palate_services
+    - palate_profile
+    - palate_import
+    - palate_export
+    - palate_region
+    - palate_trail_pick
+    - palate_closure
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -48,6 +48,7 @@ export interface OnboardingTranslations {
   reopenAuthPage: string
   waitingAuthorize: string
   externalPending: (provider: string) => string
+  qwenOAuthDiscontinued: string
   signedIn: string
   deviceCodeOpened: (provider: string) => string
   reopenVerification: string

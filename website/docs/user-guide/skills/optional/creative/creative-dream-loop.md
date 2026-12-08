@@ -53,7 +53,7 @@ non-visual quality — only the visual-fidelity loop.
 - **Concept art**: the `image_generate` tool. If unavailable, stop and ask the
   user for a concept image (or an image-generation API to connect to).
 - **Screenshots**: `browser_exec` — serve the build locally
-  (`python3 -m http.server` for static builds), then `new_tab(url)`,
+  (`python3 -m http.server --bind 127.0.0.1` for static builds), then `new_tab(url)`,
   `wait_for_load()`, `capture_screenshot()`.
 - **Judging**: `vision_analyze` (see Judge section for the one-image-per-call
   workaround).
@@ -151,8 +151,8 @@ style calls for it. Write intermediate files/plans to `.dream-loop/`.
 
 ### 5. Screenshot
 
-Serve the build (e.g. `python3 -m http.server` in the build dir), then via
-`browser_exec`: `new_tab('http://localhost:8000')`, `wait_for_load()`, allow
+Serve the build (e.g. `python3 -m http.server --bind 127.0.0.1` in the build dir), then via
+`browser_exec`: `new_tab('http://127.0.0.1:8000')`, `wait_for_load()`, allow
 the scene to settle, `capture_screenshot()`. Target the same resolution and
 aspect ratio as the concept art so the comparison is fair. Save as
 `.dream-loop/round-N.png`.

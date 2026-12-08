@@ -113,10 +113,35 @@ def test_pushed_events_join_the_pulled_queue_once_and_start_no_turn(portal, monk
     assert run_watch_job(job, "gmail@conn_1") == (True, "")
     rows = {c.item_id: c for c in list_changes(None, limit=100)}
     assert sorted(rows) == ["m1", "m2"]  # m1 pushed then pulled: one row; p9 filtered; x1 not ours
-    assert rows["m1"].source.value == "push" and rows["m1"].summary["subject"] == "Prod is down"
     assert all(c.state is ChangeState.new for c in rows.values()) and woke == []  # waits for triage
     assert read_cursor(push.EVENTS_CURSOR) == "3"
-    assert portal.pulled.count("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") == 1  # m1 needed no detail read
+
+
+def test_pushed_mail_without_its_authentication_result_is_left_to_the_pull(portal):
+    """The Gmail push shape has no Authentication-Results; the pull, which reads them, queues it."""
+    job = _watch()
+    portal.fake.add("gmail", "conn_1", {"messageId": "m1", "sender": "Dana <dana@acme.example>",
+                                        "subject": "Prod is down", "labelIds": ["INBOX", "UNREAD"]})
+    assert run_watch_job(job, "gmail@conn_1") == (True, "")
+    rows = {c.item_id: c for c in list_changes(None, limit=100)}
+    assert rows["m1"].source.value == "pull" and rows["m1"].summary["subject"] == "pulled"
+    assert portal.pulled.count("GMAIL_FETCH_MESSAGE_BY_MESSAGE_ID") == 2
+
+
+def test_a_paused_watch_takes_no_pushed_events(portal):
+    from cron.jobs import pause_job
+
+    job = _watch()
+    pause_job(job["id"])
+    headers = [{"name": "Authentication-Results", "value": "mx.example; dmarc=pass header.from=b.example"}]
+    portal.fake.add("gmail", "conn_1", {"messageId": "m7", "sender": "a@b.example", "subject": "s",
+                                        "labelIds": ["INBOX"], "payload": {"headers": headers}})
+    from awareness.watch_jobs import _running_watches
+
+    assert _running_watches() == frozenset()
+    push.ingest_events(_running_watches(), wait=0)
+    assert read_cursor(push.EVENTS_CURSOR) == "1"  # the event was read
+    assert list_changes(None, limit=100) == []  # and not queued: its watcher is paused
 
 
 def test_a_gateway_without_event_push_leaves_pull_alone(portal):

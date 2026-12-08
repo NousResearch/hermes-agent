@@ -163,3 +163,16 @@ def test_a_slack_backlog_survives_more_than_a_page_of_deletions_between_ticks(mo
     assert set(range(1, 141)) | set(range(171, 201)) <= seen  # read before the deletions, or still there  # every message that still exists, or was read
     assert any("before:" in q for q in state["queries"])  # resumed by timestamp, not by page offset
     assert float(read_cursor("slack")) == ts(200)
+
+
+def test_a_new_slack_watch_with_a_backlog_resumes_it_before_any_cursor_exists(monkeypatch):
+    """A first tick that runs out of pages saves its position with the cursor still unset; the next
+    tick continues from that position instead of rereading the newest pages forever."""
+    read, _state, ts = _dated_slack_feed(70)
+    monkeypatch.setattr(pull, "connector_read", read)
+    monkeypatch.setattr(pull, "_MAX_PAGES", 2)
+    account = WatchAccount.parse("slack")
+    for _ in range(8):
+        pull.run_watch_tick(account)
+    seen = {round((float(c.item_id.split(":")[1]) - ts(0)) / ts.step) for c in list_changes(None, limit=1000)}
+    assert seen == set(range(1, 71))

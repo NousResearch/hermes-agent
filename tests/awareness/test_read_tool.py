@@ -102,3 +102,20 @@ def test_an_injected_item_cannot_read_an_unwatched_server_app_or_account(hosted,
     set_watching(WatchAccount.parse("gmail/work@conn_1"), True)
     assert "Name the watched gmail account" in _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS"})["error"]
     assert reached == []
+
+
+def test_a_replacement_account_under_a_watched_name_is_refused(hosted, monkeypatch):
+    """The watch is the connection: after the watched account is removed and another one takes its
+    name, a read by that name is refused; the watched connection itself still reads."""
+    from awareness import accounts
+    from awareness.consent import WatchAccount, set_watching
+
+    set_watching(WatchAccount.parse("gmail"), False)
+    set_watching(WatchAccount.parse("gmail/work@conn_1"), True)
+    rows = [{"connector": "gmail", "connectionId": "conn_2", "alias": "work"}]
+    monkeypatch.setattr(accounts, "_portal_accounts", lambda app: rows)
+    refused = _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})
+    assert refused["connector_error"] == "refused" and "not the connection being watched" in refused["error"]
+    assert hosted == []
+    rows[0]["connectionId"] = "conn_1"
+    assert "response" in _call({"app": "gmail", "tool": "GMAIL_FETCH_EMAILS", "account": "work"})

@@ -334,6 +334,24 @@ def record_event(kind: str, *, account: str = "", items: int = 0, filtered: int 
                      (_hermes_now().isoformat(), kind, account, int(items), int(filtered), float(cost_usd), ref))
 
 
+def reserve_call(rows: Sequence[tuple[str, str, int]], ref: str, *, counted_kinds: Sequence[str], limit: int,
+                 since_iso: str) -> bool:
+    """Record ``rows`` (``(kind, account, items)``, one call's reservation under ``ref``) only if fewer
+    than ``limit`` distinct calls of ``counted_kinds`` were made since ``since_iso``; True when
+    recorded. One immediate transaction, so a tick and a user's turn spending the same daily limit
+    can never both take its last call."""
+    marks = ",".join("?" for _ in counted_kinds)
+    with _transaction() as conn:
+        used = conn.execute(f"SELECT COUNT(DISTINCT ref) FROM awareness_events WHERE kind IN ({marks}) "
+                            "AND julianday(at) >= julianday(?)", (*counted_kinds, since_iso)).fetchone()[0]
+        if used >= limit:
+            return False
+        at = _hermes_now().isoformat()
+        conn.executemany("INSERT INTO awareness_events (at, kind, account, items, filtered, cost_usd, ref) "
+                         "VALUES (?, ?, ?, ?, 0, 0.0, ?)", [(at, kind, account, int(items), ref) for kind, account, items in rows])
+    return True
+
+
 def events_since(since_iso: str) -> list[dict]:
     """Events at or after ``since_iso`` (compared as instants: stored stamps carry their offset)."""
     with _transaction() as conn:

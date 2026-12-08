@@ -127,3 +127,35 @@ def test_a_new_account_reusing_a_removed_ones_name_is_not_shown_as_watched():
     watched = set(_watched_keys())
     assert _is_watched({"connector": "gmail", "connectionId": "conn_1", "alias": "work"}, watched)
     assert not _is_watched({"connector": "gmail", "connectionId": "conn_2", "alias": "work"}, watched)
+
+
+def test_a_rename_and_a_new_watch_at_once_keep_both(monkeypatch):
+    """A watcher re-keying its entry while the user turns on another account: whichever saves second
+    reads the list after the first saved, so neither choice is lost."""
+    import threading
+
+    from awareness import consent
+    from hermes_cli import config as hermes_config
+
+    set_watching(WatchAccount.parse("gmail/work"), True)
+    real, entered, release = hermes_config.read_raw_config, threading.Event(), threading.Event()
+
+    def read_raw_config():
+        cfg = real()
+        if threading.current_thread().name == "rekey":
+            entered.set()
+            release.wait(10)
+        return cfg
+
+    monkeypatch.setattr(hermes_config, "read_raw_config", read_raw_config)
+    rekey = threading.Thread(target=consent.rekey, name="rekey",
+                             args=(WatchAccount.parse("gmail/work"), WatchAccount.parse("gmail/work@conn_1")))
+    rekey.start()
+    assert entered.wait(10)
+    user = threading.Thread(target=set_watching, args=(WatchAccount.parse("slack"), True))
+    user.start()
+    user.join(2)  # unlocked, the user's save lands here, and the re-key then writes over it
+    release.set()
+    rekey.join(10)
+    user.join(10)
+    assert {a.key for a in watched_accounts()} == {"gmail@conn_1", "slack"}

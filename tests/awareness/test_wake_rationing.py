@@ -225,3 +225,36 @@ def test_a_zero_window_wakes_in_the_same_tick_that_triaged_the_item(monkeypatch,
     commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "call me now"})], "1")
     run_awareness_tick(now=datetime.now(UTC))  # the tick's clock is read before triage stamps the item
     assert [[i.item_id for i in batch] for batch in wakes] == [["m1"]]
+
+
+def test_the_tick_and_a_come_back_note_never_both_take_the_days_last_call(monkeypatch):
+    """With two calls left, the tick takes one, a returning user's turn takes the last, and the
+    tick's next batch is refused instead of buying a third from a budget it read at its start."""
+    from awareness import pipeline
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    config.setdefault("awareness", {}).update({"max_triage_calls_per_day": 2, "max_triage_calls_per_tick": 5})
+    save_config(config)
+    now = datetime.now(UTC)
+    calls: list[int] = []
+
+    def triage(batch, now=None):
+        calls.append(len(batch))
+        if len(calls) == 1:  # a user's first message after being away arrives meanwhile
+            assert pipeline._reserve_call("comeback_call", (), "turn-1", now)
+        from awareness.triage import TriageResult
+        return TriageResult(verdicts={}, ok=False)
+
+    monkeypatch.setattr("awareness.triage.triage_batch", triage)
+    commit_tick("gmail", [Change(app="gmail", item_id=f"m{i}", kind="email", summary={"subject": "x"})
+                          for i in range(pipeline._BATCH * 2)], "1")
+    from awareness.session import ensure_session, open_store
+
+    store = open_store()
+    try:
+        pipeline._triage_all(store, ensure_session(store), now)
+    finally:
+        store.close()
+    assert calls == [pipeline._BATCH]
+    assert pipeline._triage_calls_today(now) == 2

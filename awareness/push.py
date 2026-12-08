@@ -23,6 +23,7 @@ from awareness.filters import FILTERS, TickContext
 from awareness.pull import item_key, summarize
 from awareness.queue import Change, ChangeSource, commit_tick, read_cursor, read_state, write_state
 from awareness.watchers import DEFINITIONS
+from cron.builtin_jobs import check_run
 from hermes_time import now as _hermes_now
 
 __all__ = ["EVENTS_CURSOR", "ingest_events", "mirror_watch"]
@@ -97,9 +98,10 @@ def _due(now_iso: str) -> bool:
     return last is None or datetime.fromisoformat(now_iso) - datetime.fromisoformat(last[0]) >= _READ_EVERY
 
 
-def _commit(events: list[dict[str, Any]]) -> int:
-    """Queue the events' items under their watched accounts; returns how many rows were new."""
-    watched = {a.key: a for a in watched_accounts()}
+def _commit(events: list[dict[str, Any]], running: frozenset[str]) -> int:
+    """Queue the events' items under their watched accounts whose watcher is running (a paused or
+    removed watcher's account takes nothing, as its own pull would not); returns how many rows were new."""
+    watched = {a.key: a for a in watched_accounts() if a.key in running}
     now = _hermes_now()
     by_account: dict[str, dict[str, Change]] = {}
     for event in events:
@@ -113,19 +115,25 @@ def _commit(events: list[dict[str, Any]]) -> int:
         item_id = item_key(definition, item) if item else None
         if item is None or item_id is None:
             continue
+        summary = summarize(definition, item)
+        if "dmarc_pass" in definition.summary and not summary.get("dmarc_pass"):
+            # No DMARC pass in the pushed shape (Gmail's push carries no Authentication-Results):
+            # queued now, the item would be triaged without the verdict an important sender needs,
+            # and the pull, which reads it, would skip the id as already queued. The pull queues it.
+            continue
         ctx = TickContext(now=now, window_days=definition.window_days, cursor=read_cursor(key))
         kind = FILTERS[app](item, ctx)
         if kind:
-            by_account.setdefault(key, {})[item_id] = Change(app=app, item_id=item_id, kind=kind,
-                                                            summary=summarize(definition, item))
+            by_account.setdefault(key, {})[item_id] = Change(app=app, item_id=item_id, kind=kind, summary=summary)
     return sum(commit_tick(key, list(changes.values()), None, source=ChangeSource.push)
                for key, changes in by_account.items())
 
 
-def ingest_events(*, wait: int = _WAIT_SECONDS) -> int:
-    """Read the Portal's events since the profile's cursor and queue them; returns rows queued.
-    A no-op without an id-keyed hosted watch, within a minute of the last read, or when the gateway
-    has no event push."""
+def ingest_events(running: frozenset[str], *, wait: int = _WAIT_SECONDS) -> int:
+    """Read the Portal's events since the profile's cursor and queue those of the ``running``
+    watchers' accounts; returns rows queued. A no-op without an id-keyed hosted watch, within a
+    minute of the last read, or when the gateway has no event push. Stops (``check_run``) before each
+    read and before anything is committed, like the pull."""
     from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
 
     if not any(a.app and a.connection_id for a in watched_accounts()):
@@ -138,6 +146,7 @@ def ingest_events(*, wait: int = _WAIT_SECONDS) -> int:
     queued = 0
     client = _client()
     for page in range(_MAX_PAGES):
+        check_run()
         try:
             response = client.events(cursor, wait=wait if page == 0 else 0)
         except GatewayUnavailable as exc:
@@ -147,7 +156,8 @@ def ingest_events(*, wait: int = _WAIT_SECONDS) -> int:
         except ToolGatewayError as exc:
             logger.info("awareness: Portal events read failed: %s", exc)
             return queued
-        queued += _commit(list(response["events"]))
+        check_run()
+        queued += _commit(list(response["events"]), running)
         if response["cursor"] == cursor:
             break
         cursor = str(response["cursor"])

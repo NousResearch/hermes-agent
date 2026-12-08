@@ -93,12 +93,12 @@ def _person_turn(agent: Any) -> bool:
     return source in _messaging_labels() and (getattr(agent, "_chat_type", None) or "dm") == "dm"
 
 
-def _summary(items: list[queue.QueuedChange], previous: datetime, now: datetime) -> str:
-    """The daily digest when it was composed while they were away (no call); the plain rendering when
-    no digest exists yet; else one bounded aux call (``compose_comeback``)."""
-    digest = queue.read_state(queue.STATE_LAST_DIGEST)
-    if digest is not None and datetime.fromisoformat(digest[1]) > previous:
-        return digest[0]
+_DIGEST_COUNTS = "Today's daily digest, composed while they were away."
+
+
+def _summary(items: list[queue.QueuedChange], digest: Optional[tuple[str, str]], now: datetime) -> str:
+    """No digest composed during the absence: the plain rendering when none exists yet, else one
+    bounded aux call (``compose_comeback``)."""
     if digest is None:
         return render_plain(DigestInput(items=tuple(items), broken=tuple(open_watcher_incidents()), proposals=()))
     return compose_comeback(items, now=now)
@@ -119,11 +119,17 @@ def away_note(agent: Any, *, now: Optional[datetime] = None) -> str:
     raw_previous = queue.write_state(queue.STATE_LAST_SEEN, now.isoformat())
     if raw_previous is None or not was_away(datetime.fromisoformat(raw_previous), now, awareness_settings()):
         return ""
+    previous = datetime.fromisoformat(raw_previous)
     items = queue.list_in_states(ChangeState.digest)
-    if not items:
+    # The daily digest composed while they were away is shown even when it handled every item (it
+    # marks them digested), so the morning's digest still greets a user who comes back after it.
+    digest = queue.read_state(queue.STATE_LAST_DIGEST)
+    fresh = digest[0] if digest is not None and datetime.fromisoformat(digest[1]) > previous else None
+    if fresh is None and not items:
         return ""
-    summary = _summary(items, datetime.fromisoformat(raw_previous), now).strip()
+    summary = (fresh if fresh is not None else _summary(items, digest, now)).strip()
     queue.record_event("comeback")
     if len(summary) > _MAX_CHARS:
         summary = summary[:_MAX_CHARS] + " [...]"
-    return _NOTE.format(counts=_counts(items), block=wrap_untrusted("awareness_digest", summary))
+    counts = " ".join(part for part in (_DIGEST_COUNTS if fresh is not None else "", _counts(items) if items else "") if part)
+    return _NOTE.format(counts=counts, block=wrap_untrusted("awareness_digest", summary))

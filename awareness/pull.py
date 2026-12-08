@@ -359,7 +359,9 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
     started = now or _hermes_now()
     tick_start = started.isoformat(timespec="seconds")
     cursor = read_cursor(account.key)
-    backlog = _Backlog.load(account.key) if cursor is not None else None
+    # A backlog saved before the first cursor (a new watch whose first listing ran out of pages) resumes
+    # too; only a feed whose first tick is a bootstrap listing never saves one.
+    backlog = _Backlog.load(account.key) if cursor is not None or definition.bootstrap is None else None
     values: dict[str, Optional[str]] = backlog.values if backlog else {
         "cursor": cursor, "now": tick_start, "query": definition.search_query or None,
         "horizon": (started + timedelta(days=definition.window_days)).isoformat(timespec="seconds"),

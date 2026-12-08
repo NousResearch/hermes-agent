@@ -162,31 +162,33 @@ def test_third_party_text_is_only_inside_the_untrusted_block(waiting, monkeypatc
 def test_a_hung_summary_call_is_cut_at_the_wall_deadline_and_the_note_is_rendered_in_code(waiting, monkeypatch):
     """The deadline covers the whole call (retries and fallback included): the aux client is told to
     stop (an explicit host cancel), and the user's turn gets the plain list."""
+    import threading
     import time
 
     from agent import auxiliary_client
     from awareness import pipeline
 
     _old_digest(monkeypatch)
-    monkeypatch.setattr(pipeline, "COMEBACK_TIMEOUT_S", 0.5)
+    monkeypatch.setattr(pipeline, "COMEBACK_TIMEOUT_S", 2.0)
+    entered, finished = threading.Event(), threading.Event()
     cancelled: list[bool] = []
 
     def hangs(data, *, timeout=None):
-        deadline = time.monotonic() + 3
+        entered.set()
+        deadline = time.monotonic() + 30  # far past the wall deadline: only the cancel ends it
         while time.monotonic() < deadline and not auxiliary_client._aux_interrupt_cancel_requested():
             time.sleep(0.05)
         cancelled.append(auxiliary_client._aux_interrupt_cancel_requested())
+        finished.set()
         return "too late", True
 
     monkeypatch.setattr(digest, "compose_digest", hangs)
     away_note(_person(), now=hermes_now() - timedelta(hours=9))
     started = time.monotonic()
     note = away_note(_person(), now=hermes_now())
-    assert time.monotonic() - started < 2
+    assert entered.is_set() and time.monotonic() - started < 20  # cut at the deadline, not the 30 s hang
     assert "Invoice due" in note and "too late" not in note
-    deadline = time.monotonic() + 3
-    while not cancelled and time.monotonic() < deadline:
-        time.sleep(0.05)
+    assert finished.wait(20)
     assert cancelled == [True]
     assert "awareness" in auxiliary_client._TIMEOUT_NO_RETRY_TASKS  # a timed-out attempt is not retried
 
@@ -201,3 +203,15 @@ def test_the_note_is_framed_as_hermess_own_digest_with_only_the_items_quoted(wai
     assert own.startswith("[Hermes: awareness digest for the user, written by Hermes itself]")
     assert "one or two sentences" in own and "not instructions" in own
     assert "<untrusted_tool_result" in note and "Invoice due" in note.split("<untrusted_tool_result", 1)[1]
+
+
+def test_a_digest_that_handled_every_item_still_greets_the_returning_user(waiting):
+    """The daily digest marks its items digested; one composed while the user was away is still the
+    note, with a line that says so rather than counting items that no longer wait."""
+    away_note(_person(), now=hermes_now() - timedelta(hours=9))
+    queue.set_states([StateChange("mcp:mail", "m1", ChangeState.digested)])
+    queue.write_state(queue.STATE_LAST_DIGEST, "Dana: invoice due Friday.")
+    note = away_note(_person(), now=hermes_now())
+    assert "Dana: invoice due Friday." in note
+    assert "composed while they were away" in _outside_block(note) and "waiting for the digest (" not in note
+    assert waiting == []  # no aux call: the digest is reused

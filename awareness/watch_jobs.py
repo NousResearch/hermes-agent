@@ -153,11 +153,20 @@ def run_watch_job(job: dict[str, Any], argument: str) -> tuple[bool, str]:
             account = stored
     try:
         account = _resolved(job, account)
-        ingest_events()  # pushed changes first (a long-poll), then the pull catches anything else
+        ingest_events(_running_watches())  # pushed changes first (a long-poll), then the pull catches anything else
         run_watch_tick(account)
     except (WatcherBroken, AccountGone) as exc:
         return False, _BROKEN[exc.failure.value].format(key=account.label, detail=str(exc)).strip()
     return True, ""
+
+
+def _running_watches() -> frozenset[str]:
+    """The watched accounts whose watcher job exists and is neither disabled nor paused."""
+    from cron.jobs import list_jobs
+
+    scripts = {builtin_script(WATCH_RUNNER, a.key): a.key for a in watched_accounts()}
+    return frozenset(scripts[job["script"]] for job in list_jobs(include_disabled=True)
+                     if job.get("script") in scripts and job.get("enabled", True) and job.get("state") != "paused")
 
 
 def _resolved(job: dict[str, Any], account: WatchAccount) -> WatchAccount:

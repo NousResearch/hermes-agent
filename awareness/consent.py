@@ -15,8 +15,10 @@ the watcher resolves it (:func:`rekey`).
 from __future__ import annotations
 
 import re
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 __all__ = ["WatchAccount", "account_labels", "rekey", "set_watching", "watched_accounts"]
 
@@ -107,19 +109,36 @@ def account_labels() -> dict[str, str]:
     return {a.key: a.label for a in watched_accounts()}
 
 
+_WATCH_LIST_HOLDER = threading.local()
+
+
+@contextmanager
+def _watch_list_update() -> Iterator[None]:
+    """Hold the profile's watch-list lock across one read-change-save, so a watcher renaming its
+    entry and the user adding another (two processes, or two threads) never save over each other."""
+    from hermes_cli.auth import _file_lock
+    from hermes_cli.config import get_config_path
+
+    path = get_config_path()
+    with _file_lock(path.with_name(path.name + ".watch.lock"), _WATCH_LIST_HOLDER, 15.0,
+                    f"Timed out waiting for the watch list lock ({path})"):
+        yield
+
+
 def set_watching(account: WatchAccount, on: bool) -> bool:
     """Add or remove ``account`` from the watch list; True when the list changed. Turning off also
     matches an entry by its label, so ``gmail/work off`` stops an id-keyed ``gmail/work@...``."""
     from hermes_cli.config import read_raw_config
 
-    cfg = read_raw_config()
-    current = [str(item) for item in _watch_list(cfg)]
-    # Compare parsed keys, so every spelling watched_accounts() accepts (case, spaces) can be turned off.
-    matches = [item for item in current if _key_of(item) == account.key
-               or (not on and _label_of(item) == account.label and account.app is not None)]
-    if bool(matches) == on:
-        return False
-    _save_watch_list(cfg, current + [account.entry] if on else [item for item in current if item not in matches])
+    with _watch_list_update():
+        cfg = read_raw_config()
+        current = [str(item) for item in _watch_list(cfg)]
+        # Compare parsed keys, so every spelling watched_accounts() accepts (case, spaces) can be turned off.
+        matches = [item for item in current if _key_of(item) == account.key
+                   or (not on and _label_of(item) == account.label and account.app is not None)]
+        if bool(matches) == on:
+            return False
+        _save_watch_list(cfg, current + [account.entry] if on else [item for item in current if item not in matches])
     return True
 
 
@@ -128,14 +147,15 @@ def rekey(old: WatchAccount, new: WatchAccount) -> bool:
     True when it changed. A no-op when ``old`` is no longer watched (consent withdrawn meanwhile)."""
     from hermes_cli.config import read_raw_config
 
-    cfg = read_raw_config()
-    current = [str(item) for item in _watch_list(cfg)]
-    if not any(_key_of(item) == old.key for item in current):
-        return False
-    updated = [new.entry if _key_of(item) == old.key else item for item in current]
-    if updated == current:
-        return False
-    _save_watch_list(cfg, list(dict.fromkeys(updated)))
+    with _watch_list_update():
+        cfg = read_raw_config()
+        current = [str(item) for item in _watch_list(cfg)]
+        if not any(_key_of(item) == old.key for item in current):
+            return False
+        updated = [new.entry if _key_of(item) == old.key else item for item in current]
+        if updated == current:
+            return False
+        _save_watch_list(cfg, list(dict.fromkeys(updated)))
     return True
 
 

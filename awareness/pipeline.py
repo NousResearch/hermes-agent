@@ -103,6 +103,17 @@ def _record_split(kind: str, items: Sequence[QueuedChange], cost: float, ref: st
 _TRIAGE_KINDS = ("triage", "triage_failed", "comeback_call")  # every aux call the daily triage limit covers
 
 
+def _reserve_call(kind: str, items: Sequence[QueuedChange], ref: str, now: datetime) -> bool:
+    """Count one aux call against the day's ``max_triage_calls_per_day`` before it runs, atomically
+    with the check (the tick's triage and a user's come-back note spend the same limit)."""
+    from awareness.settings import awareness_settings, local_day_start
+
+    rows = [(kind, account, n) for account, n in _per_account(items).items()] or [(kind, "", len(items))]
+    return queue.reserve_call(rows, ref, counted_kinds=_TRIAGE_KINDS,
+                              limit=awareness_settings().max_triage_calls_per_day,
+                              since_iso=local_day_start(now).isoformat())
+
+
 def _triage_calls_today(now: datetime) -> int:
     from awareness.settings import local_day_start
 
@@ -115,15 +126,16 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
     from awareness.settings import awareness_settings
     from awareness.triage import triage_batch
 
-    settings = awareness_settings()
-    budget = min(settings.max_triage_calls_per_tick, settings.max_triage_calls_per_day - _triage_calls_today(now))
+    budget = awareness_settings().max_triage_calls_per_tick
     while budget > 0 and (batch := queue.take_for_triage(limit=_BATCH)):
         budget -= 1
         check_run()
         ref = uuid.uuid4().hex[:12]
         # Reserved before the call: a call that is cut off still counts against the tick's and the
-        # day's limit, so a stopped run can never buy the same batch again for free.
-        _record_split("triage", batch, 0.0, ref)
+        # day's limit, so a stopped run can never buy the same batch again for free. The day's limit
+        # is checked in the same transaction, never from a number read at the start of the tick.
+        if not _reserve_call("triage", batch, ref, now):
+            break
         with _measured(store, session_id) as measured:
             result = triage_batch(batch, now=now)
         changes = []
@@ -286,9 +298,8 @@ def compose_comeback(items: Sequence[QueuedChange], *, now: datetime) -> str:
     from awareness.settings import awareness_settings
 
     data = DigestInput(items=tuple(items), broken=tuple(open_watcher_incidents()), proposals=())
-    if _triage_calls_today(now) >= awareness_settings().max_triage_calls_per_day:
+    if not _reserve_call("comeback_call", (), uuid.uuid4().hex[:12], now):  # counted before it runs
         return render_plain(data)
-    queue.record_event("comeback_call", items=len(items), ref=uuid.uuid4().hex[:12])  # counted before it runs
 
     def compose(cancel: threading.Event) -> str:
         from agent.auxiliary_client import aux_interrupt_protection

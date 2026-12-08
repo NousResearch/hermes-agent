@@ -17,7 +17,8 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from awareness.consent import watched_accounts
+from awareness.accounts import AccountGone, addressed_connection
+from awareness.consent import WatchAccount, watched_accounts
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest, error_payload, raise_failure
 from tools.connectors.reads import connector_read
 
@@ -59,15 +60,31 @@ def _outside_watch(request: ReadRequest) -> Optional[str]:
     same_app = [a for a in watched if a.app == app]
     if not same_app:
         return f"No {app} account is watched; connector_read reads only watched accounts."
-    if request.account is None:
-        # Without a name the gateway picks the app's active account, which may be one not watched.
-        if any(a.account is None for a in same_app):
-            return None
-        return (f"Name the watched {app} account (account: "
-                f"{', '.join(sorted(str(a.account) for a in same_app))}).")
-    if any(a.account == request.account.lower() for a in same_app):
+    name = request.account.lower() if request.account is not None else None
+    matches = [a for a in same_app if a.account == name]
+    if not matches:
+        if name is None:
+            # Without a name the gateway picks the app's active account, which may be one not watched.
+            return (f"Name the watched {app} account (account: "
+                    f"{', '.join(sorted(str(a.account) for a in same_app))}).")
+        return f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
+    return _replaced(app, name, matches)
+
+
+def _replaced(app: str, name: Optional[str], matches: list[WatchAccount]) -> Optional[str]:
+    """A watched account is its connection, not its name: a removed account whose name another
+    connection now carries is refused. A name-only entry (saved before ids existed) passes."""
+    ids = {a.connection_id for a in matches if a.connection_id}
+    if not ids or len(ids) < len(matches):
         return None
-    return f"The {app} account {request.account!r} is not watched; connector_read reads only watched accounts."
+    try:
+        current = addressed_connection(app, name)
+    except AccountGone as exc:
+        return str(exc)
+    if current in ids:
+        return None
+    which = f"The {app} account {name!r}" if name else f"The {app} account"
+    return f"{which} is not the connection being watched (it was replaced); connector_read reads only watched accounts."
 
 
 def handle_connector_read(args: Any, **kw: Any) -> str:

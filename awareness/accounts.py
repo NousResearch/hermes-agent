@@ -43,6 +43,14 @@ def _name(row: dict[str, Any]) -> Optional[str]:
     return str(row.get("alias") or "") or None
 
 
+def addressed_connection(app: str, name: Optional[str]) -> Optional[str]:
+    """The connection id a hosted read of ``app`` named ``name`` reaches now (unnamed: the app's only
+    account), or None when no single account answers to it."""
+    rows = _portal_accounts(app)
+    named = [r for r in rows if _name(r) == name] if name is not None else rows
+    return str(named[0]["connectionId"]) if len(named) == 1 else None
+
+
 def resolve_for_tick(account: WatchAccount) -> tuple[WatchAccount, Optional[WatchAccount]]:
     """``(account to read, entry to store)``: the account keyed by its connection id and named as the
     Portal names it now. The second item is the consent entry to write when it differs (a legacy

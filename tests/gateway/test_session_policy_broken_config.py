@@ -1,0 +1,44 @@
+"""A session policy is never frozen from a config.yaml that could not be loaded.
+
+Regression guard for #165098: a managed worker (desktop/gateway session, cron, Kanban, inbox,
+hosted room, a2a) binds the config its owner froze at creation as its only config. If a broken or
+unreadable config.yaml could freeze as ``{}``, every ``approvals.deny`` rule would read as absent
+for the whole session. ``build_policy`` refuses instead, because it reads the profile's terminal
+scope from the same file.
+"""
+import os
+
+import pytest
+
+DENY = 'approvals:\n  deny:\n    - "./scripts/deploy.sh*"\n'
+
+
+@pytest.fixture
+def config(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    path = home / "config.yaml"
+    yield path
+    path.chmod(0o600)
+
+
+def _assert_refused(config):
+    from gateway.run import _load_gateway_config
+    from gateway.session_policy import build_policy
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable
+    with pytest.raises(TerminalPolicyUnavailable):
+        build_policy({"source": "cli", "cwd": str(config.parent)}, _load_gateway_config(config))
+
+
+def test_build_policy_refuses_a_config_that_does_not_parse(config):
+    config.write_text(DENY + "model: [unclosed\n", encoding="utf-8")
+    _assert_refused(config)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root reads a mode-000 file")
+def test_build_policy_refuses_a_config_it_cannot_read(config):
+    config.write_text(DENY, encoding="utf-8")
+    config.chmod(0)
+    _assert_refused(config)

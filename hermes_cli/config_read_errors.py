@@ -136,6 +136,74 @@ class FailedConfigRead(dict):
         self.fallback = fallback
 
 
+class EmptyConfigRead(dict):
+    """Config dict returned when ``config.yaml`` was absent or empty (no user settings loaded).
+
+    Acts like a normal dict for readers and first-run writes; ``save_config`` and
+    ``atomic_config_replace`` refuse to overwrite a now-populated file when this write would drop
+    or reset settings that appeared on disk since the empty read.
+    """
+
+    def __init__(self, data: Any = (), *, empty: bool = True):
+        super().__init__(data)
+        self._empty = empty
+
+    def copy(self) -> EmptyConfigRead:
+        return EmptyConfigRead(super().copy(), empty=self._empty)
+
+    @classmethod
+    def carry(cls, source: Any, data: dict[str, Any]) -> dict[str, Any]:
+        return cls(data) if isinstance(source, cls) and source._empty else data
+
+
+def _lost_on_disk_paths(
+    existing: dict[str, Any], proposed: dict[str, Any], prefix: tuple[str, ...] = (),
+) -> list[str]:
+    """Paths in *existing* that *proposed* would drop or overwrite with a different value."""
+    lost: list[str] = []
+    for key, old_value in existing.items():
+        path = (*prefix, str(key))
+        if key not in proposed:
+            lost.append(".".join(path))
+            continue
+        new_value = proposed[key]
+        if isinstance(old_value, dict):
+            if isinstance(new_value, dict):
+                lost.extend(_lost_on_disk_paths(old_value, new_value, path))
+            else:
+                lost.append(".".join(path))
+        elif (type(new_value) is bool) != (type(old_value) is bool) or new_value != old_value:
+            lost.append(".".join(path))
+    return lost
+
+
+def _refuse_empty_read_overwrite(
+    config_path: Path, source: Any, existing: dict[str, Any], proposed: dict[str, Any],
+) -> None:
+    """Refuse to overwrite a populated config.yaml from a dict loaded when the file was blank/absent."""
+    if not (isinstance(source, EmptyConfigRead) and source._empty and existing):
+        return
+    from hermes_cli.config_backend import ConfigWriteError, refuse_ignored_write
+    refuse_ignored_write()
+    lost = _lost_on_disk_paths(existing, proposed)
+    if not lost:
+        return
+
+    shown = ", ".join(lost[:12]) + (f", +{len(lost) - 12} more" if len(lost) > 12 else "")
+    msg = (
+        f"Your settings file ({config_path}) was empty when these settings were loaded, but now "
+        f"holds saved settings this write would lose or reset ({shown}), so this change was not "
+        "saved. Retry once the other writer finishes.")
+    logger.error("%s", msg)
+    raise ConfigWriteError(msg, code="config_empty_read_refused")
+
+
+def _mark_empty_read_saved(source: Any) -> None:
+    """Clear the empty-read flag once *source* itself has been persisted to disk."""
+    if isinstance(source, EmptyConfigRead):
+        source._empty = False
+
+
 def _read_error_fix(exc: OSError) -> str:
     return _FIX_PERMS if isinstance(exc, PermissionError) else (
         "Try again; run `hermes config check` if it keeps failing.")

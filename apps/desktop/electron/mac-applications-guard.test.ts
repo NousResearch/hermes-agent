@@ -840,3 +840,96 @@ describe('bundle version parsing and comparison', () => {
     }
   )
 })
+
+describe('Stable bundled macOS upgrade-in-place and upfront downgrade refusal', () => {
+  const STABLE_STAMP = {
+    distribution: 'desktop-app' as const,
+    payload: 'bundled' as const,
+    source: 'build' as const,
+    tag: 'v0.25.0',
+    updateMechanism: 'electron-updater' as const
+  }
+
+  it('prompts with version delta, stops running installed app, moves, refreshes CLI links, and relaunches', async () => {
+    const order: string[] = []
+    const { deps, app, dialog } = makeDeps({
+      installStamp: STABLE_STAMP,
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.25.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      }),
+      stopInstalledApp: async dest => {
+        order.push(`stop:${dest}`)
+
+        return { stopped: true }
+      },
+      afterReplace: dest => {
+        order.push(`after:${dest}`)
+      }
+    })
+
+    app.moveToApplicationsFolder.mockImplementation(options => {
+      order.push('move')
+
+      return Boolean(options?.conflictHandler?.('exists'))
+    })
+
+    await expect(guardMacApplicationsLaunch(deps)).resolves.toEqual({
+      action: 'relaunching',
+      location: 'read-only-volume',
+      upgraded: true
+    })
+
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'Update Hermes Agent',
+        message: 'Update installed Hermes Agent from 0.24.0 to 0.25.0?',
+        buttons: ['Update installed app', 'Keep running here']
+      })
+    )
+    expect(order).toEqual(['stop:/Applications/Hermes Agent.app', 'move', 'after:/Applications/Hermes Agent.app'])
+  })
+
+  it('pauses Stable upgrade cleanly if the running /Applications copy cannot stop', async () => {
+    const { deps, app, dialog } = makeDeps({
+      installStamp: STABLE_STAMP,
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.25.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      }),
+      stopInstalledApp: async () => ({ stopped: false, busy: true })
+    })
+
+    await expect(guardMacApplicationsLaunch(deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'conflict-running',
+      location: 'read-only-volume'
+    })
+    expect(app.moveToApplicationsFolder).not.toHaveBeenCalled()
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(2)
+  })
+
+  it('refuses a Stable DMG downgrade immediately without first asking Move to Applications', async () => {
+    const { deps, app, dialog } = makeDeps({
+      installStamp: { ...STABLE_STAMP, tag: 'v0.22.0' },
+      ...installedCopies({
+        '/Volumes/Hermes Agent/Hermes Agent.app': '0.22.0',
+        '/Applications/Hermes Agent.app': '0.24.0'
+      })
+    })
+
+    await expect(guardMacApplicationsLaunch(deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'conflict-newer-installed',
+      location: 'read-only-volume'
+    })
+    expect(app.moveToApplicationsFolder).not.toHaveBeenCalled()
+    expect(dialog.showMessageBox).toHaveBeenCalledTimes(1)
+    expect(dialog.showMessageBox).toHaveBeenCalledWith(
+      expect.objectContaining({
+        message: 'A newer version of Hermes Agent is already in Applications'
+      })
+    )
+  })
+})

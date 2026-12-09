@@ -383,6 +383,21 @@ def test_run_auto_prune_prunes_stale_closed_empty_rows(backend, scope_a, session
     assert [event[1] for event in events if event[0] == "hook"] == ["on_session_delete", "on_session_delete"]
 
 
+def test_run_auto_prune_with_zero_retention_prunes_ended_empty_before_closed_empty_sweep(backend, scope_a, events):
+    store = backend.open(scope_a)
+    _seed(store, _cron_ended("s-zero-retention-empty", NOW - 10 * 60))
+
+    result = _prune(store, scope_a, _Admin(), retention_days=0)
+
+    # CONTRACT: zero retention makes the ended row eligible for the normal age-based prune first;
+    # the separate 24-hour closed-empty sweep has nothing left to remove. Open-empty rows retain
+    # their independent 24-hour floor.
+    assert result["pruned"] == 1
+    assert result["pruned_closed_empty"] == 0
+    assert store.sessions.get(SessionId("s-zero-retention-empty")) is None
+    assert [event[1] for event in events if event[0] == "hook"] == ["on_session_delete"]
+
+
 def test_run_auto_prune_survives_a_failing_cleanup_after_the_reap(backend, scope_a, sessions_dir, events, monkeypatch):
     store = backend.open(scope_a)
     _seed(store, _cron_open("s-dead-cron", NOW - 3 * DAY), _payload("s-open-cli", NOW - 100 * DAY))

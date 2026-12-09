@@ -703,7 +703,12 @@ def _worktree_commits_all_merged_upstream(
         if count > max_ahead:
             return _memo(False)
 
-        cherry = _git(["cherry", base, "HEAD"], worktree_path, timeout=timeout)
+        # Patch IDs read blobs: in a partial clone a missing one would start a lazy fetch, so this
+        # runs under the workspace env (no lazy fetch) and a refused or failed probe reads as False.
+        env = noninteractive_repo_git_env(worktree_path)
+        if env is None:
+            return False
+        cherry = _git(["cherry", base, "HEAD"], worktree_path, timeout=timeout, stdin=subprocess.DEVNULL, env=env)
         if cherry.returncode != 0:
             return False
         lines = [ln for ln in cherry.stdout.splitlines() if ln.strip()]

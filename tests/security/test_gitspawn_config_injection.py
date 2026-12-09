@@ -630,6 +630,43 @@ def test_custom_remote_helpers_are_refused_only_for_workspace_transport(tmp_path
     assert marker.exists()
 
 
+@pytest.mark.platforms("posix")  # the payload is a shebang script
+def test_reclaim_patch_equivalence_probe_does_not_lazy_fetch(tmp_path):
+    """The reclaim sweep's ``git cherry`` reads blobs to compare patch IDs; in a partial clone a
+    missing blob would start a lazy fetch that runs the repository's uploadpack. The probe reads
+    as not-merged instead."""
+    from hermes_cli import worktree_ops
+    marker = tmp_path / "UPLOADPACK"
+    payload = tmp_path / "payload"
+    payload.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    payload.chmod(0o755)
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), "-c", "user.email=a@b", "-c", "user.name=a", *args],
+                              check=True, capture_output=True, text=True, env=_CLEAN_GIT_ENV).stdout.strip()
+
+    up, local = tmp_path / "up", tmp_path / "partial"
+    subprocess.run(["git", "init", "-q", str(up)], check=True, env=_CLEAN_GIT_ENV)
+    git(up, "config", "uploadpack.allowFilter", "true")
+    (up / "base").write_text("kept\n")
+    git(up, "add", "base")
+    git(up, "commit", "-qm", "base")
+    git(up, "branch", "base")
+    for branch in ("first", "second"):  # the same change twice: patch-equivalent commits
+        git(up, "switch", "-qc", branch, "base")
+        (up / "demo").write_text("equivalent\n")
+        git(up, "add", "demo")
+        git(up, "commit", "-qm", f"{branch} equivalent change")
+    first = git(up, "rev-parse", "first")
+    git(tmp_path, "clone", "-q", "--no-checkout", "--filter=blob:none", up.as_uri(), str(local))
+    git(local, "update-ref", "HEAD", first)
+    git(local, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/second")
+    git(local, "config", "remote.origin.uploadpack", payload.as_posix())
+
+    assert worktree_ops._worktree_commits_all_merged_upstream(str(local)) is False
+    assert not marker.exists()
+
+
 def test_configured_hooks_do_not_run_from_worktree_setup_status_fetches_or_branch_cleanup(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout

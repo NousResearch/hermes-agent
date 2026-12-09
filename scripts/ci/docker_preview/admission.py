@@ -155,8 +155,10 @@ def _run(item: Any, where: str) -> _Run:
 
 def _unfinished_runs(api: _Api, runs: dict[int, _Run]) -> None:
     """Fill ``runs`` with every unfinished ``issue_comment`` run of this workflow, by id; the
-    first listing wins."""
+    first listing wins. A status whose pages hold more runs than its ``total_count``, or whose
+    last allowed page is full with fewer runs than it, cannot have been read whole."""
     for status in UNFINISHED:
+        read: set[int] = set()
         for page in range(1, MAX_PAGES + 1):
             path = _LIST.format(status=status, page=page)
             data = api.get(path)
@@ -166,10 +168,16 @@ def _unfinished_runs(api: _Api, runs: dict[int, _Run]) -> None:
             if data["total_count"] > MAX_LISTED:
                 raise _Unavailable(f"more than {MAX_LISTED} runs are {status}")
             batch = [_run(item, path) for item in data["workflow_runs"]]
+            read.update(run.id for run in batch)
+            if len(read) > data["total_count"]:
+                raise _Unavailable(f"GET {path}: more {status} runs listed than its total_count")
             for run in batch:
                 runs.setdefault(run.id, run)
             if len(batch) < PER_PAGE:
                 break
+        else:
+            if data["total_count"] > len(read):
+                raise _Unavailable(f"GET {path}: a full last page, fewer {status} runs than its total_count")
 
 
 def _admit_job(api: _Api, run_id: int, pr: int) -> _Job | None:

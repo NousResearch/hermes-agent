@@ -436,6 +436,34 @@ def test_page_bound_is_three(tmp_path, capsys):
     assert list_path("in_progress", 4) not in fetch.paths
 
 
+def paged(status: str, pages: list[list[dict]], total_count: int) -> dict:
+    """List answers for ``status``: page n holds ``pages[n - 1]`` and claims ``total_count``."""
+    return {("GET", list_path(status, number)): (200, {"total_count": total_count, "workflow_runs": runs})
+            for number, runs in enumerate(pages, 1)}
+
+
+@pytest.mark.parametrize(("pages", "total_count", "read"), [
+    pytest.param([[run(RUN_ID), *fillers(4)]], 2, 1, id="short-page-of-5-claims-2"),
+    pytest.param([[run(RUN_ID), *fillers(99)], fillers(100, 20_000), fillers(100, 30_000), [run(OTHER)]], 120, 2,
+                 id="full-pages-claim-120"),
+])
+def test_more_runs_read_than_total_count(tmp_path, capsys, pages, total_count, read):
+    fetch = world(extra=paged("in_progress", pages, total_count))
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert fetch.paths == [list_path("in_progress", page) for page in range(1, read + 1)]
+
+
+def test_last_page_full_with_fewer_runs_than_total_count(tmp_path, capsys):
+    # A run moved between page requests shows up twice, so 299 runs fill the three pages of 300.
+    second = fillers(100, 20_000)
+    pages = [[run(RUN_ID), *fillers(99)], second, [second[-1], *fillers(99, 30_000)]]
+    fetch = world(extra=paged("in_progress", pages, 300))
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert fetch.paths == [list_path("in_progress", page) for page in (1, 2, 3)]
+
+
 def test_candidate_on_a_later_page(tmp_path):
     listed = [*fillers(150), run(RUN_ID), run(OTHER)]
     fetch = world({"in_progress": listed}, jobs={OTHER: [admit()]}, rereads={OTHER: run(OTHER)})

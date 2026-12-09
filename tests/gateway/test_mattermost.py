@@ -1177,3 +1177,47 @@ def test_configured_mattermost_bot_is_authorized(monkeypatch):
     assert runner._is_user_authorized(source) is False
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "mentions")
     assert runner._is_user_authorized(source) is True
+
+
+class TestMentionedThreadsEviction:
+    def _adapter(self, extra=None):
+        adapter = _make_adapter()
+        adapter._bot_user_id = "bot_user_id"
+        adapter._bot_username = "hermes-bot"
+        adapter._reply_mode = "thread"
+        if extra:
+            adapter.config.extra.update(extra)
+        return adapter
+
+    def test_remention_in_registered_thread_at_cap_keeps_other_threads(self):
+        adapter = self._adapter()
+        adapter._MENTIONED_THREADS_MAX = 4
+        for i in range(4):
+            adapter._mentioned_threads.add(f"t{i}")
+        before = set(adapter._mentioned_threads)
+        out = adapter._apply_channel_gating(
+            "chan", "@hermes-bot again", post_id="p", root_id="t3")
+        assert out is not None
+        assert adapter._mentioned_threads == before
+
+    def test_new_thread_at_cap_evicts_oldest_half(self):
+        adapter = self._adapter()
+        adapter._MENTIONED_THREADS_MAX = 4
+        for i in range(4):
+            adapter._mentioned_threads.add(f"t{i}")
+        adapter._apply_channel_gating(
+            "chan", "@hermes-bot hi", post_id="p", root_id="new")
+        assert "new" in adapter._mentioned_threads
+        assert len(adapter._mentioned_threads) <= 4
+
+
+class TestStrictMentionPrecedence:
+    def test_env_wins_over_config_extra(self, monkeypatch):
+        adapter = TestMentionedThreadsEviction()._adapter({"strict_mention": False})
+        monkeypatch.setenv("MATTERMOST_STRICT_MENTION", "true")
+        assert adapter._mm_strict_mention() is True
+
+    def test_config_extra_used_without_env(self, monkeypatch):
+        monkeypatch.delenv("MATTERMOST_STRICT_MENTION", raising=False)
+        adapter = TestMentionedThreadsEviction()._adapter({"strict_mention": True})
+        assert adapter._mm_strict_mention() is True

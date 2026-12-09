@@ -603,11 +603,12 @@ class MattermostAdapter(BasePlatformAdapter):
                 _reg_thread_id = root_id or (
                     post_id if self._reply_mode == "thread" and post_id else None)
                 if _reg_thread_id:
-                    self._mentioned_threads.add(_reg_thread_id)
-                    if len(self._mentioned_threads) > self._MENTIONED_THREADS_MAX:
-                        to_remove = list(self._mentioned_threads)[: self._MENTIONED_THREADS_MAX // 2]
-                        for t in to_remove:
-                            self._mentioned_threads.discard(t)
+                    if _reg_thread_id not in self._mentioned_threads:
+                        self._mentioned_threads.add(_reg_thread_id)
+                        if len(self._mentioned_threads) > self._MENTIONED_THREADS_MAX:
+                            to_remove = list(self._mentioned_threads)[: self._MENTIONED_THREADS_MAX // 2]
+                            for t in to_remove:
+                                self._mentioned_threads.discard(t)
         return message_text
 
     async def _download_attachments(self, file_ids: list[str]) -> tuple[list[str], list[str]]:
@@ -713,17 +714,9 @@ class MattermostAdapter(BasePlatformAdapter):
         message. Disables all auto-triggers (mentioned-thread memory,
         session-presence). Defaults to False.
         """
-        configured = self.config.extra.get("strict_mention") if self.config.extra else None
-        if configured is not None:
-            if isinstance(configured, str):
-                return configured.lower() in {"true", "1", "yes", "on"}
-            return bool(configured)
-        return os.getenv("MATTERMOST_STRICT_MENTION", "false").lower() in {
-            "true",
-            "1",
-            "yes",
-            "on",
-        }
+        return str(_extra_or_secret(
+            self.config.extra, "strict_mention", "MATTERMOST_STRICT_MENTION", "false", blank_is_unset=False)
+        ).lower() in {"true", "1", "yes", "on"}
 
     def _has_active_session_for_thread(
         self,

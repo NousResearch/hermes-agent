@@ -540,9 +540,39 @@ describe('OverviewPane', () => {
       api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
       fireEvent.click(within(routines).getByRole('button', { name: 'Reconnect' }))
 
-      await waitFor(() => expect(reconnect).toHaveBeenCalledOnce())
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
       expect(await within(routines).findByText('Morning brief')).toBeTruthy()
       expect(within(routines).queryByText('Remote machine sign-in required')).toBeNull()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('scopes pending reconnect state to its owner so switching cards does not leak the first machine alert', async () => {
+    setSessions([row('a', 'A', 'default'), { ...row('b', 'B', 'ops'), connection_id: 'other-host' }])
+    setSelectedStoredSessionId('a')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await refreshCronJobs('all')
+    api.getCronJobs.mockClear()
+
+    let release!: () => void
+    const offReconnect = registerGatewayReconnect(() => new Promise<void>(resolve => { release = resolve }))
+
+    try {
+      const view = renderPane()
+      const card = () => view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      fireEvent.click(within(card()).getByRole('button', { name: 'Reconnect' }))
+      await waitFor(() => expect(release).toBeTruthy())
+
+      setSelectedStoredSessionId('b')
+      view.rerender(paneTree())
+      expect(within(card()).queryByRole('alert')).toBeNull()
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+
+      release()
+      await waitFor(() => expect(api.getCronJobs).not.toHaveBeenCalled())
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
     } finally {
       offReconnect()
     }

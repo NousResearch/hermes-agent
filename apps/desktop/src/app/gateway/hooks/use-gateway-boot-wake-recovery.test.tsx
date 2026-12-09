@@ -961,4 +961,123 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(configCalls).toBe(1)
     expect(sessionCalls).toBe(1)
   })
+
+  it('joins an in-flight reconnect instead of resolving while revalidation is still pending', async () => {
+    const desktop = fakeDesktop()
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+
+    const held = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValueOnce(held.promise)
+
+    act(() => FakeWebSocket.instances[0].drop())
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350)
+    })
+    expect(desktop.revalidateConnection).toHaveBeenCalledTimes(1)
+
+    let completed = false
+    let joined!: Promise<void>
+    await act(async () => {
+      joined = reconnectGateway().then(() => {
+        completed = true
+      })
+      await vi.advanceTimersByTimeAsync(0)
+    })
+    expect(completed).toBe(false)
+    expect($gatewayState.get()).not.toBe('open')
+
+    await act(async () => {
+      held.resolve({ ok: true, rebuilt: false })
+      await vi.advanceTimersByTimeAsync(0)
+      await joined
+    })
+    expect(completed).toBe(true)
+    expect($gatewayState.get()).toBe('open')
+  })
+
+  it('recovers a token-rotated remote descriptor on cron auth recovery and stops before cron refresh when sign-in is required', async () => {
+    const { recoverCronAuth, refreshCronJobs } = await import('@/app/cron/cron-actions')
+    const { isCronAuthError } = await import('@/store/cron')
+
+    let cached = { ...primaryConn }
+    let rotated = false
+    let resets = 0
+    const desktop = {
+      ...fakeDesktop(),
+      api: async (req: { path: string }) => {
+        if (req.path === '/api/status') {
+          return { ok: true }
+        }
+
+        if (rotated && cached.token === primaryConn.token) {
+          throw Object.assign(new Error('401: {"detail":"Unauthorized"}'), { statusCode: 401 })
+        }
+
+        return [{ id: 'daily' }]
+      },
+      getConnection: vi.fn(async () => cached)
+    }
+    desktop.revalidateConnection.mockImplementation(async (opts?: { force?: boolean }) => {
+      if (opts?.force) {
+        resets += 1
+        cached = {
+          ...cached,
+          token: 'replacement',
+          wsUrl: 'wss://vps.example.com/api/ws?token=replacement'
+        }
+
+        return { ok: true, rebuilt: true }
+      }
+
+      // Non-forced revalidation probes public /api/status, which stays 200 after token rotation.
+      await desktop.api({ path: '/api/status' })
+
+      return { ok: true, rebuilt: false }
+    })
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+    render(<Harness />)
+    await flushAsync()
+
+    rotated = true
+    const before = await refreshCronJobs('default')
+    expect(isCronAuthError(before.refreshError)).toBe(true)
+
+    // Plain reconnect without force keeps the stale token when /api/status stays 200;
+    // recoverCronAuth() requests forced revalidation so the rotated descriptor is reset.
+    let ready = false
+    await act(async () => {
+      const recovery = recoverCronAuth()
+      await vi.advanceTimersByTimeAsync(0)
+      ready = await recovery
+    })
+    expect(ready).toBe(true)
+    expect(resets).toBe(1)
+    expect(desktop.revalidateConnection).toHaveBeenLastCalledWith({
+      connectionId: primaryConn.connectionId,
+      force: true,
+      primary: true
+    })
+
+    const after = await refreshCronJobs('default')
+    expect(after.refreshError).toBeNull()
+    expect(after.jobs).toEqual([{ id: 'daily' }])
+
+    // When an OAuth remote requires interactive sign-in, recoverCronAuth surfaces sign-in and returns false.
+    cached = { ...cached, authMode: 'oauth' }
+    desktop.getGatewayWsUrl.mockRejectedValueOnce(
+      Object.assign(new Error('Sign in again'), { needsOauthLogin: true })
+    )
+    let oauthReady = true
+    await act(async () => {
+      const recovery = recoverCronAuth()
+      await vi.advanceTimersByTimeAsync(0)
+      oauthReady = await recovery
+    })
+    expect(oauthReady).toBe(false)
+    expect($desktopBoot.get().error).toContain('session has expired')
+  })
 })

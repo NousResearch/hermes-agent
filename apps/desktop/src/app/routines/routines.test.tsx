@@ -338,11 +338,31 @@ describe('the Routines page', () => {
       api.getCronJobs.mockResolvedValueOnce([brief])
       fireEvent.click(screen.getByRole('button', { name: en.prompts.reconnect }))
 
-      await waitFor(() => expect(reconnect).toHaveBeenCalledOnce())
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
       expect(await screen.findByText('Daily brief')).toBeTruthy()
     } finally {
       offReconnect()
     }
+  })
+
+  it('replaces an older page-local 503 error with a newer background 401 Reconnect action', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockRejectedValueOnce(new Error('503: unavailable'))
+    renderPage()
+
+    expect(await screen.findByRole('button', { name: en.common.retry })).toBeTruthy()
+
+    const { refreshCronJobs } = await import('../cron/cron-actions')
+    const { $sessionListProfileScope, sidebarProfileForScope } = await import('@/store/profile')
+
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await act(async () => {
+      await refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+    })
+
+    expect(screen.getByText(en.boot.failure.remoteTitle)).toBeTruthy()
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.common.retry })).toBeNull()
   })
 
   it('surfaces a non-auth cron load failure with Retry instead of the empty state', async () => {

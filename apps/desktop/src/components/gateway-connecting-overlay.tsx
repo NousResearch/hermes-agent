@@ -2,16 +2,21 @@ import type { ConnectionState } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { useIsCloudPrimary } from '@/app/gateway/hooks/cloud-primary'
 import { Button } from '@/components/ui/button'
 import { DecodeText } from '@/components/ui/decode-text'
 import { prefersReducedMotion } from '@/hooks/use-media-query'
 import { useI18n } from '@/i18n'
+import { wakingMessage } from '@/lib/cloud-waking'
 import { cn } from '@/lib/utils'
 import { $desktopBoot, type DesktopBootState } from '@/store/boot'
 import { $gatewaySwitching } from '@/store/gateway-switch'
+import { $notifications } from '@/store/notifications'
 import { $decideExit, $introStartExit, $introView } from '@/store/onboarding-intro'
 import { $onboardingDecided } from '@/store/onboarding-presence'
 import { $gatewayState } from '@/store/session'
+import { $decideExit as $guideDecideExit } from '@/store/setup-guide'
+import { $setupGuideOnboarding } from '@/store/shell-policy'
 import { isMainWindow } from '@/store/windows'
 
 // Decode mechanics live in the shared <DecodeText> primitive
@@ -82,6 +87,7 @@ function SlowSetupStart({ onExit }: { onExit: () => void }) {
 function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayViewProps) {
   const leaving = phase !== 'live'
   const overlayHidden = phase === 'overlay-out' || phase === 'gone'
+  const waking = wakingMessage(useStore($notifications))
 
   return (
     <div
@@ -97,17 +103,24 @@ function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayVie
       {onExit ? (
         <SlowSetupStart onExit={onExit} />
       ) : (
-        <DecodeText
-          active={decoding}
-          className={cn(
-            'pl-[0.4em] text-(--theme-primary) transition duration-300 ease-out',
-            leaving ? 'translate-y-2 opacity-0 saturate-0' : 'translate-y-0 opacity-100 saturate-100'
+        <div className="grid justify-items-center gap-3">
+          <DecodeText
+            active={decoding}
+            className={cn(
+              'pl-[0.4em] text-(--theme-primary) transition duration-300 ease-out',
+              leaving ? 'translate-y-2 opacity-0 saturate-0' : 'translate-y-0 opacity-100 saturate-100'
+            )}
+            cursor
+            loop
+            prefix={4}
+            text={TEXT}
+          />
+          {waking && (
+            <div className="text-xs text-muted-foreground" role="status">
+              {waking}
+            </div>
           )}
-          cursor
-          loop
-          prefix={4}
-          text={TEXT}
-        />
+        </div>
       )}
     </div>
   )
@@ -121,19 +134,21 @@ function ConnectingOverlayView({ decoding, onExit, phase }: ConnectingOverlayVie
  * brings that screen back after boot.
  */
 function useOnboardingHold(previewing: boolean) {
+  const setupGuide = useStore($setupGuideOnboarding)
   const onboardingDecided = useStore($onboardingDecided)
   const introView = useStore($introView)
   const introStartExit = useStore($introStartExit)
   const decideExit = useStore($decideExit)
+  const guideDecideExit = useStore($guideDecideExit)
 
   const watching = !previewing && isMainWindow()
-  const introStarting = watching && introView === 'starting'
+  const introStarting = watching && !setupGuide && introView === 'starting'
   const deciding = watching && !onboardingDecided
 
   return {
     holds: introStarting || deciding,
     introStarting,
-    onExit: introStarting ? introStartExit : deciding ? decideExit : null
+    onExit: introStarting ? introStartExit : deciding ? (setupGuide ? guideDecideExit : decideExit) : null
   }
 }
 
@@ -153,11 +168,15 @@ export function GatewayConnectingOverlay() {
   // — soft gateway switches keep the shell and reskeleton the sidebar instead.
   const coldBootDoneRef = useRef(false)
 
-  if (!boot.running && boot.progress >= 100 && !boot.error) {
+  const bootDone = !boot.running && boot.progress >= 100 && !boot.error
+
+  if (bootDone) {
     coldBootDoneRef.current = true
   }
 
-  const connecting = isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
+  // A Cloud primary is available asleep or waking: the app start renders the shell at once.
+  const cloudPrimary = useIsCloudPrimary()
+  const connecting = !cloudPrimary && isInitialConnect(boot, gatewaySwitching, gatewayState, coldBootDoneRef.current)
 
   // Latches once we've actually shown the overlay, so the brief frame where
   // gatewayState flips to "open" (connecting -> false) before the exit phase
@@ -187,14 +206,20 @@ export function GatewayConnectingOverlay() {
       return () => window.clearTimeout(id)
     }
 
-    if (gatewayState === 'open' && shownRef.current && !onboardingHolds) {
+    // A booted window whose primary waits on the user (a Cloud machine's refused Nous login, parked
+    // on its Sign in again prompt) leaves too: boot is done, and the prompt must not sit behind this.
+    // A Cloud primary is available while its first dial is still out (asleep or cold-starting): the
+    // screen shown before the saved rows named it leaves without waiting on that dial.
+    const ready = gatewayState === 'open' || bootDone || cloudPrimary
+
+    if (ready && shownRef.current && !onboardingHolds) {
       // Under reduced motion, skip the multi-phase exit choreography
       // (text-out → hold → overlay fade) and jump straight to gone so the
       // overlay unmounts the instant the gateway opens. E2E screenshots
       // rely on this to avoid catching the overlay mid-fade.
       setPhase(reduce ? 'gone' : 'text-out')
     }
-  }, [phase, previewing, gatewayState, onboardingHolds, reduce])
+  }, [phase, previewing, gatewayState, bootDone, cloudPrimary, onboardingHolds, reduce])
 
   // Advance the exit choreography: text-out -> overlay-out -> gone.
   useEffect(() => {

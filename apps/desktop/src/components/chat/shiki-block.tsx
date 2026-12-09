@@ -23,17 +23,13 @@ import { bundledLanguages, getSingletonHighlighter } from 'shiki'
 import type { BundledLanguage, BundledTheme, Highlighter } from 'shiki'
 import { createOnigurumaEngine } from 'shiki/engine/oniguruma'
 
-import { SHIKI_HIGHLIGHT_SCOPE, SHIKI_THEME } from '@/components/chat/shiki-config'
+import { highlightScope, SHIKI_NO_COLOR_REPLACEMENTS, SHIKI_THEME } from '@/components/chat/shiki-config'
 import { highlightCache, highlightCacheKey } from '@/components/chat/shiki-highlight-cache'
 
 import { PlainShiki } from './shiki-plain'
 
 /** Same debounce react-shiki's `delay` used to throttle highlight work with. */
 const HIGHLIGHT_DELAY_MS = 120
-
-// Stable identity for "no color replacements" so the memo/effect deps below
-// never churn on renders that don't pass the prop.
-const NO_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {}
 
 export interface CachedShikiBlockProps {
   language: string
@@ -46,17 +42,6 @@ export interface CachedShikiBlockProps {
 
 function isLoadableLanguage(language: string): boolean {
   return language === 'text' || language in bundledLanguages
-}
-
-/**
- * Cache scope for one theme configuration. Part of the cache key: a block
- * highlighted under a different theme is a different render.
- */
-function highlightScope(
-  theme: { dark: string; light: string },
-  colorReplacements: Record<string, Record<string, string>>
-): string {
-  return `${SHIKI_HIGHLIGHT_SCOPE}:${theme.dark}:${theme.light}:${JSON.stringify(colorReplacements)}`
 }
 
 let highlighterPromise: Promise<Highlighter> | null = null
@@ -117,7 +102,7 @@ function plainTextHtml(code: string): string {
 
 export default function CachedShikiBlock({ language, code, theme, colorReplacements }: CachedShikiBlockProps) {
   const themeConfig = theme ?? SHIKI_THEME
-  const replacements = colorReplacements ?? NO_COLOR_REPLACEMENTS
+  const replacements = colorReplacements ?? SHIKI_NO_COLOR_REPLACEMENTS
 
   const cacheKey = useMemo(
     () => highlightCacheKey(highlightScope(themeConfig, replacements), language, code),

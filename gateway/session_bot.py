@@ -17,8 +17,8 @@ from gateway.config import Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session_persistence import authority_persistence, owner_rule
 from persistence.core.errors import AuthorityRefusal
-from tools.bot_failure_reasons import HELD_NOT_SENT, UNKNOWN
-from tools.bot_live_delivery import _TERMINAL, _delivery_id, _read
+from bots.failure_reasons import HELD_NOT_SENT, OWNER_STATE_REFUSALS, UNKNOWN
+from bots.live_delivery import _TERMINAL, _delivery_id, _read
 logger = logging.getLogger(__name__)
 from gateway.session_bot_mailbox import (mailbox_lock, read_receipt, write_receipt,
     scan_receipts, remember_receipt, track_receipt_task, withdraw_pin, refuse_pin, requeue_pin)
@@ -28,15 +28,6 @@ _CANONICAL_RECEIPT_STATUSES = frozenset({
     'canonical', 'queued', 'claimed', 'ambiguous', 'settled', 'failed', 'cancelled',
 })
 _BOT_DM_MAX_CHARS = 16200
-# Admission refusals about the owner's state, not the delivery: with nothing committed the pin is
-# withdrawn and a same-id resend admits once it clears (a full FIFO, a drain for restart/update or
-# retirement, a fenced epoch or generation, storage, a live CLI holding the session, or a target
-# that moved before the write: the resend resolves it again). Every other refusal (permission_denied,
-# invalid_params, admission_conflict, profile_mismatch, ...) is final for that delivery: ``refuse_pin``.
-_OWNER_STATE_REFUSALS = frozenset({
-    'queue_full', 'runtime_draining', 'runtime_retired', 'stale_epoch', 'stale_generation',
-    'storage_unavailable', 'runtime_coordination_required', 'session_busy', 'not_found',
-})
 _PRODUCER_MAX_CHARS = 1024 * 1024
 
 
@@ -71,7 +62,7 @@ def _record_shape_error(path, record):
     if 'admission_id' in record or record.get('status') == 'canonical' or 'principal_id' in record:
         return _canonical_record_error(path, record)
     if 'owner' in record:
-        from tools.bot_live_delivery import _ticket_shape_error
+        from bots.live_delivery import _ticket_shape_error
         return _ticket_shape_error(path, record)
     return 'unknown receipt schema'
 
@@ -169,7 +160,7 @@ def _legacy_order(path, record):
 
 def _home(authority, actor, profile):
     from gateway.session_authorities import served_profile_name
-    from tools.bot_mode_probe import _handle, _hermes_root, _roster
+    from bots.roster_probe import _handle, _hermes_root, _roster
     home = authority_persistence(authority).scope.profile_dir
     name = served_profile_name(home)
     handle = _handle(name, [n for n, _d in _roster(_hermes_root(home))]) if name == 'default' else name
@@ -294,7 +285,7 @@ def _kept_local_history(own_profile, row, rule, subject=None):
         return False
     user_id = row.get('user_id')
     owner = rule.host_subject
-    if (user_id and not legacy_account_label(row) and not same_owner(user_id, owner, rule)
+    if (user_id and not legacy_account_label(row, rule) and not same_owner(user_id, owner, rule)
             and not (subject and same_owner(user_id, subject, rule))
             and parse_authenticated_subject(user_id) is None):
         # A label neither adopter owns: Desktop keeps it (#140183); elsewhere no open adopts it.
@@ -482,7 +473,7 @@ def _result(authority, record):
     """The delivery's receipt. Once the one transient-failure retry was admitted, the sender's
     outcome is the retry's: ``status``/``reply`` follow it (``retry_admission_id``).
 
-    A ``failed`` receipt carries ``error`` + a typed ``reason`` (``tools.bot_failure_reasons``):
+    A ``failed`` receipt carries ``error`` + a typed ``reason`` (``bots.failure_reasons``):
     the relay's Desktop forwards ``res.reason`` to the sender, which cannot re-derive it from a
     reply that lacks the provider text."""
     retry_id = _retry_admission(authority, record)
@@ -504,7 +495,7 @@ def _result(authority, record):
             if exc.reason != 'not_found':
                 raise
             # Its admission aged out after the chat was deleted: the receipt's own answer stands.
-            from tools.bot_failure_reasons import UNKNOWN
+            from bots.failure_reasons import UNKNOWN
             error, reason = record.get('error') or 'Bot Chat delivery failed', record.get('reason') or UNKNOWN
     return {k: v for k, v in dict(status=status, delivery_id=record['delivery_id'],
         profile_home=record['profile_home'], session_id=record['session_id'],
@@ -517,7 +508,7 @@ def _failure(authority, admission_id):
     and the turn loop's typed verdict, classified like every other Bot lane. A refusal that never
     ran (no result) has no provider text: ``unknown``."""
     from gateway.session_results import admission_result
-    from tools.bot_failure_reasons import classify_agent_error, turn_failure_text
+    from bots.failure_reasons import classify_agent_error, turn_failure_text
     saved = (admission_result(authority_persistence(authority), admission_id) or {}).get('result') or {}
     from gateway.session_bot_outcome import OWNER_STOPPED_ERROR, owner_stopped
     if owner_stopped(saved):
@@ -539,7 +530,7 @@ def peer_wait_admission(authority, record):
     An original that failed while its one retry is still eligible is ``interim``: pending, never
     the answer, while the owner's receipt task admits the retry (or records why it would not;
     the receipt file is re-read for that, the caller's in-memory record is stale)."""
-    from tools.bot_live_delivery import read_delivery_result
+    from bots.live_delivery import read_delivery_result
     retry_id = _retry_admission(authority, record)
     if retry_id:
         return (retry_id, False) if _admission_outcome(authority, retry_id)[0] in {'queued', 'claimed'} else (None, False)
@@ -558,7 +549,7 @@ def _retry_identity(key):
 
 
 def _retry_eligible(authority, record):
-    """Exactly the main-lane gate (``tools.bot_failure_reasons.result_retry_action``): the original
+    """Exactly the main-lane gate (``bots.failure_reasons.result_retry_action``): the original
     admission SETTLED ``failed`` with a committed result whose error classifies transient (429/5xx/
     context overflow). queued/started/unknown admissions never qualify — unknown execution is never
     replayed — and the retry itself is never retried."""
@@ -572,7 +563,7 @@ def _retry_eligible(authority, record):
     saved = admission_result(store, record['admission_id'])
     if saved is None:
         return False
-    from tools.bot_failure_reasons import RETRY_NONE, result_retry_action
+    from bots.failure_reasons import RETRY_NONE, result_retry_action
     return result_retry_action(saved['result']) != RETRY_NONE
 
 
@@ -684,7 +675,7 @@ def relay_operation(connection, operation, params):
     fields = {'roster': {'agents'}, 'outbox': set(), 'reply': {'id', 'reply', 'error', 'reason'}}
     if set(params) - fields[operation]:
         raise AuthorityRefusal('invalid_params')
-    from tools.bot_relay import write_remote_roster, claim_pending_envelopes, write_reply
+    from bots.relay import write_remote_roster, claim_pending_envelopes, write_reply
     if operation == 'roster':
         return {'count': write_remote_roster(home, params.get('agents'))}
     if operation == 'outbox':
@@ -714,10 +705,15 @@ async def _migrate(authority, actor, home, root):
             continue
         if authority_persistence(authority).lineage.tip(owner['session_id']) != entry.session_id:
             continue
-        from hermes_cli.active_sessions import active_session_liveness_guard
-        with active_session_liveness_guard(owner['session_id'], registry_home=home) as active:
-            if active:
-                raise AuthorityRefusal('runtime_coordination_required')
+        from gateway.session_local_migration import registry_unprovable, writer_held
+        from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_holders_guard, is_authority_lease
+        try:
+            with active_session_holders_guard(owner['session_id'], registry_home=home) as holders:
+                blocking = next((holder for holder in holders if not is_authority_lease(holder)), None)
+                if blocking is not None:
+                    raise writer_held(blocking)
+        except ActiveSessionRegistryError as exc:
+            raise registry_unprovable() from exc
         if record['status'] == 'claimed':
             record.update(status='ambiguous', reason='unknown_execution')
             await write_receipt(home, record, expect='claimed')
@@ -942,11 +938,19 @@ async def _held_by_another_writer(home, key, exc):
     Chat, a live CLI). Nothing was admitted under this id when it still has no receipt: ``_admit``
     pins one before it admits and withdraws it only when nothing committed. That holds only while
     this request has the lock, so ``admitted=False`` is a hint, not the verdict: the sender asks
-    ``settle`` before it reports a no-send. Any other refusal keeps its unknown outcome."""
+    ``settle`` before it reports a no-send. Any other refusal keeps its unknown outcome.
+
+    A registry that cannot prove the holder is refused as such (``field='session_registry'``), not as
+    a held chat: there is no session to close. A named holder rides along so the sender can say which."""
     if exc.reason != HELD_NOT_SENT or (await read_receipt(home, key))[1] is not None:
         return None
-    held = AuthorityRefusal(exc.reason, field='session_writer',
-                            detail='another session writer holds the Bot Chat; nothing was admitted yet')
+    if getattr(exc, 'field', None) == 'session_registry':
+        held = AuthorityRefusal(exc.reason, field='session_registry',
+                                detail='the active-session registry is unreadable; nothing was admitted yet')
+    else:
+        from gateway.session_local_migration import WriterHeldRefusal
+        held = WriterHeldRefusal(getattr(exc, 'holder', None) or {},
+                                 detail='another session writer holds the Bot Chat; nothing was admitted yet')
     held.admitted = False
     return held
 
@@ -981,7 +985,7 @@ async def _admit(authority, actor, home, root, key, message, ref, live, entry, a
     except AuthorityRefusal as exc:
         if _admission_at(authority, ref.session_id, 'bot:' + key) is not None:
             raise  # committed after all: the pin stays the explicit unknown record
-        if exc.reason in _OWNER_STATE_REFUSALS:
+        if exc.reason in OWNER_STATE_REFUSALS:
             if legacy is None:
                 # Refused before any INSERT, not for the delivery itself: the same-id resend admits.
                 await withdraw_pin(home, key)

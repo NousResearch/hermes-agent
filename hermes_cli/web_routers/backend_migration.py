@@ -120,15 +120,20 @@ class Target:
         with _config_profile_scope(self.requested):
             return fn()
 
-    def command(self, flags: str) -> str:
-        """The engine's own spelling for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT`` pinned for
-        a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
+    def _hermes(self) -> str:
+        """The engine's own spelling of ``hermes`` for this home (``hermes -p NAME``, with ``HERMES_HOME=ROOT``
+        pinned for a profile outside the standard root; PowerShell quoting on Windows, as the engine prints it)."""
         from hermes_cli.gateway_migrate_backends_plan import hermes_command
-        return f"{hermes_command(str(self.home), powershell=os.name == 'nt')} gateway migrate --backends {flags}"
+        return hermes_command(str(self.home), powershell=os.name == 'nt')
+
+    def command(self, flags: str) -> str:
+        """``hermes … gateway migrate --backends FLAGS``, spelled for this home."""
+        return f"{self._hermes()} gateway migrate --backends {flags}"
 
     def commands(self) -> dict:
         """The commands the card shows (it never spells them itself: only the engine knows the root pin)."""
-        return {"status": self.command("--status"), "restore": self.command("--restore")}
+        return {"status": self.command("--status"), "restore": self.command("--restore"),
+                "webapp": f"{self._hermes()} webapp"}
 
 
 def _resolve(profile: Optional[str]) -> Target:
@@ -163,11 +168,26 @@ async def _off_loop(target: Target, fn: Callable[[], Any]) -> Any:
 
 
 def _secret_values(home: Path) -> list[str]:
-    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first)."""
+    """Values of ``HERMES_DASHBOARD_*`` in this process and this home's ``.env`` (longest first).
+
+    Collects BOTH the home's own ``.env`` values and the managed-overlaid values in a single pass
+    over ``home / ".env"`` so an overridden home password still gets scrubbed from migration logs.
+    """
     values = {v for k, v in os.environ.items() if k.startswith(_SECRET_PREFIX)}
-    from dotenv import dotenv_values
+    from hermes_cli import managed_scope
+    from hermes_cli.dotenv_parser import load_dotenv_dict
+    from hermes_cli.env_loader import profile_dotenv_lookup, resolve_profile_dotenv
     try:
-        values |= {v for k, v in dotenv_values(home / ".env").items() if k.startswith(_SECRET_PREFIX) and v}
+        home_vals = resolve_profile_dotenv(home, include_managed=False)
+        values |= {v for k, v in home_vals.items() if k.startswith(_SECRET_PREFIX) and v}
+        managed_dir = managed_scope.get_managed_dir()
+        if managed_dir is not None:
+            managed_vals = load_dotenv_dict(
+                managed_dir / ".env",
+                lookup_env={**profile_dotenv_lookup(home), **home_vals},
+                override=True,
+            )
+            values |= {v for k, v in managed_vals.items() if k.startswith(_SECRET_PREFIX) and v}
     except (OSError, UnicodeDecodeError, ValueError) as exc:
         _log.debug("backend migration: .env not readable for scrubbing: %s", type(exc).__name__)
     return sorted((v for v in values if v and len(v) >= 4), key=len, reverse=True)
@@ -331,8 +351,13 @@ def _refuse(host, status_code: int, code: str, message: str, **extra: Any) -> JS
 
 def _unfinished(host, target: Target) -> Optional[JSONResponse]:
     """409 while a run is live or an earlier one died mid-way (its rollback belongs in a terminal:
-    the CLI runs it in the foreground, and it may restart the process answering this request)."""
+    the CLI runs it in the foreground, and it may restart the process answering this request). First of
+    all, 409 for a profile a plugin runs elsewhere: no move or undo is started for it, and no command
+    that would roll one back is named."""
     from hermes_cli.gateway_migrate_backends_apply import _in_progress, read_manifest, unreadable_manifest
+    from hermes_cli.profiles_run_elsewhere import run_elsewhere_refusal
+    if (elsewhere := run_elsewhere_refusal(host.home)) is not None:
+        return _refuse(host, 409, "blocked", "Nothing was started.", blockers=[f"{elsewhere} Nothing changed."])
     if (problem := unreadable_manifest(host.home)) is not None:
         return _refuse(host, 409, "manifest_unreadable", f"{problem}. Nothing changed; see "
                        f"{target.command('--status')} on this machine.", command=target.command("--status"))

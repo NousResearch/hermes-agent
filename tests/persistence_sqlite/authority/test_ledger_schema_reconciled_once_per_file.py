@@ -17,7 +17,7 @@ import pytest
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
 from persistence.sqlite import _holder
 from persistence_assembly import open_persistence, profile_scope
-from tools import async_delegation as ad
+from agent.subagents import background as ad
 
 
 @pytest.fixture(autouse=True)

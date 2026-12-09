@@ -208,7 +208,7 @@ class TestThreadContextPropagation:
 
 
     def test_run_async_worker_preserves_override(self, two_profiles):
-        """model_tools._run_async's worker-thread branch must keep the override.
+        """run_async's worker-thread branch must keep the override.
 
         This is the generic sync->async bridge for every async tool; if it
         leaks, every async tool that resolves get_hermes_home() leaks.
@@ -216,14 +216,14 @@ class TestThreadContextPropagation:
         import asyncio
 
         _prof_a, prof_b = two_profiles
-        import model_tools
+        from tools.context import run_async
 
         async def reads_home():
             return str(get_hermes_home())
 
         async def driver():
-            # Inside a running loop, _run_async spawns a worker thread + loop.
-            return model_tools._run_async(reads_home())
+            # Inside a running loop, run_async spawns a worker thread + loop.
+            return run_async(reads_home())
 
         seen = _under_override(prof_b, lambda: asyncio.run(driver()))
         assert seen == str(prof_b)

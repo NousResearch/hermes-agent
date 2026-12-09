@@ -355,7 +355,7 @@ def _simulate_windows_codepage_write(monkeypatch):
     def fake_write_text(self, data, encoding=None, *args, **kwargs):
         effective = encoding or "cp1252"
         data.encode(effective)  # mirrors the encode open() performs on write
-        return real_write_text(self, data, encoding=effective, *args, **kwargs)
+        return real_write_text(self, data, *args, encoding=effective, **kwargs)
 
     monkeypatch.setattr(pathlib.Path, "write_text", fake_write_text)
 

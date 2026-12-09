@@ -1,4 +1,4 @@
-"""The ``publish/publish`` step: write-once copy of validated archives to the preview registry.
+"""The ``publish/publish`` step: write-once copy of validated archives to Docker Hub.
 
 Order, per variant (slim, then desktop), each ending in one outcome written to
 ``$GITHUB_OUTPUT`` before the next variant starts:
@@ -15,7 +15,7 @@ Order, per variant (slim, then desktop), each ending in one outcome written to
    ``conflict``. A read error is ``error``. An absent tag this run did not build is ``missing``.
 4. An absent built variant is copied by skopeo with ``--preserve-digests``; the digest skopeo
    wrote and the digest the registry then serves must both equal the validated one
-   (``published``), else ``error``. The password reaches skopeo only on stdin; skopeo's auth
+   (``published``), else ``error``. The token reaches skopeo only on stdin; skopeo's auth
    file is removed and skopeo logged out whatever happens.
 """
 from __future__ import annotations
@@ -36,7 +36,7 @@ DESTINATION = f"docker://{registry.IMAGE}"
 VARIANTS = ("slim", "desktop")
 MAX_CONFIG_BYTES = 1024 * 1024
 DISK_MARGIN_BYTES = 1024**3
-_SECRETS = ("ACR_USERNAME", "ACR_PASSWORD", "GH_TOKEN")
+_SECRETS = ("DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN", "GH_TOKEN")
 
 # (argv, stdin bytes, child environment) -> (exit code, output)
 Commands = Callable[[list[str], bytes | None, Mapping[str, str]], tuple[int, str]]
@@ -158,9 +158,9 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
     try:
         auth_dir.mkdir(mode=0o700, exist_ok=True)
         scratch.mkdir(mode=0o700, exist_ok=True)
-        login = ["skopeo", "login", "--authfile", str(auth), "--username", ctx.env["ACR_USERNAME"], "--password-stdin",
-                 registry.REGISTRY]
-        if ctx.run(login, ctx.env["ACR_PASSWORD"].encode("utf-8"), ctx.child_env())[0] != 0:
+        login = ["skopeo", "login", "--authfile", str(auth), "--username", ctx.env["DOCKERHUB_USERNAME"],
+                 "--password-stdin", registry.REGISTRY]
+        if ctx.run(login, ctx.env["DOCKERHUB_TOKEN"].encode("utf-8"), ctx.child_env())[0] != 0:
             return Outcome("error", "", "registry login failed")
         argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile", str(digest_file),
                 f"oci-archive:{entry['path']}", f"{DESTINATION}:{tag}"]
@@ -211,8 +211,9 @@ def main(env: Mapping[str, str], *, run: Commands = run_command, transport: regi
     except Refused as refused:
         actions.annotate("error", "Preview publish refused", str(refused))
         return 1
-    if not env.get("ACR_USERNAME") or not env.get("ACR_PASSWORD"):
-        actions.annotate("error", "Registry credentials missing", "the preview-publish environment has no ACR token")
+    if not env.get("DOCKERHUB_USERNAME") or not env.get("DOCKERHUB_TOKEN"):
+        actions.annotate("error", "Registry credentials missing",
+                         "the container-publish environment has no Docker Hub credentials")
         for variant in VARIANTS:
             _write(env, variant, Outcome("error", "", "registry credentials missing"))
         return 0

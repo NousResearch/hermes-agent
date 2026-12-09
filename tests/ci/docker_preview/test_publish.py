@@ -22,7 +22,7 @@ TOKEN_URL = "https://auth.docker.io/token?service=registry.docker.io&scope=repos
 DESTINATION = "docker://docker.io/nousresearch/hermes-agent"
 SLIM = "v0.23.3-pr1234-1a2b3c4"
 TAGS = {"slim": SLIM, "desktop": f"{SLIM}-desktop"}
-PASSWORD = "acr-secret-password"
+PASSWORD = "dockerhub-secret-token"
 PULL = "/repos/NousResearch/hermes-agent/pulls/1234"
 OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
 
@@ -151,7 +151,7 @@ def world(tmp_path):
         path.write_bytes(b"archive " + variant.encode())
         validated[variant] = {"path": str(path), "manifestDigest": LOCAL[variant], "size": 100}
     (temp / "validated.json").write_text(json.dumps(validated))
-    env = {"ACR_USERNAME": "acr-user", "ACR_PASSWORD": PASSWORD, "GH_TOKEN": "gh-token", "PR": "1234",
+    env = {"DOCKERHUB_USERNAME": "dockerhub-user", "DOCKERHUB_TOKEN": PASSWORD, "GH_TOKEN": "gh-token", "PR": "1234",
            "HEAD_SHA": HEAD, "BASE": "0.23.3", "VERSION": "0.23.3+12.g1a2b3c4", "VARIANTS": '["slim","desktop"]',
            "RUNNER_TEMP": str(temp), "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "NousResearch/hermes-agent",
            "GITHUB_OUTPUT": str(tmp_path / "out"), "PATH": "/usr/bin:/bin"}
@@ -213,12 +213,13 @@ def test_a_validated_json_that_is_not_the_validate_step_s_refuses(world, change)
     assert nothing_happened(world)
 
 
-@pytest.mark.parametrize("missing", ["ACR_USERNAME", "ACR_PASSWORD"])
+@pytest.mark.parametrize("missing", ["DOCKERHUB_USERNAME", "DOCKERHUB_TOKEN"])
 def test_missing_credentials_make_every_variant_an_error(world, missing, capsys):
     assert run(world, **{missing: ""}) == 0
     assert outcomes(world) == {"slim": "error", "desktop": "error"}
     assert world["skopeo"].calls == []
-    assert "::error title=Registry credentials missing::" in capsys.readouterr().out
+    assert ("::error title=Registry credentials missing::the container-publish environment has no Docker Hub"
+            " credentials") in capsys.readouterr().out
 
 
 def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
@@ -232,7 +233,7 @@ def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
     argvs = [call[0] for call in world["skopeo"].calls]
     assert argvs[:4] == [
         ["skopeo", "--version"],
-        ["skopeo", "login", "--authfile", auth, "--username", "acr-user", "--password-stdin", HOST],
+        ["skopeo", "login", "--authfile", auth, "--username", "dockerhub-user", "--password-stdin", HOST],
         ["skopeo", "copy", "--authfile", auth, "--preserve-digests", "--digestfile", str(temp / "digest-slim"),
          f"oci-archive:{temp / 'in' / 'preview-image-slim' / 'slim.oci.tar'}", f"{DESTINATION}:{SLIM}"],
         ["skopeo", "logout", "--authfile", auth, HOST],
@@ -243,7 +244,7 @@ def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
     assert copy_env["TMPDIR"] == str(temp / "skopeo-tmp")
     for argv, _, env in world["skopeo"].calls:
         assert PASSWORD not in " ".join(argv)
-        assert PASSWORD not in json.dumps(env) and "ACR_PASSWORD" not in env and "GH_TOKEN" not in env
+        assert PASSWORD not in json.dumps(env) and "DOCKERHUB_TOKEN" not in env and "GH_TOKEN" not in env
     assert PASSWORD not in capsys.readouterr().out
     assert not (temp / "auth" / "auth.json").exists()
     assert world["pulls"].calls == [("GET", PULL)] * 2

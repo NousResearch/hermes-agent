@@ -107,6 +107,7 @@ def file_to_inbox(store: Any, session_id: str, text: str) -> None:
 
 def _has_inbox_client(store: Any) -> bool:
     from cron.inbox import INBOX_DEFAULT_SOURCES, INBOX_MARKER
+    from gateway.session_policy import SURFACE_GROUPS
     from persistence.conversation.sessions import SessionCountQuery
 
     # Sessions filed to the Inbox by some job, not counting the awareness session's own filing (which
@@ -115,7 +116,11 @@ def _has_inbox_client(store: Any) -> bool:
         row = store.sessions.get(session_id)
         if row is not None and row.source != SOURCE:
             return True
-    return store.sessions.count_sessions(SessionCountQuery(sources=tuple(INBOX_DEFAULT_SOURCES))) > 0
+    # A chat of an Inbox surface: the canonical gateway stores Desktop's chats as ``source='local'``
+    # with ``created_source='desktop'``, so the surface's labels match the creating surface too.
+    surfaces = tuple(sorted({name for label in INBOX_DEFAULT_SOURCES for name in SURFACE_GROUPS.get(label, {label})}))
+    query = SessionCountQuery(sources=(*surfaces, "local"), local_created_sources=surfaces)
+    return store.sessions.count_sessions(query) > 0
 
 
 def _home_platform() -> Optional[str]:

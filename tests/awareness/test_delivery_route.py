@@ -24,10 +24,19 @@ def _session(store, session_id: str, source: str, title: str = "") -> None:
         store.sessions.set_title(session_id, title)
 
 
+def _desktop_chat(store, session_id: str, title: str = "") -> None:
+    """A chat as the canonical gateway stores Desktop's: ``source='local'``, created by ``desktop``."""
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    _session(store, session_id, "local", title)
+    store.sessions.create(NewSession(session_id=SessionId(session_id), source="desktop"))
+
+
 def _profile(monkeypatch, branch: str) -> None:
     """``bot_chat``: a Bot Mode bot that Desktop also talks to and that has a home channel (Bot Chat
-    wins over both); ``inbox``: a Desktop profile with a home channel; ``home``: a home channel
-    only; ``none``: neither."""
+    wins over both); ``inbox``: a profile chatted with from Desktop that also has a home channel;
+    ``home``: a home channel and a CLI chat; ``none``: neither."""
     monkeypatch.delenv("TELEGRAM_HOME_CHANNEL", raising=False)
     if branch in ("bot_chat", "inbox", "home"):
         monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "123:abc")
@@ -35,9 +44,11 @@ def _profile(monkeypatch, branch: str) -> None:
     store = open_store()
     try:
         if branch in ("bot_chat", "inbox"):
-            _session(store, "desktop-chat", "gui")
+            _desktop_chat(store, "desktop-chat")
+        if branch == "home":
+            _session(store, "cli-chat", "cli")
         if branch == "bot_chat":
-            _session(store, "bot-chat-1", "gui", "Bot Chat")
+            _desktop_chat(store, "bot-chat-1", "Bot Chat")
     finally:
         store.close()
 

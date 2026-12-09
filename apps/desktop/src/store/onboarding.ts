@@ -194,6 +194,7 @@ const INITIAL: DesktopOnboardingState = {
 export const $desktopOnboarding = atom<DesktopOnboardingState>(INITIAL)
 
 let flowGeneration = 0
+let modelPickQueue: { generation: number; tail: Promise<boolean> } | undefined
 let flowScope: OnboardingScope | undefined
 let providersRefreshPromise: null | Promise<void> = null
 
@@ -1539,91 +1540,107 @@ export async function saveOnboardingLocalEndpoint(
 // model only provider B has; chat errors "provider doesn't have the
 // selected model"). Also keep the flow's providerSlug/label in sync so the
 // confirm card shows the provider that actually serves the picked model.
-export async function setOnboardingModel(model: string, providerSlug: string, label?: string) {
+export function setOnboardingModel(model: string, providerSlug: string, label?: string): Promise<boolean> {
   const generation = flowGeneration
   const { flow } = $desktopOnboarding.get()
+  const previous = modelPickQueue?.generation === generation ? modelPickQueue.tail : undefined
 
-  if (flow.status !== 'confirming_model') {
-    return
+  if (flow.status !== 'confirming_model' || (flow.saving && !previous)) {
+    return Promise.resolve(false)
   }
 
-  // The picker may not know the provider's display name yet (catalog still
-  // loading); keep the current label rather than blanking the card.
-  const displayLabel = label || flow.label
-
-  // Optimistic update so the dropdown feels instant; revert on failure.
-  const previous = { currentModel: flow.currentModel, label: flow.label, providerSlug: flow.providerSlug }
-  setFlow({ ...flow, currentModel: model, providerSlug, label: displayLabel, saving: true })
-
-  try {
-    await setMainModelAssignment(
-      {
-        provider: providerSlug,
-        model
-      },
-      flowScope ?? $desktopOnboarding.get().targetScope
-    )
-
-    if (generation !== flowGeneration) {
-      return
+  const scope = flowScope ?? $desktopOnboarding.get().targetScope
+  const save = async (): Promise<boolean> => {
+    if (generation !== flowGeneration || $desktopOnboarding.get().flow.status !== 'confirming_model') {
+      return false
     }
 
-    const current = $desktopOnboarding.get().flow
+    try {
+      const result = await setMainModelAssignment({ provider: providerSlug, model }, scope)
+      const current = $desktopOnboarding.get().flow
 
-    if (current.status === 'confirming_model') {
-      setFlow({ ...current, currentModel: model, providerSlug, label: displayLabel, saving: false })
-    }
-  } catch (error) {
-    if (generation !== flowGeneration) {
-      return
-    }
+      if (generation !== flowGeneration || current.status !== 'confirming_model') {
+        return false
+      }
 
-    notifyError(error, 'Could not change model')
-    const current = $desktopOnboarding.get().flow
+      setFlow({
+        ...current,
+        currentModel: result.model || model,
+        label: label || current.label,
+        providerSlug: result.provider || providerSlug,
+        savedModel: true
+      })
 
-    if (current.status === 'confirming_model') {
-      setFlow({ ...current, ...previous, saving: false })
+      return true
+    } catch (error) {
+      if (generation === flowGeneration && $desktopOnboarding.get().flow.status === 'confirming_model') {
+        notifyError(error, 'Could not change model')
+      }
+
+      return false
     }
   }
+
+  const tail = (previous ? previous.then(save) : save()).finally(() => {
+    if (modelPickQueue?.tail === tail) {
+      modelPickQueue = undefined
+      const current = $desktopOnboarding.get().flow
+
+      if (generation === flowGeneration && current.status === 'confirming_model') {
+        setFlow({ ...current, saving: false })
+      }
+    }
+  })
+  modelPickQueue = { generation, tail }
+
+  if (!flow.saving) {
+    setFlow({ ...flow, saving: true })
+  }
+
+  return tail
 }
 
-// User clicked "Start chatting" on the confirm card. First-run: the model
-// was already persisted by completeWithModelConfirm (or by setOnboardingModel
-// if they changed it), so this only marks onboarding done. Manual connect
-// (Settings / "Add provider"): completeWithModelConfirm deliberately skipped
-// the persist so the previous default survives a dismiss, so this is where
-// the picked model finally gets written — the user just confirmed it.
-export async function confirmOnboardingModel(ctx: OnboardingContext) {
+// First-run setup and successful picker changes already saved their route.
+// Manual setup still needs to save the suggested default when Begin is pressed.
+export async function confirmOnboardingModel(ctx: OnboardingContext): Promise<boolean> {
   const { flow, manual } = $desktopOnboarding.get()
 
-  if (flow.status !== 'confirming_model') {
-    return
+  if (flow.status !== 'confirming_model' || flow.saving) {
+    return false
   }
 
-  // A saved model is already on disk (and a pick from the picker was saved by setOnboardingModel).
   if (manual && !flow.savedModel) {
-    // Best-effort: the overlay is already on its way out (cinematic exit
-    // choreography in the caller isn't gated on this), so a failure here is
-    // reported and swallowed rather than left blocking — same as the rest of
-    // this file's non-blocking gateway calls. The alternative (silently
-    // keeping the previous default) is still safer than the bug this fixes.
+    const generation = flowGeneration
+    setFlow({ ...flow, saving: true })
+
     try {
-      const res = await setMainModelAssignment(
+      const result = await setMainModelAssignment(
         { provider: flow.providerSlug, model: flow.currentModel },
-        // The profile the flow was opened for: unscoped, multiplex writes it to the window's default.
+        // Use the profile the flow was opened for.
         ctx.scope ?? $desktopOnboarding.get().targetScope,
         { skipConfirmPrompt: true }
       )
 
-      notifyGatewayTools(res.gateway_tools)
+      if (generation !== flowGeneration) {
+        return false
+      }
+
+      notifyGatewayTools(result.gateway_tools)
     } catch (error) {
-      notifyError(error, 'Could not save the selected model.')
+      const current = $desktopOnboarding.get().flow
+
+      if (generation === flowGeneration && current.status === 'confirming_model') {
+        setFlow({ ...current, saving: false })
+        notifyError(error, 'Could not save the selected model.')
+      }
+
+      return false
     }
   }
 
-  // No success toast here: the confirm-model screen already showed "<provider>
-  // connected." notifyReady is reserved for completion paths that SKIP this
-  // screen (no-default fallthrough, local endpoint) so feedback isn't lost.
+  // The confirm screen already showed the connection status.
   completeDesktopOnboarding(true)
   ctx.onCompleted?.()
+
+  return true
 }

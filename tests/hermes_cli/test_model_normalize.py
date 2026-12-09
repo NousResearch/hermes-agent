@@ -6,7 +6,9 @@ must NOT be mangled to hyphens (minimax-m2-7).
 import pytest
 
 from hermes_cli.model_normalize import (
+    normalize_aggregator_claude_model,
     normalize_model_for_provider,
+    normalize_runtime_model_for_provider,
     _normalize_for_deepseek,
 )
 
@@ -201,3 +203,56 @@ class TestColonProviderPrefixIsStrippedLikeSlash:
     ])
     def test_non_matching_colon_untouched(self, model, provider):
         assert normalize_model_for_provider(model, provider) == model
+
+@pytest.mark.parametrize("provider", ["nous", "openrouter", "ai-gateway", "kilocode"])
+@pytest.mark.parametrize(("model", "expected"), [
+    ("claude-opus-5-5", "anthropic/claude-opus-5.5"),
+    ("anthropic/claude-opus-5-5", "anthropic/claude-opus-5.5"),
+    ("claude-sonnet-5-5", "anthropic/claude-sonnet-5.5"),
+    ("claude-haiku-5-5", "anthropic/claude-haiku-5.5"),
+    ("claude-fable-5-2", "anthropic/claude-fable-5.2"),
+    ("claude-opus-4-6", "anthropic/claude-opus-4.6"),
+    ("claude-3-5-sonnet", "anthropic/claude-3.5-sonnet"),
+    ("claude-opus-4-5:nitro", "anthropic/claude-opus-4.5:nitro"),
+    ("claude-sonnet-4-5[1m]", "anthropic/claude-sonnet-4.5[1m]"),
+    ("claude-opus-4-20250514", "anthropic/claude-opus-4-20250514"),
+    ("claude-opus-4-5-20251101", "anthropic/claude-opus-4-5-20251101"),
+    ("claude-opus-5", "anthropic/claude-opus-5"),
+    ("claude-sonnet-4.6", "anthropic/claude-sonnet-4.6"),
+    ("qwen3-5-plus", "qwen/qwen3-5-plus"),
+    ("gpt-5.4", "openai/gpt-5.4"),
+    ("other/claude-opus-5-5", "other/claude-opus-5-5"),
+])
+def test_aggregator_claude_wire_ids(provider, model, expected):
+    assert normalize_model_for_provider(model, provider) == expected
+
+
+def test_aggregator_keeps_exact_catalog_id(monkeypatch):
+    from hermes_cli import models
+
+    native = "anthropic/claude-opus-5-5"
+    monkeypatch.setattr(models, "static_catalog", lambda provider: [native, "anthropic/claude-opus-5.5"])
+    assert normalize_model_for_provider("claude-opus-5-5", "nous") == native
+    assert normalize_model_for_provider(native, "nous") == native
+
+
+@pytest.mark.parametrize("provider", ["nous-portal", "nousresearch"])
+def test_nous_aliases_normalize_aggregator_routes(provider):
+    assert normalize_aggregator_claude_model("anthropic/claude-opus-5-5", provider) == "anthropic/claude-opus-5.5"
+    assert normalize_runtime_model_for_provider("anthropic/claude-opus-5-5", provider) == "anthropic/claude-opus-5.5"
+    assert normalize_runtime_model_for_provider("gpt-5.5", provider) == "gpt-5.5"
+
+
+@pytest.mark.parametrize("provider", ["nous", "nous-portal", "nousresearch"])
+def test_agent_keeps_nous_claude_wire_id_at_startup(provider):
+    from run_agent import AIAgent
+
+    agent = AIAgent(
+        model="anthropic/claude-opus-5-5", provider=provider,
+        base_url="https://inference-api.nousresearch.com/v1", api_key="fixture",
+        quiet_mode=True, skip_context_files=True, skip_memory=True, platform="cli",
+    )
+    try:
+        assert agent.model == "anthropic/claude-opus-5.5"
+    finally:
+        agent.close()

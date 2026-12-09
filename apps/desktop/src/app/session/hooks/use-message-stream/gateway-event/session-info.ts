@@ -6,6 +6,7 @@ import { modelOptionsQueryKey } from '@/lib/model-options'
 import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
+import { getPendingModelPicks } from '@/store/composer-queued-pick'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
@@ -37,6 +38,7 @@ import { reportInstallMethodWarning } from '@/store/updates'
 
 import type { ClientSessionState } from '../../../../types'
 import {
+  matchesCommittedModelPick,
   modelPickKey,
   noteAuthoritativeModel,
   noteHeldConfirmedPolicy,
@@ -55,6 +57,7 @@ import {
   stripPatchKeys
 } from '../utils'
 
+import { observeClassicModelPick } from './deferred-pick'
 import { payTurnEndReport, runningEdge } from './turn-end-report'
 import type { GatewayEventContext } from './types'
 
@@ -265,6 +268,10 @@ function resolveSessionInfoModelPatch(
         revision: payloadRevision
       }))
 
+  if (sessionId && payload && payloadRevision === undefined) {
+    observeClassicModelPick(pickKey, payload)
+  }
+
   if (staleRevision) {
     stripPatchKeys(statePatch, STALE_REVISION_PATCH_KEYS)
   } else if (holdModel) {
@@ -354,6 +361,8 @@ function applyCommittedModelUpdate(
     revision
   })
 
+  settleCommittedPick(pickKey, record, nextProvider, revision)
+
   const routeChanged = sessionInfoRouteChanged(nextModel, nextProvider, knownState)
 
   deps.updateSessionState(sessionId, state => {
@@ -401,6 +410,26 @@ function recordRedundantModelCommit(
     provider: typeof record.provider === 'string' ? record.provider : (knownState?.provider ?? ''),
     revision
   })
+  settleCommittedPick(pickKey, record, typeof record.provider === 'string' ? record.provider : undefined, revision)
+}
+
+function settleCommittedPick(
+  pickKey: string,
+  record: Record<string, unknown>,
+  provider: string | undefined,
+  revision: number
+): void {
+  const picks = getPendingModelPicks(pickKey).filter(pick => revision > (pick.baseRevision ?? -1))
+  const model = record.model as string
+  const applied = provider && picks.find(pick => matchesCommittedModelPick(pick.target, model, provider, record))
+
+  if (applied && provider) {
+    applied.finish({ model, provider })
+  } else {
+    for (const pick of picks) {
+      pick.noteCompetingCommit(revision)
+    }
+  }
 }
 
 /** Committed canonical `session.updated` frames (refused/confirm stay in deferred-pick). */

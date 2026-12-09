@@ -524,6 +524,10 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
         # supersedes it. Without it the first turn's followed route replaces the pick.
         config.setdefault('model', {})['selection_profile'] = list(profile_target(config))
     _apply_launch_overrides(params, config)
+    if model:
+        from hermes_cli.model_normalize import normalize_aggregator_claude_model
+
+        model = normalize_aggregator_claude_model(model, str((config.get('model') or {}).get('provider') or '').lower())
     # The posture is opt-in (``session.create`` only) and needs a folder the client named: the daemon's own
     # directory (the fallback above) is no workspace, and ``tool`` is a third-party integration. An explicit
     # pick wins anyway; skipping it here also spares the probe.

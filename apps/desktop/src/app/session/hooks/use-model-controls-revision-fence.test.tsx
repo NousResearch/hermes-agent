@@ -2,6 +2,7 @@ import { act, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { confirm } from '@/store/confirm'
 import { setModelPreset } from '@/store/model-presets'
 import {
@@ -36,7 +37,7 @@ describe('model pick revision fencing and receipt reconciliation', () => {
     const h = mountLiveEnvironment(5)
     const invalidate = vi.spyOn(h.queryClient, 'invalidateQueries')
 
-    let pick!: Promise<boolean | void>
+    let pick!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       pick = h.selectWithPreset(B)
@@ -115,7 +116,7 @@ describe('model pick revision fencing and receipt reconciliation', () => {
     setModelPreset(B.provider, B.model, { effort: 'low' })
     const h = mountLiveEnvironment(5)
 
-    let pick!: Promise<boolean | void>
+    let pick!: Promise<boolean | void | DeferredModelPick>
 
     act(() => {
       pick = h.selectWithPreset(B)
@@ -163,7 +164,7 @@ describe('model pick revision fencing and receipt reconciliation', () => {
     const h = mountLiveEnvironment(5)
     vi.mocked(confirm).mockResolvedValueOnce(false)
 
-    let pick!: Promise<boolean>
+    let pick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pick = h.result.current.controls.selectModel(B)
@@ -265,7 +266,7 @@ describe('model pick revision fencing and receipt reconciliation', () => {
   it('accepts an external A -> X -> A switch while B is pending instead of treating the final A as an echo', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)
@@ -322,7 +323,7 @@ describe('model pick revision fencing and receipt reconciliation', () => {
     const D = { model: 'model-d', provider: 'provider-d' }
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)
@@ -340,8 +341,8 @@ describe('model pick revision fencing and receipt reconciliation', () => {
       type: 'session.info'
     })
 
-    let pickC!: Promise<boolean>
-    let pickD!: Promise<boolean>
+    let pickC!: Promise<boolean | DeferredModelPick>
+    let pickD!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickC = h.result.current.controls.selectModel(C)
@@ -398,7 +399,7 @@ describe('model pick revision fencing and receipt reconciliation', () => {
   it('applies X@7 reasoning updates once X@6 has already replaced pending B instead of holding them as stale', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)

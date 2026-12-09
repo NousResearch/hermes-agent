@@ -7,6 +7,187 @@ import { $connection, composerScopeForOwner, releaseComposerModelSelection } fro
 
 const QUEUED_PICK_KEY = 'hermes.desktop.composer.queued-pick'
 
+interface ModelRoute {
+  model: string
+  provider: string
+}
+
+export interface DeferredModelPick {
+  accepted: boolean
+  committed?: Promise<ModelRoute | null>
+}
+
+export type ConsumeModelConfirmation = (route: ModelRoute) => DeferredModelPick['committed']
+
+interface PendingModelPick {
+  target: ModelRoute
+  baseRevision: number | undefined
+  sawClassicTurnEnd: boolean
+  settled: boolean
+  committed: Promise<ModelRoute | null>
+  acknowledgeDeferred: (revision: number | undefined) => boolean
+  acknowledgeApplied: () => void
+  noteCompetingCommit: (revision: number) => void
+  fail: () => void
+  finish: (route: ModelRoute | null) => void
+}
+
+interface SessionModelPicks {
+  sessionId: string
+  attempt?: PendingModelPick
+  queued?: PendingModelPick
+}
+
+const pendingModelPicks = new Map<string, SessionModelPicks>()
+
+export function getPendingModelPicks(key: string): PendingModelPick[] {
+  const picks = pendingModelPicks.get(key)
+
+  return [picks?.attempt, picks?.queued].filter(
+    (pick): pick is PendingModelPick => pick !== undefined && !pick.settled
+  )
+}
+
+export const getPendingModelPick = (key: string): PendingModelPick | undefined => getPendingModelPicks(key)[0]
+
+/** Track the attempt before sending the RPC. A queued pick stays live until its replacement is accepted. */
+export function trackPendingModelPick(
+  key: string,
+  sessionId: string,
+  target: ModelRoute,
+  baseRevision: number | undefined,
+  lifetime: AbortSignal
+): PendingModelPick {
+  const picks = pendingModelPicks.get(key) ?? { sessionId }
+  picks.attempt?.fail()
+  const { promise, resolve } = Promise.withResolvers<ModelRoute | null>()
+  let competingRevision: number | undefined
+
+  const finish = (route: ModelRoute | null) => {
+    if (!pick.settled) {
+      pick.settled = true
+      resolve(route)
+    }
+
+    if (picks.queued === pick) {
+      picks.queued = undefined
+    }
+
+    if (picks.attempt !== pick) {
+      lifetime.removeEventListener('abort', fail)
+    }
+
+    if (!picks.attempt && !picks.queued && pendingModelPicks.get(key) === picks) {
+      pendingModelPicks.delete(key)
+    }
+  }
+
+  const fail = () => {
+    if (picks.attempt === pick) {
+      picks.attempt = undefined
+    }
+
+    finish(null)
+  }
+
+  const accept = () => {
+    if (picks.attempt !== pick) {
+      return false
+    }
+
+    picks.queued?.finish(null)
+    picks.attempt = undefined
+
+    return true
+  }
+
+  const pick: PendingModelPick = {
+    target,
+    baseRevision,
+    sawClassicTurnEnd: false,
+    settled: false,
+    committed: promise,
+    acknowledgeDeferred: revision => {
+      if (!accept()) {
+        return false
+      }
+
+      pick.baseRevision = revision ?? baseRevision
+
+      if (pick.settled || (competingRevision !== undefined && competingRevision > (pick.baseRevision ?? -1))) {
+        finish(null)
+      } else {
+        picks.queued = pick
+      }
+
+      return true
+    },
+    acknowledgeApplied: () => {
+      if (accept()) {
+        finish(null)
+      }
+    },
+    noteCompetingCommit: revision => {
+      // A commit can arrive before the queued reply. Its revision must be
+      // newer than the receipt before it can retire the deferred pick.
+      if (picks.queued === pick) {
+        finish(null)
+      } else {
+        competingRevision = Math.max(competingRevision ?? -1, revision)
+      }
+    },
+    fail,
+    finish
+  }
+  picks.attempt = pick
+  pendingModelPicks.set(key, picks)
+  lifetime.addEventListener('abort', fail)
+
+  return pick
+}
+
+const pendingConfirmCommits = new Map<string, { target: ModelRoute; committed: Promise<ModelRoute | null> }>()
+
+export function notePendingConfirmCommit(key: string, target: ModelRoute, committed: Promise<ModelRoute | null>): void {
+  pendingConfirmCommits.set(key, { target, committed })
+}
+
+export function consumePendingConfirmCommit(key: string, target: ModelRoute): Promise<ModelRoute | null> | undefined {
+  const pending = pendingConfirmCommits.get(key)
+
+  if (pending?.target.model === target.model && pending.target.provider === target.provider) {
+    pendingConfirmCommits.delete(key)
+
+    return pending.committed
+  }
+}
+
+export function clearPendingConfirmCommit(key: string): void {
+  pendingConfirmCommits.delete(key)
+}
+
+export function clearPendingModelPick(key: string): void {
+  const picks = pendingModelPicks.get(key)
+  picks?.attempt?.fail()
+  picks?.queued?.fail()
+  clearPendingConfirmCommit(key)
+}
+
+export function clearPendingModelPicks(sessionId?: string): void {
+  for (const [key, picks] of pendingModelPicks) {
+    if (sessionId === undefined || picks.sessionId === sessionId) {
+      clearPendingModelPick(key)
+    }
+  }
+
+  // A confirmation awaiting the user's answer can outlive its original RPC.
+  for (const key of pendingConfirmCommits.keys()) {
+    if (sessionId === undefined || key.endsWith(`\n${sessionId}`)) {
+      clearPendingConfirmCommit(key)
+    }
+  }
+}
+
 interface QueuedLaunchPick {
   model: string
   provider: string

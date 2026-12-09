@@ -3,7 +3,8 @@ import { useStore } from '@nanostores/react'
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { catalogProviderMatches } from '@/lib/model-options'
+import { sortCustomSlugProviders } from '@/lib/model-options'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { withCustomModels } from '@/store/custom-models'
 import type { ModelFamily } from '@/store/model-visibility'
 
@@ -194,6 +195,18 @@ type ModelSelectController = Pick<
   'allowSpeed' | 'applyPreset' | 'beginSelect' | 'presetFor' | 'select'
 >
 
+function rememberRecentSelection(provider: string, model: string, deferred?: DeferredModelPick): void {
+  if (deferred?.committed) {
+    void deferred.committed.then(route => {
+      if (route) {
+        recordRecentModel(route.provider, route.model)
+      }
+    })
+  } else {
+    recordRecentModel(provider, model)
+  }
+}
+
 /** One row's commit: variant-fast expansion, remembered presets, telemetry. */
 export function useSelectModelFamily({
   controller,
@@ -205,7 +218,7 @@ export function useSelectModelFamily({
   defaultEffort: string
   recordRecent: boolean
   trackSelection: (phase: SelectionPhase, inputMethod?: PickerInputMethod) => void
-}): (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean> {
+}): (family: ModelFamily, provider: ModelOptionProvider) => Promise<boolean | DeferredModelPick> {
   return useCallback(
     async (family, provider) => {
       const caps = provider.capabilities?.[family.id]
@@ -220,7 +233,10 @@ export function useSelectModelFamily({
 
       trackSelection('attempt')
 
-      if ((await controller.select(targetId, provider.slug, pickToken)) === false) {
+      const result = await controller.select(targetId, provider.slug, pickToken)
+      const deferred = typeof result === 'object' ? result : undefined
+
+      if (result === false || deferred?.accepted === false) {
         trackSelection('failed')
 
         return false
@@ -247,12 +263,12 @@ export function useSelectModelFamily({
       )
 
       if (recordRecent) {
-        recordRecentModel(provider.slug, targetId)
+        rememberRecentSelection(provider.slug, targetId, deferred)
       }
 
       trackSelection('accepted')
 
-      return true
+      return deferred ?? true
     },
     [controller, defaultEffort, recordRecent, trackSelection]
   )
@@ -303,13 +319,7 @@ export function useCustomSlugProviders({
   return useMemo(
     () =>
       customSlug
-        ? providers
-            .filter(provider => (provider.models ?? []).length > 0)
-            .sort(
-              (a, b) =>
-                Number(catalogProviderMatches(b, currentProvider)) -
-                Number(catalogProviderMatches(a, currentProvider))
-            )
+        ? sortCustomSlugProviders(providers.filter(provider => (provider.models ?? []).length > 0), currentProvider, customSlug)
         : [],
     [customSlug, providers, currentProvider]
   )

@@ -197,6 +197,12 @@ class TestFallbackEvictionHonorsChannelOverrides:
                                    user_name="tester", chat_type="thread")
         assert self._evicted_after_turn(monkeypatch, source, "chan/model") is False
 
+    def test_nous_claude_alias_keeps_the_cached_agent(self, monkeypatch):
+        assert self._evicted_after_turn(
+            monkeypatch, _make_source(), "anthropic/claude-opus-5.5",
+            channel_model="anthropic/claude-opus-5-5", provider="nous",
+        ) is False
+
     def test_fallback_off_the_channel_model_still_evicts(self, monkeypatch):
         assert self._evicted_after_turn(monkeypatch, _make_source(), "fallback/model") is True
 

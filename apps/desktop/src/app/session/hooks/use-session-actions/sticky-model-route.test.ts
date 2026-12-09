@@ -3,6 +3,7 @@ import { QueryClient } from '@tanstack/react-query'
 import { cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { noteQueuedLaunchPick } from '@/store/composer-queued-pick'
 import { setPrimaryGatewayConnection } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
@@ -10,6 +11,7 @@ import {
   $currentProvider,
   $currentReasoningEffortWire,
   clearComposerSelectionOwner,
+  getComposerSelectionScope,
   markComposerSelectionManual,
   restoreComposerModelSelection,
   setComposerSelectionOwner,
@@ -153,6 +155,11 @@ describe('new chats launch on the picked route', () => {
     await expect(desktopSessionCreateParams('')).resolves.toMatchObject(picked)
   })
 
+  it('uses the canonical model from a successful classic gateway reply', async () => {
+    await expect(pick({ value: 'anthropic/claude-opus-5.5' }, 'claude-opus-5-5')).resolves.toBe(true)
+    await expect(desktopSessionCreateParams('')).resolves.toMatchObject({ model: 'anthropic/claude-opus-5.5', provider: 'p' })
+  })
+
   it('after a refused switch, which restores the pick and the runtime display separately', async () => {
     setCurrentProviderTransient('opencode-go')
     await expect(pick(Promise.reject(new Error('refused')))).resolves.toBe(false)
@@ -161,7 +168,7 @@ describe('new chats launch on the picked route', () => {
   })
 
   it.each([
-    { switched: false, launches: undefined },
+    { switched: false, launches: picked.model },
     { switched: true, launches: 'queued' }
   ])('after a switch that fails once its chat is left, not the failed pick (owner switched: $switched)', async ({ switched, launches }) => {
     const failed = deferred<never>()
@@ -172,14 +179,15 @@ describe('new chats launch on the picked route', () => {
       switchToOwnerB()
     }
 
+    expect(await launched()).toBe(launches)
     failed.reject(new Error('refused'))
     await expect(switching).resolves.toBe(false)
     expect(await launched()).toBe(launches)
 
     if (switched) {
-      // The failed pick was the first owner's: it is released there, not left to launch its new chats.
+      // The first owner's previous accepted choice survived the failed pick.
       backToA()
-      expect(await launched()).toBeUndefined()
+      expect(await launched()).toBe(picked.model)
     }
   })
 
@@ -191,27 +199,28 @@ describe('new chats launch on the picked route', () => {
   })
 })
 
-describe('a pick queued for the next turn', () => {
+describe('a pick queued for the next turn leaves new-chat intent alone', () => {
   it.each([
-    { when: 'is refused', then: () => refuse(), launches: undefined },
-    { when: 'is refused after switching chats', then: () => refuse('busy', 'elsewhere'), launches: undefined },
+    { when: 'is refused', then: () => refuse(), launches: picked.model },
+    { when: 'is refused after switching chats', then: () => refuse('busy', 'elsewhere'), launches: picked.model },
     { when: 'is overtaken by a newer pick', then: () => (setCurrentModel('newer'), refuse()), launches: 'newer' },
-    { when: 'is overtaken by its model on another provider', then: () => (setCurrentProvider('other'), refuse()), launches: 'queued' },
-    { when: "is replaced by another client's pick that is refused", then: () => verdict({ status: 'refused', target_model: 'other' }), launches: 'queued' },
-    { when: 'has a same-model tile pick refused', then: async () => (await pick({ deferred: true }, 'queued', 'tile'), refuse('tile')), launches: 'queued' },
+    { when: 'is overtaken by its model on another provider', then: () => (setCurrentProvider('other'), refuse()), launches: picked.model },
+    { when: "is replaced by another client's pick that is refused", then: () => verdict({ status: 'refused', target_model: 'other' }), launches: picked.model },
+    { when: 'has a same-model tile pick refused', then: async () => (await pick({ deferred: true }, 'queued', 'tile'), refuse('tile')), launches: picked.model },
     {
       when: 'is followed by a tile pick on its session that is refused',
       then: async () => ($activeSessionId.set('elsewhere'), await pick({ deferred: true }), refuse('busy', 'elsewhere')),
-      launches: 'queued'
+      launches: picked.model
     }
   ])('$when', async ({ then, launches }) => {
     await pick({ deferred: true })
+    expect(await launched()).toBe(picked.model)
     await then()
     expect(await launched()).toBe(launches)
   })
 
   it.each([
-    { by: 'its chat', switched: false, launches: undefined },
+    { by: 'its chat', switched: false, launches: picked.model },
     { by: 'its chat', switched: true, launches: 'queued' },
     // The same route queued from a tile whose chat is then opened in the main pane: the tile never saved it.
     { by: 'a tile', switched: false, launches: 'queued' }
@@ -240,14 +249,14 @@ describe('a pick queued for the next turn', () => {
 
     if (switched) {
       backToA()
-      expect(await launched()).toBeUndefined()
+      expect(await launched()).toBe(picked.model)
     }
   })
 
   it.each([
-    { from: 'its owner', source: { connectionId: 'conn-a', profile: 'work' }, launches: undefined },
+    { from: 'its owner', source: { connectionId: 'conn-a', profile: 'work' }, launches: picked.model },
     // Another owner's session that shares the id (an import) never queued this pick.
-    { from: 'another owner', source: { connectionId: 'conn-c', profile: 'work' }, launches: 'queued' }
+    { from: 'another owner', source: { connectionId: 'conn-c', profile: 'work' }, launches: picked.model }
   ])('that is refused on $from\'s connection while another owner is active', async ({ source, launches }) => {
     setComposerSelectionOwner('conn-a', 'work')
     setCurrentModel(picked.model)
@@ -282,7 +291,7 @@ describe('a pick queued for the next turn', () => {
     }
 
     verdict({ status: 'refused', target_model: refused })
-    expect(await launched()).toBeUndefined()
+    expect(await launched()).toBe(picked.model)
   })
 
   it('that settles after another owner answers on a session with the same id, and is refused', async () => {
@@ -296,10 +305,22 @@ describe('a pick queued for the next turn', () => {
     reply.resolve({ deferred: true })
     await switching
     refuse()
+    expect(await launched()).toBe(picked.model)
+  })
+
+  it('still releases a matching queued launch pick persisted by an older renderer', async () => {
+    setCurrentModel('queued')
+    setCurrentProvider('p')
+    noteQueuedLaunchPick('busy', { model: 'queued', provider: 'p' }, getComposerSelectionScope())
+
+    refuse('another-session')
+    expect(await launched()).toBe('queued')
+
+    refuse()
     expect(await launched()).toBeUndefined()
   })
 
-  it('that settles after an owner switch is recorded for its own owner, and released there when refused', async () => {
+  it('that settles after an owner switch leaves both owners’ accepted choices intact', async () => {
     const reply = deferred<unknown>()
     const switching = pick(reply.promise)
     switchToOwnerB()
@@ -310,6 +331,6 @@ describe('a pick queued for the next turn', () => {
     expect(await launched()).toBe('queued')
     backToA()
     refuse()
-    expect(await launched()).toBeUndefined()
+    expect(await launched()).toBe(picked.model)
   })
 })

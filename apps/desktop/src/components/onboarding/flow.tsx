@@ -370,7 +370,7 @@ function ConfirmingModelPanel({
           }
         }}
         onOpenChange={setPickerOpen}
-        onSelect={({ model, provider }) => {
+        onSelect={async ({ model, provider }) => {
           // The picker lists models from every configured provider, not just
           // the one the user just signed in with. Persist the assignment
           // against the provider that actually serves the picked model (and
@@ -380,8 +380,13 @@ function ConfirmingModelPanel({
             p => String(p.slug).toLowerCase() === String(provider).toLowerCase()
           )
 
-          void setOnboardingModel(model, provider, picked?.name)
-          setPickerOpen(false)
+          const applied = await setOnboardingModel(model, provider, picked?.name)
+
+          if (applied) {
+            setPickerOpen(false)
+          }
+
+          return applied
         }}
         open={pickerOpen}
         ownerConnectionId={ctx.scope ? (ctx.scope.connectionId ?? null) : undefined}

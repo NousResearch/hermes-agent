@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { modelOptionsQueryKey } from '@/lib/model-options'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { confirm } from '@/store/confirm'
 import { notifyError } from '@/store/notifications'
 import {
@@ -35,10 +36,60 @@ beforeEach(resetRevisionFenceState)
 afterEach(cleanupRevisionFenceState)
 
 describe('model pick rollback fencing across slice, globals, cache and saved choice', () => {
+  it('keeps a rejected live pick out of new-chat storage while the RPC is in flight', async () => {
+    const h = mountLiveEnvironment(5)
+    const before = getComposerModelSelection()
+    let pick!: Promise<boolean | DeferredModelPick>
+
+    act(() => {
+      pick = h.result.current.controls.selectModel(B)
+    })
+
+    expect(PRIMARY_SESSION_VIEW.$model.get()).toBe(B.model)
+    const whilePending = getComposerModelSelection()
+
+    await act(async () => {
+      h.pendingModelReplies[0].reply.reject(new Error('400: unknown model'))
+      await expect(pick).resolves.toBe(false)
+    })
+
+    expect(whilePending).toEqual(before)
+    expect(getComposerModelSelection()).toEqual(before)
+    expect($sessionStates.get()[h.sid]).toMatchObject(A)
+    h.queryClient.clear()
+  })
+
+  it('reconciles the live slice to the authoritative route after an overtaken refusal', async () => {
+    const h = mountLiveEnvironment(5)
+    let pick!: Promise<boolean | DeferredModelPick>
+    act(() => {
+      pick = h.result.current.controls.selectModel(B)
+    })
+    Object.assign(h.owner, X, { generation: 3, revision: 6 })
+    h.emitEvent({
+      payload: { ...X, execution_generation: 3, revision: 6, running: false },
+      session_id: h.sid,
+      type: 'session.info'
+    })
+    // The slice still has the old paint when the rejection arrives.
+    act(() => {
+      h.result.current.cache.updateSessionState(h.sid, state => ({ ...state, ...B }))
+    })
+
+    await act(async () => {
+      h.pendingModelReplies[0].reply.reject(new Error('400: unknown model'))
+      await expect(pick).resolves.toBe(false)
+    })
+
+    expect($sessionStates.get()[h.sid]).toMatchObject(X)
+    expect(h.queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey('default', h.sid))).toMatchObject(X)
+    h.queryClient.clear()
+  })
+
   it('does not roll back slice, runtime globals, or model.options cache over another surface switch when a pick fails', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pick!: Promise<boolean>
+    let pick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pick = h.result.current.controls.selectModel(B)
@@ -100,7 +151,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
       type: 'session.info'
     })
 
-    let tilePick!: Promise<boolean>
+    let tilePick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       tilePick = h.result.current.controls.selectModel({ ...B, sessionId: h.tileSid })
@@ -139,7 +190,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('does not roll back a pick whose RPC timed out after the owner already committed it', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pick!: Promise<boolean>
+    let pick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pick = h.result.current.controls.selectModel(B)
@@ -177,7 +228,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('rolls back a newer failed pick to an intervening external switch rather than the pre-switch model while an older pick is still in flight', async () => {
     const h = mountLiveEnvironment(5)
 
-    let olderPick!: Promise<boolean>
+    let olderPick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       olderPick = h.result.current.controls.selectModel(B)
@@ -201,7 +252,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
       type: 'session.info'
     })
 
-    let newerPick!: Promise<boolean>
+    let newerPick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       newerPick = h.result.current.controls.selectModel(C)
@@ -232,7 +283,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('still rolls back a failed pick when only a non-model revision update arrived mid-flight', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pick!: Promise<boolean>
+    let pick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pick = h.result.current.controls.selectModel(B)
@@ -279,7 +330,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     const h = mountLiveEnvironment(5)
     h.seedSession(h.otherSid, C, 1, 'low')
 
-    let pick!: Promise<boolean>
+    let pick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pick = h.result.current.controls.selectModel(B)
@@ -304,12 +355,12 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     h.queryClient.clear()
   })
 
-  it('releases the saved new-chat pick and restores session cache when a confirmed retry fails after navigation', async () => {
+  it('keeps a confirmed retry out of draft storage until its RPC succeeds, even across navigation', async () => {
     const h = mountLiveEnvironment(5)
     h.seedSession(h.otherSid, C, 1, 'low')
     vi.mocked(confirm).mockResolvedValueOnce(true)
 
-    let firstPick!: Promise<boolean>
+    let firstPick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       firstPick = h.result.current.controls.selectModel(B)
@@ -327,7 +378,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     })
 
     await waitFor(() => expect(h.pendingModelReplies).toHaveLength(2))
-    expect(getComposerModelSelection()).toMatchObject({ model: B.model, provider: B.provider, source: 'manual' })
+    expect(getComposerModelSelection()).toMatchObject({ ...A, source: 'default' })
     expect(h.queryClient.getQueryData<ModelOptionsResult>(modelOptionsQueryKey('default', h.sid))).toMatchObject(B)
 
     act(() => {
@@ -349,7 +400,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('rejects a late B@6 receipt as rollback baseline when a pick started from newer external switch X@7 fails', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)
@@ -373,7 +424,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
       type: 'session.info'
     })
 
-    let pickC!: Promise<boolean>
+    let pickC!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickC = h.result.current.controls.selectModel(C)
@@ -415,7 +466,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     const h = mountLiveEnvironment(5)
     vi.mocked(confirm).mockResolvedValueOnce(true)
 
-    let firstPick!: Promise<boolean>
+    let firstPick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       firstPick = h.result.current.controls.selectModel(B)
@@ -470,7 +521,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
     const h = mountLiveEnvironment(5)
     vi.mocked(confirm).mockResolvedValueOnce(true)
 
-    let firstPick!: Promise<boolean>
+    let firstPick!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       firstPick = h.result.current.controls.selectModel(B)
@@ -521,7 +572,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('preserves a newer authoritative policy change on A for rollback without painting it onto pending B', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)
@@ -568,7 +619,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('discards held policy from A when the rollback baseline rebases onto newer external switch X', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)
@@ -611,7 +662,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
       type: 'session.info'
     })
 
-    let pickC!: Promise<boolean>
+    let pickC!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickC = h.result.current.controls.selectModel(C)
@@ -639,7 +690,7 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('clears the previous wire stamp on rollback when a newer reasoning receipt arrived without a wire value', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)
@@ -673,8 +724,8 @@ describe('model pick rollback fencing across slice, globals, cache and saved cho
   it('keeps the pre-pick saved new-chat choice when C rebased onto external X and B then C fail', async () => {
     const h = mountLiveEnvironment(5)
 
-    let pickB!: Promise<boolean>
-    let pickC!: Promise<boolean>
+    let pickB!: Promise<boolean | DeferredModelPick>
+    let pickC!: Promise<boolean | DeferredModelPick>
 
     act(() => {
       pickB = h.result.current.controls.selectModel(B)

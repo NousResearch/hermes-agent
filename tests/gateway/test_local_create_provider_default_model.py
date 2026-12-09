@@ -62,3 +62,20 @@ async def test_entry_default_named_like_the_trial_model_is_not_an_adopted_trial(
                                                              'cwd': str(home), 'toolsets': [], 'provider': 'guest-proxy'})
     policy = restore_policy(authority.persistence.bindings.receipt(ref.session_id).policy)
     assert (policy.model, policy.follows_profile) == ('nous/welcome', False)
+
+
+@pytest.mark.asyncio
+async def test_local_create_nous_stores_canonical_claude_model_and_replays_request(owner):
+    from gateway.session_local import create_local_session
+    from gateway.session_policy import restore_policy
+
+    home, authority, connection = owner
+    params = {
+        'request_id': 'nous-pick', 'source': 'gui', 'cwd': str(home), 'toolsets': [],
+        'provider': 'nous', 'model': 'anthropic/claude-opus-5-5',
+    }
+    ref = create_local_session(authority, connection.actor, params)
+    policy = restore_policy(authority.persistence.bindings.receipt(ref.session_id).policy)
+
+    assert (policy.model, policy.provider) == ('anthropic/claude-opus-5.5', 'nous')
+    assert create_local_session(authority, connection.actor, params) == ref

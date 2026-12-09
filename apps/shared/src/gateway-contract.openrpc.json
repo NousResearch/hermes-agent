@@ -27390,6 +27390,30 @@
             ],
             "default": null,
             "title": "Detail"
+          },
+          "target_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Model"
+          },
+          "target_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Provider"
           }
         },
         "required": [
@@ -41059,10 +41083,46 @@
             "title": "Model",
             "type": "string"
           },
+          "model_switch_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Switch Pending"
+          },
           "provider": {
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "target_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Model"
+          },
+          "target_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Provider"
           },
           "reasoning_effort": {
             "default": "",
@@ -42091,10 +42151,46 @@
             "title": "Model",
             "type": "string"
           },
+          "model_switch_pending": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Model Switch Pending"
+          },
           "provider": {
             "default": "",
             "title": "Provider",
             "type": "string"
+          },
+          "target_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Model"
+          },
+          "target_provider": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Target Provider"
           },
           "reasoning_effort": {
             "default": "",

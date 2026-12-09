@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { getLatestSessionMessages } from '@/hermes'
 import { resetInFlightTurnJournalStateForTests } from '@/lib/inflight-turn-journal'
+import type { DeferredModelPick } from '@/store/composer-queued-pick'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
   $currentModel,
@@ -214,7 +215,7 @@ it('keeps an in-flight pick painted when the warm activate snapshot is from befo
   })
   await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('session.activate', expect.anything()))
 
-  let pick!: Promise<boolean>
+  let pick!: Promise<boolean | DeferredModelPick>
   act(() => {
     pick = hook.result.current.controls.selectModel({ ...X, sessionId: runtimeId })
   })
@@ -251,7 +252,7 @@ it('rolls back to the route an accepted activate snapshot reported when every pi
   })
   await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('session.activate', expect.anything()))
 
-  let pickB!: Promise<boolean>
+  let pickB!: Promise<boolean | DeferredModelPick>
   act(() => {
     pickB = hook.result.current.controls.selectModel({ ...B, sessionId: runtimeId })
   })
@@ -263,7 +264,7 @@ it('rolls back to the route an accepted activate snapshot reported when every pi
   })
   expect(cachedState(hook)).toMatchObject({ ...X, revision: 6 })
 
-  let pickC!: Promise<boolean>
+  let pickC!: Promise<boolean | DeferredModelPick>
   act(() => {
     pickC = hook.result.current.controls.selectModel({ ...C, sessionId: runtimeId })
   })
@@ -293,7 +294,7 @@ it('restores policy a held activate snapshot reported for the pre-pick route whe
   })
   await waitFor(() => expect(requestGateway).toHaveBeenCalledWith('session.activate', expect.anything()))
 
-  let pickB!: Promise<boolean>
+  let pickB!: Promise<boolean | DeferredModelPick>
   act(() => {
     pickB = hook.result.current.controls.selectModel({ ...B, sessionId: runtimeId })
   })

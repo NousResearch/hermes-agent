@@ -1510,15 +1510,14 @@ describe('resumeTile revision fence', () => {
     setSessions([row({ id: 'stored-pick-resume', profile: 'default' })])
     const routeA = { model: 'model-a', provider: 'provider-a' }
     const routeB = { model: 'model-b', provider: 'provider-b' }
-    const composerSelection = { ...routeA, source: 'default' as const }
 
     // The tile's own pick of B from A@5 is still in flight (session-tile keys it by its owner route).
     const pickKey = modelPickKey('runtime-pick-resume', undefined, undefined)
 
     const token = beginModelPick(
       pickKey,
-      { composerSelection, ...routeA, reasoningEffortWire: 'high' },
-      { composerSelection, ...routeB, reasoningEffortWire: '' },
+      { ...routeA, reasoningEffortWire: 'high' },
+      { ...routeB, reasoningEffortWire: '' },
       5
     )
 

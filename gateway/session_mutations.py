@@ -386,7 +386,12 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
         if operation == 'rewind' and owns_projection:
             authority.runner._evict_cached_agent(live.route)
         if applied:
-            live.event_stream.publish(ref.session_id, result, event_type='session.updated')
+            event = result
+            if operation == 'model':
+                # A renderer can match the requested pick even when the resolved route was normalized.
+                target = params['payload']
+                event = {**result, 'target_model': target.get('model'), 'target_provider': target.get('provider')}
+            live.event_stream.publish(ref.session_id, event, event_type='session.updated')
             from gateway.session_local_mcp import announce_tools_changed
             announce_tools_changed(live, ref.session_id, result)
 

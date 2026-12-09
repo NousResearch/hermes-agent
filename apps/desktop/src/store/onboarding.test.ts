@@ -9,6 +9,7 @@ import type { AppHandoffStatus, OAuthProvider } from '@/types/hermes'
 
 import {
   $desktopOnboarding,
+  closeManualOnboarding,
   completeDesktopOnboarding,
   confirmOnboardingModel,
   DEFAULT_ONBOARDING_REASON,
@@ -1393,6 +1394,102 @@ describe('setOnboardingModel', () => {
       }
     })
   }
+
+  it('saves the next pick after the preceding pick is refused', async () => {
+    const earlier = Promise.withResolvers<unknown>()
+    const later = Promise.withResolvers<unknown>()
+    installApiMock(vi.fn().mockReturnValueOnce(earlier.promise).mockReturnValueOnce(later.promise))
+    $desktopOnboarding.set(confirmingModelState({ savedModel: true }))
+    const first = setOnboardingModel('claude-opus-5-5', 'nous', 'Nous Portal')
+    const second = setOnboardingModel('gpt-5.5', 'openai-codex', 'Codex')
+
+    earlier.reject(new Error('400: unknown model'))
+    later.resolve({ ok: true, model: 'gpt-5.5', provider: 'openai-codex' })
+
+    await expect(first).resolves.toBe(false)
+    await expect(second).resolves.toBe(true)
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      currentModel: 'gpt-5.5', label: 'Codex', providerSlug: 'openai-codex', savedModel: true, saving: false
+    })
+  })
+
+  it('keeps the last saved route on the card and on disk when the next queued pick is refused', async () => {
+    const validation = Promise.withResolvers<void>()
+    let disk = { model: 'gpt-5.6-terra', provider: 'openai' }
+    let cardWhenNextSaveStarts: DesktopOnboardingState['flow'] | undefined
+    const canonical = { model: 'anthropic/claude-opus-5.5', provider: 'nous' }
+    const api = vi.fn()
+      .mockImplementationOnce(async () => {
+        await validation.promise
+        disk = canonical
+        return { ok: true, ...disk }
+      })
+      .mockImplementationOnce(async () => {
+        cardWhenNextSaveStarts = $desktopOnboarding.get().flow
+        throw new Error('400: unknown model')
+      })
+    installApiMock(api)
+    $desktopOnboarding.set(confirmingModelState({ savedModel: false }))
+
+    const first = setOnboardingModel('claude-opus-5-5', 'nous', 'Nous Portal')
+    const second = setOnboardingModel('gpt-5.5', 'openai-codex', 'Codex')
+    validation.resolve()
+
+    await expect(second).resolves.toBe(false)
+    expect(disk).toEqual(canonical)
+    expect(cardWhenNextSaveStarts).toMatchObject({
+      currentModel: disk.model, providerSlug: disk.provider, savedModel: true, saving: true
+    })
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      currentModel: disk.model, label: 'Nous Portal', providerSlug: disk.provider, savedModel: true, saving: false
+    })
+    await expect(first).resolves.toBe(true)
+  })
+
+  it('never sends a queued pick after manual onboarding closes', async () => {
+    const active = Promise.withResolvers<unknown>()
+    const api = vi.fn().mockReturnValueOnce(active.promise).mockResolvedValue({ ok: true })
+    installApiMock(api)
+    $desktopOnboarding.set({ ...confirmingModelState(), manual: true })
+    const first = setOnboardingModel('claude-opus-5-5', 'nous', 'Nous Portal')
+    const queued = setOnboardingModel('gpt-5.5', 'openai-codex', 'Codex')
+
+    closeManualOnboarding()
+    active.resolve({ ok: true })
+
+    await expect(first).resolves.toBe(false)
+    await expect(queued).resolves.toBe(false)
+    expect(api).toHaveBeenCalledTimes(1)
+    expect($desktopOnboarding.get().flow).toEqual({ status: 'idle' })
+  })
+
+  it('does not complete onboarding while a model pick is pending', async () => {
+    const pending = Promise.withResolvers<never>()
+    installApiMock(() => pending.promise)
+    $desktopOnboarding.set(confirmingModelState({ savedModel: true }))
+    const onCompleted = vi.fn()
+    const pick = setOnboardingModel('claude-opus-5-5', 'nous', 'Nous Portal')
+
+    await confirmOnboardingModel({ requestGateway: emptyOpenRouterGateway(), onCompleted })
+    pending.reject(new Error('400: unknown model'))
+
+    await expect(pick).resolves.toBe(false)
+    expect(onCompleted).not.toHaveBeenCalled()
+    expect($desktopOnboarding.get().flow).toMatchObject({
+      status: 'confirming_model', currentModel: 'gpt-5.6-terra', providerSlug: 'openai', savedModel: true, saving: false
+    })
+  })
+
+  it('keeps manual onboarding on the confirm card when Begin cannot save', async () => {
+    installApiMock(async () => { throw new Error('400: unknown model') })
+    $desktopOnboarding.set({ ...confirmingModelState({ savedModel: false }), manual: true })
+    const onCompleted = vi.fn()
+
+    await confirmOnboardingModel({ requestGateway: emptyOpenRouterGateway(), onCompleted })
+
+    expect(onCompleted).not.toHaveBeenCalled()
+    expect($desktopOnboarding.get().flow).toMatchObject({ status: 'confirming_model', saving: false })
+  })
 
   it('reverts the model, provider and label when persistence fails', async () => {
     installApiMock(async () => {

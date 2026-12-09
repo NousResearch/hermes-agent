@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import contextlib
 
+from hermes_cli.model_normalize import normalize_aggregator_claude_model
+
 
 def model_override_conflict(params: dict, build_scope) -> dict | None:
     """The conflict record for the create params' model override, or ``None`` when coherent /
@@ -36,7 +38,9 @@ def create_overrides(params: dict) -> tuple:
     from utils import is_truthy_value
 
     model = str(params.get("model") or "").strip()
-    model_override = {"model": model, "provider": str(params.get("provider") or "").strip() or None} if model else None
+    provider = str(params.get("provider") or "").strip()
+    model = normalize_aggregator_claude_model(model, provider.lower())
+    model_override = {"model": model, "provider": provider or None} if model else None
     reasoning_override = None
     if effort := str(params.get("reasoning_effort") or "").strip():
         with contextlib.suppress(Exception):

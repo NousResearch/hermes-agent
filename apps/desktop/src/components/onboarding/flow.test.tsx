@@ -1,11 +1,20 @@
+import { useStore } from '@nanostores/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as HermesApi from '@/hermes'
-import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
+import {
+  $desktopOnboarding,
+  type DesktopOnboardingState,
+  type OnboardingContext,
+  startManualLocalEndpoint
+} from '@/store/onboarding'
 
 import { FlowPanel } from './flow'
+
+import { DesktopOnboardingOverlay } from '.'
 
 // Only the catalog fetch is replaced; the model assignment keeps its real path
 // down to window.hermesDesktop.api so the test observes the wire body.
@@ -38,7 +47,7 @@ vi.mock('@/components/model-picker', () => ({
 
 const ctx: OnboardingContext = { requestGateway: async () => undefined as never }
 
-function confirmingModelState(): DesktopOnboardingState {
+function confirmingModelState() {
   return {
     configured: false,
     flow: {
@@ -56,14 +65,15 @@ function confirmingModelState(): DesktopOnboardingState {
     manual: false,
     localEndpoint: false,
     freeTierReady: false
-  }
+  } satisfies DesktopOnboardingState
 }
 
 function Harness() {
-  const state = $desktopOnboarding.get()
+  const state = useStore($desktopOnboarding)
+  const [client] = useState(() => new QueryClient({ defaultOptions: { queries: { retry: false } } }))
 
   return (
-    <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+    <QueryClientProvider client={client}>
       <FlowPanel ctx={ctx} flow={state.flow} leaving={false} onBegin={() => undefined} />
     </QueryClientProvider>
   )
@@ -78,7 +88,55 @@ afterEach(() => {
   $desktopOnboarding.set({ ...confirmingModelState(), configured: null, flow: { status: 'idle' } })
 })
 
+it('shows onboarding when reopened after completing it in the same window', async () => {
+  vi.useFakeTimers()
+
+  try {
+    const state = confirmingModelState()
+    $desktopOnboarding.set({
+      ...state,
+      manual: true,
+      flow: { ...state.flow, status: 'confirming_model', savedModel: true }
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const onCompleted = vi.fn()
+    render(
+      <QueryClientProvider client={client}>
+        <DesktopOnboardingOverlay enabled={false} onCompleted={onCompleted} profile="default" requestGateway={ctx.requestGateway} />
+      </QueryClientProvider>
+    )
+
+    const begin = screen.getByRole('button', { name: /b\s*e\s*g\s*i\s*n/i })
+    fireEvent.click(begin)
+    await act(() => vi.advanceTimersByTimeAsync(1500))
+    expect(onCompleted).toHaveBeenCalledTimes(1)
+    expect(begin.isConnected).toBe(false)
+
+    act(() => startManualLocalEndpoint())
+    const form = screen.getByPlaceholderText('http://127.0.0.1:8000/v1')
+    expect(form.closest('.onboarding-v2')?.className).not.toMatch(/pointer-events-none|opacity-0/)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 describe('ConfirmingModelPanel model pick', () => {
+  it('keeps the picker open after a rejected model assignment', async () => {
+    const pending = Promise.withResolvers<never>()
+    const api = vi.fn(() => pending.promise)
+    Object.defineProperty(window, 'hermesDesktop', { configurable: true, value: { api } })
+    render(<Harness />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'pick-nous-model' }))
+    await waitFor(() => expect(api).toHaveBeenCalled())
+    expect((screen.getByRole('button', { name: 'Change' }) as HTMLButtonElement).disabled).toBe(true)
+    pending.reject(new Error('400: unknown model'))
+
+    await waitFor(() => expect($desktopOnboarding.get().flow).toMatchObject({ saving: false, providerSlug: 'openai' }))
+    expect(screen.getByRole('button', { name: 'pick-nous-model' })).toBeTruthy()
+  })
+
   it('persists a cross-provider pick against the picked model provider, not the sign-in provider', async () => {
     const calls: { body?: unknown; path: string }[] = []
 

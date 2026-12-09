@@ -147,6 +147,8 @@ class TestAttachUrl:
         monkeypatch.setattr(
             "hermes_cli.profiles.get_active_profile_name", lambda: "worker_x"
         )
+        monkeypatch.setattr(hr, "read_token", lambda _role: "")  # behind sign-in: no link to mint
+        monkeypatch.setattr("hermes_cli.auth_device_flow._can_open_graphical_browser", lambda: True)
 
         args = types.SimpleNamespace(
             host="::1", port=9119, no_open=False, isolated=False, open_profile=""

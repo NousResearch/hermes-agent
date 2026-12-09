@@ -212,7 +212,6 @@ import { forgetRemovedGlobalRoute, registerGlobalRoute, removeSavedConnection } 
 import { buildRemoteBlock } from './connection-remote-block'
 import { liveWindowState, overlayWindowState } from './connection-window-state'
 import { describeCrashReason, installCrashForensics } from './crash-forensics'
-import { adoptServedDashboardToken } from './dashboard-token'
 import { resolveDesktopUserData } from './data-paths'
 import { extractDeepLink, handleLaunchDeepLink, registerDeepLinkProtocol as registerDeepLinkProtocolWith } from './deep-link-protocol'
 import { createPreflightGatewayRunner, DEFAULT_PLUGINS_BOOT_MESSAGE, DEFAULT_PLUGINS_BOOT_PHASE, DEFAULT_PLUGINS_POOL_PREFLIGHT_TIMEOUT_SECONDS } from './default-plugins-preflight'
@@ -9062,7 +9061,6 @@ async function connectSshRemote(ssh, profile, sshConfig, reuseToken, lease) {
     pickLocalPort,
     waitForHermes: (baseUrl, token) => waitForHermes(baseUrl, token, lease.signal, 'token'),
     probeReuseProof: sshProbeReuseProof,
-    adoptServedToken: adoptServedDashboardToken,
     rememberLog: sshRememberLog,
     devServer: DEV_SERVER,
     signal: lease.signal

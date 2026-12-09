@@ -12,6 +12,7 @@ import secrets
 import sys
 import threading
 import time
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -83,6 +84,20 @@ def _mint_handoff_ticket(state, ttl: float, *, launch: bool) -> str:
 def mint_launch_ticket(state) -> str:
     """Ticket for the browser the server opens itself: a launcher's argv carries this, not the token."""
     return _mint_handoff_ticket(state, LAUNCH_TICKET_TTL_SECONDS, launch=True)
+
+
+def launch_link(origin: str, ticket: str, query: str = "") -> str:
+    """The launch page at *origin* that spends *ticket* and opens the app at *query*: both ride the
+    fragment, which the browser never sends to a server."""
+    fragment = urlencode({"ticket": ticket, **({"query": query} if query else {})})
+    return f"{origin}/webapp/launch#{fragment}"
+
+
+def launch_url(state, origin: str, query: str = "", *, checked: bool) -> str:
+    """*origin*'s one-use launch link: a launch ticket (``checked``) for a browser launcher, else one the
+    user opens by hand (``mint_printed_launch_ticket``), opening the page at *query*."""
+    ticket = mint_launch_ticket(state) if checked else mint_printed_launch_ticket(state)
+    return launch_link(origin, ticket, query)
 
 
 def mint_printed_launch_ticket(state) -> str:
@@ -430,19 +445,20 @@ const params = new URLSearchParams(location.hash.slice(1));
 history.replaceState(null, '', location.pathname);
 const ticket = params.get('ticket') || '';
 const show = message => { document.getElementById('status').textContent = message; };
-const fail = () => show('This launch link was already used or has expired. Run hermes webapp again for a new one.');
+const fail = () => show('This launch link was already used or has expired. Run __COMMAND__ again for a new one.');
 if (!/^[A-Za-z0-9_-]{43}$/.test(ticket)) {
   fail();
 } else {
   fetch(`${basePath}/webapp/window-session`, {
     method: 'POST', credentials: 'same-origin', headers: {'X-Hermes-Window-Ticket': ticket}
   }).then(response => response.ok ? response.json() : Promise.reject()).then(({token}) => {
-    if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error();
+    // Any value the backend accepts: a provisioned token (HERMES_DASHBOARD_SESSION_TOKEN) has no fixed form.
+    if (typeof token !== 'string' || !token) throw new Error();
     try {
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
     } catch {
-      show('This browser does not let the Webapp keep its sign-in in this tab. Allow site data for this '
-        + 'address, then run hermes webapp again.');
+      show('This browser does not let Hermes keep its sign-in in this tab. Allow site data for this '
+        + 'address, then run __COMMAND__ again.');
       return;
     }
     const target = new URL(`${basePath}/`, location.origin);
@@ -477,8 +493,11 @@ async def launch_page(request: Request):
     """Where the server's own browser-open lands: spends the one-use launch ticket from the
     fragment (never sent to the server), keeps the credential it receives in this tab's
     sessionStorage and enters the Webapp at an address that carries neither."""
+    from hermes_cli.web_server_surface import surface
+
     _require_private_webapp(request)
-    return _handoff_page(request, "Opening Hermes", "Opening Hermes Webapp…", _LAUNCH_SCRIPT)
+    command = "hermes webapp" if surface(request.app.state) == "webapp" else "hermes dashboard"
+    return _handoff_page(request, "Opening Hermes", "Opening Hermes…", _LAUNCH_SCRIPT.replace("__COMMAND__", command))
 
 
 # No credential appears in this public page or in its URL. The fragment
@@ -520,7 +539,7 @@ if (!/^[a-f0-9-]{36}$/.test(id)) {
       if (!response.ok) throw new Error('Window authorization expired. Open a new window from the original tab.');
       const {token} = await response.json();
       if (finished) return;
-      if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(token)) throw new Error('Invalid window authorization.');
+      if (typeof token !== 'string' || !token) throw new Error('Invalid window authorization.');
       sessionStorage.setItem(`hermes.webapp.session.v1:${JSON.stringify([location.origin, basePath])}`, token);
       const target = new URL(`${basePath}/`, location.origin);
       target.search = params.get('query') || '';

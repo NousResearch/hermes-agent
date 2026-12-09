@@ -97,3 +97,107 @@ def test_exec_in_container_calls_execvp(docker_container_info):
     assert "chat" in cmd
 
 
+# =============================================================================
+# The `hermes` entry point with a .container-mode file
+# =============================================================================
+
+
+def _stand_in(folder, name: str):
+    """An executable ``folder/name`` that appends its argv to ``folder/name.ran`` and exits 0."""
+    folder.mkdir(exist_ok=True)
+    program, ran = folder / name, folder / f"{name}.ran"
+    program.write_text(f'#!/bin/sh\necho "$*" >> "{ran}"\n', encoding="utf-8")
+    program.chmod(0o755)
+    return program, ran
+
+
+@pytest.fixture
+def entry(tmp_path, monkeypatch):
+    """Run ``hermes config path`` through the CLI entry point against a HERMES_HOME holding ``.container-mode``.
+
+    ``os.execvp`` is recorded rather than replacing the test process; the runtime's inspect probe really runs.
+    Returns ``run(mode_text) -> (exit_code, handed_over_argvs, stderr)``; ``tmp_path / "bin"`` is first on PATH.
+    """
+    import sys
+
+    from hermes_cli import main as hermes_main
+    from hermes_cli import main_container
+
+    hermes_home = tmp_path / ".hermes"
+    hermes_home.mkdir()
+    (hermes_home / "config.yaml").write_text("{}\n", encoding="utf-8")
+    (tmp_path / "bin").mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
+    for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    handed_over: list[list[str]] = []
+    monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append(list(argv)))
+
+    def run(mode_text: str, capsys):
+        (hermes_home / ".container-mode").write_text(mode_text, encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", ["hermes", "config", "path"])
+        try:
+            hermes_main.main()
+            code = 0
+        except SystemExit as exit_:
+            code = 0 if exit_.code is None else exit_.code
+        return code, handed_over, capsys.readouterr().err
+
+    return run
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("backend", ["path", "bare name"])
+def test_container_mode_backend_that_is_not_a_runtime_is_not_run(entry, tmp_path, capsys, backend):
+    """``backend=`` naming any program other than docker/podman (by path, or a bare name found on PATH) is
+    not started by the host CLI, neither for the inspect probe nor for the hand-over; the command stops with
+    an error naming the file instead."""
+    program, ran = _stand_in(tmp_path / "bin", "stand-in")
+    value = str(program) if backend == "path" else "stand-in"
+    code, handed_over, err = entry(f"backend={value}\ncontainer_name=hermes-agent\n", capsys)
+    assert not ran.exists()
+    assert handed_over == []
+    assert code == 1 and ".container-mode" in err and "backend=" in err
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("container_name", "--env-file=/etc/hostname"),
+        ("exec_user", "--privileged"),
+        ("hermes_bin", "--privileged"),
+    ],
+)
+def test_container_mode_values_that_read_as_runtime_options_are_not_passed(entry, tmp_path, capsys, field, value):
+    """The other ``.container-mode`` values land in the runtime's argv. A value without the shape the NixOS
+    module writes (a name, a user, an absolute path), here one starting with ``-`` that the runtime could take
+    as an option of its own, is not handed over: the runtime is not run and the command stops with an error."""
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    fields = {"backend": "docker", "container_name": "hermes-agent", "exec_user": "hermes",
+              "hermes_bin": "/data/current-package/bin/hermes", field: value}
+    code, handed_over, err = entry("".join(f"{k}={v}\n" for k, v in fields.items()), capsys)
+    assert not ran.exists()
+    assert handed_over == []
+    assert code == 1 and f"{field}=" in err
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("runtime", ["docker", "podman"])
+def test_container_mode_file_from_the_nixos_module_routes_into_the_container(entry, tmp_path, capsys, runtime):
+    """The file as the NixOS module writes it still hands ``hermes <args>`` to the runtime found on PATH."""
+    program, ran = _stand_in(tmp_path / "bin", runtime)
+    _code, handed_over, _err = entry(
+        "# Written by the NixOS activation script. Do not edit manually.\n"
+        f"backend={runtime}\ncontainer_name=hermes-agent\nexec_user=hermes\n"
+        "hermes_bin=/data/current-package/bin/hermes\n",
+        capsys,
+    )
+    assert ran.read_text(encoding="utf-8").split() == ["inspect", "--format", "ok", "hermes-agent"]
+    assert len(handed_over) == 1
+    argv = handed_over[0]
+    assert argv[0] == str(program) and argv[1] == "exec"
+    assert argv[argv.index("-u") + 1] == "hermes"
+    assert argv[-4:] == ["hermes-agent", "/data/current-package/bin/hermes", "config", "path"]

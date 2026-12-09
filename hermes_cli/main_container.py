@@ -3,9 +3,27 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import sys
+
+# ``.container-mode`` lives in HERMES_HOME, which the container itself can write. Its values therefore only
+# select among runtimes the NixOS module offers (``container.backend``), resolved by bare name on the host's
+# PATH, and fill argv slots where they cannot be read as options of that runtime.
+_RUNTIMES = frozenset({"docker", "podman"})
+_FIELD_SHAPES = {
+    "container_name": re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*"),
+    "exec_user": re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]*(?::[A-Za-z0-9_][A-Za-z0-9_.-]*)?"),
+    "hermes_bin": re.compile(r"/[^\x00-\x1f]*"),
+}
+
+
+def _unusable_field(container_info: dict) -> str | None:
+    """The first ``.container-mode`` field the host will not act on, or None when all are usable."""
+    if container_info["backend"] not in _RUNTIMES:
+        return "backend"
+    return next((key for key, shape in _FIELD_SHAPES.items() if not shape.fullmatch(container_info[key])), None)
 
 
 def _probe_container(cmd: list, backend: str, via_sudo: bool = False):
@@ -55,6 +73,19 @@ def exec_in_container(container_info: dict, cli_args: list):
         container_info: dict with backend, container_name, exec_user, hermes_bin
         cli_args: the original CLI arguments (everything after 'hermes')
     """
+    from hermes_constants import get_hermes_home
+
+    unusable = _unusable_field(container_info)
+    if unusable:
+        # Not a native run either: this home is set up to be served from the container.
+        print(
+            f"Error: {get_hermes_home() / '.container-mode'} has {unusable}={container_info[unusable]!r}, "
+            f"which container routing does not accept (backend is one of {', '.join(sorted(_RUNTIMES))}; "
+            "container_name and exec_user are plain names; hermes_bin is an absolute path).\n"
+            "Re-run the NixOS activation (nixos-rebuild switch) to rewrite the file, or remove it to run natively.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     backend = container_info["backend"]
     container_name = container_info["container_name"]

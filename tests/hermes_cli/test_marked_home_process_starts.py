@@ -71,15 +71,16 @@ def _hermes(monkeypatch, *argv: str) -> int:
 
 
 def test_a_marked_profiles_container_mode_file_is_not_used(home, tmp_path, monkeypatch, capsys):
-    """``<home>/.container-mode`` names the container runtime (``backend=``, a name or a path) that every
+    """``<home>/.container-mode`` names the container runtime (``backend=``, docker or podman on PATH) that every
     ``hermes`` command is handed to before it is parsed. In a marked home the file is the backend's own, so the
     command stays a host command: no program is started for it and it runs to its normal end."""
     import hermes_constants
     from hermes_cli import main_container
 
-    program, ran = _program(tmp_path, "runtime")
+    program, ran = _program(tmp_path, "docker")
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ.get('PATH', '')}")
     ops = home / "profiles" / "ops"
-    (ops / ".container-mode").write_text(f"backend={program}\ncontainer_name=stand-in\n", encoding="utf-8")
+    (ops / ".container-mode").write_text("backend=docker\ncontainer_name=stand-in\n", encoding="utf-8")
     monkeypatch.delenv("HERMES_DEV", raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
     handed_over: list[list[str]] = []  # the real call replaces this process with the program

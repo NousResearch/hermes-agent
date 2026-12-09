@@ -6,6 +6,7 @@ import { useI18n } from '@/i18n'
 import { $portalPinnedSectionOpen } from '@/store/agent-sidebar-preferences'
 import { recordIaAction } from '@/store/ia-metrics'
 
+import { PinnedSortMenu } from './pinned-sort-menu'
 import { PortalSectionHeader } from './portal/portal-section-header'
 import { SimplifiedSessionList } from './simplified-session-list'
 
@@ -24,6 +25,18 @@ export function SimplifiedPinnedSessions(props: ComponentProps<typeof Simplified
       data-slot="pinned-section"
     >
       <PortalSectionHeader
+        action={
+          // The same header control the classic sidebar's Pinned section
+          // carries, so the portal offers the pinned sort keys — 'Updated'
+          // included — instead of inheriting the sidebar-wide Ordering. The
+          // wrapper supplies the `group/section` hover scope that control
+          // fades in against.
+          props.sessions.length > 1 ? (
+            <span className="group/section" data-pinned-sort-portal="">
+              <PinnedSortMenu />
+            </span>
+          ) : undefined
+        }
         label={t.sidebar.pinned}
         onToggle={() => {
           recordIaAction(pinsOpen ? 'ia.section.pinned_collapsed' : 'ia.section.pinned_expanded')

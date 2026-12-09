@@ -24,7 +24,7 @@ import {
   setAgentChatOrder
 } from '@/store/agent-sidebar-preferences'
 import { $activeConnectionId } from '@/store/connections'
-import { setPinnedSessionOrder } from '@/store/layout'
+import { $pinnedSortKey, setPinnedSessionOrder } from '@/store/layout'
 import { $portalDensity } from '@/store/portal-density'
 import {
   $pendingPortalProjectForNewChat,
@@ -53,6 +53,7 @@ import { $gatewayState, $selectedStoredSessionId, knownSessionOwner, sessionPinI
 import { $removedSessionIds } from '@/store/session-removal'
 import { $archivedSessions } from '@/store/sidebar-archive'
 import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
+import { sortPinnedSessions } from '@/store/sidebar-sort'
 
 import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
@@ -488,6 +489,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
+  // The portal's Pinned section ranks by Pinned's own ordering store, so the
+  // portal and the classic sidebar's header control always agree.
+  const pinnedSortKey = useStore($pinnedSortKey)
   const compactDensity = useStore($portalDensity) === 'compact'
   const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
@@ -697,16 +701,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               {...shared}
               agentLabel={pinnedAgentLabel}
               onReorder={
-                ordering === 'updated' || ordering === 'manual'
+                // Dragging IS the manual pin order, so the drop handler is
+                // offered only while that key is in charge.
+                pinnedSortKey === 'manual'
                   ? rows => setPinnedSessionOrder(rows.map(row => sessionPinId(row)))
                   : undefined
               }
               onResumeSession={resumePinned}
-              sessions={
-                ordering === 'updated' || ordering === 'manual'
-                  ? pinned
-                  : sortPortalSessions(pinned, ordering, dotStates)
-              }
+              // Pinned is exempt from the sidebar-wide Ordering (its list is
+              // hand-built), so it is ranked by its own $pinnedSortKey —
+              // 'manual' hands back the pin order, 'updated' restores recency.
+              sessions={sortPinnedSessions(pinned, pinnedSortKey, dotStates)}
             />
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />

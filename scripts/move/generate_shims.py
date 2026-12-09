@@ -202,13 +202,20 @@ def hand_written_problems() -> list[str]:
     return problems
 
 
+def _differs(rel: str, data: bytes) -> bool:
+    """Whether the file at *rel* is missing or holds other text than *data*. Line endings do not count:
+    `* text=auto` checks .gitattributes out with CRLF on Windows, and git stores it with LF either way."""
+    path = ROOT / rel
+    return not path.is_file() or path.read_bytes().replace(b"\r\n", b"\n") != data.replace(b"\r\n", b"\n")
+
+
 def run_check() -> tuple[int, str]:
     files = generated()
     stale = strays(files)
     missing = missing_startup_files(files)
     hand = hand_written_problems()
     files[ATTRIBUTES] = attributes([p for p in files if p != ATTRIBUTES])
-    changed = [rel for rel, data in files.items() if not (ROOT / rel).is_file() or (ROOT / rel).read_bytes() != data]
+    changed = [rel for rel, data in files.items() if _differs(rel, data)]
     out: list[str] = []
     for rel in missing:
         out.append(
@@ -237,7 +244,7 @@ def main(argv: list[str] | None = None) -> int:
     missing = missing_startup_files(files)
     hand = hand_written_problems()
     files[ATTRIBUTES] = attributes([p for p in files if p != ATTRIBUTES])
-    changed = [rel for rel, data in files.items() if not (ROOT / rel).is_file() or (ROOT / rel).read_bytes() != data]
+    changed = [rel for rel, data in files.items() if _differs(rel, data)]
     for rel in missing:
         print(f"{rel}: listed in [tool.hermes] update-startup-files but not in the tree, so updaters refuse "
               f"the update; fix the list or add the old path to hermes_agent/compat/required_names.py")

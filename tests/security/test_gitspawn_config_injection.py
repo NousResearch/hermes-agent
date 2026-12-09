@@ -541,13 +541,15 @@ def _hook_repo(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.mark.platforms("posix")  # config names that are not UTF-8 are a POSIX byte-path case
-def test_hook_names_that_are_not_utf8_are_still_disabled(tmp_path):
-    """A friendly name can be any bytes. Discovery reads it under a byte locale and pins the exact
-    key, so ``hermes -w``'s checkout runs no hook named that way."""
+@pytest.mark.parametrize("name", [b"na\xffme", b"na\rme"], ids=["not_utf8", "carriage_return"])
+def test_hook_names_that_are_not_utf8_are_still_disabled(tmp_path, name):
+    """A friendly name can be any bytes, a carriage return included. Discovery reads it as bytes
+    under a byte locale and pins the exact key, so ``hermes -w``'s checkout runs no hook named that
+    way."""
     from hermes_cli import worktree_ops
     repo, marker = _hook_repo(tmp_path)
     with open(repo / ".git" / "config", "ab") as fh:
-        fh.write(b'[hook "na\xffme"]\n\tevent = post-checkout\n\tcommand = touch \'' + os.fsencode(marker)
+        fh.write(b'[hook "' + name + b'"]\n\tevent = post-checkout\n\tcommand = touch \'' + os.fsencode(marker)
                  + b"'\n")
     assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/bytes", "HEAD", "HEAD")
     assert not marker.exists()

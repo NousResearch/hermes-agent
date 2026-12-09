@@ -631,6 +631,15 @@ _DISCOVERY_DECODE = "surrogateescape"
 _DISCOVERY_LOCALE = {"LC_ALL": "C"}
 
 
+def _discovery_probe(argv: Sequence[str], env: Mapping[str, str], timeout: float = 2):
+    """:func:`bounded_probe_run` for discovery: byte locale, and stdout read as bytes and decoded
+    here, because text mode translates a carriage return inside a config name or path."""
+    proc = bounded_probe_run(argv, timeout=timeout, env={**env, **_DISCOVERY_LOCALE}, text=False)
+    if proc is None:
+        return None
+    return subprocess.CompletedProcess(proc.args, proc.returncode, proc.stdout.decode("utf-8", _DISCOVERY_DECODE), "")
+
+
 def _round_trips(text: str) -> bool:
     """Whether *text* (decoded with surrogateescape) reaches a child's env or a path as git's bytes."""
     try:
@@ -646,11 +655,10 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
     # a bare spawn flashes a console. (Not bounded_git_probe: rc 1 = "no filters" is a verdict.)
     # One probe lists the filter keys and the include paths with their origin file: -z --show-origin
     # yields "file:<origin>", "<key>\n<value>" pairs.
-    env = {**env, **_DISCOVERY_LOCALE}
-    proc = bounded_probe_run(
+    proc = _discovery_probe(
         ["git", "-C", str(cwd), "config", "--includes", "--show-origin", "-z", "--get-regexp",
          _DISCOVERY_KEYS_REGEXP],
-        timeout=2, env=env, errors=_DISCOVERY_DECODE,
+        env,
     )
     if proc is None or proc.returncode not in (0, 1):
         return None
@@ -670,11 +678,10 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
         if not origin_path.is_absolute():
             # git prints repo-local origins relative to the worktree top level, not to *cwd*.
             if toplevel is None:
-                top = bounded_probe_run(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
-                                        timeout=2, env=env, errors=_DISCOVERY_DECODE)
+                top = _discovery_probe(["git", "-C", str(cwd), "rev-parse", "--show-toplevel"], env)
                 if top is None or top.returncode != 0:
                     return None
-                toplevel = Path(top.stdout.rstrip("\r\n"))  # a checkout path may end in a space
+                toplevel = Path(top.stdout.removesuffix("\n"))  # a checkout path may end in a space
             origin_path = toplevel / origin_path
         # A relative include path resolves against the directory of the config file naming it.
         target = (origin_path.parent / os.path.expanduser(value)).resolve()
@@ -683,9 +690,9 @@ def _repo_filter_names(cwd: str | os.PathLike[str], env: Mapping[str, str]) -> l
         if not target.is_file() or len(targets) >= _MAX_INCLUDE_TARGETS:
             return None  # a FIFO/device/directory, or too many targets to read on every call
         targets.add(target)
-        probe = bounded_probe_run(
+        probe = _discovery_probe(
             ["git", "config", "--file", str(target), "--name-only", "-z", "--get-regexp", _DISCOVERY_KEYS_REGEXP],
-            timeout=2, env=env, errors=_DISCOVERY_DECODE,
+            env,
         )
         if probe is None or probe.returncode not in (0, 1):
             return None
@@ -703,8 +710,7 @@ def _initialized_submodules(cwd: str | os.PathLike[str], env: Mapping[str, str])
     # ``:/`` lists the whole index from any subdirectory; paths stay relative to *cwd*. A non-zero
     # exit (not a repository, unreadable index) is "no submodules": status would die on the same
     # index read. Only a timeout is untrusted.
-    proc = bounded_probe_run(["git", "-C", str(cwd), "ls-files", "--stage", "-z", ":/"], timeout=5, env=env,
-                             errors=_DISCOVERY_DECODE)
+    proc = _discovery_probe(["git", "-C", str(cwd), "ls-files", "--stage", "-z", ":/"], env, timeout=5)
     if proc is None:
         return None
     if proc.returncode != 0:
@@ -811,18 +817,15 @@ def worktree_add_git_env(
     env = noninteractive_repo_git_env(cwd, base)
     if env is None:
         return None
-    probe_env = {**env, **_DISCOVERY_LOCALE}
-    path = bounded_probe_run(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
-                              "config.worktree"], timeout=2, env=probe_env, errors=_DISCOVERY_DECODE)
+    path = _discovery_probe(["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
+                             "config.worktree"], env)
     if path is None or path.returncode != 0:
         return None
-    copied = Path(path.stdout.rstrip("\r\n"))
+    copied = Path(path.stdout.removesuffix("\n"))
     if not copied.exists():
         return env
-    proc = bounded_probe_run(
-        ["git", "config", "--file", str(copied), "-z", "--get-regexp", r"^include(if\..*)?\.path$"],
-        timeout=2, env=probe_env, errors=_DISCOVERY_DECODE,
-    )
+    proc = _discovery_probe(
+        ["git", "config", "--file", str(copied), "-z", "--get-regexp", r"^include(if\..*)?\.path$"], env)
     if proc is None or proc.returncode not in (0, 1):
         return None
     for entry in filter(None, proc.stdout.split("\0")):
@@ -1062,11 +1065,12 @@ def _legacy_kill_process_tree(proc: subprocess.Popen) -> None:
 def bounded_probe_run(
     argv: Sequence[str], *, timeout: float, errors: str = "replace",
     env: Mapping[str, str] | None = None, cwd: str | os.PathLike[str] | None = None,
-    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False,
-) -> subprocess.CompletedProcess[str] | None:
+    raise_on_spawn_failure: bool = False, input: str | None = None, owned: bool = False, text: bool = True,
+) -> subprocess.CompletedProcess | None:
     """Deadlock-safe ``subprocess.run(argv, capture_output=True, timeout=…)`` for fail-open probes.
 
     ``input`` is written to the child's stdin (closed afterwards); without it stdin is ``DEVNULL``.
+    ``text=False`` returns stdout/stderr as bytes (no decoding, no newline translation).
 
     ``owned=True`` (POSIX) hands the probe's process group to the owner-death supervisor until it
     finishes, so a probe still running when this process exits (one started from a daemon thread,
@@ -1101,7 +1105,7 @@ def bounded_probe_run(
         proc, job = spawn_server(
             list(argv), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL if input is None else subprocess.PIPE,
-            text=True, encoding="utf-8", errors=errors,
+            text=text, encoding="utf-8" if text else None, errors=errors if text else None,
             env=dict(env) if env is not None else None, cwd=cwd, **_popen_kwargs)
     except Exception:
         if raise_on_spawn_failure:

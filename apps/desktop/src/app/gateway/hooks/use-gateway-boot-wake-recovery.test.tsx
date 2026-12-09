@@ -817,6 +817,112 @@ describe('useGatewayBoot tab-wake recovery', () => {
     expect(FakeWebSocket.instances.at(-1)).toBe(switchedSocket)
   })
 
+  it('restart-followthrough re-dials a socket that drops while it is being probed', async () => {
+    const desktop = fakeDesktop()
+
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    const probed = FakeWebSocket.instances.at(-1)!
+
+    FakeWebSocket.pingMode = 'silent'
+
+    let settledWith: null | string = null
+    let recovery!: Promise<void>
+    act(() => {
+      recovery = reconnectGateway({ source: 'restart-followthrough' }).then(() => {
+        settledWith = $gatewayState.get()
+      })
+    })
+    await flushAsync()
+
+    // The socket goes down under the unanswered probe, and the re-dial is held at its first step.
+    const revalidated = deferred<{ ok: boolean; rebuilt: boolean }>()
+    desktop.revalidateConnection.mockReturnValue(revalidated.promise)
+    FakeWebSocket.pingMode = 'pong'
+    act(() => probed.drop())
+    await flushAsync()
+
+    // The follow-through owns that re-dial: it has started with no backoff wait, and the
+    // recovery does not resolve before it finishes.
+    expect(desktop.revalidateConnection).toHaveBeenCalled()
+    expect(settledWith).toBeNull()
+
+    await act(async () => {
+      revalidated.resolve({ ok: true, rebuilt: false })
+      await vi.advanceTimersByTimeAsync(0)
+      await recovery
+    })
+
+    expect(FakeWebSocket.instances.at(-1)).not.toBe(probed)
+    expect(settledWith).toBe('open')
+  })
+
+  it('restart-followthrough leaves a socket that drops under its probe to the backoff once the window shows another profile', async () => {
+    // A whole-millisecond first backoff, so a zero advance never runs it.
+    vi.spyOn(Math, 'random').mockReturnValue(1)
+
+    const lookup = deferred<typeof secondaryConn>()
+    const desktop = fakeDesktop()
+    desktop.getConnectionFor.mockReturnValue(lookup.promise)
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = desktop
+
+    render(<Harness />)
+    await flushAsync()
+    expect($gatewayState.get()).toBe('open')
+    const primary = FakeWebSocket.instances[0]
+
+    const tile = {
+      ownerRoute: {
+        connectionId: 'primary-vps',
+        mode: 'remote' as const,
+        profile: 'default',
+        targetProfile: 'default'
+      },
+      runtimeId: 'runtime-default',
+      storedSessionId: 'chat-default',
+      workspaceMode: 'bots' as const,
+      workspaceOwnerKey: 'primary-vps::default'
+    }
+
+    FakeWebSocket.pingMode = 'silent'
+    const dialsBefore = desktop.revalidateConnection.mock.calls.length
+    let socketsBeforeDrop = 0
+
+    await act(async () => {
+      // The switch to the other profile has begun, its connection lookup still pending, when
+      // the follow-through probes the primary. It completes while that probe is unanswered.
+      const switching = ensureGatewayForAgent('coder-remote', 'coder')
+      await vi.advanceTimersByTimeAsync(0)
+      const recovery = reconnectGateway({ source: 'restart-followthrough' })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(RecordingWebSocket.pingFramesSent).toBe(1)
+      lookup.resolve(secondaryConn)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await switching).toBe(true)
+      $sessionTiles.set([tile])
+      FakeWebSocket.pingMode = 'pong'
+      socketsBeforeDrop = FakeWebSocket.instances.length
+      primary.drop()
+      await vi.advanceTimersByTimeAsync(0)
+      await recovery
+    })
+
+    // Not re-dialed on behalf of the profile now shown: the primary's own backoff does it,
+    // and that reconnect rebinds the tile the dead runtime belonged to.
+    expect(desktop.revalidateConnection.mock.calls.length).toBe(dialsBefore)
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(15_000)
+    })
+
+    expect(FakeWebSocket.instances).toHaveLength(socketsBeforeDrop + 1)
+    expect(FakeWebSocket.instances.at(-1)).toMatchObject({ readyState: FakeWebSocket.OPEN, url: primaryConn.wsUrl })
+    expect($sessionTiles.get()[0]).not.toHaveProperty('runtimeId')
+  })
+
   it('runs at most one prompt retry for multiple wake events during reconnecting and falls back to backoff', async () => {
     vi.spyOn(Math, 'random').mockReturnValue(1)
 

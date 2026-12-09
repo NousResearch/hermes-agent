@@ -74,3 +74,17 @@ def test_computer_use_provider_registered_past_the_window_is_discovered(tmp_path
     from plugins.computer_use import _is_computer_use_dir
 
     assert _is_computer_use_dir(tmp_path / "cu_documented")
+
+
+def test_memory_provider_registered_by_name_past_the_window_is_discovered(tmp_path: Path):
+    """The shape that hid oh-my-hermes' provider: the marker only appears as text past 8 KB (a
+    method-name string handed to a helper, a ``getattr`` base), so neither the old window nor
+    the AST fallback saw it."""
+    src = _write(tmp_path / "mem_documented", 9_000,
+                 "_Base = getattr(object, 'MemoryProvider', object)\n"
+                 "def register(ctx):\n    getattr(ctx, 'register_memory_provider')(_Base())\n")
+    assert src.index("register_memory_provider") > 8_192
+    from plugins.memory import _defines_memory_provider, _is_memory_provider_dir
+
+    assert not _defines_memory_provider(tmp_path / "mem_documented")
+    assert _is_memory_provider_dir(tmp_path / "mem_documented")

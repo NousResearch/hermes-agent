@@ -62,22 +62,17 @@ function onGatewayReady(
   ingestBackendSkin(ready?.skin, {
     apply: false,
     profile: launchProfile,
-    recordProfileSkin: activeConn,
-    updateCustomCSS: launchIsActive
+    activeConnection: activeConn,
+    background: activeConn && !launchIsActive
   })
 
   // Host-scoped multiplexed connections also report served sibling profiles'
-  // active non-default skins so switching to (or booting on) a secondary
-  // profile has its custom theme registered and available immediately.
-  if (ready?.profile_skins && typeof ready.profile_skins === 'object') {
+  // active non-default skins, kept per profile so switching to (or booting on)
+  // a secondary profile has its custom theme registered immediately.
+  if (activeConn && ready?.profile_skins && typeof ready.profile_skins === 'object') {
     for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
       const normalized = normalizeProfileKey(profile)
-      ingestBackendSkin(profileSkin, {
-        apply: false,
-        profile: normalized,
-        recordProfileSkin: activeConn,
-        updateCustomCSS: activeConn && normalized === activeProfile
-      })
+      ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
     }
   }
 
@@ -148,20 +143,15 @@ function routeScopedChangeNotice(
 function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: () => boolean): void {
   // A runtime skin switch (Hermes activating an authored skin, or `/skin`
   // on another surface). On multiplexed host-scoped sockets the wire payload
-  // stamps its owning `profile` so background profiles register into
-  // `$backendThemes` / `$backendProfileSkins` without repainting or
-  // clobbering `$backendCustomCSS` on the active profile.
+  // stamps its owning `profile`: a background profile's skin is kept for that
+  // profile without repainting, or replacing the skins of, the active one.
   const skin = payload as HermesSkin | undefined
   const wireProfile = skin?.profile?.trim() ? normalizeProfileKey(skin.profile) : null
 
   if (wireProfile) {
     if (fromActiveConnection(event)) {
       const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
-      ingestBackendSkin(skin, {
-        apply: matchesActive,
-        profile: wireProfile,
-        updateCustomCSS: matchesActive
-      })
+      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive })
     }
   } else if (fromActiveSource()) {
     ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null })

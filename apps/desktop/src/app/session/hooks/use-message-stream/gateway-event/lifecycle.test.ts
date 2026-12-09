@@ -201,13 +201,77 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect($backendProfileSkins.get().default).toBe('slate')
   })
 
-  it('registers a background secondary profile custom skin without repainting active default', () => {
+  it('keeps a background secondary profile custom skin without repainting active default', () => {
     $activeGatewayProfile.set('default')
 
     expect(handleLifecycleEvent(skinEventCtx('skin.changed', synthwave, { eventProfile: 'default' }))).toBe(true)
 
     expect($pendingSkinApply.get()).toBeNull()
-    expect($backendThemes.get()['synthwave-84']?.name).toBe('synthwave-84')
+    expect($backendThemes.get()['synthwave-84']).toBeUndefined()
     expect($backendProfileSkins.get()['hermes-contributor']).toBe('synthwave-84')
+
+    $activeGatewayProfile.set('hermes-contributor')
+    expect($backendThemes.get()['synthwave-84']?.name).toBe('synthwave-84')
+  })
+
+  it("keeps a background profile's same-named skin off the active profile until it becomes active", () => {
+    $activeGatewayProfile.set('default')
+
+    const neon = (background: string, profile: string) => ({
+      name: 'neon',
+      profile,
+      colors: { background, ui_accent: '#ff33aa', banner_text: '#eeeeee' }
+    })
+
+    const background = () => $backendThemes.get().neon?.colors.background
+
+    handleLifecycleEvent(
+      skinEventCtx(
+        'gateway.ready',
+        {
+          skin: neon('#101010', 'default'),
+          skin_profile: 'default',
+          profile_skins: { 'hermes-contributor': neon('#202020', 'hermes-contributor') }
+        },
+        { eventProfile: 'default' }
+      )
+    )
+    expect(background()).toBe('#101010')
+
+    handleLifecycleEvent(
+      skinEventCtx('skin.changed', neon('#303030', 'hermes-contributor'), { eventProfile: 'default' })
+    )
+    expect(background()).toBe('#101010')
+
+    $activeGatewayProfile.set('hermes-contributor')
+    expect(background()).toBe('#303030')
+
+    $activeGatewayProfile.set('default')
+    expect(background()).toBe('#101010')
+  })
+
+  it("keeps a background profile's built-in skin CSS and paints it when that profile becomes active", () => {
+    $activeGatewayProfile.set('default')
+
+    handleLifecycleEvent(
+      skinEventCtx(
+        'gateway.ready',
+        {
+          skin: { name: 'mono', customCSS: '.default-mono {}' },
+          skin_profile: 'default',
+          profile_skins: {
+            'hermes-contributor': { name: 'mono', profile: 'hermes-contributor', customCSS: '.work-mono {}' }
+          }
+        },
+        { eventProfile: 'default' }
+      )
+    )
+    expect($backendCustomCSS.get().mono).toBe('.default-mono {}')
+
+    $activeGatewayProfile.set('hermes-contributor')
+    expect($backendCustomCSS.get().mono).toBe('.work-mono {}')
+
+    $activeGatewayProfile.set('default')
+    expect($backendCustomCSS.get().mono).toBe('.default-mono {}')
   })
 })

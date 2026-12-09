@@ -1057,3 +1057,61 @@ def test_a_second_machine_taking_a_released_auto_rows_url_is_not_deleted(gateway
     assert set(by_machine) == {"m1", "m2"}
     assert by_machine["m1"]["id"] == mine["id"]
     assert by_machine["m2"]["url"] == "https://one.example.test"
+
+
+def test_deleted_auto_discovered_cloud_machine_is_pruned_while_adopted_row_stays_missing(gateway, portal):
+    """Deleting a Cloud machine in Portal prunes its autoDiscovered row (and falls primary back to
+    local + drops its cached pass), while a hand-saved/adopted row stays reported missing."""
+    from hermes_cli import gateway_connections as store
+    from hermes_cli import gateway_connections_reach as reach
+    from hermes_cli.cloud_agents import state
+
+    (http, home), (server, _url) = gateway, portal
+    adopted = store.save_connection({"kind": "remote", "label": "HandSaved", "url": "https://three.example.test",
+                                     "authMode": "oauth"})[0]
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="TempBox"),
+        _machine("m2", "https://two.example.test", name="KeepBox"),
+        _machine("m3", "https://three.example.test", name="HandSaved"),
+    ]})
+    _refresh(http)
+    by_machine = {r.get("cloudMachineId"): r for r in _rows(home).values()}
+    assert set(by_machine) == {"m1", "m2", "m3"}
+    store.set_primary(by_machine["m1"]["id"])
+    reach.resolve_target(by_machine["m1"]["id"])
+    assert state.store.get_pass("user-1:o1", "m1") is not None
+
+    # Delete m1 (autoDiscovered) and m3 (adopted) in Portal; only m2 remains.
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m2", "https://two.example.test", name="KeepBox"),
+    ]})
+    snap = _refresh(http).json()
+    after = {r.get("cloudMachineId"): r for r in _rows(home).values()}
+    assert set(after) == {"m2", "m3"}
+    assert "m1" not in after
+    assert state.store.get_pass("user-1:o1", "m1") is None
+    doc = json.loads((home / "gateway-connections.json").read_text())
+    assert doc["primary"] == "local"
+    snap_machines = {m["id"]: m for m in snap["accounts"][0]["machines"]}
+    assert "m1" not in snap_machines
+    assert snap_machines["m3"]["missing"] is True and snap_machines["m3"]["connectionId"] == adopted["id"]
+
+
+def test_reconnect_single_machine_does_not_prune_other_auto_discovered_machines(gateway, portal):
+    """Single-machine reconnect calls reconcile() with a 1-item listing (prune_absent=False) and
+    must never prune other auto-discovered machines in the registry."""
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="BoxOne"),
+        _machine("m2", "https://two.example.test", name="BoxTwo"),
+    ]})
+    _refresh(http)
+    by_machine = {r.get("cloudMachineId"): r for r in _rows(home).values()}
+    store.remove_connection(by_machine["m1"]["id"])
+    assert {r.get("cloudMachineId") for r in _rows(home).values()} == {"m2"}
+
+    reconnected = http.post("/api/cloud/agents/m1/connect?account=user-1:o1")
+    assert reconnected.status_code == 200, reconnected.text
+    assert {r.get("cloudMachineId") for r in _rows(home).values()} == {"m1", "m2"}

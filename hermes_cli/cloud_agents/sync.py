@@ -8,8 +8,9 @@ The gateway is the only writer of auto-saved cloud rows (Electron reads the same
 - a row saved by hand at the same URL is ADOPTED: it gains the ids, keeps its label and stays
   ``autoDiscovered`` unset;
 - a machine whose dashboard URL changed moves its row (same id);
-- a saved machine absent from the listing is never deleted here (the snapshot reports it
-  ``missing``); a failed listing never reaches this module;
+- an ``autoDiscovered`` row absent from a complete successful listing is pruned (and its cached
+  pass/sockets cleaned up); a hand-saved/adopted row absent from a listing is never deleted here
+  (the snapshot reports it ``missing``); a failed listing never reaches this module;
 - the machine this gateway IS (``self``) is never saved, and an auto row for it is removed;
 - primary / last-used are never touched, except that they follow a machine whose auto row was
   replaced by the hand-saved row it moved onto (the store resets any other removed row's to local);
@@ -145,21 +146,46 @@ def _without_disconnected(registry: dict, account_ids: Iterable[str], machine_id
     return _with_disconnected(registry, kept)
 
 
+def _cleanup_pruned(rows: Iterable[dict]) -> None:
+    """Drop cached passes, reach state and live relay sockets for pruned auto-discovered rows."""
+    items = list(rows)
+    if not items:
+        return
+    from hermes_cli.cloud_agents import passes
+    from hermes_cli.gateway_connections_reach import forget
+    from hermes_cli.web_routers.webapp_relay_proxy import close_gateway_sockets
+
+    for row in items:
+        close_gateway_sockets(row["id"])
+        forget(row["id"])
+        link = machine_link(row)
+        if link is not None:
+            passes.forget_machine(*link)
+
+
 def reconcile(
     listing: Listing,
     is_self: Callable[[dict], bool],
     held: Callable[[], bool],
     *,
     unblock: Optional[tuple[Iterable[str], str]] = None,
+    prune_absent: bool = False,
 ) -> dict:
     """Apply *listing* while its account is still ``held``; returns the registry as written.
 
     When *unblock* is ``(account_ids, machine_id)``, suppression for that machine is cleared inside
     the same registry lock only if *listing* contains a connectable, non-self entry for it.
+    When *prune_absent* is True (a complete account listing, never a single-machine reconnect),
+    ``autoDiscovered`` rows for ``listing.account_id`` whose machine id is no longer in
+    ``listing.machines`` are removed; hand-saved/adopted rows are left intact so the snapshot keeps
+    reporting them ``missing``.
     """
     self_ids = {m["id"] for m in listing.machines if is_self(m)}
+    listed_ids = {m["id"] for m in listing.machines}
+    pruned: list[dict] = []
 
     def change(registry: dict):
+        pruned.clear()
         if not held():
             return registry, None
         if unblock is not None:
@@ -168,6 +194,17 @@ def reconcile(
                 registry = _without_disconnected(registry, unblock_accounts, unblock_mid)
         registry = _without(registry, lambda c: bool(c.get("autoDiscovered")) and c.get("cloudAccountId")
                             == listing.account_id and c.get("cloudMachineId") in self_ids)
+        if prune_absent:
+            absent_auto = [
+                c for c in registry["connections"]
+                if bool(c.get("autoDiscovered"))
+                and c.get("cloudAccountId") == listing.account_id
+                and c.get("cloudMachineId") not in listed_ids
+            ]
+            pruned.extend(absent_auto)
+            if absent_auto:
+                absent_ids = {c["id"] for c in absent_auto}
+                registry = _without(registry, lambda c: c["id"] in absent_ids)
         suppressed = disconnected_links(registry)
         connections = [dict(c) for c in registry["connections"]]
         released: dict[str, str] = {}
@@ -182,8 +219,9 @@ def reconcile(
         launch = {key: released.get(registry[key], registry[key]) for key in ("primary", "lastUsed")}
         return _without({**registry, **launch, "connections": connections}, lambda c: c["id"] in released), None
 
-    return store.mutate_registry(change)
-
+    updated = store.mutate_registry(change)
+    _cleanup_pruned(pruned)
+    return updated
 
 def detach_account(account_id: str) -> dict:
     """Signing an account out: its auto rows go; hand-saved rows it adopted lose the ids only;

@@ -941,13 +941,10 @@ def _protocol_violation_streak(conn: sqlite3.Connection, task_id: str) -> int:
 
 WORKER_OUTPUT_SEP = " Worker's last output: "  # dead-worker error text: our words, then the worker's
 _PROTOCOL_VIOLATION_ERROR = (
-    # Worker subprocess returned 0 but its task is still ``running`` in the DB — it exited without calling
-    # ``kanban_complete`` / ``kanban_block`` / ``kanban_request_review``. Overwhelmingly the work itself succeeded and only the
-    # paperwork was skipped, so a retry usually completes; the corrective sentence below is surfaced to the
-    # retry worker via the prior-attempt error in ``build_worker_context`` (guidance approach from #61817).
-    # Keep this short: ``_record_task_failure`` caps the stored error at 500 chars and the worker's own
-    # last output (``_worker_final_output``, up to 400 chars) is appended after it — a longer preamble
-    # truncates away the worker's explanation, which is the part the board and the retry worker need.
+    # rc=0 but the task is still ``running``: the worker skipped kanban_complete/_block/_request_review.
+    # Usually only the paperwork was skipped, so a retry completes; this sentence reaches the retry worker
+    # via the prior-attempt error (#61817). Keep it short: the stored error is capped at 500 chars and ends
+    # with the last 400 chars of the worker's output, the part the board and the retry worker need.
     "worker exited cleanly (rc=0) without kanban_complete, kanban_block "
     "or kanban_request_review — protocol violation. "
     "If the prior run already did the work, verify it and "
@@ -1029,17 +1026,15 @@ class _DeadWorker:
 
 def _classify_dead_worker(
     pid: int, claimer: Optional[str], exit_code=None, *, task_id: Optional[str] = None,
-    board: Optional[str] = None,
+    board: Optional[str] = None, last_output: Optional[str] = None,
 ) -> _DeadWorker:
-    """Map a dead worker's reaped exit status to its reclaim bookkeeping.
+    """Book the exit with a short diagnostic, preferring the exact run's reply.
 
-    A clean exit or a crash carries the worker's own last output (``worker_output``
-    in the event payload, appended to the error text) so the board and the retry
-    worker see WHY instead of a bare label; a rate-limited requeue does not need it.
+    An empty managed reply is still authoritative; don't fill it from the shared log.
     """
     dead = _classify_dead_worker_exit(pid, claimer, exit_code, task_id=task_id, board=board)
     if task_id and not dead.rate_limited:
-        worker_output = _worker_final_output(task_id, board=board)
+        worker_output = last_output.strip()[-400:] if last_output is not None else _worker_final_output(task_id, board=board)
         if worker_output:
             dead.error_text += f"{WORKER_OUTPUT_SEP}{worker_output!r}"
             dead.event_payload["worker_output"] = worker_output
@@ -1141,7 +1136,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             "WHERE status = 'running' AND worker_pid IS NOT NULL"
         ).fetchall()
         host_prefix = _kb._host_prefix()
-        from hermes_cli.kanban_owner_recovery import apply_attempt_note, managed_run_exit_code, owner_reclaim_blocked
+        from hermes_cli.kanban_owner_recovery import apply_attempt_note, managed_run_result, owner_reclaim_blocked
         for row in rows:
             lock = row["claim_lock"] or ""
             if not lock.startswith(host_prefix):
@@ -1159,10 +1154,14 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
                 continue
 
             pid = int(row["worker_pid"])
-            # A managed run's authority-recorded exit (its bound interpreter's, under this claim).
-            exit_code = managed_run_exit_code(conn, row["id"], pid, row["claim_lock"])
-            dead = _classify_dead_worker(pid, row["claim_lock"], exit_code, task_id=row["id"], board=board)
+            result = managed_run_result(conn, row["id"], pid, row["claim_lock"])
+            output = str(result.get("last_output") or "") if result else None
+            dead = _classify_dead_worker(pid, row["claim_lock"], result.get("exit_code"),
+                                         task_id=row["id"], board=board, last_output=output)
             apply_attempt_note(conn, row["id"], pid, dead)
+            raw_reply = result.get("unfiled_reply")
+            reply = (raw_reply if isinstance(raw_reply, str) else output or "").strip()
+            summary = f"[recovered reply, not a formal Kanban handoff]\n{reply}" if dead.protocol_violation and reply else None
             retry_status = _kb._retry_status_for_run(conn, row["id"])
             dead.event_payload["retry_status"] = retry_status
             cur = conn.execute(
@@ -1177,6 +1176,7 @@ def _reclaim_dead_workers(conn: sqlite3.Connection, board: Optional[str] = None)
             run_id = _kb._end_run(
                 conn, row["id"],
                 outcome=dead.run_outcome, status=dead.run_outcome,
+                summary=summary,
                 error=dead.error_text,
                 metadata=dict(dead.event_payload),
             )

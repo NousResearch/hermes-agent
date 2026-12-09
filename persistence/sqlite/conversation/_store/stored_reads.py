@@ -14,7 +14,7 @@ from session_rules.turns import flatten_message_text, project_compaction_message
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _sql_json_extract
 from persistence.sqlite._state.common import _shape_preview
-from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import display_copy_filter_sql, display_copy_order_sql
 from persistence.sqlite.conversation._store.compression import _compression_tip_on
 from persistence.sqlite.conversation._store.local import LOCAL_POLICY_GLOB_LITERAL, POLICY_PREFIX, local_policy_target_expr
 from persistence.sqlite.conversation._store.core import row_dict
@@ -198,7 +198,7 @@ def transcript_handoffs_shown_before(holder: StoreHolder, segment: str, before: 
     if not match:
         return []
     sql = _HANDOFF_SHOWN_BEFORE_SQL.format(match=" OR ".join(f"({part})" for part in match), visible=DISPLAY_VISIBLE_SQL,
-                                           later=not_a_later_tool_copy_sql("candidate"),
+                                           later=display_copy_filter_sql("candidate"),
                                            shown_first=display_copy_order_sql("candidate"))
     with holder._read_ctx() as conn:
         rows = conn.execute(sql, {"sid": segment, "before": int(before), "uids": json.dumps(uids),

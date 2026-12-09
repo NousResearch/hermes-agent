@@ -4,8 +4,92 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+from persistence.sqlite.conversation._store.compaction_display import NonToolUidFolder
 from persistence.sqlite.conversation._store.sql_common import _placeholders
 from persistence.sqlite.conversation._store.tool_preview import build_tool_preview_select
+
+_OPTIONAL_DISPLAY_COLUMNS = (
+    "session_id",
+    "compacted",
+    "display_order",
+    "message_uid",
+    "absorbed_message_uids",
+    "_compressed_summary",
+)
+
+
+def _record_representative(
+    first_seen: dict[bytes, int],
+    representatives: dict[bytes, tuple[int, int]],
+    ident: bytes,
+    active: int,
+    rid: int,
+) -> None:
+    first_seen.setdefault(ident, rid)
+    current = representatives.get(ident)
+    candidate = (active, rid)
+    if current is None or candidate > current:
+        representatives[ident] = candidate
+
+
+def _stream_legacy_display_order(
+    holder: Any,
+    session_id: str,
+    rows: Any,
+    columns: set[str],
+) -> list[tuple[int, int]]:
+    """Stream legacy/unindexed rows to ``[(first_id, representative_id), ...]`` with O(1) payload memory.
+
+    Applies the same tool-copy, summary-carrier/restatement, and non-tool ``message_uid`` rules as
+    the indexed display read whenever the optional columns exist, without retaining row payloads
+    in memory (#106838).
+    """
+    from persistence.sqlite.conversation._store.messages import (
+        _display_dedupe_key, _display_identity, _fold_summary_carrier, _is_model_only_row,
+    )
+
+    has_uid = "message_uid" in columns
+    has_compacted = "compacted" in columns
+    has_order = "display_order" in columns
+    has_summary = has_uid and "_compressed_summary" in columns and "absorbed_message_uids" in columns
+
+    slot_by_ident: dict[bytes, int] = {}
+    uid_key: dict[str, bytes] = {}
+    non_tool_folder = NonToolUidFolder()
+    representatives: dict[bytes, tuple[int, int]] = {}
+    first_seen: dict[bytes, int] = {}
+    # Tool metadata only (zero payload bytes retained) so later_tool_copy suppression runs accurately.
+    tool_entries: list[tuple[int, bytes, int, int, Optional[str], Optional[str], int]] = []
+    first_tool_slot: dict[tuple[str, Optional[str]], int] = {}
+
+    for row in rows:
+        if _is_model_only_row(holder, row):
+            continue
+        rid = int(row["id"])
+        ident = _display_identity(_display_dedupe_key(holder, row))
+        active = int(row["active"])
+        if row["role"] == "tool" and has_uid and has_compacted:
+            stored_order = row["display_order"] if has_order else None
+            slot = int(stored_order) if stored_order is not None else slot_by_ident.setdefault(ident, rid)
+            compacted = int(row["compacted"])
+            uid = row["message_uid"] or None
+            call_id = row["tool_call_id"]
+            if uid and not active and compacted:
+                owner = (uid, call_id)
+                first_tool_slot[owner] = min(first_tool_slot.get(owner, slot), slot)
+            tool_entries.append((rid, ident, active, compacted, uid, call_id, slot))
+            continue
+        if has_summary:
+            ident = _fold_summary_carrier(row, ident, uid_key)
+        ident = non_tool_folder.fold_row(row, ident, session_id=session_id)
+        _record_representative(first_seen, representatives, ident, active, rid)
+    rows.close()
+
+    for rid, ident, active, _compacted, uid, call_id, slot in tool_entries:
+        if uid and first_tool_slot.get((uid, call_id), slot) < slot:
+            continue
+        _record_representative(first_seen, representatives, ident, active, rid)
+    return sorted(((first_seen[ident], representatives[ident][1]) for ident in representatives), key=lambda pair: pair[0])
 
 
 def legacy_display_page_with_cursor(
@@ -21,15 +105,11 @@ def legacy_display_page_with_cursor(
     extra_whole_tool_names: frozenset[str] = frozenset(),
 ) -> tuple[list[Any], bool, Optional[tuple[int, int]]]:
     """Project a legacy read-only display page plus ``(has_more, (position, durable_id))``."""
-    from persistence.sqlite.conversation._store.messages import (
-        _display_dedupe_key, _display_identity, _is_model_only_row,
-    )
+    from persistence.sqlite.conversation._store.messages import _message_column_names
 
     if limit == 0:
         return [], False, None
 
-    representatives: dict[bytes, tuple[int, int]] = {}
-    first_seen: dict[bytes, int] = {}
     with holder._read_ctx() as conn:
         conn.execute("BEGIN")
         try:
@@ -38,23 +118,17 @@ def legacy_display_page_with_cursor(
                 ("idx_messages_session_id",),
             ).fetchone() is not None
             index_hint = "INDEXED BY idx_messages_session_id" if has_session_index else "NOT INDEXED"
+            columns = set(_message_column_names(holder, conn))
+            optional = [col for col in _OPTIONAL_DISPLAY_COLUMNS if col in columns]
+            extra_sql = f", {', '.join(optional)}" if optional else ""
             rows = conn.execute(
                 "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name, active, api_content, "
-                f"display_kind, display_metadata FROM messages {index_hint} "
+                f"display_kind, display_metadata{extra_sql} FROM messages {index_hint} "
                 f"WHERE session_id = ?{active_clause} ORDER BY id ASC",
-                (session_id,))
-            for row in rows:
-                if _is_model_only_row(holder, row):
-                    continue
-                identity = _display_identity(_display_dedupe_key(holder, row))
-                first_seen.setdefault(identity, int(row["id"]))
-                current = representatives.get(identity)
-                candidate = (row["active"], int(row["id"]))
-                if current is None or candidate > current:
-                    representatives[identity] = candidate
-            rows.close()
+                (session_id,),
+            )
 
-            ordered = [(first_seen[ident], representatives[ident][1]) for ident in representatives]
+            ordered = _stream_legacy_display_order(holder, session_id, rows, columns)
             if before_cursor is not None:
                 pos, durable = before_cursor
                 exact = next((i for i, (fid, rep) in enumerate(ordered) if fid == durable or rep == durable), None)

@@ -5,7 +5,7 @@ No handler opens a connection or commits. The read handlers run the conversation
 :class:`_ReceiptView`, which answers their reads on the receipt's connection; ``compression.lock.release`` has no
 producer and no handler.
 """
-from typing import Any, Optional
+from typing import Any, Optional, Sequence
 import json
 import sqlite3
 from contextlib import AbstractContextManager, nullcontext
@@ -217,14 +217,14 @@ def worker_history(holder, conn, sid, payload):
         include_row_ids=payload['include_row_ids'])}
 
 
-def archive_on_connection(holder, conn, session_id: str, compacted_messages: list[dict[str, Any]], model_config_patch: Optional[dict[str, Any]]=None, watermark: Optional[int]=None, lock_holder: Optional[str]=None, tail_count: int=0, carried_messages: Optional[list[dict[str, Any]]]=None, covered_ids: Optional[list[int]]=None, unresolved_held: Optional[list[dict[str, Any]]]=None, held_for_cas: Optional[list[dict[str, Any]]]=None):
+def archive_on_connection(holder, conn, session_id: str, compacted_messages: list[dict[str, Any]], model_config_patch: Optional[dict[str, Any]]=None, watermark: Optional[int]=None, lock_holder: Optional[str]=None, tail_count: int=0, carried_messages: Optional[Sequence[dict[str, Any]]]=None, covered_ids: Optional[list[int]]=None, unresolved_held: Optional[list[dict[str, Any]]]=None, held_for_cas: Optional[list[dict[str, Any]]]=None):
     # The owner's in-place compaction body, on this receipt's connection: one implementation, so
     # main's coverage/merge/timestamp/display-order fixes reach worker and mutation verbs too.
     from ..conversation._store.messages import _archive_and_compact_on_conn
     return _archive_and_compact_on_conn(holder, conn, session_id, compacted_messages,
         model_config_patch=model_config_patch, watermark=watermark, lock_holder=lock_holder,
-        tail_count=tail_count, carried_messages=carried_messages, covered_ids=covered_ids,
-        unresolved_held=unresolved_held, held_for_cas=held_for_cas)
+        tail_count=tail_count, carried_messages=list(carried_messages) if carried_messages is not None else None,
+        covered_ids=covered_ids, unresolved_held=unresolved_held, held_for_cas=held_for_cas)
 
 
 def publish_on_connection(holder, conn, *, parent_session_id: str, child_session_id: str, source: str, messages: list[dict[str, Any]], model: str | None=None, model_config: dict[str, Any] | None=None, system_prompt: str | None=None, cwd: str | None=None, profile_name: str | None=None, compression_lock_holder: str | None=None, require_compression_lease: bool=True, require_lease_refresh: bool=False, lease_ttl_seconds: float=300.0, watermark: Optional[int]=None, watermark_ceiling: Optional[int]=None):

@@ -3555,18 +3555,17 @@ def _commit_compaction(
                     # would build, and count their originals as carried duplicates like compress()'s tail.
                     persisted = rejoin_compressed_head_and_tail(compressed, verbatim_tail)
                     tail_count += len(verbatim_tail)
-                from agent.conversation_compression_archive import commit_compaction, coverage_for_commit
+                from agent.conversation_compression_archive import collect_in_place_carried, commit_compaction, coverage_for_commit
                 covered_ids, unresolved_held = coverage_for_commit(
-                    agent._session_db, agent.session_id,
-                    original_messages,
-                    verbatim_tail, persistence=store)
+                    agent._session_db, agent.session_id, original_messages, verbatim_tail, persistence=store)
                 commit_compaction(
                     agent._session_db, store,
                     agent.session_id, persisted, model_config_patch=dict(PROACTIVE_PRUNE_MODEL_CONFIG_CLEAR),
                     watermark=_held_watermark(agent, lease.watermark, messages, verbatim_tail),
-                    lock_holder=lease.holder, tail_count=tail_count, carried_messages=carried_messages,
-                    covered_ids=covered_ids, unresolved_held=unresolved_held,
-                )
+                    lock_holder=lease.holder, tail_count=tail_count,
+                    carried_messages=collect_in_place_carried(
+                        compressed, _tail_tagged_ids, verbatim_tail=verbatim_tail, extra=carried_messages),
+                    covered_ids=covered_ids, unresolved_held=unresolved_held)
                 compressed = persisted
                 split_status = "in_place_committed"
                 # compress() returned marker-swept copies; stamp them as persisted or the next

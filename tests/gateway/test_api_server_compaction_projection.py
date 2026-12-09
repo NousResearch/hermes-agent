@@ -154,6 +154,14 @@ class TestMessageProjection:
 
         assert _is_compressed_summary_message(message) is False
 
+    def test_message_response_emits_message_uid_only_when_non_empty(self):
+        with_uid = APIServerAdapter._message_response(_row("user", "hello", message_uid="uid-123"))
+        assert with_uid["message_uid"] == "uid-123"
+
+        for absent in (_row("user", "hello"), _row("user", "hello", message_uid=None), _row("user", "hello", message_uid="")):
+            projected = APIServerAdapter._message_response(absent)
+            assert "message_uid" not in projected
+
 
 class TestSummaryRecognizer:
     @pytest.mark.parametrize(
@@ -246,6 +254,7 @@ class TestMessagesEndpointProjection:
         assert messages[0]["display_kind"] == "hidden"
         assert messages[1]["content"] == "Refactor complete."
         assert messages[2]["content"] == REAL_USER
+        assert all(isinstance(m.get("message_uid"), str) and m["message_uid"] for m in messages)
         rendered = " ".join(str(message.get("content") or "") for message in messages)
         assert "PRIOR CONTEXT" not in rendered
         assert "CONTEXT COMPACTION" not in rendered

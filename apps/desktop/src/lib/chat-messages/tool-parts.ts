@@ -1197,7 +1197,16 @@ export function applyStoredToolResult(messages: ChatMessage[], toolMessage: Sess
       continue
     }
 
-    messages[i] = { ...message, parts, serverRowSpan: (message.serverRowSpan ?? 1) + 1 }
+    const uid = typeof toolMessage.message_uid === 'string' ? toolMessage.message_uid.trim() : ''
+    const existingUids = message.sourceMessageUids ?? (message.messageUid ? [message.messageUid] : [])
+    const sourceMessageUids = uid && !existingUids.includes(uid) ? [...existingUids, uid] : message.sourceMessageUids
+
+    messages[i] = {
+      ...message,
+      parts,
+      serverRowSpan: (message.serverRowSpan ?? 1) + 1,
+      ...(sourceMessageUids ? { sourceMessageUids } : {})
+    }
 
     return true
   }

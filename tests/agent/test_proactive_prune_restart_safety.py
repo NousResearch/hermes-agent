@@ -662,3 +662,55 @@ def test_a_user_edit_landing_after_the_precheck_stays_active_in_the_commit(store
     assert live.count("edited inside the window") == 1  # the newer edit keeps its single active row
     assert "start" not in live  # the stale pre-edit body was never republished
     other.close()
+
+
+def test_fallback_rewinds_only_post_prune_suffix_preserving_tool_and_display_order(store) -> None:
+    """Proactive prune fallback must leave pruned tool originals AND pre-prune rows archived (0,1)
+    so full tool outputs paint once in their exact chronological slot, while rewinding the contiguous
+    unchanged suffix after the last pruned row to (0,0) (regression for #155151)."""
+    session_id = "PRUNE_FALLBACK_SUFFIX_ORDER"
+    seed_session(store, session_id, "telegram")
+    rows = [
+        {"role": "user", "content": "start task", "timestamp": 100.0},
+        {"role": "assistant", "content": "", "timestamp": 101.0, "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "read_file", "arguments": '{"path": "a.py"}'}}]},
+        {"role": "tool", "tool_call_id": "c1", "tool_name": "read_file",
+         "content": "FULL_PRUNED_TOOL_BODY " + ("x" * 20_000), "timestamp": 102.0},
+        {"role": "assistant", "content": "analyzed a.py", "timestamp": 103.0},
+        {"role": "user", "content": "keep going suffix-one", "timestamp": 104.0},
+        {"role": "assistant", "content": "working suffix-two", "timestamp": 105.0},
+        {"role": "user", "content": "final check suffix-three", "timestamp": 106.0},
+        {"role": "assistant", "content": "all done suffix-four", "timestamp": 107.0},
+    ]
+    seed_messages(store, session_id, *rows)
+    agent = _build_agent(store, session_id)
+    _configure_pruning(agent)
+    agent.context_compressor.protect_first_n = 1
+    agent.context_compressor.protect_last_n = 4
+    messages = conversation(store, session_id, _WITH_ROW_IDS)
+
+    with patch.object(agent.context_compressor, "_rewrite_pruned_rows_in_place", return_value=None):
+        result, count = agent.context_compressor.prune_tool_results_only(messages, current_tokens=120_000)
+
+    assert count == 1 and result is not messages
+    display = store.messages.read_transcript(session_id, _DISPLAY)
+    assert [(r.role, r.content.split(" ")[0] if isinstance(r.content, str) else r.content) for r in display] == [
+        ("user", "start"),
+        ("assistant", ""),
+        ("tool", "FULL_PRUNED_TOOL_BODY"),
+        ("assistant", "analyzed"),
+        ("user", "keep"),
+        ("assistant", "working"),
+        ("user", "final"),
+        ("assistant", "all"),
+    ]
+    # Suffix rows strictly after the pruned tool row had their originals rewound to (0,0) (1 visible/searchable copy).
+    all_rows = transcript_rows(store, session_id, _ALL_ROWS)
+    for content in ("analyzed a.py", "keep going suffix-one", "working suffix-two", "final check suffix-three", "all done suffix-four"):
+        copies = [r for r in all_rows if r["content"] == content]
+        assert sorted((r["active"], r["compacted"]) for r in copies) == [(0, 0), (1, 0)], (content, copies)
+    # The pruned tool original stays (0,1) while the model's active row holds the pruned stub.
+    tool_copies = [r for r in all_rows if r["role"] == "tool"]
+    assert sorted((r["active"], r["compacted"]) for r in tool_copies) == [(0, 1), (1, 0)]
+    assert any(r["active"] == 0 and r["compacted"] == 1 and "FULL_PRUNED_TOOL_BODY" in r["content"] for r in tool_copies)
+    assert any(r["active"] == 1 and "FULL_PRUNED_TOOL_BODY" not in r["content"] for r in tool_copies)

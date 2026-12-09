@@ -312,6 +312,7 @@ function appendFailedTurnCard(result: ChatMessage[], message: SessionMessage, in
     pending: false,
     serverRowSpan: replacesNotice ? 1 : 0,
     ...(replacesNotice && rowId !== undefined ? { rowId } : {}),
+    ...(replacesNotice ? messageUidFields(normalizedMessageUid(message), []) : {}),
     ...failure,
     ...(message.timestamp ? { timestamp: message.timestamp } : {})
   })
@@ -381,6 +382,71 @@ function pluginCardField(message: SessionMessage): Pick<ChatMessage, 'pluginCard
   return pluginCard ? { pluginCard } : {}
 }
 
+function stampPartSourceIdentity(
+  parts: ChatMessagePart[],
+  rowId: number | undefined,
+  uid: string | undefined
+): void {
+  if (rowId === undefined && uid === undefined) {
+    return
+  }
+
+  for (const part of parts) {
+    if (part.type === 'text') {
+      if (rowId !== undefined) {
+        part.sourceRowId = rowId
+      }
+
+      if (uid !== undefined) {
+        part.sourceMessageUid = uid
+      }
+    } else if (part.type === 'reasoning' && uid !== undefined) {
+      part.sourceMessageUid = uid
+    }
+  }
+}
+
+function normalizedMessageUid(message: SessionMessage): string | undefined {
+  const uid = typeof message.message_uid === 'string' ? message.message_uid.trim() : ''
+
+  return uid || undefined
+}
+
+function appendUniqueUids(target: string[], ...values: (string | undefined)[]): string[] {
+  for (const value of values) {
+    if (value && !target.includes(value)) {
+      target.push(value)
+    }
+  }
+
+  return target
+}
+
+function absorbMessageUids(message: ChatMessage | undefined, incoming: (string | undefined)[]): void {
+  if (!message || !incoming.length) {
+    return
+  }
+
+  const base = message.sourceMessageUids ? [...message.sourceMessageUids] : message.messageUid ? [message.messageUid] : []
+  const merged = appendUniqueUids(base, ...incoming)
+
+  if (merged.length) {
+    message.sourceMessageUids = merged
+  }
+}
+
+function messageUidFields(
+  uid: string | undefined,
+  absorbedUids: string[]
+): Pick<ChatMessage, 'messageUid' | 'sourceMessageUids'> {
+  const merged = appendUniqueUids([...absorbedUids], uid)
+
+  return {
+    ...(uid ? { messageUid: uid } : {}),
+    ...(merged.length ? { sourceMessageUids: merged } : {})
+  }
+}
+
 /** An assistant row read into the tool bubble before it. A reply stopped after a
  *  tool round folds in here, and its row still says the reply was stopped. */
 function foldIntoToolBubble(
@@ -391,6 +457,7 @@ function foldIntoToolBubble(
 ): void {
   bubble.parts = [...bubble.parts, ...parts]
   bubble.durableComplete = durableComplete
+  absorbMessageUids(bubble, [normalizedMessageUid(message)])
 
   if (messageInterrupted(message.display_metadata)) {
     bubble.interrupted = true
@@ -488,6 +555,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   // backend rows, so the folded message has to report how many it covers
   // (see ChatMessage.serverRowSpan).
   let pendingToolRows = 0
+  let pendingToolUids: string[] = []
   let activeAssistantIndex: null | number = null
   // Todo history is stateful. Only a result from the nearest prior assistant
   // call in this turn may update it; a display-only orphan can still render.
@@ -525,6 +593,11 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     pendingToolParts = []
     pendingToolTimestamp = undefined
     pendingToolRows = 0
+    pendingToolUids = []
+  }
+
+  const recordPendingToolUid = (message: SessionMessage) => {
+    appendUniqueUids(pendingToolUids, normalizedMessageUid(message))
   }
 
   /** Attribute `rows` backend rows to a folded message (absent field means one). */
@@ -604,6 +677,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     active.durableComplete = false
     active.timestamp = earliestTimestamp(active.timestamp, timestamp, ...parts.map(part => part.timestamp))
     absorbRows(active, pendingToolRows)
+    absorbMessageUids(active, pendingToolUids)
 
     return true
   }
@@ -620,6 +694,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         parts: pendingToolParts,
         durableComplete: false,
         ...(pendingToolRows > 1 ? { serverRowSpan: pendingToolRows } : {}),
+        ...(pendingToolUids.length ? { sourceMessageUids: [...pendingToolUids] } : {}),
         timestamp: pendingToolTimestamp
       })
       activeAssistantIndex = result.length - 1
@@ -661,6 +736,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         pendingToolParts = [...pendingToolParts, storedToolMessagePart(message, index)]
         pendingToolTimestamp ??= message.timestamp
         pendingToolRows += 1
+        recordPendingToolUid(message)
 
         return
       }
@@ -670,6 +746,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       if (updatedPendingToolParts) {
         pendingToolParts = updatedPendingToolParts
         pendingToolRows += 1
+        recordPendingToolUid(message)
 
         return
       }
@@ -681,6 +758,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       pendingToolParts = [...pendingToolParts, storedToolMessagePart(message, index)]
       pendingToolTimestamp ??= message.timestamp
       pendingToolRows += 1
+      recordPendingToolUid(message)
 
       return
     }
@@ -759,13 +837,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       )
     }
 
-    if (rowId !== undefined) {
-      for (const part of parts) {
-        if (part.type === 'text') {
-          part.sourceRowId = rowId
-        }
-      }
-    }
+    stampPartSourceIdentity(parts, rowId, normalizedMessageUid(message))
 
     if (!parts.length && !extractedAttachmentRefs?.length) {
       if (message.role === 'assistant') {
@@ -786,11 +858,13 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       pendingToolParts = [...pendingToolParts, ...parts]
       pendingToolTimestamp ??= message.timestamp
       pendingToolRows += 1
+      recordPendingToolUid(message)
 
       return
     }
 
     let pendingAbsorbedRows = 0
+    let pendingAbsorbedUids: string[] = []
 
     // A machine notice stored as an assistant row (the failed-turn boundary) is
     // Hermes speaking: it must not join the tool-call reply it follows.
@@ -799,6 +873,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
         if (!appendPartsToActiveAssistant(pendingToolParts, message.timestamp ?? pendingToolTimestamp)) {
           parts.unshift(...pendingToolParts)
           pendingAbsorbedRows = pendingToolRows
+          pendingAbsorbedUids = pendingToolUids
         }
 
         clearPendingTools()
@@ -853,6 +928,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
       ...pluginCardField(message),
       timestamp: earliestTimestamp(message.timestamp, ...parts.map(part => part.timestamp)),
       ...(rowId !== undefined ? { rowId } : {}),
+      ...messageUidFields(normalizedMessageUid(message), pendingAbsorbedUids),
       ...promptSubmission(message),
       ...(pendingAbsorbedRows > 0 ? { serverRowSpan: pendingAbsorbedRows + 1 } : {}),
       ...(reactions.length ? { reactions } : {}),

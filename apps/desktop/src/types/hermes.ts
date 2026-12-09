@@ -833,6 +833,8 @@ export interface SessionMessage {
    */
   row_id?: number
   id?: number
+  /** Stable backend `messages.message_uid`; survives compaction row-id rewrites. */
+  message_uid?: null | string
   text?: unknown
   timestamp?: number
   tool_call_id?: null | string

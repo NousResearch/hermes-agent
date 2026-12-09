@@ -296,6 +296,14 @@ def _remember_tool_call_args(tool_calls: list, tool_call_args: dict) -> None:
             tool_call_args[tc_id] = (fn["name"], args)
 
 
+def _with_message_uid(target: dict, source: dict) -> dict:
+    """Propagate durable ``message_uid`` onto a display wire row when present."""
+    uid = source.get("message_uid")
+    if isinstance(uid, str) and uid:
+        target["message_uid"] = uid
+    return target
+
+
 def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: bool = True) -> list[dict]:
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
@@ -339,13 +347,13 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             args = tc_args or {}
             # `context` is an 80-char preview; ship args so a full-call renderer isn't truncated.
             labels = _bridged_tool_labels(name, args)
-            messages.append({"role": "tool", "name": name, "context": _tool_ctx(name, args),
+            messages.append(_with_message_uid({"role": "tool", "name": name, "context": _tool_ctx(name, args),
                              # Edit cards and settled clarify cards need the original result; other
                              # tool outputs remain omitted from this compact display projection.
                              **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage", "clarify"} else {}),
                              **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
                                 if m.get(key) is not None},
-                             **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
+                             **({"args": args} if args else {}), **({"labels": labels} if labels else {})}, m))
             continue
         # Verified native images already projected as refs; bound every remaining inline payload
         # (including captions, withheld prompts and /steer text) before emitting the display row.
@@ -375,7 +383,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
             msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
-        messages.append(msg)
+        messages.append(_with_message_uid(msg, m))
     return project_history_commentary(messages, home=profile_home)
 
 

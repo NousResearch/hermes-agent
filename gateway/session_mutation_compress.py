@@ -35,8 +35,8 @@ async def prepare_compress(authority, live, payload, prepared):
     from agent.context_compressor import ContextCompressor
     from agent.agent_init import _parse_config_int
     from agent.model_metadata import estimate_request_tokens_rough
-    from hermes_cli.partial_compress import (
-        rejoin_compressed_head_and_tail, split_history_for_partial_compress, summarize_compress_preview)
+    from hermes_cli.partial_compress import split_history_for_partial_compress, summarize_compress_preview
+    from persistence.conversation.messages import ConversationRequest
     from utils import is_truthy_value
     request = compress_request(payload)
     snapshot = prepared['snapshot']
@@ -49,7 +49,8 @@ async def prepare_compress(authority, live, payload, prepared):
     if runtime.get('api_mode') == 'codex_app_server':
         raise AuthorityRefusal('runtime_coordination_required')
     store = authority_persistence(authority)
-    history = [m.as_openai_message() for m in store.messages.read_conversation(snapshot['target'])]
+    history = [m.as_openai_message() for m in store.messages.read_conversation(
+        snapshot['target'], ConversationRequest(include_row_ids=True))]
     messages = [m for m in history if m.get('role') in {'user', 'assistant', 'tool'}]
     head, tail = messages, []
     if request.partial:
@@ -92,9 +93,9 @@ async def prepare_compress(authority, live, payload, prepared):
             compressed = compressor.compress(json.loads(json.dumps(head)), force=True,
                                                focus_topic=request.focus_topic, memory_context=memory_context)
             if not any(m.get('_compressed_summary') for m in compressed):
-                return None, compressor
-            return rejoin_compressed_head_and_tail(compressed, tail), compressor
-    compressed, compressor = await asyncio.to_thread(summarize)
+                return (None, 0, []), compressor
+            return _finalize_prepared_tail(compressed, tail), compressor
+    (compressed, tail_count, carried), compressor = await asyncio.to_thread(summarize)
     owner.context_compressor = compressor
     owner.owned = resident is None and not isinstance(compressor, ContextCompressor)
     # The same report every native /compress prints ("Compressed: N → M messages").
@@ -118,26 +119,46 @@ async def prepare_compress(authority, live, payload, prepared):
     # The committed boundary is announced to the engine that compressed (``on_session_start``
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
-                in_place=is_truthy_value(options.get('in_place'), default=True))
+                in_place=is_truthy_value(options.get('in_place'), default=True),
+                tail_count=tail_count, carried_messages=carried)
+
+
+def _finalize_prepared_tail(compressed_head, tail):
+    """Pop ``_compaction_tail`` markers, rejoin any verbatim tail, and return
+    ``(messages, tail_count, carried_messages)`` matching ``_commit_compaction``.
+
+    Only post-summary carried tail rows (tagged ``_compaction_tail`` plus ``tail``) are
+    carried — never pre-middle protected head rows, summary carriers, or restated in-flight
+    user turns — so head rows keep their pre-middle ``display_order`` while tail originals
+    rewind to ``(active=0, compacted=0)``.
+    """
+    from agent.conversation_compression_archive import carried_tail_messages
+    from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
+    tail_tagged = [m for m in compressed_head if isinstance(m, dict) and m.pop('_compaction_tail', None)]
+    for m in tail:
+        if isinstance(m, dict):
+            m.pop('_compaction_tail', None)
+    tail_count = len(tail_tagged) + len(tail)
+    carried = carried_tail_messages([*tail_tagged, *tail])
+    return rejoin_compressed_head_and_tail(compressed_head, tail), tail_count, carried
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):
-    """One forced ``compress()`` on a plugin engine; None when it changed nothing or would grow the
-    conversation (the agent path refuses a growing result the same way)."""
+    """One forced ``compress()`` on a plugin engine; ``(None, 0, [])`` when it changed nothing or
+    would grow the conversation (the agent path refuses a growing result the same way)."""
     from agent.conversation_compression import _supported_compression_kwargs
     from agent.model_metadata import estimate_messages_tokens_rough, estimate_request_tokens_rough
-    from hermes_cli.partial_compress import rejoin_compressed_head_and_tail
     engine._last_compress_refused_would_grow = False
     compressed = engine.compress(json.loads(json.dumps(head)), **_supported_compression_kwargs(
         engine.compress, current_tokens=estimate_request_tokens_rough(head),
         focus_topic=request.focus_topic, force=True, memory_context=memory_context))
     if compressed == head:
-        return None
-    compressed = rejoin_compressed_head_and_tail(compressed, tail)
+        return None, 0, []
+    compressed, tail_count, carried = _finalize_prepared_tail(compressed, tail)
     if estimate_messages_tokens_rough(compressed) > estimate_messages_tokens_rough(messages):
         engine._last_compress_refused_would_grow = True  # read by the /compress report
-        return None
-    return compressed
+        return None, 0, []
+    return compressed, tail_count, carried
 
 
 def _end_engine(owner, session_id, messages):

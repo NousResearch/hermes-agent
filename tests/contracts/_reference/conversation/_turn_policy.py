@@ -64,6 +64,11 @@ def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
     return turns.sidecar_steer_text(message)
 
 
+def restates_inflight_request(message: Mapping[str, Any]) -> bool:
+    """Whether *message* re-states an in-flight user request after mid-turn compaction (``turns.restates_inflight_request``)."""
+    return bool(turns.restates_inflight_request(dict(message)))
+
+
 def user_originated_turn_view(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     result: Optional[dict[str, Any]] = turns.user_originated_turn_view(message)
     return result

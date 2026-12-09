@@ -6,7 +6,6 @@ Registered onto the assembled backend as the ``lineage`` attribute. It owns no t
 from __future__ import annotations
 
 import time
-from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any, Mapping, Optional, Sequence
 
@@ -27,9 +26,8 @@ from .sessions import InMemorySessionRepository, blank_session_row, sync_lineage
 from .sessions_listing import recency_key
 from .transcript_store import (
     RESET_END_REASONS,
-    _hashable,
-    _payload,
     _Transcript,
+    carry_parent_timestamps,
     clone_rows,
     conversation_dicts,
     dedupe_display,
@@ -84,18 +82,8 @@ def _descent_child(table: Mapping[str, dict[str, Any]], row: Mapping[str, Any]) 
     return not (parent is not None and parent["end_reason"] in RESET_END_REASONS and row["session_key"] and row["session_key"] == parent["session_key"])
 
 
-def _carry_parent_timestamps(parent: Optional[_Transcript], handoff: Sequence[NewMessage]) -> list[NewMessage]:
-    """Handoff rows without a timestamp take the matching parent row's, so the child copy keeps the original's display identity (``SessionMessagesMixin._carry_parent_timestamps``): donors are the parent's active rows by role, content, tool call id, tool calls and tool name, first match wins."""
-    donors: dict[tuple[Any, ...], list[float]] = {}
-    for row in parent.active() if parent is not None else ():
-        m = row.message
-        donors.setdefault((m.role, _hashable(m.content), m.tool_call_id, _hashable(list(m.tool_calls)), m.tool_name), []).append(row.epoch)
-    carried: list[NewMessage] = []
-    for message in handoff:
-        stored = _payload(message)
-        queue = donors.get((stored.role, _hashable(stored.content), stored.tool_call_id, _hashable(list(stored.tool_calls)), stored.tool_name))
-        carried.append(message if message.timestamp is not None or not queue else replace(message, timestamp=queue.pop(0)))
-    return carried
+def _carry_parent_timestamps(parent: Optional[_Transcript], handoff: Sequence[NewMessage], *, max_id: Optional[int] = None) -> list[NewMessage]:
+    return carry_parent_timestamps(parent, handoff, max_id=max_id)
 
 
 def _counter(row: Optional[Mapping[str, Any]], column: str) -> int:
@@ -347,7 +335,10 @@ class InMemoryLineageRepository:
         namespace = _messages_namespace(self._backend, scope)
         parent_rows = namespace["transcripts"].get(parent_id)
         staged = _Transcript()
-        published = insert_rows(namespace, staged, _carry_parent_timestamps(parent_rows, handoff))
+        published = insert_rows(
+            namespace, staged,
+            _carry_parent_timestamps(parent_rows, handoff, max_id=None if watermark is None else int(watermark)),
+        )
         if watermark is not None and parent_rows is not None:
             # The parent's concurrent tail is cloned after the handoff; the originals stay in the closed parent.
             clone_rows(namespace, staged, [row for row in parent_rows.active()

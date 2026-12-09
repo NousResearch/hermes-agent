@@ -72,6 +72,31 @@ def _changed_rows(messages: list[dict[str, Any]], pruned: list[dict[str, Any]]) 
     return sum(original is not replacement and original != replacement for original, replacement in zip(messages, pruned))
 
 
+def _unchanged_prune_suffix(
+    messages: list[dict[str, Any]], pruned_msgs: list[dict[str, Any]], persisted_marker: str,
+) -> Optional[list[dict[str, Any]]]:
+    """Unchanged rows strictly after the last modified row in a proactive prune fallback.
+
+    Modified rows (pruned tool results) stay ``(active=0, compacted=1)`` so display reads paint the
+    full original once. Unchanged rows BEFORE a modified row also stay ``(0,1)`` so their live
+    copies inherit their pre-prune ``display_order`` rather than jumping after the archived tool
+    original. Only the contiguous unchanged suffix after the last modified row rewinds safely.
+    """
+    if len(messages) != len(pruned_msgs):
+        return None
+    ignored = {persisted_marker, "_row_id"}
+    last_modified = -1
+    for idx, (original, replacement) in enumerate(zip(messages, pruned_msgs)):
+        if (not isinstance(original, dict) or not isinstance(replacement, dict)
+                or {k: v for k, v in original.items() if k not in ignored}
+                != {k: v for k, v in replacement.items() if k not in ignored}):
+            last_modified = idx
+    if last_modified < 0:
+        return None
+    from agent.conversation_compression_archive import carried_tail_messages
+    return carried_tail_messages(messages[last_modified + 1:]) or None
+
+
 def _keep_running_turn(
     messages: list[dict[str, Any]], pruned: list[dict[str, Any]], turn_start: int | None,
 ) -> tuple[list[dict[str, Any]], int] | None:
@@ -271,6 +296,7 @@ class ProactivePruneMixin:
                         session_db, store, session_id, pruned_msgs,
                         model_config_patch=model_config_patch,
                         watermark=watermark,
+                        carried_messages=_unchanged_prune_suffix(messages, pruned_msgs, _DB_PERSISTED_MARKER),
                         covered_ids=covered_ids, unresolved_held=unresolved_held,
                         held_for_cas=messages)
             except StaleHeldHistory:

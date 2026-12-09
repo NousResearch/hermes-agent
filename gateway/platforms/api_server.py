@@ -2472,11 +2472,11 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
     @staticmethod
     def _message_response(message: dict[str, Any]) -> dict[str, Any]:
         message = _project_client_message(message)
-        safe_keys = (
-            "id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
-            "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",
-            "display_kind", "content_truncated", "content_bytes", "content_chars")
-        return {key: message.get(key) for key in safe_keys if key in message}
+        safe_keys = ("id", "session_id", "role", "content", "tool_call_id", "tool_calls", "tool_name",
+                     "timestamp", "token_count", "finish_reason", "reasoning", "reasoning_content",
+                     "display_kind", "content_truncated", "content_bytes", "content_chars")
+        return {key: message.get(key) for key in safe_keys if key in message} | (
+            {"message_uid": uid} if isinstance(uid := message.get("message_uid"), str) and uid else {})
 
     async def _read_json_body(self, request: web.Request) -> tuple[dict[str, Any], Optional[web.Response]]:
         try:

@@ -702,6 +702,10 @@ CREATE INDEX IF NOT EXISTS idx_messages_active_null
 -- Logical-identity recovery (agent.transcript_repair._active_logical_message_row) runs inside the write lock.
 CREATE INDEX IF NOT EXISTS idx_messages_session_uid
     ON messages(session_id, message_uid) WHERE active = 1;
+-- Non-tool display dedupe (compaction_display.not_a_superseded_archived_copy_sql) probes display-visible uid copies.
+CREATE INDEX IF NOT EXISTS idx_messages_session_display_uid
+    ON messages(session_id, message_uid, active, compacted, id)
+    WHERE message_uid IS NOT NULL AND (active = 1 OR compacted = 1);
 CREATE INDEX IF NOT EXISTS idx_sessions_session_key
     ON sessions(session_key, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_sessions_gateway_peer

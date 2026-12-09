@@ -129,8 +129,8 @@ describe('user device declaration', () => {
     await vi.waitFor(() => expect(declarations(socket)).toEqual([DEVICE, { ...DEVICE, mode: 'always' }, null]))
   })
 
-  it('names the agents it is Off for only to a backend that reads off_profiles', async () => {
-    const perAgent = { ...DEVICE, off_profiles: ['code-review'] }
+  it('names its connection and the agents it is Off for only to a backend that reads off_profiles', async () => {
+    const perAgent = { ...DEVICE, connection_id: 'spark', off_profiles: ['code-review'] }
     const older = makeClient()
 
     older.device = perAgent

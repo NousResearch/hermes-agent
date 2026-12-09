@@ -50818,6 +50818,12 @@
             "maxItems": 512,
             "title": "Off Profiles",
             "type": "array"
+          },
+          "connection_id": {
+            "default": "",
+            "maxLength": 128,
+            "title": "Connection Id",
+            "type": "string"
           }
         },
         "required": [

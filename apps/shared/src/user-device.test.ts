@@ -37,7 +37,12 @@ describe('per-agent execution on this computer', () => {
       descriptor
     }
 
-    expect(userDeviceDeclaration(state, 'cloud-reviews')).toEqual({ ...descriptor, mode: 'ask', off_profiles: ['default'] })
-    expect(userDeviceDeclaration(state, 'spark')).toEqual({ ...descriptor, mode: 'ask', off_profiles: [] })
+    expect(userDeviceDeclaration(state, 'cloud-reviews')).toEqual({
+      ...descriptor,
+      connection_id: 'cloud-reviews',
+      mode: 'ask',
+      off_profiles: ['default']
+    })
+    expect(userDeviceDeclaration(state, 'spark')).toEqual({ ...descriptor, connection_id: 'spark', mode: 'ask', off_profiles: [] })
   })
 })

@@ -570,27 +570,35 @@ async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(d
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
-async def test_one_connections_agent_off_never_reaches_another_connections_chat(device_chat, tmp_path):
+async def test_an_agents_setting_follows_its_saved_connection_across_sockets(device_chat, tmp_path):
     """Two saved connections to this backend share the computer's device id but keep their own per-agent
-    settings: one naming this agent Off neither withdraws the chat the other connection serves nor, once it is
-    Off on its own connection, turns it back on. The whole computer Off still reaches it from either."""
+    settings. The agent Off on connection tower withdraws tower's chat; tower reconnecting on a new socket
+    with it back on restores it, and nothing connection spark declares turns it off or on. The whole
+    computer Off still reaches it from either."""
     from gateway import user_device_bridge
     from tui_gateway.connection_capabilities import apply_client_capabilities
-    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
     try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        spark = {**tower, "connection_id": "spark"}
+        apply_client_capabilities(chat.client, {"device": tower})
         route = user_device_bridge.session_route(chat.authority, chat.session_id)
-        other = _DesktopDevice(asyncio.get_running_loop())
-        agent_off = {**_descriptor(tmp_path, chat.work), "off_profiles": ["default"]}
-        apply_client_capabilities(other, {"device": agent_off})
+        other = _DesktopDevice(loop)
+        apply_client_capabilities(other, {"device": {**spark, "off_profiles": ["default"]}})
         assert not route.withdrawn and route.transport is chat.client
 
-        apply_client_capabilities(chat.client, {"device": agent_off})
+        apply_client_capabilities(chat.client, {"device": {**tower, "off_profiles": ["default"]}})
         assert route.withdrawn
-        apply_client_capabilities(other, {"device": _descriptor(tmp_path, chat.work)})
-        assert route.withdrawn and route.transport is chat.client
+        apply_client_capabilities(other, {"device": spark})
+        assert route.withdrawn
 
-        apply_client_capabilities(chat.client, {"device": _descriptor(tmp_path, chat.work)})
-        assert not route.withdrawn
+        reconnected = _DesktopDevice(loop)
+        apply_client_capabilities(reconnected, {"device": tower})
+        assert not route.withdrawn and route.transport is reconnected
+        apply_client_capabilities(other, {"device": {**spark, "off_profiles": ["default"]}})
+        assert not route.withdrawn and route.transport is reconnected
+
         apply_client_capabilities(other, {"device": {"device_id": "testdevice01", "mode": "off"}})
         assert route.withdrawn
     finally:

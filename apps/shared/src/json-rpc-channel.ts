@@ -855,13 +855,14 @@ export class JsonRpcRequestChannel {
     await this.request('client.capabilities', { device: this.deviceForBackend(device) }).catch(() => undefined)
   }
 
-  /** An older backend refuses `off_profiles`: it gets the computer as is (the app still refuses those agents). */
+  /** An older backend refuses `off_profiles` and `connection_id`: it gets the computer as is (the app still
+   *  refuses those agents). */
   private deviceForBackend(device: UserDeviceDeclaration | null): UserDeviceDeclaration | null {
     if (!device || this.backendDeviceProfiles || !('off_profiles' in device)) {
       return device
     }
 
-    const { off_profiles: _withheld, ...rest } = device
+    const { connection_id: _connection, off_profiles: _withheld, ...rest } = device
 
     return rest
   }

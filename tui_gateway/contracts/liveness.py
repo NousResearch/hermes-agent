@@ -78,6 +78,11 @@ class UserDeviceDescriptor(Params):
     #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
     #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
     off_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] = []
+    #: The app's saved connection this declaration came over (its registry id, ``local`` for none). Two
+    #: saved connections to one backend share ``device_id`` but each keeps its own per-agent settings, so a
+    #: per-agent Off or On reaches only the sessions that connection serves, on whichever of its sockets.
+    #: Sent only to a backend whose answer said ``device_bridge_profiles``.
+    connection_id: Annotated[str, Field(max_length=128)] = ""
 
 
 class UserDeviceOff(Params):

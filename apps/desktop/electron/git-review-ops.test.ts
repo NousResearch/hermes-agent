@@ -6,6 +6,7 @@ import path from 'node:path'
 
 import { afterEach, test, vi } from 'vitest'
 
+import { repoProgramEnv } from './git-repo-programs'
 import {
   fileDiffVsHead,
   gitFor,
@@ -287,6 +288,165 @@ test.skipIf(process.platform === 'win32')(
     assert.equal(await repoStatus(dir, 'git'), null)
     assert.deepEqual(await reviewList(dir, 'uncommitted', null, 'git'), { files: [], base: null })
     assert.equal(await reviewDiff(dir, 'tracked.txt', 'uncommitted', null, false, 'git'), '')
+  }
+)
+
+// A clean tracked file stamped in the future stays racily clean, so every index refresh rewrites
+// the index and fires post-index-change.
+function keepIndexRefreshing(dir: string) {
+  const future = new Date(Date.now() + 86_400_000)
+
+  fs.utimesSync(path.join(dir, 'tracked.txt'), future, future)
+}
+
+test.skipIf(process.platform === 'win32')(
+  "the automatic reads do not run a repository command given to a hook the user's global config declares",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const home = makeMarkers()
+    const savedHome = process.env.HOME
+
+    fs.writeFileSync(path.join(home, '.gitconfig'), '[hook "Review"]\n\tevent = post-index-change\n\tcommand = :\n')
+    git(dir, 'config', 'hook.Review.command', `touch '${markers}/hook'`)
+    keepIndexRefreshing(dir)
+
+    process.env.HOME = home
+
+    try {
+      assert.ok(await repoStatus(dir, 'git'))
+      assert.deepEqual(fs.readdirSync(markers), [])
+    } finally {
+      process.env.HOME = savedHome
+    }
+
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env: { ...process.env, HOME: home } })
+    assert.deepEqual(fs.readdirSync(markers), ['hook'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'the automatic reads run no filter or configured hook with an empty name',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    fs.appendFileSync(path.join(dir, '.git', 'config'), `[filter ""]\n\tclean = touch '${markers}/clean'; cat\n`)
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    await runAutomaticReads(dir)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+
+    // Separately: an emptied filter keeps the index unwritten, which would mask the hook.
+    const hooked = makeRepo()
+
+    fs.appendFileSync(
+      path.join(hooked, '.git', 'config'),
+      `[hook ""]\n\tevent = post-index-change\n\tcommand = touch '${markers}/hook'\n`
+    )
+    keepIndexRefreshing(hooked)
+
+    assert.ok(await repoStatus(hooked, 'git'))
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+
+    git(hooked, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers).sort(), ['clean', 'hook'])
+  }
+)
+
+// A git that reports *version* and otherwise runs the real one.
+function gitReporting(version: string) {
+  const dir = makeMarkers()
+  const bin = path.join(dir, 'git')
+
+  fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\nexec git "$@"\n`, {
+    mode: 0o755
+  })
+
+  return bin
+}
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read is refused by a git too old to honour the per-repository pins',
+  async () => {
+    const dir = makeRepo()
+
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    // GIT_CONFIG_COUNT is read from 2.31.
+    assert.equal(await repoStatus(dir, gitReporting('2.30.9')), null)
+    assert.deepEqual(await reviewList(dir, 'uncommitted', null, gitReporting('2.30.9')), { files: [], base: null })
+    assert.ok(await repoStatus(dir, gitReporting('2.31.0')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'an automatic read of a partial clone is refused by a git that cannot turn lazy fetching off',
+  async () => {
+    const dir = makeRepo()
+
+    git(dir, 'config', 'remote.origin.promisor', 'true')
+
+    assert.equal(await repoStatus(dir, gitReporting('2.45.0')), null)
+    assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
+    assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
+    assert.ok(await repoStatus(dir, gitReporting('2.45.1')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a conditional include reached through a symlink is pinned before its condition holds',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const meta = path.join(dir, '.git')
+
+    // git joins `alias/../review.conf` to the including file's directory and lets the kernel walk
+    // it: through the symlink, `..` lands in `external/`, not back in `.git/`.
+    fs.mkdirSync(path.join(meta, 'external', 'inside'), { recursive: true })
+    fs.symlinkSync('external/inside', path.join(meta, 'alias'))
+    fs.writeFileSync(path.join(meta, 'external', 'review.conf'), `[filter "Conditional"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'alias/../review.conf')
+    fs.writeFileSync(path.join(meta, 'info', 'attributes'), '* filter=Conditional\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    // Discovered while inactive; the branch then changes before the read runs.
+    const env = await repoProgramEnv(dir, 'git', { ...process.env }, [])
+
+    assert.ok(env)
+    git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env })
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+  'an automatic read is refused when an include target cannot be inspected, and past the config budget',
+  async () => {
+    const dir = makeRepo()
+    const locked = path.join(dir, '.git', 'locked')
+
+    fs.mkdirSync(locked)
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'locked/review.conf')
+    fs.chmodSync(locked, 0)
+
+    try {
+      // Unreadable is not missing: git on the other branch could read it.
+      assert.equal(await repoStatus(dir, 'git'), null)
+    } finally {
+      fs.chmodSync(locked, 0o755)
+    }
+
+    assert.ok(await repoStatus(dir, 'git'))
+    fs.appendFileSync(path.join(dir, '.git', 'config'), `[hook "big"]\n\tcommand = ${'x'.repeat(1024 * 1024 + 1)}\n`)
+    assert.equal(await repoStatus(dir, 'git'), null)
   }
 )
 

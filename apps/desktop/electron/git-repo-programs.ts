@@ -1,6 +1,6 @@
 // Programs a repository's own config names by a name it picks itself: clean/smudge/process filter
-// drivers (selected through .gitattributes) and git 2.54+ configured hooks (`hook.<name>.event`,
-// run whatever core.hooksPath says). A fixed `-c` pin cannot reach them, so each automatic read
+// drivers (selected through .gitattributes) and git 2.54+ configured hooks (`hook.<name>.*`, run
+// whatever core.hooksPath says). A fixed `-c` pin cannot reach them, so each automatic read
 // discovers the names for its checkout and pins every one off. Port of
 // hermes_cli/_subprocess_compat.py::noninteractive_repo_git_env: bounded and fail-closed — null
 // means discovery cannot be trusted and the caller skips the read instead of running it half pinned.
@@ -11,37 +11,114 @@ import path from 'node:path'
 
 import { execGit } from './no-console-git'
 
-const FILTER_COMMAND_KEY = /^filter\..+\.(?:clean|smudge|process)$/is
-// The event-level `hook.<event>.enabled` switch is void once a repository also sets
-// `hook.<event>.command`, so each discovered name is disabled on its own.
-const HOOK_EVENT_KEY = /^hook\.(.+)\.event$/is
+// Subsection names may be empty (`[filter ""]`, `[hook ""]`): git loads and runs those too.
+const FILTER_COMMAND_KEY = /^filter\..*\.(?:clean|smudge|process)$/is
+// Any repository key of a hook names it: a local `hook.<name>.command` replaces the program of a
+// hook whose event the user's global config declares. The event-level `hook.<event>.enabled`
+// switch is void once a repository also sets `hook.<event>.command`, so each name is disabled.
+const HOOK_KEY = /^hook\.(.*)\.[^.]*$/is
+// A partial clone fetches a missing blob through the repository's transport unless
+// GIT_NO_LAZY_FETCH is honoured.
+const PARTIAL_CLONE_KEY = /^(?:extensions\.partialclone|remote\..*\.promisor)$/is
 // `includeIf` is evaluated against the CURRENT checkout (`onbranch:`, `gitdir:`), so the read can
 // load an include this discovery's `--includes` skipped: every include target is read directly.
 const INCLUDE_IF_KEY = /^includeif\..*\.path$/is
 // Any include inside an include target: discovery does not walk it twice.
 const INCLUDE_KEY = /^include(?:if\..*)?\.path$/is
-const DISCOVERY_KEYS_REGEXP = String.raw`^(filter\..*\.(clean|smudge|process)|hook\..*\.event|include\.path|includeif\..*\.path)$`
+const DISCOVERY_KEYS_REGEXP = String.raw`^(filter\..*\.(clean|smudge|process)|hook\..*\..*|extensions\.partialclone|remote\..*\.promisor|include\.path|includeif\..*\.path)$`
 // Only the repository's own config is untrusted; the user's global/system config stays theirs.
 const REPOSITORY_SCOPES = new Set(['local', 'worktree'])
 const MAX_INCLUDE_TARGETS = 16
 // Each pinned key costs two env entries; past this many every spawn would fail with E2BIG.
 const MAX_PINNED_KEYS = 256
-// Repositories (superproject + nested submodules) walked per read.
+// Repositories (superproject + nested submodules) walked per read, and gitlinks checked for a
+// checkout, both counted as they are found.
 const MAX_SUBMODULE_REPOS = 64
+const MAX_GITLINKS = 4096
+// Whole discovery, every probe included, and the config text it may read.
+const DISCOVERY_BUDGET_MS = 10_000
+const MAX_CONFIG_OUTPUT = 1024 * 1024
 // Git's `--get-regexp` is locale-sensitive: under a UTF-8 locale `.` does not match a byte that is
 // not valid UTF-8, so such a name would be silently left out. The C locale matches every byte; a
 // name that then does not decode round-trip (U+FFFD) refuses the read.
 const BYTE_LOCALE = { LANG: 'C', LC_ALL: 'C' }
 const LOSSY = '\uFFFD'
+// GIT_CONFIG_COUNT (the pins) is read from 2.31; older git ignores it and would run unpinned.
+const MIN_GIT: Version = [2, 31, 0]
+// GIT_NO_LAZY_FETCH: 2.45.1, backported to these maintenance lines.
+const NO_LAZY_FETCH_BACKPORTS: Record<number, number> = { 39: 4, 40: 2, 41: 1, 42: 2, 43: 4, 44: 1 }
 
+type Version = [number, number, number]
 type Probe = (args: string[], timeoutMs: number) => Promise<{ code: number; stdout: string } | null>
+
+interface Scan {
+  probe: Probe
+  config: { bytes: number }
+  repos: number
+  gitlinks: number
+}
+
+const versions = new Map<string, Promise<Version | null>>()
+
+function atLeast(version: Version, floor: Version): boolean {
+  for (let i = 0; i < 3; i++) {
+    if (version[i] !== floor[i]) {
+      return version[i] > floor[i]
+    }
+  }
+
+  return true
+}
+
+function honoursNoLazyFetch([major, minor, patch]: Version): boolean {
+  return atLeast([major, minor, patch], [2, 45, 1]) || (major === 2 && patch >= (NO_LAZY_FETCH_BACKPORTS[minor] ?? Infinity))
+}
+
+// `git --version` of *gitBin*, once per binary. Null when it cannot be read.
+function gitVersion(gitBin: string, env: NodeJS.ProcessEnv): Promise<Version | null> {
+  let pending = versions.get(gitBin)
+
+  if (!pending) {
+    pending = execGit(gitBin, ['--version'], { env, timeoutMs: 5000 }).then(
+      ({ code, stdout }) => {
+        const match = code === 0 ? /^git version (\d+)\.(\d+)(?:\.(\d+))?/.exec(stdout) : null
+
+        if (!match) {
+          versions.delete(gitBin)
+
+          return null
+        }
+
+        return [Number(match[1]), Number(match[2]), Number(match[3] ?? 0)] as Version
+      },
+      () => {
+        versions.delete(gitBin)
+
+        return null
+      }
+    )
+    versions.set(gitBin, pending)
+  }
+
+  return pending
+}
 
 function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[]): Probe {
   const pins = config.flatMap(entry => ['-c', entry])
+  const deadline = Date.now() + DISCOVERY_BUDGET_MS
 
   return async (args, timeoutMs) => {
+    const remaining = Math.min(timeoutMs, deadline - Date.now())
+
+    if (remaining <= 0) {
+      return null
+    }
+
     try {
-      const result = await execGit(gitBin, [...pins, ...args], { env: { ...env, ...BYTE_LOCALE }, timeoutMs })
+      const result = await execGit(gitBin, [...pins, ...args], {
+        env: { ...env, ...BYTE_LOCALE },
+        timeoutMs: remaining
+      })
 
       return result.code === null ? null : { code: result.code, stdout: result.stdout }
     } catch {
@@ -50,21 +127,44 @@ function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[]): Probe
   }
 }
 
-// Git resolves `~/` and a path relative to the including file; `~user/` and `%(prefix)/` are not
-// worth reimplementing, so a repository naming one refuses the read.
-function includeTarget(configFile: string, value: string): string | null {
-  if (value.startsWith('%(') || (value.startsWith('~') && !value.startsWith('~/'))) {
+// Output of a `git config --get-regexp` probe within the scan's byte budget; null refuses the read.
+// rc 1 is "no such key": a verdict, not a failure.
+function configOutput(scan: Scan, listed: { code: number; stdout: string } | null): string | null {
+  if (!listed || (listed.code !== 0 && listed.code !== 1) || listed.stdout.includes(LOSSY)) {
     return null
   }
 
-  const expanded = value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value
+  scan.config.bytes += listed.stdout.length
 
-  return path.resolve(path.dirname(configFile), expanded)
+  return scan.config.bytes > MAX_CONFIG_OUTPUT ? null : listed.stdout
 }
 
+// `git` resolves `~/` and a path relative to the including file by joining strings, and the kernel
+// then walks every component (a symlink before `..` included): no lexical normalisation here, or
+// discovery and git would disagree. `~user/` and `%(prefix)/` refuse the read.
+function includeTarget(configFile: string, value: string): string | null {
+  if (!value || value.startsWith('%(') || (value.startsWith('~') && !value.startsWith('~/'))) {
+    return null
+  }
+
+  if (value.startsWith('~/')) {
+    return `${os.homedir()}${value.slice(1)}`
+  }
+
+  if (path.isAbsolute(value)) {
+    return value
+  }
+
+  const slash = Math.max(configFile.lastIndexOf('/'), process.platform === 'win32' ? configFile.lastIndexOf('\\') : -1)
+
+  return `${configFile.slice(0, slash + 1)}${value}`
+}
+
+const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code ?? '')
+
 // Absolute path of the config file an entry came from; git prints repo-local origins relative to
-// the worktree top level, not to *repo*. Null refuses the read.
-async function originFile(origin: string, repo: string, probe: Probe): Promise<string | null> {
+// its working directory (the worktree top level), not to *repo*. Null refuses the read.
+async function originFile(origin: string, toplevel: () => Promise<string | null>): Promise<string | null> {
   if (!origin.startsWith('file:')) {
     return null
   }
@@ -75,26 +175,22 @@ async function originFile(origin: string, repo: string, probe: Probe): Promise<s
     return file
   }
 
-  const top = await probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000)
+  const top = await toplevel()
 
-  if (!top || top.code !== 0 || top.stdout.includes(LOSSY)) {
-    return null
-  }
-
-  return path.join(top.stdout.replace(/\r?\n$/, ''), file) // a checkout path may end in a space
+  return top === null ? null : `${top}${path.sep}${file}`
 }
 
 // Keys of one conditional include target, read directly whatever its condition. [] for a missing
 // or already-read target (git skips a missing include file); null refuses the read.
-async function includeIfNames(target: string, targets: Set<string>, probe: Probe): Promise<string[] | null> {
+async function includeIfNames(target: string, targets: Set<string>, scan: Scan): Promise<string[] | null> {
   let real: string
   let isFile: boolean
 
   try {
     real = await fs.realpath(target)
     isFile = (await fs.stat(real)).isFile()
-  } catch {
-    return []
+  } catch (error) {
+    return isMissing(error) ? [] : null
   }
 
   if (targets.has(real)) {
@@ -108,34 +204,47 @@ async function includeIfNames(target: string, targets: Set<string>, probe: Probe
 
   targets.add(real)
 
-  const included = await probe(['config', '--file', real, '--name-only', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP], 2000)
+  const included = configOutput(
+    scan,
+    await scan.probe(['config', '--file', real, '--name-only', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP], 2000)
+  )
 
-  if (!included || (included.code !== 0 && included.code !== 1) || included.stdout.includes(LOSSY)) {
+  if (included === null) {
     return null
   }
 
-  const found = included.stdout.split('\0')
+  const found = included.split('\0')
 
   // An include inside an include target would need the same walk again; refuse instead.
   return found.some(name => INCLUDE_KEY.test(name)) ? null : found
 }
 
-// Filter-command, hook and include keys git would load from the repository's own config at *repo*.
-async function repoProgramNames(repo: string, probe: Probe): Promise<string[] | null> {
-  const listed = await probe(
-    ['-C', repo, 'config', '--includes', '--show-scope', '--show-origin', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP],
-    2000
+// Filter-command, hook, partial-clone and include keys git would load from the repository's own
+// config at *repo*.
+async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | null> {
+  const listed = configOutput(
+    scan,
+    await scan.probe(
+      ['-C', repo, 'config', '--includes', '--show-scope', '--show-origin', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP],
+      2000
+    )
   )
 
-  // rc 1 is "no such key": a verdict, not a failure.
-  if (!listed || (listed.code !== 0 && listed.code !== 1) || listed.stdout.includes(LOSSY)) {
+  if (listed === null) {
     return null
   }
 
-  const names: string[] = []
+  let names: string[] = []
   const targets = new Set<string>()
+  let top: Promise<string | null> | undefined
+
+  const toplevel = () =>
+    (top ??= scan.probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000).then(result =>
+      !result || result.code !== 0 || result.stdout.includes(LOSSY) ? null : result.stdout.replace(/\r?\n$/, '')
+    ))
+
   // -z --show-scope --show-origin: "<scope>\0<origin>\0<key>\n<value>\0" per entry.
-  const fields = listed.stdout.split('\0')
+  const fields = listed.split('\0')
 
   for (let i = 0; i + 3 <= fields.length; i += 3) {
     const [scope, origin, entry] = fields.slice(i, i + 3)
@@ -152,15 +261,15 @@ async function repoProgramNames(repo: string, probe: Probe): Promise<string[] | 
       continue
     }
 
-    const file = await originFile(origin, repo, probe)
+    const file = await originFile(origin, toplevel)
     const target = file === null ? null : includeTarget(file, newline < 0 ? '' : entry.slice(newline + 1))
-    const found = target === null ? null : await includeIfNames(target, targets, probe)
+    const found = target === null ? null : await includeIfNames(target, targets, scan)
 
     if (found === null) {
       return null
     }
 
-    names.push(...found)
+    names = names.concat(found)
   }
 
   return names
@@ -169,9 +278,9 @@ async function repoProgramNames(repo: string, probe: Probe): Promise<string[] | 
 // Checked-out submodule roots (gitlinks with a `.git` entry) of the repository at *repo*. `status`
 // and `diff` recurse into each to report it dirty, and that nested git loads the submodule's own
 // config; the pins travel in the inherited env, so its names are discovered too.
-async function initializedSubmodules(repo: string, probe: Probe): Promise<string[] | null> {
+async function initializedSubmodules(repo: string, scan: Scan): Promise<string[] | null> {
   // `:/` lists the whole index from any subdirectory; paths stay relative to *repo*.
-  const listed = await probe(['-C', repo, 'ls-files', '--stage', '-z', ':/'], 5000)
+  const listed = await scan.probe(['-C', repo, 'ls-files', '--stage', '-z', ':/'], 5000)
 
   if (!listed) {
     return null
@@ -193,7 +302,9 @@ async function initializedSubmodules(repo: string, probe: Probe): Promise<string
 
     const relative = entry.slice(tab + 1)
 
-    if (relative.includes(LOSSY)) {
+    scan.gitlinks += 1
+
+    if (relative.includes(LOSSY) || scan.gitlinks > MAX_GITLINKS) {
       return null
     }
 
@@ -201,70 +312,70 @@ async function initializedSubmodules(repo: string, probe: Probe): Promise<string
 
     try {
       await fs.lstat(path.join(root, '.git'))
+      scan.repos += 1
+
+      if (scan.repos > MAX_SUBMODULE_REPOS) {
+        return null
+      }
+
       roots.push(root)
-    } catch {
+    } catch (error) {
       // Not checked out: git does not descend into it.
+      if (!isMissing(error)) {
+        return null
+      }
     }
   }
 
   return roots
 }
 
-/**
- * `env` plus GIT_CONFIG_* pins that switch off every filter driver and configured hook the
- * repository at *cwd* (and its checked-out submodules) names, and no lazy fetch from a promisor
- * remote. Null when discovery cannot be trusted. The discovery probes run with the read's own
- * `-c` pins (*config*): `ls-files` would otherwise start the repository's fsmonitor.
- */
-export async function repoProgramEnv(
-  cwd: string,
-  gitBin: string,
-  env: NodeJS.ProcessEnv,
-  config: string[]
-): Promise<NodeJS.ProcessEnv | null> {
-  // A partial clone's missing blob would otherwise be fetched through the repository's transport.
-  const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
-  const probe = prober(gitBin, base, config)
-  const names: string[] = []
+// Every discovered key of every repository walked from *cwd*; null refuses the read.
+async function discoveredNames(cwd: string, scan: Scan): Promise<string[] | null> {
+  let names: string[] = []
   const pending = [cwd]
-  let visited = 0
 
   while (pending.length > 0) {
     const repo = pending.pop() as string
-
-    visited += 1
-
-    const found = visited <= MAX_SUBMODULE_REPOS ? await repoProgramNames(repo, probe) : null
-    const submodules = found === null ? null : await initializedSubmodules(repo, probe)
+    const found = await repoProgramNames(repo, scan)
+    const submodules = found === null ? null : await initializedSubmodules(repo, scan)
 
     if (found === null || submodules === null) {
       return null
     }
 
-    names.push(...found)
+    names = names.concat(found)
     pending.push(...submodules)
   }
 
+  return names
+}
+
+// [filter command keys to empty, keys to set false, partial clone seen]; null past the pin cap.
+function pinsFor(names: string[]): [string[], string[], boolean] | null {
   const filters: string[] = []
   const disabled: string[] = []
   const seen = new Set<string>()
+  let partial = false
 
   // Dedup on the exact key git prints: section and variable lowercased, subsection case kept, and
   // `[filter "Evil"]` is a different driver from `[filter "evil"]`.
-  for (const raw of names) {
-    const key = raw.trim()
-    const hook = HOOK_EVENT_KEY.exec(key)
+  for (const key of names) {
+    partial ||= PARTIAL_CLONE_KEY.test(key)
 
-    if (!key || seen.has(key) || !(hook || FILTER_COMMAND_KEY.test(key))) {
+    const hook = HOOK_KEY.exec(key)
+    const pin = hook ? `hook.${hook[1]}.enabled` : FILTER_COMMAND_KEY.test(key) ? key : null
+
+    if (pin === null || seen.has(pin)) {
       continue
     }
 
-    seen.add(key)
+    seen.add(pin)
 
     if (hook) {
-      disabled.push(`hook.${hook[1]}.enabled`)
+      disabled.push(pin)
     } else {
-      filters.push(key)
+      filters.push(pin)
 
       const required = `${key.slice(0, key.lastIndexOf('.'))}.required`
 
@@ -279,23 +390,60 @@ export async function repoProgramEnv(
     }
   }
 
-  const pins: Array<[string, string]> = [
-    ...filters.map((key): [string, string] => [key, '']),
-    ...disabled.map((key): [string, string] => [key, 'false'])
-  ]
+  return [filters, disabled, partial]
+}
 
-  if (filters.length > 0) {
-    // With the filters emptied a stat refresh hashes raw bytes: the read must not write that back
-    // to the index, or a file only the clean filter changes would read clean to the user.
-    base.GIT_OPTIONAL_LOCKS = '0'
-    pins.push(['diff.autoRefreshIndex', 'false'])
+/**
+ * `env` plus GIT_CONFIG_* pins that switch off every filter driver and configured hook the
+ * repository at *cwd* (and its checked-out submodules) names, and no lazy fetch from a promisor
+ * remote. Null when discovery cannot be trusted or *gitBin* cannot honour the pins. The discovery
+ * probes run with the read's own `-c` pins (*config*): `ls-files` would otherwise start the
+ * repository's fsmonitor.
+ */
+export async function repoProgramEnv(
+  cwd: string,
+  gitBin: string,
+  env: NodeJS.ProcessEnv,
+  config: string[]
+): Promise<NodeJS.ProcessEnv | null> {
+  try {
+    const version = await gitVersion(gitBin, env)
+
+    if (!version || !atLeast(version, MIN_GIT)) {
+      return null
+    }
+
+    // A partial clone's missing blob would otherwise be fetched through the repository's transport.
+    const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
+    const names = await discoveredNames(cwd, { probe: prober(gitBin, base, config), config: { bytes: 0 }, repos: 1, gitlinks: 0 })
+    const planned = names === null ? null : pinsFor(names)
+
+    if (planned === null || (planned[2] && !honoursNoLazyFetch(version))) {
+      return null
+    }
+
+    const [filters, disabled] = planned
+
+    const pins: Array<[string, string]> = [
+      ...filters.map((key): [string, string] => [key, '']),
+      ...disabled.map((key): [string, string] => [key, 'false'])
+    ]
+
+    if (filters.length > 0) {
+      // With the filters emptied a stat refresh hashes raw bytes: the read must not write that back
+      // to the index, or a file only the clean filter changes would read clean to the user.
+      base.GIT_OPTIONAL_LOCKS = '0'
+      pins.push(['diff.autoRefreshIndex', 'false'])
+    }
+
+    pins.forEach(([key, value], index) => {
+      base[`GIT_CONFIG_KEY_${index}`] = key
+      base[`GIT_CONFIG_VALUE_${index}`] = value
+    })
+    base.GIT_CONFIG_COUNT = String(pins.length)
+
+    return base
+  } catch {
+    return null
   }
-
-  pins.forEach(([key, value], index) => {
-    base[`GIT_CONFIG_KEY_${index}`] = key
-    base[`GIT_CONFIG_VALUE_${index}`] = value
-  })
-  base.GIT_CONFIG_COUNT = String(pins.length)
-
-  return base
 }

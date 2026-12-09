@@ -26,6 +26,10 @@ export const ja: ConnectionsCopy = {
     waiting: 'サインイン待ち'
   },
   categories: {
+    business: {
+      name: 'ビジネス',
+      subtitle: '会計、給与、メール、顧客管理など、小さな会社の運営に。'
+    },
     'customers-growth': {
       name: '顧客と成長',
       subtitle: 'マーケティング、営業、サポート。'
@@ -49,6 +53,10 @@ export const ja: ConnectionsCopy = {
     reference: {
       name: 'リファレンス',
       subtitle: 'チャットを離れずに調べる。'
+    },
+    social: {
+      name: 'ソーシャルメディア',
+      subtitle: '投稿、返信、チャンネルの確認をまとめて。'
     },
     'travel-fitness': {
       name: '旅行とフィットネス',
@@ -172,15 +180,18 @@ export const ja: ConnectionsCopy = {
     waitingFor: app => `${app} を待機中…`
   },
   subgroups: {
+    'accounting-payroll': '会計・給与',
     'ai-media-presentations': 'AI・メディア・プレゼン',
     'automation-ai-apis': '自動化・AI・API',
     'bi-search-warehouses': 'BI・検索・ウェアハウス',
     'code-review-ci': 'コードレビューと CI',
     communication: 'コミュニケーション',
+    'crm-contracts': 'CRM・契約',
     'customer-support': 'カスタマーサポート',
     'design-whiteboards': 'デザインとホワイトボード',
     'docs-files': '書類とファイル',
     'docs-knowledge': '書類とナレッジ',
+    'email-calendar': 'メール・カレンダー',
     'hiring-people': '採用と人材',
     'hosting-databases': 'ホスティングとデータベース',
     'marketing-seo': 'マーケティングと SEO',
@@ -191,8 +202,10 @@ export const ja: ConnectionsCopy = {
     'product-analytics': 'プロダクト分析',
     'projects-tasks': 'プロジェクトとタスク',
     'sales-crm': '営業と CRM',
+    'social-networks': 'SNS',
     'spend-investing-crypto': '支出・投資・暗号資産',
     travel: '旅行',
+    'video-streaming': '動画・配信',
     'websites-assets': 'ウェブサイトと素材'
   },
   toast: {
@@ -272,6 +285,10 @@ export const zh: ConnectionsCopy = {
     waiting: '等待登录'
   },
   categories: {
+    business: {
+      name: '商务',
+      subtitle: '记账、薪资、邮件和客户，经营小企业所需。'
+    },
     'customers-growth': {
       name: '客户与增长',
       subtitle: '营销、销售和支持。'
@@ -295,6 +312,10 @@ export const zh: ConnectionsCopy = {
     reference: {
       name: '参考',
       subtitle: '无需离开对话即可查阅。'
+    },
+    social: {
+      name: '社交媒体',
+      subtitle: '发帖、回复并关注你的频道。'
     },
     'travel-fitness': {
       name: '旅行与健身',
@@ -416,15 +437,18 @@ export const zh: ConnectionsCopy = {
     waitingFor: app => `正在等待 ${app}…`
   },
   subgroups: {
+    'accounting-payroll': '会计与薪资',
     'ai-media-presentations': 'AI、媒体与演示',
     'automation-ai-apis': '自动化、AI 与 API',
     'bi-search-warehouses': 'BI、搜索与数据仓库',
     'code-review-ci': '代码审查与 CI',
     communication: '沟通',
+    'crm-contracts': 'CRM 与合同',
     'customer-support': '客户支持',
     'design-whiteboards': '设计与白板',
     'docs-files': '文档与文件',
     'docs-knowledge': '文档与知识',
+    'email-calendar': '邮件与日历',
     'hiring-people': '招聘与人员',
     'hosting-databases': '托管与数据库',
     'marketing-seo': '营销与 SEO',
@@ -435,8 +459,10 @@ export const zh: ConnectionsCopy = {
     'product-analytics': '产品分析',
     'projects-tasks': '项目与任务',
     'sales-crm': '销售与 CRM',
+    'social-networks': '社交网络',
     'spend-investing-crypto': '支出、投资与加密货币',
     travel: '旅行',
+    'video-streaming': '视频与直播',
     'websites-assets': '网站与素材'
   },
   toast: {
@@ -516,6 +542,10 @@ export const zhHant: ConnectionsCopy = {
     waiting: '等待登入'
   },
   categories: {
+    business: {
+      name: '商務',
+      subtitle: '記帳、薪資、郵件和客戶，經營小企業所需。'
+    },
     'customers-growth': {
       name: '客戶與成長',
       subtitle: '行銷、銷售與支援。'
@@ -539,6 +569,10 @@ export const zhHant: ConnectionsCopy = {
     reference: {
       name: '參考',
       subtitle: '不必離開對話即可查閱。'
+    },
+    social: {
+      name: '社群媒體',
+      subtitle: '發文、回覆並關注你的頻道。'
     },
     'travel-fitness': {
       name: '旅行與健身',
@@ -660,15 +694,18 @@ export const zhHant: ConnectionsCopy = {
     waitingFor: app => `正在等待 ${app}…`
   },
   subgroups: {
+    'accounting-payroll': '會計與薪資',
     'ai-media-presentations': 'AI、媒體與簡報',
     'automation-ai-apis': '自動化、AI 與 API',
     'bi-search-warehouses': 'BI、搜尋與資料倉儲',
     'code-review-ci': '程式碼審查與 CI',
     communication: '溝通',
+    'crm-contracts': 'CRM 與合約',
     'customer-support': '客戶支援',
     'design-whiteboards': '設計與白板',
     'docs-files': '文件與檔案',
     'docs-knowledge': '文件與知識',
+    'email-calendar': '郵件與行事曆',
     'hiring-people': '招募與人員',
     'hosting-databases': '託管與資料庫',
     'marketing-seo': '行銷與 SEO',
@@ -679,8 +716,10 @@ export const zhHant: ConnectionsCopy = {
     'product-analytics': '產品分析',
     'projects-tasks': '專案與任務',
     'sales-crm': '銷售與 CRM',
+    'social-networks': '社群網路',
     'spend-investing-crypto': '支出、投資與加密貨幣',
     travel: '旅行',
+    'video-streaming': '影音與直播',
     'websites-assets': '網站與素材'
   },
   toast: {
@@ -777,6 +816,10 @@ export const ru: ConnectionsCopy = {
     waiting: 'Ожидание входа'
   },
   categories: {
+    business: {
+      name: 'Бизнес',
+      subtitle: 'Бухгалтерия, зарплата, почта и клиенты для малого бизнеса.'
+    },
     'customers-growth': {
       name: 'Клиенты и рост',
       subtitle: 'Маркетинг, продажи и поддержка.'
@@ -800,6 +843,10 @@ export const ru: ConnectionsCopy = {
     reference: {
       name: 'Справочник',
       subtitle: 'Находите ответы, не выходя из чата.'
+    },
+    social: {
+      name: 'Соцсети',
+      subtitle: 'Публикуйте, отвечайте и следите за каналами.'
     },
     'travel-fitness': {
       name: 'Путешествия и спорт',
@@ -924,15 +971,18 @@ export const ru: ConnectionsCopy = {
     waitingFor: app => `Ожидание ${app}…`
   },
   subgroups: {
+    'accounting-payroll': 'Бухгалтерия и зарплата',
     'ai-media-presentations': 'ИИ, медиа и презентации',
     'automation-ai-apis': 'Автоматизация, ИИ и API',
     'bi-search-warehouses': 'BI, поиск и хранилища',
     'code-review-ci': 'Проверка кода и CI',
     communication: 'Общение',
+    'crm-contracts': 'CRM и договоры',
     'customer-support': 'Поддержка клиентов',
     'design-whiteboards': 'Дизайн и доски',
     'docs-files': 'Документы и файлы',
     'docs-knowledge': 'Документы и знания',
+    'email-calendar': 'Почта и календарь',
     'hiring-people': 'Найм и люди',
     'hosting-databases': 'Хостинг и базы данных',
     'marketing-seo': 'Маркетинг и SEO',
@@ -943,8 +993,10 @@ export const ru: ConnectionsCopy = {
     'product-analytics': 'Продуктовая аналитика',
     'projects-tasks': 'Проекты и задачи',
     'sales-crm': 'Продажи и CRM',
+    'social-networks': 'Социальные сети',
     'spend-investing-crypto': 'Расходы, инвестиции и крипто',
     travel: 'Путешествия',
+    'video-streaming': 'Видео и стримы',
     'websites-assets': 'Сайты и ресурсы'
   },
   toast: {
@@ -1025,6 +1077,10 @@ export const ar: ConnectionsCopy = {
     waiting: 'بانتظار تسجيل الدخول'
   },
   categories: {
+    business: {
+      name: 'الأعمال',
+      subtitle: 'المحاسبة والرواتب والبريد والعملاء لإدارة شركة صغيرة.'
+    },
     'customers-growth': {
       name: 'العملاء والنمو',
       subtitle: 'التسويق والمبيعات والدعم.'
@@ -1048,6 +1104,10 @@ export const ar: ConnectionsCopy = {
     reference: {
       name: 'المراجع',
       subtitle: 'ابحث عن إجابات دون مغادرة المحادثة.'
+    },
+    social: {
+      name: 'وسائل التواصل الاجتماعي',
+      subtitle: 'انشر وردّ وتابع قنواتك.'
     },
     'travel-fitness': {
       name: 'السفر واللياقة',
@@ -1170,15 +1230,18 @@ export const ar: ConnectionsCopy = {
     waitingFor: app => `بانتظار ${app}…`
   },
   subgroups: {
+    'accounting-payroll': 'المحاسبة والرواتب',
     'ai-media-presentations': 'الذكاء الاصطناعي والوسائط والعروض',
     'automation-ai-apis': 'الأتمتة والذكاء الاصطناعي وواجهات API',
     'bi-search-warehouses': 'ذكاء الأعمال والبحث والمستودعات',
     'code-review-ci': 'مراجعة الشيفرة والتكامل المستمر',
     communication: 'التواصل',
+    'crm-contracts': 'العملاء والعقود',
     'customer-support': 'دعم العملاء',
     'design-whiteboards': 'التصميم والسبورات',
     'docs-files': 'المستندات والملفات',
     'docs-knowledge': 'المستندات والمعرفة',
+    'email-calendar': 'البريد والتقويم',
     'hiring-people': 'التوظيف والأفراد',
     'hosting-databases': 'الاستضافة وقواعد البيانات',
     'marketing-seo': 'التسويق وتحسين محركات البحث',
@@ -1189,8 +1252,10 @@ export const ar: ConnectionsCopy = {
     'product-analytics': 'تحليلات المنتج',
     'projects-tasks': 'المشاريع والمهام',
     'sales-crm': 'المبيعات وإدارة العملاء',
+    'social-networks': 'الشبكات الاجتماعية',
     'spend-investing-crypto': 'الإنفاق والاستثمار والعملات الرقمية',
     travel: 'السفر',
+    'video-streaming': 'الفيديو والبث',
     'websites-assets': 'المواقع والأصول'
   },
   toast: {

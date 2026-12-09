@@ -3,16 +3,19 @@ import { type ReactNode } from 'react'
 import { PanelEmpty } from '@/app/overlays/panel'
 import { Button } from '@/components/ui/button'
 import { ErrorBanner } from '@/components/ui/error-state'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 
 import { CapabilitySearch } from '../ui/capability-search'
 
+import { browseConnectors, type BrowseSection } from './browse'
 import { ConnectorRowCard } from './connector-row-card'
+import { ConnectorsFilterBar } from './connectors-filter-bar'
 import { cardKey, EMPTY_CONNECTORS_FILTER } from './derive'
-import { derivePage, showsAttentionFirst } from './derive-page'
+import { showsAttentionFirst } from './derive-page'
+import { useConnectionsCopy } from './redesign/connections-copy'
+import type { ConnectionCategoryKey } from './redesign/taxonomy'
 import { ToolsWash } from './tools-status'
-import type { ConnectorCardModel, ConnectorGroupModel, ConnectorSegmentId, ConnectorsFilter } from './types'
+import type { ConnectorCardModel, ConnectorsFilter } from './types'
 
 export interface ConnectorsDirectoryProps {
   addYourOwn?: ReactNode
@@ -52,14 +55,11 @@ export function ConnectorsDirectory({
 }: ConnectorsDirectoryProps) {
   const { t } = useI18n()
   const copy = t.connectorsPage
-  const where = copy.residencyLocal
-  const segmentLabel = (id: ConnectorSegmentId) => (id === 'local' ? where : copy.segment[id])
+  const conn = useConnectionsCopy()
   const set = (patch: Partial<ConnectorsFilter>) => onFilterChange({ ...filter, ...patch })
+  const categoryName = (id: ConnectionCategoryKey) => (id === 'other' ? conn.sections.other : conn.categories[id].name)
 
-  const { groups, hiddenMatches, segment, segments } = derivePage(cards, filter)
-
-  const showSegments = segments.length > 2
-  const segmentFellBack = segments.length > 0 && segment !== filter.segment
+  const model = browseConnectors(cards, filter, categoryName)
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-slot="connectors-directory">
@@ -73,36 +73,7 @@ export function ConnectorsDirectory({
             value={filter.query}
           />
 
-          {showSegments || segmentFellBack || hiddenMatches > 0 ? (
-            <div className="mt-(--capabilities-gap-controls) flex shrink-0 flex-wrap items-center gap-2">
-              {showSegments ? (
-                <SegmentedControl
-                  onChange={(next: ConnectorSegmentId) => set({ segment: next })}
-                  options={segments.map(option => ({
-                    id: option.id,
-                    label: `${segmentLabel(option.id)} ${option.count}`
-                  }))}
-                  sizing="content"
-                  value={segment}
-                />
-              ) : null}
-
-              {segmentFellBack ? (
-                <span className="text-[0.7rem] text-(--ui-text-tertiary)">
-                  {copy.page.segmentNoMatch(segmentLabel(filter.segment))}
-                </span>
-              ) : null}
-
-              {hiddenMatches > 0 ? (
-                <span className="flex items-center gap-1 text-[0.7rem] text-(--ui-text-tertiary)">
-                  {copy.page.matchesElsewhere(hiddenMatches)}
-                  <Button onClick={() => set({ segment: 'all' })} size="xs" variant="text">
-                    {copy.page.showAllMatches}
-                  </Button>
-                </span>
-              ) : null}
-            </div>
-          ) : null}
+          <ConnectorsFilterBar categoryName={categoryName} filter={filter} model={model} onFilterChange={onFilterChange} />
         </>
       )}
 
@@ -122,20 +93,19 @@ export function ConnectorsDirectory({
 
       {loading ? (
         <div className="mt-(--capabilities-gap-lead)"><ToolsWash label={copy.page.loading} rows={10} /></div>
-      ) : groups.length > 0 ? (
+      ) : model.sections.length > 0 ? (
         <div className="capabilities-sections min-h-0 flex-1 overflow-y-auto overscroll-contain pb-4">
-          {groups.map(group => (
-            <Group
+          {model.sections.map(section => (
+            <Section
               busyKey={busyKey}
-              group={group}
-              key={group.id}
+              key={section.id}
               onOpen={onOpen}
               onPrefetch={onPrefetch}
               onServerToggle={onServerToggle}
               onVerb={onVerb}
-              owner={group.id === 'available' ? undefined : owner}
+              owner={section.id === 'yours' ? owner : undefined}
+              section={section}
               selectedKey={selectedKey}
-              where={where}
             />
           ))}
         </div>
@@ -162,46 +132,48 @@ export function ConnectorsDirectory({
   )
 }
 
-function Group({
+function Section({
   busyKey,
-  group,
   onOpen,
   onPrefetch,
   onServerToggle,
   onVerb,
   owner,
-  selectedKey,
-  where
+  section,
+  selectedKey
 }: {
-  owner?: string
   busyKey: null | string
-  group: ConnectorGroupModel
   onOpen: (card: ConnectorCardModel) => void
   onPrefetch?: (card: ConnectorCardModel) => void
   onServerToggle?: (card: ConnectorCardModel, next: boolean) => void
   onVerb?: (card: ConnectorCardModel) => void
+  owner?: string
+  section: BrowseSection
   selectedKey: null | string
-  where: string
 }) {
   const { t } = useI18n()
   const copy = t.connectorsPage.group
+  const conn = useConnectionsCopy()
+  const title =
+    section.id === 'yours' ? copy.connected : section.id === 'other' ? conn.sections.other : conn.categories[section.id].name
+  const subtitle = section.id === 'yours' || section.id === 'other' ? undefined : conn.categories[section.id].subtitle
+  const attention = section.id === 'yours' && showsAttentionFirst({ cards: section.cards, id: 'connected' })
 
   return (
-    <section>
+    <section data-connectors-section={section.id}>
       <header className="catalog-section-heading">
         <div>
           <h2>
-            {group.id === 'local' ? where : copy[group.id]}
-            <span className="ml-2 font-normal tabular-nums text-(--ui-text-tertiary)">{group.cards.length}</span>
+            {title}
+            <span className="ml-2 font-normal tabular-nums text-(--ui-text-tertiary)">{section.cards.length}</span>
           </h2>
-          {group.id === 'connected' && showsAttentionFirst(group) ? <p>{copy.connectedNote}</p> : null}
-          {group.id === 'off' ? <p>{copy.offNote}</p> : null}
+          {attention ? <p>{copy.connectedNote}</p> : subtitle ? <p>{subtitle}</p> : null}
           {owner ? <p>{owner}</p> : null}
         </div>
       </header>
 
       <div className="grid gap-3 sm:grid-cols-2">
-        {group.cards.map(card => {
+        {section.cards.map(card => {
           const key = cardKey(card)
 
           return (

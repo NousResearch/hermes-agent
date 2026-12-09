@@ -152,9 +152,16 @@ export interface ConnectorSegmentModel {
   id: ConnectorSegmentId
 }
 
+/** Where an app runs, as the classic page's Source filter names it. */
+export type ConnectorSourceId = 'managed' | 'device'
+
 export interface ConnectorsFilter {
   query: string
   segment: ConnectorSegmentId
+  /** Classic page: categories picked in the filter bar (none picked means every category). */
+  categories?: readonly string[]
+  /** Classic page: sources picked in the filter bar (none picked means both). */
+  sources?: readonly ConnectorSourceId[]
 }
 
 export interface ConnectorPageModel {

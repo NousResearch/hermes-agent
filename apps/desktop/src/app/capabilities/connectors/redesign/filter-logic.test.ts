@@ -187,6 +187,7 @@ describe('connections filter', () => {
       not_connected: 2
     })
     expect(countByCategory([NOTION, STRIPE, FIGMA, CUSTOM])).toEqual({
+      business: 0,
       'customers-growth': 0,
       'data-analytics': 0,
       'design-content': 1,
@@ -194,6 +195,7 @@ describe('connections filter', () => {
       money: 1,
       other: 1,
       reference: 0,
+      social: 0,
       'travel-fitness': 0,
       'work-productivity': 1
     })

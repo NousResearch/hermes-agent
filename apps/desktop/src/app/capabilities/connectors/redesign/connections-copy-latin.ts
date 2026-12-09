@@ -26,6 +26,10 @@ export const fr: ConnectionsCopy = {
     waiting: 'En attente de connexion'
   },
   categories: {
+    business: {
+      name: 'Entreprise',
+      subtitle: 'Comptabilité, paie, e-mail et clients pour gérer une petite entreprise.'
+    },
     'customers-growth': {
       name: 'Clients et croissance',
       subtitle: 'Marketing, ventes et assistance.'
@@ -49,6 +53,10 @@ export const fr: ConnectionsCopy = {
     reference: {
       name: 'Référence',
       subtitle: 'Trouver des réponses sans quitter la conversation.'
+    },
+    social: {
+      name: 'Réseaux sociaux',
+      subtitle: 'Publiez, répondez et suivez vos chaînes.'
     },
     'travel-fitness': {
       name: 'Voyages et forme',
@@ -170,15 +178,18 @@ export const fr: ConnectionsCopy = {
     waitingFor: app => `En attente de ${app}…`
   },
   subgroups: {
+    'accounting-payroll': 'Comptabilité et paie',
     'ai-media-presentations': 'IA, médias et présentations',
     'automation-ai-apis': 'Automatisation, IA et API',
     'bi-search-warehouses': 'BI, recherche et entrepôts',
     'code-review-ci': 'Revue de code et CI',
     communication: 'Communication',
+    'crm-contracts': 'CRM et contrats',
     'customer-support': 'Assistance client',
     'design-whiteboards': 'Design et tableaux blancs',
     'docs-files': 'Documents et fichiers',
     'docs-knowledge': 'Documents et connaissances',
+    'email-calendar': 'E-mail et agenda',
     'hiring-people': 'Recrutement et équipes',
     'hosting-databases': 'Hébergement et bases de données',
     'marketing-seo': 'Marketing et SEO',
@@ -189,8 +200,10 @@ export const fr: ConnectionsCopy = {
     'product-analytics': 'Analyse produit',
     'projects-tasks': 'Projets et tâches',
     'sales-crm': 'Ventes et CRM',
+    'social-networks': 'Réseaux sociaux',
     'spend-investing-crypto': 'Dépenses, investissement et crypto',
     travel: 'Voyages',
+    'video-streaming': 'Vidéo et streaming',
     'websites-assets': 'Sites et ressources'
   },
   toast: {
@@ -270,6 +283,10 @@ export const de: ConnectionsCopy = {
     waiting: 'Warten auf Anmeldung'
   },
   categories: {
+    business: {
+      name: 'Business',
+      subtitle: 'Buchhaltung, Lohn, E-Mail und Kunden für kleine Unternehmen.'
+    },
     'customers-growth': {
       name: 'Kunden & Wachstum',
       subtitle: 'Marketing, Vertrieb und Support.'
@@ -293,6 +310,10 @@ export const de: ConnectionsCopy = {
     reference: {
       name: 'Nachschlagen',
       subtitle: 'Antworten finden, ohne den Chat zu verlassen.'
+    },
+    social: {
+      name: 'Social Media',
+      subtitle: 'Posten, antworten und Kanäle im Blick behalten.'
     },
     'travel-fitness': {
       name: 'Reisen & Fitness',
@@ -416,15 +437,18 @@ export const de: ConnectionsCopy = {
     waitingFor: app => `Warten auf ${app}…`
   },
   subgroups: {
+    'accounting-payroll': 'Buchhaltung & Lohn',
     'ai-media-presentations': 'KI, Medien & Präsentationen',
     'automation-ai-apis': 'Automatisierung, KI & APIs',
     'bi-search-warehouses': 'BI, Suche & Data Warehouses',
     'code-review-ci': 'Code-Review & CI',
     communication: 'Kommunikation',
+    'crm-contracts': 'CRM & Verträge',
     'customer-support': 'Kundensupport',
     'design-whiteboards': 'Design & Whiteboards',
     'docs-files': 'Dokumente & Dateien',
     'docs-knowledge': 'Dokumente & Wissen',
+    'email-calendar': 'E-Mail & Kalender',
     'hiring-people': 'Personal & Recruiting',
     'hosting-databases': 'Hosting & Datenbanken',
     'marketing-seo': 'Marketing & SEO',
@@ -435,8 +459,10 @@ export const de: ConnectionsCopy = {
     'product-analytics': 'Produktanalysen',
     'projects-tasks': 'Projekte & Aufgaben',
     'sales-crm': 'Vertrieb & CRM',
+    'social-networks': 'Soziale Netzwerke',
     'spend-investing-crypto': 'Ausgaben, Investments & Krypto',
     travel: 'Reisen',
+    'video-streaming': 'Video & Streaming',
     'websites-assets': 'Websites & Assets'
   },
   toast: {
@@ -516,6 +542,10 @@ export const es: ConnectionsCopy = {
     waiting: 'Esperando el inicio de sesión'
   },
   categories: {
+    business: {
+      name: 'Negocio',
+      subtitle: 'Contabilidad, nóminas, correo y clientes para llevar una pequeña empresa.'
+    },
     'customers-growth': {
       name: 'Clientes y crecimiento',
       subtitle: 'Marketing, ventas y soporte.'
@@ -539,6 +569,10 @@ export const es: ConnectionsCopy = {
     reference: {
       name: 'Referencia',
       subtitle: 'Consulta respuestas sin salir del chat.'
+    },
+    social: {
+      name: 'Redes sociales',
+      subtitle: 'Publica, responde y sigue tus canales.'
     },
     'travel-fitness': {
       name: 'Viajes y deporte',
@@ -662,15 +696,18 @@ export const es: ConnectionsCopy = {
     waitingFor: app => `Esperando a ${app}…`
   },
   subgroups: {
+    'accounting-payroll': 'Contabilidad y nóminas',
     'ai-media-presentations': 'IA, medios y presentaciones',
     'automation-ai-apis': 'Automatización, IA y API',
     'bi-search-warehouses': 'BI, búsqueda y almacenes',
     'code-review-ci': 'Revisión de código e IC',
     communication: 'Comunicación',
+    'crm-contracts': 'CRM y contratos',
     'customer-support': 'Atención al cliente',
     'design-whiteboards': 'Diseño y pizarras',
     'docs-files': 'Documentos y archivos',
     'docs-knowledge': 'Documentos y conocimiento',
+    'email-calendar': 'Correo y calendario',
     'hiring-people': 'Contratación y personas',
     'hosting-databases': 'Alojamiento y bases de datos',
     'marketing-seo': 'Marketing y SEO',
@@ -681,8 +718,10 @@ export const es: ConnectionsCopy = {
     'product-analytics': 'Analítica de producto',
     'projects-tasks': 'Proyectos y tareas',
     'sales-crm': 'Ventas y CRM',
+    'social-networks': 'Redes sociales',
     'spend-investing-crypto': 'Gastos, inversión y cripto',
     travel: 'Viajes',
+    'video-streaming': 'Vídeo y streaming',
     'websites-assets': 'Webs y recursos'
   },
   toast: {

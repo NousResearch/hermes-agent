@@ -337,8 +337,11 @@ def _broadcast_skin_if_changed() -> None:
                     with contextlib.suppress(Exception):
                         peer.write(host_frame)
 
-    live_secondary_keys = {entry[0] for entry in secondary_entries.values()} | {str(h) for h in _served_profile_homes}
-    for stale in [h for h in _skin_sig_by_home if h not in live_secondary_keys]:
+    # Snapshots: connect and config.set workers seed baselines (and profiles come and go) while
+    # this thread prunes, and a live walk raises on a concurrent insert.
+    served = list(_served_profile_homes)
+    live_secondary_keys = {entry[0] for entry in secondary_entries.values()} | {str(h) for h in served}
+    for stale in [h for h in list(_skin_sig_by_home) if h not in live_secondary_keys]:
         _skin_sig_by_home.pop(stale, None)
 
 
@@ -999,9 +1002,11 @@ def _ensure_skin_watcher() -> None:
     def _loop() -> None:
         while True:
             time.sleep(0.5)
-            _broadcast_skin_if_changed()
+            # A failed skin pass or wake must never end this thread: every push (skin, sessions,
+            # groups...) runs on it.
+            with contextlib.suppress(Exception):  # health: allow BLE001 -- the next pass re-reads every skin signature
+                _broadcast_skin_if_changed()
             _broadcast_watched_changes()
-            # A failed wake must never end this thread: every push (skin, sessions, groups...) runs on it.
             with contextlib.suppress(Exception):  # health: allow BLE001 -- the driver's own idle poll still runs
                 _wake_room_drivers()
     threading.Thread(target=_loop, name="hermes-change-watcher", daemon=True).start()

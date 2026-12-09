@@ -272,6 +272,60 @@ def test_owner_skin_rpc_in_the_owner_scope_repaints_that_profiles_peers_only(hom
     assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "synthwave-84")]
 
 
+def test_watcher_prune_survives_a_baseline_seeded_mid_walk(homes, tmp_path):
+    """Connect and ``config.set skin`` workers seed ``_skin_sig_by_home`` while the watcher thread
+    prunes it. The window is too tight to hit by timing, so a stale key's hash lands the insert
+    between two steps of the prune's walk; over a snapshot taken first it is harmless."""
+    server, _default, _work = homes
+    baselines = server._skin_sig_by_home
+
+    class _SeedsOnHash(str):
+        armed = False
+
+        def __hash__(self):
+            if _SeedsOnHash.armed:
+                _SeedsOnHash.armed = False
+                baselines[str(tmp_path / "late")] = ("late", None)
+            return str.__hash__(self)
+
+    stale = _SeedsOnHash(str(tmp_path / "gone"))
+    baselines[stale] = ("gone", None)
+    _SeedsOnHash.armed = True
+
+    server._broadcast_skin_if_changed()
+
+    assert stale not in baselines
+
+
+def test_a_failing_skin_pass_does_not_end_the_watcher_thread(monkeypatch):
+    """Every push (skin, sessions, groups, ...) runs on the one watcher thread: a skin pass that
+    raises must cost one pass, not the thread."""
+    from types import SimpleNamespace
+    from tui_gateway import server
+
+    passes = []
+
+    def boom():
+        passes.append(1)
+        if len(passes) >= 3:
+            raise SystemExit  # end the test's loop only after two raising passes were survived
+        raise RuntimeError("dictionary changed size during iteration")
+
+    started = []
+    monkeypatch.setattr(server, "_skin_watcher_started", False)
+    monkeypatch.setattr(server, "_note_skin_broadcast", lambda: None)
+    monkeypatch.setattr(server, "_broadcast_skin_if_changed", boom)
+    monkeypatch.setattr(server, "_broadcast_watched_changes", lambda: None)
+    monkeypatch.setattr(server, "_wake_room_drivers", lambda: None)
+    monkeypatch.setattr(server.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(server.threading, "Thread", lambda target, **_k: SimpleNamespace(
+        start=lambda: started.append(target)))
+    server._ensure_skin_watcher()
+    with pytest.raises(SystemExit):
+        started[0]()
+    assert len(passes) == 3
+
+
 def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(homes, monkeypatch):
     """Host-scoped WS connections receive skin_profile + served profile_skins on gateway.ready
     and mark transport.host_scoped=True; profile-bound sockets omit profile_skins."""

@@ -23,7 +23,7 @@ def recover_after_growth(compressor: Any, tokens: int) -> None:
         compressor._ineffective_growth_probe_pending = True
 
 
-def recover_after_overflow(compressor: Any, *, trigger: str, bypass_cooldown: bool, force: bool) -> bool:
+def recover_after_overflow(compressor: Any, *, trigger: str | None, bypass_cooldown: bool, force: bool) -> bool:
     """The outer overflow path gets one probe, including after a process rebuild.
 
     Only the built-in compressor owns these guards. Keep plugin engines unchanged,

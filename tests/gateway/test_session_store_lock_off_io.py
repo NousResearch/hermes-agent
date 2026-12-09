@@ -581,6 +581,38 @@ def test_external_route_published_mid_replace_reaches_sqlite_and_mirror(tmp_path
     assert mirror[old.session_key]["session_id"] == "sid-reset"
 
 
+def test_external_route_published_mid_mirror_write_rewrites_mirror(tmp_path, monkeypatch):
+    """A reset published while the first sessions.json mirror write runs is folded in and the
+    mirror is rewritten: state.db and sessions.json both end on it, not the stale route."""
+    import json
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    old = _telegram_entry("1", "sid-old")
+    new = SessionEntry.from_dict({**old.to_dict(), "session_id": "sid-reset"})
+    store._entries[old.session_key] = old
+    routing = _FakeRouting({old.session_key: json.dumps(old.to_dict())})
+    _fake_routing_store(monkeypatch, routing)
+
+    real_save = store._save_sessions_json
+    calls = []
+
+    def _racing_save(data):
+        calls.append(data[old.session_key]["session_id"])
+        if len(calls) == 1:  # the reset commits and publishes during the first mirror write
+            routing.rows[new.session_key] = json.dumps(new.to_dict())
+            store.publish_external_route(new)
+        real_save(data)
+
+    monkeypatch.setattr(store, "_save_sessions_json", _racing_save)
+    store._save_entries()
+
+    assert calls == ["sid-old", "sid-reset"]
+    assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-reset"
+    mirror = json.loads((store.sessions_dir / "sessions.json").read_text())
+    assert mirror[old.session_key]["session_id"] == "sid-reset"
+
 
 def test_failed_fence_write_back_is_not_counted_as_saved_and_is_retried(tmp_path, monkeypatch):
     """A route published mid-replace whose write-back UPSERT fails is still owed to state.db: the

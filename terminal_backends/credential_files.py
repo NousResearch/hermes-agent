@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from hermes_cli.config import cfg_get
-from hermes_constants import get_hermes_dir, get_hermes_home
+from hermes_cli.config_effective import effective_config_version, load_user_config_effective
+from hermes_constants import get_hermes_dir, get_hermes_home, hermes_home_key
 
 from agent.provider_media import GENERATED_SUBDIR, MEDIA_CACHE_MAX_AGE_HOURS
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
@@ -37,8 +38,9 @@ _MOUNTABLE_SERVICE_TOKENS = frozenset({"google_token.json", "google_client_secre
 # Session-scoped registry; ContextVar prevents cross-session bleed in the gateway.
 _registered_files_var: ContextVar[dict[str, str]] = ContextVar("_registered_files")
 
-# Cache for config-based file list, one entry per profile home (tests reset it).
-_config_files: dict[str, list[dict[str, str]]] = {}
+# Cache for config-based file list, one entry per profile home (tests reset it), with the
+# effective_config_version it was read under so an edit to either config file re-reads it.
+_config_files: dict[str, tuple[tuple | None, list[dict[str, str]]]] = {}
 # Reused across calls so sanitized skill copies don't accumulate.
 _safe_skills_tempdir: Path | None = None
 
@@ -160,18 +162,21 @@ def register_credential_files(entries: list, container_base: str = "/root/.herme
 def _load_config_files() -> list[dict[str, str]]:
     """Load ``terminal.credential_files`` from config.yaml (cached per profile home: the
     multiplexed gateway must never mount the launch profile's credential files into a
-    secondary profile's sandbox)."""
-    from hermes_constants import hermes_home_key
+    secondary profile's sandbox). Re-read when either config file changes, so removing a
+    mount takes effect on the next sandbox without a restart."""
     home_key = hermes_home_key()
+    try:
+        sig = effective_config_version()
+    except OSError:
+        sig = None
     cached = _config_files.get(home_key)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] == sig:
+        return cached[1]
 
     result: list[dict[str, str]] = []
     try:
         # Effective user config: an administrator may pin the mount list in the managed
         # scope (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        from hermes_cli.config_effective import load_user_config_effective
         hermes_home = get_hermes_home()
         cred_files = cfg_get(load_user_config_effective(), "terminal", "credential_files")
         for item in cred_files if isinstance(cred_files, list) else []:
@@ -190,7 +195,7 @@ def _load_config_files() -> list[dict[str, str]]:
     except Exception as e:
         logger.warning("Could not read terminal.credential_files from config: %s", e)
 
-    _config_files[home_key] = result
+    _config_files[home_key] = (sig, result)
     return result
 
 

@@ -375,6 +375,24 @@ class TestConfigPathTraversal:
         assert "oauth.json" in mounts[0]["container_path"]
 
 
+    def test_config_edit_takes_effect_without_restart(self, tmp_path, monkeypatch):
+        """Removing a mount from config.yaml stops mounting it on the next sandbox, and an
+        added one starts: the per-home memo re-reads when the config changes."""
+        hermes_home = tmp_path / ".hermes"
+        hermes_home.mkdir()
+        monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+        (hermes_home / "oauth.json").write_text("{}")
+        (hermes_home / "other.json").write_text("{}")
+        self._write_config(hermes_home, ["oauth.json"])
+        assert [m["container_path"] for m in get_credential_file_mounts()] == [
+            "/root/.hermes/oauth.json"]
+
+        self._write_config(hermes_home, ["other.json", "extra.json"])
+
+        assert [m["container_path"] for m in get_credential_file_mounts()] == [
+            "/root/.hermes/other.json"]
+
+
 # ---------------------------------------------------------------------------
 # Cache directory mounts
 # ---------------------------------------------------------------------------

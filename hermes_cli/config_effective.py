@@ -171,6 +171,14 @@ def load_user_config_effective(config_path: Optional[Path] = None, *, fail_close
         return effective
 
 
+def effective_config_version(config_path: Optional[Path] = None) -> Optional[tuple[Any, ...]]:
+    """Signature of the files :func:`load_user_config_effective` reads (the user config.yaml and
+    the managed overlay), for a memo of something derived from the effective config. Each part is a
+    ``config_cache_version``, so it changes on a same-size, mtime-preserving replacement too.
+    ``None`` when neither file exists."""
+    return _config._load_config_cache_sig(config_path or _config.get_config_path())[1]
+
+
 class RootConfigUnavailable(RuntimeError):
     """Raised in a managed worker serving a named profile: its only config is that profile's."""
 

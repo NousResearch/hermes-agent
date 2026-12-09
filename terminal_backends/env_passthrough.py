@@ -9,6 +9,8 @@ from __future__ import annotations
 import logging
 from typing import Iterable
 from hermes_cli.config import cfg_get
+from hermes_cli.config_effective import effective_config_version, load_user_config_effective
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -39,8 +41,9 @@ def _get_allowed() -> set[str]:
 
 # Config-based allowlist, keyed by Hermes home: under gateway.multiplex_profiles one process serves
 # many profiles, and a single slot would let the first profile's operator allowlist decide which env
-# vars tunnel into every other profile's sandbox children.
-_config_passthrough: dict[str, frozenset[str]] = {}
+# vars tunnel into every other profile's sandbox children. Each entry carries the
+# effective_config_version it was read under, so an edit to either config file re-reads it.
+_config_passthrough: dict[str, tuple[tuple | None, frozenset[str]]] = {}
 
 
 def _is_hermes_provider_credential(name: str) -> bool:
@@ -99,22 +102,25 @@ def _load_config_passthrough() -> frozenset[str]:
     """Load ``terminal_backends.env_passthrough`` from config.yaml (cached). Same credential
     filter as register_env_passthrough: operator config must not tunnel provider
     credentials into sandbox children either (GHSA-rhgp-j443-p4rf)."""
-    from hermes_constants import hermes_home_key
-
     try:
         home_key = hermes_home_key()
     except (RuntimeError, OSError):
         # No resolvable home (stripped environ in a sandbox child): nothing to scope by.
         home_key = ""
+    # A revocation must reach the next spawn without a restart. The allowlist comes from the
+    # user config.yaml AND the managed overlay, so the key covers both files; a bare
+    # (mtime, size) of config.yaml missed managed edits and mtime-preserving replacements.
+    try:
+        sig = effective_config_version()
+    except (RuntimeError, OSError):
+        sig = None
     cached = _config_passthrough.get(home_key)
-    if cached is not None:
-        return cached
+    if cached is not None and cached[0] == sig:
+        return cached[1]
     result: set[str] = set()
     try:
         # Effective user config: operator policy may come from the managed scope
         # (/etc/hermes/config.yaml), which read_raw_config() does not see.
-        from hermes_cli.config_effective import load_user_config_effective
-
         passthrough = cfg_get(load_user_config_effective(), "terminal", "env_passthrough")
         items = passthrough if isinstance(passthrough, list) else ()
         result.update(_accepted((i.strip() for i in items if isinstance(i, str)), (
@@ -127,8 +133,8 @@ def _load_config_passthrough() -> frozenset[str]:
         )))
     except Exception as e:
         logger.debug("Could not read tools.env_passthrough from config: %s", e)
-    _config_passthrough[home_key] = frozenset(result)
-    return _config_passthrough[home_key]
+    _config_passthrough[home_key] = (sig, frozenset(result))
+    return _config_passthrough[home_key][1]
 
 
 def is_env_passthrough(var_name: str) -> bool:
@@ -190,8 +196,11 @@ def scoped_passthrough_additions(present: Iterable[str]) -> dict[str, str]:
 
 
 def clear_env_passthrough() -> None:
-    """Reset the skill-registered allowlist (e.g. on session reset).
+    """Reset the passthrough state (e.g. on session reset).
 
-    Clears the process-wide set; a later ``skill_view`` re-registers its
-    vars on demand, so recovery is a single skill load."""
+    Clears the process-wide skill set; a later ``skill_view`` re-registers its
+    vars on demand, so recovery is a single skill load. Also drops the config
+    memo: a new session re-reads ``terminal.env_passthrough``, including a
+    ``${VAR}`` entry whose value changed while the files did not."""
     _get_allowed().clear()
+    _config_passthrough.clear()

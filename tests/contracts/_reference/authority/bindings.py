@@ -11,7 +11,7 @@ import copy
 import json
 import sqlite3
 import time
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from typing import Any, Optional
 
@@ -138,10 +138,20 @@ def _row_cwd(policy: Mapping[str, Any]) -> Any:
     return policy["cwd"] if not isinstance(value, str) else (value or None)
 
 
-def legacy_account_label(row: Mapping[str, Any]) -> bool:
-    """Whether the row's user is the Desktop Nous-account stamp, a label and not an owner."""
+def _row_project_id(policy: Mapping[str, Any]) -> Any:
+    """The create request's ``project_id`` (row metadata only; absent -> None)."""
+    try:
+        request = json.loads(policy.get("request_json") or "{}")
+    except (TypeError, ValueError):
+        request = {}
+    value = request.get("project_id") if isinstance(request, dict) else None
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def legacy_account_label(row: Mapping[str, Any], rule: Optional[OwnerRule] = None) -> bool:
+    """Whether the row's user is a Desktop/client-app Nous-account stamp, a label and not an owner."""
     user_id = row.get("user_id")
-    return row["source"] == "desktop" and isinstance(user_id, str) and user_id.startswith("nous:")
+    return (row.get("source") == "desktop" or client_history_row(legacy_row(row), rule)) and isinstance(user_id, str) and user_id.startswith("nous:")
 
 
 def legacy_row(row: Mapping[str, Any]) -> dict[str, Any]:
@@ -209,13 +219,14 @@ def _reserved_row(handle: Any, binding: NewSessionBinding, receipt: dict[str, An
     row.update(source=policy["source"], created_source=binding.created_source or None, user_id=receipt["principal_id"],
                session_key=receipt["route"], chat_id=chat_id, chat_type="dm", model=policy["model"], cwd=_row_cwd(policy),
                profile_name=handle.owner_profile, origin=copy.deepcopy(entry["origin"]),
-               started_at=datetime.fromtimestamp(datetime.fromisoformat(entry["created_at"]).timestamp(), UTC))
+               started_at=datetime.fromtimestamp(datetime.fromisoformat(entry["created_at"]).timestamp(), UTC),
+               project_id=_row_project_id(policy))
     return row
 
 
-def _owner_user(row: Mapping[str, Any]) -> Any:
-    """The row's owner identity; the Desktop Nous-account label is none."""
-    return None if legacy_account_label(row) else row.get("user_id")
+def _owner_user(row: Mapping[str, Any], owner: Optional[OwnerRule] = None) -> Any:
+    """The row's owner identity; a Desktop/client-app Nous-account label is none."""
+    return None if legacy_account_label(row, owner) else row.get("user_id")
 
 
 def _routed(row: Mapping[str, Any]) -> bool:
@@ -372,6 +383,9 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         saved = self._committed()[0].get(HISTORY_PREFIX + str(session_id))
         return None if saved is None else json.dumps(saved, separators=(",", ":"))
 
+    def history_bindings(self, session_ids: Sequence[SessionId]) -> dict[SessionId, Optional[str]]:
+        return {sid: self.history_binding(sid) for sid in session_ids}
+
     def handoff_head(self, session_id: SessionId) -> tuple[Optional[SessionId], SessionId]:
         meta, sessions = self._committed()
         owner = local_lineage_owner(meta, sessions, str(session_id))
@@ -430,7 +444,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
             return True
         if not history_row(row, owner):
             return False
-        if _owner_user(row) and not same_owner(row["user_id"], subject, owner):
+        if _owner_user(row, owner) and not same_owner(row["user_id"], subject, owner):
             raise ProofRejected("session", sid)
         if not may_create:
             raise ProofRejected("session", sid)
@@ -442,7 +456,7 @@ class InMemorySessionBindingRepository(ApiBindingVerbs, LineageWriteVerbs):
         if row is None or _routed(row) or HISTORY_PREFIX + sid in meta:
             return
         own_profile = row.get("profile_name") in (None, "", self._backend.owner_profile or "default")
-        if own_profile and _owner_user(row) and same_owner(row["user_id"], subject, owner):
+        if own_profile and _owner_user(row, owner) and same_owner(row["user_id"], subject, owner):
             return
         if not native_transport:
             raise ProofRejected("session", sid)

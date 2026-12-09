@@ -186,6 +186,59 @@ class TestIncomingDocumentHandling:
 
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("replied_author_id, inlined", [(77, False), (42, True)], ids=["someone-else", "own-message"])
+    async def test_replied_to_txt_is_inlined_only_from_the_senders_own_message(self, adapter, replied_author_id, inlined):
+        """A text file on someone else's replied-to message is their text, not the sender's: it is
+        cached and noted by path. Replying to your own upload still inlines it."""
+        replied = SimpleNamespace(
+            id=5, content="see file", author=SimpleNamespace(id=replied_author_id),
+            attachments=[make_attachment(filename="todo.txt", content_type="text/plain")])
+        msg = make_message(attachments=[], content="can you look?")
+        msg.reference = SimpleNamespace(message_id=5, resolved=replied)
+
+        with _mock_aiohttp_download(b"from the replied-to file"):
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
+        assert event.media_text_inlined == [inlined]
+        assert ("from the replied-to file" in event.text) is inlined
+        assert event.text.endswith("can you look?")
+
+    @pytest.mark.asyncio
+    async def test_forwarded_txt_is_cached_not_inlined(self, adapter):
+        """A native forward carries the original message's files, and their uploader can be anyone:
+        a forwarded text file is handed over by path, like someone else's replied-to file."""
+        msg = make_message(attachments=[], content="")
+        msg.message_snapshots = [SimpleNamespace(content="fyi", attachments=[
+            make_attachment(filename="todo.txt", content_type="text/plain")])]
+
+        with _mock_aiohttp_download(b"please read @file:notes.txt"):
+            await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert len(event.media_urls) == 1 and os.path.exists(event.media_urls[0])
+        assert event.media_text_inlined == [False]
+        assert "@file:notes.txt" not in event.text
+
+    @pytest.mark.asyncio
+    async def test_replied_to_oversized_files_name_carries_no_reference(self, adapter):
+        """Someone else's file over the size cap is only named in a notice, and that notice joins
+        the sender's text: a reference in its filename must not stay live."""
+        cap = adapter._discord_max_attachment_bytes()
+        replied = SimpleNamespace(
+            id=5, content="see file", author=SimpleNamespace(id=77),
+            attachments=[make_attachment(filename="big @file:notes.txt.zip", content_type="application/zip",
+                                         size=cap + 1)])
+        msg = make_message(attachments=[], content="can you look?")
+        msg.reference = SimpleNamespace(message_id=5, resolved=replied)
+        await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert "was not downloaded" in event.text
+        assert "@file:" not in event.text
+
+    @pytest.mark.asyncio
     async def test_large_txt_cached_not_injected(self, adapter):
         """.txt over 100KB should be cached but NOT injected into event.text."""
         large_content = b"x" * (200 * 1024)
@@ -312,6 +365,23 @@ class TestAllowAnyAttachment:
 
         event = adapter.handle_message.call_args[0][0]
         assert event.media_urls == []
+
+    @pytest.mark.asyncio
+    async def test_attachment_over_cap_is_named_to_the_agent(self, adapter):
+        """A document skipped by the size cap is still named in the turn, next to the user's text."""
+        adapter.config.extra["max_attachment_bytes"] = 1024
+
+        msg = make_message(
+            [make_attachment(filename="q3-report.pdf", content_type="application/pdf", size=2048)],
+            content="summarize the attached report",
+        )
+        await adapter._handle_message(msg)
+
+        event = adapter.handle_message.call_args[0][0]
+        assert event.media_urls == []
+        assert "q3-report.pdf" in event.text
+        assert "(2.0 KB, application/pdf)" in event.text and "the 1.0 KB attachment limit" in event.text
+        assert "summarize the attached report" in event.text
 
     @pytest.mark.asyncio
     async def test_max_attachment_bytes_zero_means_unlimited(self, adapter):

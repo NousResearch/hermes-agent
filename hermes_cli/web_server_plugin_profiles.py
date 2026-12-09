@@ -297,7 +297,8 @@ async def refuse_secondary_plugin_socket(scope, receive, send, name: str) -> boo
         return False
     from hermes_cli.web_server_chat import _ws_auth_ok
     socket = WebSocket(scope, receive, send)
-    if not ((scope.get("state") or {}).get("native_http_principal") or _ws_auth_ok(socket)):
+    state = scope.get("state") or {}
+    if not (state.get("native_http_principal") or state.get("plugin_ws_ticket_principal") or _ws_auth_ok(socket)):
         await send({"type": "websocket.close", "code": status.WS_1008_POLICY_VIOLATION})
         return True
     detail = f"plugin {name!r} runs in this profile's plugin host, which does not carry websockets yet"

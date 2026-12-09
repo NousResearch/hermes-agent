@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import sys
 import time
 from unittest.mock import patch
@@ -292,6 +293,75 @@ def test_auth_list_includes_non_registry_configured_provider(
     assert "private-groq" in capsys.readouterr().out
 
 
+def _codex_pool_with_model_cooldowns(tmp_path, monkeypatch, cooldowns: dict) -> None:
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    now = time.time()
+    _write_auth_store(
+        tmp_path,
+        {
+            "version": 1,
+            "providers": {},
+            "credential_pool": {
+                "openai-codex": [
+                    {
+                        "id": "acct1",
+                        "label": "work",
+                        "auth_type": "oauth",
+                        "priority": 0,
+                        "source": "manual:device_code",
+                        "access_token": "tok-a",
+                        "refresh_token": "rt-a",
+                        "base_url": "https://chatgpt.com/backend-api/codex",
+                        "model_cooldowns": {m: now + offset for m, offset in cooldowns.items()},
+                    }
+                ]
+            },
+        },
+    )
+
+
+def test_auth_list_shows_the_model_cooldowns_that_refuse_a_credential(tmp_path, monkeypatch, capsys):
+    """A model-scoped cooldown leaves ``last_status`` alone, so the row used to look healthy while
+    selection refused the credential for that model, for a year in the Codex entitlement case. The
+    oracle is the pool itself: every model the list says is cooling down is a model ``select``
+    refuses, and the model it does not mention is still served."""
+    _codex_pool_with_model_cooldowns(
+        tmp_path, monkeypatch, {"gpt-5.6-sol": 365 * 86400, "gpt-5.5": 3 * 3600 + 120})
+
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth_commands import auth_list_command
+
+    auth_list_command(type("Args", (), {"provider": "openai-codex"})())
+    out = capsys.readouterr().out
+
+    shown = [line.split("cooling down for ", 1)[1].split(" (", 1)[0]
+             for line in out.splitlines() if "cooling down for " in line]
+    assert shown == ["gpt-5.5", "gpt-5.6-sol"]  # soonest first
+    # Days-scale, not a fixed figure: the time shown is whatever the pool holds after loading, and
+    # pending work bounds entitlement cooldowns (#119652 brings this one down to 2d on a sole credential).
+    assert re.search(r"cooling down for gpt-5\.6-sol \(\d+d \d+h left\)", out), out
+    assert "`hermes auth reset openai-codex` clears them now" in out
+
+    pool = load_pool("openai-codex")
+    assert [pool.select(model=model) for model in shown] == [None, None]
+    assert pool.select(model="gpt-5.4") is not None
+
+
+def test_auth_list_is_unchanged_without_an_active_model_cooldown(tmp_path, monkeypatch, capsys):
+    """Control: an expired cooldown is not a cooldown, so the row and the provider block print
+    exactly as before, with no reset hint."""
+    _codex_pool_with_model_cooldowns(tmp_path, monkeypatch, {"gpt-5.6-sol": -60})
+
+    from hermes_cli.auth_commands import auth_list_command
+
+    auth_list_command(type("Args", (), {"provider": "openai-codex"})())
+    out = capsys.readouterr().out
+
+    assert "cooling down" not in out
+    assert "hermes auth reset" not in out
+    assert "#1  work" in out
+
+
 def test_interactive_auth_add_normalizes_display_name_to_provider_key(
     tmp_path, monkeypatch
 ):
@@ -340,6 +410,38 @@ def test_auth_add_explicit_custom_provider_keeps_prefixed_pool_key(
     payload = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))
     assert "custom:groq" in payload["credential_pool"]
     assert "groq" not in payload["credential_pool"]
+
+
+@pytest.mark.parametrize("ending, first_line", [
+    ("expired", "Could not sign in. Run `hermes auth add nous` to try again"),
+    ("refused", "The sign-in code was not accepted by the server."),
+])
+def test_auth_add_nous_sign_in_that_ends_unapproved_exits_with_guidance_not_a_traceback(
+        tmp_path, monkeypatch, ending, first_line):
+    """The device flow's own endings are a TimeoutError (code ran out) and a RuntimeError (portal
+    refused the code), not AuthError: both are outcomes the user is told about, never a crash."""
+    import types
+
+    from hermes_cli.auth_commands import auth_add_command
+    from hermes_cli.auth_error_copy import DeviceCodeExpired, device_flow_error
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hermes"))
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    endings = {"expired": DeviceCodeExpired("Timed out waiting for device authorization."),
+               "refused": device_flow_error("invalid_grant", "Invalid device code")}
+
+    def login(**_kwargs):
+        raise endings[ending]
+
+    monkeypatch.setattr("hermes_cli.auth._nous_device_code_login", login)
+    args = types.SimpleNamespace(provider="nous", auth_type="oauth", api_key=None, label=None, portal_url=None,
+                                 inference_url=None, client_id=None, scope=None, no_browser=True, timeout=None,
+                                 insecure=False, ca_bundle=None)
+
+    with pytest.raises(SystemExit) as exited:
+        auth_add_command(args)
+
+    assert str(exited.value.code).startswith(first_line)
 
 
 def test_auth_add_nous_oauth_persists_pool_entry(tmp_path, monkeypatch):
@@ -968,7 +1070,35 @@ def test_auth_remove_builtin_pool_beside_same_named_custom_provider(tmp_path, mo
     assert not payload["credential_pool"].get("fireworks")
     assert payload["credential_pool"]["custom:fireworks"][0]["id"] == "c1"
     assert "FIREWORKS_API_KEY" not in (hermes_home / ".env").read_text(encoding="utf-8-sig")
-    assert "still reads it" not in capsys.readouterr().out
+    output = capsys.readouterr()
+    assert "still reads it" not in output.out
+    # The built-in wins silently otherwise: a proxy key typed as `Fireworks` would go to fireworks.ai.
+    assert "use custom:fireworks for the custom provider" in output.err
+
+
+@pytest.mark.parametrize(("custom_config", "reach"), [
+    ("custom_providers:\n  - name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for"),
+    # A `providers:` key that is itself a built-in alias can't be typed; its legacy `custom:<name>` pool
+    # is what the runtime still reads, so that is the spelling to recommend (never "rename").
+    ("providers:\n  or:\n    name: OpenRouter\n    base_url: http://127.0.0.1:9/v1\n", "use custom:openrouter for")])
+def test_auth_add_builtin_name_shared_with_a_custom_provider_names_the_custom_spelling(
+        tmp_path, monkeypatch, capsys, custom_config, reach):
+    """`auth add OpenRouter` keeps the built-in, but says how to reach the same-named custom provider,
+    so a proxy key isn't silently sent to openrouter.ai."""
+    hermes_home = tmp_path / "hermes"
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+    _write_auth_store(tmp_path, {"version": 1, "providers": {}})
+    (hermes_home / "config.yaml").write_text(custom_config)
+
+    from hermes_cli.main import main
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "auth", "add", "OpenRouter", "--api-key", "sk-proxy", "--label", "p"])
+    main()
+
+    pools = json.loads((hermes_home / "auth.json").read_text(encoding="utf-8"))["credential_pool"]
+    assert [row["label"] for row in pools["openrouter"]] == ["p"]
+    assert f'"OpenRouter" is the built-in openrouter provider; {reach}' in capsys.readouterr().err
 
 
 def test_interactive_remove_prefers_exact_stored_alias_pool(tmp_path, monkeypatch):
@@ -1108,7 +1238,7 @@ def test_logout_resets_codex_config_when_auth_state_already_cleared(tmp_path, mo
     # A custom provider named like a built-in must not retarget the logout onto `custom:<name>`.
     ("anthropic", "anthropic", "Anthropic"), ("openai-codex", "openai-codex", "OpenAI Codex")])
 def test_auth_logout_clears_the_provider_auth_add_accepts_under_that_name(
-        tmp_path, monkeypatch, typed, provider, custom_name):
+        tmp_path, monkeypatch, capsys, typed, provider, custom_name):
     """`hermes auth logout` takes the same spellings as `auth add`/`status` and clears the login it names."""
     hermes_home = tmp_path / "hermes"
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
@@ -1128,6 +1258,7 @@ def test_auth_logout_clears_the_provider_auth_add_accepts_under_that_name(
     store = _load_auth_store()
     assert provider not in store.get("providers", {})
     assert store.get("active_provider") is None
+    assert ("for the custom provider of the same name" in capsys.readouterr().err) == bool(custom_name)
 
 
 def test_unsuppress_credential_source_clears_marker(tmp_path, monkeypatch):

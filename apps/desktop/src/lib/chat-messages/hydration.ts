@@ -236,7 +236,21 @@ function markTurnStarts(result: ChatMessage[], openers: readonly number[]) {
   }
 }
 
+// A hidden tool call and its result are model scaffolding (awareness/wake.py stages the flagged mail
+// that way), never a tool row. Other hidden rows still run and draw nothing themselves: a hidden user row
+// can open a turn (opensTurn), an empty hidden assistant row carries a stopped turn's mark.
+function isHiddenToolRow(message: SessionMessage): boolean {
+  return (
+    message.display_kind === 'hidden' &&
+    (message.role === 'tool' || (Array.isArray(message.tool_calls) && message.tool_calls.length > 0))
+  )
+}
+
 function isPainted(message: SessionMessage): boolean {
+  if (isHiddenToolRow(message)) {
+    return false
+  }
+
   return parseDisplayMetadata(message.display_metadata)?.model_only !== true
 }
 

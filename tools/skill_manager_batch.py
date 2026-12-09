@@ -144,16 +144,16 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     ``create_targets`` maps a name with no skill yet to the dir its ``create`` op will use.
     An EMPTY pre-existing dir there has no SKILL.md to snapshot, yet create adopts it (see
     ``_create_skill``): record that it pre-dated the batch so rollback never rmtree()s it."""
-    snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external)
+    snapshots = {}  # skill name -> (pre_dir | None, snapshot_dir | None, dir_pre_existed, external | None)
     for nm in dict.fromkeys(names):  # ordered unique
         pre = find_skill(nm)
         pre_dir = Path(pre["path"]) if pre else None
         snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
-        external = []
+        external = None
         if snap is not None and pre_dir is not None:
             try:
                 shutil.copytree(pre_dir, snap, symlinks=True)
-                external = _external_file_link_bytes(pre_dir)
+                external = _external_skill_md_bytes(pre_dir)
             except Exception as exc:
                 return None, f"Could not snapshot '{nm}' for atomic batch: {exc}"
         target = create_targets.get(nm) if pre is None else None
@@ -161,24 +161,28 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
     return snapshots, None
 
 
-def _external_file_link_bytes(skill_dir):
-    """(real target, bytes) for every in-skill file symlink to a regular file OUTSIDE the skill.
-    A symlinks=True snapshot keeps only the link, while a write goes through it to the target."""
-    real_dir = Path(os.path.realpath(skill_dir))
-    found = []
-    for root, _dirs, files in os.walk(skill_dir):
-        for f in files:
-            link = Path(root, f)
-            real = Path(os.path.realpath(link))
-            if link.is_symlink() and real.is_file() and not real.is_relative_to(real_dir):
-                found.append((real, real.read_bytes()))
-    return found
+def _external_skill_md_bytes(skill_dir):
+    """(real target, bytes) when SKILL.md is a symlink to a file OUTSIDE the skill, else None.
+    Only SKILL.md (patch/edit) is written through such a link; supporting-file writes reject
+    links that leave the skill, so no other linked asset is read, snapshotted or restored."""
+    link = Path(skill_dir, "SKILL.md")
+    real = Path(os.path.realpath(link))
+    if link.is_symlink() and real.is_file() and not real.is_relative_to(Path(os.path.realpath(skill_dir))):
+        return real, real.read_bytes()
+    return None
+
+
+def _wrote_skill_md(nm, results) -> bool:
+    """True when an applied op of this batch wrote skill *nm*'s root SKILL.md."""
+    return any(r["name"] == nm and r["action"] in ("edit", "patch") and not r.get("file_path")
+               for r in results)
 
 
 def _restore_external_bytes(external) -> None:
-    for real, data in external:
-        if not real.is_file() or real.read_bytes() != data:
-            atomic_write_bytes(real, data)
+    real, data = external
+    if not real.is_file() or real.read_bytes() != data:
+        # Mode and owner carry over, matching the forward write (atomic_write_text preserve_mode).
+        atomic_write_bytes(real, data, preserve_owner=True)
 
 
 def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()) -> None:
@@ -244,7 +248,8 @@ def _rollback(snapshots, find_skill, results):
             post = find_skill(nm)
             _restore_snapshot(pre_dir, snap, Path(post["path"]) if post else None,
                               dir_pre_existed, written)
-            _restore_external_bytes(external)
+            if external is not None and _wrote_skill_md(nm, results):
+                _restore_external_bytes(external)
         except Exception as exc:
             notes.append(f"ROLLBACK FAILED for '{nm}' ({exc})"
                          + (f"; snapshot preserved at '{snap}'" if snap is not None else ""))

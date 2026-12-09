@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cf-pin demo dashboard</title>
+<style>
+  :root { color-scheme: dark; }
+  body { margin:0; min-height:100vh; font:15px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif;
+         background:#0b1220; color:#e2e8f0; }
+  .wrap { max-width: 860px; margin: 0 auto; padding: 48px 24px; }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing:-.02em; }
+  .sub { color:#94a3b8; margin:0 0 32px; }
+  .row { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:14px; }
+  .card { background:#0f172a; border:1px solid #1e293b; border-radius:14px; padding:18px 20px; }
+  .k { font-size:12px; letter-spacing:.08em; text-transform:uppercase; color:#64748b; }
+  .v { font-size:28px; font-weight:650; margin-top:6px; }
+  .v small { font-size:14px; color:#94a3b8; font-weight:400; }
+  .panel { margin-top:22px; background:#0f172a; border:1px solid #1e293b; border-radius:14px; padding:20px; }
+  .panel h2 { font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:#64748b; margin:0 0 14px; }
+  footer { margin-top:32px; color:#64748b; font-size:12.5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>cf-pin demo dashboard</h1>
+  <p class="sub">If you can read this, you passed the email + PIN gate.</p>
+
+  <div class="row">
+    <div class="card"><div class="k">Fields</div><div class="v">148</div></div>
+    <div class="card"><div class="k">Acres</div><div class="v">3,204 <small>ac</small></div></div>
+    <div class="card"><div class="k">Images</div><div class="v">1,912</div></div>
+    <div class="card"><div class="k">Last run</div><div class="v">2h <small>ago</small></div></div>
+  </div>
+
+  <div class="panel">
+    <h2>NDVI by week</h2>
+    <svg viewBox="0 0 640 200" width="100%" height="200" role="img" aria-label="Line chart trending up then down">
+      <defs>
+        <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#38bdf8" stop-opacity=".35"/>
+          <stop offset="100%" stop-color="#38bdf8" stop-opacity="0"/>
+        </linearGradient>
+      </defs>
+      <g stroke="#1e293b" stroke-width="1">
+        <line x1="0" y1="40" x2="640" y2="40"/><line x1="0" y1="90" x2="640" y2="90"/>
+        <line x1="0" y1="140" x2="640" y2="140"/><line x1="0" y1="190" x2="640" y2="190"/>
+      </g>
+      <path d="M0,150 L80,140 L160,112 L240,72 L320,52 L400,60 L480,96 L560,132 L640,150 L640,200 L0,200 Z"
+            fill="url(#g)"/>
+      <path d="M0,150 L80,140 L160,112 L240,72 L320,52 L400,60 L480,96 L560,132 L640,150"
+            fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linejoin="round"/>
+      <circle cx="320" cy="52" r="4" fill="#38bdf8"/>
+    </svg>
+  </div>
+
+  <footer>Self-contained demo page — no CDN, no build step. Replace it with your own dashboard.</footer>
+</div>
+</body>
+</html>

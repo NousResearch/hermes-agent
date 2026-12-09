@@ -280,6 +280,15 @@ jobs:
           VARIANT: ${{ matrix.variant }}
         run: python3 -m scripts.ci.docker_preview prepare-context
 
+      # The release pipeline's guard (docker.yml, "Reject profile exports in the build context"):
+      # the trusted checkout's script reads the PR tree as data. The PR's ignore files cannot stand
+      # in for it.
+      - id: profile-archives
+        working-directory: ${{ runner.temp }}/trusted
+        env:
+          SOURCE_DIR: ${{ runner.temp }}/src
+        run: python3 scripts/ci/check_profile_archive_boundary.py --root "$SOURCE_DIR"
+
       - id: buildx-setup
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:

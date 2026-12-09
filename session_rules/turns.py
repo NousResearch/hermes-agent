@@ -1086,6 +1086,23 @@ ABSORBED_MESSAGE_UIDS = "_absorbed_message_uids"
 TOOL_CALL_UIDS = "_tool_call_uids"
 
 
+def merged_turn_tail_matches(message: Any, user_message: Any) -> bool:
+    """True when ``_merge_consecutive_users`` absorbed ``user_message`` as the tail of ``message``.
+
+    ``_merge_consecutive_users`` records the pre-merge text in ``MERGED_TURN_PREFIX`` and joins
+    the absorbed turn with ``"\\n\\n"``. Matching that absorbed tail lets re-anchoring land on the
+    merged row even when the preceding unanswered row was synthetic (e.g. a background-process
+    notification), instead of drifting backward onto an older historical human message.
+    """
+    if not isinstance(message, dict) or message.get("role") != "user":
+        return False
+    prefix = message.get(MERGED_TURN_PREFIX)
+    content = message.get("content")
+    if not (isinstance(prefix, str) and isinstance(content, str) and isinstance(user_message, str)):
+        return False
+    return content == prefix if not user_message else content == prefix + "\n\n" + user_message
+
+
 def mint_uid() -> str:
     """A fresh durable id (message or tool-call occurrence): random, never derived from content."""
     return uuid4().hex

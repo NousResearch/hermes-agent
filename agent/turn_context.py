@@ -319,7 +319,7 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
     Compaction handoffs must never become the fallback anchor (#80622) — they are reference-only
     scaffolding, not the active ask.
     """
-    from session_rules.turns import STEER_DISPLAY_KIND, user_originated_turn_view
+    from session_rules.turns import STEER_DISPLAY_KIND, merged_turn_tail_matches, user_originated_turn_view
 
     fallback = -1
     for i in range(len(messages) - 1, -1, -1):
@@ -334,8 +334,10 @@ def reanchor_current_turn_user_idx(messages: list[Any], user_message: Any) -> in
         if msg.get("display_kind") == STEER_DISPLAY_KIND:
             continue
         # Typed synthetic current events keep their persistence anchor when raw
-        # content is unchanged; not eligible for the human-only fallback below.
-        if msg.get("content") == user_message:
+        # content is unchanged; merged consecutive-user rows keep it via their
+        # recorded tail prefix so a synthetic prefix cannot push the anchor back
+        # onto an older human message.
+        if msg.get("content") == user_message or merged_turn_tail_matches(msg, user_message):
             return i
         live_view = user_originated_turn_view(msg)
         if live_view is None:

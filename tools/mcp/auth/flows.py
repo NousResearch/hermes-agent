@@ -678,19 +678,25 @@ def _server_declined_cimd(storage: HermesTokenStorage | None) -> bool:
     return metadata is not None and getattr(metadata, "client_id_metadata_document_supported", None) is not True
 
 
+def _cimd_allowed_by_config(cfg: dict) -> bool:
+    """True when nothing in *cfg* rules CIMD out for a loopback (CLI) sign-in."""
+    return not (
+        cfg.get("cimd") is False
+        or not _is_valid_cimd_url(cfg.get("client_metadata_url") or _CIMD_CLIENT_METADATA_URL)
+        or cfg.get("client_id") or cfg.get("client_secret")
+        or cfg.get("client_name") or (cfg.get("token_endpoint_auth_method") or "none") != "none"
+        or cfg.get("redirect_uri") or cfg.get("redirect_port")
+        or (cfg.get("redirect_host") or "127.0.0.1") not in _CIMD_REDIRECT_HOSTS)
+
+
 def _maybe_use_cimd(cfg: dict, storage: HermesTokenStorage | None = None) -> tuple[str, int] | None:
     """``(client_id URL, pinned callback port)``, or None to use DCR. Each ineligibility case means the
     redirect URI is not one the document declares, the client identity is already settled, or the
     server is known not to want a document — a metadata URL would be rejected."""
     url = cfg.get("client_metadata_url") or _CIMD_CLIENT_METADATA_URL
     ineligible = (
-        cfg.get("cimd") is False
-        or not _is_valid_cimd_url(url)
-        or cfg.get("client_id") or cfg.get("client_secret")
-        or cfg.get("client_name") or (cfg.get("token_endpoint_auth_method") or "none") != "none"
+        not _cimd_allowed_by_config(cfg)
         or get_dashboard_oauth_flow() is not None
-        or cfg.get("redirect_uri") or cfg.get("redirect_port")
-        or (cfg.get("redirect_host") or "127.0.0.1") not in _CIMD_REDIRECT_HOSTS
         or _cached_client_info(storage) is not None
         or (storage is not None and storage.cimd_rejected())
         or _server_declined_cimd(storage))

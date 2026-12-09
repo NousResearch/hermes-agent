@@ -421,6 +421,7 @@ def prepare_oauth_config(server_name: str, server_url: str, oauth_config: dict |
 
 
 def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_hint: bool) -> dict[str, Any]:
+    cimd_allowed = _auth_flows._cimd_allowed_by_config(cfg)  # before a dashboard flow fills redirect_uri
     port = _auth_flows._configure_callback_port(cfg, storage)
     client_metadata = _auth_flows._build_client_metadata(cfg)
     _auth_flows._maybe_preregister_client(storage, cfg, client_metadata)
@@ -434,6 +435,7 @@ def build_provider_kwargs(cfg: dict, storage: HermesTokenStorage, *, ssh_proxy_h
         "oauth_flow": cfg.get("flow", "browser"),
         "configured_client_id": cfg.get("client_id") or None,
         "configured_client_secret": cfg.get("client_secret") or None,
+        "cimd_allowed": cimd_allowed,
         **_auth_flows.cimd_provider_kwargs(cfg),
     }
 
@@ -489,9 +491,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         hermes_home: str = "",
         configured_client_id: str | None = None,
         configured_client_secret: str | None = None,
+        cimd_allowed: bool = False,
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
+        self._hermes_cimd_allowed = cimd_allowed
         # mcp 2.x uses a task-owned anyio.Lock held across the yielded request; HTTPX may close from another task.
         self.context.lock = anyio.Semaphore(1, max_value=1)  # ty: ignore[invalid-assignment]  # intentional Semaphore drop-in for task-owned anyio.Lock across cross-task HTTPX close
         self._hermes_oauth_flow = oauth_flow
@@ -1276,6 +1280,19 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         except Exception as exc:
             self._log_nonfatal("invalid_client detection", exc)
 
+    def _hermes_cli_login_hint(self) -> str | None:
+        """Next step for a failed registration in a web/Desktop sign-in on a CIMD server: those
+        callbacks are not in the document's loopback redirect URIs, but the CLI's are (#166949)."""
+        meta = getattr(self.context, "oauth_metadata", None)
+        if (_auth_flows.get_dashboard_oauth_flow() is None or not self._hermes_cimd_allowed
+                or getattr(meta, "client_id_metadata_document_supported", None) is not True):
+            return None
+        name = self._hermes_server_name
+        return (
+            f"'{name}' supports Hermes' Client ID Metadata Document (CIMD), but web and Desktop sign-in cannot use "
+            "it, and the dynamic client registration used instead failed. You should not need to create an OAuth "
+            f"client. On the machine running Hermes, run:\n  hermes mcp login {name}")
+
     async def _maybe_reject_fabricated_registration(self, outgoing: Any) -> None:
         meta = getattr(self.context, "oauth_metadata", None)
         if meta is None or getattr(meta, "registration_endpoint", None) or getattr(outgoing, "method", None) != "POST":
@@ -1396,6 +1413,12 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 outgoing = await inner.asend(incoming)
         except StopAsyncIteration:
             self._persist_oauth_metadata_if_changed()
+        except Exception as exc:
+            from mcp.client.auth.oauth2 import OAuthRegistrationError  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+            hint = self._hermes_cli_login_hint() if isinstance(exc, OAuthRegistrationError) else None
+            if hint:
+                raise OAuthRegistrationError(hint) from exc
+            raise
         finally:
             if resource_lock_released:
                 with anyio.CancelScope(shield=True):

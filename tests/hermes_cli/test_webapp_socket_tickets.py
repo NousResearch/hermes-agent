@@ -334,12 +334,27 @@ def test_a_batch_mints_n_tickets_of_one_socket_with_count(webapp):
     ({"sockets": ["gateway"] * 65}, 429),
     ({"sockets": "gateway"}, 400),
     ({"sockets": ["gateway"], "count": 2}, 400),
-    ({}, 400),
     ([], 400),
 ])
 def test_a_batch_a_client_cannot_read_is_refused(webapp, body, status):
     response = webapp.client.post("/api/webapp/socket-ticket", headers=_SESSION, json=body)
     assert response.status_code == status, (body, response.status_code, response.text)
+
+
+def test_an_empty_object_body_keeps_the_legacy_single_ticket_answer(webapp):
+    """Clients that predate batching post ``{}`` instead of omitting the body.
+
+    The old route read the socket from the query and ignored the body, so such a client must keep
+    getting the single-ticket answer (200), never the batch parser's 400.
+    """
+    from hermes_cli.web_session_sockets import parse_socket_ticket_batch
+
+    assert parse_socket_ticket_batch(b"{}", "gateway") is None
+    response = webapp.client.post("/api/webapp/socket-ticket", params={"socket": "gateway"},
+                                  headers=_SESSION, json={})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert set(body) == {"ticket", "ttl_seconds"} and 0 < body["ttl_seconds"] <= 60
 
 
 def test_a_batch_body_that_is_not_json_is_refused(webapp):

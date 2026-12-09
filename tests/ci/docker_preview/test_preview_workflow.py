@@ -21,6 +21,7 @@ from typing import Any, Iterator, Mapping
 import pytest
 from ruamel.yaml import YAML
 
+from scripts.ci.docker_preview import gate
 from tests.ci import _gha_expr as gha
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -476,10 +477,50 @@ def test_auth_is_skipped_for_anything_that_cannot_be_a_request(gh):
     assert auth_runs(**gh) is False
 
 
-@pytest.mark.parametrize("body", ["/Preview", "please /preview", "/preview now"])
+# body -> (auth's prefilter lets it through, gate admits it). The prefilter is the whole-body
+# `==` of an Actions expression, which ignores case only; gate is exact.
+PREFILTER_AND_GATE = {
+    "/preview": (True, True),
+    "/Preview": (True, False),
+    "/PREVIEW": (True, False),
+    "https://example.com/preview/x": (False, False),
+    "see https://github.com/NousResearch/hermes-agent/pull/1/preview": (False, False),
+    "see /preview": (False, False),
+    "please /preview": (False, False),
+    "/preview please": (False, False),
+    "/preview now": (False, False),
+    "/preview\n": (False, False),
+    "/preview\r\n": (False, False),
+    "/preview ": (False, False),
+    " /preview": (False, False),
+    "\t/preview": (False, False),
+    "/preview\n/preview": (False, False),
+    "/previews": (False, False),
+    "": (False, False),
+}
+
+
+def gate_admits(body: str) -> bool:
+    comment = {"id": 1, "body": body, "user": {"login": "octocat", "id": 2, "type": "User"}}
+    request = {**github()["event"], "comment": comment}
+    try:
+        gate.check(event_name="issue_comment", event=request, repository=REPOSITORY, run_attempt="1")
+    except gate.Refused:
+        return False
+    return True
+
+
+@pytest.mark.parametrize("body", sorted(PREFILTER_AND_GATE))
+def test_only_a_comment_that_is_exactly_the_command_starts_auth_and_passes_gate(body):
+    prefilter, admitted = PREFILTER_AND_GATE[body]
+    assert auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}})) is prefilter
+    assert gate_admits(body) is admitted
+
+
+@pytest.mark.parametrize("body", sorted(PREFILTER_AND_GATE))
 def test_auth_prefilter_is_a_superset_of_the_exact_rule(body):
-    # gate decides exactness; the prefilter must never skip a body that might be a request.
-    assert auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}})) is True
+    # gate decides exactness; the prefilter must never skip a body gate would admit.
+    assert not gate_admits(body) or auth_runs(event=event(comment={"body": body, "user": {"login": "octocat"}}))
 
 
 def test_a_rerun_is_not_skipped_by_the_prefilter_so_gate_refuses_it_loudly():
@@ -704,6 +745,8 @@ def test_the_setup_section_names_each_thing_a_maintainer_configures(needle):
 SETUP_SENTENCES = [
     # Using it.
     "comment exactly `/preview` on an open PR (forks included)",
+    "The comment must be exactly `/preview`, with nothing else: no other text or link, no space or line break"
+    " before or after it, and in lowercase.",
     "Only one preview runs per PR at a time: a `/preview` while one is running is ignored with a short reply"
     " linking the running one; comment again after it finishes.",
     "Comments from others get no reply and start nothing.",

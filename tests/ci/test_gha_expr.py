@@ -71,6 +71,17 @@ def test_contains_finds_an_item_in_a_filtered_list():
     assert gha.evaluate("contains(github.event.pull_request.labels.*.name, 'preview')", ctx) is False
 
 
+@pytest.mark.parametrize(("body", "expected"), [
+    ("/preview", True), ("/PREVIEW", True), ("/Preview", True), (" /preview", False), ("/preview\n", False),
+    ("see /preview", False), ("/preview please", False), ("https://example.com/preview/x", False), ("", False),
+    (None, False),
+])
+def test_string_equality_ignores_case_and_nothing_else(body, expected):
+    # Unlike contains(), `==` compares the whole string: no substring match and no trimming.
+    ctx = {"github": {"event": {"comment": {"body": body}}}}
+    assert gha.evaluate("github.event.comment.body == '/preview'", ctx) is expected
+
+
 @pytest.mark.parametrize("labels", [None, "preview-image", 7, True])
 def test_filter_on_a_non_collection_is_an_empty_list(labels):
     ctx = {"github": {"event": {"pull_request": {"labels": labels}}}}

@@ -53,11 +53,6 @@ def test_an_exact_request_is_admitted_with_its_outputs(tmp_path, capsys):
     assert "TITLE-MUST-NOT-LEAK" not in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("body", [" /preview\n", "\t/preview", "/preview\r\n", "\x0b/preview\x0c", "\n\n/preview  "])
-def test_ascii_whitespace_around_the_command_is_ignored(tmp_path, body):
-    assert run(tmp_path, edit(("comment", "body"), body))[0] == 0
-
-
 REFUSALS = {
     "event-push": (None, {"GITHUB_EVENT_NAME": "push"}),
     "event-pull_request": (None, {"GITHUB_EVENT_NAME": "pull_request_review_comment"}),
@@ -77,6 +72,15 @@ REFUSALS = {
     "body-empty": (edit(("comment", "body"), ""), {}),
     "body-null": (edit(("comment", "body"), None), {}),
     "body-two-lines": (edit(("comment", "body"), "/preview\n/preview"), {}),
+    "body-trailing-newline": (edit(("comment", "body"), "/preview\n"), {}),
+    "body-trailing-crlf": (edit(("comment", "body"), "/preview\r\n"), {}),
+    "body-trailing-space": (edit(("comment", "body"), "/preview "), {}),
+    "body-leading-space": (edit(("comment", "body"), " /preview"), {}),
+    "body-leading-tab": (edit(("comment", "body"), "\t/preview"), {}),
+    "body-upper": (edit(("comment", "body"), "/PREVIEW"), {}),
+    "body-url": (edit(("comment", "body"), "https://example.com/preview/x"), {}),
+    "body-see": (edit(("comment", "body"), "see /preview"), {}),
+    "body-please": (edit(("comment", "body"), "/preview please"), {}),
     "attempt-2": (None, {"GITHUB_RUN_ATTEMPT": "2"}),
     "attempt-empty": (None, {"GITHUB_RUN_ATTEMPT": ""}),
     "user-bot": (edit(("comment", "user", "type"), "Bot"), {}),
@@ -125,7 +129,8 @@ def test_an_unreadable_event_file_refuses(tmp_path):
     assert gate.main(env) == 1
 
 
-@pytest.mark.parametrize(("case", "kind"), [("body-capital", "ignored"), ("action-edited", "ignored"),
+@pytest.mark.parametrize(("case", "kind"), [("body-capital", "ignored"), ("body-trailing-newline", "ignored"),
+                                            ("body-leading-space", "ignored"), ("action-edited", "ignored"),
                                             ("issue-not-pr", "ignored"), ("event-push", "ignored"),
                                             ("attempt-2", "denied"), ("user-bot", "denied"), ("login-bot-suffix", "denied")])
 def test_refusals_say_whether_it_was_a_request(case, kind):

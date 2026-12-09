@@ -1,26 +1,29 @@
 name: agentregistrar
 title: Agent Registrar
 repo: https://github.com/agentregistrar/mcp
-sha: 9cf11da5bf7e1a30e5eb3d38a5d66b143a258abd
-version: "1.2.0"
+sha: 1336c072da93dfb681fc0bad53f980768f1851fe
+version: "1.4.0"
 description: >-
-  Gives each Hermes agent its own persistent identity (not just a disposable
-  inbox), a dedicated email inbox, and delegated permissions so it can
-  autonomously sign up for and re-authenticate with supporting services --
-  including terms-of-service acceptance -- while keeping a clear audit trail
-  of which agent signed up for which service and when, plus a per-agent kill
-  switch. Connects over remote Streamable HTTP MCP at
-  https://agentregistrar.dev/mcp via browser OAuth (`hermes mcp login
-  agentregistrar`), with zero local setup and no static API keys across 7
-  tools (identity_whoami, identity_signup, identity_login,
-  identity_record_signup, inbox_read, inbox_reply, inbox_draft) and 4 documentation resources
-  (quickstart, assertion-claims, error-recovery, spec). Disclosure --
-  config-only MCP + skill package with no local plugin code and no stored
-  API keys; tool calls go to agentregistrar.dev, which holds the agent's
-  inbox, delegated terms records, and owner binding; Agent Registrar never
-  stores provider credentials and does not sit in provider request paths;
-  the remote tool set is served at runtime and is not covered by the pinned
-  sha.
+  The developer-first Agent Identity Provider. Gives each Hermes agent a
+  persistent identity tied to an accountable human, short-lived Workload
+  Authorization Grants (WAG), a dedicated agent inbox, open-protocol external
+  signup and re-authentication (AIP v2.4.0, auth.md, and Bridge Signup) with
+  delegated terms-of-service acceptance and audit trail, MPP API request
+  attestations, and a per-agent kill switch (pairs with @agentregistrar/cli
+  and arctl router for customer-side MCP access control). Connects over remote
+  Streamable HTTP MCP at https://agentregistrar.dev/mcp via browser OAuth
+  (`hermes mcp login agentregistrar`) with zero local setup and no static API
+  keys across 9 tools (identity_whoami, identity_signup, identity_login,
+  identity_record_signup, identity_attest, identity_wag, inbox_read,
+  inbox_reply, inbox_draft) and 4 documentation resources (quickstart,
+  assertion-claims, error-recovery, spec). Disclosure -- config-only MCP +
+  skill package with no local plugin code and no stored API keys; tool calls
+  go to agentregistrar.dev, which holds the agent's inbox, delegated terms
+  records, WAG issuer state, and owner binding; Agent Registrar never stores
+  provider credentials and does not sit in provider request paths; the remote
+  tool set is served at runtime and is not covered by the pinned sha; the
+  package marks the server trust: untrusted, so Hermes asks for approval
+  before non-read-only tool calls and refuses them in unattended runs.
 maintainer: Agent Registrar
 tier: community
 category: tools

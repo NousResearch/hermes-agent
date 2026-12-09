@@ -96,6 +96,20 @@ _autoinstall_attempted = False
 # Profile homes (``hermes_home_key``) this process launched or attached a browser for: the reaper reads
 # each one's records, since one process serves many profiles.
 _served_homes: set[str] = set()
+# Normalized executable paths blocked by Windows Application Control in this process so later
+# launches go straight to a signed system browser without re-triggering the OS policy toast.
+_app_control_blocked: set[str] = set()
+
+# Windows Win32 errors and NTSTATUS exit codes returned when Smart App Control, WDAC, or AppLocker
+# blocks an unsigned binary or one of its DLLs during process creation / loader initialization.
+_WINDOWS_APP_CONTROL_WINERRORS: frozenset[int] = frozenset({
+    4551,  # ERROR_SYSTEM_INTEGRITY_POLICY_VIOLATION (Smart App Control / WDAC)
+    1260,  # ERROR_ACCESS_DISABLED_BY_POLICY (AppLocker / SRP)
+})
+_WINDOWS_APP_CONTROL_EXIT_CODES: frozenset[int] = frozenset({
+    0xC0000428, -1073740760,  # STATUS_INVALID_IMAGE_HASH
+    0xC0000364, -1073740956,  # STATUS_ACCESS_DISABLED_BY_POLICY_OTHER
+})
 
 
 # ── Host facts ───────────────────────────────────────────────────────────────────────────────────────
@@ -182,16 +196,58 @@ def _chromium_missing_hint() -> str:
     return chromium_missing_hint()
 
 
+def _norm_exe_path(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path))
+
+
+def _is_app_control_error(exc: BaseException) -> bool:
+    return getattr(exc, "winerror", None) in _WINDOWS_APP_CONTROL_WINERRORS
+
+
+def _is_app_control_exit(returncode: Optional[int]) -> bool:
+    return returncode in _WINDOWS_APP_CONTROL_EXIT_CODES
+
+
+def _app_control_error_message(executable: str, detail: str) -> str:
+    return (f"Windows Application Control (Smart App Control / WDAC) blocked {executable} ({detail}). "
+            "Install Microsoft Edge or Google Chrome, or set browser.executable_path in config.yaml "
+            "to a signed Chromium-based browser.")
+
+
+def _next_app_control_fallback(failed_executable: str) -> Optional[str]:
+    """Record ``failed_executable`` as blocked by Windows Application Control and return the first
+    installed signed Windows Chromium-family browser not already marked blocked, else None."""
+    from hermes_cli.browser_runtime import windows_system_chromium_candidates
+
+    with _lock:
+        _app_control_blocked.add(_norm_exe_path(failed_executable))
+        blocked = set(_app_control_blocked)
+    for candidate in windows_system_chromium_candidates():
+        if _norm_exe_path(candidate) not in blocked:
+            return candidate
+    return None
+
+
 def _resolve_executable() -> Optional[str]:
-    from hermes_cli.browser_runtime import chromium_executable
+    from hermes_cli.browser_runtime import chromium_executable, windows_system_chromium_candidates
     exe = chromium_executable()
     if not exe:
         return None
     if os.path.isfile(exe):
-        return exe
-    from hermes_platform.resolver import locate_command
-    found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
-    return found[0] if found else None
+        resolved = exe
+    else:
+        from hermes_platform.resolver import locate_command
+        found = locate_command(exe).command  # a bare command name pinned in browser.executable_path
+        resolved = found[0] if found else None
+    if resolved is None:
+        return None
+    with _lock:
+        blocked = set(_app_control_blocked)
+    if blocked and _norm_exe_path(resolved) in blocked and not _explicit_executable_configured(chromium_executable):
+        for candidate in windows_system_chromium_candidates():
+            if _norm_exe_path(candidate) not in blocked:
+                return candidate
+    return resolved
 
 
 def _explicit_executable_configured(chromium_executable) -> bool:
@@ -201,14 +257,17 @@ def _explicit_executable_configured(chromium_executable) -> bool:
 
 def _maybe_autoinstall_chromium() -> bool:
     """One-shot ``pm.ensure("chromium")`` (a failed ~170 MB download must not retry per call). Docker
-    supplies the binary, Termux has no PM Chromium, and an explicit executable is the user's choice."""
+    supplies the binary, Termux has no PM Chromium, Windows Smart App Control blocks unsigned Chrome
+    for Testing, and an explicit executable is the user's choice."""
     global _autoinstall_attempted
     if _autoinstall_attempted:
         return False
     _autoinstall_attempted = True
-    from hermes_cli.browser_runtime import chromium_executable
+    from hermes_cli.browser_runtime import chromium_executable, windows_smart_app_control_enforced
     from hermes_constants import is_termux
-    if running_in_docker() or is_termux() or _explicit_executable_configured(chromium_executable):
+    if (running_in_docker() or is_termux()
+            or _explicit_executable_configured(chromium_executable)
+            or windows_smart_app_control_enforced()):
         return False
     from pm import InstallError, ensure, lazy_installs_allowed
     if not lazy_installs_allowed():
@@ -675,22 +734,24 @@ def _key_lock(key: str) -> threading.Lock:
         return _key_locks.setdefault(key, threading.Lock())
 
 
-def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packaged: bool, headed,
-                  extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
-                  ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
-    if env is None:
-        from browser.session import build_browser_env
-        env = build_browser_env()
+def _attempt_launch_owned(
+    key: str, executable: str, udd: str, *, ephemeral: bool, packaged: bool, headed,
+    extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
+) -> tuple[Optional[LaunchedBrowser], Optional[str], Optional[str]]:
+    """Run one owned Chromium launch attempt. Returns ``(browser, error, app_control_detail)``."""
     try:
         _prepare_dir(udd, ephemeral)
     except OSError as exc:
-        return None, f"Could not create the browser profile directory {udd}: {exc}"
+        return None, f"Could not create the browser profile directory {udd}: {exc}", None
     argv = build_chromium_argv(executable, udd, packaged=packaged, headed=_resolve_headed(headed, env),
                                sandbox_bypass=sandbox_bypass, extra_args=extra_args)
     try:
         proc = _spawn(argv, env, udd)
     except (OSError, subprocess.SubprocessError) as exc:
-        return None, f"Failed to launch Chromium ({executable}): {exc}"
+        if _is_app_control_error(exc):
+            detail = str(exc)
+            return None, _app_control_error_message(executable, detail), detail
+        return None, f"Failed to launch Chromium ({executable}): {exc}", None
     start_time = _start_time(proc.pid)
     starting = _make_browser(key, 0, "", pid=proc.pid, start_time=start_time, user_data_dir=udd, owned=True,
                              ephemeral=ephemeral, home_key=home_key)
@@ -706,8 +767,12 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         _abandon_launch(proc, starting)
         raise
     if found is None:
+        rc = proc.poll()
         _abandon_launch(proc, starting)
-        return None, err
+        if _is_app_control_exit(rc):
+            detail = f"exit code {rc}"
+            return None, _app_control_error_message(executable, detail), detail
+        return None, err, None
     browser = _make_browser(key, found[0], found[1], pid=proc.pid, start_time=start_time, user_data_dir=udd,
                             owned=True, ephemeral=ephemeral, home_key=home_key)
     _write_record(browser)  # now with its DevTools browser id: how another environment tells this launch apart
@@ -716,7 +781,38 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         _browsers[key] = browser
         _procs[key] = proc
     logger.info("browser: launched Chromium pid %s for %s (port %s)", proc.pid, key, found[0])
-    return browser, None
+    return browser, None, None
+
+
+def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packaged: bool, headed,
+                  extra_args, env, timeout, home_key: str, sandbox_bypass: bool,
+                  ) -> tuple[Optional[LaunchedBrowser], Optional[str]]:
+    if env is None:
+        from browser.session import build_browser_env
+        env = build_browser_env()
+    from hermes_cli.browser_runtime import chromium_executable, windows_system_chromium_candidates
+    allow_fallback = packaged and not _explicit_executable_configured(chromium_executable)
+    is_system_fallback = (
+        allow_fallback
+        and _norm_exe_path(executable) in {_norm_exe_path(c) for c in windows_system_chromium_candidates()}
+    )
+    current_exe = executable
+    current_packaged = packaged and not is_system_fallback
+    current_sandbox_bypass = sandbox_bypass and not is_system_fallback
+    while True:
+        browser, err, blocked_detail = _attempt_launch_owned(
+            key, current_exe, udd, ephemeral=ephemeral, packaged=current_packaged, headed=headed,
+            extra_args=extra_args, env=env, timeout=timeout, home_key=home_key,
+            sandbox_bypass=current_sandbox_bypass,
+        )
+        if browser is not None or blocked_detail is None or not allow_fallback:
+            return browser, err
+        fallback = _next_app_control_fallback(current_exe)
+        if fallback is None:
+            return None, err
+        logger.warning("browser: Windows Application Control blocked %s (%s); falling back to %s",
+                       current_exe, blocked_detail, fallback)
+        current_exe, current_packaged, current_sandbox_bypass = fallback, False, False
 
 
 def _discard_fresh_launch(key: str, browser: LaunchedBrowser) -> None:

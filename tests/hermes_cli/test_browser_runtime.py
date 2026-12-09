@@ -130,3 +130,60 @@ def test_termux_hint_never_mentions_npm(homes, monkeypatch):
     monkeypatch.setattr(runtime, "is_termux", lambda: True)
     hint = browser_runtime.chromium_missing_hint()
     assert "pkg install" in hint and "npm" not in hint and "npx" not in hint
+
+
+def test_windows_sac_enforced_prefers_signed_system_browser_and_respects_override(homes, monkeypatch):
+    pf = homes / "Program Files"
+    pf86 = homes / "Program Files (x86)"
+    local = homes / "AppData" / "Local"
+    monkeypatch.setenv("PROGRAMFILES", str(pf))
+    monkeypatch.setenv("PROGRAMFILES(X86)", str(pf86))
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+
+    edge = pf86 / "Microsoft" / "Edge" / "Application" / "msedge.exe"
+    edge.parent.mkdir(parents=True)
+    edge.write_bytes(b"edge")
+
+    # Without Smart App Control enforced, installed Windows browsers are not picked up.
+    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: False)
+    assert browser_runtime.chromium_executable() is None
+
+    # With Smart App Control enforced, signed Edge wins even if PM Chromium is installed.
+    _fake_pm_chromium(homes / "tools")
+    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+    assert browser_runtime.chromium_executable() == str(edge)
+    assert browser_runtime.chromium_executable(allow_override=False) == str(edge)
+
+    # Google Chrome is preferred over Edge when both are installed.
+    chrome = pf / "Google" / "Chrome" / "Application" / "chrome.exe"
+    chrome.parent.mkdir(parents=True)
+    chrome.write_bytes(b"chrome")
+    assert browser_runtime.chromium_executable() == str(chrome)
+
+    # An explicit browser.executable_path override still wins over Smart App Control fallback.
+    override = homes / "custom-chrome.exe"
+    _write_config(homes / "home", f"browser:\n  executable_path: '{override}'\n")
+    assert browser_runtime.chromium_executable() == str(override)
+    assert browser_runtime.chromium_executable(allow_override=False) == str(chrome)
+
+
+def test_windows_sac_enforced_hint_when_no_signed_browser_installed(homes, monkeypatch):
+    for var in ("PROGRAMFILES", "PROGRAMFILES(X86)", "LOCALAPPDATA"):
+        empty = homes / f"empty-{var}"
+        empty.mkdir(exist_ok=True)
+        monkeypatch.setenv(var, str(empty))
+    monkeypatch.setattr(browser_runtime, "windows_smart_app_control_enforced", lambda: True)
+
+    assert browser_runtime.chromium_executable() is None
+    hint = browser_runtime.chromium_missing_hint()
+    assert "Smart App Control" in hint
+    assert "browser.executable_path" in hint
+    assert "hermes pm install chromium" not in hint
+    assert "npm" not in hint and "npx" not in hint
+
+
+@pytest.mark.platforms("windows")
+def test_windows_native_sac_probe_and_edge_discovery():
+    assert isinstance(browser_runtime.windows_smart_app_control_enforced(), bool)
+    candidates = browser_runtime.windows_system_chromium_candidates()
+    assert all(os.path.isfile(path) for path in candidates)

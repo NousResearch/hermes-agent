@@ -7,6 +7,7 @@ one-shot ``pm.ensure("chromium")``) does so itself and then asks again.
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 
 import pm
@@ -19,6 +20,18 @@ BAKED_EXECUTABLE_FILE = Path("/etc/hermes/chromium-executable-path")
 # Distribution command names for a system Chromium, used only where pm builds none for this target
 # (Termux: `pkg install chromium` from x11-repo).
 _SYSTEM_CHROMIUM_COMMANDS = ("chromium", "chromium-browser")
+
+# Windows Smart App Control policy state (HKLM\...\CI\Policy\VerifiedAndReputablePolicyState):
+# 0 = Off, 1 = Enforced, 2 = Evaluation. Only Enforced blocks unsigned binaries such as PM's
+# first-use Chrome for Testing archive outside the signed MSIX package.
+_WINDOWS_CI_POLICY_KEY = r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+_WINDOWS_SAC_VALUE = "VerifiedAndReputablePolicyState"
+_WINDOWS_SAC_ENFORCED = 1
+
+# Signed Windows Chromium-family browsers tried when Windows Application Control blocks unsigned
+# Chrome for Testing. Google Chrome first when installed; Microsoft Edge ships pre-installed and
+# Microsoft-signed on Windows 11.
+_WINDOWS_SIGNED_BROWSERS = ("chrome", "edge", "brave")
 
 
 def _configured_executable() -> str | None:
@@ -58,15 +71,50 @@ def _system_executable() -> str | None:
     return None
 
 
+def windows_smart_app_control_enforced() -> bool:
+    """True on Windows when Smart App Control is enforced (blocks unsigned Chrome for Testing)."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _WINDOWS_CI_POLICY_KEY, 0, winreg.KEY_READ) as key:
+            value, _ = winreg.QueryValueEx(key, _WINDOWS_SAC_VALUE)
+    except OSError:
+        return False
+    return value == _WINDOWS_SAC_ENFORCED
+
+
+def windows_system_chromium_candidates() -> list[str]:
+    """Installed Windows Chromium-family executables (Chrome, Edge, Brave), deduped in preference order."""
+    from hermes_cli.browser_connect import chromium_executable as find_installed_browser
+
+    found: list[str] = []
+    seen: set[str] = set()
+    for key in _WINDOWS_SIGNED_BROWSERS:
+        exe = find_installed_browser(key, system="Windows")
+        if not exe:
+            continue
+        norm = os.path.normcase(os.path.normpath(exe))
+        if norm not in seen:
+            seen.add(norm)
+            found.append(exe)
+    return found
+
+
 def chromium_executable(*, allow_override: bool = True) -> str | None:
     """The full Chromium a browser launcher should run, or ``None`` when none is available.
 
     Order: ``browser.executable_path`` (skipped with ``allow_override=False``, for callers that need
-    pm's own build) -> pm's installed ``chromium`` -> the Docker image's baked path -> a system
-    ``chromium`` / ``chromium-browser`` on PATH, only on targets pm builds no Chromium for (Termux).
+    pm's own build) -> installed signed Windows browser when Smart App Control is enforced ->
+    pm's installed ``chromium`` -> the Docker image's baked path -> a system ``chromium`` /
+    ``chromium-browser`` on PATH, only on targets pm builds no Chromium for (Termux).
     """
     if allow_override and (override := _configured_executable()):
         return override
+    if windows_smart_app_control_enforced():
+        if candidates := windows_system_chromium_candidates():
+            return candidates[0]
     if found := _pm_executable() or _baked_executable():
         return found
     return _system_executable() if _pm_has_no_chromium() else None
@@ -85,6 +133,10 @@ def chromium_missing_hint() -> str:
     if BAKED_EXECUTABLE_FILE.exists():
         return ("The image's Chromium is missing: pull the current Hermes image and recreate the "
                 "container (a volume mounted over the image's tool store hides it).")
+    if windows_smart_app_control_enforced():
+        return ("Windows Smart App Control is enforced and blocks unsigned Chrome for Testing, and no "
+                "signed system browser (Chrome, Edge, or Brave) was found. Install Microsoft Edge or "
+                "Google Chrome, or set browser.executable_path to a signed browser.")
     if _pm_has_no_chromium():
         return ("No Chromium found: pm builds none for this platform. Install your distribution's "
                 "chromium package, or set browser.executable_path.")

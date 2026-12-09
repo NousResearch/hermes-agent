@@ -547,3 +547,123 @@ def test_an_interrupted_verify_never_leaves_the_unverified_browser_registered(fa
         os.waitpid(seen[0], os.WNOHANG)
     with pytest.raises(ProcessLookupError):
         os.kill(seen[0], 0)
+
+
+class _WinAppControlError(OSError):
+    winerror = 4551
+
+
+def _write_fake_chromium(path: Path) -> Path:
+    path.write_text(_FAKE_CHROMIUM.format(python=sys.executable))
+    path.chmod(0o755)
+    return path
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # the fake fallback browser is ours to stop
+def test_app_control_spawn_block_falls_back_to_signed_system_browser(tmp_path, monkeypatch):
+    """When Windows Application Control blocks spawning PM's Chromium (WinError 4551), the launcher
+    falls back to a signed installed browser on the same isolated profile and skips the blocked
+    binary on later launches in the same process."""
+    from hermes_cli import browser_runtime
+
+    blocked_exe = tmp_path / "pm-chrome.exe"
+    blocked_exe.write_bytes(b"unsigned")
+    fallback_exe = _write_fake_chromium(tmp_path / "signed-edge")
+    monkeypatch.setattr(browser_runtime, "chromium_executable", lambda *, allow_override=True: str(blocked_exe))
+    monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(fallback_exe)])
+    monkeypatch.setattr(launcher, "_app_control_blocked", set())
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: True)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+
+    real_spawn = launcher._spawn
+    spawned: list[list[str]] = []
+
+    def fake_spawn(argv, env, udd):
+        spawned.append(list(argv))
+        if argv[0] == str(blocked_exe):
+            raise _WinAppControlError("An Application Control policy has blocked this file")
+        return real_spawn(argv, env, udd)
+
+    monkeypatch.setattr(launcher, "_spawn", fake_spawn)
+    try:
+        first, err = launcher.launch_chromium("sac-first", env=dict(os.environ), timeout=15)
+        assert err is None and first is not None
+        assert [argv[0] for argv in spawned] == [str(blocked_exe), str(fallback_exe)]
+        # Fallback system browser must never receive sandbox-bypass flags.
+        assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(spawned[1])
+
+        # A second launch in the same process goes straight to the working fallback without re-hitting 4551.
+        second, err = launcher.launch_chromium("sac-second", env=dict(os.environ), timeout=15)
+        assert err is None and second is not None
+        assert [argv[0] for argv in spawned] == [str(blocked_exe), str(fallback_exe), str(fallback_exe)]
+        assert not set(launcher.CHROMIUM_SANDBOX_BYPASS_ARGS) & set(spawned[2])
+    finally:
+        launcher.stop_all_browsers()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.live_system_guard_bypass  # the fake fallback browser is ours to stop
+def test_app_control_ci_exit_code_falls_back_to_signed_system_browser(tmp_path, monkeypatch):
+    """If PM's Chromium starts but Windows Code Integrity kills it at DLL init (STATUS_INVALID_IMAGE_HASH,
+    0xC0000428), the launcher abandons that process and retries with a signed system browser."""
+    from hermes_cli import browser_runtime
+
+    blocked_exe = tmp_path / "pm-chrome-dll-blocked.exe"
+    blocked_exe.write_bytes(b"unsigned")
+    fallback_exe = _write_fake_chromium(tmp_path / "signed-edge")
+    monkeypatch.setattr(browser_runtime, "chromium_executable", lambda *, allow_override=True: str(blocked_exe))
+    monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(fallback_exe)])
+    monkeypatch.setattr(launcher, "_app_control_blocked", set())
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+
+    class _BlockedProc:
+        pid = 999999
+
+        def poll(self):
+            return 0xC0000428
+
+    real_spawn = launcher._spawn
+    attempts: list[str] = []
+
+    def fake_spawn(argv, env, udd):
+        attempts.append(argv[0])
+        if argv[0] == str(blocked_exe):
+            return _BlockedProc()
+        return real_spawn(argv, env, udd)
+
+    monkeypatch.setattr(launcher, "_spawn", fake_spawn)
+    try:
+        browser, err = launcher.launch_chromium("sac-dll", env=dict(os.environ), timeout=15)
+        assert err is None and browser is not None
+        assert attempts == [str(blocked_exe), str(fallback_exe)]
+    finally:
+        launcher.stop_all_browsers()
+
+
+@pytest.mark.platforms("posix")
+def test_app_control_block_does_not_override_explicit_executable(tmp_path, monkeypatch):
+    """An explicit executable (caller-supplied or browser.executable_path) is never silently replaced
+    on WinError 4551; the caller gets an actionable Application Control error instead."""
+    from hermes_cli import browser_runtime
+
+    explicit_exe = tmp_path / "pinned-chrome.exe"
+    explicit_exe.write_bytes(b"pinned")
+    fallback_exe = _write_fake_chromium(tmp_path / "signed-edge")
+    monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(fallback_exe)])
+    monkeypatch.setattr(launcher, "_app_control_blocked", set())
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+
+    def blocked_spawn(argv, env, udd):
+        raise _WinAppControlError("An Application Control policy has blocked this file")
+
+    monkeypatch.setattr(launcher, "_spawn", blocked_spawn)
+    browser, err = launcher.launch_chromium("sac-explicit", executable=str(explicit_exe),
+                                            env=dict(os.environ), timeout=10)
+    assert browser is None and err is not None
+    assert "Application Control" in err and str(explicit_exe) in err and "browser.executable_path" in err

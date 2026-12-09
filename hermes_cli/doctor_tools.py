@@ -353,10 +353,14 @@ def _check_chromium(should_fix: bool) -> None:
     """The Chromium browser_exec launches for a local session (``chromium_executable()``: browser.executable_path,
     pm, the Docker image's baked build, a Termux system build). Only --fix may acquire it through PM."""
     import pm
-    from hermes_cli.browser_runtime import chromium_executable, chromium_missing_hint
+    from hermes_cli.browser_runtime import (
+        chromium_executable,
+        chromium_missing_hint,
+        windows_smart_app_control_enforced,
+    )
 
     found = chromium_executable()
-    if not found and should_fix and not _is_termux():
+    if not found and should_fix and not _is_termux() and not windows_smart_app_control_enforced():
         try:
             pm.ensure("chromium", explicit=True)
         except (RuntimeError, OSError) as exc:  # pm.InstallError, a download or worker failure

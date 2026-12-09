@@ -20,11 +20,13 @@ Spec (JSON object):
         {"text": " italic", "italic": true},
         {"text": " under", "underline": true}]},
     {"type": "paragraph", "text": "shortcut: single plain run"},
-    {"type": "bullet_list", "items": ["a", "b"]},
+    {"type": "bullet_list", "items": ["a", "b"],
+     "note": "items may be plain strings OR run-dicts like paragraph `runs`"},
     {"type": "numbered_list", "items": ["one", "two"]},
     {"type": "table", "header": ["Col1", "Col2"],
-     "rows": [["1", "2"]], "style": "Light Grid Accent 1",
-     "header_bold": true},
+     "rows": [["1", {"text": "bold", "bold": true}]],
+     "style": "Light Grid Accent 1", "header_bold": true,
+     "note": "header/row cells may be plain strings OR run-dicts"},
     {"type": "image", "path": "pic.png", "width_mm": 60},
     {"type": "page_break"},
     {"type": "toc"}
@@ -81,7 +83,11 @@ def add_styles(doc, styles: list) -> None:
 def add_runs(para, block: dict) -> None:
     runs = block.get("runs")
     if runs is None:
-        runs = [{"text": block.get("text", "")}]
+        run = {"text": block.get("text", "")}
+        for flag in ("bold", "italic", "underline"):
+            if block.get(flag):
+                run[flag] = True
+        runs = [run]
     for r in runs:
         run = para.add_run(r.get("text", ""))
         if r.get("bold"):
@@ -90,6 +96,22 @@ def add_runs(para, block: dict) -> None:
             run.italic = True
         if r.get("underline"):
             run.underline = True
+
+
+def write_cell(cell, value, bold: bool = False) -> None:
+    """Write a table cell: plain string, or a run dict (see add_runs)."""
+    if isinstance(value, dict):
+        para = cell.paragraphs[0]
+        add_runs(para, value)
+        if bold:
+            for run in para.runs:
+                run.bold = True
+    else:
+        cell.text = str(value)
+        if bold:
+            for para in cell.paragraphs:
+                for run in para.runs:
+                    run.bold = True
 
 
 def add_block(doc, block: dict) -> None:
@@ -101,10 +123,12 @@ def add_block(doc, block: dict) -> None:
         add_runs(para, block)
     elif btype == "bullet_list":
         for item in block.get("items", []):
-            doc.add_paragraph(item, style="List Bullet")
+            para = doc.add_paragraph(style="List Bullet")
+            add_runs(para, item if isinstance(item, dict) else {"text": item})
     elif btype == "numbered_list":
         for item in block.get("items", []):
-            doc.add_paragraph(item, style="List Number")
+            para = doc.add_paragraph(style="List Number")
+            add_runs(para, item if isinstance(item, dict) else {"text": item})
     elif btype == "table":
         header = block.get("header", [])
         rows = block.get("rows", [])
@@ -114,15 +138,11 @@ def add_block(doc, block: dict) -> None:
         if header:
             cells = table.add_row().cells
             for i, text in enumerate(header):
-                cells[i].text = str(text)
-                if block.get("header_bold", True):
-                    for para in cells[i].paragraphs:
-                        for run in para.runs:
-                            run.bold = True
+                write_cell(cells[i], text, bold=block.get("header_bold", True))
         for row in rows:
             cells = table.add_row().cells
             for i, text in enumerate(row):
-                cells[i].text = str(text)
+                write_cell(cells[i], text)
     elif btype == "image":
         width = Mm(block["width_mm"]) if block.get("width_mm") else None
         doc.add_picture(block["path"], width=width)

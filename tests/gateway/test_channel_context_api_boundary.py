@@ -343,3 +343,77 @@ async def test_channel_context_stays_out_of_memory_sync_all_on_completed_turn(tm
         finally:
             agent.close()
             db.close()
+
+
+@pytest.mark.asyncio
+async def test_queued_followup_drain_wraps_channel_context_with_clean_persisted_row(tmp_path, monkeypatch):
+    monkeypatch.setattr("gateway.run._load_gateway_config", dict)
+    monkeypatch.setattr("hermes_cli.config.load_config_readonly", dict)
+
+    backfill = "[Recent channel messages]\n[Bob] Ship window moved to Thursday"
+    followup_question = "Can you update the checklist?"
+    source = SessionSource(
+        platform=Platform.DISCORD, chat_id="chan-queued", chat_type="group", user_id="u-alice", user_name="Alice",
+    )
+    pending_event = MessageEvent(text=followup_question, source=source, channel_context=backfill)
+    entry = SessionEntry(
+        session_id="ctx-queued-1",
+        session_key="discord:ctx-queued-1",
+        created_at=datetime(2026, 1, 1),
+        updated_at=datetime(2026, 1, 1),
+    )
+
+    runner, agent, db = _make_gateway_runner(tmp_path, entry, source)
+    runner._MAX_INTERRUPT_DEPTH = 3
+    runner._is_goal_continuation_event = lambda ev: False
+    runner._session_key_for_source = lambda src: entry.session_key
+    runner._reply_anchor_for_event = lambda ev: None
+    runner._pinned_channel_inputs = lambda sk, cp, src, internal=False: (cp, src)
+    runner._persist_prompt_pins = AsyncMock()
+    runner._delivery_adapter_for = lambda src: None
+    runner._intake_adapter_for = lambda src: None
+    runner._refresh_agent_cache_message_count = AsyncMock()
+    from contextlib import nullcontext
+    runner._follow_up_turn_scope = lambda *args, **kwargs: nullcontext()
+    runner._run_agent_deliver_first_response = AsyncMock()
+
+    turn_ctx = TurnContext(
+        source=source,
+        session_id=entry.session_id,
+        session_key=entry.session_key,
+        run_generation=1,
+        context_prompt="",
+        history=[],
+    )
+    model_inputs = []
+
+    def observe_model(agent, messages):
+        model_inputs.append(messages[-1]["content"])
+        raise _TurnObserved
+
+    monkeypatch.setattr("agent.conversation_loop.begin_iteration", observe_model)
+
+    try:
+        with pytest.raises(_TurnObserved):
+            await runner._run_agent_queued_followup(
+                turn_ctx,
+                None,
+                followup_question,
+                pending_event,
+                "first reply",
+                {"final_response": "first reply", "messages": [], "interrupted": True},
+                None,
+            )
+
+        assert len(model_inputs) == 1
+        assert model_inputs[0].startswith(f"{backfill}\n\n[New message]\n")
+        assert f"[Alice] {followup_question}" in model_inputs[0]
+
+        user_rows = [row for row in transcript_rows(db, entry.session_id) if row["role"] == "user"]
+        assert len(user_rows) == 1
+        assert user_rows[0]["content"] == f"[Alice] {followup_question}"
+        assert backfill not in user_rows[0]["content"]
+        assert user_rows[0].get("api_content", "").startswith(f"{backfill}\n\n[New message]\n")
+    finally:
+        agent.close()
+        db.close()

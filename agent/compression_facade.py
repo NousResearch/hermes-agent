@@ -11,10 +11,25 @@ import functools
 import logging
 import threading
 
-from agent.session_activity import ActivityProvenance
+from agent.session_activity import ActivityProvenance, compaction_persists_session_activity
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
+
+
+class _CommitFenceRegistration:
+    """One ``_compress_context`` attempt's entry on the agent's commit-fence stack.
+
+    The fence slot is a stack, not a save/restore cell: overlapping attempts register in
+    order but may complete in any order, so each attempt removes only its own entry and the
+    published slot always tracks the newest *live* attempt. The stall-fallback retry swaps
+    ``fence`` in place so the slot update stays tied to the owning registration.
+    """
+
+    __slots__ = ("fence",)
+
+    def __init__(self, fence) -> None:
+        self.fence = fence
 
 
 def _timeout_fallback_prompt(agent, system_message: str) -> str:
@@ -32,7 +47,7 @@ def _timeout_fallback_prompt(agent, system_message: str) -> str:
 
 def _report_compression_timeout(
     agent, *, idle: float, waited: float, since_progress: float, total_ceiling: float, total_exhausted: bool,
-    progress_observed: bool,
+    progress_observed: bool, persist_activity: bool = True,
 ) -> None:
     """Host-side timeout bookkeeping: log, activity stamp, cooldown ladder, user warning."""
     from agent.conversation_compression import mark_context_compression_timed_out
@@ -50,7 +65,10 @@ def _report_compression_timeout(
     touch = getattr(agent, "_touch_activity", None)
     if callable(touch):
         try:
-            touch("context compression timed out", provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT)
+            touch(
+                "context compression timed out", provenance=ActivityProvenance.AGENT_COMPRESSION_TIMEOUT,
+                **({} if persist_activity else {"persist": False}),
+            )
         except Exception:
             logger.debug("compress_context timeout activity touch failed", exc_info=True)
     # Same timeout cooldown ladder as summary-LLM timeouts: avoid re-burning the full idle budget every turn.
@@ -106,13 +124,16 @@ def _sync_persisted_markers(target_messages, source_messages) -> None:
 
 
 def _run_under_progress_timeout(
-    agent, run, messages, system_message, *, active_fence, fence_registration_lock, idle_timeout, total_ceiling
+    agent, run, messages, system_message, *, active_fence, registration, fence_registration_lock,
+    idle_timeout, total_ceiling, approx_tokens=None, persist_activity: bool = True,
 ):
     """Run ``run(fence, target_messages=snapshot)`` on the pool under the progress-aware timeout.
     The pooled worker must NEVER share the caller's live transcript — a late engine after a host timeout could
     rewrite it. It deep-snapshots on the worker and publishes only via an ADMITTED commit; a no-op/abort
     returns the snapshot unchanged, so the ORIGINAL list is handed back to keep identity semantics."""
-    from agent.conversation_compression import CompressionCommitFence, run_compress_context_with_progress_timeout
+    from agent.conversation_compression import (
+        CompressionCommitFence, request_exceeds_model_window, run_compress_context_with_progress_timeout,
+    )
 
     def _snapshot_worker(fence=None, *, same_turn_fallback_recovery=False):
         # #76354 review F3: the pooled worker must NEVER share the caller's live transcript. Plugin/legacy
@@ -142,15 +163,20 @@ def _run_under_progress_timeout(
 
     def _on_timeout(idle, waited, since_progress):
         _report_compression_timeout(
-            agent, idle=idle, waited=waited, since_progress=since_progress, total_ceiling=total_ceiling, **timeout_cause
+            agent, idle=idle, waited=waited, since_progress=since_progress, total_ceiling=total_ceiling,
+            persist_activity=persist_activity, **timeout_cause,
         )
 
     def _publish_new_fence():
         # The stall-fallback retry needs a fence the aborted attempt cannot veto; publish
-        # it on the slot hard_interrupt() reads. The caller's finally restores its fence.
+        # it on the slot hard_interrupt() reads, but only while this attempt still owns the
+        # top registration. A later attempt's live fence must not be clobbered.
         retry_fence = CompressionCommitFence()
         with fence_registration_lock:
-            agent._active_compression_commit_fence = retry_fence
+            registration.fence = retry_fence
+            stack = vars(agent).get("_compression_commit_fence_stack") or ()
+            if stack and stack[-1] is registration:
+                agent._active_compression_commit_fence = retry_fence
         return retry_fence
 
     return run_compress_context_with_progress_timeout(
@@ -160,6 +186,7 @@ def _run_under_progress_timeout(
         on_timeout_cause=_on_timeout_cause,
         on_commit_overrun=lambda waited, ceiling: _warn_commit_overrun(agent, waited, ceiling), fence=active_fence,
         telemetry_agent=agent, new_fence=_publish_new_fence, fallback_worker=_same_turn_fallback_worker,
+        request_exceeds_window=request_exceeds_model_window(agent, approx_tokens) is True,
     )
 
 
@@ -175,6 +202,12 @@ def _mirror_result_onto_live_lists(agent, result, messages, *, direct_path: bool
     if isinstance(session_messages, list) and session_messages is not messages:
         # Durable-parent adoption can leave `_session_messages` on the pre-adoption list.
         _sync_persisted_markers(session_messages, result_messages)
+    if result_messages is not messages:
+        # The token-estimate memo pins message strings; bodies the summary replaced can never hit again,
+        # and close() only sees the compressed history.
+        from agent.model_metadata_token_memo import forget_message_token_memo
+        with contextlib.suppress(Exception):
+            forget_message_token_memo(messages, keep=result_messages)
 
 
 def _rebind_caller_session_context(agent) -> None:
@@ -196,9 +229,10 @@ class CompressionFacadeMixin:
     """``_compress_context`` (see module docstring)."""
 
     def _compress_context(
-        self, messages: list, system_message: str, *, approx_tokens: int = None, task_id: str = "default",
-        focus_topic: str = None, force: bool = False, bypass_cooldown: bool = False,
-        defer_context_engine_notification: bool = False, commit_fence=None,
+        self, messages: list, system_message: str, *, approx_tokens: int | None = None, task_id: str = "default",
+        focus_topic: str | None = None, force: bool = False, bypass_cooldown: bool = False,
+        defer_context_engine_notification: bool = False, commit_fence=None, verbatim_tail: list | None = None,
+        trigger: str | None = None, snapshot_is_current=None, overflow_reason: str | None = None,
     ) -> tuple:
         """Forwarder — see ``agent.conversation_compression.compress_context``.
         ``force=True`` (manual /compress) bypasses the summary-failure cooldown; ``bypass_cooldown=True``
@@ -245,19 +279,27 @@ class CompressionFacadeMixin:
         # entrypoints cannot replace the fence of the attempt currently committing.
         active_fence = commit_fence or CompressionCommitFence()
         fence_registration_lock = vars(self).setdefault("_compression_commit_fence_lock", threading.RLock())
-        with fence_registration_lock:
-            missing_fence = object()
-            previous_fence = vars(self).get("_active_compression_commit_fence", missing_fence)
-            self._active_compression_commit_fence = active_fence
+        registration = _CommitFenceRegistration(active_fence)
+        from agent.message_metadata import data_use_requirement
+        from tools.connectors.data_use import bind_session_data_use
         try:
+            with fence_registration_lock:
+                fence_stack = vars(self).setdefault("_compression_commit_fence_stack", [])
+                fence_stack.append(registration)
+                self._active_compression_commit_fence = active_fence
 
             def _run(fence=None, target_messages=None, same_turn_fallback_recovery=False):
-                return compress_context(
-                    self, target_messages if target_messages is not None else messages, system_message,
-                    approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
-                    bypass_cooldown=bypass_cooldown or same_turn_fallback_recovery,
-                    defer_context_engine_notification=(defer_context_engine_notification), commit_fence=fence,
-                )
+                target = target_messages if target_messages is not None else messages
+                # Out-of-turn compaction (/compress, gateway hygiene) has no turn floor; its summary call needs one.
+                with bind_session_data_use(data_use_requirement(target)):
+                    return compress_context(
+                        self, target, system_message,
+                        approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
+                        bypass_cooldown=bypass_cooldown or same_turn_fallback_recovery,
+                        defer_context_engine_notification=(defer_context_engine_notification), commit_fence=fence,
+                        verbatim_tail=verbatim_tail, trigger=trigger, snapshot_is_current=snapshot_is_current,
+                        overflow_reason=overflow_reason,
+                    )
 
             # Callers that already own a progress-aware wait (gateway session
             # hygiene) pass commit_fence and must not be double-wrapped.
@@ -270,18 +312,31 @@ class CompressionFacadeMixin:
             else:
                 result = _run_under_progress_timeout(
                     self, _run, messages, system_message,
-                    active_fence=active_fence, fence_registration_lock=fence_registration_lock,
-                    idle_timeout=idle_timeout, total_ceiling=total_ceiling,
+                    active_fence=active_fence, registration=registration,
+                    fence_registration_lock=fence_registration_lock,
+                    idle_timeout=idle_timeout, total_ceiling=total_ceiling, approx_tokens=approx_tokens,
+                    persist_activity=compaction_persists_session_activity(self, trigger),
                 )
             _mirror_result_onto_live_lists(self, result, messages, direct_path=direct_path)
             _rebind_caller_session_context(self)
             return result
         finally:
+            # Remove only THIS attempt's registration. Completion order is not registration
+            # order: restoring a saved "previous" fence would resurrect a dead fence over a
+            # live newer attempt (and popping the slot outright would delete that attempt's
+            # fence mid-run). The slot always tracks the newest live registration.
             with fence_registration_lock:
-                if previous_fence is missing_fence:
-                    vars(self).pop("_active_compression_commit_fence", None)
+                # Re-read rather than reuse the try-block local: an early exception before
+                # the append would otherwise raise NameError here and mask the real failure.
+                fence_stack = vars(self).get("_compression_commit_fence_stack") or []
+                for idx in range(len(fence_stack) - 1, -1, -1):
+                    if fence_stack[idx] is registration:
+                        del fence_stack[idx]
+                        break
+                if fence_stack:
+                    self._active_compression_commit_fence = fence_stack[-1].fence
                 else:
-                    self._active_compression_commit_fence = previous_fence
+                    vars(self).pop("_active_compression_commit_fence", None)
             # Restore whatever the caller had, so a compaction never leaks its tag into the surrounding scope.
             if token is not None:
                 reset_conversation_context(token)

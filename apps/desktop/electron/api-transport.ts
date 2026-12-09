@@ -45,8 +45,30 @@ const HTTPS_JSON_AGENT = new https.Agent({ keepAlive: true, maxSockets: 50 })
 const HTTP_DOWNLOAD_AGENT = new http.Agent({ keepAlive: true, maxSockets: 8 })
 const HTTPS_DOWNLOAD_AGENT = new https.Agent({ keepAlive: true, maxSockets: 8 })
 
-function jsonAgentFor(protocol) {
+// A keep-alive pool can hold a socket whose peer (an SSH forward channel)
+// stalled mid-session: it stays open locally but never delivers, so the next
+// reuse dies with 'socket hang up' or times out while the backend is healthy
+// (#131765). A liveness confirmation asks for `freshSocket`: a one-shot,
+// un-pooled agent, so the answer cannot come from a stale pool entry and the
+// probe never queues behind bulk JSON traffic. Never use it for bulk calls.
+function jsonAgentFor(protocol, freshSocket = false) {
+  if (freshSocket) {
+    return protocol === 'https:'
+      ? new https.Agent({ keepAlive: false, maxSockets: 1 })
+      : new http.Agent({ keepAlive: false, maxSockets: 1 })
+  }
+
   return protocol === 'https:' ? HTTPS_JSON_AGENT : HTTP_JSON_AGENT
+}
+
+/** Per-call options of main.ts's fetchJsonForBackend. */
+interface BackendFetchOptions {
+  body?: unknown
+  freshSocket?: boolean
+  method?: string
+  profileScoped?: boolean
+  timeoutMs?: number
+  upload?: unknown
 }
 
 function downloadAgentFor(protocol) {
@@ -195,6 +217,29 @@ function readStatusCode(error: unknown): number {
 }
 
 /**
+ * The structured JSON body an httpStatusError carries after its "<status>: "
+ * prefix, or null when the body was not a JSON object. NAS answers
+ * `{ error: "<code>", ... }` on 4xx, and every reader of that code (the 409
+ * org picker, the stale-team fallback) must parse the prefix the same way.
+ */
+function readJsonErrorBody(error: unknown): null | Record<string, unknown> {
+  const message = error instanceof Error ? error.message : ''
+  const start = message.indexOf('{')
+
+  if (start < 0) {
+    return null
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(message.slice(start))
+
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : null
+  } catch {
+    return null
+  }
+}
+
+/**
  * Error for a JSON endpoint that did not answer JSON. A 2xx HTML body is the
  * SPA index.html for an unregistered /api path, and downstream capability
  * probes (isMissingHealthEndpointError, gateway-rpc) key on the "endpoint is
@@ -245,6 +290,8 @@ function isSchemeOrSlashRedirect(requestUrl: string, location: null | string): b
   }
 }
 
+export type { BackendFetchOptions }
+
 export {
   destroyKeepaliveAgents,
   downloadAgentFor,
@@ -253,6 +300,7 @@ export {
   isIdempotentMethod,
   isTransientTransportError,
   jsonAgentFor,
+  readJsonErrorBody,
   readStatusCode,
   shouldRetryRequest,
   withRetry

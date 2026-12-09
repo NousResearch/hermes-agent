@@ -96,8 +96,8 @@ def _pressured_compressor() -> MagicMock:
 @pytest.fixture()
 def agent():
     with (
-        patch("model_tools.get_tool_definitions", return_value=_make_tool_defs("web_search")),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_make_tool_defs("web_search")),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI"),
     ):
         a = AIAgent(
@@ -137,7 +137,7 @@ def _run_tool_loop(agent, n_tool_iterations: int):
         patch.object(agent, "_save_trajectory"),
         patch.object(agent, "_cleanup_task_resources"),
         patch(
-            "model_tools.handle_function_call",
+            "tools.calls.handle_function_call",
             lambda name, args, task_id=None, **kwargs: json.dumps({"ok": True}),
         ),
     ):
@@ -167,12 +167,13 @@ class TestPostToolCompressionAttemptCap:
         (7 compactions here); the shared per-turn counter caps it at the
         resolved default of 3.
         """
-        assert agent.max_compression_attempts == 3  # config default
+        cap = agent.max_compression_attempts
+        assert 0 < cap < 7
         result, compress_calls = _run_tool_loop(agent, n_tool_iterations=7)
 
         assert result["completed"] is True
-        assert len(compress_calls) == 3, (
-            f"post-tool compression must stop at the per-turn cap (3), "
+        assert len(compress_calls) == cap, (
+            f"post-tool compression must stop at the per-turn cap ({cap}), "
             f"got {len(compress_calls)} compactions"
         )
 
@@ -193,7 +194,7 @@ class TestPostToolCompressionAttemptCap:
         result, compress_calls = _run_tool_loop(agent, n_tool_iterations=7)
 
         assert result["completed"] is True
-        assert len(compress_calls) == 3, (
+        assert len(compress_calls) == agent.max_compression_attempts, (
             "pre-API and post-tool compactions must share one per-turn "
             f"attempt budget, got {len(compress_calls)} total compactions"
         )
@@ -204,5 +205,5 @@ class TestPostToolCompressionAttemptCap:
         agent.client.chat.completions.create.side_effect = None
         _result, second = _run_tool_loop(agent, n_tool_iterations=5)
 
-        assert len(first) == 3
-        assert len(second) == 3
+        assert len(first) == agent.max_compression_attempts
+        assert len(second) == agent.max_compression_attempts

@@ -1,6 +1,6 @@
 # agent/ — AIAgent, turn loop, prompt, compression
 
-Applies on top of the root `AGENTS.md` (prompt-caching invariant, facade + siblings rules).
+Applies on top of the root `AGENTS.md` (prompt-caching invariant, package and Python-shape rules).
 
 ## Shape
 
@@ -39,9 +39,11 @@ Each phase of an iteration is its own sibling, so a change to (say) overflow han
 ~600-line file: `turn_preflight*`, `turn_iteration_prep`, `turn_request_assembly`/`turn_api_request`,
 `turn_api_call`, `turn_api_error`, `turn_response_intake`/`turn_response_check`,
 `turn_empty_response`, `turn_tool_round`/`turn_tool_validation`, `turn_overflow`,
-`turn_truncation`, `turn_context_compaction`, `turn_recovery`, `turn_retry_state`,
+`turn_truncation`, `turn_scripted_prelude` (tool calls a prompt built-in plays before the first model
+call), `turn_context_compaction`, `turn_recovery`, `turn_recovery_autorecover`
+(post-exhaustion wait-and-retry ladder), `turn_retry_state`,
 `turn_stop_gates`, `turn_liveness`, `turn_usage`, `turn_final_response`, `turn_finalizer`,
-`turn_summary`. Find the phase with `grep -rn "def X" agent/turn_*.py`.
+`turn_summary`. Find the phase with `search_files` for `def X`, `file_glob="turn_*.py"`, in `agent/`.
 
 Messages use OpenAI format `{"role": "system|user|assistant|tool", ...}`; reasoning content is stored
 in `assistant_msg["reasoning"]`.
@@ -68,8 +70,8 @@ Adding one: register in that table (no `if name == ...` chain); `tools/todo_tool
   (`CONTEXT_FILE_MAX_CHARS` / dynamic cap from the context window / `context_file_max_chars`).
   Never load an install-tree `AGENTS.md` as project context (PR #64611); subdirectory hints reject
   paths outside the working dir so `~/.codex/AGENTS.md` / `~/.claude/CLAUDE.md` never mix in.
-- **`_last_resolved_tool_names` is a process-global in `model_tools.py`.** `_run_single_child()`
-  in `tools/delegate_tool.py` saves/restores it around subagent execution; code reading it may see
+- **`_last_resolved_tool_names` is a process-global in `tools/schemas.py`.** `_run_single_child()`
+  in `agent/subagents/spawn.py` saves/restores it around subagent execution; code reading it may see
   a temporarily stale value during child runs.
 
 ## Compression (`agent/compression_facade.py`, `conversation_compression.py`, `turn_context_compaction.py`)
@@ -87,18 +89,35 @@ once on `auxiliary.compression.fallback_chain`, and a repeated stall (a stall-cl
 the cooldown ladder) ends with the deterministic fallback summary through the same pipeline — never a
 prune committed outside the lease/fence. Compression is the sanctioned
 cache break — keep it the only one. Full detail:
-`website/docs/developer-guide/context-compression-and-caching.md`.
+`apps/docs/content/en/developer-guide/context-compression-and-caching.md`.
 
 ## Model and provider resolution
 
-- Runtime provider/model resolution and its precedence: `website/docs/developer-guide/provider-runtime.md`.
+- Runtime provider/model resolution and its precedence: `apps/docs/content/en/developer-guide/provider-runtime.md`.
   Provider profiles are plugins (`plugins/model-providers/<name>/`, see `plugins/AGENTS.md`);
   `agent/model_metadata.py` holds context lengths and capabilities.
 - **Auxiliary (side-LLM) work** — curator, vision, embedding, title generation, session_search,
   compression — resolves through `agent/auxiliary_client.py::_resolve_auto_route`; each task can pin
   its own `provider/model/base_url/reasoning_effort` under `auxiliary:` in config.yaml.
+  Every physical attempt funnels through `_relay_sync_completion` / `_relay_async_completion` /
+  `_relay_sync_stream`, where `agent/auxiliary_hooks.py` emits `pre_auxiliary_call` /
+  `post_auxiliary_call` (observer-only, fail-open, `aux_task` set); the main-loop
+  `pre/post_api_request` events must NOT fire for aux calls (#79733).
 - Fallback models and credential pools are resolution-chain code: E2E them with real imports
   against a temp `HERMES_HOME`, not mocks (root rubric).
+
+## i18n (`agent/i18n.py` + `i18n_layers.py` + `i18n_languages.py`)
+
+`t(key)` resolves plugin packs (last registered wins) → user overlay `<home>/locales/<lang>.yaml`
+(profile-scoped) → bundled `locales/<lang>.yaml` → the same for `en` → bare key; every layer is flat
+dotted keys and may be partial. One merged dict per `(home, lang)` is cached; `reset_language_cache()`
+(called by every pack registration and by `config set display.language`) drops everything.
+`supported_languages()` is the live set (bundled ∪ overlay ∪ packs) and is what `display.language`
+validation and `_normalize_lang` accept; `SUPPORTED_LANGUAGES` stays the bundled tuple. `.tui.yaml` /
+`.desktop.yaml` pack files are opaque here beyond parse/flatten/serve (`surface_catalog`, RPC
+`i18n.catalog`); for the `tui` surface the bundled `locales/<lang>.tui.yaml` is the bottom layer of what
+`surface_catalog` serves (the TUI ships English only in TS). Endonyms for bundled ids live in `i18n_languages.py` and must agree with
+`apps/shared/src/i18n.ts`.
 
 ## Memory, context engines, curator
 
@@ -123,11 +142,10 @@ providers intentionally do not run during cron.
 
 ## Tests
 
-Loop/phase tests go in `tests/agent/`; patch the binding the phase actually reads (siblings often
-`from run_agent import X` inside the function — root "patch where production reads"). Assert
+Loop/phase tests go in `tests/agent/`; patch the binding the phase actually reads. Assert
 message-shape invariants (alternation, byte-stable system prompt) rather than snapshotting prompt
 text.
 
-Long-form: `website/docs/developer-guide/agent-loop.md`, `prompt-assembly.md`,
+Long-form: `apps/docs/content/en/developer-guide/agent-loop.md`, `prompt-assembly.md`,
 `context-compression-and-caching.md`, `provider-runtime.md`, `session-storage.md`,
 `subagent-lifecycle-api.md`.

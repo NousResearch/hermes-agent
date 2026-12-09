@@ -52,7 +52,15 @@ vi.mock('./canonical-chat', () => ({ PROFILE_SESSION_LIST_LIMIT: 200 }))
 
 vi.mock('./data', () => ({ $lastRoster: { get: () => lastRoster.value } }))
 
-vi.mock('./group-chat', () => ({ $groupChats: { get: () => groupChats.value } }))
+vi.mock('./group-chat', () => ({
+  $groupChats: { get: () => groupChats.value },
+  updateGroupChat: (group: string, mutate: (room: any) => unknown) => {
+    groupChats.value = {
+      ...groupChats.value,
+      [group]: mutate(groupChats.value[group] || {})
+    }
+  }
+}))
 
 vi.mock('./group-membership', () => ({
   groupMemberKey: (member: GroupMember) =>
@@ -132,19 +140,6 @@ describe('the id half: group room member sessions', () => {
     expect(hiddenCalls().every(([, options]) => options.hidden)).toBe(true)
   })
 
-  it('never consults a stored canonical pointer', async () => {
-    // Canonical Bot Chats are hidden by the TITLE sweep below — they are
-    // identified by name, not by pointer. The load-time reconciliation reads
-    // no bot-meta chat id and issues no id-verification RPC.
-    groupChats.value = { Core: { sessions: { alpha: 'room-core-a' } } }
-    lastRoster.value = [{ name: 'alpha' } as RosterRow]
-
-    await runSweep()
-
-    expect(requestForBotMock).not.toHaveBeenCalled()
-    expect(hostMock.request).not.toHaveBeenCalled()
-  })
-
   it('routes a remote member session through its immutable persisted owner', async () => {
     const owner = {
       name: 'worker',
@@ -188,6 +183,27 @@ describe('the id half: group room member sessions', () => {
         .sort()
     ).toEqual(['source-a', 'source-b'])
     expect(hiddenCalls().every(([, options]) => options.sessionId === 'same-id')).toBe(true)
+  })
+
+  it('prunes a missing persisted room session so later startups do not resend it', async () => {
+    groupChats.value = {
+      Core: {
+        sessionOwners: { alpha: { name: 'alpha' } },
+        sessions: { alpha: 'deleted-session' }
+      }
+    }
+    lastRoster.value = [{ name: 'alpha' } as RosterRow]
+    hostMock.setPersistedSessionHidden.mockRejectedValue(new Error('404: {"detail":"Session not found"}'))
+
+    await runSweep()
+
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['deleted-session'])
+    expect((groupChats.value.Core as { sessions: Record<string, string> }).sessions).toEqual({})
+    expect((groupChats.value.Core as { sessionOwners: Record<string, unknown> }).sessionOwners).toEqual({})
+
+    await runSweep()
+
+    expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['deleted-session'])
   })
 
   it('fails closed on a source-qualified session whose persisted owner is malformed', async () => {
@@ -266,5 +282,58 @@ describe('the title half: each roster bot’s own profile listing', () => {
     await runSweep()
 
     expect(hiddenCalls().map(([, options]) => options.sessionId)).toEqual(['room-core-a'])
+    expect(hiddenCalls()[0]?.[0]).toMatchObject({ connectionId: 'local', mode: 'local', profile: 'alpha' })
+  })
+
+  it('keeps a remote connectionId even when sourceScoped/remoteSource flags are absent and skips unreachable or ownerless remote rows', async () => {
+    lastRoster.value = [
+      { connectionId: 'remote-b', name: 'agent-a' },
+      { connectionId: '', name: 'ghost-remote', remoteSource: true },
+      { connectionId: 'remote-c', name: 'offline-agent', remoteSource: true, sourceReachable: false },
+      { connectionId: 'ssh-box', name: 'cold-ssh', remoteSource: true, sourceError: 'connect-on-demand' },
+      { connectionId: 'removed-box', name: 'missing-agent', remoteSource: true, sourceMissing: true }
+    ]
+
+    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
+
+    await runSweep()
+
+    const lists = hostMock.listPersistedSessions.mock.calls as Array<
+      [null | ProfileRoute, { profile: string }]
+    >
+
+    expect(lists).toHaveLength(1)
+    expect(lists[0]?.[0]?.connectionId).toBe('remote-b')
+    expect(lists[0]?.[1]?.profile).toBe('agent-a')
+  })
+
+  it('pins the owning connectionId from profiles.list fallback even if the window switches to local before listing sessions', async () => {
+    let activeConn = 'remote-b'
+    ;(hostMock.state as { connectionId?: { get: () => string } }).connectionId = { get: () => activeConn }
+    lastRoster.value = []
+
+    requestForBotMock.mockImplementationOnce(async () => {
+      // Simulate the window switching back to local while profiles.list was in flight.
+      activeConn = 'local'
+
+      return { profiles: [{ name: 'agent-a' }, { name: 'agent-b' }] }
+    })
+
+    hostMock.listPersistedSessions.mockResolvedValue({ sessions: [] })
+
+    try {
+      await runSweep()
+
+      const lists = hostMock.listPersistedSessions.mock.calls as Array<
+        [null | ProfileRoute, { profile: string }]
+      >
+
+      expect(lists.map(([route, options]) => `${route?.connectionId ?? 'ambient'}:${options.profile}`).sort()).toEqual([
+        'remote-b:agent-a',
+        'remote-b:agent-b'
+      ])
+    } finally {
+      delete (hostMock.state as { connectionId?: { get: () => string } }).connectionId
+    }
   })
 })

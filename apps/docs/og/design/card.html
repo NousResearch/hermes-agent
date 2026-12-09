@@ -1,0 +1,223 @@
+<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;background:#00002e;overflow:hidden}
+canvas{display:block;width:1200px;height:630px}
+</style></head>
+<body><canvas id="c"></canvas>
+<script>
+// The docs share card: Nous "Retro" navy field, flat #f2f2f2 pixel wordmark with blue echoes, the
+// engraved wing beside it. Deterministic render(t), t in [0,1]; render(null) is the settled still.
+// Query: ?bg=1 renders the per-page background (src/app/og/[...slug]/route.tsx sets the text over it);
+// ?title=&section=&desc= previews a per-page card.
+const BANNER = "__BANNER__", WING = "__WING__";
+const Q = new URLSearchParams(location.search);
+const BG = Q.has('bg'); const PAGE = Q.has('title') || BG;
+const TITLE = Q.get('title') || '', SECTION = Q.get('section') || '', DESC = Q.get('desc') || '';
+const SUB = 2795443749;                                   // subseed: Bayer phase + wing jitter
+const W = 1200, H = 630, DPR = window.devicePixelRatio || 1;
+const NAVY = '#00002e', INK = '#f2f2f2', BLUE = '#0000f2';
+const RAMP = [...Array(8)].map((_, k) => { const f = k/7, c = v => Math.round(v); return `rgb(${c(242*f)},${c(242*f)},242)`; });
+const MUTED = RAMP[5], META = RAMP[4];
+const SRC = {x: 20, y: 20, w: 1124, h: 156};              // trimmed wordmark box (source px)
+const CELL = 8;                                           // dither cell (source px)
+const B8 = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,
+            3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
+const OX = SUB % 8, OY = Math.floor(SUB / 8) % 8;
+const bayer = (i, j) => (B8[((j + OY) % 8) * 8 + ((i + OX) % 8)] + 0.5) / 64;
+const cv = document.getElementById('c');
+cv.width = W*DPR; cv.height = H*DPR;
+const ctx = cv.getContext('2d'); ctx.scale(DPR, DPR);
+let fillW, fillB, echoC, wingImg, bgC, fillCells = [], echoCells = [], ready = false;
+
+function mk(w, h){ const c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
+const clamp = (v, a=0, b=1) => Math.min(b, Math.max(a, v));
+const ease = p => 1 - Math.pow(1 - clamp(p), 3);
+const easeIO = p => { p = clamp(p); return p < .5 ? 4*p*p*p : 1 - Math.pow(-2*p + 2, 3)/2; };
+
+async function prep(){
+  const im = new Image(); im.src = BANNER; await im.decode();
+  wingImg = new Image(); wingImg.src = WING; await wingImg.decode();
+  const w = im.width, h = im.height, src = mk(w, h), sx = src.getContext('2d');
+  sx.drawImage(im, 0, 0);
+  const d = sx.getImageData(0, 0, w, h).data;
+  const FILLS = [[255,215,0],[255,191,0],[205,127,50]];
+  const near = i => FILLS.some(f => Math.abs(d[i]-f[0]) + Math.abs(d[i+1]-f[1]) + Math.abs(d[i+2]-f[2]) < 24);
+  // fill = solid letter pixels (morphological opening strips the thin echo outlines); rest = echoes
+  const solid = new Uint8Array(w*h);
+  for (let p=0;p<w*h;p++) solid[p] = near(p*4) ? 1 : 0;
+  const er = new Uint8Array(w*h);
+  for (let y=2;y<h-2;y++) for (let x=2;x<w-2;x++){ let ok=1; for(let dy=-2;dy<=2&&ok;dy++) for(let dx=-2;dx<=2;dx++) if(!solid[(y+dy)*w+x+dx]){ok=0;break;} er[y*w+x]=ok; }
+  const fm = new Uint8Array(w*h);
+  for (let y=2;y<h-2;y++) for (let x=2;x<w-2;x++) if (solid[y*w+x]){ let ok=0; for(let dy=-2;dy<=2&&!ok;dy++) for(let dx=-2;dx<=2;dx++) if(er[(y+dy)*w+x+dx]){ok=1;break;} fm[y*w+x]=ok; }
+  fillW = mk(w,h); fillB = mk(w,h); echoC = mk(w,h);
+  const fd = fillW.getContext('2d').createImageData(w,h), bd = fillB.getContext('2d').createImageData(w,h), ed = echoC.getContext('2d').createImageData(w,h);
+  const ea = new Float32Array(w*h);
+  for (let p=0;p<w*h;p++){
+    const i = p*4;
+    if (fm[p]) { fd.data.set([242,242,242,255], i); bd.data.set([69,69,242,255], i); continue; }
+    const a = clamp((Math.max(d[i],d[i+1],d[i+2]) - 20) / 235);
+    if (a < 0.03) continue;
+    ea[p] = a;
+    ed.data.set([40,40,255, Math.round(255*clamp(a*1.6))], i);   // blue echo outlines
+  }
+  fillW.getContext('2d').putImageData(fd,0,0); fillB.getContext('2d').putImageData(bd,0,0); echoC.getContext('2d').putImageData(ed,0,0);
+  for (let cy=SRC.y, j=0; cy<SRC.y+SRC.h; cy+=CELL, j++) for (let cx=SRC.x, i=0; cx<SRC.x+SRC.w; cx+=CELL, i++){
+    let n=0, e=0;
+    for(let y=cy;y<cy+CELL&&y<h;y++) for(let x=cx;x<cx+CELL&&x<w;x++){ n+=fm[y*w+x]; e+=ea[y*w+x]; }
+    const thr = 0.86*bayer(i, j) + 0.14*((cx - SRC.x)/SRC.w);   // ordered dither, slight left->right bias
+    if (n) fillCells.push({x:cx, y:cy, thr});
+    if (e > 0.5) echoCells.push({x:cx, y:cy, thr});
+  }
+  // static background: Bayer-dithered blue glow (like the DS sidebar halftone) + faint grid
+  bgC = mk(W*DPR, H*DPR); const g = bgC.getContext('2d'); g.scale(DPR, DPR);
+  g.fillStyle = NAVY; g.fillRect(0,0,W,H);
+  const P = 4, gx = PAGE ? 1010 : 1000, gy = PAGE ? 300 : 210;
+  g.fillStyle = 'rgba(0,0,242,0.34)';
+  for (let y=0, j=0; y<H; y+=P, j++) for (let x=0, i=0; x<W; x+=P, i++){
+    const dx = (x-gx)/520, dy = (y-gy)/360, f = clamp(1 - Math.sqrt(dx*dx+dy*dy)) * 0.62;
+    if (f > bayer(i, j)) g.fillRect(x, y, P-1, P-1);
+  }
+  g.fillStyle = 'rgba(138,138,242,0.06)';
+  for (let x=100; x<=1100; x+=100) g.fillRect(x, 35, 1, 560);
+  await document.fonts.ready;
+  await Promise.all(['300 72px Oswald','500 20px "Mona Sans"','400 28px "Mona Sans"','400 22px "DM Mono"','500 26px "DM Mono"'].map(f=>document.fonts.load(f)));
+  ready = true;
+}
+
+// ---------- wordmark: ordered-dither dissolve ----------
+// t timeline: hold .00-.06 | dither out .06-.22 | empty | dither in .28-.56 (blue flash -> ink) | echoes .36-.62
+function wordmark(dx, dy, s, t){
+  const pin  = t < 0.25 ? 1 - clamp((t - 0.06)/0.16) : clamp((t - 0.28)/0.28);
+  const pech = t < 0.25 ? 1 - clamp((t - 0.04)/0.14) : clamp((t - 0.36)/0.26);
+  const out = t < 0.25;
+  const D = x => dx + (x - SRC.x)*s, E = y => dy + (y - SRC.y)*s, cw = CELL*s;
+  // echo outlines, offset slightly down-right while dithering in, settle at 0
+  const eoff = out ? 0 : (1 - ease(pech))*10;
+  for (const c of echoCells){
+    if (pech < 1 && c.thr >= pech) continue;
+    ctx.drawImage(echoC, c.x, c.y, CELL, CELL, D(c.x) + eoff, E(c.y) + eoff*0.6, cw + 0.4, cw + 0.4);
+  }
+  for (const c of fillCells){
+    if (pin < 1 && c.thr >= pin) continue;
+    const age = (pin - c.thr) / 0.12;                 // freshly-lit cells read Nous blue first
+    const img = (!out && pin < 1 && age < 1) ? fillB : fillW;
+    ctx.drawImage(img, c.x, c.y, CELL, CELL, D(c.x), E(c.y), cw + 0.4, cw + 0.4);
+  }
+}
+
+// ---------- engraved wing: sweeps in after the letters settle ----------
+const wingCv = mk(W*DPR, H*DPR), wx = wingCv.getContext('2d');
+function wing(cx, cy, h, t){
+  // out .06-.18 (lifts away right), in .56-.80 (sweeps up from the base, wipe base->tips)
+  let p, out = false;
+  if (t < 0.25){ p = 1 - clamp((t - 0.06)/0.12); out = true; } else p = clamp((t - 0.56)/0.24);
+  if (p <= 0) return;
+  const e = out ? p : easeIO(p);
+  const jit = ((SUB >> 5) % 7 - 3) * 0.6;            // seeded tilt jitter (deg)
+  const ang = (64 + jit + (1 - e)*(out ? -10 : 28)) * Math.PI/180;
+  const ww = h * 61.9875/124.537;
+  wx.setTransform(DPR,0,0,DPR,0,0); wx.globalCompositeOperation = 'source-over';
+  wx.clearRect(0,0,W,H);
+  wx.save();
+  wx.translate(cx + (1-e)*(out ? 40 : -70), cy + (1-e)*(out ? -10 : 36));
+  wx.rotate(ang);
+  wx.drawImage(wingImg, -ww/2, -h/2, ww, h);
+  wx.restore();
+  // soft wipe from base (left) to tips (right)
+  wx.globalCompositeOperation = 'destination-in';
+  const span = h*1.25, x0 = cx - span/2, edge = x0 - 60 + e*(span + 120);
+  const gr = wx.createLinearGradient(edge - 60, 0, edge + 20, 0);
+  gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+  wx.fillStyle = e >= 1 ? '#000' : gr; wx.fillRect(0,0,W,H);
+  ctx.save(); ctx.setTransform(1,0,0,1,0,0);
+  ctx.globalAlpha = out ? clamp(p*1.4) : 1;
+  ctx.drawImage(wingCv, 0, 0);
+  ctx.restore();
+}
+
+// ---------- type helpers ----------
+function label(txt, x, y, size, color, spacing=1.5, align='left'){
+  ctx.font = `500 ${size}px "Mona Sans"`; ctx.fontStretch = 'condensed';
+  ctx.fillStyle = color; ctx.textAlign = align; ctx.letterSpacing = spacing + 'px';
+  ctx.fillText(txt.toUpperCase(), x, y);
+  const w = ctx.measureText(txt.toUpperCase()).width;
+  ctx.letterSpacing = '0px'; ctx.fontStretch = 'normal'; return w;
+}
+function chip(txt, x, y, size){        // DS sidebar chip: ink block, navy condensed caps
+  ctx.font = `500 ${size}px "Mona Sans"`; ctx.fontStretch = 'condensed'; ctx.letterSpacing = '1.5px';
+  const w = ctx.measureText(txt.toUpperCase()).width, padX = size*0.45, hgt = size*1.45;
+  ctx.fillStyle = INK; ctx.fillRect(x, y - hgt*0.74, w + padX*2 - 1.5, hgt);
+  ctx.fillStyle = NAVY; ctx.textAlign = 'left'; ctx.fillText(txt.toUpperCase(), x + padX, y);
+  ctx.letterSpacing = '0px'; ctx.fontStretch = 'normal';
+  return w + padX*2;
+}
+function mono(txt, x, y, size, color, wt=400, align='left'){
+  ctx.font = `${wt} ${size}px "DM Mono"`; ctx.fillStyle = color; ctx.textAlign = align; ctx.fillText(txt, x, y);
+  return ctx.measureText(txt).width;
+}
+function wrap(txt, maxW){
+  const words = txt.split(/\s+/), lines = []; let cur = '';
+  for (const wd of words){ const n = cur ? cur + ' ' + wd : wd; if (ctx.measureText(n).width > maxW && cur){ lines.push(cur); cur = wd; } else cur = n; }
+  if (cur) lines.push(cur); return lines;
+}
+
+function ramp(t){
+  // DS lockup tone ramp along the bottom edge; segments step in with the dither
+  const p = t < 0.25 ? 1 : clamp((t - 0.28)/0.30);
+  for (let k=0; k<8; k++){
+    if (p < 1 && k/8 >= p) continue;
+    ctx.fillStyle = RAMP[k]; ctx.fillRect(k*150, H - 10, 150, 10);
+  }
+}
+
+function footer(t){
+  ctx.fillStyle = 'rgba(138,138,242,0.28)'; ctx.fillRect(100, 458, 1000, 1);
+  mono('hermesagent.com/docs', 100, 516, 27, INK, 500);
+  ctx.font = '500 27px "DM Mono"';
+  const lw = ctx.measureText('$ hermes').width, cw = ctx.measureText('M').width, x = 1100 - lw - cw - 8;
+  mono('$', x, 516, 27, META, 500); mono('  hermes', x, 516, 27, INK, 500);
+  const on = t === null ? true : ((t*5) % 1) < 0.55;           // 5 blinks per loop -> seamless
+  if (on){ ctx.fillStyle = RAMP[2]; ctx.fillRect(x + lw + 8, 494, cw, 28); }
+}
+
+function render(t){
+  if (!ready) return false;
+  const still = t === null, tt = still ? 0.9 : ((t % 1) + 1) % 1;
+  ctx.setTransform(DPR,0,0,DPR,0,0);
+  ctx.drawImage(bgC, 0, 0, W, H); ctx.textBaseline = 'alphabetic';
+  if (!PAGE){
+    const cwid = chip('Docs', 100, 84, 20);
+    label('// Nous Research', 100 + cwid + 14, 84, 20, MUTED, 2);
+    label('// Open-source agent', 1100, 84, 20, META, 2, 'right');
+    const s = 760 / SRC.w;                                       // wordmark x 100..860
+    wordmark(100, 158, s, tt);
+    wing(992, 214, 250, tt);
+    ctx.font = '300 74px Oswald'; ctx.fillStyle = INK; ctx.textAlign = 'left'; ctx.letterSpacing = '0px';
+    ctx.fillText('The self-improving AI agent', 98, 376);
+    mono('Learns skills from experience // keeps memory // knows you across sessions', 100, 428, 21, MUTED);
+  } else {
+    // masthead: compact wordmark + small label; the page title carries the card
+    const s = 330 / SRC.w;
+    wordmark(100, 64, s, tt);
+    label('// Docs', 100 + 330 + 18, 92, 20, MUTED, 2);
+    wing(1012, 262, 240, tt);
+    if (BG) { footer(null); ramp(tt); return true; }
+    const sec = SECTION && SECTION.trim().toLowerCase() !== TITLE.trim().toLowerCase() ? SECTION : '';
+    let ty = 318;
+    if (sec) chip(sec, 100, 172, 22); else ty = 300;
+    let size = 168;
+    do { ctx.font = `300 ${size}px Oswald`; size -= 4; } while (ctx.measureText(TITLE).width > 740 && size > 64);
+    ctx.fillStyle = INK; ctx.textAlign = 'left'; ctx.fillText(TITLE, 94, ty + (sec ? 18 : 30));
+    const desc = DESC || 'Hermes Agent documentation — the self-improving AI agent';
+    ctx.font = '400 29px "Mona Sans"';
+    const lines = wrap(desc, 1000).slice(0, 2);
+    ctx.fillStyle = RAMP[6];
+    lines.forEach((ln, i) => ctx.fillText(ln, 100, (lines.length > 1 ? 398 : 420) + i*38));
+  }
+  footer(still ? null : tt);
+  ramp(tt);
+  return true;
+}
+window.prepDone = prep().then(()=>{ render(Q.has('t') ? +Q.get('t') : null); return true; });
+</script></body></html>

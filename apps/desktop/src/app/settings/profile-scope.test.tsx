@@ -9,6 +9,8 @@ import type { ProfileInfo } from '@/types/hermes'
 // store/profile.test.ts / profile-tag.test.tsx.
 vi.mock('@/store/gateway', () => ({
   $gateway: atom<unknown>(null),
+  activeGateway: vi.fn(() => null),
+  activeGatewayConnectionId: vi.fn(() => null),
   ensureGatewayForAgent: vi.fn(async () => undefined),
   ensureGatewayForProfile: vi.fn(async () => undefined),
   openGatewayForProfile: vi.fn(async () => undefined)
@@ -18,11 +20,11 @@ vi.mock('@/hermes', () => ({
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph: vi.fn() }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph: vi.fn() }))
 
 const { $activeGatewayProfile, $profiles } = await import('@/store/profile')
 const { $settingsScopeOverride } = await import('@/store/settings-scope')
-const { SettingsProfileScope } = await import('./profile-scope')
+const { ActiveProfileNote, SettingsProfileScope } = await import('./profile-scope')
 
 const profile = (name: string, isDefault = false, extra: Partial<ProfileInfo> = {}): ProfileInfo =>
   ({ has_env: false, is_default: isDefault, model: null, name, ...extra }) as ProfileInfo
@@ -43,17 +45,6 @@ describe('SettingsProfileScope', () => {
     expect(container.textContent).toBe('')
   })
 
-  it('shows one chip per profile with the active profile selected by default', () => {
-    $profiles.set([profile('default', true), profile('coder')])
-
-    render(<SettingsProfileScope />)
-
-    expect(screen.getByRole('button', { name: 'default' })).toBeTruthy()
-    expect(screen.getByRole('button', { name: 'coder' })).toBeTruthy()
-    // Following the active profile → no override, no "applies to X" note.
-    expect($settingsScopeOverride.get()).toBeNull()
-  })
-
   it('selecting another profile sets the shared override; re-selecting the active clears it', () => {
     $profiles.set([profile('default', true), profile('coder')])
 
@@ -62,7 +53,7 @@ describe('SettingsProfileScope', () => {
     fireEvent.click(screen.getByRole('button', { name: 'coder' }))
     expect($settingsScopeOverride.get()).toBe('coder')
 
-    fireEvent.click(screen.getByRole('button', { name: 'default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes' }))
     expect($settingsScopeOverride.get()).toBeNull()
   })
 
@@ -99,7 +90,7 @@ describe('SettingsProfileScope', () => {
 
     render(<SettingsProfileScope />)
 
-    fireEvent.click(screen.getByRole('button', { name: 'default' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Hermes' }))
     expect($settingsScopeOverride.get()).toBe('default')
 
     const note = document.querySelector('[role="status"]')
@@ -136,5 +127,77 @@ describe('SettingsProfileScope', () => {
     // The "applies to" note names the target the way its chip does.
     expect(document.querySelector('[role="status"]')?.textContent).toContain('JordyV')
     expect(document.querySelector('[role="status"]')?.textContent).not.toContain('coder')
+  })
+
+  it('switches to 3 inline pills + searchable +N more overflow for 5–12 agents and surfaces active overflow selection', () => {
+    $profiles.set(
+      Array.from({ length: 6 }, (_, index) =>
+        profile(index === 0 ? 'default' : `agent-${index}`, index === 0, {
+          display_name: `Agent ${index + 1}`
+        })
+      )
+    )
+
+    const { container } = render(<SettingsProfileScope badgeForProfile={name => (name === 'agent-4' ? '2 fb' : 'no fb')} />)
+
+    expect(container.querySelector('[data-scope-mode="overflow"]')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Agent 1' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Agent 2' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Agent 3' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Agent 5' })).toBeNull()
+
+    const overflowTrigger = screen.getByRole('button', { name: /\+3 more/ })
+    fireEvent.click(overflowTrigger)
+
+    const searchInput = screen.getByPlaceholderText('Search 3 agents…')
+    fireEvent.change(searchInput, { target: { value: 'Agent 5' } })
+    expect(screen.getByRole('option', { name: /Agent 5/ }).textContent).toContain('2 fb')
+
+    fireEvent.click(screen.getByRole('option', { name: /Agent 5/ }))
+    expect($settingsScopeOverride.get()).toBe('agent-4')
+    expect(screen.getByRole('button', { name: /Agent 5 \(\+2\)/ })).toBeTruthy()
+  })
+
+  it('switches to a searchable combobox with fallback badges when there are more than 12 agents', () => {
+    $profiles.set(
+      Array.from({ length: 25 }, (_, index) =>
+        profile(index === 0 ? 'default' : `agent-${index}`, index === 0, {
+          display_name: index === 18 ? 'Research Analyst' : `Agent ${index + 1}`
+        })
+      )
+    )
+
+    const { container } = render(
+      <SettingsProfileScope badgeForProfile={name => (name === 'agent-18' ? '2 fb' : 'no fb')} />
+    )
+
+    expect(container.querySelector('[data-scope-mode="combobox"]')).toBeTruthy()
+    const trigger = screen.getByRole('button', { name: /Agent 1.*25 agents/ })
+    fireEvent.click(trigger)
+
+    const searchInput = screen.getByPlaceholderText('Search 25 agents…')
+    fireEvent.change(searchInput, { target: { value: 'Research' } })
+    const option = screen.getByRole('option', { name: /Research Analyst/ })
+    expect(option.textContent).toContain('2 fb')
+
+    fireEvent.keyDown(searchInput, { key: 'Enter' })
+    expect($settingsScopeOverride.get()).toBe('agent-18')
+  })
+})
+
+// Local Models sends unscoped requests, so it always edits the ACTIVE profile;
+// the note must say which one — and stay silent for single-profile users, like
+// the selector.
+describe('ActiveProfileNote', () => {
+  it('names the active profile (by its chip label) only with two or more profiles', () => {
+    $activeGatewayProfile.set('setup')
+    $profiles.set([profile('default', true)])
+    const { container, rerender } = render(<ActiveProfileNote />)
+    expect(container.textContent).toBe('')
+
+    $profiles.set([profile('default', true), profile('setup', false, { display_name: 'Setup box' })])
+    rerender(<ActiveProfileNote />)
+    expect(screen.getByRole('status').textContent).toContain('Setup box')
+    expect($settingsScopeOverride.get()).toBeNull()
   })
 })

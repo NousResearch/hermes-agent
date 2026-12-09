@@ -12,10 +12,15 @@ full credential environment. Two tiers:
 """
 
 import os
+import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
-from tools.environments.local import hermes_subprocess_env
-from tools.environments.local_env_policy import _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_FORCE_PREFIX
+import pytest
+
+from terminal_backends.local import build_subprocess_env, hermes_subprocess_env
+from terminal_backends.local_env_policy import _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_FORCE_PREFIX
 
 
 _TIER1_SAMPLE = {
@@ -24,6 +29,7 @@ _TIER1_SAMPLE = {
     "SLACK_APP_TOKEN": "xapp-secret",
     "MODAL_TOKEN_SECRET": "modal-secret",
     "HERMES_DASHBOARD_SESSION_TOKEN": "dash-secret",
+    "OSC7577_TOKEN": "dummy-token-replace-me",
 }
 
 _PROVIDER_SAMPLE = {
@@ -114,6 +120,14 @@ class TestTierInvariants:
                 f"Tier-1 keys leaked with inherit_credentials={inherit}: {sorted(leaked)}"
             )
 
+    def test_left_core_secrets_stripped_without_their_plugin(self):
+        """A feature that left core for a catalog plugin keeps its credentials out of children even
+        when the plugin is not installed (no manifest declares them then)."""
+        from hermes_cli.left_core_migration import LEFT_CORE
+        names = {"HASS_TOKEN"} | {n for feature in LEFT_CORE for n in feature.secret_env}
+        for inherit in (False, True):
+            assert not names & set(_build({n: "secret" for n in names}, inherit_credentials=inherit))
+
     def test_tier1_covers_gateway_bot_token(self):
         assert "TELEGRAM_BOT_TOKEN" in _ALWAYS_STRIP_KEYS
 
@@ -123,28 +137,77 @@ class TestTierInvariants:
     def test_tier1_covers_infra_secrets(self):
         assert {"MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY"} <= _ALWAYS_STRIP_KEYS
 
+    def test_tier1_covers_dashboard_auth(self):
+        # Credentialed CLIs (claude/codex) must not be able to mint dashboard sessions.
+        assert {"HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
+                "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET"} <= _ALWAYS_STRIP_KEYS
+
+
+_DASHBOARD_LOGIN = {
+    "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "admin",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD": "fake-password",
+    "HERMES_DASHBOARD_BASIC_AUTH_SECRET": "fake-signing-secret-0123456789abcdef",
+}
+_BASIC_AUTH_PROBE = """
+from plugins.dashboard_auth._shared import SkipRegistration
+from plugins.dashboard_auth.basic import _settings
+try:
+    _settings()
+except SkipRegistration as skip:
+    print(skip.level)
+"""
+
+
+@pytest.mark.parametrize("inherit_credentials", [False, True], ids=["scrubbed", "inherit-credentials"])
+def test_child_loading_basic_auth_plugin_sees_no_half_configured_login(tmp_path, inherit_credentials):
+    """Regression for #156922: the child got the dashboard username without its password, so every
+    plugin-loading child warned of a half-configured login the dashboard itself did not have."""
+    parent = {**_SAFE_SAMPLE, "HOME": str(tmp_path), "HERMES_HOME": str(tmp_path / "hermes"),
+              **_DASHBOARD_LOGIN}
+    with patch.dict(os.environ, parent, clear=True):
+        env = hermes_subprocess_env(inherit_credentials=inherit_credentials)
+    result = subprocess.run([sys.executable, "-c", _BASIC_AUTH_PROBE], env=env,
+                            cwd=Path(__file__).resolve().parents[2], stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, check=True, timeout=60)
+    assert result.stdout.strip() == "debug"
+
+
+def test_launch_profile_gateway_restart_keeps_the_dashboard_login_name(tmp_path):
+    """The username is Tier 1, but a restart of the launch profile's own gateway keeps it: its
+    ``password_hash`` may sit in config.yaml while the name came only from the process env. A
+    gateway for another profile still never gets it."""
+    from terminal_backends.local import gateway_child_env, host_gateway_child_env
+    home = tmp_path / "hermes"
+    (home / "profiles" / "other").mkdir(parents=True)
+    parent = {**_SAFE_SAMPLE, "HOME": str(tmp_path), "HERMES_HOME": str(home),
+              "HERMES_DASHBOARD_BASIC_AUTH_USERNAME": "admin"}
+    with patch.dict(os.environ, parent, clear=True):
+        restart, other = host_gateway_child_env(), gateway_child_env(home / "profiles" / "other")
+    assert restart["HERMES_DASHBOARD_BASIC_AUTH_USERNAME"] == "admin"
+    assert "HERMES_DASHBOARD_BASIC_AUTH_USERNAME" not in other
+
 
 class TestBrowserPassthroughPattern:
     def test_browser_keys_recoverable_after_strip(self):
-        """Browser tool pattern: strip everything, then re-add the browser
-        backend keys agent-browser actually needs."""
-        from tools.browser_tool import _BROWSER_PASSTHROUGH_KEYS
+        """browser_exec pattern: strip everything, then re-add only the key
+        the browser harness itself reads."""
+        from tools.browser_use_cli import _HARNESS_PASSTHROUGH_KEYS
 
         leaked = {
+            "BROWSER_USE_API_KEY": "bu-key",
             "BROWSERBASE_API_KEY": "bb-key",
-            "BROWSERBASE_PROJECT_ID": "bb-proj",
-            "FIRECRAWL_API_KEY": "fc-key",
             "ANTHROPIC_API_KEY": "ant-should-go",
             "TELEGRAM_BOT_TOKEN": "bot-should-go",
         }
         with patch.dict(os.environ, {**_SAFE_SAMPLE, **leaked}, clear=True):
             env = hermes_subprocess_env(inherit_credentials=False)
-            for key in _BROWSER_PASSTHROUGH_KEYS:
+            for key in _HARNESS_PASSTHROUGH_KEYS:
                 if key in os.environ:
                     env[key] = os.environ[key]
 
-        assert env["BROWSERBASE_API_KEY"] == "bb-key"
-        assert env["FIRECRAWL_API_KEY"] == "fc-key"
+        assert env["BROWSER_USE_API_KEY"] == "bu-key"
+        # Cloud-provider keys stay in-process (sessions are created over HTTP), never in the child.
+        assert "BROWSERBASE_API_KEY" not in env
         # Provider + gateway secrets must NOT come back.
         assert "ANTHROPIC_API_KEY" not in env
         assert "TELEGRAM_BOT_TOKEN" not in env
@@ -224,3 +287,9 @@ class TestInternalDynamicSecrets:
         assert {
             "GATEWAY_RELAY_ID", "GATEWAY_RELAY_SECRET", "GATEWAY_RELAY_DELIVERY_KEY",
         } <= _ALWAYS_STRIP_KEYS
+
+    def test_osc7577_token_scrubbed_from_subprocesses(self):
+        assert "OSC7577_TOKEN" in _ALWAYS_STRIP_KEYS
+        with patch.dict(os.environ, {**_SAFE_SAMPLE, "OSC7577_TOKEN": "dummy-token-replace-me"}, clear=True):
+            assert "OSC7577_TOKEN" not in build_subprocess_env(scrub_secrets=True)
+            assert "OSC7577_TOKEN" not in hermes_subprocess_env(inherit_credentials=True)

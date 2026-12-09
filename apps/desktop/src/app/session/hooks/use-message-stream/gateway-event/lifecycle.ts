@@ -1,36 +1,177 @@
-import type { GatewayEvent } from '@hermes/shared'
+import {
+  type GatewayEvent,
+  type ProjectsChangedPayload,
+  registryBackendScopeKey,
+  type SessionsChangedPayload
+} from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 
+import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
+import { eventSourceMatchesOwner, gatewayEventSource } from '@/lib/replay-gap-owner'
+import { clearClarifyRequest } from '@/store/clarify'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import {
+  noteChangeNoticeConnectionReady,
+  noteGatewayReady,
   notifyCronChanged,
   notifyPairingChanged,
   notifyPetChanged,
   notifyPlatformsChanged,
+  notifyProjectsChanged,
   notifySessionsChanged,
   notifySetupReady,
   type PetChangeMeta,
   setChangeEventsAvailable
 } from '@/store/live-sync'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
+import { clearAllPrompts, clearApprovalRequest } from '@/store/prompts'
 import { markRuntimeGone } from '@/store/runtime-gone'
-import { dropSessionState, unbindTileRuntime } from '@/store/session-states'
+import { getSessionOwnerHint, knownSessionOwner, ownerLookupSessionRows, requestSessionResume } from '@/store/session'
+import type { SessionOwnerScope } from '@/store/session-request-router'
+import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
-import { ingestBackendSkin } from '@/themes/backend-sync'
+import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
 
 import type { GatewayEventContext } from './types'
+
+function fromActiveConnection(event: GatewayEvent): boolean {
+  return (
+    registryBackendScopeKey(event.connectionId ?? null, null) ===
+    registryBackendScopeKey(activeGatewayConnectionId(), null)
+  )
+}
+
+function onGatewayReady(
+  ready: GatewayEvent<'gateway.ready'>['payload'],
+  event: GatewayEvent,
+  activeSource: boolean,
+  connectionId: null | string
+): void {
+  const activeConn = fromActiveConnection(event)
+  const activeProfile = normalizeProfileKey($activeGatewayProfile.get())
+  const launchProfile = ready?.skin_profile?.trim()
+    ? normalizeProfileKey(ready.skin_profile)
+    : event.profile?.trim()
+      ? normalizeProfileKey(event.profile)
+      : null
+  const launchIsActive = activeSource && (!launchProfile || launchProfile === activeProfile)
+
+  // Seed the active skin into the desktop theme registry without applying,
+  // so a fresh connect never overrides the user's persisted desktop theme.
+  ingestBackendSkin(ready?.skin, {
+    apply: false,
+    profile: launchProfile,
+    activeConnection: activeConn,
+    background: activeConn && !launchIsActive
+  })
+
+  // Host-scoped multiplexed connections also report served sibling profiles'
+  // active non-default skins, kept per profile so switching to (or booting on)
+  // a secondary profile has its custom theme registered immediately.
+  if (activeConn && ready?.profile_skins && typeof ready.profile_skins === 'object') {
+    const reported = new Set(launchProfile ? [launchProfile] : [])
+
+    for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
+      const normalized = normalizeProfileKey(profile)
+      reported.add(normalized)
+      ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
+    }
+
+    // The list is complete: a profile it leaves out went back to the stock skin.
+    retainBackendProfileSkins(reported)
+  }
+
+  // Backends with the change watcher broadcast pet/cron/sessions change
+  // events; consumers demote their legacy polls to slow backstops.
+  setChangeEventsAvailable(Boolean(ready?.change_events))
+  noteChangeNoticeConnectionReady(connectionId, ready?.replay_epoch)
+
+  if (activeSource) {
+    noteGatewayReady() // the onboarding due check counts its way-out budget from here
+  }
+}
+
+function hasScopedNoticePayload(payload: unknown): boolean {
+  if (!payload || typeof payload !== 'object') {
+    return false
+  }
+
+  const record = payload as { changes?: unknown; profiles?: unknown }
+
+  return (
+    (Array.isArray(record.profiles) && record.profiles.length > 0) ||
+    (Array.isArray(record.changes) && record.changes.length > 0)
+  )
+}
+
+function routeScopedChangeNotice(
+  kind: 'projects.changed' | 'sessions.changed',
+  event: GatewayEvent,
+  payload: unknown,
+  activeSource: boolean
+): void {
+  const scoped = hasScopedNoticePayload(payload)
+  const eventConn = event.connectionId?.trim() || null
+
+  // Preserve legacy drop semantics for untagged non-active empty notices.
+  if (!activeSource && !eventConn && !scoped) {
+    return
+  }
+
+  const originConnectionId = eventConn ?? (activeSource ? activeGatewayConnectionId() : null)
+  const origin = {
+    connectionId: originConnectionId,
+    replayEpoch: event.replayEpoch ?? event.replay_epoch
+  }
+
+  if (!scoped && !activeSource && eventConn) {
+    // Secondary connection emitted a legacy empty `{}` notice: scope it to that
+    // connection/profile so it never triggers refreshes on the active connection.
+    const fallbackProfiles = event.profile?.trim() ? [event.profile.trim()] : null
+
+    if (kind === 'projects.changed') {
+      notifyProjectsChanged({ full_refresh: true, profiles: fallbackProfiles }, origin)
+    } else {
+      notifySessionsChanged({ full_refresh: true, profiles: fallbackProfiles }, origin)
+    }
+
+    return
+  }
+
+  if (kind === 'projects.changed') {
+    notifyProjectsChanged(payload as ProjectsChangedPayload | undefined, origin)
+  } else {
+    notifySessionsChanged(payload as SessionsChangedPayload | undefined, origin)
+  }
+}
+
+function onSkinChanged(event: GatewayEvent, payload: unknown, fromActiveSource: () => boolean): void {
+  // A runtime skin switch (Hermes activating an authored skin, or `/skin`
+  // on another surface). On multiplexed host-scoped sockets the wire payload
+  // stamps its owning `profile`: a background profile's skin is kept for that
+  // profile without repainting, or replacing the skins of, the active one.
+  const skin = payload as HermesSkin | undefined
+  const wireProfile = skin?.profile?.trim() ? normalizeProfileKey(skin.profile) : null
+
+  if (wireProfile) {
+    if (fromActiveConnection(event)) {
+      const matchesActive = wireProfile === normalizeProfileKey($activeGatewayProfile.get())
+      ingestBackendSkin(skin, { apply: matchesActive, profile: wireProfile, background: !matchesActive })
+    }
+  } else if (fromActiveSource()) {
+    ingestBackendSkin(skin, { apply: true, profile: event.profile ?? null })
+  }
+}
 
 /** gateway.ready / setup.ready / skin.changed / change-watcher broadcasts / session.reclaimed. */
 export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, fromActiveSource } = ctx
 
   if (event.type === 'gateway.ready') {
-    const ready = (event as GatewayEvent<'gateway.ready'>).payload
-    // Seed the active skin into the desktop theme registry without applying,
-    // so a fresh connect never overrides the user's persisted desktop theme.
-    ingestBackendSkin(ready?.skin, { apply: false })
-    // Backends with the change watcher broadcast pet/cron/sessions change
-    // events; consumers demote their legacy polls to slow backstops.
-    setChangeEventsAvailable(Boolean(ready?.change_events))
+    const active = fromActiveSource()
+    const connId = event.connectionId?.trim() || (active ? activeGatewayConnectionId() : null)
+    onGatewayReady((event as GatewayEvent<'gateway.ready'>).payload, event, active, connId)
 
     return true
   }
@@ -50,11 +191,13 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   }
 
   if (event.type === 'skin.changed') {
-    // A runtime skin switch (Hermes activating an authored skin, or `/skin`
-    // on another surface). Only the active source+profile's change repaints.
-    if (fromActiveSource()) {
-      ingestBackendSkin(payload as HermesSkin | undefined, { apply: true })
-    }
+    onSkinChanged(event, payload, fromActiveSource)
+
+    return true
+  }
+
+  if (event.type === 'sessions.changed' || event.type === 'projects.changed') {
+    routeScopedChangeNotice(event.type, event, payload, fromActiveSource())
 
     return true
   }
@@ -62,7 +205,6 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
   if (
     event.type === 'pet.changed' ||
     event.type === 'cron.changed' ||
-    event.type === 'sessions.changed' ||
     event.type === 'platforms.changed' ||
     event.type === 'pairing.changed'
   ) {
@@ -78,11 +220,34 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
         notifyCronChanged()
       } else if (event.type === 'platforms.changed') {
         notifyPlatformsChanged()
-      } else if (event.type === 'pairing.changed') {
-        notifyPairingChanged()
       } else {
-        notifySessionsChanged()
+        notifyPairingChanged()
       }
+    }
+
+    return true
+  }
+
+  if (event.type === 'approval.cancelled') {
+    // The backend dropped pending approvals for a session being interrupted or
+    // torn down (#106678) — the deny-resolve is otherwise silent, so a parked
+    // prompt card would keep offering Approve/Reject against an approval that
+    // no longer exists (the backend answers resolved: 0 and the click looks
+    // dead). Clear the parked prompts; the turn's BLOCKED tool result is the
+    // in-transcript signal, same as the timeout path.
+    const cancelled = (event as GatewayEvent<'approval.cancelled'>).payload
+    const runtimeId = String(cancelled?.session_id ?? '')
+    const requestIds = (cancelled?.request_ids ?? []).map(id => String(id)).filter(Boolean)
+
+    if (runtimeId && requestIds.length > 0) {
+      // A request-id mismatch is a no-op in clear(), so a cancelled id can
+      // never wipe a newer prompt re-armed by a live turn on the same session.
+      for (const requestId of requestIds) {
+        clearApprovalRequest(runtimeId, requestId)
+      }
+    } else if (runtimeId) {
+      // No correlation ids on the wire — drop the session's prompt wholesale.
+      clearAllPrompts(runtimeId)
     }
 
     return true
@@ -97,10 +262,24 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     // conversation and reopening it resumes from the DB.
     const reclaimedRuntimeId = String((payload as { session_id?: string } | undefined)?.session_id ?? '')
 
+    // The compression/reclaim lifecycle invalidates the keyed context
+    // breakdown so the statusbar gauge refetches instead of serving the
+    // pre-compression figure (#94001). The breakdown cache keys on the
+    // STORED id; the reclaim payload carries it alongside the runtime id.
+    const reclaimedStoredId = String((payload as { stored_session_id?: string } | undefined)?.stored_session_id ?? '')
+
     if (reclaimedRuntimeId) {
       // Heal while the cached stored-id mapping is still intact, then drop.
       markRuntimeGone(reclaimedRuntimeId)
+      invalidateContextBreakdown(reclaimedStoredId || reclaimedRuntimeId)
       dropSessionState(reclaimedRuntimeId)
+      // A prompt keyed to the dead runtime must not outlive it. The runtime id
+      // rotates on every resume (cold/lazy/eager all mint a fresh sid), so the
+      // new runtime's turn-end clears can never remove an entry keyed to THIS
+      // one — a stale approval would re-mount the floating "needs approval"
+      // bar whenever the reclaimed conversation is reopened (#86577).
+      clearAllPrompts(reclaimedRuntimeId)
+      clearClarifyRequest(undefined, reclaimedRuntimeId)
       // A tile bound to the reclaimed runtime would otherwise render an
       // empty transcript forever: its view reads $sessionStates[runtime]
       // (just dropped) and its resume effect is gated on !runtimeId, so a
@@ -118,5 +297,52 @@ export function handleLifecycleEvent(ctx: GatewayEventContext): boolean {
     return true
   }
 
-  return false
+  return handleReplayGapEvent(ctx)
+}
+
+/** session.replay_gap: the owner's replay window no longer covers this
+ *  viewer, so re-snapshot the matching pane or tile authoritatively. */
+function handleReplayGapEvent(ctx: GatewayEventContext): boolean {
+  const { deps, event } = ctx
+
+  if (event.type !== 'session.replay_gap') {
+    return false
+  }
+
+  const runtimeId = event.session_id || ''
+
+  const storedSessionId = runtimeId ? deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId : null
+
+  const source = gatewayEventSource(event)
+
+  const ownerForStoredSession = (id: string): SessionOwnerScope =>
+    getSessionOwnerHint(id, source) ?? knownSessionOwner(ownerLookupSessionRows(), id)
+
+  if (storedSessionId && runtimeId === deps.activeSessionIdRef.current) {
+    const ownerRoute = ownerForStoredSession(storedSessionId)
+
+    if (eventSourceMatchesOwner(source, ownerRoute)) {
+      requestSessionResume(storedSessionId, ownerRoute && typeof ownerRoute === 'object' ? ownerRoute : undefined, {
+        authoritativeSnapshot: true
+      })
+
+      return true
+    }
+  }
+
+  const tile = $sessionTiles.get().find(candidate => {
+    if (candidate.runtimeId !== runtimeId) {
+      return false
+    }
+
+    return eventSourceMatchesOwner(source, candidate.ownerRoute ?? ownerForStoredSession(candidate.storedSessionId))
+  })
+
+  if (tile) {
+    void sessionTileDelegate()
+      ?.resumeTile(tile.storedSessionId, { authoritativeSnapshot: true })
+      .catch(() => undefined)
+  }
+
+  return true
 }

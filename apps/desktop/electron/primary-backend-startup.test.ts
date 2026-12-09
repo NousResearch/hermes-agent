@@ -5,10 +5,10 @@ import { test, vi } from 'vitest'
 import { createBackendConnectionState } from './backend-connection-state'
 import { createFirstRunSetupGate } from './first-run-setup-gate'
 import {
-  createPrimaryRemoteConnection,
   FirstRunSetupResetError,
   runPrimaryBackendStartup
 } from './primary-backend-startup'
+import { createPrimaryRemoteConnection } from './primary-remote-startup'
 
 const bootstrapBackend = {
   activeRoot: '/tmp/hermes-home/hermes-agent',
@@ -16,17 +16,18 @@ const bootstrapBackend = {
   platform: 'linux'
 }
 
-function startupOptions(overrides: Record<string, unknown> = {}) {
-  return {
+function startupOptions<T extends Record<string, unknown> = Record<string, never>>(overrides: T = {} as T) {
+  const base = {
     assertCurrentAttempt: () => {},
     connectRemote: vi.fn(async remote => ({ baseUrl: remote.baseUrl, mode: 'remote' as const })),
     ensureLocalRuntime: vi.fn(async backend => ({ ...backend, command: 'hermes' })),
     prepareLocalBackend: vi.fn(async () => bootstrapBackend),
     resolveRemote: vi.fn(async () => null),
     waitForDecision: vi.fn(async () => 'continue-local' as const),
-    waitForLocalStart: vi.fn(async () => {}),
-    ...overrides
+    waitForLocalStart: vi.fn(async () => {})
   }
+
+  return { ...base, ...overrides } as typeof base & T
 }
 
 test('primary remote descriptor preserves a resolved registry connection id', () => {
@@ -48,6 +49,54 @@ test('primary remote descriptor preserves a resolved registry connection id', ()
   assert.equal(connection.mode, 'remote')
   assert.deepEqual(connection.logs, ['ready'])
   assert.equal(connection.isFullscreen, false)
+})
+
+test('primary remote descriptor keeps the gateway endpoint of an SSH connection attached to its host gateway', () => {
+  // Without it every REST call of that connection goes out with no ticket and the gateway answers 401.
+  const gatewayEndpoint = {
+    api_origin: 'http://127.0.0.1:41237',
+    authority_epoch: 1,
+    capabilities: ['session-authority-v1'],
+    instance_id: 'gw-1',
+    profile_id: '/home/dev/.hermes',
+    runtime_protocol: 1,
+    supervisor: 'none',
+    transport: 'ssh' as const
+  }
+
+  const connection = createPrimaryRemoteConnection(
+    {
+      authMode: 'native',
+      baseUrl: 'http://127.0.0.1:37263',
+      gatewayEndpoint,
+      remoteKind: 'ssh',
+      source: 'settings',
+      token: '',
+      wsUrl: 'ws://127.0.0.1:37263/api/ws?native_dial=unminted'
+    },
+    [],
+    {}
+  )
+
+  assert.equal(connection.authMode, 'native')
+  assert.deepEqual(connection.gatewayEndpoint, gatewayEndpoint)
+})
+
+test('primary remote descriptor type-checks the gateway endpoint it carries', () => {
+  // An endpoint missing the fields callers rely on (instance_id, api_origin, …) is a compile error.
+  const connection = createPrimaryRemoteConnection(
+    {
+      baseUrl: 'http://127.0.0.1:37263',
+      // @ts-expect-error not a GatewayEndpoint
+      gatewayEndpoint: { profile_id: '/home/dev/.hermes' },
+      token: '',
+      wsUrl: 'ws://127.0.0.1:37263/api/ws'
+    },
+    [],
+    {}
+  )
+
+  assert.equal(connection.baseUrl, 'http://127.0.0.1:37263')
 })
 
 test('primary remote descriptor preserves the gateway extra headers for REST calls', () => {
@@ -164,6 +213,43 @@ test('remote apply fails clearly when no saved remote can be resolved', async ()
   await assert.rejects(pending, /without a saved remote backend/)
   assert.equal(options.connectRemote.mock.calls.length, 0)
   assert.equal(options.ensureLocalRuntime.mock.calls.length, 0)
+})
+
+test('after update clearance, a registry primary is selected before any local spawn', async () => {
+  const sshPrimary = { baseUrl: 'http://127.0.0.1:54414', connectionId: '100-106-105-2' }
+  let updateCleared = false
+
+  const options = startupOptions({
+    resolveRemote: vi.fn(async () => null),
+    selectRegistryPrimary: vi.fn(async () => {
+      assert.equal(updateCleared, true)
+
+      return sshPrimary
+    }),
+    waitForLocalStart: vi.fn(async () => {
+      updateCleared = true
+    }),
+    attachHostBackend: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:49900', mode: 'local' as const }))
+  })
+
+  assert.deepEqual(await runPrimaryBackendStartup(options), {
+    kind: 'remote',
+    connection: { baseUrl: sshPrimary.baseUrl, mode: 'remote' }
+  })
+  assert.equal(options.prepareLocalBackend.mock.calls.length, 0)
+  assert.equal(options.ensureLocalRuntime.mock.calls.length, 0)
+  assert.equal(options.attachHostBackend.mock.calls.length, 0)
+})
+
+test('a null post-update primary still spawns local exactly once', async () => {
+  const options = startupOptions({
+    resolveRemote: vi.fn(async () => null),
+    selectRegistryPrimary: vi.fn(async () => null)
+  })
+
+  assert.equal((await runPrimaryBackendStartup(options)).kind, 'local')
+  assert.equal(options.selectRegistryPrimary.mock.calls.length, 1)
+  assert.equal(options.ensureLocalRuntime.mock.calls.length, 1)
 })
 
 test('continue local waits for update exclusion and ensures the prepared runtime exactly once', async () => {

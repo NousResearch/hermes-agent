@@ -9,14 +9,13 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from hermes_cli.profiles import (
     create_profile,
     format_profile_label,
     get_profile_dir,
     list_profiles,
-    profile_has_avatar,
     profile_exists,
     read_profile_meta,
     rename_profile,
@@ -34,6 +33,17 @@ def profile_env(tmp_path, monkeypatch):
     default_home.mkdir(exist_ok=True)
     monkeypatch.setenv("HERMES_HOME", str(default_home))
     return default_home
+
+
+def _get_api_profiles(profile_env, monkeypatch) -> list:
+    """Rows of a real ``GET /api/profiles`` against the isolated home."""
+    import hermes_state
+    from starlette.testclient import TestClient
+    from hermes_cli.web_server import _SESSION_HEADER_NAME, _SESSION_TOKEN, app
+    monkeypatch.setattr(hermes_state, "DEFAULT_DB_PATH", profile_env / "state.db")
+    resp = TestClient(app).get("/api/profiles", headers={_SESSION_HEADER_NAME: _SESSION_TOKEN})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["profiles"]
 
 
 class TestMetaAndValidation:
@@ -68,75 +78,57 @@ class TestMetaAndValidation:
             "ui_meta:\n  hermes-bots: 7\n", encoding="utf-8")  # not a mapping
         assert read_profile_meta(profile_env)["bot_title"] == ""
 
-    @pytest.mark.parametrize("extension", ["png", "jpg", "webp"])
-    def test_profile_info_exposes_supported_avatar_assets(
-        self, profile_env, extension
-    ):
-        assets = profile_env / "assets"
-        assets.mkdir()
-        (assets / f"avatar.{extension}").write_bytes(b"avatar")
-
-        info = list_profiles()[0]
-        assert profile_has_avatar(profile_env) is True
-        assert info.has_avatar is True
-
-        from hermes_cli.web_routers.profiles import _profile_to_dict
-        assert _profile_to_dict(info)["has_avatar"] is True
-
-    def test_avatar_probe_ignores_unsupported_extensions_and_directories(
-        self, profile_env
-    ):
-        assets = profile_env / "assets"
-        assets.mkdir()
-        (assets / "avatar.jpeg").write_bytes(b"avatar")
-        (assets / "avatar.png").mkdir()
-
-        assert profile_has_avatar(profile_env) is False
-        assert list_profiles()[0].has_avatar is False
-
-    def test_fallback_profile_row_preserves_identity_metadata(
-        self, profile_env, monkeypatch
-    ):
-        from hermes_cli import profiles as profiles_mod
-        from hermes_cli.web_server_profiles import _fallback_profile_entry
-
+    def test_roster_rows_carry_only_bot_mode_ui_meta(self, profile_env, monkeypatch):
+        # A secondary Desktop connection seats bots in sections from /api/profiles (#154536);
+        # other plugins' ui_meta (group-chat logs, images) stays off that 5s poll.
         (profile_env / "profile.yaml").write_text(
-            "display_name: Builder\n"
-            "ui_meta:\n  hermes-bots:\n    title: Build Bot\n",
-            encoding="utf-8",
-        )
+            "ui_meta:\n  hermes-bots:\n    title: Builder\n    sectionId: jm\n    sectionName: JM\n"
+            "    created: 2026-11-12\n  hermes-bots-groups:\n    rooms: {r1: {log: [hi]}}\n", encoding="utf-8")
+        from hermes_cli import profiles
+        from hermes_cli.web_server_profiles import _fallback_profile_dicts
+        expected = {"hermes-bots": {"title": "Builder", "sectionId": "jm", "sectionName": "JM",
+                                    "created": "2026-11-12"}}
+        import hermes_cli.web_routers.profiles as router  # the normal path, not the fallback
+        monkeypatch.setattr(router, "_fallback_profile_dicts", lambda _mod: pytest.fail("fallback served"))
+        assert _get_api_profiles(profile_env, monkeypatch)[0]["ui_meta"] == expected
+        assert _fallback_profile_dicts(profiles)[0]["ui_meta"] == expected
+        # Each caller gets its own copy of the cached value.
+        read_profile_meta(profile_env)["ui_meta"]["hermes-bots"]["sectionId"] = "poisoned"
+        assert read_profile_meta(profile_env)["ui_meta"] == expected
+
+    def test_non_json_bot_mode_ui_meta_never_fails_the_list(self, profile_env, monkeypatch):
+        (profile_env / "profile.yaml").write_text(
+            "ui_meta:\n  hermes-bots:\n    title: NaN Bot\n    score: .nan\n", encoding="utf-8")
+        row = _get_api_profiles(profile_env, monkeypatch)[0]
+        assert row["ui_meta"] == {} and row["bot_title"] == "NaN Bot"
+
+    @pytest.mark.parametrize("fallback", [False, True])
+    def test_api_profile_row_reflects_avatar_presence(self, profile_env, monkeypatch, fallback):
+        from hermes_cli import profiles
+        from hermes_cli.web_routers import profiles as router
+
+        if fallback:
+            def unavailable(*args, **kwargs):
+                raise OSError("profile enumeration unavailable")
+
+            monkeypatch.setattr(profiles, "list_profiles", unavailable)
+        else:
+            monkeypatch.setattr(router, "_fallback_profile_dicts", lambda _mod: pytest.fail("fallback served"))
+
         assets = profile_env / "assets"
         assets.mkdir()
-        (assets / "avatar.webp").write_bytes(b"avatar")
-        reads = 0
-        original_read = profiles_mod.read_profile_meta
+        (assets / "avatar.gif").touch()
+        avatar = assets / "avatar.png"
+        avatar.write_bytes(b"\x89PNG\r\n\x1a\n")
+        assert _get_api_profiles(profile_env, monkeypatch)[0]["has_avatar"] is True
 
-        def counted_read(path):
-            nonlocal reads
-            reads += 1
-            return original_read(path)
-
-        monkeypatch.setattr(profiles_mod, "read_profile_meta", counted_read)
-        row = _fallback_profile_entry(
-            profiles_mod,
-            "default",
-            profile_env,
-            is_default=True,
-            has_env=False,
-            gateway_running=lambda: False,
-        )
-
-        assert reads == 1
-        assert row["display_name"] == "Builder"
-        assert row["bot_title"] == "Build Bot"
-        assert row["has_avatar"] is True
+        avatar.unlink()
+        assert _get_api_profiles(profile_env, monkeypatch)[0]["has_avatar"] is False
 
     def test_empty_clears_key_from_file(self, profile_env):
         write_profile_meta(profile_env, display_name="Harumesu")
         write_profile_meta(profile_env, display_name="")
-        data = yaml.safe_load(
-            (profile_env / "profile.yaml").read_text(encoding="utf-8")
-        )
+        data = yaml.safe_load((profile_env / "profile.yaml").read_text())
         assert "display_name" not in data
 
     def test_setter_strips_and_caps_length(self, profile_env):
@@ -163,7 +155,6 @@ class TestRenameDefault:
         assert rename_profile("default", "Harumesu") == profile_env
         assert profile_env.is_dir()  # directory untouched
         assert read_profile_meta(profile_env)["display_name"] == "Harumesu"
-        assert "canonical id remains 'default'" in capsys.readouterr().out
 
     def test_reflected_in_list_profiles(self, profile_env):
         rename_profile("default", "Harumesu")

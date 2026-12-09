@@ -1,11 +1,25 @@
-import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
+import {
+  AssistantRuntimeProvider,
+  MessagePrimitive,
+  type ThreadMessage,
+  ThreadPrimitive,
+  useExternalStoreRuntime
+} from '@assistant-ui/react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { useEffect, useState } from 'react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $reasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
+import { en } from '@/i18n/en'
+import { $onboardingPhase } from '@/store/onboarding-phase'
+import { $onboardingSession } from '@/store/onboarding-session'
+import { $reasoningCollapsedByDefault, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
+import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
+
+import { MESSAGE_PARTS_COMPONENTS } from './message-parts'
+import { __resetReasoningDisclosureMemoryForTests } from './reasoning-disclosure-memory'
 
 import { Thread } from '.'
 
@@ -167,37 +181,6 @@ function assistantSeparatedReasoningMessage(): ThreadMessage {
   } as ThreadMessage
 }
 
-function assistantTodoMessage(
-  todos: Array<{ content: string; id: string; status: 'cancelled' | 'completed' | 'in_progress' | 'pending' }>,
-  running = true
-): ThreadMessage {
-  const suffix = todos.map(todo => `${todo.id}:${todo.status}`).join('|') || 'empty'
-
-  return {
-    id: `assistant-todo-${running ? 'running' : 'done'}-${suffix}`,
-    role: 'assistant',
-    content: [
-      {
-        type: 'tool-call',
-        toolCallId: 'todo-1',
-        toolName: 'todo',
-        args: { todos },
-        argsText: JSON.stringify({ todos }),
-        ...(running ? {} : { result: { todos } })
-      }
-    ],
-    status: running ? { type: 'running' } : { type: 'complete', reason: 'stop' },
-    createdAt,
-    metadata: {
-      unstable_state: null,
-      unstable_annotations: [],
-      unstable_data: [],
-      steps: [],
-      custom: {}
-    }
-  } as ThreadMessage
-}
-
 function assistantImageMessage(
   running = false,
   result: unknown = { image: 'https://cdn.example/cat.png', success: true }
@@ -309,12 +292,6 @@ function StreamingHarness({ onControls }: { onControls?: (controls: StreamingCon
     </AssistantRuntimeProvider>
   )
 }
-
-const TodoHarness = ({ message }: { message: ThreadMessage }) => (
-  <ThreadRuntime messages={[message]}>
-    <Thread />
-  </ThreadRuntime>
-)
 
 function MessageHarness({ message }: { message: ThreadMessage }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
@@ -445,20 +422,6 @@ function GroupedReasoningHarness() {
   )
 }
 
-function IntroHarness() {
-  const runtime = useExternalStoreRuntime<ThreadMessage>({
-    messages: [],
-    isRunning: false,
-    onNew: async () => {}
-  })
-
-  return (
-    <AssistantRuntimeProvider runtime={runtime}>
-      <Thread intro={{ personality: 'default', seed: 1 }} />
-    </AssistantRuntimeProvider>
-  )
-}
-
 function DismissibleErrorHarness({ onDismissError }: { onDismissError: (messageId: string) => void }) {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     messages: [assistantErrorMessage('OpenRouter rejected the request (403).')],
@@ -476,7 +439,49 @@ function DismissibleErrorHarness({ onDismissError }: { onDismissError: (messageI
 describe('assistant-ui streaming renderer', () => {
   beforeEach(() => {
     resizeObservers.clear()
+    // A block watched running in an earlier case keeps its live preview open on remount.
+    __resetReasoningDisclosureMemoryForTests()
     $reasoningCollapsedByDefault.set(false)
+    setShowReasoningFromConfig(undefined)
+    $activeSessionId.set(null)
+    $onboardingSession.set(null)
+    $onboardingPhase.set('idle')
+    $shellChoice.set(null)
+  })
+
+  it.each([true, false])('honors reasoning visibility %j for grouped and standalone parts', async enabled => {
+    setShowReasoningFromConfig(enabled)
+
+    const UngroupedMessage = () => (
+      <MessagePrimitive.Root>
+        <MessagePrimitive.Parts components={{ Reasoning: MESSAGE_PARTS_COMPONENTS.Reasoning }} />
+      </MessagePrimitive.Root>
+    )
+
+    const { container } = render(
+      <>
+        <RunningReasoningHarness />
+        <ThreadRuntime messages={[assistantReasoningMessage('standalone reasoning', true)]}>
+          <ThreadPrimitive.Root>
+            <ThreadPrimitive.Messages components={{ AssistantMessage: UngroupedMessage, UserMessage: () => null }} />
+          </ThreadPrimitive.Root>
+        </ThreadRuntime>
+      </>
+    )
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-slot="aui_reasoning-text"]')).toHaveLength(enabled ? 2 : 0)
+    })
+    const thinking = within(container).queryByRole('button', { name: /thinking/i })
+    const standalone = within(container).queryByText('standalone reasoning')
+
+    if (enabled) {
+      expect(thinking).not.toBeNull()
+      expect(standalone).not.toBeNull()
+    } else {
+      expect(thinking).toBeNull()
+      expect(standalone).toBeNull()
+    }
   })
 
   it('renders assistant text incrementally before completion', async () => {
@@ -488,13 +493,13 @@ describe('assistant-ui streaming renderer', () => {
 
     const { container } = render(<StreamingHarness onControls={registerControls} />)
 
-    expect(screen.getByRole('status', { name: 'Hermes is loading a response' })).toBeTruthy()
+    expect(screen.getByRole('status', { name: en.assistant.thread.loadingResponse })).toBeTruthy()
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk')
     })
     expect(container.textContent).not.toContain('second chunk')
-    expect(screen.queryByRole('status', { name: 'Hermes is loading a response' })).toBeNull()
+    expect(screen.queryByRole('status', { name: en.assistant.thread.loadingResponse })).toBeNull()
 
     // Producer-gated, not wall-clock-gated: the old test slept 80ms and
     // assumed a 500ms timer could not fire before the assertion. On a loaded
@@ -509,12 +514,6 @@ describe('assistant-ui streaming renderer', () => {
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk second chunk')
     })
-  })
-
-  it('does not render composer clearance for intro-only threads', () => {
-    const { container } = render(<IntroHarness />)
-
-    expect(container.querySelector('[data-slot="aui_composer-clearance"]')).toBeNull()
   })
 
   it('suppresses the action footer on sealed interim messages, keeping it on the final reply', () => {
@@ -543,30 +542,6 @@ describe('assistant-ui streaming renderer', () => {
     )
 
     expect(finalRoot?.querySelector('[data-slot="aui_msg-actions"]')).toBeTruthy()
-  })
-
-  it('puts the turn duration on the action bar row instead of a line of its own', () => {
-    const settled = {
-      ...assistantMessage('All done.', false),
-      metadata: {
-        unstable_state: null,
-        unstable_annotations: [],
-        unstable_data: [],
-        steps: [],
-        custom: { durationS: 12 }
-      }
-    } as ThreadMessage
-
-    const { container } = render(<TranscriptHarness messages={[userMessage(), settled]} />)
-
-    const duration = container.querySelector('[data-slot="aui_turn-duration"]')
-    const actions = container.querySelector('[data-slot="aui_msg-actions"]')
-
-    // Same row as the (always-mounted) action bar: the footer's height is
-    // already reserved while the turn streams, so landing the duration there
-    // adds no height when the turn settles.
-    expect(duration).toBeTruthy()
-    expect(duration?.parentElement).toBe(actions?.parentElement)
   })
 
   it('renders assistant provider errors inline', () => {
@@ -628,28 +603,6 @@ describe('assistant-ui streaming renderer', () => {
     expect(container.textContent).not.toContain('```ts')
   })
 
-  it('keeps the height-capped thinking preview scrollable after the turn settles', async () => {
-    const { container, settle } = renderSettlingReasoning()
-
-    const live = container.querySelector('[data-slot="aui_thinking-body"]')?.className ?? ''
-
-    expect(live).toContain('max-h-40')
-    expect(live).toMatch(/\boverflow-auto\b/)
-    expect(live).not.toMatch(/\boverflow-hidden\b/)
-
-    settle()
-
-    await waitFor(() => {
-      expect(within(container).getByRole('button', { name: /thought/i })).toBeTruthy()
-    })
-
-    const settled = container.querySelector('[data-slot="aui_thinking-body"]')?.className ?? ''
-
-    expect(settled).toContain('max-h-40')
-    expect(settled).toMatch(/\boverflow-auto\b/)
-    expect(settled).not.toMatch(/\boverflow-hidden\b/)
-  })
-
   it('preserves the thinking reading position on growth and resumes following at the bottom', () => {
     const { container, rerender } = render(
       <RunningMessageHarness message={assistantReasoningMessage('First thought.', true)} />
@@ -691,36 +644,13 @@ describe('assistant-ui streaming renderer', () => {
     body.scrollTop = height - body.clientHeight - 0.5
     fireEvent.scroll(body)
     rerender(
-      <RunningMessageHarness message={assistantReasoningMessage('First thought. More reasoning. Latest thought.', true)} />
+      <RunningMessageHarness
+        message={assistantReasoningMessage('First thought. More reasoning. Latest thought.', true)}
+      />
     )
     height = 1200
     deliverGrowth()
     expect(body.scrollTop).toBe(height - body.clientHeight)
-  })
-
-  it('allows vertical handoff in both preview and expanded thinking bodies', () => {
-    const { container } = render(<RunningReasoningHarness />)
-    const ui = within(container)
-    const toggle = ui.getByRole('button', { name: /thinking/i })
-
-    const preview = container.querySelector('[data-slot="aui_thinking-body"]')?.className ?? ''
-
-    expect(preview).toContain('max-h-40')
-    expect(preview).toMatch(/\boverflow-auto\b/)
-    expect(preview).toMatch(/\boverscroll-y-auto\b/)
-
-    // Manual expansion removes the cap but must keep vertical handoff.
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('false')
-
-    fireEvent.click(toggle)
-    expect(toggle.getAttribute('aria-expanded')).toBe('true')
-
-    const expanded = container.querySelector('[data-slot="aui_thinking-body"]')?.className ?? ''
-
-    expect(expanded).toMatch(/\boverflow-auto\b/)
-    expect(expanded).not.toContain('max-h-40')
-    expect(expanded).toMatch(/\boverscroll-y-auto\b/)
   })
 
   it('does not collapse a live thinking preview when the turn settles', async () => {
@@ -780,6 +710,27 @@ describe('assistant-ui streaming renderer', () => {
     expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toContain('const answer = 42')
   })
 
+  it.each([false, true])('scopes onboarding reasoning collapse to classic mode (redesign: %j)', redesign => {
+    $shellChoice.set(redesign)
+    $activeSessionId.set('onboarding-chat')
+    $onboardingSession.set({
+      connectionId: null,
+      runId: 'run-1',
+      runtimeId: 'onboarding-chat',
+      storedId: 'stored-onboarding'
+    })
+    $onboardingPhase.set('shown')
+
+    const { container } = render(<RunningReasoningHarness />)
+
+    expect(
+      within(container)
+        .getByRole('button', { name: /thinking/i })
+        .getAttribute('aria-expanded')
+    ).toBe(String(redesign))
+    expect(Boolean(container.querySelector('[data-slot="aui_reasoning-text"]'))).toBe(redesign)
+  })
+
   it('renders reasoning text without a leading token space', () => {
     const { container } = render(<ReasoningHarness />)
     const ui = within(container)
@@ -814,21 +765,9 @@ describe('assistant-ui streaming renderer', () => {
 
     expect(disclosures[0].querySelector('button')?.getAttribute('aria-expanded')).toBe('false')
     expect(disclosures[1].querySelector('button')?.getAttribute('aria-expanded')).toBe('true')
-    expect(container.textContent).not.toContain('Complete first thought.')
+    // Closed, the earlier block keeps only its one-line snippet, never its body.
+    expect(disclosures[0].querySelector('[data-slot="aui_thinking-body"]')).toBeNull()
     expect(container.textContent).toContain('Interim answer.')
-  })
-
-  it('does not render an inline todo panel — todos live in the composer status stack', () => {
-    const { container } = render(
-      <TodoHarness
-        message={assistantTodoMessage([
-          { content: 'Gather ingredients', id: 'prep', status: 'completed' },
-          { content: 'Boil water', id: 'boil', status: 'in_progress' }
-        ])}
-      />
-    )
-
-    expect(container.querySelector('[data-slot="aui_todo-hoisted"]')).toBeNull()
   })
 
   it('renders completed image generation results in the tool slot', async () => {

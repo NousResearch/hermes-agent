@@ -12,6 +12,12 @@ import subprocess
 import sys
 from typing import Dict
 
+from agent.runtime_cwd import process_cwd, scope_terminal_cwd
+from agent.turn_lineage import mark_turn_child_env
+from terminal_backends.local_env_policy import _plugin_terminal_env_strip_folded
+from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
+from tools.terminal_tool import tool_session_cwd
+
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
 
@@ -27,7 +33,12 @@ _SAFE_ENV_PREFIXES = ("PATH", "HOME", "USER", "LANG", "LC_", "TERM", "TMPDIR", "
 # "PASS" is intentionally absent: it false-positives on BYPASS_CACHE /
 # COMPASS_DIR / PASSENGER_HOST while PASSWORD/PASSWD already cover credentials.
 _SECRET_SUBSTRINGS = ("KEY", "TOKEN", "SECRET", "PASSWORD", "CREDENTIAL", "PASSWD", "AUTH", "DSN",
-                      "WEBHOOK", "CREDS", "BEARER", "APIKEY")
+                      "WEBHOOK", "CREDS", "BEARER", "APIKEY", "COOKIE")
+
+
+def is_secret_env_name(name: str) -> bool:
+    """The credential-name policy, shared with a local session's client environment (``agent.session_client_env``)."""
+    return any(s in name.upper() for s in _SECRET_SUBSTRINGS)
 
 # Non-secret runtime-location flags that repo-root modules a sandbox script
 # imports may read at import time. HERMES_DELEGATED_CHILD_CONTEXT must ride
@@ -49,42 +60,53 @@ _WINDOWS_ESSENTIAL_ENV_VARS = frozenset({
 })
 
 
-def _scrub_child_env(source_env, is_passthrough=None, is_windows=None):
+def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain=frozenset()):
     """Produce the scrubbed child-process env for execute_code.
 
     Rules, in order: (1) passthrough vars (skill/config-declared) resolve
     through the active profile secret scope — an absent scoped value is
-    omitted; (2) secret-substring names are blocked; (3) safe prefixes pass;
+    omitted; (2) secret-substring names are blocked; (3) safe prefixes pass,
+    as do a local session's client ``toolchain`` names (NVM_DIR, GOPATH...);
     (4) operational HERMES_* pass by exact name; (5) on Windows the
     OS-essential allowlist passes by exact name.
     """
     try:
-        from tools.env_passthrough import is_env_passthrough, resolve_passthrough_value
+        from terminal_backends.env_passthrough import is_env_passthrough, resolve_passthrough_value, scoped_passthrough_additions
     except Exception:
-        is_env_passthrough = lambda _: False  # noqa: E731
-        resolve_passthrough_value = lambda _name, _fallback: None  # noqa: E731
+        is_env_passthrough = lambda _: False
+        resolve_passthrough_value = lambda _name, _fallback: None
+        scoped_passthrough_additions = lambda _present: {}
     if is_passthrough is None:
         is_passthrough = is_env_passthrough
     if is_windows is None:
         is_windows = _IS_WINDOWS
     scrubbed = {}
+    # Plugin-declared credential names (``strip_env_keys``, provider ``secret_env_vars``) never reach
+    # the child, passthrough included — the terminal scrub applies the same rule, in any case.
+    strip = _plugin_terminal_env_strip_folded()
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
     for k, v in source_env.items():
+        if k.upper() in strip:
+            continue
         if is_passthrough(k):
             resolved = resolve_passthrough_value(k, v)
             if resolved is not None:
                 scrubbed[k] = resolved
             continue
-        if any(s in k.upper() for s in _SECRET_SUBSTRINGS):
+        if is_secret_env_name(k):
             continue
-        if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES)
+        if (any(k.startswith(p) for p in _SAFE_ENV_PREFIXES) or k in toolchain
                 or k in _HERMES_CHILD_ALLOWED
                 or (is_windows and k.upper() in _WINDOWS_ESSENTIAL_ENV_VARS)):
             scrubbed[k] = v
         elif k.startswith("HERMES_"):
             _dropped_hermes.append(k)
+    # Declared names only the bound profile scope holds (a routed profile's own .env / sources
+    # never enter the process env) — the loop above sees only names ``source_env`` carries.
+    scrubbed.update((k, v) for k, v in scoped_passthrough_additions(scrubbed).items()
+                    if is_passthrough(k) and k.upper() not in strip)
     if _dropped_hermes:
         logger.debug(
             "execute_code: dropped %d non-allowlisted HERMES_* var(s) from the "
@@ -110,10 +132,15 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None):
 
 
 def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
-                     child_python: str) -> Dict[str, str]:
+                     child_python: str) -> dict[str, str]:
     """Build the scrubbed child environment both execution paths share."""
-    from hermes_constants import apply_subprocess_home_env, get_hermes_home_override
-    child_env = _scrub_child_env(os.environ)
+    from hermes_constants import apply_scratch_tmp_env, apply_subprocess_home_env, get_hermes_home_override
+    from agent.session_client_env import tool_env, toolchain_environ
+    # A local session's client toolchain replaces the daemon's PATH / venv, then the whole scrub (secret
+    # names, delegated-child restrictions) runs over the merged environment.
+    child_env = _scrub_child_env(toolchain_environ(), toolchain=frozenset(tool_env()))
+    # Its subprocesses are this turn's, like a terminal command's (agent.turn_lineage).
+    mark_turn_child_env(child_env)
     child_env["HERMES_RPC_SOCKET"] = rpc_endpoint
     child_env["HERMES_RPC_TOKEN"] = rpc_token
     child_env["PYTHONDONTWRITEBYTECODE"] = "1"
@@ -140,20 +167,38 @@ def _build_child_env(*, rpc_endpoint: str, rpc_token: str, tmpdir: str,
     _home_override = get_hermes_home_override()
     if _home_override:
         child_env["HERMES_HOME"] = _home_override
+        apply_scratch_tmp_env(child_env)  # TMPDIR follows the routed home, like HOME does
     # PYTHONPATH: the staging dir (hermes_tools.py) must always be importable even when project
     # mode changes CWD. Hermes's root is added ONLY when the child runs in Hermes's Python env —
     # exposing Hermes's site-packages to an external interpreter can mix incompatible compiled
     # extensions (3.12 NumPy under a 3.9 venv). Inherited Hermes-owned entries are stripped first.
     # Before re-injecting PYTHONPATH, strip Hermes-owned entries that leaked through _scrub_child_env
-    # (PYTHONPATH is in _SAFE_ENV_PREFIXES so it passes the scrub). They are redundant for same-Hermes-
-    # environment children and may be incompatible with external interpreters (project mode can select a
-    # different venv), so they must not shadow or poison the child's sys.path (#74817).
-    from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+    # (PYTHONPATH is in _SAFE_ENV_PREFIXES so it passes the scrub). External project interpreters
+    # must not inherit Hermes dependencies (#74817). PM's own interpreter, however, can be a
+    # bare bundled Python whose dependencies live in the selected generation, not sys.prefix.
+    from terminal_backends.local_pythonpath import (
+        _strip_hermes_owned_pythonpath, _validated_runtime_venv, _same_path,
+    )
+    _runtime_path = None
+    if child_python == sys.executable:
+        runtime_venv = _validated_runtime_venv(child_env)
+        if runtime_venv is not None:
+            from pathlib import Path
+            from pm.environments import site_packages
+            candidate = site_packages(runtime_venv)
+            # Restore only a dependency path the launcher actually supplied, not a newly
+            # selected generation that this still-running interpreter has never loaded.
+            if any(_same_path(Path(entry), candidate)
+                   for entry in child_env.get("PYTHONPATH", "").split(os.pathsep) if entry):
+                _runtime_path = str(candidate)
     _strip_hermes_owned_pythonpath(child_env)
     _existing_pp = child_env.get("PYTHONPATH", "")
     _pp_parts = [tmpdir]
+    if _runtime_path is not None:
+        _pp_parts.append(_runtime_path)
     if _uses_hermes_python_environment(child_python):
-        _pp_parts.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from hermes_cli._startup_fast import project_root_str
+        _pp_parts.append(project_root_str())
     elif child_python not in _external_env_logged:
         # Surface once per interpreter so "import hermes_constants fails" is diagnosable.
         _external_env_logged.add(child_python)
@@ -188,8 +233,9 @@ def _probe_python(python_path: str, code: str, *, text: bool = False):
         from agent.delegation_context import delegated_child_subprocess_env
         return subprocess.run(
             [python_path, "-c", code], timeout=5, capture_output=True, text=text,
-            creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
             stdin=subprocess.DEVNULL, env=delegated_child_subprocess_env(),
+            check=False,
         )
     except (OSError, subprocess.TimeoutExpired, subprocess.SubprocessError):
         return None
@@ -235,9 +281,11 @@ def _resolve_child_python(mode: str) -> str:
     VIRTUAL_ENV/CONDA_PREFIX python if it exists and passes the 3.8+ probe, else ``sys.executable``."""
     if mode != "project":
         return sys.executable
+    from agent.session_client_env import toolchain_environ
+    environ = toolchain_environ()  # a local session's: its client's venv/conda, not the daemon's
     subdir, exe_names = ("Scripts", ("python.exe", "python3.exe")) if _IS_WINDOWS else ("bin", ("python", "python3"))
     for var in ("VIRTUAL_ENV", "CONDA_PREFIX"):
-        root = os.environ.get(var, "").strip()
+        root = environ.get(var, "").strip()
         for exe in exe_names if root else ():
             candidate = os.path.join(root, subdir, exe)
             if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
@@ -250,33 +298,48 @@ def _resolve_child_python(mode: str) -> str:
     return sys.executable
 
 
-def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
-    """Child cwd. Strict: the staging dir. Project mirrors the terminal/file-tool ladder so every
-    file-writing path agrees: session cwd record (`cd` state) → registered ``session.cwd.set``
-    override → TERMINAL_CWD → os.getcwd() → staging dir (never Popen on a missing cwd).
+# What the fallback notice calls the launch directory when nothing names it (getcwd() cannot).
+_LAUNCH_DIR_LABEL = "of the Hermes process (the directory it was started in)"
+
+
+def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[str, str]:
+    """``(child cwd, wanted-but-gone directory)``. Strict: the staging dir. Project mirrors the
+    terminal/file-tool ladder so every file-writing path agrees: session cwd record (`cd` state) →
+    registered ``session.cwd.set`` override → TERMINAL_CWD → process cwd → staging dir (never
+    Popen on a missing cwd).
+
+    The second item is ``""`` when the script runs where the session expects. Otherwise it is
+    the first rung that names a directory which no longer exists (the session's record, its
+    override, TERMINAL_CWD), or the launch directory when only that is gone, so the result can
+    tell the model its relative paths resolved somewhere else.
 
     (#56047)
     """
     if mode != "project":
-        return staging_dir
+        return staging_dir, ""
+    missing = ""  # the first rung that names a directory which is gone
     if task_id:
-        try:
-            from tools.terminal_tool import get_session_cwd
-            recorded = get_session_cwd(task_id)
-        except Exception:
-            recorded = None
+        recorded = tool_session_cwd(task_id)
         if recorded and os.path.isdir(recorded):
-            return recorded
-        try:
-            from tools.file_tools_paths import _registered_task_cwd_override
-            session_cwd = _registered_task_cwd_override(task_id)
-        except Exception:
-            session_cwd = None
+            return recorded, ""
+        missing = str(recorded or "")
+        session_cwd = _registered_task_cwd_override(task_id)
         if session_cwd and os.path.isdir(session_cwd):
-            return session_cwd
-    from agent.runtime_cwd import scope_terminal_cwd
+            return session_cwd, missing
+        missing = missing or str(session_cwd or "")
     raw = scope_terminal_cwd().strip()
-    for candidate in (os.path.expanduser(raw) if raw else "", os.getcwd()):
-        if candidate and os.path.isdir(candidate):
-            return candidate
-    return staging_dir
+    # "auto", "cwd" and "." mean "not configured": no directory to look for, or to report as gone.
+    configured = "" if raw.lower() in _TERMINAL_CWD_SENTINELS else os.path.expanduser(raw)
+    if configured and os.path.isdir(configured):
+        return configured, missing
+    missing = missing or configured
+    # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.
+    launch = process_cwd()
+    if launch and os.path.isdir(launch):
+        return launch, missing
+    return staging_dir, missing or _LAUNCH_DIR_LABEL
+
+
+def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
+    """The directory half of :func:`_child_cwd_ladder`."""
+    return _child_cwd_ladder(mode, staging_dir, task_id)[0]

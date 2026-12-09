@@ -1,4 +1,4 @@
-"""Autonomy-loop gateway commands: /goal, /subgoal, /heartbeat, /loop, /refine, /review.
+"""Autonomy-loop gateway commands: /goal, /loop, /refine, /review.
 Bound onto ``GatewayRunner`` through ``GatewaySlashCommandsMixin``."""
 
 from __future__ import annotations
@@ -10,10 +10,6 @@ from gateway.platforms.event import MessageEvent, MessageType
 
 # Log-record parity with gateway/run.py and the origin module.
 logger = logging.getLogger("gateway.run")
-
-
-def _plural(n: int, noun: str) -> str:
-    return f"{n} {noun}{'s' if n != 1 else ''}"
 
 
 def _quiet_bool(fn) -> bool:
@@ -32,21 +28,30 @@ def _mgr_call(prefix: str, fn, *args, errors=(RuntimeError, ValueError)):
 
 
 class GatewayGoalCommandsMixin:
-    """Autonomy-loop gateway commands: /goal, /subgoal, /heartbeat, /loop, /refine, /review."""
+    """Autonomy-loop gateway commands: /goal, /loop, /refine, /review."""
 
     async def _handle_goal_command(self, event: MessageEvent) -> str:
-        from hermes_cli.goal_command import dispatch_goal_command
+        from hermes_cli.goal_command import dispatch_goal_command, is_subgoal_form
         from hermes_cli.goals import last_user_message_from_db
+
+        # The access gate admitted /goal; its criteria forms also need their own ``goal-add`` permission.
+        if (event.source is not None and is_subgoal_form(event.get_command_args() or "")
+                and (denied := self._check_slash_access(event.source, "goal-add"))):
+            return denied
 
         mgr, _session_entry = await self._get_goal_manager_for_event(event)
         if mgr is None:
             return t("gateway.goal.unavailable")
 
         def authorize_gate():
+            # A local session's owner is its admin: slash.exec admitted this command only after
+            # authorize_local_source and the session:control capability (T7). Messaging stays
+            # explicit-admin-only.
+            from gateway.session_local import authorize_local_source
+            if event.source is not None and authorize_local_source(self, event.source) is True:
+                return None
             if not self._resume_caller_is_admin(event.source):
-                return ("⛔ /goal gate add requires an explicitly configured "
-                        "gateway admin (allow_admin_from for DMs, "
-                        "group_allow_admin_from for groups).")
+                return t("gateway.goal.gate_add_admin_only")
             return None
 
         def dispatch():
@@ -78,119 +83,96 @@ class GatewayGoalCommandsMixin:
     ) -> None:
         """Enqueue *text* as the next turn through the adapter FIFO (the post-turn judge's path).
 
-        A kickoff keeps the triggering message id / channel prompt; a resume continuation carries
-        none. Best-effort: failures only logged.
+        A kickoff keeps the triggering message id / channel prompt / bound skills; a resume
+        continuation carries none. Best-effort: failures only logged. A local ``slash.exec`` returns
+        the turn to the client as its ``send`` directive instead (the client submits it with its own
+        input id).
         """
+        from gateway.session_command_sink import active_sink
+        if (sink := active_sink()) is not None:
+            sink.prompt = text
+            if not kickoff:
+                sink.display = "/goal resume"
+            return
         try:
             adapter, quick_key = self._adapter_and_key_for(event)
             if text and adapter and quick_key:
+                # A kickoff keeps the files the /goal was sent with (a photo caption), as /queue does.
+                media = kickoff and bool(event.media_urls)
                 turn = MessageEvent(
                     text=text,
-                    message_type=MessageType.TEXT,
+                    message_type=event.message_type if media else MessageType.TEXT,
                     source=event.source,
                     message_id=event.message_id if kickoff else None,
+                    edit_revision=event.edit_revision if kickoff else None,  # an edited /goal: own admission id
                     channel_prompt=event.channel_prompt if kickoff else None,
+                    auto_skill=event.auto_skill if kickoff else None,
+                    inherit_channel_pin=not kickoff,
+                    media_urls=list(event.media_urls) if media else [],
+                    media_types=list(event.media_types) if media else [],
+                    media_text_inlined=list(event.media_text_inlined) if media else [],
+                    media_filenames=list(event.media_filenames) if media else [],
                 )
                 self._enqueue_fifo(quick_key, turn, adapter)
         except Exception as exc:
             logger.debug("goal %s failed: %s", label, exc)
 
-    async def _handle_heartbeat_command(self, event: MessageEvent) -> str:
-        """Handle /heartbeat (mirror of the CLI handler): the session's one recurring re-entry
-        prompt. The gateway-wide poller injects due heartbeats through the adapter FIFO as
-        ordinary user turns, so alternation and caching hold."""
-        from hermes_cli.heartbeat import parse_interval, format_interval, MIN_INTERVAL_SECONDS
-        args = (event.get_command_args() or "").strip()
-        lower = args.lower()
-        mgr, _session_entry = await self._get_heartbeat_manager_for_event(event)
-        if mgr is None:
-            return "Heartbeats unavailable (no session)."
-        quick_key = self._session_key_for_source(event.source) if event.source else None
-
-        def _watch():
-            if quick_key and event.source is not None:
-                self._register_heartbeat_watch(quick_key, event.source, mgr.session_id)
-
-        if not args or lower == "status":
-            return mgr.status_line()
-        if lower == "pause":
-            state = mgr.pause()
-            return f"⏸ Heartbeat paused: {state.prompt}" if state else "No heartbeat set."
-        if lower == "resume":
-            state = mgr.resume()
-            if state is None:
-                return "No heartbeat to resume."
-            _watch()
-            return f"▶ Heartbeat resumed (every {format_interval(state.interval_seconds)}): {state.prompt}"
-        if lower in {"clear", "stop", "off"}:
-            had = mgr.clear()
-            if quick_key:
-                self._unregister_heartbeat_watch(quick_key)
-            return "✓ Heartbeat cleared." if had else "No heartbeat set."
-
-        # Set: `/heartbeat every 10m <prompt>` (also accepts `10m <prompt>`).
-        tokens = args.split(None, 2)
-        interval, prompt = None, ""
-        if tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        else:
-            interval = parse_interval(tokens[0])
-            prompt = args[len(tokens[0]):].strip() if interval and interval > 0 else ""
-        if interval is None:
-            return (
-                "Usage: /heartbeat every <interval> <prompt>  (e.g. /heartbeat every 10m Check CI)\n"
-                "Also: /heartbeat status | pause | resume | clear"
-            )
-        if interval < 0:
-            return f"Interval too small — minimum is {MIN_INTERVAL_SECONDS}s."
-        if not prompt.strip():
-            return "Usage: /heartbeat every <interval> <prompt> — the prompt is required."
-        state, err = _mgr_call("Invalid heartbeat", mgr.set, prompt, interval, errors=(ValueError,))
-        if err:
-            return err
-        _watch()
-        return (
-            f"♥ Heartbeat set (every {format_interval(state.interval_seconds)}): {state.prompt}\n"
-            "Fires as a normal turn whenever this session is idle and the interval has "
-            "elapsed. Lives while the gateway runs — use `hermes cron` for durable schedules."
-        )
-
     def _idle_cached_agent_or_error(self, event: MessageEvent, verb: str):
         """``(session_key, cached_agent, None)`` for /refine and /review, or ``(_, _, error_text)``:
-        both need a cached agent from a completed turn and refuse while a run is in flight."""
+        both need a cached agent from a completed turn and refuse while a run is in flight.
+        ``verb`` is the command name (``refine`` / ``review``) and selects ``gateway.<verb>.*`` copy."""
         quick_key = self._session_key_for_source(event.source) if event.source else None
         if not quick_key:
-            return None, None, f"{verb.capitalize()} unavailable (no session)."
+            return None, None, t(f"gateway.{verb}.unavailable")
         if quick_key in self._running_agents:
-            return quick_key, None, f"Agent is running — wait for the turn to finish, then /{verb}."
+            return quick_key, None, t("gateway.shared.agent_running_retry_later", command=verb)
         agent = self._cached_agent_for(quick_key)
         if agent is None:
-            return quick_key, None, f"Nothing to {verb} yet — send a message first."
+            return quick_key, None, t(f"gateway.{verb}.nothing_yet")
         return quick_key, agent, None
 
     async def _handle_refine_command(self, event: MessageEvent) -> str:
         """Handle /refine — run the memory/skill review fork on demand, in a daemon thread against a
         snapshot of the cached AIAgent's conversation (live session and prompt cache untouched)."""
         args = (event.get_command_args() or "").strip()
-        _quick_key, agent, error = self._idle_cached_agent_or_error(event, "refine")
+        quick_key, agent, error = self._idle_cached_agent_or_error(event, "refine")
+        snapshot = list(getattr(agent, "_session_messages", None) or [])
+        session_id = None
+        if not snapshot and quick_key and quick_key not in self._running_agents:
+            # A local session's conversation is its stored transcript, not the cached agent: /moa
+            # (and its settle) drop that agent, so /refine reads the session itself (T7).
+            from gateway.session_refine import refine_local_session
+            local = await refine_local_session(self, event.source, args)
+            if local is not None:
+                return local
+            # A released cached agent (idle TTL, pressure, /moa), or one holding no messages, is not
+            # an empty conversation: refine the stored transcript.
+            from gateway.session_cold_review import stored_transcript
+            from gateway.session_transcript import TranscriptReadError
+            from gateway.slash_commands_status import history_unreadable
+            try:
+                session_id, snapshot = await stored_transcript(self, quick_key)
+            except TranscriptReadError:
+                return history_unreadable()
+            error = None if snapshot else error
         if error:
             return error
-        snapshot = list(getattr(agent, "_session_messages", None) or [])
         if not snapshot:
-            return "Nothing to refine yet — the conversation is empty."
+            return t("gateway.refine.empty")
         try:
-            agent._spawn_background_review(
-                messages_snapshot=snapshot, review_memory=True,
-                review_skills="skill_manage" in getattr(agent, "valid_tool_names", set()), focus=args or None,
-            )
+            if agent is None:
+                from gateway.session_cold_review import start_cold_refine
+                await start_cold_refine(self, event.source, quick_key, session_id, snapshot, args)
+            else:
+                agent._spawn_background_review(
+                    messages_snapshot=snapshot, review_memory=True,
+                    review_skills="skill_manage" in getattr(agent, "valid_tool_names", set()), focus=args or None,
+                    explicit=True,
+                )
         except Exception as exc:
-            return f"/refine failed to start: {exc}"
-        tail = f" (focus: {args})" if args else ""
-        return (
-            f"⚗ Reviewing this conversation in the background{tail} — "
-            f"any memory/skill updates will be reported when done."
-        )
+            return t("gateway.refine.start_failed", error=exc)
+        tail = t("gateway.refine.focus_suffix", focus=args) if args else ""
+        return t("gateway.refine.started", focus_suffix=tail)
 
     async def _handle_review_command(self, event: MessageEvent) -> str:
         """Handle /review — spawn an independent reviewer subagent. The approval session-key
@@ -198,16 +180,31 @@ class GatewayGoalCommandsMixin:
         event carries no gateway route and never re-enters this chat."""
         args = (event.get_command_args() or "").strip()
         quick_key, agent, error = self._idle_cached_agent_or_error(event, "review")
+        snapshot = list(getattr(agent, "_session_messages", None) or [])
+        cold_session_id = None
+        if agent is None and quick_key and quick_key not in self._running_agents:
+            # The cached agent was evicted (idle TTL, pressure, /moa): review the stored transcript.
+            from gateway.session_cold_review import cold_review_history
+            from gateway.session_transcript import TranscriptReadError
+            from gateway.slash_commands_status import history_unreadable
+            try:
+                cold_session_id, snapshot = await cold_review_history(self, event.source)
+            except TranscriptReadError:
+                return history_unreadable()
+            error = None
         if error:
             return error
-        snapshot = list(getattr(agent, "_session_messages", None) or [])
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.context import reset_current_session_key, set_current_session_key
 
         def _dispatch():
+            from agent.review_engine import start_review
+            from gateway.session_cold_review import cold_review_parent
             token = set_current_session_key(quick_key)
             try:
-                from agent.review_engine import start_review
-                return start_review(agent, snapshot, args)
+                if cold_session_id is None:
+                    return start_review(agent, snapshot, args)
+                with cold_review_parent(self, event.source, quick_key, cold_session_id) as parent:
+                    return start_review(parent, snapshot, args)
             finally:
                 reset_current_session_key(token)
 
@@ -218,46 +215,9 @@ class GatewayGoalCommandsMixin:
         except ValueError as exc:
             return str(exc)
         except Exception as exc:
-            return f"/review failed to start: {exc}"
+            return t("gateway.review.start_failed", error=exc)
         from agent.review_engine import format_dispatch_note
         return format_dispatch_note(result, args)
-
-    async def _handle_subgoal_command(self, event: MessageEvent) -> str:
-        """Handle /subgoal (mirror of the CLI handler): extra criteria appended to the active goal
-        mid-loop. They modify state read at the next turn boundary, so this is safe while the
-        agent is running."""
-        args = (event.get_command_args() or "").strip()
-        mgr, _session_entry = await self._get_goal_manager_for_event(event)
-        if mgr is None:
-            return t("gateway.goal.unavailable")
-        if not mgr.has_goal():
-            return "No active goal. Set one with /goal <text>."
-        if not args:
-            return f"{mgr.status_line()}\n{mgr.render_subgoals()}"
-        tokens = args.split(None, 1)
-        verb = tokens[0].lower()
-        rest = tokens[1].strip() if len(tokens) > 1 else ""
-        if verb == "remove":
-            if not rest:
-                return "Usage: /subgoal remove <n>"
-            try:
-                idx = int(rest.split()[0])
-            except ValueError:
-                return "/subgoal remove: <n> must be an integer (1-based index)."
-            removed, err = _mgr_call(
-                "/subgoal remove", mgr.remove_subgoal, idx, errors=(IndexError, RuntimeError)
-            )
-            return err or f"✓ Removed subgoal {idx}: {removed}"
-        if verb == "clear":
-            prev, err = _mgr_call("/subgoal clear", mgr.clear_subgoals, errors=(RuntimeError,))
-            if err:
-                return err
-            return f"✓ Cleared {_plural(prev, 'subgoal')}." if prev else "No subgoals to clear."
-        text, err = _mgr_call("/subgoal", mgr.add_subgoal, args)
-        if err:
-            return err
-        idx = len(mgr.state.subgoals) if mgr.state else 0
-        return f"✓ Added subgoal {idx}: {text}"
 
     async def _handle_loop_command(self, event: MessageEvent) -> str:
         """Handle /loop — recurring in-session wakeups, via ``dispatch_loop_command`` (CLI mirror)."""
@@ -265,7 +225,7 @@ class GatewayGoalCommandsMixin:
             from hermes_cli.loops import LoopManager, dispatch_loop_command, goal_blocks_loop_tick
         except Exception as exc:
             logger.debug("loops module unavailable: %s", exc)
-            return "Loops unavailable."
+            return t("gateway.loop.unavailable")
 
         # Warm the SessionDB cache off-loop: a cold cache drops the first /loop write while the
         # reply claims the loop was set (same class as the /goal false-ack fix).
@@ -276,7 +236,7 @@ class GatewayGoalCommandsMixin:
             session_entry = None
         sid = getattr(session_entry, "session_id", None) or ""
         if not sid:
-            return "Loops unavailable (no active session)."
+            return t("gateway.loop.no_session")
         mgr = LoopManager(session_id=sid)
 
         # New loops capture the event's routing so the idle loop-wakeup watcher can inject ticks
@@ -293,11 +253,15 @@ class GatewayGoalCommandsMixin:
                 route = {k: v for k, v in route.items() if v}
         except Exception:
             route = {}
-        result = dispatch_loop_command(mgr, (event.get_command_args() or "").strip(), route=route)
+        from hermes_cli.heartbeat import HeartbeatManager
+        result = dispatch_loop_command(mgr, (event.get_command_args() or "").strip(), route=route,
+                                       heartbeat=HeartbeatManager(session_id=sid))
+        quick_key = self._session_key_for_source(event.source) if event.source else None
+        if quick_key and result.get("heartbeat") == "resume":
+            self._register_heartbeat_watch(quick_key, event.source, sid)
+        elif quick_key and result.get("heartbeat") in {"stop", "clear", "cancel", "off"}:
+            self._unregister_heartbeat_watch(quick_key)
         output = result.get("output") or ""
         if result.get("created") and _quiet_bool(lambda: goal_blocks_loop_tick(mgr.session_id)):
-            output += (
-                "\nNote: an active /goal is driving this session — loop "
-                "wakeups defer until the goal finishes, pauses, or parks."
-            )
+            output += t("gateway.loop.goal_defers_note")
         return output

@@ -9,14 +9,24 @@ import mimetypes
 import os
 import re
 import subprocess
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, Sequence
 
-from agent.model_metadata import estimate_tokens_rough
-from hermes_cli._subprocess_compat import IS_WINDOWS, harden_git_argv, noninteractive_git_env, windows_hide_flags
+from agent.file_safety import HOME_CREDENTIAL_DIRS, deny_key, deny_path_under
+from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from hermes_cli._subprocess_compat import (
+    FILTER_DISCOVERY_FAILED,
+    IS_WINDOWS,
+    harden_git_argv,
+    noninteractive_repo_git_env,
+    windows_hide_flags,
+)
+from hermes_cli.sqlite_safe_read import LiveConnectionError, offline_file_access
 from hermes_cli.sizefmt import format_bytes
+from hermes_platform.resolver.git import inspect_git
 
 # ── Plugin context-reference provider API ────────────────────────────────────
 
@@ -24,18 +34,22 @@ from hermes_cli.sizefmt import format_bytes
 # provider API (Issue #26193) ---------------------------------------------------------------------------
 BUILTIN_PREFIXES = frozenset({"diff", "staged", "file", "folder", "git", "url"})
 
-_context_reference_providers: dict[str, "ContextReferenceProvider"] = {}
+_context_reference_providers: dict[str, ContextReferenceProvider] = {}
+_context_reference_owners: dict[str, object] = {}  # prefix -> owner given at registration (None: none given)
+_context_reference_lock = threading.Lock()
 
 
+@dataclass(slots=True)
 class ContextCompletionItem:
-    """A single autocomplete result from a context reference provider."""
+    """A single autocomplete result from a context reference provider (a dataclass, so it crosses
+    the plugin-host wire as data)."""
 
-    __slots__ = ("text", "display", "meta")
+    text: str
+    display: str = ""
+    meta: str = ""
 
-    def __init__(self, text: str, display: str = "", meta: str = "") -> None:
-        self.text = text
-        self.display = display or text
-        self.meta = meta
+    def __post_init__(self) -> None:
+        self.display = self.display or self.text
 
 
 class ContextReferenceProvider(ABC):
@@ -53,8 +67,13 @@ class ContextReferenceProvider(ABC):
         """Expand *target* to prompt content.  Return ``None`` to skip."""
 
 
-def register_context_reference_provider(provider: ContextReferenceProvider) -> None:
-    """Register a plugin context reference provider."""
+def register_context_reference_provider(
+    provider: ContextReferenceProvider, *, owner: object = None, reclaim: bool = False,
+) -> Callable[[], bool] | None:
+    """Register a plugin context reference provider; a taken prefix is refused. ``owner`` records who holds
+    the prefix. With ``reclaim``, a prefix the same ``owner`` holds is not refused but staged: nothing changes
+    until the returned callable publishes ``provider`` (a reload that loaded), which it skips if the prefix has
+    changed hands meanwhile."""
     if not isinstance(provider, ContextReferenceProvider):
         raise TypeError("provider must be a ContextReferenceProvider instance")
     prefix = provider.prefix.lower().strip()
@@ -62,9 +81,23 @@ def register_context_reference_provider(provider: ContextReferenceProvider) -> N
         raise ValueError("prefix must be a non-empty string")
     if prefix in BUILTIN_PREFIXES:
         raise ValueError(f"prefix '{prefix}' is reserved for built-in references")
-    if prefix in _context_reference_providers:
-        raise ValueError(f"prefix '{prefix}' is already registered")
-    _context_reference_providers[prefix] = provider
+    with _context_reference_lock:
+        held = _context_reference_providers.get(prefix)
+        if held is None:
+            _context_reference_providers[prefix] = provider
+            _context_reference_owners[prefix] = owner
+            return None
+        if not reclaim or owner is None or _context_reference_owners.get(prefix) != owner:
+            raise ValueError(f"prefix '{prefix}' is already registered")
+
+    def publish() -> bool:
+        with _context_reference_lock:
+            if _context_reference_providers.get(prefix) is not held or _context_reference_owners.get(prefix) != owner:
+                return False
+            _context_reference_providers[prefix] = provider
+            return True
+
+    return publish
 
 
 def get_context_reference_providers() -> dict[str, ContextReferenceProvider]:
@@ -80,6 +113,13 @@ REFERENCE_PATTERN = re.compile(
 _PLUGIN_REFERENCE_PATTERN = re.compile(
     rf"(?<![\w/])@(?P<kind>[a-zA-Z][a-zA-Z0-9_-]*):(?P<value>{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?|\S+)"
 )
+# Where any of the above could start, whichever plugins are loaded: the ``@`` of ``@diff``/``@staged`` or of an
+# ``@kind:`` with a value to come (non-space, or the end of a fragment: ``@file:`` ending a name). It matches
+# only up to the ``:``, so a reference inside another's value (``@file:@diff``) is found as well and every
+# character is scanned once; ``inert_references`` finds where each reference ends.
+_REFERENCE_START = re.compile(r"(?<![\w/])@(?:(?:diff|staged)(?![\w-])|[A-Za-z][\w-]*:(?=\S|$)|(?:diff|staged)\b)")
+_REFERENCE_QUOTED_VALUE = re.compile(rf"{_QUOTED_REFERENCE_VALUE}(?::\d+(?:-\d+)?)?")
+_WHITESPACE = re.compile(r"\s")
 # ``@file:`` value: quoted path or bare path, each with an optional ``:start[-end]`` range.
 _FILE_VALUE_PATTERN = re.compile(
     r'^(?:(?P<quote>`|"|\')(?P<qpath>.+?)(?P=quote)|(?P<path>.+?))(?::(?P<start>\d+)(?:-(?P<end>\d+))?)?$'
@@ -88,13 +128,21 @@ _FILE_VALUE_PATTERN = re.compile(
 TRAILING_PUNCTUATION = ",.;!?"
 _OPENERS = {")": "(", "]": "[", "}": "{"}
 _NEEDS_QUOTING = re.compile(r"""[\s()\[\]{}<>"'`]""")
-_SENSITIVE_HOME_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config/gh")
 _SENSITIVE_HERMES_DIRS = (Path("skills") / ".hub",)
 _SENSITIVE_HOME_FILES = tuple(Path(p) for p in (
     ".ssh/authorized_keys", ".ssh/id_rsa", ".ssh/id_ed25519", ".ssh/config", ".bashrc", ".zshrc",
     ".profile", ".bash_profile", ".zprofile", ".netrc", ".pgpass", ".npmrc", ".pypirc",
 ))
 _TEXT_EXTENSIONS = (".py", ".md", ".txt", ".json", ".yaml", ".yml", ".toml", ".js", ".ts")
+# Bound the work one message can force: each expanded ref reads at most a bounded prefix /
+# window, and at most this many refs are expanded per message.
+_MAX_EXPANDED_REFERENCES = 16
+# Folder-listing line counts stop paying I/O past this size; bigger files report bytes only.
+_LINE_COUNT_MAX_BYTES = 4 * 1024 * 1024
+# Per-command stdout/stderr ceiling for the ``git``/``rg`` helpers; past it the child is
+# killed and the nonzero returncode routes the caller to its fallback path.
+_MAX_QUIET_OUTPUT_BYTES = 4 * 1024 * 1024
+_OUTPUT_CAP_EXCEEDED_RETURNCODE = 137  # 128 + SIGKILL, the code a shell reports for a killed child
 _FENCE_LANGUAGES = {
     ".py": "python", ".js": "javascript", ".ts": "typescript", ".tsx": "tsx", ".jsx": "jsx",
     ".json": "json", ".md": "markdown", ".sh": "bash", ".yml": "yaml", ".yaml": "yaml", ".toml": "toml",
@@ -138,7 +186,63 @@ def format_reference_value(value: str) -> str:
     return value
 
 
-def parse_context_references(message: str) -> list[ContextReference]:
+def inert_references(text: str, within: Sequence[tuple[int, int]] | None = None) -> str:
+    """``text`` with the ``@`` of every context reference made fullwidth (U+FF20): the agent still reads
+    the words, nothing expands. For text an adapter adds to the sender's message that the sender did
+    not write (a link preview, a contact card, a member's display name). ``within`` limits it to the
+    references touching those ``(start, end)`` spans: text spliced into the sender's own words, where
+    a reference can start before the splice or end after it.
+
+    Linear in ``len(text)`` plus the spans: adapters run it on the event loop over text that can hold
+    an inlined 100 KB file, where a run like ``@a:@a:…`` nests a reference start every few characters."""
+    starts = _REFERENCE_START.finditer(text)
+    if within is None:
+        hits = [match.start() for match in starts]
+    else:
+        hits = list(_starts_touching(text, starts, within))
+    if not hits:
+        return text
+    chars = list(text)
+    for start in hits:
+        chars[start] = "\uff20"
+    return "".join(chars)
+
+
+def _starts_touching(text: str, starts, within: Sequence[tuple[int, int]]):
+    """The positions of the references in ``starts`` (in text order) that overlap a ``within`` span.
+    Spans are merged and walked once; a bare value's end (its run of non-space) is found once per run."""
+    spans: list[list[int]] = []
+    for span_start, span_end in sorted(span for span in within if span[0] < span[1]):
+        if spans and span_start < spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], span_end)
+        else:
+            spans.append([span_start, span_end])
+    index, run_end = 0, -1
+    for match in starts:
+        start = match.start()
+        while index < len(spans) and spans[index][1] <= start:
+            index += 1
+        if index == len(spans):
+            return
+        if spans[index][0] <= start:  # starts inside a span
+            yield start
+            continue
+        value = match.end()
+        if text[value - 1] != ":" or value == len(text) or text[value].isspace():
+            end = value  # @diff/@staged, or a value still to come
+        elif quoted := _REFERENCE_QUOTED_VALUE.match(text, value):
+            end = quoted.end()
+        else:
+            if value >= run_end:
+                gap = _WHITESPACE.search(text, value)
+                run_end = gap.start() if gap else len(text)
+            end = run_end
+        if spans[index][0] < end:
+            yield start
+
+
+def parse_context_references(message: str, *, plugins: bool = True) -> list[ContextReference]:
+    """``plugins=False`` reads built-in kinds only (a safe-mode / config-bypass session loads no plugins)."""
     refs: list[ContextReference] = []
     if not message:
         return refs
@@ -154,7 +258,7 @@ def parse_context_references(message: str) -> list[ContextReference]:
         refs.append(ContextReference(match.group(0), kind, target, match.start(), match.end(), line_start, line_end))
 
     # Second pass: plugin-registered prefixes the built-in pattern missed.
-    for match in _PLUGIN_REFERENCE_PATTERN.finditer(message) if _context_reference_providers else ():
+    for match in _PLUGIN_REFERENCE_PATTERN.finditer(message) if plugins and _context_reference_providers else ():
         kind = match.group("kind")
         if kind in BUILTIN_PREFIXES or kind not in _context_reference_providers:
             continue
@@ -187,11 +291,16 @@ def preprocess_context_references(
 
 async def preprocess_context_references_async(
     message: str, *, cwd: str | Path, context_length: int, url_fetcher: UrlFetcher = None,
-    allowed_root: str | Path | None = None,
+    allowed_root: str | Path | None = None, plugins: bool = True, own_home: str | Path | None = None,
 ) -> ContextReferenceResult:
-    refs = parse_context_references(message)
+    """``own_home``: the turn is confined to this profile home; another profile's files are refused."""
+    refs = parse_context_references(message, plugins=plugins)
     if not refs:
         return ContextReferenceResult(message=message, original_message=message)
+    from tools.context import host_feature_refusal
+    if refusal := host_feature_refusal("context_references", "@-references"):
+        return ContextReferenceResult(message=message, original_message=message, references=refs,
+                                      warnings=[refusal], blocked=True)
     cwd_path = Path(cwd).expanduser().resolve()
     # Default root = cwd so @ references cannot escape the workspace unless a caller widens it.
     allowed_root_path = Path(allowed_root).expanduser().resolve() if allowed_root is not None else cwd_path
@@ -202,11 +311,15 @@ async def preprocess_context_references_async(
     soft_limit = max(1, int(context_length * 0.25))
     tasks = (
         _expand_reference(ref, cwd_path, url_fetcher=url_fetcher, allowed_root=allowed_root_path,
-                          max_inline_tokens=hard_limit)
-        for ref in refs
+                          max_inline_tokens=hard_limit, own_home=own_home)
+        for ref in refs[:_MAX_EXPANDED_REFERENCES]
     )
     expanded = await asyncio.gather(*tasks)
     warnings = [warning for warning, _ in expanded if warning]
+    warnings.extend(
+        f"{ref.raw}: not expanded (maximum {_MAX_EXPANDED_REFERENCES} @-references per message)"
+        for ref in refs[_MAX_EXPANDED_REFERENCES:]
+    )
     blocks = [block for _, block in expanded if block]
     injected_tokens = sum(estimate_tokens_rough(block) for block in blocks)
     result = ContextReferenceResult(
@@ -243,14 +356,15 @@ _GIT_REFERENCE_ARGS: dict[str, Callable[[ContextReference], list[str]]] = {
 
 async def _expand_reference(
     ref: ContextReference, cwd: Path, *, url_fetcher: UrlFetcher = None, allowed_root: Path | None = None,
-    max_inline_tokens: int | None = None,
+    max_inline_tokens: int | None = None, own_home: str | Path | None = None,
 ) -> Expansion:
     try:
         if ref.kind in ("file", "folder"):
-            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens)
+            return _expand_path_reference(ref, cwd, allowed_root=allowed_root, max_inline_tokens=max_inline_tokens,
+                                          own_home=own_home)
         if ref.kind in _GIT_REFERENCE_ARGS:
             git_args = _GIT_REFERENCE_ARGS[ref.kind](ref)
-            return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args))
+            return _expand_git_reference(ref, cwd, git_args, "git " + " ".join(git_args), own_home=own_home)
         if ref.kind == "url":
             content = await _fetch_url_content(ref.target, url_fetcher=url_fetcher)
             if not content:
@@ -270,25 +384,96 @@ async def _expand_reference(
 
 
 def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Path | None = None,
-                           max_inline_tokens: int | None = None) -> Expansion:
+                           max_inline_tokens: int | None = None, own_home: str | Path | None = None) -> Expansion:
     """``@file:`` / ``@folder:``: resolve, allow-check, then inline text / binary stub / listing."""
     is_folder = ref.kind == "folder"
     path = _resolve_path(cwd, ref.target, allowed_root=allowed_root)
     _ensure_reference_path_allowed(path)
+    if own_home is not None:
+        _ensure_own_profile_path(path, Path(own_home))
     if not path.exists():
         return f"{ref.raw}: {ref.kind} not found", None
     if not (path.is_dir() if is_folder else path.is_file()):
         return f"{ref.raw}: path is not a {ref.kind}", None
     if is_folder:
-        listing = _build_folder_listing(path, cwd)
+        listing = _build_folder_listing(path, cwd, display_base=allowed_root)
         return None, f"📁 {ref.raw} ({estimate_tokens_rough(listing)} tokens)\n{listing}"
+    try:
+        # Keep admission through every sniff, stat and text read (a connection can start
+        # between a check and a later open otherwise), but release it before token
+        # counting/formatting: the registry lock blocks every tracked connect/close.
+        with offline_file_access(path, what="preview context reference"):
+            early, text = _read_file_reference(ref, path, max_inline_tokens)
+    except LiveConnectionError:
+        return None, _on_disk_reference_block(
+            ref, path, descriptor="live SQLite database file",
+            reason="not previewed: raw access would cancel SQLite's POSIX locks.",
+            guidance="Do not open this file directly while its database connection is live.",
+        )
+    return early or _format_file_reference(ref, path, text, max_inline_tokens)
+
+
+def _read_file_reference(
+    ref: ContextReference, path: Path, max_inline_tokens: int | None,
+) -> tuple[Expansion | None, str]:
+    """Raw file I/O for an @file ref: ``(early, text)`` where ``early`` is a refusal block
+    (then ``text`` is empty) or ``None`` with the text to inline."""
     if _is_binary_file(path):
         # A bare "not supported" warning was a dead end (the model gave up); the file IS
         # on disk where the agent's tools run, so hand it an actionable block instead.
-        return None, _binary_reference_block(ref, path)
-    text = path.read_text(encoding="utf-8")
+        return (None, _binary_reference_block(ref, path)), ""
     if ref.line_start is not None:
-        text = "\n".join(text.splitlines()[max(ref.line_start - 1, 0):ref.line_end or ref.line_start])
+        # A ranged ref wants a slice, not the file: stream to the window so a GB-scale
+        # file serves :1-5 without being materialized. Lines are read in bounded pieces
+        # (budget + 1) so even a single-line giant (minified JSON, one-line logs) cannot
+        # force an unbounded string into memory; skipped lines are discarded, not kept.
+        char_budget = None if max_inline_tokens is None else max_inline_tokens * CHARS_PER_TOKEN
+        line_cap = None if char_budget is None else char_budget + 1
+
+        def _next_line(fh, collect: bool, remaining: int | None = None) -> str | None:
+            """One line ("" when skipping), None at EOF. While collecting, stop as soon as the
+            pieces exceed ``remaining``: the caller returns the oversized block and never needs
+            the rest of a giant line, so it is never materialized."""
+            pieces, seen, collected = [], False, 0
+            while True:
+                piece = fh.readline() if line_cap is None else fh.readline(line_cap)
+                if not piece:
+                    break
+                seen = True
+                if collect:
+                    pieces.append(piece)
+                    collected += len(piece)
+                    if remaining is not None and collected > remaining:
+                        break
+                if piece.endswith("\n"):
+                    break
+            return ("".join(pieces) if collect else "") if seen else None
+
+        parts, total_chars = [], 0
+        with path.open(encoding="utf-8") as fh:
+            for _ in range(max(ref.line_start - 1, 0)):
+                if _next_line(fh, collect=False) is None:
+                    break
+            for _ in range((ref.line_end or ref.line_start) - ref.line_start + 1):
+                line = _next_line(fh, collect=True, remaining=None if char_budget is None else char_budget - total_chars)
+                if line is None:
+                    break
+                total_chars += len(line)
+                if char_budget is not None and total_chars > char_budget:
+                    return (None, _oversized_text_reference_block(ref, path, total_chars // CHARS_PER_TOKEN)), ""
+                parts.append(line)
+        text = "".join(parts)
+    else:
+        # estimate_tokens_rough >= bytes/CHARS_PER_TOKEN for every encoding mix, so a
+        # file past that byte ceiling is certainly oversized; refuse without reading it.
+        size = path.stat().st_size
+        if max_inline_tokens is not None and size > max_inline_tokens * CHARS_PER_TOKEN:
+            return (None, _oversized_text_reference_block(ref, path, size // CHARS_PER_TOKEN)), ""
+        text = path.read_text(encoding="utf-8-sig")
+    return None, text
+
+
+def _format_file_reference(ref: ContextReference, path: Path, text: str, max_inline_tokens: int | None) -> Expansion:
     lang = _FENCE_LANGUAGES.get(path.suffix.lower(), "")
     text_tokens = estimate_tokens_rough(text)
     # Check BEFORE building the fenced block: an oversized file is not going to be
@@ -303,16 +488,72 @@ def _expand_path_reference(ref: ContextReference, cwd: Path, *, allowed_root: Pa
 
 
 def _run_quiet(cmd: list[str], cwd: Path, timeout: int, env: dict | None = None) -> subprocess.CompletedProcess:
-    """subprocess.run with captured text output, no stdin, and no console flash on Windows."""
+    """Captured text output with bounded pipes, no stdin, and no console flash on Windows.
+
+    ``capture_output=True`` buffers the child's entire stdout — an unbounded ``git diff``
+    or ``rg --files`` would materialize a hostile-size stream in memory. Each pipe is
+    drained up to ``_MAX_QUIET_OUTPUT_BYTES``; past it the child is killed and the result
+    carries a nonzero returncode that routes callers to their existing fallback paths. Set
+    explicitly: a child that flushed everything and exited 0 before the drain thread crossed
+    the cap is not killable and would otherwise report success with truncated output.
+    """
     popen_kwargs: dict = {"creationflags": windows_hide_flags()} if IS_WINDOWS else {}
-    return subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, encoding='utf-8', errors='replace',
-                          timeout=timeout, stdin=subprocess.DEVNULL, **popen_kwargs, **({} if env is None else {"env": env}))
+    proc = subprocess.Popen(
+        cmd, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        **popen_kwargs, **({} if env is None else {"env": env}))
 
+    truncated = threading.Event()
 
-def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str) -> Expansion:
+    def _drain(stream, sink: list[bytes]) -> None:
+        total = 0
+        while True:
+            chunk = stream.read1(1 << 16)
+            if not chunk:
+                return
+            total += len(chunk)
+            if total <= _MAX_QUIET_OUTPUT_BYTES:
+                sink.append(chunk)
+            else:
+                truncated.set()
+                proc.kill()
+                return
+
+    sinks: list[list[bytes]] = [[], []]
+    threads = [
+        threading.Thread(target=_drain, args=(stream, sink), daemon=True)
+        for stream, sink in zip((proc.stdout, proc.stderr), sinks)
+    ]
+    for thread in threads:
+        thread.start()
     try:
+        proc.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    for thread in threads:
+        thread.join()
+    stdout, stderr = (b"".join(sink).decode("utf-8", "replace") for sink in sinks)
+    returncode = proc.returncode
+    if truncated.is_set() and returncode == 0:
+        returncode = _OUTPUT_CAP_EXCEEDED_RETURNCODE
+    return subprocess.CompletedProcess(cmd, returncode, stdout, stderr)
+
+
+def _expand_git_reference(ref: ContextReference, cwd: Path, args: list[str], label: str, *,
+                          own_home: str | Path | None = None) -> Expansion:
+    if not inspect_git(cwd=cwd).usable:
+        return f"{ref.raw}: git is not available", None
+    # The repository's named clean/smudge/process filters run during `diff` on a stat-dirty file:
+    # their commands are emptied, and git is not spawned when they cannot be discovered.
+    env = noninteractive_repo_git_env(cwd)
+    if env is None:
+        return f"{ref.raw}: {FILTER_DISCOVERY_FAILED}", None
+    try:
+        if own_home is not None:
+            _ensure_git_repo_outside_other_profiles(cwd, env, Path(own_home))
         # Repo-supplied config/attributes must never execute code (GHSA-7x36-8jrh-v4pw).
-        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=noninteractive_git_env())
+        result = _run_quiet(["git", *harden_git_argv(args)], cwd, 30, env=env)
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
     if result.returncode != 0:
@@ -330,8 +571,19 @@ async def _fetch_url_content(url: str, *, url_fetcher: UrlFetcher = None) -> str
 
 async def _default_url_fetcher(url: str) -> str:
     from tools.web_tools import web_extract_tool
-    docs = json.loads(await web_extract_tool([url], format="markdown")).get("results", [])
-    return str(docs[0].get("content") or docs[0].get("raw_content") or "").strip() if docs else ""
+    payload = json.loads(await web_extract_tool([url], format="markdown"))
+    docs = payload.get("results", [])
+    if not docs:
+        if payload.get("error"):  # refused before any fetch (secret in the URL, no backend)
+            raise ValueError(payload["error"])
+        return ""
+    page = docs[0]
+    if page.get("blocked_by_policy"):
+        raise ValueError(page.get("error") or "Blocked by website policy")
+    content = str(page.get("content") or page.get("raw_content") or "").strip()
+    if not content and page.get("error"):  # SSRF refusal or a failed fetch
+        raise ValueError(page["error"])
+    return content
 
 
 def _is_under(path: Path, root: Path) -> bool:
@@ -342,12 +594,50 @@ def _is_under(path: Path, root: Path) -> bool:
     return True
 
 
+# Desktop persists a large plain-text paste as a `.txt` under this Hermes-managed
+# directory (apps/desktop/electron/composer-paste.ts) and attaches it as `@file:`.
+# The chat's cwd is rarely an ancestor of it, so it is the one anchored root the
+# workspace guard admits besides `allowed_root` itself.
+COMPOSER_PASTES_DIRNAME = "composer-pastes"
+
+
+def _composer_paste_roots() -> list[Path]:
+    from agent.file_safety import _hermes_dirs
+    return [hermes_dir / COMPOSER_PASTES_DIRNAME for hermes_dir in _hermes_dirs()]
+
+
+def _agent_staged_path(path: Path) -> bool:
+    """True when *path* sits in a Hermes dir the gateway stages for the agent.
+
+    Those are the ``_CACHE_DIRS`` roots — ``attachments/`` (file drops),
+    ``images/`` (image uploads), ``cache/*`` (platform downloads) and now
+    ``composer-pastes/`` (large text pastes) — the gateway's OWN payload, never
+    a workspace escape, and they live outside the workspace by construction: on
+    a remote execution backend (ssh and friends) the workspace root is a path
+    on THAT host (#110174), so the workspace check below rejected every staged
+    attachment there. The bytes are staged to (or already live on) the gateway
+    either way, so the ref still expands — text inlines; binaries point at the
+    backend-visible path via ``to_agent_visible_cache_path``.
+    """
+    try:
+        from terminal_backends.credential_files import get_cache_directory_mounts
+        return any(_is_under(path, Path(entry["host_path"]).expanduser().resolve())
+                   for entry in get_cache_directory_mounts())
+    except Exception:
+        return False
+
+
 def _resolve_path(cwd: Path, target: str, *, allowed_root: Path | None = None) -> Path:
     from agent.file_safety import is_nt_namespace_path
     if is_nt_namespace_path(target):  # raw-string check: resolving such a path is the NTLM-leak trigger
         raise ValueError("path uses a Windows NT/device namespace prefix and cannot be attached")
     resolved = (cwd / Path(os.path.expanduser(target))).resolve()  # `/` keeps an absolute target as-is
-    if allowed_root is not None and not _is_under(resolved, allowed_root):
+    if (
+        allowed_root is not None
+        and not _is_under(resolved, allowed_root)
+        and not any(_is_under(resolved, root) for root in _composer_paste_roots())
+        and not _agent_staged_path(resolved)
+    ):
         raise ValueError("path is outside the allowed workspace")
     return resolved
 
@@ -357,10 +647,11 @@ def _ensure_reference_path_allowed(path: Path) -> None:
     from hermes_constants import get_hermes_home
     home, hermes_home = Path(os.path.expanduser("~")).resolve(), get_hermes_home().resolve()
     blocked_exact = {home / rel for rel in _SENSITIVE_HOME_FILES} | {hermes_home / ".env"}
-    blocked_dirs = [home / rel for rel in _SENSITIVE_HOME_DIRS] + [hermes_home / rel for rel in _SENSITIVE_HERMES_DIRS]
-    if path in blocked_exact:
+    blocked_dirs = [home / rel for rel in HOME_CREDENTIAL_DIRS] + [hermes_home / rel for rel in _SENSITIVE_HERMES_DIRS]
+    # deny_key: macOS/Windows open ~/.ssh for ~/.SSH while resolve() keeps the typed case (#51474).
+    if deny_key(path) in {deny_key(p) for p in blocked_exact}:
         raise ValueError("path is a sensitive credential file and cannot be attached")
-    if any(_is_under(path, blocked_dir) for blocked_dir in blocked_dirs):
+    if any(deny_path_under(path, blocked_dir) for blocked_dir in blocked_dirs):
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
     # Anchor to the canonical read deny-list (agent/file_safety.get_read_block_error): the
     # narrow list above never caught auth.json, .anthropic_oauth.json, mcp-tokens/, webhook
@@ -376,6 +667,51 @@ def _ensure_reference_path_allowed(path: Path) -> None:
         raise ValueError("path could not be verified against the credential deny-list and cannot be attached")
     if blocked:
         raise ValueError("path is a sensitive credential or internal Hermes path and cannot be attached")
+
+
+def _other_profile_homes(own_home: Path) -> tuple[Path, Path, list[Path]]:
+    """``(root, own, siblings)`` resolved: a profile dir may link outside the root."""
+    from hermes_constants import get_default_hermes_root
+    root, own = get_default_hermes_root().resolve(), own_home.resolve()
+    profiles = root / "profiles"
+    linked = [p.resolve() for p in profiles.iterdir() if p.is_dir()] if profiles.is_dir() else []
+    return root, own, [root, *(p for p in linked if p != own)]
+
+
+def _ensure_own_profile_path(path: Path, own_home: Path) -> None:
+    """Refuse a path in another profile's home (the root or a sibling, linked or not) that is not
+    under *own_home*: a confined turn must not attach a sibling's memories, persona, config or
+    session DB (#157590)."""
+    _root, own, others = _other_profile_homes(own_home)
+    if any(deny_path_under(path, home) for home in others) and not deny_path_under(path, own):
+        raise ValueError("path belongs to another Hermes profile and cannot be attached")
+
+
+def _ensure_git_repo_outside_other_profiles(cwd: Path, env: dict, own_home: Path) -> None:
+    """Refuse git output from a repository that holds another profile's home (a dotfiles repo
+    tracking ``~/.hermes``, a linked worktree of one, a sibling's own repo): its diffs and commits
+    would carry that profile's files. A bare repository or git dir has no work tree to judge."""
+    def rev_parse(flag: str) -> Path | None:
+        result = _run_quiet(["git", *harden_git_argv(["rev-parse", flag])], cwd, 30, env=env)
+        return (cwd / result.stdout.strip()).resolve() if result.returncode == 0 else None
+    common = rev_parse("--git-common-dir")
+    if common is None:
+        return  # not a repository: the git command itself reports it
+    top = rev_parse("--show-toplevel")
+    if top is None:
+        raise ValueError("this git repository has no work tree and cannot be attached here")
+    trees = {top, common}  # the git dir itself: a ``.git`` file may point into another profile
+    if rev_parse("--git-dir") != common:
+        # A linked worktree reads the main repository's history. Only ``<checkout>/.git`` names
+        # that checkout; a bare or separate git dir does not record it.
+        if common.name != ".git":
+            raise ValueError("this worktree's main repository cannot be checked and cannot be attached here")
+        trees.add(common.parent)
+    _root, own, others = _other_profile_homes(own_home)
+    for tree in trees:
+        if any(deny_path_under(home, tree) or (deny_path_under(tree, home) and not deny_path_under(tree, own))
+               for home in others):
+            raise ValueError("this git repository holds other Hermes profiles and cannot be attached")
 
 
 def _strip_trailing_punctuation(value: str) -> str:
@@ -400,17 +736,30 @@ def _parse_file_reference_value(value: str) -> tuple[str, int | None, int | None
 
 def _is_binary_file(path: Path) -> bool:
     mime = mimetypes.guess_type(path.name)[0]
-    return bool(mime and not mime.startswith("text/") and not path.name.endswith(_TEXT_EXTENSIONS)) or (
-        b"\x00" in path.read_bytes()[:4096]
-    )
+    if mime and not mime.startswith("text/") and not path.name.endswith(_TEXT_EXTENSIONS):
+        return True
+    with path.open("rb") as fh:  # sniff only; read_bytes() materialized the whole file
+        return b"\x00" in fh.read(4096)
 
 
-def _build_folder_listing(path: Path, cwd: Path, limit: int = 200) -> str:
-    lines = [f"{path.relative_to(cwd)}/"]
+def _build_folder_listing(path: Path, cwd: Path, limit: int = 200, display_base: Path | None = None) -> str:
+    # The target may sit outside cwd when the caller widened allowed_root: show it relative to
+    # cwd when possible, else relative to the allowed root, else the absolute path.
+    shown: str | None = None
+    for base in (cwd, display_base):
+        if base is None:
+            continue
+        try:
+            shown = f"{path.relative_to(base)}/"
+            break
+        except ValueError:
+            continue
+    if shown is None:
+        shown = f"{path}/"
+    lines = [shown]
     entries = _iter_visible_entries(path, cwd, limit=limit)
-    base_depth = len(path.relative_to(cwd).parts)
     for entry in entries:
-        indent = "  " * max(len(entry.relative_to(cwd).parts) - base_depth - 1, 0)
+        indent = "  " * max(len(entry.relative_to(path).parts) - 1, 0)
         lines.append(f"{indent}- {entry.name}/" if entry.is_dir() else f"{indent}- {entry.name} ({_file_metadata(entry)})")
     if len(entries) >= limit:
         lines.append("- ...")
@@ -420,16 +769,18 @@ def _build_folder_listing(path: Path, cwd: Path, limit: int = 200) -> str:
 def _iter_visible_entries(path: Path, cwd: Path, limit: int) -> list[Path]:
     """Files under ``path`` via ``rg --files`` (honours ignore files), else an os.walk fallback."""
     try:
-        rg = _run_quiet(["rg", "--files", str(path.relative_to(cwd))], cwd, 10)
+        # Absolute path arg: rg echoes it as the output prefix, so results stay correct even
+        # when the folder is outside cwd (a widened allowed_root target).
+        rg = _run_quiet(["rg", "--files", str(path)], cwd, 10)
     except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
         rg = None
     if rg is not None and rg.returncode == 0:
         output: list[Path] = []
         seen_dirs: set[Path] = set()
         for line in [ln.strip() for ln in rg.stdout.splitlines() if ln.strip()][:limit]:
-            full = cwd / Path(line)
+            full = cwd / Path(line)  # absolute lines pass through unchanged; defensive for relative
             for parent in full.parents:
-                if parent == cwd or parent in seen_dirs or path not in {parent, *parent.parents}:
+                if parent in seen_dirs or path not in {parent, *parent.parents}:
                     continue
                 seen_dirs.add(parent)
                 output.append(parent)
@@ -454,7 +805,7 @@ def _agent_visible_path(path: Path) -> str:
     try:
         from tools.terminal_tool import _ensure_terminal_env_bridged
         _ensure_terminal_env_bridged()
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         return to_agent_visible_cache_path(str(path))
     except Exception:
         return str(path)
@@ -495,9 +846,22 @@ def _oversized_text_reference_block(ref: ContextReference, path: Path, text_toke
 
 
 def _file_metadata(path: Path) -> str:
-    if not _is_binary_file(path):
-        try:
-            return f"{path.read_text(encoding='utf-8').count(chr(10)) + 1} lines"
-        except Exception:
-            pass
-    return f"{path.stat().st_size} bytes"
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return "unknown size"
+    try:
+        # A directory preview inspects each entry separately; the registry lock
+        # must cover both its binary sniff and optional line-count read.
+        with offline_file_access(path, what="inspect folder entry"):
+            # A listing line is a summary, not content: past the cap, byte size conveys
+            # the same "how big is this" without a full scan per entry.
+            if _is_binary_file(path) or size > _LINE_COUNT_MAX_BYTES:
+                return f"{size} bytes"
+            with path.open("rb") as fh:
+                # UTF-8 never embeds 0x0A inside a multibyte sequence, so counting bytes
+                # matches a decoded newline while streaming instead of read_text.
+                lines = sum(chunk.count(b"\n") for chunk in iter(lambda: fh.read(1 << 20), b""))
+            return f"{lines + 1} lines"
+    except (LiveConnectionError, OSError):
+        return f"{size} bytes"

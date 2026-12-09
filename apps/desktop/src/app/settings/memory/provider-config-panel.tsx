@@ -5,10 +5,12 @@ import { Button } from '@/components/ui/button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { getMemoryProviderConfig, saveMemoryProviderConfig } from '@/hermes'
 import { SlidersHorizontal } from '@/lib/icons'
+import { refreshMemoryStatus } from '@/store/memory-status'
 import { notifyError } from '@/store/notifications'
 import type { MemoryProviderConfig, MemoryProviderField } from '@/types/hermes'
 
 import { ListRow, Pill } from '../primitives'
+import { useSettingsRequestScope } from '../profile-scope'
 
 import { FieldControl, FieldTitle } from './field-control'
 import { ProviderConfigModal } from './provider-config-modal'
@@ -20,7 +22,8 @@ function seedValues(config: MemoryProviderConfig): Record<string, string> {
   )
 }
 
-export function ProviderConfigPanel({ profile, provider }: { profile?: string; provider: string }) {
+export function ProviderConfigPanel({ profile: requestedProfile, provider }: { profile?: string; provider: string }) {
+  const profile = useSettingsRequestScope(requestedProfile)
   const [config, setConfig] = useState<MemoryProviderConfig | null>(null)
   const [loadError, setLoadError] = useState<null | string>(null)
   const [values, setValues] = useState<Record<string, string>>({})
@@ -47,6 +50,11 @@ export function ProviderConfigPanel({ profile, provider }: { profile?: string; p
     void refresh()
   }, [refresh])
 
+  const onModalSaved = useCallback(async () => {
+    refreshMemoryStatus()
+    await refresh()
+  }, [refresh])
+
   // Autosave, matching the settings page around the panel: one-key partial PUT
   // on commit, silent on success, no full refresh (it would reset sibling drafts).
   const commitField = useCallback(
@@ -57,6 +65,7 @@ export function ProviderConfigPanel({ profile, provider }: { profile?: string; p
 
       try {
         await saveMemoryProviderConfig(provider, { [field.key]: value }, profile)
+        refreshMemoryStatus()
 
         if (field.kind === 'secret') {
           setValues(current => ({ ...current, [field.key]: '' }))
@@ -153,7 +162,7 @@ export function ProviderConfigPanel({ profile, provider }: { profile?: string; p
         <ProviderConfigModal
           config={config}
           onOpenChange={setShowModal}
-          onSaved={refresh}
+          onSaved={onModalSaved}
           open={showModal}
           profile={profile}
           provider={provider}

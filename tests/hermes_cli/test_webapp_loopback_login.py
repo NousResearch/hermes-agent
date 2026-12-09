@@ -323,7 +323,7 @@ def test_standalone_loopback_dashboard_is_launch_link_only(loopback_webapp, monk
     page = browser.get("/login")
     assert page.status_code == 200
     assert '<form class="provider-form"' not in page.text
-
+    assert "hermes dashboard" in page.text and "hermes webapp" not in page.text
     token_headers = {"X-Hermes-Session-Token": _TOKEN}
     assert browser.get("/api/auth/providers", headers=token_headers).json()["providers"] == []
 

@@ -179,12 +179,13 @@ def mount_spa(application: FastAPI):
         return getattr(application.state, "web_dist", None) or WEB_DIST
 
     def _serve_index(request: Request, prefix: str = ""):
-        """index.html with the session token + base-path injected.
+        """index.html with the base path and the other bootstrap values injected.
 
-        When the OAuth auth gate is active (``app.state.auth_required``), the legacy
-        ``_SESSION_TOKEN`` is NOT injected — the SPA reads identity from ``/api/auth/me`` over
-        cookie auth; ``__HERMES_AUTH_REQUIRED__`` tells it which scheme to use for /api/pty
-        and /api/ws (ticket vs token).
+        Only a surface whose policy allows it (``html_token``, the gateway listener while it does not
+        withhold it) gets the session token; the dashboard and the Webapp never do. When the OAuth
+        auth gate is active (``app.state.auth_required``) the SPA reads identity from
+        ``/api/auth/me`` over cookie auth; ``__HERMES_AUTH_REQUIRED__`` tells it which scheme to use
+        for /api/pty and /api/ws (ticket vs token).
         """
         try:
             html = (web_dist() / "index.html").read_text(encoding="utf-8-sig")

@@ -229,8 +229,8 @@ from hermes_cli.memory_oauth import router as _memory_oauth_router
 app.include_router(_memory_oauth_router)
 
 # Session token for sensitive endpoints. Resolution lives in the
-# web_server_session_token sibling; it dies with the process and is injected
-# into the SPA HTML so only the web UI can use it.
+# web_server_session_token sibling; it dies with the process unless provisioned. No page carries
+# it: a browser receives it through a one-use launch link (``web_routers.webapp``).
 _SESSION_TOKEN = resolve_session_token()
 _SESSION_HEADER_NAME = "X-Hermes-Session-Token"
 _SSH_OWNER_NONCE: Optional[str] = None

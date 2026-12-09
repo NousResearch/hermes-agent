@@ -57,8 +57,9 @@
    One read-only row: the search and the quick filters at the start, the Filters/Sort icon controls
    at the end, every control 32px tall. The active constraints and the contextual updates bar take
    their own lines under it. */
-.page-redesigned .portal-page-sticky-controls-secondary > .catalog-toolbar {
+.page-redesigned .portal-page-sticky-controls-secondary .catalog-toolbar {
   display: flex;
+  width: 100%;
   min-width: 0;
   flex: 1 1 100%;
   flex-direction: column;
@@ -67,7 +68,9 @@
 
 .page-redesigned .catalog-toolbar-main {
   display: flex;
+  width: 100%;
   min-width: 0;
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.5rem;
 }

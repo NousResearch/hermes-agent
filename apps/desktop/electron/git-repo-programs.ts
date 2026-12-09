@@ -36,9 +36,11 @@ const MAX_PINNED_KEYS = 256
 // checkout, both counted as they are found.
 const MAX_SUBMODULE_REPOS = 64
 const MAX_GITLINKS = 4096
-// Whole discovery, every probe included, and the config text it may read.
+// Whole discovery (every probe and filesystem lookup), the config text it may read, and the index
+// listing; output is counted in bytes as it arrives and the command killed past its share.
 const DISCOVERY_BUDGET_MS = 10_000
 const MAX_CONFIG_OUTPUT = 1024 * 1024
+const MAX_INDEX_OUTPUT = 64 * 1024 * 1024
 // Git's `--get-regexp` is locale-sensitive: under a UTF-8 locale `.` does not match a byte that is
 // not valid UTF-8, so such a name would be silently left out. The C locale matches every byte; a
 // name that then does not decode round-trip (U+FFFD) refuses the read.
@@ -52,10 +54,15 @@ const NO_LAZY_FETCH_BACKPORTS: Record<number, number> = { 39: 4, 40: 2, 41: 1, 4
 // [major, minor, patch, 1 for a release / 0 for a prerelease]: `2.45.1-rc0` sorts below `2.45.1`,
 // so a release candidate never passes the floor it precedes.
 type Version = [number, number, number, number]
-type Probe = (args: string[], timeoutMs: number) => Promise<{ code: number; stdout: string } | null>
+type Probe = (
+  args: string[],
+  timeoutMs: number,
+  maxBytes: number
+) => Promise<{ code: number; stdout: string } | null>
 
 interface Scan {
   probe: Probe
+  deadline: number
   config: { bytes: number }
   repos: number
   gitlinks: number
@@ -113,21 +120,21 @@ function gitVersion(gitBin: string, env: NodeJS.ProcessEnv): Promise<Version | n
   return pending
 }
 
-function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[]): Probe {
+function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[], deadline: number): Probe {
   const pins = config.flatMap(entry => ['-c', entry])
-  const deadline = Date.now() + DISCOVERY_BUDGET_MS
 
-  return async (args, timeoutMs) => {
+  return async (args, timeoutMs, maxBytes) => {
     const remaining = Math.min(timeoutMs, deadline - Date.now())
 
-    if (remaining <= 0) {
+    if (remaining <= 0 || maxBytes <= 0) {
       return null
     }
 
     try {
       const result = await execGit(gitBin, [...pins, ...args], {
         env: { ...env, ...BYTE_LOCALE },
-        timeoutMs: remaining
+        timeoutMs: remaining,
+        maxOutputBytes: maxBytes
       })
 
       return result.code === null ? null : { code: result.code, stdout: result.stdout }
@@ -137,14 +144,27 @@ function prober(gitBin: string, env: NodeJS.ProcessEnv, config: string[]): Probe
   }
 }
 
-// Output of a `git config --get-regexp` probe within the scan's byte budget; null refuses the read.
+// *work* (filesystem discovery) settled within the scan's deadline; rejects once it has passed.
+function beforeDeadline<T>(scan: Scan, work: Promise<T>): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+
+  const expired = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => reject(new Error('discovery deadline')), Math.max(0, scan.deadline - Date.now()))
+  })
+
+  return Promise.race([work, expired]).finally(() => clearTimeout(timer))
+}
+
+// A `git config --get-regexp` probe within the scan's remaining byte budget; null refuses the read.
 // rc 1 is "no such key": a verdict, not a failure.
-function configOutput(scan: Scan, listed: { code: number; stdout: string } | null): string | null {
+async function configOutput(scan: Scan, args: string[]): Promise<string | null> {
+  const listed = await scan.probe(args, 2000, MAX_CONFIG_OUTPUT - scan.config.bytes)
+
   if (!listed || (listed.code !== 0 && listed.code !== 1) || listed.stdout.includes(LOSSY)) {
     return null
   }
 
-  scan.config.bytes += listed.stdout.length
+  scan.config.bytes += Buffer.byteLength(listed.stdout)
 
   return scan.config.bytes > MAX_CONFIG_OUTPUT ? null : listed.stdout
 }
@@ -197,8 +217,8 @@ async function includeIfNames(target: string, targets: Set<string>, scan: Scan):
   let isFile: boolean
 
   try {
-    real = await fs.realpath(target)
-    isFile = (await fs.stat(real)).isFile()
+    real = await beforeDeadline(scan, fs.realpath(target))
+    isFile = (await beforeDeadline(scan, fs.stat(real))).isFile()
   } catch (error) {
     return isMissing(error) ? [] : null
   }
@@ -214,10 +234,7 @@ async function includeIfNames(target: string, targets: Set<string>, scan: Scan):
 
   targets.add(real)
 
-  const included = configOutput(
-    scan,
-    await scan.probe(['config', '--file', real, '--name-only', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP], 2000)
-  )
+  const included = await configOutput(scan, ['config', '--file', real, '--name-only', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP])
 
   if (included === null) {
     return null
@@ -232,13 +249,17 @@ async function includeIfNames(target: string, targets: Set<string>, scan: Scan):
 // Filter-command, hook, partial-clone and include keys git would load from the repository's own
 // config at *repo*.
 async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | null> {
-  const listed = configOutput(
-    scan,
-    await scan.probe(
-      ['-C', repo, 'config', '--includes', '--show-scope', '--show-origin', '-z', '--get-regexp', DISCOVERY_KEYS_REGEXP],
-      2000
-    )
-  )
+  const listed = await configOutput(scan, [
+    '-C',
+    repo,
+    'config',
+    '--includes',
+    '--show-scope',
+    '--show-origin',
+    '-z',
+    '--get-regexp',
+    DISCOVERY_KEYS_REGEXP
+  ])
 
   if (listed === null) {
     return null
@@ -249,7 +270,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
   let top: Promise<string | null> | undefined
 
   const toplevel = () =>
-    (top ??= scan.probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000).then(result =>
+    (top ??= scan.probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000, 64 * 1024).then(result =>
       !result || result.code !== 0 || result.stdout.includes(LOSSY) ? null : result.stdout.replace(/\r?\n$/, '')
     ))
 
@@ -294,7 +315,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
 // config; the pins travel in the inherited env, so its names are discovered too.
 async function initializedSubmodules(repo: string, scan: Scan): Promise<string[] | null> {
   // `:/` lists the whole index from any subdirectory; paths stay relative to *repo*.
-  const listed = await scan.probe(['-C', repo, 'ls-files', '--stage', '-z', ':/'], 5000)
+  const listed = await scan.probe(['-C', repo, 'ls-files', '--stage', '-z', ':/'], 5000, MAX_INDEX_OUTPUT)
 
   if (!listed) {
     return null
@@ -325,7 +346,7 @@ async function initializedSubmodules(repo: string, scan: Scan): Promise<string[]
     const root = path.join(repo, relative)
 
     try {
-      await fs.lstat(path.join(root, '.git'))
+      await beforeDeadline(scan, fs.lstat(path.join(root, '.git')))
       scan.repos += 1
 
       if (scan.repos > MAX_SUBMODULE_REPOS) {
@@ -427,9 +448,11 @@ export async function repoProgramEnv(
     // A partial clone's missing object would otherwise be fetched through the repository's
     // transport; discovery's own commands carry this and the read's `-c` pins too.
     const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
+    const deadline = Date.now() + DISCOVERY_BUDGET_MS
 
     const names = await discoveredNames(cwd, {
-      probe: prober(gitBin, base, config),
+      probe: prober(gitBin, base, config, deadline),
+      deadline,
       config: { bytes: 0 },
       repos: 1,
       gitlinks: 0,

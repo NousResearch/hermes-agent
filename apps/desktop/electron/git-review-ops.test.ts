@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
+import fsPromises from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 
@@ -531,6 +532,46 @@ test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     fs.appendFileSync(path.join(dir, '.git', 'config'), `[hook "big"]\n\tcommand = ${'x'.repeat(1024 * 1024 + 1)}\n`)
     assert.equal(await repoStatus(dir, 'git'), null)
   }
+)
+
+test.skipIf(process.platform === 'win32')('the discovery config budget counts bytes, not characters', async () => {
+  const dir = makeRepo()
+
+  // 600,000 two-byte characters: 1.2 MB of output in a 600,000-unit string.
+  fs.appendFileSync(path.join(dir, '.git', 'config'), `[hook "big"]\n\tcommand = ${'é'.repeat(600_000)}\n`)
+  assert.equal(await repoStatus(dir, 'git'), null)
+
+  // A config listing that never ends is cut off at the budget, not read until its timeout.
+  const flooding = path.join(makeMarkers(), 'git')
+
+  fs.writeFileSync(
+    flooding,
+    '#!/bin/sh\n[ "$1" = --version ] && { echo "git version 2.56.0"; exit 0; }\ncase " $* " in *" config "*) exec yes ;; esac\nexec git "$@"\n',
+    { mode: 0o755 }
+  )
+
+  const started = Date.now()
+
+  assert.equal(await repoStatus(makeRepo(), flooding), null)
+  assert.ok(Date.now() - started < 1500, `took ${Date.now() - started} ms`)
+})
+
+test.skipIf(process.platform === 'win32')(
+  'discovery gives up on filesystem lookups that outlast its deadline',
+  async () => {
+    const dir = makeRepo()
+
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'review.conf')
+
+    const realpath = vi.spyOn(fsPromises, 'realpath').mockImplementation(() => new Promise(() => {}))
+
+    try {
+      assert.equal(await repoStatus(dir, 'git'), null)
+    } finally {
+      realpath.mockRestore()
+    }
+  },
+  30_000
 )
 
 test.skipIf(process.platform === 'win32')(

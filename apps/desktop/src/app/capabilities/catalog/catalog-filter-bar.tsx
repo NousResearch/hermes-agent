@@ -68,6 +68,7 @@ interface CatalogFacetFieldsProps {
   onSource: CatalogFilterBarProps['onSource']
   onTag: CatalogFilterBarProps['onTag']
   resultCount: number
+  showInstalledToggle?: boolean
   sources: string[]
   tags: FacetRow[]
 }
@@ -84,6 +85,7 @@ function CatalogFacetFields({
   onSource,
   onTag,
   resultCount,
+  showInstalledToggle = true,
   sources,
   tags
 }: CatalogFacetFieldsProps) {
@@ -117,17 +119,21 @@ function CatalogFacetFields({
 
   return (
     <>
-      <div className="flex items-center justify-between gap-3">
-        <Button
-          aria-pressed={facets.installedOnly}
-          onClick={onInstalled}
-          size="xs"
-          variant={facets.installedOnly ? 'default' : 'outline'}
-        >
-          {c.installed}
-        </Button>
+      {showInstalledToggle ? (
+        <div className="flex items-center justify-between gap-3">
+          <Button
+            aria-pressed={facets.installedOnly}
+            onClick={onInstalled}
+            size="xs"
+            variant={facets.installedOnly ? 'default' : 'outline'}
+          >
+            {c.installed}
+          </Button>
+          <span className="text-xs text-(--ui-text-tertiary)">{c.results(resultCount)}</span>
+        </div>
+      ) : (
         <span className="text-xs text-(--ui-text-tertiary)">{c.results(resultCount)}</span>
-      </div>
+      )}
       <CatalogCategoryFacet
         grouping={grouping}
         onCategory={onCategory}
@@ -615,6 +621,7 @@ export function CatalogToolbar({
                   onSource={onSource}
                   onTag={onTag}
                   resultCount={resultCount}
+                  showInstalledToggle={false}
                   sources={sources}
                   tags={tags}
                 />

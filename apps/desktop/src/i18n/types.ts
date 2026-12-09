@@ -1136,6 +1136,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       primaryPill: string
       managedPill: string
       addConnection: string
+      addMachine: string
       editConnection: string
       removeConnection: string
       removeConfirmTitle: string

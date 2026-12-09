@@ -480,7 +480,6 @@ interface CatalogControlRowsProps {
   onCategory: (value: string | readonly string[] | null) => void
   onClear: () => void
   onQueryChange?: (value: string) => void
-  onSortChange: (value: CatalogSortChoice) => void
   onUpdateAll?: () => void
   query?: string
   resultCount: number
@@ -1377,6 +1376,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
 
   const { entries, visible, updateCount } = catalogRows(data ?? NO_ROWS, installed, matchInstalled, isSuperseded)
 
+  const installedCount = useMemo(() => visible.filter(isInstalled).length, [visible, isInstalled])
   const filtered = catalogResults(visible, facets, deferredQuery, isInstalled, kind, sort)
   const visibleById = memoCatalogById(visible)
   const categories = memoCatalogCategories(visible)
@@ -1449,6 +1449,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     reset()
     handleQueryChange('')
     filters.clear()
+    setSort('auto')
   }
 
   const toggleCategoryFilter = useCallback(
@@ -1591,7 +1592,7 @@ export const CatalogBrowser = memo(function CatalogBrowser({
             facets={facets}
             filters={filters}
             headerActions={headerActions}
-            installedCount={installed.length}
+            installedCount={installedCount}
             kind={kind}
             onCategory={toggleCategoryFilter}
             onClear={clearFilters}

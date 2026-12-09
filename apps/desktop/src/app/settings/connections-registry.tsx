@@ -886,7 +886,7 @@ export function ConnectionsRegistrySection({
       </SettingsGroup>
       {afterMachines}
       <SettingsDisclosure
-        count={advancedCount + 1}
+        count={advancedCount + 1 + (updateAllRow ? 1 : 0)}
         description={pages.gateway.advancedDesc}
         title={t.settings.sections.advanced}
       >

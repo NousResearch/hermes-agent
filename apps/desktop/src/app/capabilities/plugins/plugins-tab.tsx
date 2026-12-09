@@ -729,6 +729,7 @@ export function PluginActions({
             <DropdownMenuLabel className={sectionClass}>{p.updatesSection}</DropdownMenuLabel>
             {autoForScope && (
               <DropdownMenuItem
+                aria-checked={autoForScope.autoApply}
                 onSelect={event => {
                   // Keep the menu open so the switch is seen flipping.
                   event.preventDefault()
@@ -736,18 +737,28 @@ export function PluginActions({
                     notifyError(err, p.autoUpdateFailed)
                   )
                 }}
+                role="menuitemcheckbox"
               >
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span>{p.autoUpdate}</span>
                   <span className="text-(--ui-text-tertiary)">{p.autoUpdateHint}</span>
                 </span>
-                <Switch
-                  aria-label={p.autoUpdate}
-                  checked={autoForScope.autoApply}
-                  className="pointer-events-none shrink-0"
-                  size="xs"
-                  tabIndex={-1}
-                />
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'inline-flex h-4 w-7 shrink-0 items-center rounded-full border transition-colors',
+                    autoForScope.autoApply
+                      ? 'border-transparent bg-primary'
+                      : 'border-[color-mix(in_srgb,var(--dt-foreground)_18%,transparent)] bg-[color-mix(in_srgb,var(--dt-background)_58%,var(--dt-input))]'
+                  )}
+                >
+                  <span
+                    className={cn(
+                      'block size-3 rounded-full transition-transform',
+                      autoForScope.autoApply ? 'translate-x-3.5 bg-background' : 'translate-x-0 bg-foreground'
+                    )}
+                  />
+                </span>
               </DropdownMenuItem>
             )}
             <DropdownMenuItem disabled={checking} onSelect={() => void runCheckForUpdates()}>

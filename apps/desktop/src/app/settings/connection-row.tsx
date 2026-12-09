@@ -219,7 +219,7 @@ function ConnectionStatusIndicator({
     return (
       <ConnectionStatusReadout
         label={cloudOrigin.machine.missing ? cloudCopy.missing : machineStatusLabel(cloudOrigin.machine, cloudCopy)}
-        tone={STATUS_TONE[machineStatusKind(cloudOrigin.machine)]}
+        tone={cloudOrigin.machine.missing ? 'warn' : STATUS_TONE[machineStatusKind(cloudOrigin.machine)]}
       />
     )
   }

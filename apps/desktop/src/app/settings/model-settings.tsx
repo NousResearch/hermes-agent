@@ -782,7 +782,6 @@ export function ModelSettings({
   const editsActiveAgent = useSettingsEditsActiveAgent(requestedProfile)
   const { t } = useI18n()
   const m = t.settings.model
-  const portal = usePortalShell()
   const showMain = subpage === undefined || subpage === 'main'
   const showAuxiliary = subpage === undefined || subpage === 'auxiliary'
   const showMoa = subpage === undefined || subpage === 'moa'

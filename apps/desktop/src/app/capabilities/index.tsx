@@ -646,11 +646,12 @@ function capabilitiesHeaderActions(
     return {}
   }
 
-  const scopeEl = (
-    <div className="capability-header-scope" data-slot="capability-scope">
-      <CapabilityScopeSelector align="start" quiet scope={scope} />
-    </div>
-  )
+  const scopeEl =
+    scope.options.length > 1 ? (
+      <div className="capability-header-scope" data-slot="capability-scope">
+        <CapabilityScopeSelector align="start" quiet scope={scope} />
+      </div>
+    ) : undefined
 
   // `secondary: null` still mounts the tools row: the catalog portals its toolbar into it even when
   // the page itself has no action left to place there.

@@ -49,6 +49,10 @@
   gap: 0.5rem;
 }
 
+.page-redesigned .portal-page-sticky-controls .page-sticky-tab-actions:empty {
+  display: none;
+}
+
 /* ── The catalog toolbar (HADESK-624) ──
    One read-only row: the search and the quick filters at the start, the Filters/Sort icon controls
    at the end, every control 32px tall. The active constraints and the contextual updates bar take
@@ -106,6 +110,10 @@
   box-shadow: none;
 }
 
+.page-redesigned .catalog-quick-filters [data-slot='segmented-control'] > button[aria-pressed='true'] .catalog-dot {
+  background-color: currentColor;
+}
+
 .page-redesigned .catalog-toolbar-actions {
   display: flex;
   flex: none;
@@ -123,12 +131,21 @@
   color: var(--ui-text-primary);
 }
 
+.page-redesigned
+  :is(.catalog-toolbar-icon, .page-sticky-tab-actions button):is([aria-expanded='true'], [data-state='open']) {
+  background-color: var(--portal-surface-control-hover);
+  color: var(--ui-text-primary);
+}
+
 .page-redesigned .catalog-toolbar-badge {
   position: absolute;
   inset-block-start: -0.125rem;
   inset-inline-end: -0.125rem;
+  display: inline-flex;
   min-width: 1rem;
   height: 1rem;
+  align-items: center;
+  justify-content: center;
   padding-inline: 0.25rem;
   border-radius: var(--portal-radius-round);
   background-color: var(--portal-surface-brand);
@@ -136,7 +153,6 @@
   font-size: var(--portal-type-keycap-size);
   font-variant-numeric: tabular-nums;
   line-height: 1;
-  text-align: center;
 }
 
 /* The non-colour cue beside an active Updates filter and a non-default sort. */
@@ -146,6 +162,12 @@
   flex: none;
   border-radius: var(--portal-radius-round);
   background-color: var(--portal-surface-brand);
+}
+
+.page-redesigned .catalog-toolbar-icon > .catalog-dot {
+  position: absolute;
+  inset-block-start: 0.25rem;
+  inset-inline-end: 0.25rem;
 }
 
 .page-redesigned .catalog-constraints {

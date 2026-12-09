@@ -15,7 +15,6 @@ import { usePortalShell } from '@/store/shell-variant'
 import type { SkillInfo } from '@/types/hermes'
 
 import { DetailPane, ListStripMenu, type ListStripMenuToggle } from '../../master-detail'
-import { PageStickyTabTrailing } from '../../page-search-shell'
 import { CatalogAlert } from '../catalog/catalog-alert'
 import { CatalogSwitch } from '../catalog/catalog-switch'
 import { SkillCatalog } from '../catalog/skill-catalog'
@@ -300,34 +299,33 @@ function ScopedSkillsTab({
     <>
       <SkillCatalog
         actions={
-          <>
-            {/* HADESK-624: the redesigned tab row carries the Skills action; classic keeps it in
-                the Filters popover beside the list's own bulk menu. */}
-            <PageStickyTabTrailing>
-              <UpdateSkillsButton profile={profile} />
-            </PageStickyTabTrailing>
-            {agentControls && (
-              <ListStripMenu
-                items={[
-                  {
-                    disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
-                    label: t.skills.disableUnused,
-                    onSelect: () =>
-                      void applyEnabled(
-                        skills.filter(skill => skill.enabled && usageOf(skill) === 0),
-                        false,
-                        true
-                      )
-                  }
-                ]}
-                label={t.skills.tabSkills}
-                toggle={bulkSwitch}
-              />
-            )}
-          </>
+          !redesign || agentControls ? (
+            <>
+              {!redesign && <UpdateSkillsButton profile={profile} />}
+              {agentControls && (
+                <ListStripMenu
+                  items={[
+                    {
+                      disabled: controlsDisabled || !skills.some(skill => skill.enabled && usageOf(skill) === 0),
+                      label: t.skills.disableUnused,
+                      onSelect: () =>
+                        void applyEnabled(
+                          skills.filter(skill => skill.enabled && usageOf(skill) === 0),
+                          false,
+                          true
+                        )
+                    }
+                  ]}
+                  label={t.skills.tabSkills}
+                  toggle={bulkSwitch}
+                />
+              )}
+            </>
+          ) : undefined
         }
         agentLayout={agentLayout}
         drilldownActive={drilldownActive}
+        headerActions={redesign ? <UpdateSkillsButton profile={profile} /> : undefined}
         installedPending={installedPending || Boolean(installedError)}
         notice={notice}
         onDetailEscape={() => {

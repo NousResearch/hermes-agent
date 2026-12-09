@@ -1396,8 +1396,9 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(panel.contains(sort)).toBe(false)
     expect(within(panel).queryByRole('button', { name: 'Sort by' })).toBeNull()
     expect(within(panel).queryByText('Sort by')).toBeNull()
-    // The tab's own groups stay inside the popover.
-    expect(within(panel).getByRole('button', { name: 'Installed' })).toBeTruthy()
+    // Installed lives in the toolbar's segmented control, not duplicated inside the popover.
+    expect(within(panel).queryByRole('button', { name: 'Installed' })).toBeNull()
+    expect(within(toolsRow).getByRole('button', { name: /^Installed / })).toBeTruthy()
     expect(within(panel).getByText('Source')).toBeTruthy()
     expect(within(panel).getByText('Category')).toBeTruthy()
     expect(within(panel).getByText('Tags')).toBeTruthy()
@@ -1416,6 +1417,12 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
   })
 
   it('mounts the second row for Plugins and Skills only, keeping Connections at one row', async () => {
+    getProfiles.mockResolvedValue({
+      profiles: [
+        { name: 'default', is_default: true },
+        { name: 'ops', is_default: false }
+      ]
+    })
     const renderTab = async (path: string, View: ComponentType) => {
       await act(async () => {
         render(

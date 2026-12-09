@@ -43,7 +43,7 @@ hermes proxy start
 ```
 
 ```
-Starting Hermes proxy for Nous Portal
+Hermes proxy for Nous Portal
   Listening on:  http://127.0.0.1:8645/v1
   Forwarding to: (resolved per-request from your subscription)
   API key:       9f3k...  (printed per start)
@@ -65,9 +65,11 @@ Model:      Hermes-4-70B    # or Hermes-4.3-36B, Hermes-4-405B
 
 Every other local OS account can reach a loopback port, so the proxy
 answers only callers that send its token as `Authorization: Bearer <token>`.
-A new token is minted on each start and written owner-only to
-`~/.hermes/proxy_token`; to keep one across restarts (for apps whose config
-you don't want to edit each time) set `HERMES_PROXY_TOKEN` in `~/.hermes/.env`.
+A new token is minted on each start and, once the port is bound, written
+owner-only to `proxy_token` in the active profile's home (`~/.hermes/proxy_token`
+for the default profile); to keep one across restarts (for apps whose config
+you don't want to edit each time) set `HERMES_PROXY_TOKEN` in that profile's
+`.env` (no leading or trailing whitespace).
 The token never leaves the proxy: it attaches your real Portal credential to
 the upstream request instead. Refreshes happen automatically when the bearer
 approaches expiry.

@@ -14,7 +14,7 @@ description: "将你的 Nous Portal 订阅（或其他 OAuth 提供商）用作�
 |---|---|---|
 | 服务内容 | 你的 Agent（完整工具集、记忆、技能） | 原始模型推理 |
 | 使用场景 | "将 Hermes 用作聊天后端" | "从其他应用使用我的 Portal 订阅" |
-| 认证 | 你的 `API_SERVER_KEY` | 任意 bearer（代理附加真实凭据） |
+| 认证 | 你的 `API_SERVER_KEY` | 代理自己的令牌（代理附加真实凭据） |
 | 工具调用 | 是——Agent 执行工具 | 否——仅透传 |
 
 当你需要将 **Agent** 作为后端时，使用 API 服务器。当你只需要通过订阅访问**模型**时，使用代理。
@@ -36,10 +36,11 @@ hermes proxy start
 ```
 
 ```
-Starting Hermes proxy for Nous Portal
+Hermes proxy for Nous Portal
   Listening on:  http://127.0.0.1:8645/v1
   Forwarding to: (resolved per-request from your subscription)
-  Use any bearer token in the client — the proxy attaches your real credential.
+  API key:       9f3k...  （每次启动时打印）
+                 (also in ~/.hermes/proxy_token; set HERMES_PROXY_TOKEN in .env to keep one across restarts)
 ```
 
 保持在前台运行。如需在注销后继续运行，请使用 `tmux`、`nohup` 或 systemd 单元。
@@ -50,11 +51,11 @@ Starting Hermes proxy for Nous Portal
 
 ```
 Base URL:   http://127.0.0.1:8645/v1
-API key:    任意值（例如 "sk-unused"）
+API key:    `hermes proxy start` 打印的令牌
 Model:      Hermes-4-70B    # 或 Hermes-4.3-36B、Hermes-4-405B
 ```
 
-代理会忽略来自你应用的 `Authorization` 请求头，并将你真实的 Portal 凭据附加到上游请求中。当 bearer 令牌临近过期时，刷新会自动进行。
+本机的其他操作系统账户也能访问回环端口，因此代理只响应以 `Authorization: Bearer <令牌>` 发送其令牌的调用方。每次启动都会生成新令牌，并以仅属主可读（0600）的方式写入当前配置文件目录下的 `proxy_token`（默认 `~/.hermes/proxy_token`）；只在成功监听端口后才写入。若希望重启后保持同一令牌（免去每次修改应用配置），请在该配置文件的 `.env` 中设置 `HERMES_PROXY_TOKEN`（不能带首尾空白）。令牌不会离开代理：代理会改为将你真实的 Portal 凭据附加到上游请求中。当 bearer 令牌临近过期时，刷新会自动进行。
 
 ## 可用提供商
 
@@ -127,7 +128,7 @@ OpenViking 的 VLM 调用现在将通过你的 Portal 订阅进行。Embedding �
 ```bash
 # Karakeep .env
 OPENAI_API_BASE_URL=http://127.0.0.1:8645/v1
-OPENAI_API_KEY=any-non-empty-string
+OPENAI_API_KEY=<hermes proxy start 打印的令牌>
 INFERENCE_TEXT_MODEL=Hermes-4-70B
 ```
 
@@ -141,7 +142,7 @@ INFERENCE_TEXT_MODEL=Hermes-4-70B
 hermes proxy start --host 0.0.0.0 --port 8645
 ```
 
-⚠ **注意：** 你网络中的任何人现在都可以使用你的 Portal 订阅。通配符绑定会跳过 `Host` 检查（任何主机名都可以访问），因此它会拒绝网页发出的所有请求（任何 `Origin`，或 `Sec-Fetch-Site` 不是 `none`）：浏览器无法使用以通配符绑定的代理。代理本身没有认证机制——它接受任意 bearer。如果你将其暴露在可信网络之外，请使用防火墙、VPN 或带有适当认证的反向代理。
+⚠ **注意：** 你网络中持有代理令牌的任何人现在都可以使用你的 Portal 订阅，且令牌以明文 HTTP 传输。通配符绑定会跳过 `Host` 检查（任何主机名都可以访问），因此它会拒绝网页发出的所有请求（任何 `Origin`，或 `Sec-Fetch-Site` 不是 `none`）：浏览器无法使用以通配符绑定的代理。如果你将其暴露在可信网络之外，请使用防火墙、VPN 或带有适当认证的反向代理。
 
 ## 速率限制
 

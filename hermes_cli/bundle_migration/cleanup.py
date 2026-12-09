@@ -18,9 +18,9 @@ import sys
 import time
 from typing import Callable
 
-from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes
+from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes, _text_references_source
 from hermes_cli.bundle_migration.inspect import inspect_source_install
-from hermes_cli.bundle_migration.launchers import is_valid_source_checkout
+from hermes_cli.bundle_migration.launchers import _process_cmdline, is_valid_source_checkout
 from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
 
 _SUBPROCESS_TIMEOUT_S = 30.0
@@ -147,42 +147,59 @@ def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
     return True
 
 
+def _write_planned_stop_markers(pid: int, start_time: float | None, hermes_home: Path) -> None:
+    from gateway.status import _PLANNED_STOP_MARKER_FILENAME, _utc_now_iso, _write_marker
+
+    for _, home in _profile_homes(hermes_home):
+        if (home / "gateway.lock").exists() or (home / "gateway.pid").exists():
+            with suppress(OSError):
+                _write_marker(
+                    home / _PLANNED_STOP_MARKER_FILENAME,
+                    {
+                        "target_pid": pid,
+                        "target_start_time": start_time,
+                        "stopper_pid": os.getpid(),
+                        "written_at": _utc_now_iso(),
+                    },
+                )
+
+
 def _stop_source_gateway_pids(
     pids: tuple[int, ...],
     hermes_home: Path,
     warnings: list[str],
+    *,
+    source_root: Path | None = None,
+    platform: str | None = None,
 ) -> list[int]:
     """Stop running source-owned gateway processes cleanly (planned-stop marker + SIGTERM + bounded kill)."""
     if not pids:
         return []
-    from gateway.status import (
-        _PLANNED_STOP_MARKER_FILENAME,
-        _pid_exists,
-        _utc_now_iso,
-        _write_marker,
-        get_process_start_time,
-        terminate_pid,
-    )
+    from gateway.status import _pid_exists, get_process_start_time, terminate_pid
 
+    plat = platform or sys.platform
     stopped: list[int] = []
     targets: list[tuple[int, float | None]] = []
     for pid in pids:
         if not _pid_exists(pid):
+            # Already exited (e.g. stopped cleanly by systemctl/launchctl/schtasks in step 1).
+            stopped.append(pid)
             continue
+        if source_root is not None:
+            cmd = _process_cmdline(pid, plat)
+            if not cmd:
+                # Fail closed: live PID whose cmdline cannot be read must NOT be treated as stopped.
+                warnings.append(
+                    f"Could not verify command line of live gateway PID {pid}; preserving source checkout."
+                )
+                continue
+            if not _text_references_source(cmd, source_root, hermes_home, platform=plat):
+                # PID was recycled to a verified unrelated process after the source gateway exited; do not signal it.
+                stopped.append(pid)
+                continue
         start_time = get_process_start_time(pid)
         targets.append((pid, start_time))
-        for _, home in _profile_homes(hermes_home):
-            if (home / "gateway.lock").exists() or (home / "gateway.pid").exists():
-                with suppress(OSError):
-                    _write_marker(
-                        home / _PLANNED_STOP_MARKER_FILENAME,
-                        {
-                            "target_pid": pid,
-                            "target_start_time": start_time,
-                            "stopper_pid": os.getpid(),
-                            "written_at": _utc_now_iso(),
-                        },
-                    )
+        _write_planned_stop_markers(pid, start_time, hermes_home)
         if os.name != "nt":
             try:
                 terminate_pid(pid, expected_start_time=start_time)
@@ -378,16 +395,47 @@ def _strip_source_only_shell_path_lines(source_root: Path, hermes_home: Path, wa
     return updated
 
 
+def _normalize_windows_path_entry(raw: str) -> str:
+    expanded = os.path.expandvars(raw.strip().strip('"'))
+    return expanded.replace("/", "\\").rstrip("\\").lower()
+
+
+def _path_is_same_or_inside(entry_norm: str, removed_norm: str) -> bool:
+    return bool(removed_norm) and (entry_norm == removed_norm or entry_norm.startswith(f"{removed_norm}\\"))
+
+
 def _clean_windows_source_env(
     hermes_home: Path,
     *,
-    removed_managed_bin: bool,
+    removed_dirs: list[Path],
     removed_portable_git: bool,
 ) -> list[str]:
-    from hermes_cli.uninstall import _edit_user_environment, remove_path_from_windows_registry
+    """Remove Windows User PATH entries ONLY for directories actually removed during migration."""
+    from hermes_cli.uninstall import _edit_user_environment
 
-    expanded = Path(os.path.expandvars(str(hermes_home)))
-    cleaned = remove_path_from_windows_registry(expanded, include_managed_bin=removed_managed_bin)
+    targets = [
+        _normalize_windows_path_entry(str(path))
+        for path in removed_dirs
+        if str(path).strip()
+    ]
+    cleaned: list[str] = []
+    if targets:
+        def _strip_removed_dirs(winreg, key, removed):
+            try:
+                path_value, path_type = winreg.QueryValueEx(key, "Path")
+            except FileNotFoundError:
+                return
+            kept: list[str] = []
+            for entry in (e for e in path_value.split(";") if e):
+                norm_entry = _normalize_windows_path_entry(entry)
+                if any(_path_is_same_or_inside(norm_entry, target) for target in targets):
+                    removed.append(entry)
+                else:
+                    kept.append(entry)
+            if removed:
+                winreg.SetValueEx(key, "Path", 0, path_type, ";".join(kept))
+
+        cleaned.extend(_edit_user_environment(_strip_removed_dirs, warn_label="Could not edit User PATH in registry"))
     if removed_portable_git:
         def _drop_git_bash(winreg, key, removed):
             try:
@@ -579,6 +627,23 @@ def _reregister_bundled_services(
     return reregistered
 
 
+def _windows_removed_path_dirs(
+    home: Path,
+    *,
+    target_root: Path | None,
+    deleted_checkout: bool,
+    removed_shims: list[str],
+    removed_runtimes: list[str],
+) -> list[Path]:
+    dirs: list[Path] = [Path(p) for p in removed_runtimes]
+    if deleted_checkout and target_root is not None:
+        dirs.append(target_root)
+    managed_bin = home / "bin"
+    if removed_shims and not managed_bin.exists():
+        dirs.append(managed_bin)
+    return dirs
+
+
 def _cleanup_dangling_artifacts_only(
     inspection: SourceInstallInspection,
     *,
@@ -609,7 +674,13 @@ def _cleanup_dangling_artifacts_only(
     )
     removed_shims = _remove_source_shims(inspection.dangling_shims, platform=platform, warnings=warnings)
     cleaned_path = (
-        _clean_windows_source_env(home, removed_managed_bin=True, removed_portable_git=False)
+        _clean_windows_source_env(
+            home,
+            removed_dirs=_windows_removed_path_dirs(
+                home, target_root=None, deleted_checkout=False, removed_shims=removed_shims, removed_runtimes=[]
+            ),
+            removed_portable_git=False,
+        )
         if platform == "win32" and removed_shims
         else []
     )
@@ -740,8 +811,13 @@ def migrate_from_source(
     removed_services, services_to_reregister = _remove_source_services(
         inspection.services, platform=plat, remove_service_fn=remove_service_fn, warnings=warnings
     )
-    stopper = stop_pids_fn or _stop_source_gateway_pids
-    stopped_pids = stopper(inspection.running_gateway_pids, home, warnings)
+    stopped_pids = (
+        stop_pids_fn(inspection.running_gateway_pids, home, warnings)
+        if stop_pids_fn is not None
+        else _stop_source_gateway_pids(
+            inspection.running_gateway_pids, home, warnings, source_root=target_root, platform=plat
+        )
+    )
 
     # 2. Re-register gateway service against the bundled runtime BEFORE removing the source checkout.
     reregistered = _reregister_bundled_services(
@@ -799,7 +875,15 @@ def migrate_from_source(
         removed_git = any(Path(p).name.lower() == "git" for p in removed_runtimes)
         cleaned_path_entries.extend(
             _clean_windows_source_env(
-                home, removed_managed_bin=bool(removed_shims), removed_portable_git=removed_git
+                home,
+                removed_dirs=_windows_removed_path_dirs(
+                    home,
+                    target_root=target_root,
+                    deleted_checkout=deleted_checkout,
+                    removed_shims=removed_shims,
+                    removed_runtimes=removed_runtimes,
+                ),
+                removed_portable_git=removed_git,
             )
         )
 
@@ -900,9 +984,27 @@ def cleanup_source_install_cli(args) -> int:
 
     as_json = bool(getattr(args, "json", False))
     running_app = Path(args.running_app_path) if getattr(args, "running_app_path", None) else None
-    explicit_src = Path(args.migrate_from_source) if getattr(args, "migrate_from_source", None) else None
-    if explicit_src is None and getattr(args, "source_root", None):
-        explicit_src = Path(args.source_root)
+    raw_migrate = getattr(args, "migrate_from_source", None)
+    raw_source_root = getattr(args, "source_root", None)
+    raw_explicit = raw_migrate if raw_migrate is not None else raw_source_root
+    if raw_explicit is not None and not str(raw_explicit).strip():
+        err = "Explicit source checkout path cannot be empty."
+        if as_json:
+            print(
+                json.dumps(
+                    MigrationResult(
+                        ok=False,
+                        status="refused",
+                        source_root="",
+                        deleted_checkout=False,
+                        error=err,
+                    ).to_dict()
+                )
+            )
+        else:
+            print(f"Error: {err}", file=sys.stderr)
+        return 2
+    explicit_src = Path(raw_explicit) if raw_explicit is not None else None
     commit_date_raw = getattr(args, "bundle_commit_date", None)
     commit_date = int(commit_date_raw) if commit_date_raw is not None else None
     keep_checkout = bool(getattr(args, "keep_checkout", False))

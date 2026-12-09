@@ -59,12 +59,26 @@ def _init_source_repo(
 
 
 def _seed_hermes_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
+    import hermes_cli.bundle_migration.inspect as inspect_mod
+    import hermes_cli.bundle_migration.launchers as launchers_mod
+
     fake_home = tmp_path / "userhome"
     fake_home.mkdir()
     hermes_home = fake_home / ".hermes"
     hermes_home.mkdir()
+    fake_sys_apps = tmp_path / "sys-applications"
+    fake_sys_apps.mkdir(exist_ok=True)
     monkeypatch.setattr(Path, "home", lambda: fake_home)
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    # Isolate macOS /Applications discovery across every test so host apps are never inspected or deleted.
+    orig_gui = launchers_mod.find_source_gui_leftovers
+    monkeypatch.setattr(
+        inspect_mod,
+        "find_source_gui_leftovers",
+        lambda sr, hh, **kw: orig_gui(
+            sr, hh, mac_applications_dirs=(fake_sys_apps, fake_home / "Applications"), **kw
+        ),
+    )
     return fake_home, hermes_home
 
 
@@ -389,6 +403,7 @@ def test_macos_gui_leftover_removes_source_app_but_never_bundled_or_running_app(
 
     user_apps = fake_home / "Applications"
     user_apps.mkdir()
+
     source_app = user_apps / "Hermes.app"
     (source_app / "Contents" / "Resources").mkdir(parents=True)
     (source_app / "Contents" / "Resources" / "install-stamp.json").write_text(
@@ -828,3 +843,395 @@ def test_shell_path_cleanup_preserves_sibling_dirs_and_unrelated_hermes_agent_na
     assert "$HOME/.local/bin:/opt/custom/bin:$PATH" in after
     assert "/opt/my-hermes-agent-tools/bin:$PATH" in after
     assert str(source_root) not in after
+
+
+def test_symlinked_managed_checkout_cannot_be_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    external_clone = tmp_path / "external-dev-clone"
+    _init_source_repo(external_clone)
+    (hermes_home / "hermes-agent").symlink_to(external_clone)
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert insp.found is True
+    assert insp.can_delete_checkout is False
+    assert insp.git is not None
+    assert "symlinked_checkout" in insp.git.keep_reasons
+
+    refused = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        platform="linux",
+    )
+    assert refused.ok is False
+    assert refused.status == "refused"
+    assert external_clone.exists()
+
+
+def test_main_checkout_with_attached_worktree_cannot_be_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+    wt_dir = tmp_path / "linked-wt"
+    _git(source_root, "worktree", "add", "-b", "wt-branch", str(wt_dir), "HEAD")
+    # Update origin ref for wt-branch so unpushed-commits is NOT what triggers refusal.
+    sha = _git(source_root, "rev-parse", "HEAD")
+    _git(source_root, "update-ref", "refs/remotes/origin/wt-branch", sha)
+
+    state = inspect_git_state(source_root, hermes_home=hermes_home)
+    assert state.safe_to_delete is False
+    assert "has_linked_worktrees" in state.keep_reasons
+
+
+def test_unpushed_local_tag_only_commit_blocks_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    base_sha = _init_source_repo(source_root)
+    # Create a commit retained ONLY by a local tag, then reset main back to origin/main.
+    (source_root / "tagged.txt").write_text("important tagged work\n", encoding="utf-8")
+    _git(source_root, "add", "tagged.txt")
+    _git(source_root, "commit", "-m", "tagged commit")
+    _git(source_root, "tag", "v-local-backup")
+    _git(source_root, "reset", "--hard", base_sha)
+
+    state = inspect_git_state(source_root, hermes_home=hermes_home)
+    assert state.safe_to_delete is False
+    assert state.has_unpushed_commits is True
+    assert "unpushed_commits" in state.keep_reasons
+
+
+def test_already_exited_pid_counts_as_stopped_after_service_stop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    unit_file = unit_dir / "hermes-gateway.service"
+    unit_file.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={source_root}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    import hermes_cli.bundle_migration.inspect as inspect_mod
+    import gateway.status as status_mod
+
+    # Simulate a PID that was alive at inspection time, then exited when systemctl stop ran.
+    monkeypatch.setattr(inspect_mod, "find_running_source_gateway_pids", lambda *a, **kw: [999991])
+    monkeypatch.setattr(inspect_mod, "collect_live_work_units", lambda _home: [])
+    monkeypatch.setattr(status_mod, "_pid_exists", lambda _pid: False)
+
+    res = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        platform="linux",
+        remove_service_fn=lambda _svc, _plat, _w: True,
+        reregister_service_fn=lambda _prof, _sys, _h: True,
+    )
+    assert res.ok is True
+    assert res.status == "migrated"
+    assert res.stopped_pids == (999991,)
+    assert not source_root.exists()
+
+
+def test_migration_only_uninstall_flags_rejected_without_migrate_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from hermes_cli.main import main as hermes_main
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    monkeypatch.setattr(sys, "argv", ["hermes", "uninstall", "--keep-checkout", "--yes"])
+    with pytest.raises(SystemExit) as exc:
+        hermes_main()
+    assert exc.value.code == 2
+    assert "--keep-checkout" in capsys.readouterr().err
+    assert source_root.exists()
+
+
+def test_sibling_checkout_prefix_does_not_match_source_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    sibling_root = hermes_home / "hermes-agent-dev"
+    _init_source_repo(source_root)
+    _init_source_repo(sibling_root)
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    sibling_unit = unit_dir / "hermes-gateway.service"
+    sibling_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={sibling_root}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert insp.services == ()
+
+
+def test_custom_home_hashed_unit_name_maps_to_default_profile(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    hashed_unit = unit_dir / "hermes-gateway-a1b2c3d4.service"
+    hashed_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={source_root}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    insp = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert len(insp.services) == 1
+    assert insp.services[0].profile == "default"
+
+
+def test_macos_unidentified_hermes_app_is_never_deleted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hermes_cli.bundle_migration.launchers as launchers_mod
+
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    fake_sys_apps = tmp_path / "sys-applications"
+    fake_sys_apps.mkdir(exist_ok=True)
+    user_apps = fake_home / "Applications"
+    user_apps.mkdir()
+    unrelated_app = user_apps / "Hermes.app"
+    (unrelated_app / "Contents" / "MacOS").mkdir(parents=True)
+    (unrelated_app / "Contents" / "MacOS" / "Hermes").write_text("#!/bin/sh\n", encoding="utf-8")
+
+    leftovers = launchers_mod.find_source_gui_leftovers(
+        source_root,
+        hermes_home,
+        platform="darwin",
+        mac_applications_dirs=(fake_sys_apps, user_apps),
+    )
+    assert unrelated_app not in leftovers
+    assert launchers_mod._is_source_owned_mac_app(unrelated_app) is False
+
+
+def test_windows_switch_only_preserves_retained_runtime_path_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.bundle_migration.cleanup import _clean_windows_source_env, _windows_removed_path_dirs
+    from hermes_cli import uninstall as uninstall_mod
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    (hermes_home / "bin").mkdir()
+    (hermes_home / "bin" / "uv.exe").write_text("retained tool", encoding="utf-8")
+    (hermes_home / "git" / "cmd").mkdir(parents=True)
+
+    # Switch-only (checkout & runtimes kept, bin still contains uv.exe): removed_dirs must be empty!
+    dirs_switch_only = _windows_removed_path_dirs(
+        hermes_home,
+        target_root=source_root,
+        deleted_checkout=False,
+        removed_shims=[str(hermes_home / "bin" / "hermes.cmd")],
+        removed_runtimes=[],
+    )
+    assert dirs_switch_only == []
+
+    # When git IS deleted, only <home>\git\cmd is stripped; <home>\git-extra and <home>\node stay!
+    stored_path = (
+        f"{hermes_home}\\git\\cmd;{hermes_home}\\git-extra;{hermes_home}\\node;{hermes_home}\\bin"
+    )
+    written: list[str] = []
+
+    class FakeWinreg:
+        @staticmethod
+        def QueryValueEx(_key, _name):
+            return (stored_path, 2)
+
+        @staticmethod
+        def SetValueEx(_key, _name, _res, _typ, value):
+            written.append(value)
+
+    def fake_edit(fn, **_kw):
+        rem: list[str] = []
+        fn(FakeWinreg, object(), rem)
+        return rem
+
+    monkeypatch.setattr(uninstall_mod, "_edit_user_environment", fake_edit)
+    removed = _clean_windows_source_env(
+        hermes_home,
+        removed_dirs=[hermes_home / "git"],
+        removed_portable_git=False,
+    )
+    assert removed == [f"{hermes_home}\\git\\cmd"]
+    assert written == [f"{hermes_home}\\git-extra;{hermes_home}\\node;{hermes_home}\\bin"]
+
+
+def test_junction_at_managed_path_blocks_checkout_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import hermes_cli.bundle_migration.git_safety as git_safety_mod
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    # Simulate a Windows directory junction (not a POSIX symlink, is_junction() == True).
+    monkeypatch.setattr(git_safety_mod, "_is_link_or_junction", lambda p: p == source_root)
+    state = inspect_git_state(source_root, hermes_home=hermes_home)
+    assert state.safe_to_delete is False
+    assert "symlinked_checkout" in state.keep_reasons
+
+
+def test_live_pid_with_unreadable_cmdline_is_not_counted_as_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    import gateway.status as status_mod
+    import hermes_cli.bundle_migration.cleanup as cleanup_mod
+    import hermes_cli.bundle_migration.inspect as inspect_mod
+
+    monkeypatch.setattr(inspect_mod, "find_running_source_gateway_pids", lambda *a, **kw: [777777])
+    monkeypatch.setattr(inspect_mod, "collect_live_work_units", lambda _home: [])
+    monkeypatch.setattr(status_mod, "_pid_exists", lambda _pid: True)
+    monkeypatch.setattr(cleanup_mod, "_process_cmdline", lambda _pid, _plat: "")
+
+    res = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        platform="linux",
+    )
+    assert res.ok is False
+    assert res.status == "refused"
+    assert res.stopped_pids == ()
+    assert source_root.exists()
+
+
+def test_empty_migrate_from_source_and_zero_commit_date_are_rejected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from hermes_cli.main import main as hermes_main
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    # Empty string to --migrate-from-source must NEVER fall through to ordinary uninstall.
+    monkeypatch.setattr(sys, "argv", ["hermes", "uninstall", "--migrate-from-source", "", "--yes"])
+    with pytest.raises(SystemExit) as exc1:
+        hermes_main()
+    assert exc1.value.code == 2
+    assert "--migrate-from-source" in capsys.readouterr().err
+    assert source_root.exists()
+
+    # Explicitly supplied --bundle-commit-date 0 without --migrate-from-source must be rejected too.
+    monkeypatch.setattr(sys, "argv", ["hermes", "uninstall", "--bundle-commit-date", "0", "--yes"])
+    with pytest.raises(SystemExit) as exc2:
+        hermes_main()
+    assert exc2.value.code == 2
+    assert "--bundle-commit-date" in capsys.readouterr().err
+    assert source_root.exists()
+
+
+def test_quoted_space_sibling_and_absolute_pm_install_key_matching(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from hermes_cli.bundle_migration._paths import _text_references_source
+    from pm.environments import install_key
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+    sha16 = install_key(source_root)
+
+    # Quoted path with a space after "hermes-agent" MUST NOT match source_root (A8).
+    quoted_sibling = f'ExecStart="{source_root} dev/venv/bin/hermes" gateway run\n'
+    assert _text_references_source(quoted_sibling, source_root, hermes_home, platform="linux") is False
+
+    # Absolute PM interpreter path referencing only installs/<sha16> (no literal checkout path) MUST match (A15).
+    pm_unit = f"ExecStart={hermes_home}/installs/{sha16}/env/bin/python -m gateway.run\n"
+    assert _text_references_source(pm_unit, source_root, hermes_home, platform="linux") is True
+
+    # Prefix collision on install key MUST NOT match.
+    wrong_key_unit = f"ExecStart={hermes_home}/installs/{sha16}x/env/bin/python -m gateway.run\n"
+    assert _text_references_source(wrong_key_unit, source_root, hermes_home, platform="linux") is False
+
+
+def test_linux_process_argv_preserves_spaces_and_windows_normcase_matches_descendants(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import os
+    from hermes_cli.bundle_migration import _paths as paths_mod
+    from hermes_cli.bundle_migration import launchers as launchers_mod
+    from pm.environments import install_key
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+    sha16 = install_key(source_root)
+
+    # Linux NUL-separated argv with space in sibling checkout path MUST NOT match source_root (A8).
+    monkeypatch.setattr(
+        launchers_mod,
+        "_process_argv",
+        lambda _pid, _plat: [f"{source_root} dev/venv/bin/python", "-m", "gateway.run"],
+    )
+    assert launchers_mod._process_matches_source(12345, source_root, hermes_home, "linux") is False
+
+    # Linux NUL-separated argv pointing inside source_root MUST match.
+    monkeypatch.setattr(
+        launchers_mod,
+        "_process_argv",
+        lambda _pid, _plat: [f"{source_root}/venv/bin/python", "-m", "gateway.run"],
+    )
+    assert launchers_mod._process_matches_source(12345, source_root, hermes_home, "linux") is True
+
+    # Simulate native Windows os.path.normcase (converts '/' back to '\\' and lowercases) (A15).
+    monkeypatch.setattr(os.path, "normcase", lambda p: str(p).replace("/", "\\").lower())
+    win_descendant = f'"{source_root}\\venv\\Scripts\\python.exe" -m gateway.run\n'
+    win_pm = f'"{hermes_home}\\installs\\{sha16}\\env\\Scripts\\python.exe" -m gateway.run\n'
+    assert paths_mod._text_references_source(win_descendant, source_root, hermes_home, platform="win32") is True
+    assert paths_mod._text_references_source(win_pm, source_root, hermes_home, platform="win32") is True
+
+
+def test_module_cli_rejects_empty_source_root_without_deleting_default_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from contextlib import redirect_stdout
+    from hermes_cli.bundle_migration.__main__ import main as module_main
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = module_main(["migrate", "--source-root", "", "--yes", "--json"])
+    assert rc == 2
+    payload = json.loads(buf.getvalue())
+    assert payload["ok"] is False
+    assert payload["status"] == "refused"
+    assert source_root.exists(), "empty --source-root must NEVER fall back to deleting default checkout"

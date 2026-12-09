@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import closing, suppress
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -203,13 +204,46 @@ def _has_unpushed_commits(source_root: Path, *, git_cmd: str | None = None) -> t
         return True, "unpushed_commits"
 
     rc_rem, out_rem = _run_git(
-        source_root, "rev-list", "--count", "HEAD", "--branches", "--not", "--remotes=origin", git_cmd=git_cmd
+        source_root, "rev-list", "--count", "HEAD", "--branches", "--tags", "--not", "--remotes=origin", git_cmd=git_cmd
     )
     if rc_rem != 0 or not out_rem.isdigit():
         return True, "git_inspection_failed"
     if int(out_rem) > 0:
         return True, "unpushed_commits"
     return False, None
+
+
+def _has_linked_worktrees(source_root: Path, *, git_cmd: str | None = None) -> tuple[bool, str | None]:
+    rc_wt, out_wt = _run_git(source_root, "worktree", "list", "--porcelain", git_cmd=git_cmd)
+    if rc_wt != 0:
+        return True, "git_inspection_failed"
+    worktree_entries = [line for line in out_wt.splitlines() if line.startswith("worktree ")]
+    if len(worktree_entries) > 1:
+        return True, "has_linked_worktrees"
+    return False, None
+
+
+def _is_link_or_junction(path: Path) -> bool:
+    if path.is_symlink():
+        return True
+    is_junction = getattr(path, "is_junction", None)
+    if callable(is_junction):
+        try:
+            if is_junction():
+                return True
+        except OSError:
+            return True
+    return False
+
+
+def _default_path_redirects_outside_home(default_candidate: Path, hermes_home: Path) -> bool:
+    """True when ``HERMES_HOME/hermes-agent`` is a symlink, Windows junction, or reparse point."""
+    if _is_link_or_junction(default_candidate):
+        return True
+    if not default_candidate.exists():
+        return False
+    expected = hermes_home.resolve() / "hermes-agent"
+    return _norm_path_key(default_candidate) != os.path.normcase(str(expected))
 
 
 def inspect_git_state(
@@ -222,7 +256,11 @@ def inspect_git_state(
     git_entry = source_root / ".git"
     is_git_repo = git_entry.exists()
     is_worktree = git_entry.is_file()
-    default_managed = _norm_path_key(source_root) == _norm_path_key(hermes_home / "hermes-agent")
+    default_candidate = hermes_home / "hermes-agent"
+    matches_default_target = _norm_path_key(source_root) == _norm_path_key(default_candidate)
+    default_redirected = _default_path_redirects_outside_home(default_candidate, hermes_home)
+    is_symlinked = _is_link_or_junction(source_root) or (default_redirected and matches_default_target)
+    default_managed = not is_symlinked and matches_default_target
     version = read_checkout_version(source_root)
 
     if not is_git_repo:
@@ -243,10 +281,16 @@ def inspect_git_state(
         )
 
     keep_reasons: list[str] = []
-    if not default_managed:
+    if is_symlinked:
+        keep_reasons.append("symlinked_checkout")
+    elif not default_managed:
         keep_reasons.append("custom_checkout_path")
     if is_worktree:
         keep_reasons.append("worktree_checkout")
+    else:
+        _, wt_reason = _has_linked_worktrees(source_root, git_cmd=git_cmd)
+        if wt_reason:
+            keep_reasons.append(wt_reason)
 
     rc_status, status_out = _run_git(
         source_root, "status", "--porcelain", "--ignored=matching", "--untracked-files=normal", git_cmd=git_cmd

@@ -1128,8 +1128,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Bot tokens preserved from connect() so _restart_socket_mode can
         # rebuild the AsyncApp and per-workspace clients without an auth_test
         # round-trip (see #85574: zombie aiohttp session self-heal).
-        self._bot_tokens: List[str] = []
-        self._team_tokens: Dict[str, str] = {}  # team_id → token
+        self._bot_tokens: list[str] = []
+        self._team_tokens: dict[str, str] = {}  # team_id → token
         # One-shot: empty token cache must not ERROR on every watchdog tick.
         self._socket_rebuild_skipped_no_tokens = False
         self._proxy_url: Optional[str] = None
@@ -1360,7 +1360,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
 
                 # Reuse the team_id → token mapping from ``connect()`` so no
                 # extra auth_test round-trip is needed.
-                new_team_clients: Dict[str, Any] = {}
+                new_team_clients: dict[str, Any] = {}
                 for team_id, token in self._team_tokens.items():
                     client = self._new_web_client(token, self._proxy_url)
                     new_team_clients[team_id] = client

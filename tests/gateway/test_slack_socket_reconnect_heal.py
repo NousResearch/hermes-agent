@@ -426,11 +426,14 @@ class TestSocketModeAppRebuild:
         created_apps: list = []
         created_clients: list = []
 
-        def _fake_async_app(*, token: str, client):
+        created_kwargs: list = []
+
+        def _fake_async_app(*, token: str, client, **kwargs):
             app = MagicMock()
             app.token = token
             app.client = client
             created_apps.append((token, client))
+            created_kwargs.append(kwargs)
             return app
 
         def _fake_async_web_client(*, token: str, user_agent_prefix: str):
@@ -450,7 +453,7 @@ class TestSocketModeAppRebuild:
 
         adapter._stop_socket_mode_handler = AsyncMock()
         adapter._close_workspace_clients = AsyncMock()
-        adapter._register_app_event_handlers = MagicMock()
+        adapter._register_bolt_handlers = MagicMock()
         adapter._start_socket_mode_handler = _fake_start
 
         with patch.object(_slack_mod, "AsyncApp", side_effect=_fake_async_app):
@@ -469,7 +472,9 @@ class TestSocketModeAppRebuild:
         # Primary token is the first bot token.
         app_token, app_client = created_apps[0]
         assert app_token == "xoxb-primary"
-        assert app_client.user_agent_prefix == _slack_mod._HERMES_SLACK_USER_AGENT_PREFIX
+        assert app_client.user_agent_prefix == _slack_mod.hermes_user_agent("HermesAgent")
+        assert created_kwargs[0].get("name") == "hermes-slack"
+        assert "before_authorize" in created_kwargs[0]
 
         # Per-workspace clients use the stored team_id → token mapping.
         client_tokens = {c[0] for c in created_clients}
@@ -478,7 +483,7 @@ class TestSocketModeAppRebuild:
         # Clean-up and handler wiring were performed in order.
         adapter._stop_socket_mode_handler.assert_awaited_once()
         adapter._close_workspace_clients.assert_awaited_once()
-        adapter._register_app_event_handlers.assert_called_once()
+        adapter._register_bolt_handlers.assert_called_once()
         assert len(start_calls) == 1
         assert start_calls[0] is adapter._app
 

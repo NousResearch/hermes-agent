@@ -516,9 +516,9 @@ def _extract_xlsx(path: str) -> str:
             if sheet.get("state", "visible") in {"hidden", "veryHidden"} or part not in names:
                 continue
             with contextlib.suppress(ET.ParseError, DefusedXmlException):
-                rows = _sheet_rows(zf.read(part), shared)
-                out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──",
-                        *(["\t".join(row) for row in rows] or ["(empty)"]), ""]
+                rows, notes = _sheet_rows(zf.read(part), shared)
+                body = ["\t".join(row) for row in rows] or ([] if notes else ["(empty)"])
+                out += [f"# ── Sheet: {sheet.get('name', 'Sheet')} ──", *body, *notes, ""]
     return _joined(out, "XLSX has no visible sheets with content")
 
 
@@ -529,14 +529,17 @@ def _col_index(ref: str) -> int:
     return max(idx - 1, 0)
 
 
-def _sheet_rows(xml_bytes: bytes, shared: list[str]) -> list[list[str]]:
+def _sheet_rows(xml_bytes: bytes, shared: list[str]) -> tuple[list[list[str]], list[str]]:
+    """A sheet's rows within the row/column caps, plus a note for each cap that hid a value."""
     # health: allow PLC0415 -- call-time, see _zip_xml
     from defusedxml import ElementTree as SafeET
 
     root = SafeET.fromstring(xml_bytes)
     s = f"{{{_NS_S}}}"
     rows: list[list[str]] = []
-    for row in itertools.islice(root.iter(f"{s}row"), _MAX_XLSX_ROWS_PER_SHEET):
+    row_iter = root.iter(f"{s}row")
+    cols_cut = False
+    for row in itertools.islice(row_iter, _MAX_XLSX_ROWS_PER_SHEET):
         cells: dict[int, str] = {}
         max_col = -1
         for cell in row.iter(f"{s}c"):
@@ -544,10 +547,18 @@ def _sheet_rows(xml_bytes: bytes, shared: list[str]) -> list[list[str]]:
             if col < _MAX_XLSX_COLS:
                 cells[col] = _cell_value(cell, shared, s)
                 max_col = max(max_col, col)
+            elif not cols_cut:
+                cols_cut = bool(_cell_value(cell, shared, s).strip())
         rows.append([cells.get(i, "") for i in range(max_col + 1)])
     while rows and not any(value.strip() for value in rows[-1]):
         rows.pop()
-    return rows
+    # Rows past the cap that hold a value; blank (formatted-only) rows hide nothing.
+    more = sum(1 for row in row_iter if any(_cell_value(c, shared, s).strip() for c in row.iter(f"{s}c")))
+    notes = [f"… [{more:,} more rows not shown: only the first {_MAX_XLSX_ROWS_PER_SHEET:,} rows of a "
+             "sheet are extracted]"] if more else []
+    if cols_cut:
+        notes.append(f"… [cells past the first {_MAX_XLSX_COLS} columns not shown]")
+    return rows, notes
 
 
 def _cell_value(cell: ET.Element, shared: list[str], s: str) -> str:

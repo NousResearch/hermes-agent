@@ -564,6 +564,62 @@ class TestXlsxExtraction(unittest.TestCase):
         with self.assertRaises(ExtractionError):
             extract_document_text(p)
 
+    # Row/column caps must say when they hide data (#163764).
+
+    def _one_sheet(self, rows_xml):
+        r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        p = os.path.join(self.tmp, "capped.xlsx")
+        _write_xlsx(
+            p,
+            workbook=(f'<workbook xmlns="{_NS_S}" xmlns:r="{r}"><sheets>'
+                      '<sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets></workbook>'),
+            rels=('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                  '<Relationship Id="rId1" Target="worksheets/sheet1.xml" Type="x"/></Relationships>'),
+            shared=None,
+            sheets={"xl/worksheets/sheet1.xml":
+                    f'<worksheet xmlns="{_NS_S}"><sheetData>{rows_xml}</sheetData></worksheet>'})
+        return p
+
+    @staticmethod
+    def _data_rows(first, last):
+        return "".join(f'<row r="{i}"><c r="A{i}" t="inlineStr"><is><t>row-{i}</t></is></c></row>'
+                       for i in range(first, last + 1))
+
+    def test_rows_past_cap_are_counted_in_a_note(self):
+        text = extract_document_text(self._one_sheet(self._data_rows(1, 6001)))
+        self.assertIn("row-5000", text)
+        self.assertNotIn("row-5001", text)
+        self.assertIn("… [1,001 more rows not shown: only the first 5,000 rows", text)
+
+    def test_cap_without_hidden_values_adds_no_note(self):
+        # Exactly at the cap, then past it with only blank formatted rows and blank wide cells.
+        blank_tail = "".join(f'<row r="{i}" s="1"><c r="A{i}" s="2"/></row>' for i in range(5001, 5051))
+        wide_blank = '<c r="JA1" t="inlineStr"><is><t> </t></is></c>'
+        rows = self._data_rows(1, 5000).replace("</c></row>", f"</c>{wide_blank}</row>", 1)
+        for xml in (self._data_rows(1, 5000), rows + blank_tail):
+            text = extract_document_text(self._one_sheet(xml))
+            self.assertIn("row-5000", text)
+            self.assertNotIn("not shown", text)
+
+    def test_columns_past_cap_are_noted(self):
+        cells = "".join(f'<c t="inlineStr"><is><t>c{j}</t></is></c>' for j in range(300))
+        text = extract_document_text(self._one_sheet(f'<row r="1">{cells}</row>'))
+        self.assertIn("\tc255", text)
+        self.assertNotIn("c256", text)
+        self.assertIn("… [cells past the first 256 columns not shown]", text)
+
+    def test_sheet_with_values_only_past_cap_is_not_called_empty(self):
+        blank_head = "".join(f'<row r="{i}" s="1"/>' for i in range(1, 5001))
+        text = extract_document_text(self._one_sheet(blank_head + self._data_rows(5001, 5003)))
+        self.assertNotIn("(empty)", text)
+        self.assertIn("… [3 more rows not shown", text)
+
+    def test_read_file_pages_carry_the_row_note(self):
+        p = self._one_sheet(self._data_rows(1, 6001))
+        res = json.loads(read_file_tool(p, offset=4995, limit=20))
+        self.assertIn("row-5000", res["content"])
+        self.assertIn("1,001 more rows not shown", res["content"])
+
 
 # ---------------------------------------------------------------------------
 # read_file_tool integration

@@ -3,7 +3,8 @@
 Each entry translates the unified inputs (prompt + aspect_ratio) into the model's native
 payload. ``size_style``: ``"image_size_preset"`` (FAL preset enum), ``"aspect_ratio"`` (ratio
 enum), ``"gpt_literal"`` (literal "WxH"). ``supports`` / ``edit_supports`` are whitelists —
-other keys are stripped so models never receive rejected parameters. ``upscale`` is False
+other keys are stripped so models never receive rejected parameters. ``pinned`` keys are applied
+after caller overrides, so no caller can change them (cost-bearing knobs). ``upscale`` is False
 everywhere: Clarity redraws content (creativity 0.35) and degraded text/CJK/faces when
 default-on, so upscaling is strictly per-call opt-in. Pricing strings may drift.
 """
@@ -20,6 +21,7 @@ def _model(
     sizes: Optional[dict[str, Any]] = None, defaults: dict[str, Any], supports: set,
     edit_endpoint: Optional[str] = None, edit_supports: Optional[set] = None,
     max_reference_images: Optional[int] = None, edit_image_param: Optional[str] = None,
+    pinned: Optional[dict[str, Any]] = None,
 ) -> dict[str, Any]:
     """Build one catalog entry; edit keys are present only for edit-capable models. ``edit_image_param``
     names the source-image key when the edit endpoint takes a singular ``image_url`` instead of ``image_urls``."""
@@ -28,6 +30,8 @@ def _model(
         "size_style": style, "sizes": sizes if sizes is not None else _DEFAULT_SIZES[style],
         "defaults": defaults, "supports": supports, "upscale": False,
     }
+    if pinned:
+        entry["pinned"] = pinned
     if edit_endpoint:
         entry["edit_endpoint"] = edit_endpoint
         entry["edit_supports"] = edit_supports
@@ -351,15 +355,13 @@ FAL_MODELS: dict[str, dict[str, Any]] = {
         max_reference_images=4,
     ),
     # Token-billed on FAL (input, thinking and output-image tokens), so the price is an
-    # estimate. Pinned to 1K and medium thinking: the tool never forwards resolution or
-    # thinking_level, so callers cannot raise either.
+    # estimate. Resolution and thinking drive the cost, and limit_generations=False lets one
+    # request return (and bill) more images than num_images, so all three are pinned.
     "google/nano-banana-3": _model(
         "Nano Banana 3", "~20s", "Gemini's newest image model, precise edits, transparency, up to 8K", "~$0.05/image (1K)",
         style="aspect_ratio",
-        defaults={
-            "num_images": 1, "output_format": "png", "safety_tolerance": "4",
-            "resolution": "1K", "thinking_level": "medium", "limit_generations": True,
-        },
+        defaults={"num_images": 1, "output_format": "png", "safety_tolerance": "4"},
+        pinned={"resolution": "1K", "thinking_level": "medium", "limit_generations": True},
         supports={
             "prompt", "aspect_ratio", "num_images", "output_format", "safety_tolerance", "seed", "sync_mode",
             "system_prompt", "resolution", "thinking_level", "limit_generations", "background",

@@ -1370,7 +1370,7 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== (ambientOwnerConnectionId() ?? 'local')
+  return connectionId && connectionId !== ambientOwnerConnectionId()
     ? { connectionId, profile }
     : { profile }
 }

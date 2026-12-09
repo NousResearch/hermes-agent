@@ -1,6 +1,12 @@
 import { fileUrlToNativePath, LOCAL_CONNECTION_ID } from '@hermes/shared'
 
-import { capabilityScoped, hermesApi, type OwnerScope, sessionFileOwnerScope } from '@/api/client'
+import {
+  ambientOwnerConnectionId,
+  capabilityScoped,
+  hermesApi,
+  type OwnerScope,
+  sessionFileOwnerScope
+} from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
 import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
@@ -373,7 +379,16 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
     // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
     // the profile that owns it; with no known owner the clip names no session.
     const session = sessionId ? sessionFileOwnerScope(sessionId) : null
-    const via = session ?? owner
+    const inheritOwnerConnection = Boolean(
+      session &&
+        !session.connectionId &&
+        owner?.connectionId &&
+        !ambientOwnerConnectionId() &&
+        (!owner.profile || owner.profile === session.profile)
+    )
+    const via: OwnerScope | undefined = session
+      ? { ...session, ...(inheritOwnerConnection ? { connectionId: owner?.connectionId } : {}) }
+      : owner
 
     if (window.hermesDesktop.getGatewayFileStreamUrl) {
       const conn = $connection.get()

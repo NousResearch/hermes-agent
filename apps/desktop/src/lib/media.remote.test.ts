@@ -310,6 +310,25 @@ describe('resolveMediaPlaybackSrc', () => {
       'hermes-media://stream/%2Ftmp%2Flocal.mp4'
     )
   })
+
+  it('keeps local playback local on an untagged remote primary when a local tile also has a known local session', async () => {
+    vi.stubGlobal('window', { hermesDesktop: {} })
+    $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
+    setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: 'local', profile: 'laptop' } : null))
+
+    await expect(
+      resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
+    ).resolves.toBe('hermes-media://stream/%2Ftmp%2Fclip.mp4')
+
+    await expect(resolveMediaPlaybackSrc('/tmp/clip.mp4', undefined, 'sess-local')).resolves.toBe(
+      'hermes-media://stream/%2Ftmp%2Fclip.mp4'
+    )
+
+    setSessionOwnerResolver(id => (id === 'sess-local' ? 'laptop' : null))
+    await expect(
+      resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
+    ).resolves.toBe('hermes-media://stream/%2Ftmp%2Fclip.mp4')
+  })
 })
 
 describe('gatewayMediaDataUrl', () => {

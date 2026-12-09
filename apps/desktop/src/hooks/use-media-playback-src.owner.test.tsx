@@ -1,10 +1,12 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { renderHook, waitFor } from '@testing-library/react'
+import { atom } from 'nanostores'
 import type { ReactNode } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
-import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { setApiRequestConnection, setApiRequestProfile, setSessionOwnerResolver } from '@/api/client'
 import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '@/app/chat/composer/scope'
+import { SessionViewProvider } from '@/app/chat/session-view'
 import { installBrowserDesktopBridge } from '@/lib/browser-desktop-bridge'
 import { $connection } from '@/store/session'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
@@ -14,6 +16,7 @@ import { useMediaPlaybackSrc } from './use-media-playback-src'
 const win = window
 
 afterEach(() => {
+  setSessionOwnerResolver(null)
   clearWebappSession()
   Reflect.deleteProperty(win, 'hermesDesktop')
   setApiRequestConnection(null)
@@ -91,4 +94,29 @@ it.each([
 
   await waitFor(() => expect(result.current.src).not.toBe(''))
   expect(result.current.src).toBe(expected)
+})
+
+it('keeps Electron local tile playback local on an untagged remote primary with a known local session', async () => {
+  Object.assign(win, { hermesDesktop: {} })
+  $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
+  setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: LOCAL_CONNECTION_ID, profile: 'laptop' } : null))
+
+  const scope = {
+    ...MAIN_COMPOSER_SCOPE,
+    connectionId: LOCAL_CONNECTION_ID,
+    profile: 'laptop',
+    target: 'tile:local' as const
+  }
+  const view = { $runtimeId: atom<null | string>(null), $storedId: atom<null | string>('sess-local') }
+
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <ComposerScopeProvider value={scope}>
+      <SessionViewProvider value={view as never}>{children}</SessionViewProvider>
+    </ComposerScopeProvider>
+  )
+
+  const { result } = renderHook(() => useMediaPlaybackSrc('/tmp/clip.mp4'), { wrapper })
+
+  await waitFor(() => expect(result.current.src).not.toBe(''))
+  expect(result.current.src).toBe('hermes-media://stream/%2Ftmp%2Fclip.mp4')
 })

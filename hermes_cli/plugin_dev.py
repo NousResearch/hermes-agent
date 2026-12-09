@@ -17,9 +17,9 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
 
-from hermes_cli.config import atomic_config_write, load_config_readonly
-from hermes_cli.plugin_isolation import isolation_mode
-from hermes_constants import get_hermes_home
+from hermes_cli.config import load_config_readonly
+from hermes_cli.plugin_isolation import in_process_import_refusal
+from hermes_constants import get_hermes_home, get_hermes_home_override
 
 
 class _DoctorLoadError(RuntimeError):
@@ -58,16 +58,21 @@ def _stage_copy(source: Path, staged: Path) -> None:
     shutil.copytree(source, staged, ignore=_ignore)
 
 
-def _carry_isolation(staging_home: Path) -> None:
-    """Give the staging home the caller's ``plugins.isolation`` (and ``plugins.host``): a fresh home
-    reads the in-process default, which would import a plugin the caller's profile keeps out of
-    this process."""
-    caller = load_config_readonly() or {}
-    carried: dict[str, Any] = {"isolation": isolation_mode(caller)}
-    section = caller.get("plugins")
-    if isinstance(section, dict) and "host" in section:
-        carried["host"] = section["host"]
-    atomic_config_write(staging_home / "config.yaml", {"plugins": carried}, create_only=True)
+def _refuse_to_run(plugin_path: Path) -> None:
+    """Refuse before any plugin code runs when Doctor cannot keep it in this process and its temporary
+    home: under ``plugins.isolation: host`` (decided on the caller's config) third-party code never runs
+    here, and a context-bound profile home outranks the temporary ``HERMES_HOME``."""
+    if get_hermes_home_override() is not None:
+        raise _DoctorLoadError(
+            "Plugin Doctor cannot run while a profile home is bound to this context: the plugin would "
+            "register against that profile's real home instead of Doctor's temporary one")
+    from hermes_cli.plugins import get_bundled_plugins_dir
+    bundled = plugin_path.is_relative_to(get_bundled_plugins_dir().resolve())
+    refusal = in_process_import_refusal(
+        f"Plugin Doctor's import and registration check of {plugin_path.name!r}",
+        source="bundled" if bundled else "user", config=load_config_readonly() or {})
+    if refusal is not None:
+        raise _DoctorLoadError(refusal)
 
 
 @contextmanager
@@ -77,6 +82,7 @@ def _doctor_runtime(plugin_path: Path):
     Private Doctor machinery, not a plugin test framework. Registration code runs under a temporary
     HERMES_HOME with outbound socket connects blocked.
     """
+    _refuse_to_run(plugin_path)
     stack = ExitStack()
     try:
         # The temp dir enters the stack FIRST so any failure below (ENOSPC / KeyboardInterrupt in
@@ -100,7 +106,6 @@ def _doctor_runtime(plugin_path: Path):
                     f"{plugin_path} holds {len(members)} plugins ({names}); point Doctor at one of them")
             staged = staging_root / members[0].name
             _stage_copy(members[0], staged)
-        _carry_isolation(home)
         stack.enter_context(patch.dict(os.environ, {
             "HERMES_HOME": str(home),
             "HERMES_BUNDLED_PLUGINS": str(bundled),

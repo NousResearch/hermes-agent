@@ -633,3 +633,66 @@ def test_no_workflow_file_keeps_the_label_approval_cleanup_or_publish_follower()
     hits = [(path.name, line) for path in sorted((ROOT / ".github/workflows").iterdir()) if path.is_file()
             for line in path.read_text(encoding="utf-8").splitlines() if retired.search(line)]
     assert not hits
+
+
+# --- maintainer documentation ---------------------------------------------------------------
+
+README_PATH = ROOT / ".github/workflows/README.md"
+
+
+def preview_section() -> str:
+    """The README section on /preview: its heading up to the next ``## `` heading."""
+    lines = README_PATH.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("## Preview images")), None)
+    assert start is not None, "README has no 'Preview images' section"
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("## ")), len(lines))
+    return "\n".join(lines[start:end])
+
+
+@pytest.mark.parametrize("needle", [
+    "`/preview`", "`preview-auth`", "`preview-publish`", "`PREVIEW_AUTH_APP_CLIENT_ID`",
+    "`PREVIEW_AUTH_APP_PRIVATE_KEY`", "`ACR_USERNAME`", "`ACR_PASSWORD`", "Members: Read-only",
+    "`content/read`", "`content/write`", "`all-of-nous`", "hermesagentpreviews.azurecr.io",
+    "`blacksmith-8vcpu-ubuntu-2404`", "`acr purge`",
+])
+def test_the_setup_section_names_each_thing_a_maintainer_configures(needle):
+    assert needle in preview_section()
+
+
+SETUP_SENTENCES = [
+    # Using it.
+    "comment exactly `/preview` on an open PR (forks included)",
+    "Only one preview runs per PR at a time: a `/preview` while one is running is ignored with a short reply"
+    " linking the running one; comment again after it finishes.",
+    "Comments from others get no reply and start nothing.",
+    "Re-running a run is refused and posts nothing; comment again.",
+    "cancel a stuck run to free the PR",
+    "members of child teams of all-of-nous are admitted",
+    "Azure admins own the 30-day `acr purge`",
+    "No job of this workflow can restore or save Actions caches (`cache-mode: none`); `issue_comment` runs are"
+    " read-only on main's caches by default anyway.",
+    # Limitations.
+    "L6: No exactly-once POST.",
+    'A cancel during the ack POST can leave a "started" comment unedited.',
+    "L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next `admit` of"
+    " the same PR reads it. A view that still shows that job running fails closed ('could not start'); only a"
+    " view that does not list it at all could let two runs build, and then `publish` stays serialized and"
+    " write-once.",
+    "L9: `GITHUB_TOKEN` 1,000 requests/hour/repository is shared with all workflows",
+    'Exhaustion, or more than 100 runs of one PR, makes a member\'s request "could not start". That is never an'
+    " unsafe proceed and never a cancel of an active run.",
+    "L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that job's runtime"
+    " token, which can upload artifacts to the same run. `publish` validates them before any credential is"
+    " present. The token has no cache access (`cache-mode: none`).",
+]
+
+
+@pytest.mark.parametrize("sentence", SETUP_SENTENCES)
+def test_the_setup_section_states_how_it_behaves_and_where_github_limits_it(sentence):
+    # Line wrapping in the README does not matter.
+    assert sentence in " ".join(preview_section().split())
+
+
+@pytest.mark.parametrize("word", ["approval", "label", "portal"])
+def test_the_setup_section_has_no_retired_or_unrelated_instructions(word):
+    assert word not in preview_section().lower()

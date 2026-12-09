@@ -42,6 +42,7 @@ pull_request / push main
 
 workflow_run CI started  → ci-review-comment.yml (live PR comment)
 PR labeled run-e2e       → label-rerun.yml (reruns CI, Docker, Nix)
+PR comment /preview      → docker-preview.yml (a member's request: build and publish a preview image)
 
 schedule daily 06:41 UTC → canary-release.yml → (release.py dispatches) stable-release.yml
                                                  └─ track-canary-red job → one `install-e2e-red` tracker issue
@@ -360,6 +361,132 @@ branch protection.
 | `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
+| `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview` builds the PR head and publishes it to the preview registry, with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
+
+---
+
+## Preview images (`/preview`)
+
+`docker-preview.yml` builds the image of a pull request's head the way a release builds
+`Dockerfile`, and publishes it to the preview registry `hermesagentpreviews.azurecr.io`,
+repository `hermes-agent`, as `v<base>-pr<N>-<sha7>` (slim) and `v<base>-pr<N>-<sha7>-desktop`,
+`linux/amd64` only. `<base>` is the newest release reachable from the PR's merge-base with
+`main`. Releases are untouched: they stay on Docker Hub through `docker.yml`.
+
+### Using it
+
+To request a preview, comment exactly `/preview` on an open PR (forks included). If you are an
+active `all-of-nous` member, the workflow replies once: "Preview build started …" with the commit
+and run link, and edits that same comment when the run ends (both image refs, a partial result,
+or failed/cancelled). Only one preview runs per PR at a time: a `/preview` while one is running is
+ignored with a short reply linking the running one; comment again after it finishes. Comments
+from others get no reply and start nothing. Re-running a run is refused and posts nothing; comment
+again. The run summary and the `preview-result` artifact carry the same refs and digests.
+
+The run builds the head it read when it started (the commit in the reply); a push after that
+stops the publish, and a new head gets new tags. A tag is written once and never overwritten. A
+run that waits long (for example for a runner) keeps the PR busy until it ends: cancel a stuck run
+to free the PR.
+
+### How it works
+
+| Job | Holds | Does |
+|---|---|---|
+| `auth` | environment `preview-auth`, `contents: read`, `pull-requests: read` | Checks the exact `/preview` of a newly created comment by a user (not a bot) on attempt 1, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and reads the PR's head SHA. |
+| `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
+| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored" or "could not start" reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
+| `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
+| `build` | nothing | Builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
+| `publish` | environment `preview-publish`, `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head and copies only to an absent tag (`skopeo copy --preserve-digests`, digest verified), or confirms that an existing tag holds this exact image. |
+| `report` | `contents: read` | Job summary and the `preview-result` artifact; red unless both images are published. |
+
+Security notes:
+
+- Every job runs this workflow file and its tools from `github.workflow_sha`, the default-branch
+  commit of the event, never from the PR. PR code runs only inside BuildKit on the `build`
+  runner, which has no token permission and no secret.
+- Nothing from the PR or the comment reaches a shell, an expression inside `run:` or a comment
+  body: values reach the scripts through `env:` only, and each script validates them again.
+- No job of this workflow can restore or save Actions caches (`cache-mode: none`);
+  `issue_comment` runs are read-only on main's caches by default anyway.
+- GitHub counts the members of child teams as team members
+  ([team membership](https://docs.github.com/en/rest/teams/members?apiVersion=2022-11-28#get-team-membership-for-a-user)), so members of child teams of all-of-nous are admitted.
+- Write-once rests on `preview-publish` holding the only write credential, usable from `main`
+  only. An Azure admin with another credential is outside that guarantee. After Azure deletes a
+  tag, a new `/preview` of the same head may publish it again.
+- Inherited, by design: anyone in all-of-nous can build any open PR; anyone who can push `v*`
+  tags moves the base release that later previews report. The run log, summary and artifact are
+  public and show the requester's login.
+
+### Maintainer setup (the workflow configures none of it)
+
+1. **Team**: `NousResearch/all-of-nous` exists; nothing to do. Only its `active` members'
+   `/preview` comments build anything.
+2. **Membership App**: an org owner creates a GitHub App owned by NousResearch with exactly one
+   permission, Organization → Members: Read-only (no repository permissions, no webhooks),
+   installs it on NousResearch (selected repository hermes-agent is enough) and generates a
+   private key. Use a dedicated App: the key in the environment carries every permission its App
+   has, whatever the token request asks for.
+3. **Environment `preview-auth`**: Settings → Environments → New; deployment branches and tags
+   "Selected" → `main` only; no required reviewers, no wait timer. Variable
+   `PREVIEW_AUTH_APP_CLIENT_ID` (the App's client ID), secret `PREVIEW_AUTH_APP_PRIVATE_KEY`.
+   Without them `auth` fails and nothing is built.
+4. **ACR token**: an Azure admin creates a repository-scoped token on `hermesagentpreviews` whose
+   scope map has `content/read` and `content/write` on repository `hermes-agent` only (no
+   `content/delete`, no `metadata/*`).
+5. **Environment `preview-publish`**: the same branch rule, no required reviewers; secrets
+   `ACR_USERNAME` (the token name) and `ACR_PASSWORD`.
+6. **Blacksmith**: confirm `blacksmith-8vcpu-ubuntu-2404` capacity for this repository.
+7. **Retention**: Azure admins own the 30-day `acr purge` task on
+   `hermesagentpreviews/hermes-agent`; no job here deletes anything. Tags must stay unlocked, or
+   the purge skips them.
+
+### After merge
+
+`issue_comment` runs only the default branch's workflow file, so none of this can run before the
+merge:
+
+- The first `/preview` starts (no `startup_failure`), `auth` gets `preview-auth`, the "started"
+  comment appears and is edited at the end.
+- `/preview` by a member on a small PR and on a fork PR: both tags published, and the
+  `preview-result.json` digests equal an anonymous manifest HEAD.
+- A non-member's `/preview`, `/Preview`, `/preview please`, an edited comment: no reply, no build.
+- "Re-run all jobs", "Re-run failed jobs" and re-running one job: refused, nothing posted or
+  edited.
+- Two members within seconds on one PR: one "started" comment and one build; the other gets one
+  "ignored" reply linking the first run.
+- A second `/preview` on the same head: already published, identity checked. Cancelling a run
+  during `build`: its comment is edited to "cancelled".
+
+### Limitations
+
+- L1: Every comment creates a run. `issue_comment` has no body filter
+  ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)), so every new comment on an issue or PR creates a run whose jobs are skipped.
+- L2: `notify` reads `admit`'s outputs after `admit` failed. GitHub does not state that a failed
+  job keeps its outputs ([outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs)); if they are empty, the reply is the generic
+  "could not start".
+- L3: GitHub does not document how current the filtered run list is ([runs](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list-workflow-runs-for-a-workflow)). `admit`
+  fails closed while the list does not show its own run; the `publish` group and the write-once
+  check cover the rest.
+- L4: A concurrency group keeps at most 100 pending jobs ([concurrency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idconcurrency)); an `admit` that
+  GitHub cancels gets a "could not start" reply from `notify`.
+- L5: More than 100 unfinished admitted candidates for one PR, or more than 300 unfinished runs per
+  status, fail closed.
+- L6: No exactly-once POST. If the "started" or reply POST times out after GitHub created the
+  comment, it is not retried and never searched for, so that comment keeps its first text. A
+  cancel during the ack POST can leave a "started" comment unedited.
+- L7: Ignored and not-started requests end red (`admit` fails), and GitHub may email the
+  commenter about the failed run.
+- L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next
+  `admit` of the same PR reads it. A view that still shows that job running fails closed ('could
+  not start'); only a view that does not list it at all could let two runs build, and then
+  `publish` stays serialized and write-once.
+- L9: `GITHUB_TOKEN` 1,000 requests/hour/repository is shared with all workflows
+  ([D10](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api?apiVersion=2022-11-28)). Exhaustion, or more than 100 runs of one PR, makes a member's request "could not
+  start". That is never an unsafe proceed and never a cancel of an active run.
+- L10: The `build` runner runs PR code inside BuildKit. A sandbox escape there would expose that
+  job's runtime token, which can upload artifacts to the same run. `publish` validates them before
+  any credential is present. The token has no cache access (`cache-mode: none`).
 
 ---
 
@@ -602,6 +729,7 @@ gh workflow run windows-install-update-e2e.yml --ref <branch> -f strict_acceptan
 | `deploy-site.yml` | Deploy Site | main (paths), release published, dispatch | skills-index (dispatch) |
 | `desktop-bundled-release.yml` | Desktop Bundled Release | dispatch, call | stable; commit/channel builds (dispatch) |
 | `desktop-bundle-smoke.yml` | Desktop bundle smoke | dispatch, call | desktop-bundled-release |
+| `docker-preview.yml` | Docker preview image | issue_comment (created) | none |
 | `docker.yml` | Docker Build, Test, and Publish | PR, main, call | stable |
 | `docs-search-monitor.yml` | Docs Search Monitor | cron 6 h, workflow_run(Deploy Site), dispatch | none |
 | `docs-site-checks.yml` | Docs Site Checks | R | ci |

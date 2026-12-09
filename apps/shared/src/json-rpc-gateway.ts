@@ -41,6 +41,8 @@ export interface GatewayClientOptions {
   createRequestId?: (nextId: number) => GatewayRequestId
   heartbeatDeadlineMs?: number
   heartbeatIntervalMs?: number
+  /** Capability advertisement (`server_requests`) failed with a non-`-32601` error on a live socket. */
+  onCapabilitiesError?: JsonRpcRequestChannelOptions['onCapabilitiesError']
   /** A server→client request handler threw; the channel already answered `-32603`. */
   onRequestHandlerError?: JsonRpcRequestChannelOptions['onRequestHandlerError']
   /** No handler accepted a server→client request; the channel already answered `-32601`. */
@@ -261,9 +263,15 @@ export class JsonRpcGatewayClient {
   private deferredReplayTimer: ReturnType<typeof setTimeout> | null = null
   private readonly stateHandlers = new Set<(state: ConnectionState) => void>()
   private readonly options: Required<
-    Omit<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
+    Omit<
+      GatewayClientOptions,
+      'onCapabilitiesError' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'
+    >
   > &
-    Pick<GatewayClientOptions, 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'>
+    Pick<
+      GatewayClientOptions,
+      'onCapabilitiesError' | 'onRequestHandlerError' | 'onUncorrelatedError' | 'onUnhandledRequest' | 'socketFactory'
+    >
 
   /**
    * This client is the Desktop app on the backend's own machine, read at each socket open
@@ -295,6 +303,7 @@ export class JsonRpcGatewayClient {
       heartbeatDeadlineMs: options.heartbeatDeadlineMs ?? DEFAULT_HEARTBEAT_DEADLINE_MS,
       heartbeatIntervalMs: options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS,
       notConnectedErrorMessage: options.notConnectedErrorMessage ?? 'gateway not connected',
+      onCapabilitiesError: options.onCapabilitiesError,
       onSocketClose: options.onSocketClose ?? (() => false),
       replay: options.replay ?? true,
       requestIdPrefix: options.requestIdPrefix ?? 'r',
@@ -321,6 +330,7 @@ export class JsonRpcGatewayClient {
         onUnsupported: () => this.fanOutDeferredReplay(),
         timeoutMs: REPLAY_REQUEST_TIMEOUT_MS
       },
+      onCapabilitiesError: this.options.onCapabilitiesError,
       onEvent: event => this.handleEvent(event),
       onHeartbeatFailure: error => this.invalidate(error.message),
       onRequestHandlerError: this.options.onRequestHandlerError,
@@ -421,6 +431,10 @@ export class JsonRpcGatewayClient {
     this.socket = socket
     this.channel.stopHeartbeat()
 
+    let opened = false
+    let settled = false
+    const preOpenFrames: string[] = []
+
     socket.addEventListener('message', message => {
       if (this.socket !== socket) {
         return
@@ -428,9 +442,19 @@ export class JsonRpcGatewayClient {
 
       const text = wireFrameText(message.data)
 
-      if (text !== null) {
-        this.channel.handleFrame(text)
+      if (text === null) {
+        return
       }
+
+      if (!opened) {
+        if (!settled) {
+          preOpenFrames.push(text)
+        }
+
+        return
+      }
+
+      this.channel.handleFrame(text)
     })
 
     socket.addEventListener('close', event => {
@@ -452,10 +476,11 @@ export class JsonRpcGatewayClient {
     })
 
     await new Promise<void>((resolve, reject) => {
-      let settled = false
       let timer: ReturnType<typeof setTimeout> | undefined
 
       const cleanup = () => {
+        preOpenFrames.length = 0
+
         if (timer !== undefined) {
           clearTimeout(timer)
         }
@@ -471,6 +496,8 @@ export class JsonRpcGatewayClient {
         }
 
         settled = true
+        opened = true
+        const queued = preOpenFrames.splice(0)
         cleanup()
         this.channel.attach(transport)
         // Install session barriers before open listeners can start history
@@ -478,6 +505,7 @@ export class JsonRpcGatewayClient {
         this.startReplay()
         this.setState('open')
         resolve()
+        this.flushPreOpenFrames(socket, queued)
       }
 
       // Every rejection below names its failure class. The boot overlay renders this message verbatim, and
@@ -552,6 +580,16 @@ export class JsonRpcGatewayClient {
         }, this.options.connectTimeoutMs)
       }
     })
+  }
+
+  private flushPreOpenFrames(socket: WebSocketLike, frames: string[]): void {
+    for (const frame of frames) {
+      if (this.socket !== socket) {
+        return
+      }
+
+      this.channel.handleFrame(frame)
+    }
   }
 
   private connectFailure(detail: string): Error {

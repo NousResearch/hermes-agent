@@ -203,6 +203,63 @@ async def test_restart_wait_ws_serves_the_parked_turn_and_refuses_every_other_ve
 
 
 @pytest.mark.asyncio
+async def test_restart_wait_ws_admits_client_capabilities_and_advertises_on_transport(tmp_path):
+    """During restart_wait draining, ``client.capabilities`` must pass through the draining gate
+    to the legacy fallback and advertise ``server_requests`` on the caller's ``WSTransport``, while
+    non-allowlisted write verbs still return ``4001 runtime_draining`` (regression for #151379)."""
+    from gateway.session_authority import LiveSession, SessionAuthority
+    from gateway.session_controls import AuthorityConnection
+    from tests.tui_gateway.test_client_identity_hello import _peer
+    from tui_gateway import server_requests
+    from tui_gateway.ws import _dispatch_request
+
+    db = storage_handle(tmp_path)
+    seed_session(db, "s", "test")
+    runner = SimpleNamespace(_draining=True, _running=True,
+                             session_runtime_descriptor={"state": "draining", "drain_reason": "restart_wait"})
+    authority = SessionAuthority(runner, profile_id="p", instance_id="owner",
+                                 epoch=db.runtime.begin_epoch(instance_id="owner"), persistence=storage_handle(tmp_path))
+    authority.sessions["s"] = LiveSession(None, "route")
+    identity = {"user_id": "human"}
+    peer = _peer(identity)
+    viewer = AuthorityConnection(authority, peer, identity, operator=True)
+    try:
+        assert server_requests.answers_requests(peer) is False
+        caps = await _dispatch_request(
+            viewer,
+            {"jsonrpc": "2.0", "id": 1, "method": "client.capabilities", "params": {"server_requests": True}},
+            "client.capabilities",
+            peer,
+        )
+        assert "result" in caps, caps
+        assert "clarify" in caps["result"]["server_requests"], caps
+        assert server_requests.answers_requests(peer) is True
+
+        client_decl = await _dispatch_request(
+            viewer,
+            {"jsonrpc": "2.0", "id": 2, "method": "client.capabilities",
+             "params": {"client": {"name": "hermes-desktop", "kind": "desktop"}}},
+            "client.capabilities",
+            peer,
+        )
+        assert "result" in client_decl, client_decl
+        assert peer.client_identity == {"name": "hermes-desktop", "kind": "desktop"}
+
+        refused = await _dispatch_request(
+            viewer,
+            {"jsonrpc": "2.0", "id": 3, "method": "config.set", "params": {"key": "model", "value": "x"}},
+            "config.set",
+            peer,
+        )
+        assert refused["error"]["code"] == 4001, refused
+        assert refused["error"]["message"] == "runtime_draining", refused
+    finally:
+        server_requests.forget(peer)
+        await viewer.close()
+        db.close()
+
+
+@pytest.mark.asyncio
 async def test_restart_wait_queues_only_interactive_input(tmp_path, monkeypatch):
     """Only the interactive WS submit commits queued input during the wait; a2a, kanban and hosted
     rooms call ``authority.submit`` directly and keep the plain refusal, so none of them can read a

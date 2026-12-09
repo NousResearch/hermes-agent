@@ -147,7 +147,7 @@ def test_close_and_retry_runs_under_its_own_run_even_from_a_relaunched_desktop(t
     source.write_text(RELAUNCHED_DESKTOP, encoding='utf-8')
     # Named apart from other tests' stand-in Hermes.exe: the explorer rung takes any fresh process of
     # this name as its launch. A GUI-subsystem exe, so no console window satisfies the focus wait.
-    relaunch = tmp_path / 'release' / 'win-unpacked' / 'HermesRetryDesktop.exe'
+    relaunch = install / 'apps' / 'desktop' / 'release' / 'win-unpacked' / 'HermesRetryDesktop.exe'
     relaunch.parent.mkdir(parents=True)
     subprocess.run([POWERSHELL, '-NoProfile', '-Command',
                     f"Add-Type -Path '{source}' -OutputAssembly '{relaunch}' -OutputType WindowsApplication"],

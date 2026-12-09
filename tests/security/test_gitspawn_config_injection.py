@@ -837,6 +837,29 @@ def test_session_snapshot_reports_status_unavailable_when_workspace_git_is_refus
     assert "visible subject" not in block
 
 
+@pytest.mark.platforms("posix")  # the helper is a shebang script
+def test_inherited_exec_path_does_not_supply_workspace_helpers(tmp_path, monkeypatch):
+    """git puts GIT_EXEC_PATH first on its children's PATH, resolved against the call's cwd when
+    relative. An inherited relative value would let the workspace supply the ``git-upload-pack``
+    that the reclaim sweep's ls-remote starts; the workspace env drops it."""
+    from hermes_cli import worktree_ops
+    marker = tmp_path / "EXEC_PATH_HELPER"
+    up, repo = tmp_path / "up", tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(up)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(up), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "clone", "-q", str(up), str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    helpers = repo / "helpers"
+    helpers.mkdir()
+    helper = helpers / "git-upload-pack"
+    helper.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    helper.chmod(0o755)
+    monkeypatch.setenv("GIT_EXEC_PATH", "helpers")
+    heads = worktree_ops._fetch_remote_branch_heads(str(repo))
+    assert not marker.exists()
+    assert heads is not None
+
+
 @pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
 def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     """A relative PATH entry resolves against each call's own cwd, so the repository's own ``git``

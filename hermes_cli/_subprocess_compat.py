@@ -800,6 +800,9 @@ def _workspace_base_env(base: Mapping[str, str] | None) -> dict[str, str]:
     # ``git config`` reads GIT_CONFIG as its only file, other commands ignore it: discovery would
     # read a different config than the guarded command runs with.
     env.pop("GIT_CONFIG", None)
+    # git puts GIT_EXEC_PATH first on its children's PATH, resolved against the call's cwd when
+    # relative: a workspace directory would supply the helpers git runs. git's built-in exec path is used.
+    env.pop("GIT_EXEC_PATH", None)
     # POSIX resolves a bare ``git`` from this PATH after chdir to the call's own cwd, so a relative
     # entry could select a repository's own ``git`` and a different binary per call site. Only
     # absolute entries are kept: the version gate then checks the binary every automatic call runs.

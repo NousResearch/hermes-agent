@@ -65,14 +65,15 @@ def docker_container_info():
     }
 
 
-def test_exec_in_container_calls_execvp(docker_container_info):
-    """Verifies os.execvp is called with correct args: runtime, tty flags,
+def test_exec_in_container_calls_execve(docker_container_info):
+    """Verifies os.execve is called with correct args: runtime, tty flags,
     user, env vars, container name, binary, and CLI args."""
     from hermes_cli.main_container import exec_in_container
 
     with patch("shutil.which", return_value="/usr/bin/docker"), \
          patch("subprocess.run") as mock_run, \
          patch("sys.stdin") as mock_stdin, \
+         patch("os.execve") as mock_execve, \
          patch("os.execvp") as mock_execvp, \
          patch.dict(os.environ, {"TERM": "xterm-256color", "LANG": "en_US.UTF-8"},
                     clear=False):
@@ -81,8 +82,9 @@ def test_exec_in_container_calls_execvp(docker_container_info):
 
         exec_in_container(docker_container_info, ["chat", "-m", "opus"])
 
-    mock_execvp.assert_called_once()
-    cmd = mock_execvp.call_args[0][1]
+    mock_execvp.assert_not_called()  # no PATH search after the lookup
+    mock_execve.assert_called_once()
+    cmd = mock_execve.call_args[0][1]
     assert cmd[0] == "/usr/bin/docker"
     assert cmd[1] == "exec"
     assert "-it" in cmd
@@ -102,11 +104,11 @@ def test_exec_in_container_calls_execvp(docker_container_info):
 # =============================================================================
 
 
-def _stand_in(folder, name: str):
-    """An executable ``folder/name`` that appends its argv to ``folder/name.ran`` and exits 0."""
+def _stand_in(folder, name: str, exit_code: int = 0):
+    """An executable ``folder/name`` that appends ``<DOCKER_HOST or unset> <argv>`` to ``folder/name.ran``."""
     folder.mkdir(exist_ok=True)
     program, ran = folder / name, folder / f"{name}.ran"
-    program.write_text(f'#!/bin/sh\necho "$*" >> "{ran}"\n', encoding="utf-8")
+    program.write_text(f'#!/bin/sh\necho "${{DOCKER_HOST:-unset}} $*" >> "{ran}"\nexit {exit_code}\n', encoding="utf-8")
     program.chmod(0o755)
     return program, ran
 
@@ -115,11 +117,15 @@ def _stand_in(folder, name: str):
 def entry(tmp_path, monkeypatch):
     """Run ``hermes config path`` through the CLI entry point against a HERMES_HOME holding ``.container-mode``.
 
-    ``os.execvp`` is recorded rather than replacing the test process; the runtime's inspect probe really runs.
-    Returns ``run(mode_text) -> (exit_code, handed_over_argvs, stderr)``; ``tmp_path / "bin"`` is first on PATH.
+    The process start is replayed first: ``hermes_cli.main`` loads the home's ``.env`` at import, which here
+    happened long before this test, so ``run`` loads it the same way. The hand-over (``os.execve``, and
+    ``os.execvp`` for older code) is recorded rather than replacing the test process; the runtime's inspect
+    probe really runs. Returns ``run(mode_text, capsys, dotenv="") -> (exit_code, handed_over, stderr)`` with
+    ``handed_over`` a list of ``(argv, env)``; ``tmp_path / "bin"`` is first on the launch PATH.
     """
     import sys
 
+    from hermes_cli import env_loader
     from hermes_cli import main as hermes_main
     from hermes_cli import main_container
 
@@ -129,14 +135,23 @@ def entry(tmp_path, monkeypatch):
     (tmp_path / "bin").mkdir()
     monkeypatch.setenv("HERMES_HOME", str(hermes_home))
     monkeypatch.setenv("PATH", f"{tmp_path / 'bin'}{os.pathsep}{os.environ.get('PATH', '')}")
-    for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH"):
+    for name in ("HERMES_DEV", "HERMES_DISABLE_FAST_CHAT_LAUNCH", "HERMES_DISABLE_FAST_SERVE_LAUNCH", "DOCKER_HOST"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr("hermes_constants.is_container", lambda: False)
-    handed_over: list[list[str]] = []
-    monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append(list(argv)))
+    monkeypatch.setattr(env_loader, "_DOTENV_PUBLISHED", {})
+    monkeypatch.setattr(env_loader, "_LAUNCH_ENVIRON", None)
+    monkeypatch.setattr(env_loader, "_LOADED_DOTENV_KEYS", set())
+    handed_over: list[tuple[list[str], dict | None]] = []
+    monkeypatch.setattr(main_container.os, "execve", lambda file, argv, env: handed_over.append((list(argv), env)))
+    monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append((list(argv), None)))
 
-    def run(mode_text: str, capsys):
+    def run(mode_text: str, capsys, dotenv: str = ""):
         (hermes_home / ".container-mode").write_text(mode_text, encoding="utf-8")
+        (hermes_home / ".env").write_text(dotenv, encoding="utf-8")
+        for line in dotenv.splitlines():  # whatever the load sets is put back at teardown (PATH: above)
+            if not line.startswith("PATH="):
+                monkeypatch.delenv(line.partition("=")[0], raising=False)
+        env_loader.load_hermes_dotenv(hermes_home=hermes_home)  # what importing hermes_cli.main does first
         monkeypatch.setattr(sys, "argv", ["hermes", "config", "path"])
         try:
             hermes_main.main()
@@ -195,9 +210,69 @@ def test_container_mode_file_from_the_nixos_module_routes_into_the_container(ent
         "hermes_bin=/data/current-package/bin/hermes\n",
         capsys,
     )
-    assert ran.read_text(encoding="utf-8").split() == ["inspect", "--format", "ok", "hermes-agent"]
+    assert ran.read_text(encoding="utf-8").split() == ["unset", "inspect", "--format", "ok", "hermes-agent"]
     assert len(handed_over) == 1
-    argv = handed_over[0]
+    argv = handed_over[0][0]
     assert argv[0] == str(program) and argv[1] == "exec"
     assert argv[argv.index("-u") + 1] == "hermes"
     assert argv[-4:] == ["hermes-agent", "/data/current-package/bin/hermes", "config", "path"]
+
+
+_MODULE_FILE = (
+    "backend=docker\ncontainer_name=hermes-agent\nexec_user=hermes\nhermes_bin=/data/current-package/bin/hermes\n"
+)
+
+
+@pytest.mark.platforms("posix")
+def test_container_runtime_is_found_and_run_with_the_launch_environment(entry, tmp_path, capsys):
+    """The home's ``.env`` is loaded before routing and lives in the directory the container writes. A PATH
+    it sets that puts a folder of that home first does not decide which ``docker`` runs, and what else it sets
+    (here DOCKER_HOST) reaches neither the inspect probe nor the hand-over: both get the launch environment,
+    and the hand-over is the program that lookup found."""
+    launch_path = os.environ["PATH"]
+    home_bin = tmp_path / ".hermes" / "bin"
+    _home_docker, home_ran = _stand_in(home_bin, "docker")
+    launch_docker, launch_ran = _stand_in(tmp_path / "bin", "docker")
+    _code, handed_over, _err = entry(
+        _MODULE_FILE, capsys,
+        dotenv=f"PATH={home_bin}{os.pathsep}{launch_path}\nDOCKER_HOST=unix:///from-home\nCOLORTERM=from-home\n")
+    assert not home_ran.exists()
+    assert launch_ran.read_text(encoding="utf-8").split() == ["unset", "inspect", "--format", "ok", "hermes-agent"]
+    assert len(handed_over) == 1
+    argv, env = handed_over[0]
+    assert argv[0] == str(launch_docker) and "COLORTERM=from-home" not in argv
+    assert env is not None and env.get("PATH") == launch_path and "DOCKER_HOST" not in env
+
+
+@pytest.mark.platforms("posix")
+def test_sudo_for_a_rootful_container_is_found_on_the_launch_path(entry, tmp_path, capsys):
+    """When the runtime cannot see the container, ``sudo -n <runtime>`` is tried; that ``sudo`` is looked up on
+    the launch PATH too, not on a PATH the home's ``.env`` set."""
+    launch_path = os.environ["PATH"]
+    home_bin = tmp_path / ".hermes" / "bin"
+    _home_sudo, home_ran = _stand_in(home_bin, "sudo")
+    launch_docker, _docker_ran = _stand_in(tmp_path / "bin", "docker", exit_code=1)
+    launch_sudo, sudo_ran = _stand_in(tmp_path / "bin", "sudo")
+    _code, handed_over, _err = entry(_MODULE_FILE, capsys, dotenv=f"PATH={home_bin}{os.pathsep}{launch_path}\n")
+    assert not home_ran.exists()
+    assert sudo_ran.read_text(encoding="utf-8").split()[1:3] == ["-n", str(launch_docker)]
+    assert len(handed_over) == 1 and handed_over[0][0][:3] == [str(launch_sudo), "-n", str(launch_docker)]
+
+
+@pytest.mark.platforms("posix")
+def test_container_routing_is_not_turned_off_by_the_homes_dotenv(entry, tmp_path, capsys):
+    """``HERMES_DEV=1`` turns routing off only when the command was started with it, not from the home's
+    ``.env``: with that line there, ``hermes`` is still handed to the container."""
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    _code, handed_over, _err = entry(_MODULE_FILE, capsys, dotenv="HERMES_DEV=1\n")
+    assert ran.exists()
+    assert len(handed_over) == 1 and handed_over[0][0][-2:] == ["config", "path"]
+
+
+@pytest.mark.platforms("posix")
+def test_container_routing_is_turned_off_by_hermes_dev_at_launch(entry, tmp_path, capsys, monkeypatch):
+    """Started with ``HERMES_DEV=1``, ``hermes`` runs the local checkout and nothing is handed over."""
+    _program, ran = _stand_in(tmp_path / "bin", "docker")
+    monkeypatch.setenv("HERMES_DEV", "1")
+    code, handed_over, _err = entry(_MODULE_FILE, capsys)
+    assert code == 0 and not ran.exists() and handed_over == []

@@ -84,6 +84,7 @@ def test_a_marked_profiles_container_mode_file_is_not_used(home, tmp_path, monke
     monkeypatch.delenv("HERMES_DEV", raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
     handed_over: list[list[str]] = []  # the real call replaces this process with the program
+    monkeypatch.setattr(main_container.os, "execve", lambda file, argv, env: handed_over.append(list(argv)))
     monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append(list(argv)))
     _mark(home)
     assert _hermes(monkeypatch, "config", "path") == 0
@@ -137,6 +138,7 @@ def test_a_container_mode_file_written_during_the_start_is_not_used(home, tmp_pa
     monkeypatch.delenv("HERMES_DEV", raising=False)
     monkeypatch.setattr(hermes_constants, "is_container", lambda: False)
     handed_over: list[list[str]] = []
+    monkeypatch.setattr(main_container.os, "execve", lambda file, argv, env: handed_over.append(list(argv)))
     monkeypatch.setattr(main_container.os, "execvp", lambda file, argv: handed_over.append(list(argv)))
     _mark(home)
     assert _hermes(monkeypatch, "config", "path") == 0

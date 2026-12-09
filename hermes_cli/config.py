@@ -397,11 +397,11 @@ def get_container_exec_info() -> Optional[dict]:
     """Read container mode metadata from HERMES_HOME/.container-mode.
     Written by the NixOS activation script when container.enable = true; tells the host CLI to
     exec into the container instead of running locally. None when container mode is off, when
-    already inside the container, or when HERMES_DEV=1 is set. Only FileNotFoundError is
+    already inside the container, or when HERMES_DEV=1 is set at launch. Only FileNotFoundError is
     swallowed; other errors (permissions, malformed data) propagate."""
-    if os.environ.get("HERMES_DEV") == "1":
+    from hermes_cli.env_loader import environ_before_dotenv  # the home's .env must not turn routing off
+    if environ_before_dotenv("HERMES_DEV") == "1":
         return None
-
     from hermes_constants import is_container
     if is_container():
         return None

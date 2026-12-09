@@ -1,16 +1,17 @@
 import './routines.css'
 
 import { useStore } from '@nanostores/react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
+import { recoverCronAuth } from '@/app/cron/cron-actions'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isCronAuthError } from '@/store/cron'
-import { reconnectGateway } from '@/store/gateway-reconnect'
 import { notifyError } from '@/store/notifications'
+import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
 import { Panel } from '../overlays/panel'
@@ -20,7 +21,7 @@ import { RoutineDetail } from './routine-detail'
 import { $heldRoutine } from './routine-held-delete'
 import { neighbourInList, routinesInPanelOrder } from './routine-model'
 import { RoutineSheet } from './routine-sheet'
-import { type RoutineSource, useRailRoutineSource } from './routine-source'
+import { normalizeRoutineConnectionId, type RoutineSource, useRailRoutineSource } from './routine-source'
 import { useRoutinesCopy } from './routines-copy'
 import { RoutineGroups } from './routines-panel'
 import {
@@ -121,7 +122,14 @@ interface RoutinesStageProps {
 function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: RoutinesStageProps) {
   const { t } = useI18n()
   const copy = useRoutinesCopy()
-  const [retrying, setRetrying] = useState(false)
+  const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
+  const scopeKey = `${normalizeRoutineConnectionId(source.connectionId) ?? ''}\u0000${listProfile}`
+  const scopeKeyRef = useRef(scopeKey)
+  scopeKeyRef.current = scopeKey
+  const [retrying, setRetrying] = useState<{ mode: 'auth' | 'generic'; scopeKey: string } | null>(null)
+  const retryingHere = retrying?.scopeKey === scopeKey ? retrying.mode : null
+
+  useEffect(() => () => { scopeKeyRef.current = '' }, [])
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -131,22 +139,33 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
   )
 
   const retryLoad = async (authFailed: boolean) => {
-    if (retrying) {
+    if (retryingHere !== null) {
       return
     }
 
-    setRetrying(true)
+    const attemptScope = scopeKey
+    setRetrying({ mode: authFailed ? 'auth' : 'generic', scopeKey: attemptScope })
 
     try {
       if (authFailed) {
-        await reconnectGateway()
+        const ready = await recoverCronAuth()
+
+        if (!ready || scopeKeyRef.current !== attemptScope) {
+          return
+        }
+      }
+
+      if (scopeKeyRef.current !== attemptScope) {
+        return
       }
 
       await source.refresh()
     } catch (error) {
-      notifyError(error, t.cron.failedLoad)
+      if (scopeKeyRef.current === attemptScope) {
+        notifyError(error, t.cron.failedLoad)
+      }
     } finally {
-      setRetrying(false)
+      setRetrying(current => (current?.scopeKey === attemptScope ? null : current))
     }
   }
 
@@ -162,26 +181,26 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
     )
   }
 
+  if (source.jobs.length === 0 && (Boolean(source.error) || retryingHere !== null)) {
+    const authFailed = source.error ? isCronAuthError(source.error) : retryingHere === 'auth'
+
+    return (
+      <div className="routines-detail">
+        <PageHeader title={t.cron.title} />
+        <EmptyState
+          action={
+            <Button disabled={retryingHere !== null} onClick={() => void retryLoad(authFailed)}>
+              {authFailed ? t.prompts.reconnect : t.common.retry}
+            </Button>
+          }
+          description={authFailed ? t.boot.failure.remoteDescription : undefined}
+          title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
+        />
+      </div>
+    )
+  }
+
   if (!source.loading && source.jobs.length === 0) {
-    if (source.error) {
-      const authFailed = isCronAuthError(source.error)
-
-      return (
-        <div className="routines-detail">
-          <PageHeader title={t.cron.title} />
-          <EmptyState
-            action={
-              <Button disabled={retrying} onClick={() => void retryLoad(authFailed)}>
-                {authFailed ? t.prompts.reconnect : t.common.retry}
-              </Button>
-            }
-            description={authFailed ? t.boot.failure.remoteDescription : undefined}
-            title={authFailed ? t.boot.failure.remoteTitle : t.cron.failedLoad}
-          />
-        </div>
-      )
-    }
-
     return (
       <div className="routines-detail">
         <PageHeader title={t.cron.title} />

@@ -1,6 +1,7 @@
 import { useStore } from '@nanostores/react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 
+import { $apiRequestScope } from '@/api/client'
 import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
@@ -14,7 +15,7 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
-import { cronRequestScope, mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
+import { mutateAndRefreshCronJobs, refreshCronJobs } from '../cron/cron-actions'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 
 import { $heldRoutine } from './routine-held-delete'
@@ -75,13 +76,11 @@ function useWindowRoutineSource(): RoutineSource {
   const snapshotScope = useStore($cronJobsSnapshotScope)
   const failedScope = useStore($cronJobsFailedScope)
   const failedError = useStore($cronJobsFailedError)
+  const apiScope = useStore($apiRequestScope)
   const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
-  const requestScope = cronRequestScope(listProfile)
+  const requestScope = `${apiScope.connectionId ?? ''}\u0000${listProfile}`
   const hasSnapshot = snapshotScope === requestScope
   const storeFailed = failedScope === requestScope
-  // A snapshot taken for another scope (or wiped by a switch) is no answer for this one.
-  const [answered, setAnswered] = useState(() => hasSnapshot)
-  const [error, setError] = useState<unknown>(null)
 
   const refresh = useCallback(async () => {
     const { refreshError, stale } = await refreshCronJobs(listProfile)
@@ -89,9 +88,6 @@ function useWindowRoutineSource(): RoutineSource {
     if (stale) {
       return
     }
-
-    setError(refreshError)
-    setAnswered(true)
 
     if (refreshError) {
       notifyError(refreshError, t.cron.failedLoad)
@@ -123,9 +119,9 @@ function useWindowRoutineSource(): RoutineSource {
   return {
     connectionId: null,
     createScope: profile => ({ profile }),
-    error: hasSnapshot && !storeFailed ? null : (error ?? (storeFailed ? (failedError ?? new Error(t.cron.failedLoad)) : null)),
+    error: storeFailed ? (failedError ?? new Error(t.cron.failedLoad)) : null,
     jobs,
-    loading: !answered && !hasSnapshot && !storeFailed && jobs.length === 0,
+    loading: !hasSnapshot && !storeFailed && jobs.length === 0,
     mutate,
     refresh,
     scopeFor: job => ({ profile: job.profile ?? null })

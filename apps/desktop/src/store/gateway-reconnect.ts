@@ -35,6 +35,12 @@ export function recoverRegisteredPrimaryGateway(
 
 export interface GatewayReconnectOptions {
   /**
+   * Drop any cached remote backend descriptor before re-dialing instead of
+   * trusting the public `/api/status` liveness probe (used by explicit 401/403
+   * auth-failure recovery).
+   */
+  forceRevalidate?: boolean
+  /**
    * Why the reconnect is running. `'manual'` (default) is an explicit user
    * recovery — the handler may unconditionally re-dial, including retrying a
    * credential that requires sign-in. `'restart-followthrough'` is the
@@ -49,6 +55,7 @@ type GatewayReconnectHandler = (options?: GatewayReconnectOptions) => Promise<vo
 
 let activeHandler: GatewayReconnectHandler | null = null
 let inFlight: Promise<void> | null = null
+let inFlightForceRevalidate = false
 
 export function registerGatewayReconnect(handler: GatewayReconnectHandler): () => void {
   activeHandler = handler
@@ -62,7 +69,11 @@ export function registerGatewayReconnect(handler: GatewayReconnectHandler): () =
 
 export function reconnectGateway(options?: GatewayReconnectOptions): Promise<void> {
   if (inFlight) {
-    return inFlight
+    if (!options?.forceRevalidate || inFlightForceRevalidate) {
+      return inFlight
+    }
+
+    return inFlight.catch(() => undefined).then(() => reconnectGateway(options))
   }
 
   const handler = activeHandler
@@ -71,10 +82,12 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
     return Promise.reject(new Error('Gateway reconnect is unavailable'))
   }
 
+  inFlightForceRevalidate = options?.forceRevalidate === true
   inFlight = Promise.resolve()
     .then(() => handler(options))
     .finally(() => {
       inFlight = null
+      inFlightForceRevalidate = false
     })
 
   return inFlight

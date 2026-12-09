@@ -1,7 +1,7 @@
 import './overview-pane.css'
 
 import { useStore } from '@nanostores/react'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router'
 
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
@@ -9,7 +9,7 @@ import { useChatItems } from '@/app/chat/items/use-chat-items'
 import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
 import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
-import { mutateAndRefreshCronJobs, refreshCronJobs } from '@/app/cron/cron-actions'
+import { mutateAndRefreshCronJobs, recoverCronAuth, refreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
 import { routinePaused, routineTitle } from '@/app/routines/routine-model'
 import { useAgentLabel } from '@/app/routines/routine-parts'
@@ -35,7 +35,6 @@ import { $clarifyRequests } from '@/store/clarify'
 import { getCronJobsSnapshotScope } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { activeGatewayConnectionId } from '@/store/gateway'
-import { reconnectGateway } from '@/store/gateway-reconnect'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
@@ -337,6 +336,7 @@ function useOverviewAgent(connectionId: string | undefined, sessionId: null | st
 interface OverviewRoutinesSectionProps {
   authFailed: boolean
   canCreate: boolean
+  connectionId: null | string
   failed: boolean
   onCreate: () => void
   onOpen: (job: CronJob) => void
@@ -350,6 +350,7 @@ interface OverviewRoutinesSectionProps {
 function OverviewRoutinesSection({
   authFailed,
   canCreate,
+  connectionId,
   failed,
   onCreate,
   onOpen,
@@ -360,33 +361,50 @@ function OverviewRoutinesSection({
   routines
 }: OverviewRoutinesSectionProps) {
   const { t } = useI18n()
-  const [retrying, setRetrying] = useState<'auth' | 'generic' | null>(null)
-  const showFailure = failed || (retrying !== null && routines.length === 0)
-  const showAuthFailure = failed ? authFailed : retrying === 'auth'
+  const ownerKey = `${normalizeRoutineConnectionId(connectionId) ?? ''}\u0000${profile ?? ''}`
+  const ownerKeyRef = useRef(ownerKey)
+  ownerKeyRef.current = ownerKey
+  const [retrying, setRetrying] = useState<{ mode: 'auth' | 'generic'; ownerKey: string } | null>(null)
+  const retryingHere = retrying?.ownerKey === ownerKey ? retrying.mode : null
+  const showFailure = failed || (retryingHere !== null && routines.length === 0)
+  const showAuthFailure = failed ? authFailed : retryingHere === 'auth'
+
+  useEffect(() => () => { ownerKeyRef.current = '' }, [])
 
   const retry = async () => {
-    if (retrying !== null) {
+    if (retryingHere !== null) {
       return
     }
 
+    const attemptOwner = ownerKey
     const auth = authFailed
-    setRetrying(auth ? 'auth' : 'generic')
+    setRetrying({ mode: auth ? 'auth' : 'generic', ownerKey: attemptOwner })
 
     try {
       if (auth) {
-        await reconnectGateway()
+        const ready = await recoverCronAuth()
+
+        if (!ready || ownerKeyRef.current !== attemptOwner) {
+          return
+        }
+      }
+
+      if (ownerKeyRef.current !== attemptOwner) {
+        return
       }
 
       const listProfile = sidebarProfileForScope($sessionListProfileScope.get())
       const { refreshError, stale } = await refreshCronJobs(listProfile)
 
-      if (!stale && refreshError) {
+      if (ownerKeyRef.current === attemptOwner && !stale && refreshError) {
         notifyError(refreshError, t.cron.failedLoad)
       }
     } catch (error) {
-      notifyError(error, t.cron.failedLoad)
+      if (ownerKeyRef.current === attemptOwner) {
+        notifyError(error, t.cron.failedLoad)
+      }
     } finally {
-      setRetrying(null)
+      setRetrying(current => (current?.ownerKey === attemptOwner ? null : current))
     }
   }
 
@@ -413,7 +431,7 @@ function OverviewRoutinesSection({
             <p className="portal-overview-empty">{showAuthFailure ? t.boot.failure.remoteTitle : t.cron.failedLoad}</p>
             <button
               className="portal-overview-new-routine"
-              disabled={retrying !== null}
+              disabled={retryingHere !== null}
               onClick={() => void retry()}
               type="button"
             >
@@ -586,6 +604,7 @@ function OverviewPaneContent() {
         <OverviewRoutinesSection
           authFailed={routinesAuthFailed}
           canCreate={canCreateRoutine}
+          connectionId={owner.connectionId ?? null}
           failed={routinesFailed}
           onCreate={createRoutine}
           onOpen={openRoutine}

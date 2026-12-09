@@ -82,8 +82,9 @@ def _active_manifests() -> Iterator:
     directory_keys = {manifest_key(m) for m in manifests}
     manifests += [m for m in discover_entrypoint_manifests() if manifest_key(m) not in directory_keys]
     disabled, enabled = _get_disabled_plugins(), _get_enabled_plugins()
-    for manifest in resolve_manifest_winners(manifests).values():
-        verdict = gate_manifest(manifest, disabled, enabled)
+    winners = resolve_manifest_winners(manifests)
+    for manifest in winners.values():
+        verdict = gate_manifest(manifest, disabled, enabled, frozenset(winners))
         if (verdict.action != "placeholder" or verdict.enabled) and requires_hermes_error(manifest) is None:
             yield manifest
     memory = _selected_memory_provider_manifest()

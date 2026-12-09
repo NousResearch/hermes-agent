@@ -252,16 +252,22 @@ def _model_provider_manifest_name(plugin_dir: Path, *, nested: bool = False) -> 
     """Manifest ``name:`` (default dir name) when *plugin_dir* declares ``kind: model-provider``, else None.
 
     Matches ``providers._declares_model_provider_kind`` (exact ``model-provider`` for flat installs) and
-    ``plugins_cmd._default_on`` (case-insensitive under ``model-providers/``).
+    ``plugins_cmd._default_on`` (case-insensitive under ``model-providers/``). A malformed manifest is no
+    provider (discovery skips it); an unreadable one raises ``ValueError``, so a default-on provider is never
+    silently dropped from the dependency union.
     """
     from pm.plugin_declarations import native_manifest_file, read_native_manifest
 
+    manifest_file = native_manifest_file(plugin_dir)  # raises ValueError on anything but a missing file
+    if manifest_file is None:
+        return None
     try:
-        manifest_file = native_manifest_file(plugin_dir)
-        if manifest_file is None:
-            return None
         manifest = read_native_manifest(manifest_file)
-    except (OSError, ValueError):
+    except ValueError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return None  # removed while being read
+        if isinstance(exc.__cause__, OSError):
+            raise
         return None
     kind = str(manifest.get("kind") or "").strip()
     if (kind.lower() if nested else kind) != "model-provider":
@@ -293,18 +299,22 @@ def _model_providers_from_home(home: Path, config: dict[str, Any], *, installing
     for scan_dir, nested in ((plugins_dir / "model-providers", True), (plugins_dir, False)):
         try:
             children = sorted(scan_dir.iterdir())
-        except OSError:
+        except (FileNotFoundError, NotADirectoryError):
             continue
+        except OSError as exc:
+            raise ValueError(f"could not inspect plugin directory: {scan_dir}") from exc
         for child in children:
             if child.name.startswith(("_", ".")) or (not nested and child.name == "model-providers"):
                 continue
-            try:
-                if not _is_directory(child):
-                    continue
-            except ValueError:
+            if not _is_directory(child):  # raises ValueError on anything but a missing child
                 continue
             source = staged if staged is not None and child.resolve() == replaced else child
-            manifest_name = _model_provider_manifest_name(source, nested=nested)
+            try:
+                manifest_name = _model_provider_manifest_name(source, nested=nested)
+            except ValueError:
+                if nested:
+                    raise  # every model-providers/ child is a provider: never drop its packages silently
+                continue  # a flat folder nobody can read may be any plugin: skipped, as discovery skips it
             if manifest_name is None:
                 continue
             key = f"model-providers/{child.name}" if nested else manifest_name

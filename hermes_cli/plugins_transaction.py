@@ -78,8 +78,12 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     after_needs = needs_workspace_member(after)
     if not after_needs:
         return
-    before_needs = needs_workspace_member(before)
-    added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in before.install_requirements)
+    # A plugin this update turns on (e.g. it becomes a default-on model provider) never had its requirements
+    # admitted: every one of them is new to the shared environment, however unchanged the manifest is.
+    was_active = staged_plugin_active(target, target)
+    before_needs = was_active and needs_workspace_member(before)
+    admitted = before.install_requirements if was_active else ()
+    added = tuple(spec for spec in unsatisfied_requirements(after) if spec not in admitted)
     if not added and before_needs:
         return
     if not interactive:

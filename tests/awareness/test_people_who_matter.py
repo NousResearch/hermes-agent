@@ -277,3 +277,41 @@ def test_important_senders_still_overrides(monkeypatch, woken):
     _flagged("pat", "Pat <pat@unknown.example>", dmarc_pass="unknown.example")
     _tick(NIGHT.replace(hour=23, minute=30))  # the 22:00-07:00 fallback: no activity seen
     assert woken == [["pat"]]
+
+
+def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_choices(accounts, monkeypatch):
+    """Cron runs jobs in parallel: the digest's note must not slip in after the wake's reply and before
+    the choices line, which would put the choices under the digest."""
+    import threading
+
+    from awareness import pipeline
+    from awareness.queue import StateChange
+    from persistence.conversation.messages import NewMessage
+
+    replied, digest_done = threading.Event(), threading.Event()
+
+    def slow_wake(store, session_id, items):
+        store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": "Hey, Dana needs you."}))
+        replied.set()
+        digest_done.wait(1.0)  # the digest gets every chance to write now
+        return SimpleNamespace(reply="Hey, Dana needs you.", silent=False, cost_usd=0.0, proposals=(), session_id=session_id)
+
+    monkeypatch.setattr("awareness.wake.run_wake", slow_wake)
+    monkeypatch.setattr("awareness.digest.compose_digest", lambda data, **kw: ("Your morning digest.", True))
+    commit_tick("gmail", [Change(app="gmail", item_id="fyi", kind="email", summary={"subject": "FYI"})], None)
+    queue.set_states([StateChange("gmail", "fyi", ChangeState.digest)])
+    _flagged("dana", DANA, dmarc_pass="acme.example")
+
+    def digest():
+        replied.wait(5)
+        pipeline.run_digest(now=NIGHT + timedelta(minutes=11))
+        digest_done.set()
+
+    worker = threading.Thread(target=digest)
+    worker.start()
+    _tick(NIGHT + timedelta(minutes=11))
+    worker.join(10)
+    text = _awareness_transcript()
+    reply, offer, note = (text.index(part) for part in ("Hey, Dana needs you.", "Always let Dana Lee through",
+                                                         "Your morning digest."))
+    assert reply < offer < note

@@ -224,7 +224,12 @@ def scoped_toolsets(store: Any, session_id: Optional[str], enabled: Optional[lis
         return enabled, disabled, False
     if enabled is not None and sorted(enabled) == sorted(WAKE_TOOLSETS):
         return list(WAKE_TOOLSETS), None, True
-    if enabled is not None and READS_TOOLSET not in enabled:
+    if enabled is None:
+        # None selects every toolset outside the session-only ones, which the reads are: spelled out.
+        from tools.toolsets import TOOLSET_SESSION_PLATFORMS, get_all_toolsets
+
+        enabled = [name for name in get_all_toolsets() if name not in TOOLSET_SESSION_PLATFORMS]
+    if READS_TOOLSET not in enabled:
         enabled = [*enabled, READS_TOOLSET]
     return enabled, disabled, False
 

@@ -77,6 +77,18 @@ def _measure_lock(store: Any) -> threading.Lock:
         return _MEASURE_LOCKS.setdefault(key, threading.Lock())
 
 
+_DELIVERY_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _delivery_lock(store: Any) -> threading.Lock:
+    """Held while a delivery writes to the awareness session (a wake's reply and its choices line, a
+    tick's notices, the digest): cron runs jobs in parallel, and the digest's note must never land
+    between a wake's reply and the choices under it."""
+    key = str(getattr(getattr(store, "scope", None), "hermes_home_key", "") or id(store))
+    with _MEASURE_LOCKS_GUARD:
+        return _DELIVERY_LOCKS.setdefault(key, threading.Lock())
+
+
 @contextmanager
 def _measured(store: Any, session_id: str) -> Iterator[_Cost]:
     """Run aux calls billed to the awareness session; ``usd`` is their recorded cost afterwards."""
@@ -267,9 +279,10 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
         broken = due_watcher_notices()
         refresh_people(store, now)
         _triage_all(store, session_id, now)
-        reply = _ration_and_wake(store, session_id, now)
-        notes = [notice_text(broken)] if broken else []
-        _save_notes(store, notes)
+        with _delivery_lock(store):
+            reply = _ration_and_wake(store, session_id, now)
+            notes = [notice_text(broken)] if broken else []
+            _save_notes(store, notes)
         output = _deliver(store, _route(job, resolve_target(store)), "\n\n".join([*notes, *([reply] if reply else [])]).strip())
         if broken:
             mark_told(broken)
@@ -318,7 +331,8 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
             text, _composed = compose_digest(data)
         check_run()
         # Saved before its inputs are consumed: a crash after this point keeps the message.
-        _save_notes(store, [text])
+        with _delivery_lock(store):
+            _save_notes(store, [text])
         queue.write_state(queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it instead of a model call
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])
         queue.record_event("digest", items=len(items), cost_usd=cost.usd, ref=cutoff)

@@ -171,6 +171,15 @@ def test_the_users_reply_in_the_awareness_session_is_an_ordinary_turn_with_its_r
     assert {"connector_read", "terminal", "write_file"} <= direct
 
 
+def test_a_host_on_the_default_tool_selection_keeps_the_account_reads(store):
+    """``enabled_toolsets=None`` (every ordinary toolset) excludes session-only ones such as the
+    reads: spelled out, the user's turn keeps its usual tools and gains ``connector_read``."""
+    from awareness.session import scoped_toolsets
+
+    enabled, _disabled, direct = scoped_toolsets(store, AWARENESS_SESSION_ID, None, None)
+    assert "awareness_reads" in enabled and "terminal" in enabled and not direct
+
+
 def test_the_wake_turn_itself_stays_read_only(store):
     """The turn written over untrusted mail: exactly the wake's reads, sent directly, nothing that
     writes, runs or reaches out."""

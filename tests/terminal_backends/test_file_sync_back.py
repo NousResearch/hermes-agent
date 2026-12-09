@@ -16,6 +16,7 @@ import pytest
 
 from terminal_backends.file_sync import (
     FileSyncManager,
+    SyncEntry,
     _cleanup_stale_sync_back_temp,
     _sha256_file,
     _SYNC_BACK_MAX_RETRIES,
@@ -73,14 +74,13 @@ def _skills_dir(tmp_path: Path, monkeypatch) -> Path:
 
 def _make_manager(
     tmp_path: Path,
-    file_mapping: list[tuple[str, str]] | None = None,
+    file_mapping: list[SyncEntry] | None = None,
     bulk_download_fn=None,
     seed_pushed_state: bool = True,
 ) -> FileSyncManager:
     """Create a FileSyncManager wired for testing.
 
-    *file_mapping* is a list of (host_path, remote_path) tuples that
-    ``get_files_fn`` returns.  If *None* an empty list is used.
+    *file_mapping* is the list of ``SyncEntry`` records ``get_files_fn`` returns.  If *None* an empty list is used.
 
     When *seed_pushed_state* is True (default), populate ``_pushed_hashes``
     from the mapping so sync_back doesn't early-return on the "nothing
@@ -97,11 +97,11 @@ def _make_manager(
         # Seed _pushed_hashes so sync_back's "nothing previously pushed"
         # guard does not early-return. Populate from the mapping when we
         # can; otherwise drop a sentinel entry.
-        for host_path, remote_path in mapping:
-            if os.path.exists(host_path):
-                mgr._pushed_hashes[remote_path] = _sha256_file(host_path)
+        for entry in mapping:
+            if os.path.exists(entry.host_path):
+                mgr._pushed_hashes[entry.remote_path] = _sha256_file(entry.host_path)
             else:
-                mgr._pushed_hashes[remote_path] = "0" * 64
+                mgr._pushed_hashes[entry.remote_path] = "0" * 64
         if not mgr._pushed_hashes:
             mgr._pushed_hashes["/_sentinel"] = "0" * 64
     return mgr
@@ -193,7 +193,7 @@ class TestSyncBackAppliesChanged:
         _write_file(host_file, original_content)
 
         remote_path = "/root/.hermes/skill.py"
-        mapping = [(str(host_file), remote_path)]
+        mapping = [SyncEntry(str(host_file), remote_path)]
 
         remote_content = b"print('v2 - edited on remote')"
         download_fn = _make_download_fn({
@@ -215,7 +215,7 @@ class TestSyncBackNewRemoteFile:
         # Existing mapping gives _infer_host_path a prefix to work with
         existing_host = tmp_path / "host" / "skills" / "existing.py"
         _write_file(existing_host, b"existing")
-        mapping = [(str(existing_host), "/root/.hermes/skills/existing.py")]
+        mapping = [SyncEntry(str(existing_host), "/root/.hermes/skills/existing.py")]
 
         # Remote has a NEW file in the same directory that was never pushed
         new_remote_content = b"# brand new skill created on remote"
@@ -300,7 +300,7 @@ class TestSyncBackNewRemoteFile:
         _skills_dir(tmp_path, monkeypatch).mkdir(parents=True)
         docs = tmp_path / ".hermes" / "cache" / "documents"
         doc = _write_file(docs / "a.txt", b"a")
-        mapping = [(doc, "/root/.hermes/cache/documents/a.txt")]
+        mapping = [SyncEntry(doc, "/root/.hermes/cache/documents/a.txt")]
         download_fn = _make_download_fn({
             "root/.hermes/cache/documents/node_modules/pkg.zip": b"zip",
             "root/.hermes/cache/documents/.git": b"file",
@@ -322,7 +322,7 @@ class TestSyncBackNewRemoteFile:
         docs = home / "cache" / "documents"
         _write_file(docs / "a.txt", b"a")
         mapping = iter_sync_files("/root/.hermes")
-        assert {remote for host, remote in mapping if host == str(docs / "a.txt")} == {
+        assert {e.remote_path for e in mapping if e.host_path == str(docs / "a.txt")} == {
             "/root/.hermes/cache/documents/a.txt", "/root/.hermes/external_skills/0/cache/documents/a.txt"}
         download_fn = _make_download_fn({
             "root/.hermes/cache/documents/node_modules/pkg.zip": b"zip",
@@ -341,7 +341,7 @@ class TestSyncBackNewRemoteFile:
         for rel in ("SKILL.md", ".git", "Node_Modules/note.txt"):
             _write_file(skill / rel, b"host")
         mapping = iter_sync_files("/root/.hermes")
-        assert {remote for _host, remote in mapping} >= {
+        assert {e.remote_path for e in mapping} >= {
             "/root/.hermes/skills/example/.git", "/root/.hermes/skills/example/Node_Modules/note.txt"}
         download_fn = _make_download_fn({
             f"root/.hermes/skills/example/{rel}": b"remote" for rel in ("SKILL.md", ".git", "Node_Modules/note.txt")})
@@ -388,7 +388,7 @@ class TestSyncBackNewRemoteFile:
         configure(first, second)
         note = _write_file(first / "Node_Modules" / "note.txt", b"host")
         mapping = iter_sync_files("/root/.hermes")
-        assert (note, "/root/.hermes/external_skills/0/Node_Modules/note.txt") in mapping
+        assert SyncEntry(note, "/root/.hermes/external_skills/0/Node_Modules/note.txt", "Node_Modules/note.txt") in mapping
         files = {"root/.hermes/external_skills/0/Node_Modules/note.txt": b"remote"}
 
         def download(dest: Path):
@@ -409,7 +409,7 @@ class TestSyncBackConflict:
         _write_file(host_file, original_content)
 
         remote_path = "/root/.hermes/config.json"
-        mapping = [(str(host_file), remote_path)]
+        mapping = [SyncEntry(str(host_file), remote_path)]
 
         # Host was modified after push
         host_file.write_bytes(b'{"v": 2, "host-edit": true}')
@@ -482,7 +482,7 @@ class TestInferHostPath:
         """Remote path in unmapped directory should return None."""
         host_file = tmp_path / "host" / "skills" / "a.py"
         _write_file(host_file, b"content")
-        mapping = [(str(host_file), "/root/.hermes/skills/a.py")]
+        mapping = [SyncEntry(str(host_file), "/root/.hermes/skills/a.py")]
 
         mgr = _make_manager(tmp_path, file_mapping=mapping)
         result = mgr._infer_host_path(
@@ -541,7 +541,7 @@ class TestSyncBackSizeCap:
 
         mgr = _make_manager(
             tmp_path,
-            file_mapping=[(skill_host, "/root/.hermes/skill.md")],
+            file_mapping=[SyncEntry(skill_host, "/root/.hermes/skill.md")],
             bulk_download_fn=download_fn,
         )
 
@@ -562,7 +562,7 @@ class TestSyncBackSizeCap:
         the first cut used is gone — non-secret settings live in config.yaml."""
         host_file = _write_file(tmp_path / "host_skill.md", b"original")
         files = {"root/.hermes/skill.md": b"remote_version"}
-        mgr = _make_manager(tmp_path, file_mapping=[(host_file, "/root/.hermes/skill.md")],
+        mgr = _make_manager(tmp_path, file_mapping=[SyncEntry(host_file, "/root/.hermes/skill.md")],
                             bulk_download_fn=_make_download_fn(files))
 
         monkeypatch.setenv("HERMES_SYNC_BACK_MAX_BYTES", "1")  # the first cut's env var: must be ignored
@@ -601,7 +601,7 @@ class TestSyncBackWindowsHost:
 
         host_file = tmp_path / "host" / "skill.py"
         _write_file(host_file, b"v1")
-        mgr = _make_manager(tmp_path, [(str(host_file), "/root/.hermes/skill.py")], bulk_download_fn=download)
+        mgr = _make_manager(tmp_path, [SyncEntry(str(host_file), "/root/.hermes/skill.py")], bulk_download_fn=download)
         mgr._pushed_hashes["/root/.hermes/skill.py"] = _sha256_bytes(b"v1")
         mgr.sync_back(hermes_home=tmp_path / ".hermes")
         assert host_file.read_bytes() == b"v2"
@@ -611,7 +611,7 @@ class TestSyncBackWindowsHost:
     def test_posix_remote_keys_match_on_windows(self, tmp_path):
         host_file = tmp_path / "host" / "skill.py"
         _write_file(host_file, b"v1")
-        mapping = [(str(host_file), "/root/.hermes/skills/a/skill.py")]
+        mapping = [SyncEntry(str(host_file), "/root/.hermes/skills/a/skill.py")]
         mgr = _make_manager(tmp_path, mapping, bulk_download_fn=_make_download_fn({
             "root/.hermes/skills/a/skill.py": b"v2", "root/.hermes/skills/a/new.md": b"new"}))
         mgr._pushed_hashes["/root/.hermes/skills/a/skill.py"] = _sha256_bytes(b"v1")

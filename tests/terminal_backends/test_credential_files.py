@@ -465,7 +465,7 @@ class TestCacheDirectoryMounts:
         mounts = get_cache_directory_mounts()
         assert "/root/.hermes/composer-pastes" in {m["container_path"] for m in mounts}
 
-        synced = {Path(host) for host, _ in iter_sync_files("~/.hermes")}
+        synced = {Path(entry.host_path) for entry in iter_sync_files("~/.hermes")}
         assert paste in synced
 
 

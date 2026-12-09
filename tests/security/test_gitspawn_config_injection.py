@@ -515,11 +515,19 @@ def test_automatic_logs_never_run_the_repository_signature_verifier(tmp_path):
     git("update-ref", "HEAD", signed)
     git("config", "log.showSignature", "true")
     git("config", "gpg.program", payload.as_posix())
+    # A repository-chosen default format can ask for the signature itself (%G?).
+    git("config", "format.pretty", "sig")
+    git("config", "pretty.sig", "format:sig=%G? %s")
 
     assert "signed subject" in build_coding_workspace_block(repo)
     assert web_git.review_commit_context(str(repo))["recent"].startswith("signed subject")
     assert "signed subject" in (git_state_hint(str(repo)) or "")
     assert worktree_ops._worktree_has_unpushed_commits(str(repo)) is True
+    from agent.context_references import _GIT_REFERENCE_ARGS, ContextReference, _expand_git_reference
+    ref = ContextReference("@git:1", "git", "1", 0, 6)
+    warning, block = _expand_git_reference(ref, repo, _GIT_REFERENCE_ARGS["git"](ref), "git log")
+    assert warning is None and block is not None
+    assert "signed subject" in block and "sig=" not in block
     assert not marker.exists()
     git("log", "-1")  # positive control: a plain log runs the verifier
     assert marker.exists()

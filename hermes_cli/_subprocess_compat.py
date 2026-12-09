@@ -360,6 +360,10 @@ _GIT_CONFIG_OVERRIDES = {
     "core.editor": "true",
     "sequence.editor": "true",
     "diff.external": "",
+    # A repository's ``format.pretty`` (or a ``pretty.<name>`` alias it names) could add ``%G``
+    # placeholders, which verify signatures with its ``gpg.program`` even under
+    # --no-show-signature; internal log/show use git's built-in default.
+    "format.pretty": "medium",
     # Run as a shell command against each alternate on fetch; ``true`` advertises no extra tips.
     "core.alternateRefsCommand": "true",
     # Hermes parses diff/log text; a repo's `color.ui`/`color.diff = always` wraps every line in ANSI

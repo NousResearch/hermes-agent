@@ -11,7 +11,9 @@ import os
 import re
 import stat
 import sys
+import threading
 import time
+from contextlib import contextmanager
 from functools import partialmethod
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -44,6 +46,9 @@ _TOKEN_DIR_NAME = "mcp-tokens"
 # Marks a client record Hermes wrote from ``oauth.client_id``. A registration response cannot carry it:
 # the SDK validates it into its model, which drops unknown keys, and ``set_client_info`` writes that.
 _CONFIGURED_CLIENT_MARK = "hermes_configured"
+_BINDING_LOCK_TIMEOUT_SECONDS = 30.0
+_binding_lock_holders: dict[str, threading.local] = {}
+_binding_lock_holders_guard = threading.Lock()
 
 class RefreshFenceTimeout(RuntimeError):
     """The refresh fence could not be acquired within its bound.
@@ -265,6 +270,21 @@ class HermesTokenStorage:
     _meta_path = partialmethod(_path, ".meta.json")
     _cimd_rejected_path = partialmethod(_path, ".cimd-off")
     _client_binding_path = partialmethod(_path, ".client-binding.json")
+    _client_binding_lock_path = partialmethod(_path, ".client-binding.lock")
+
+    @contextmanager
+    def _binding_lock(self):
+        """Cross-process lock over ``.client-binding.json``: every write to it re-reads it under this lock,
+        so a provider build recording evidence never replaces a binding another process's sign-in just
+        completed, and two first sign-ins cannot both bind."""
+        from hermes_cli.auth import _file_lock  # health: allow PLC0415 -- hermes_cli.auth is heavy; only binding writes need it
+
+        lock_path = self._client_binding_lock_path()
+        with _binding_lock_holders_guard:
+            holder = _binding_lock_holders.setdefault(str(lock_path), threading.local())
+        with _file_lock(lock_path, holder, _BINDING_LOCK_TIMEOUT_SECONDS,
+                        f"Timed out waiting for the MCP OAuth client binding lock ({lock_path})"):
+            yield
 
     def _state_paths(self) -> tuple[Path, Path, Path]:
         return self._tokens_path(), self._client_info_path(), self._meta_path()
@@ -449,8 +469,9 @@ class HermesTokenStorage:
 
     def bind_configured_client(self, client_id: str, issuer: str) -> None:
         """Record *issuer* for the configured client unless one is already recorded for it."""
-        if self.configured_client_issuer(client_id) is None:
-            _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
+        with self._binding_lock():
+            if self.configured_client_issuer(client_id) is None:
+                _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
 
     def record_configured_client_evidence(self) -> None:
         """A client signed in by a Hermes from before bindings existed has no binding, but its sign-in left a
@@ -458,7 +479,11 @@ class HermesTokenStorage:
         sign-in from back then stamped no ``hermes_issuer``). That holds whether or not the client record
         still carries the ``issuer`` a device login stamped on it. Keep that as evidence
         (``configured_client_evidence``) before a wipe or a rewrite loses it. Never touches an existing
-        binding file."""
+        binding file: the check and the write happen under the binding lock."""
+        with self._binding_lock():
+            self._record_configured_client_evidence_locked()
+
+    def _record_configured_client_evidence_locked(self) -> None:
         if self._client_binding_path().exists():
             return
         client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())
@@ -476,7 +501,8 @@ class HermesTokenStorage:
 
     def forget_configured_client(self) -> None:
         """Drop the configured-client binding (the server entry itself was removed)."""
-        self._client_binding_path().unlink(missing_ok=True)
+        with self._binding_lock():
+            self._client_binding_path().unlink(missing_ok=True)
 
     def cimd_rejected(self) -> bool:
         """True when this server has refused our metadata document before."""

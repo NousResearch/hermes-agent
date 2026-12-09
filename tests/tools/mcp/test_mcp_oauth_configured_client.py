@@ -531,6 +531,39 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
     assert srv.token_posts[-1] == (origin, "dcr-mcp.example.com", False)  # the mock serves every token endpoint on the origin
 
 
+def test_configured_client_binding_is_never_replaced_by_evidence_from_a_concurrent_build(hermes_home, monkeypatch) -> None:
+    """A provider build records a pre-binding sign-in's evidence while another process finishes a sign-in
+    and binds the client. Whatever the interleaving, the binding survives: evidence from metadata that
+    names only the shared host would otherwise let a later sign-in at a sibling server take the secret."""
+    import threading
+
+    tenant_a, tenant_b = "https://as1.example.com/tenant-a", "https://as1.example.com/tenant-b"
+    srv = _MovingAuthServer(hermes_home, monkeypatch, name="evidence_race")
+    srv.current, srv.issued_by_origin = tenant_a, True
+    srv.connect()
+    srv.forget_binding_as_before_the_fix()  # signed in before bindings existed: evidence comes from .meta.json
+    load = HermesTokenStorage.load_oauth_metadata
+    peer: list[threading.Thread] = []
+
+    def load_while_a_peer_binds(storage):  # the evidence capture's read of the saved metadata
+        if not peer:  # another process completes its sign-in at tenant-a now
+            peer.append(threading.Thread(target=HermesTokenStorage(srv.name).bind_configured_client,
+                                         args=("configured", tenant_a)))
+            peer[0].start()
+            peer[0].join(timeout=0.5)
+        return load(storage)
+
+    monkeypatch.setattr(HermesTokenStorage, "load_oauth_metadata", load_while_a_peer_binds)
+    srv.provider()
+    peer[0].join(timeout=10)
+    monkeypatch.setattr(HermesTokenStorage, "load_oauth_metadata", load)
+    assert HermesTokenStorage(srv.name).configured_client_issuer("configured") == tenant_a
+    srv.current = tenant_b
+    srv.login_wipe()
+    srv.connect()
+    assert srv.secret_posts_outside(tenant_a) == []
+
+
 def _without_redirect_iss(provider):
     """Entra's (and the origin-issued shape's) redirect carries no ``iss``: the sign-in then relies on the
     metadata issuer check alone."""

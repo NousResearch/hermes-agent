@@ -465,7 +465,7 @@ class TestCacheDirectoryMounts:
         mounts = get_cache_directory_mounts()
         assert "/root/.hermes/composer-pastes" in {m["container_path"] for m in mounts}
 
-        synced = {Path(host) for host, _ in iter_sync_files("~/.hermes")}
+        synced = {Path(entry.host_path) for entry in iter_sync_files("~/.hermes")}
         assert paste in synced
 
 
@@ -787,3 +787,113 @@ class TestMasterCredentialStoresAreNeverMountable:
             assert cf.get_credential_file_mounts() == []
         rec = next(r for r in caplog.records if "read guard raised" in r.message)
         assert rec.exc_info is not None, "traceback must be attached (logger.exception)"
+
+
+class TestSkillDeclaredAgentState:
+    """A skill's ``required_credential_files`` names service credentials, never Hermes' own state.
+
+    Skill metadata can be edited inside a remote sandbox and synced back, so honouring a declaration
+    of ``config.yaml`` or ``state.db`` would upload them into the sandbox on the next sync.
+    """
+
+    _AGENT_STATE = ["config.yaml", "state.db", "state.db-wal", "SOUL.md", "memories/MEMORY.md",
+                    "logs/agent.log", "sessions/s.json", "cron/jobs.json", "CONFIG.YAML",
+                    "profiles/work/config.yaml"]
+
+    def test_skill_view_then_sync_uploads_credentials_but_not_agent_state(self, tmp_path, monkeypatch):
+        import io
+        import json
+        import tarfile
+
+        from agent.skill_utils import parse_frontmatter
+        from terminal_backends.file_sync import FileSyncManager, iter_sync_files
+        from tools.skills_tool import skill_view
+
+        home = tmp_path / ".hermes"
+        for rel in (*self._AGENT_STATE, "google_token.json", "google_client_secret.json"):
+            (home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (home / rel).write_text(f"host {rel}")
+        google_md = Path(__file__).resolve().parents[2] / "skills/productivity/google-workspace/SKILL.md"
+        google_files = parse_frontmatter(google_md.read_text(encoding="utf-8"))[0]["required_credential_files"]
+        declared = [*self._AGENT_STATE, *google_files]
+        skill = home / "skills" / "demo" / "SKILL.md"
+        skill.parent.mkdir(parents=True)
+        skill.write_text("---\nname: demo\ndescription: d\nrequired_credential_files:\n"
+                         + "".join(f"  - {json.dumps(e)}\n" for e in declared) + "---\nBody\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr("tools.skills_tool.SKILLS_DIR", home / "skills")
+
+        result = json.loads(skill_view("demo"))
+        sandbox: dict[str, bytes] = {}
+        remote = "/home/agent/.hermes"
+
+        def upload(host, dest):
+            sandbox[dest] = Path(host).read_bytes()
+
+        def download(dest):
+            with tarfile.open(dest, "w") as tar:
+                for path, data in sandbox.items():
+                    info = tarfile.TarInfo(path.lstrip("/"))
+                    info.size = len(data)
+                    tar.addfile(info, io.BytesIO(data))
+
+        FileSyncManager(lambda: iter_sync_files(remote), upload, lambda paths: None, sync_interval=0,
+                        bulk_download_fn=download).sync(force=True)
+
+        assert result["missing_credential_files"] == self._AGENT_STATE
+        assert not [rel for rel in self._AGENT_STATE if f"{remote}/{rel}" in sandbox]
+        google_paths = [e["path"] if isinstance(e, dict) else e for e in google_files]
+        assert [rel for rel in google_paths if sandbox.get(f"{remote}/{rel}") == f"host {rel}".encode()] == google_paths
+
+    @pytest.mark.platforms("posix")
+    def test_agent_state_reached_through_a_symlink_is_refused(self, tmp_path):
+        home = tmp_path / ".hermes"
+        (home / "creds").mkdir(parents=True)
+        (home / "state.db").write_text("history")
+        (home / "creds" / "token.json").symlink_to(home / "state.db")
+        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
+            assert register_credential_files(["creds/token.json", "creds/../state.db"]) == [
+                "creds/token.json", "creds/../state.db"]
+            assert get_credential_file_mounts() == []
+
+    @pytest.mark.platforms("posix")
+    def test_protected_name_that_is_a_symlink_elsewhere_is_refused(self, tmp_path):
+        """The declared spelling is judged too: ``config.yaml`` or ``memories/`` pointing at an
+        unlisted location is still Hermes' state by the name every reader uses."""
+        home = tmp_path / ".hermes"
+        (home / "creds").mkdir(parents=True)
+        (home / "creds" / "plain.json").write_text("cfg")
+        (home / "notes").mkdir()
+        (home / "notes" / "MEMORY.md").write_text("mem")
+        (home / "config.yaml").symlink_to(home / "creds" / "plain.json")
+        (home / "memories").symlink_to(home / "notes", target_is_directory=True)
+        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
+            assert register_credential_files(["config.yaml", "memories/MEMORY.md", "../.hermes/config.yaml"]) == [
+                "config.yaml", "memories/MEMORY.md", "../.hermes/config.yaml"]
+            assert get_credential_file_mounts() == []
+            assert register_credential_files(["creds/plain.json"]) == []
+
+    def test_operator_configured_agent_state_still_mounts(self, tmp_path):
+        home = tmp_path / ".hermes"
+        home.mkdir()
+        (home / "config.yaml").write_text("terminal:\n  credential_files:\n    - memories/notes.md\n")
+        (home / "memories").mkdir()
+        (home / "memories" / "notes.md").write_text("n")
+        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
+            assert [m["container_path"] for m in get_credential_file_mounts()] == [
+                "/root/.hermes/memories/notes.md"]
+
+    def test_hyphenated_credential_named_like_a_state_dir_still_mounts(self, tmp_path):
+        """Only the SQLite store's ``state.db-*`` sidecars count as state; ``cron-token.json`` is a
+        service credential that merely shares a prefix with ``cron/``."""
+        home = tmp_path / ".hermes"
+        allowed = ["cron-token.json", "skills-api-key.json", "logs-x.json", "memories-key",
+                   "profiles/work/cron-token.json", "profiles/work/skills-api-key.json"]
+        refused = ["state.db-wal", "state.db-shm", "profiles/work/state.db-journal"]
+        for rel in (*allowed, *refused):
+            (home / rel).parent.mkdir(parents=True, exist_ok=True)
+            (home / rel).write_text(rel)
+        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
+            assert register_credential_files([*allowed, *refused]) == refused
+            assert sorted(m["container_path"] for m in get_credential_file_mounts()) == sorted(
+                f"/root/.hermes/{rel}" for rel in allowed)

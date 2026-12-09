@@ -122,11 +122,13 @@ def _commit(server_name: str, cfg: dict, on_commit: Optional[Callable[[], None]]
     with _COMMIT_GUARD:
         if flow is not None and getattr(flow, "cancelled", False):
             raise AttemptCanceled("canceled")
+        # Persist setup secrets (.env 0600) before config.yaml so a concurrent config watcher
+        # never observes an entry whose ${VAR} secret has not landed yet.
+        if on_commit is not None:
+            on_commit()
         if getattr(flow, "persist_config", True):
             if not _save_mcp_server(server_name, cfg):
                 raise RuntimeError(f"'{server_name}' was rejected: suspicious command/args configuration")
-        if on_commit is not None:
-            on_commit()
         if flow is not None:
             flow.committed = True
 

@@ -114,7 +114,11 @@ def _retry(authority, ref, operation, request):
                                    or request.connection_id not in (None, target.repair_id, target.connection_id)):
             raise ConnectorRefusal(*UNKNOWN_TARGET_REFUSAL)
     with _session_context(authority, ref):
-        _require_connectors(authority, ref)
+        is_hosted = any(
+            (target := operation.target(name)) is not None and target.kind == 'connector'
+            for name in request.connectors
+        )
+        _require_connectors(authority, ref, require_hosted=is_hosted)
         try:
             reason = run.reissue(operation, request.connectors)
         except AuthorityRefusal:
@@ -128,13 +132,14 @@ def _retry(authority, ref, operation, request):
     return _view(operation)
 
 
-def _require_connectors(authority, ref):
-    """The sidecar's ``_session_connector_gate``: connectors on, and ``manage_connections`` in the session's tools."""
+def _require_connectors(authority, ref, *, require_hosted: bool = True):
+    """The sidecar's ``_session_connector_gate``: ``manage_connections`` in the session's tools,
+    plus hosted connectors enabled when retrying a hosted target."""
     from tools import toolsets
     from tools.connectors import connectors_available
     from tui_gateway import connector_refusals as refusals
     enabled, disabled = _session_toolsets(authority, ref)
-    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or not connectors_available():
+    if 'manage_connections' not in toolsets._select_tool_names(enabled, disabled, quiet_mode=True) or (require_hosted and not connectors_available()):
         raise ConnectorRefusal(*refusals.CONNECTORS_UNAVAILABLE)
 
 

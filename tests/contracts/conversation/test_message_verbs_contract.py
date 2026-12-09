@@ -94,6 +94,17 @@ def test_append_completion_note_is_once_per_admission_over_the_lineage(backend, 
     assert repo.read_transcript(CHILD) == ()
 
 
+def test_a_completion_note_can_be_the_profile_s_own_message(backend, scope_a):
+    """A producer that posts as the bot (an awareness wake into its Bot Chat) records an ``assistant``
+    row: the user's reply is a turn whose history holds it as the bot's earlier words."""
+    dialogue(backend, scope_a)
+    repo = backend.open(scope_a).messages
+    note = repo.append_completion_note(S, "adm-bot", "Dana needs you.", None, {"job": "awareness"}, role="assistant")
+    row = repo.read_transcript(S)[-1]
+    assert (row.id, row.role, row.content, row.display_kind) == (note, "assistant", "Dana needs you.", None)
+    assert repo.append_completion_note(S, "adm-bot", "again", None, {}, role="assistant") == note
+
+
 def test_append_completion_note_refuses_a_new_note_under_a_live_turn(backend, scope_a):
     store_a = backend.open(scope_a)
     require_capability(backend, "transactional_claims")

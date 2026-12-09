@@ -144,6 +144,20 @@ def _has_bot_chat(store: Any) -> bool:
     return store.sessions.get_by_title(BOT_CHAT_TITLE) is not None
 
 
+def post_to_bot_chat(store: Any, text: str) -> Optional[str]:
+    """Post ``text`` into this bot's canonical Bot Chat as its own (``assistant``) message, with no
+    turn: the user's reply there is an ordinary Bot Chat turn in their own words, and the awareness
+    text it answers stays the bot's earlier message. None once admitted, else why not."""
+    from bots.roster_probe import BOT_CHAT_TITLE
+    from gateway.session_cron import deliver_to_local_chat
+    from hermes_constants import get_hermes_home
+
+    row = store.sessions.get_by_title(BOT_CHAT_TITLE)
+    if row is None:
+        return "this profile has no Bot Chat"
+    return deliver_to_local_chat(get_hermes_home(), store.lineage.tip(row.session_id), text, as_bot=True)
+
+
 def resolve_target(store: Any) -> Target:
     """Bot Chat for a Bot Mode bot, else the Inbox when a client reads it, else the first home
     channel, else the Inbox anyway."""

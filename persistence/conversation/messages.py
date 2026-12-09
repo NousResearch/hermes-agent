@@ -13,7 +13,7 @@ import hashlib
 import json
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Callable, ContextManager, Iterator, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
+from typing import Any, Callable, ContextManager, Iterator, Literal, Mapping, MutableMapping, Optional, Protocol, Sequence, runtime_checkable
 
 from ..core.conventions import RowVisibility
 from ..core.errors import PersistenceError
@@ -1188,8 +1188,8 @@ class MessageRepository(Protocol):
         """Record a detached delegation result once as a ``user`` row (display kind ``hidden`` when ``presentation_suppressed`` is set, else ``async_delegation_complete``): a row with the same identity in the session or its compression ancestors is returned instead. A new insert refuses under a live turn lease (``TurnLeaseLost``) or on a session ended by compression (``CompressionClosed``)."""
         ...
 
-    def append_completion_note(self, session_id: SessionId, admission_id: str, content: str, display_kind: str, metadata: Mapping[str, JsonValue]) -> MessageId:
-        """Record an unviewed completion's note once as a ``user`` row, keyed by ``admission_id`` (stored as ``metadata.completion_admission``) over the compression lineage, with the guards of ``append_delegation_delivery``."""
+    def append_completion_note(self, session_id: SessionId, admission_id: str, content: str, display_kind: Optional[str], metadata: Mapping[str, JsonValue], *, role: Literal["user", "assistant"] = "user") -> MessageId:
+        """Record an unviewed completion's note once as a ``role`` row (``user`` unless the producer posts as the profile's own message: ``assistant``), keyed by ``admission_id`` (stored as ``metadata.completion_admission``) over the compression lineage, with the guards of ``append_delegation_delivery``."""
         ...
 
     def replace_transcript(self, session_id: SessionId, messages: Sequence[NewMessage], mode: ReplaceMode, *, reject_active_turn_lease: bool = False) -> ReplaceResult:

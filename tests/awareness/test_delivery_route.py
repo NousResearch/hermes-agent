@@ -99,9 +99,22 @@ def _filed_to_inbox() -> bool:
         store.close()
 
 
+def _bot_posts(monkeypatch, error=None) -> list:
+    """What the tick posted into Bot Chat through the owner's note door (no turn)."""
+    from gateway import session_cron
+
+    posts: list = []
+
+    def post(home, chat_id, text, *, diagnostic=False, as_bot=False):
+        posts.append((chat_id, text, as_bot))
+        return error
+    monkeypatch.setattr(session_cron, "deliver_to_local_chat", post)
+    return posts
+
+
 # branch -> (job output, scheduler targets, filed to the Inbox)
 EXPECTED = {
-    "bot_chat": (True, [("bot-chat", "")], False),
+    "bot_chat": (False, [], False),
     "inbox": (False, [], True),
     "home": (True, [("telegram", "4242")], False),
     "none": (False, [], True),
@@ -118,6 +131,7 @@ def test_a_wake_reaches_the_bot_chat_else_the_inbox_else_the_home_channel(monkey
     monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: WAKE)
     monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
 
+    posts = _bot_posts(monkeypatch)
     runner = builtin_runner(tick["script"])
     assert runner is not None
     ok, output = runner(tick, None, None)
@@ -126,8 +140,21 @@ def test_a_wake_reaches_the_bot_chat_else_the_inbox_else_the_home_channel(monkey
     delivered, turns = _deliver(monkeypatch, tick, output)
     assert delivered == targets
     assert _filed_to_inbox() == filed
-    if branch == "bot_chat":  # the bot's own chat gets one turn carrying the wake, nowhere else
-        assert len(turns) == 1 and WAKE in turns[0]
+    assert turns == []  # never a bot turn: the wake's words came from someone else's mail
+    # The bot's own chat gets the wake as the bot's posted message, nowhere else.
+    assert posts == ([("bot-chat-1", WAKE, True)] if branch == "bot_chat" else [])
+
+
+def test_a_bot_whose_gateway_is_elsewhere_files_the_wake_to_its_inbox(monkeypatch):
+    """No owner in this process can post the note: the wake is filed to the Inbox, still no turn."""
+    _profile(monkeypatch, "bot_chat")
+    pipeline.ensure_pipeline_jobs()
+    tick = _job(pipeline.TICK_RUNNER)
+    monkeypatch.setattr(pipeline, "_ration_and_wake", lambda store, session_id, now: WAKE)
+    monkeypatch.setattr(pipeline, "_triage_all", lambda store, session_id, now: None)
+    posts = _bot_posts(monkeypatch, error="local chat bot-chat-1: no gateway in this process owns its session")
+    assert pipeline.run_awareness_tick(job=tick) == ""
+    assert len(posts) == 1 and _filed_to_inbox()
 
 
 def _job(runner: str) -> dict:
@@ -144,9 +171,11 @@ def test_a_bot_s_digest_and_broken_watcher_notice_go_to_its_bot_chat(monkeypatch
     monkeypatch.setattr(digest, "compose_digest", lambda data: ("Your morning digest: 2 quiet emails.", True))
     queue.record_event("proposal", ref="Watch the build")
     job = _job(pipeline.DIGEST_RUNNER)
+    posts = _bot_posts(monkeypatch)
     ok, text = pipeline.run_digest_job(job, "")
     _targets, turns = _deliver(monkeypatch, job, text)
-    assert ok and len(turns) == 1 and "Your morning digest" in turns[0]
+    assert ok and text == "" and turns == []
+    assert len(posts) == 1 and "Your morning digest" in posts[0][1] and posts[0][2] is True
 
     broken = [notices.WatcherIncident(incident_id="i1", account="gmail", error="gmail: sign-in expired",
                                       state="detected")]
@@ -157,4 +186,5 @@ def test_a_bot_s_digest_and_broken_watcher_notice_go_to_its_bot_chat(monkeypatch
     tick = _job(pipeline.TICK_RUNNER)
     output = pipeline.run_awareness_tick(job=tick)
     _targets, turns = _deliver(monkeypatch, tick, output)
-    assert len(turns) == 1 and notices.notice_text(broken) in turns[0]
+    assert output == "" and turns == []
+    assert len(posts) == 2 and notices.notice_text(broken) in posts[1][1]

@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 import time
-from typing import Any
+from typing import Any, Literal, Optional
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite.conversation._store.messages import _bump_session_counters, _check_transcript_write_guards, _message_row_params
 from persistence.sqlite.conversation._store.rules import stamp_message_uid
@@ -29,23 +29,25 @@ def append_delegation_delivery(holder: StoreHolder, session_id: str, content: st
                                         (delegation_id, metadata.get("delivery_notice", "")))
 
 
-def append_completion_note(holder: StoreHolder, session_id: str, admission_id: str, content: str, display_kind: str,
-                           metadata: dict[str, Any]) -> int:
+def append_completion_note(holder: StoreHolder, session_id: str, admission_id: str, content: str,
+                           display_kind: Optional[str], metadata: dict[str, Any], *,
+                           role: Literal["user", "assistant"] = "user") -> int:
     """Record an unviewed completion's note once, keyed by its admission (stored as ``completion_admission``)."""
     return _append_detached_result(holder,
         session_id, content, display_kind, {**metadata, "completion_admission": admission_id},
-        "json_extract(m.display_metadata, '$.completion_admission') = ?", (admission_id,))
+        "json_extract(m.display_metadata, '$.completion_admission') = ?", (admission_id,), role=role)
 
 
-def _append_detached_result(holder: StoreHolder, session_id: str, content: str, display_kind: str, metadata: dict[str, Any],
-                            match_sql: str, params: tuple) -> int:
-    """Record a result that arrived between turns as a user row once, including replay after rotation: a row
+def _append_detached_result(holder: StoreHolder, session_id: str, content: str, display_kind: Optional[str],
+                            metadata: dict[str, Any], match_sql: str, params: tuple, *,
+                            role: Literal["user", "assistant"] = "user") -> int:
+    """Record a result that arrived between turns as a ``role`` row once, including replay after rotation: a row
     ``match_sql`` (a condition on ``m``) finds in the compression lineage is returned instead. Check and insert
     share the writer transaction, so independent gateway processes cannot duplicate it; a live turn refuses it."""
     from persistence.sqlite.conversation._store.messages_sql import _INSERT_MESSAGE_SQL
     msg = {"content": content, "display_kind": display_kind, "display_metadata": metadata}
     stamp_message_uid(msg)  # a fresh occurrence: mint its durable id
-    row = _message_row_params(holder, session_id, "user", msg, None, time.time(), keep_reasoning=True)
+    row = _message_row_params(holder, session_id, role, msg, None, time.time(), keep_reasoning=True)
 
     def _do(conn):
         existing = conn.execute(_LINEAGE_MATCH_SQL + match_sql + " LIMIT 1", (session_id, *params)).fetchone()

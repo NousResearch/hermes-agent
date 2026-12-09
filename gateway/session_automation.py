@@ -415,7 +415,8 @@ def automation_display_metadata(metadata):
 _AUTOMATION_METADATA = frozenset({'gateway_session_key', 'gateway_session_id', 'automation_identities',
     'turn_author', 'notification_origin', 'original_trigger_message_id', 'notification_category',
     'display_kind', 'display_text', 'gateway_proven_session_id', 'gateway_completion_ids', 'heartbeat_tick',
-    'completion_wakes_parent', 'completion_resumes_parent', 'requester_user_id', 'plugin_card'})
+    'completion_wakes_parent', 'completion_resumes_parent', 'completion_posts_as_bot', 'requester_user_id',
+    'plugin_card'})
 
 
 def admission_display(payload):
@@ -665,6 +666,12 @@ def snapshot_local_automation(authority, adapter, event, identity, entry):
         if event.metadata['completion_resumes_parent'] is not True:
             raise AuthorityRefusal('invalid_params')
         descriptor['resumes_parent'] = True
+    if 'completion_posts_as_bot' in event.metadata:
+        # Finished text the profile posts as its own message (gateway/session_completion_notes.py): an
+        # ``assistant`` row, never a turn. Only ``True`` is stored, so an older fingerprint is unchanged.
+        if event.metadata['completion_posts_as_bot'] is not True:
+            raise AuthorityRefusal('invalid_params')
+        descriptor['posts_as_bot'] = True
     if event.metadata.get('turn_author') is not None:
         from agent.turn_author import parse_turn_author
         descriptor['turn_author'] = parse_turn_author(event.metadata['turn_author'])

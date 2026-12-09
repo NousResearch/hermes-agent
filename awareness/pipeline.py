@@ -234,11 +234,18 @@ def _save_notes(store: Any, notes: Sequence[str]) -> None:
 
 def _deliver(store: Any, target: Target, text: str) -> str:
     """Inbox: the session (already holding ``text``) is filed unread and the job output stays empty.
-    A home channel: the text is the job's output, which the scheduler delivers."""
-    from awareness.session import file_to_inbox, session_tip
+    Bot Chat: ``text`` is posted there as the bot's own message, never a turn (its words came from mail
+    someone else wrote); a profile whose gateway is not in this process files it to the Inbox instead.
+    A home channel: the text is the job's output, which the scheduler posts."""
+    from awareness.session import file_to_inbox, post_to_bot_chat, session_tip
 
-    if not text or not target.inbox:
+    if not text or not (target.inbox or target.bot_chat):
         return text
+    if target.bot_chat:
+        error = post_to_bot_chat(store, text)
+        if error is None:
+            return ""
+        logger.warning("Awareness could not post to Bot Chat, so it went to the Inbox: %s", error)
     file_to_inbox(store, session_tip(store), text)
     return ""
 
@@ -402,7 +409,7 @@ def _route(job: Optional[dict], target: Target) -> Target:
     dispatched job record, and the saved job follows so every surface shows the real destination."""
     from cron.jobs import update_job
 
-    deliver = "local" if target.inbox else str(target.platform)
+    deliver = _deliver_for(target)
     if job is not None and job.get("deliver") != deliver:
         job["deliver"] = deliver
         update_job(job["id"], {"deliver": deliver})
@@ -424,7 +431,13 @@ def _deliver_value() -> str:
         target = resolve_target(store)
     finally:
         store.close()
-    return "local" if target.inbox else str(target.platform)
+    return _deliver_for(target)
+
+
+def _deliver_for(target: Target) -> str:
+    """The job's ``deliver``: only a home channel is the scheduler's to post; the Inbox and Bot Chat
+    are written by the tick itself (``_deliver``)."""
+    return "local" if target.inbox or target.bot_chat else str(target.platform)
 
 
 def ensure_pipeline_jobs() -> None:

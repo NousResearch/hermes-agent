@@ -444,7 +444,8 @@ class PluginLoaderMixin:
             # Re-gate: a placeholder (disabled, not enabled, catalog-removed) or a requires_hermes mismatch
             # carries the same error-set shape as a failed load but must never be imported.
             if failed is None or hermes_fit_error(failed) or gate_manifest(
-                    failed, _get_disabled_plugins(), _get_enabled_plugins()).action not in ("defer", "load"):
+                    failed, _get_disabled_plugins(), _get_enabled_plugins(),
+                    frozenset(self._plugins)).action not in ("defer", "load"):  # ty: ignore[missing-attribute] -- the PluginManager host owns _plugins
                 return False
             with _ABANDONED_LOADERS_LOCK:  # its hung import is still running: another retry only leaks a thread
                 if any(t.is_alive() and t.name == f"{_LOADER_THREAD_PREFIX}{manifest_key(failed)}" for t in _ABANDONED_LOADERS):
@@ -541,7 +542,7 @@ class PluginLoaderMixin:
 
         def _credit() -> list[str]:
             """Attribute every tool registered since ``before`` to this plugin."""
-            registered = [t for t in self._plugin_tool_names if t not in before]
+            registered = [t for t in list(self._plugin_tool_names) if t not in before]
             if registered:
                 loaded.tools_registered = registered
                 self._predeclared_tools[lookup_key] = registered
@@ -819,7 +820,7 @@ class PluginLoaderMixin:
             "  registered: %d tool(s), %d hook(s), %d middleware, %d slash command(s), %d CLI command(s)",
             len(loaded.tools_registered), len(loaded.hooks_registered),
             len(loaded.middleware_registered), len(loaded.commands_registered),
-            sum(1 for c in self._cli_commands if c in _keys("cli_command")),
+            sum(1 for c in list(self._cli_commands) if c in _keys("cli_command")),
         )
 
     def _load_portable_plugin(self, manifest: PluginManifest, loaded: LoadedPlugin) -> None:

@@ -106,6 +106,18 @@ describe('orderAgentChats', () => {
 
     expect(ids(orderAgentChats(chats, order))).toEqual(ids(arranged))
   })
+
+  it('never persists an open unsent draft in the arrangement', () => {
+    const provisional = makeSessionInfo({
+      id: '__hermes-new-session-draft__',
+      last_active: 500,
+      provisional: true,
+      title: 'New chat'
+    })
+    const order = arrangeAgentChats([provisional, ...chats])
+
+    expect(order.ids).toEqual(ids(chats))
+  })
 })
 
 describe('reordering a chat list', () => {

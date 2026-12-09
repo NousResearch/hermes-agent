@@ -4,7 +4,7 @@ import { act, cleanup, renderHook } from '@testing-library/react'
 import { useRef } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-import { getLatestSessionMessages } from '@/hermes'
+import { getLatestSessionMessages, getOlderSessionMessages } from '@/hermes'
 import { type ChatMessage, chatMessageText, textPart } from '@/lib/chat-messages'
 import {
   persistInFlightTurnState,
@@ -13,6 +13,7 @@ import {
 } from '@/lib/inflight-turn-journal'
 import { $activeGatewayProfile } from '@/store/profile'
 import {
+  $messages,
   _resetSessionOwnerHintsForTests,
   setActiveSessionId,
   setAwaitingResponse,
@@ -31,7 +32,8 @@ import { useSessionStateCache } from './use-session-state-cache'
 
 vi.mock('@/hermes', async original => ({
   ...(await original<Record<string, unknown>>()),
-  getLatestSessionMessages: vi.fn()
+  getLatestSessionMessages: vi.fn(),
+  getOlderSessionMessages: vi.fn()
 }))
 vi.mock('@/store/profile', async original => ({
   ...(await original<Record<string, unknown>>()),
@@ -140,6 +142,7 @@ beforeEach(() => {
     }
   ])
   vi.mocked(getLatestSessionMessages).mockReset()
+  vi.mocked(getOlderSessionMessages).mockReset()
 })
 
 afterEach(() => {
@@ -716,4 +719,150 @@ it('names the turn a warm activation adopts, not the one this tab last streamed'
   const lost = { pending: [{ admission_id: 'adm-2', input_id: resentId, status: 'unknown', execution_generation: 3 }] }
 
   expect(await reopen(lost, [...settledTurn, anotherPrompt])).toContain('Only in the snapshot')
+})
+
+it('verifies an early-close rowId-less journal via before_cursor when session.resume fails and REST fallback succeeds', async () => {
+  const promptText = 'Audit the entire release pipeline.'
+
+  persistInFlightTurnState({
+    awaitingResponse: false,
+    busy: true,
+    messages: [
+      { id: `user-${submissionId}`, role: 'user', parts: [textPart(promptText)], timestamp: 10 },
+      {
+        id: 'assistant-stream-early',
+        role: 'assistant',
+        pending: true,
+        parts: [{ type: 'tool-call', toolCallId: 'call-early', toolName: 'terminal', args: {}, result: 'ok' }]
+      }
+    ],
+    storedSessionId: storedId,
+    streamId: 'assistant-stream-early',
+    turnAdmissionId: 'adm-early',
+    turnStartedAt: 10_000
+  })
+  await vi.advanceTimersByTimeAsync(500)
+
+  const newestPage: SessionMessage[] = [
+    {
+      id: 40,
+      role: 'assistant',
+      content: '',
+      timestamp: 40,
+      tool_calls: [{ id: 'call-late', function: { name: 'terminal', arguments: '{"command":"ls"}' } }]
+    },
+    { id: 41, role: 'tool', content: 'done', tool_call_id: 'call-late', timestamp: 41 }
+  ]
+
+  vi.mocked(getLatestSessionMessages).mockResolvedValue({
+    session_id: storedId,
+    messages: newestPage,
+    pagination: { has_more: true, limit: 120, next_cursor: 'cursor-40', offset: 0, order: 'latest', returned: 2 }
+  } as SessionMessagesResponse)
+
+  vi.mocked(getOlderSessionMessages).mockResolvedValueOnce({
+    session_id: storedId,
+    messages: [
+      { id: 1, role: 'user', content: promptText, timestamp: 10, display_metadata: { submission_id: submissionId } } as SessionMessage,
+      {
+        id: 2,
+        role: 'assistant',
+        content: '',
+        timestamp: 11,
+        tool_calls: [{ id: 'call-early', function: { name: 'terminal', arguments: '{"command":"ls"}' } }]
+      },
+      { id: 3, role: 'tool', content: 'ok', tool_call_id: 'call-early', timestamp: 12 }
+    ],
+    pagination: { has_more: false, limit: 120, next_cursor: null, offset: 120, order: 'latest', returned: 3 }
+  } as SessionMessagesResponse)
+
+  const live = mount({} as SessionResumeResult)
+  live.requestGateway.mockRejectedValue(new Error('gateway RPC unavailable'))
+
+  await act(async () => {
+    await live.result.current.actions.resumeSession(storedId, true)
+  })
+
+  expect(getOlderSessionMessages).toHaveBeenCalledWith(storedId, undefined, 2, undefined, 'cursor-40')
+  expect($messages.get().filter(message => message.role === 'user')).toHaveLength(0)
+  expect(readInFlightTurnJournal(storedId)).toBeNull()
+})
+
+it('does not paint stale session messages if the user switches sessions while fallback older-page verification rejects', async () => {
+  persistInFlightTurnState({
+    awaitingResponse: false,
+    busy: true,
+    messages: [
+      { id: `user-${submissionId}`, role: 'user', parts: [textPart('Old session prompt')], timestamp: 10 },
+      {
+        id: 'assistant-stream-old',
+        role: 'assistant',
+        pending: true,
+        parts: [{ type: 'tool-call', toolCallId: 'call-old', toolName: 'terminal', args: {}, result: 'ok' }]
+      }
+    ],
+    storedSessionId: storedId,
+    streamId: 'assistant-stream-old',
+    turnStartedAt: 10_000
+  })
+  await vi.advanceTimersByTimeAsync(500)
+
+  vi.mocked(getLatestSessionMessages).mockImplementation(async sid => {
+    if (sid === 'other-session') {
+      return {
+        session_id: 'other-session',
+        messages: [{ id: 99, role: 'user', content: 'Other session', timestamp: 99 }],
+        pagination: { has_more: false, limit: 120, next_cursor: null, offset: 0, order: 'latest', returned: 1 }
+      } as SessionMessagesResponse
+    }
+
+    return {
+      session_id: storedId,
+      messages: [
+        {
+          id: 40,
+          role: 'assistant',
+          content: '',
+          timestamp: 40,
+          tool_calls: [{ id: 'call-late', function: { name: 'terminal', arguments: '{}' } }]
+        },
+        { id: 41, role: 'tool', content: 'old-session-row', tool_call_id: 'call-late', timestamp: 41 }
+      ],
+      pagination: { has_more: true, limit: 120, next_cursor: 'cursor-40', offset: 0, order: 'latest', returned: 2 }
+    } as SessionMessagesResponse
+  })
+
+  let rejectOlder!: (err: Error) => void
+
+  vi.mocked(getOlderSessionMessages).mockImplementationOnce(
+    () =>
+      new Promise((_resolve, reject) => {
+        rejectOlder = reject
+      })
+  )
+
+  const live = mount({} as SessionResumeResult)
+  live.requestGateway.mockRejectedValue(new Error('gateway RPC unavailable'))
+
+  let oldResumePromise!: Promise<unknown>
+
+  await act(async () => {
+    oldResumePromise = live.result.current.actions.resumeSession(storedId, true)
+    await Promise.resolve()
+    await Promise.resolve()
+  })
+
+  // Switch away to a different session while the first session's older-page
+  // verification is still in flight, then reject the old older-page request.
+  await act(async () => {
+    await live.result.current.actions.resumeSession('other-session', true)
+  })
+
+  await act(async () => {
+    rejectOlder(new Error('network error'))
+    await oldResumePromise
+  })
+
+  expect($messages.get().map(message => message.rowId)).toEqual([99])
+  expect($messages.get()[0]?.parts[0]).toMatchObject({ type: 'text', text: 'Other session' })
 })

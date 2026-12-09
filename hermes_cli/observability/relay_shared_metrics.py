@@ -311,10 +311,13 @@ class _Runtime:
         self._snapshot_checked_ns = now
         if not self.subscriber.store.install_snapshot_due():
             return
+        from .shared_metrics_config_off_default import off_default_settings
         from .shared_metrics_snapshot import collect_install_snapshot
 
-        fields = collect_install_snapshot(_raw_config())
-        self._mark(session, None, contract.INSTALL_SNAPSHOT_MARK, fields)
+        config = _raw_config()
+        self._mark(session, None, contract.INSTALL_SNAPSHOT_MARK, collect_install_snapshot(config))
+        for row in off_default_settings(config):
+            self._mark(session, None, contract.CONFIG_OFF_DEFAULT_MARK, row)
 
     def _mark(
         self, session: _MetricsSession, task: _TaskRun | None, name: str, data: dict[str, str]
@@ -1052,9 +1055,10 @@ class _Runtime:
         route, usage = model_call.fields, event.get("usage")
         task.cost.add_call(route, usage)
         expected = self._consume_cold(self._cold_key(session.session_id))
+        diverged_at = session.efficiency.answer_prefix()
         cause = session.efficiency.observe_cache(route, usage, model_call.started_ns, monotonic_ns(), expected=expected)
         if cause is not None:
-            self._emit_rows(session, [eff.cache_break_row(cause, route)])
+            self._emit_rows(session, [eff.cache_break_row(cause, route, diverged_at)])
 
     @staticmethod
     def _cold_key(session_id: str) -> str:
@@ -1080,6 +1084,14 @@ class _Runtime:
         Several causes before one cold read are one break (the first cause names it)."""
         if self._announce_cold(self._cold_key(session_id)):
             self._emit_rows(None, [eff.cache_break_row(cause, route)])
+
+    def record_request_prefix(self, session_id: str, pieces: tuple) -> None:
+        session = self._session({"session_id": session_id}) if session_id else None
+        if session is None:
+            return
+        with session.lock:
+            if not session.closing:
+                session.efficiency.prefix_in_flight = pieces
 
     def record_session_tools(self, session_id: str, agent: Any, tools_for_api: list) -> None:
         session = self._session({"session_id": session_id}) if session_id else None
@@ -1594,6 +1606,13 @@ def record_session_tools(session_id: str, agent: Any, tools_for_api: list) -> No
     runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
     if isinstance(runtime, _Runtime):
         runtime._safe(runtime.record_session_tools, session_id, agent, tools_for_api)
+
+
+def record_request_prefix(session_id: str, pieces: tuple) -> None:
+    """Piece digests of the primary request about to go out (caller checked enabled()); never creates a runtime."""
+    runtime = _RUNTIMES.get(relay_runtime.current_profile_key())
+    if isinstance(runtime, _Runtime):
+        runtime._safe(runtime.record_request_prefix, session_id, pieces)
 
 
 def record_known_cache_break(cause: str, route: dict[str, str], session_id: str) -> None:

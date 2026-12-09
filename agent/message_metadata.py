@@ -71,6 +71,14 @@ def data_use_requirement(messages: Any) -> frozenset[str]:
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())
 
 
+def without_data_use(messages: list) -> list:
+    """*messages* with each row's ``data_use`` key dropped (copies only where present): strict wires 400 on it."""
+    if not any(isinstance(m, Mapping) and DATA_USE in m for m in messages or ()):
+        return messages
+    return [{k: v for k, v in m.items() if k != DATA_USE} if isinstance(m, Mapping) and DATA_USE in m else m
+            for m in messages]
+
+
 def stamp_data_use(message: MutableMapping[str, Any], requires: list[str]) -> None:
     """Mark a tool message with its requirement. The ``display_metadata`` copy is the durable one: that
     column already rides every writer, branch and compaction copy, and replay lifts it back (the session store)."""

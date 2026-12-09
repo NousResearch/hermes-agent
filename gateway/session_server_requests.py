@@ -25,9 +25,10 @@ _POLL_S = 0.25
 
 
 class _Pending:
-    __slots__ = ("event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id", "value")
+    __slots__ = ("error", "event", "events", "locked", "method", "params", "qids", "replay", "result", "session_id",
+                 "target", "value")
 
-    def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True):
+    def __init__(self, session_id, qids=None, events=None, method=None, params=None, replay=True, target=None):
         self.event = threading.Event()
         self.session_id = session_id
         self.method = method
@@ -43,6 +44,10 @@ class _Pending:
         # A batch clarify: its question ids and the answers ``clarify.lock`` has locked so far.
         self.qids = tuple(qids) if qids else None
         self.locked = {}
+        # A request sent to ONE connection (the user's device: ``gateway/user_device_bridge.py``): only
+        # that transport receives it and only that transport may settle it.
+        self.target = target
+        self.error = None
 
 
 _lock = threading.Lock()
@@ -78,22 +83,28 @@ def is_response_frame(frame) -> bool:
             and frame["id"].startswith("srq-") and ("result" in frame or "error" in frame))
 
 
-def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None) -> bool:
+def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None, transport=None) -> bool:
     """Settle the open request *frame* answers; False when nothing (here) waits for that id.
     ``session_ok(session_id, events)`` lets the caller refuse an answer from a connection not entitled
     to that session: the caller's own authority must own ``events``, the stream the request was sent on
     (session ids are only unique per profile, and ``_open`` is process-wide). ``answered(session_id)``
     runs, before the waiter wakes, when the frame is a result (not an error, so no decline; a skip or
-    cancel result counts) to a request a reconnecting viewer is handed again (not an automatic window
+    cancel result counts) to a    request a reconnecting viewer is handed again (not an automatic window
     request: reads, a preview click, the tour, a theme apply). A failure in it is logged and changes
-    nothing about the settlement."""
+    nothing about the settlement. A targeted request settles only from its own *transport*."""
     with _lock:
         pending = _open.get(frame["id"])
-        if pending is None or not session_ok(pending.session_id, pending.events):
+        if pending is None:
+            return False
+        if pending.target is not None:
+            if transport is not pending.target:
+                return False
+        elif not session_ok(pending.session_id, pending.events):
             return False
         _open.pop(frame["id"], None)
         locked = dict(pending.locked) if pending.qids is not None else None
     result = frame.get("result") if "error" not in frame else None
+    pending.error = frame.get("error") if isinstance(frame.get("error"), dict) else None
     if locked is not None:
         # One rule with main's sidecar registry: the frame's answers over the locks, or a cancel-all.
         result = settle_batch(locked, result)
@@ -126,6 +137,18 @@ def ask_viewer_result(events, session_id, method, params, *, cancelled=lambda: F
     asked: ``lock_answer`` (the ``clarify.lock`` verb) answers it per question."""
     pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, qids=qids)
     return pending.result if pending is not None else None
+
+
+def ask_transport(events, session_id, method, params, *, target, cancelled=lambda: False,
+                  timeout=REQUEST_TIMEOUT_S):
+    """One structured request to *target* alone (the connection that declared the user's device):
+    ``(result, error)``, the answer's ``result`` dict or its JSON-RPC ``error`` dict; ``(None, None)``
+    on interrupt, timeout or a closed target. Never replayed to a reconnecting viewer."""
+    pending = _ask(events, session_id, method, params, cancelled=cancelled, timeout=timeout, replay=False,
+                   target=target)
+    if pending is None:
+        return None, None
+    return pending.result, pending.error
 
 
 def waiting(events, session_id, method) -> bool:
@@ -180,14 +203,23 @@ def lock_answer(request_id, question_id, answer, *, session_ok=lambda session_id
     return remaining
 
 
-def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True):
-    if not events.fanout.transports():
+def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, replay=True, target=None):
+    if target is None and not events.fanout.transports():
+        return None
+    if target is not None and getattr(target, "closed", False):
         return None
     request_id = f"srq-{uuid.uuid4().hex[:12]}"
-    pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay)
+    pending = _Pending(session_id, qids, events, method, {"session_id": session_id, **params}, replay, target)
     with _lock:
         _open[request_id] = pending
-    events.fanout.write({"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params})
+    frame = {"jsonrpc": "2.0", "id": request_id, "method": method, "params": pending.params}
+    if target is not None:
+        if target.write(frame) is False:
+            with _lock:
+                _open.pop(request_id, None)
+            return None
+    else:
+        events.fanout.write(frame)
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
     waited = 0.0
@@ -198,6 +230,9 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
             reason = "interrupted"
             break
         if timeout is not None and waited >= timeout:
+            break
+        if target is not None and getattr(target, "closed", False):
+            reason = "interrupted"  # its one answerer is gone: nothing can settle it now
             break
     with _lock:
         still_open = _open.pop(request_id, None) is pending
@@ -218,8 +253,11 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
     # shows the card, and a classic CLI is parked inside its modal callback. Withdraw it everywhere
     # with ``reason: resolved`` (``RequestCancelReason``) so each renderer closes the matching card and
     # the CLI's connection thread releases its modal (``hermes_cli.gateway_agent``). No answer rides it.
+    # A targeted request (the user's device) was never shown to anyone else: nothing to withdraw, and a
+    # frame per device.exec would crowd real events out of the replay ring.
     with contextlib.suppress(Exception):
-        events.publish(session_id, {"id": request_id, "method": method, "reason": "resolved"},
-                       event_type="request.cancel")
+        if target is None:
+            events.publish(session_id, {"id": request_id, "method": method, "reason": "resolved"},
+                           event_type="request.cancel")
     session_prompt_hooks.request_settled(hooked, "resolved")
     return pending

@@ -716,3 +716,60 @@ describe('the full-title tooltip on a truncated subagent task', () => {
     expect(screen.getAllByRole('tooltip')).toHaveLength(1)
   })
 })
+
+describe('PortalSubagentPopoverHost under Webapp CSS zoom', () => {
+  it('converts sidebar/row rects and viewport bounds from zoomed pixels to layout CSS pixels', () => {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', '1.25')
+    const prevInnerWidth = window.innerWidth
+    const prevInnerHeight = window.innerHeight
+
+    try {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1200 })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 800 })
+
+      $sessions.set([makeCwdSession('/repo', { id: SESSION_ID, title: 'Delegating chat' })])
+      publishSessionState(`rt-${SESSION_ID}`, { ...createClientSessionState(SESSION_ID), busy: true })
+      $subagentsBySession.set({ [`rt-${SESSION_ID}`]: [task('audit', 'running')] })
+
+      render(
+        <MemoryRouter>
+          <aside className="portal-sidebar" data-testid="sidebar">
+            <div data-testid="row">Delegating chat</div>
+          </aside>
+          <PortalSubagentPopoverHost />
+        </MemoryRouter>
+      )
+
+      const sidebar = screen.getByTestId('sidebar')
+      const row = screen.getByTestId('row')
+      Object.defineProperty(sidebar, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      Object.defineProperty(row, 'currentCSSZoom', { configurable: true, value: 1.25 })
+      vi.spyOn(sidebar, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 300, 800))
+      const rowRectSpy = vi.spyOn(row, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 200, 280, 50))
+
+      act(() =>
+        scheduleSubagentPopoverOpen(
+          { anchorEl: row, popoverId: subagentPopoverIdFor(SESSION_ID), sessionId: SESSION_ID },
+          true
+        )
+      )
+
+      const tooltip = screen.getByRole('tooltip')
+      // Sidebar right 300 / 1.25 = 240 (+8px gap = 248); row center 225 / 1.25 = 180 (-22px header offset = 158).
+      expect(tooltip.style.left).toBe('248px')
+      expect(tooltip.style.top).toBe('158px')
+
+      // Near the bottom of a 1200x800 screen at 1.25x (640px layout height, 120px default popover height):
+      // clamps to 640 - 120 - 8 = 512px instead of overflowing at 672px.
+      rowRectSpy.mockReturnValue(new DOMRect(10, 740, 280, 50))
+      act(() => {
+        window.dispatchEvent(new Event('resize'))
+      })
+      expect(tooltip.style.top).toBe(`${640 - 120 - 8}px`)
+    } finally {
+      window.document.documentElement.style.removeProperty('--browser-ui-scale')
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: prevInnerWidth })
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: prevInnerHeight })
+    }
+  })
+})

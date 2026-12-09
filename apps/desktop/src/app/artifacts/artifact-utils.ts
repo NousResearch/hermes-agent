@@ -616,16 +616,17 @@ export async function loadArtifactsForSessions(
     session: SessionInfo,
     page: { limit: number; offset: number }
   ) => Promise<Pick<SessionMessagesResponse, 'messages' | 'pagination'>>,
-  options: { maxPageJsonChars?: number } = {}
+  options: { maxPageJsonChars?: number; onProgress?: (artifacts: ArtifactRecord[]) => void } = {}
 ): Promise<ArtifactLoadResult> {
   const artifacts: ArtifactRecord[] = []
   const failures: ArtifactLoadFailure[] = []
   const maxPageJsonChars = options.maxPageJsonChars ?? MAX_ARTIFACT_MESSAGE_PAGE_JSON_CHARS
+  let published = 0
 
   // Keep only one transcript page resident at a time. Recent sessions can each
   // be tens of megabytes, so retaining complete transcripts exhausts the
   // Desktop renderer even when transport requests are paginated.
-  for (const session of sessions) {
+  for (const [index, session] of sessions.entries()) {
     try {
       const sessionArtifacts = new Map<string, ArtifactRecord>()
       let offset = 0
@@ -657,6 +658,12 @@ export async function loadArtifactsForSessions(
       artifacts.push(...sessionArtifacts.values())
     } catch (error) {
       failures.push({ error, session })
+    }
+
+    // Only publish complete sessions that added rows. A later page can still fail the safe-load check.
+    if (index + 1 < sessions.length && artifacts.length > published) {
+      published = artifacts.length
+      options.onProgress?.(artifacts.slice())
     }
   }
 

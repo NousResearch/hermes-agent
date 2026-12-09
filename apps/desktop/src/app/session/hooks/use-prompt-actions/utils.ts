@@ -761,6 +761,16 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && !message.hidden
 }
 
+/** A failed turn closes with an assistant error card, or — when the backend had
+ *  no usable error surface — with the Hermes failed-turn notice hydrated as a
+ *  system message. The notice IS the failure marker, never a success reply. */
+function closesFailedTurn(next: ChatMessage | undefined): boolean {
+  return (
+    (next?.role === 'assistant' && Boolean(next.error)) ||
+    (next?.role === 'system' && Boolean(next.failedTurnRetry))
+  )
+}
+
 /**
  * A user turn the gateway stored that then failed: the prompt has its row id (from the
  * submit receipt, or the stored row on a refresh) and an error closed the turn. It IS
@@ -769,9 +779,7 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  * every admitted prompt durable before its turn runs).
  */
 export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: number): boolean {
-  const next = messages[index + 1]
-
-  return messages[index]?.rowId !== undefined && next?.role === 'assistant' && Boolean(next.error)
+  return messages[index]?.rowId !== undefined && closesFailedTurn(messages[index + 1])
 }
 
 /**
@@ -782,9 +790,24 @@ export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: nu
  * gateway's index and the rewind mis-aims / gets refused (#41275, #86573).
  */
 export function isFailedUserTurn(messages: readonly ChatMessage[], index: number): boolean {
-  const next = messages[index + 1]
+  return closesFailedTurn(messages[index + 1]) && !isAdmittedFailedTurn(messages, index)
+}
 
-  return next?.role === 'assistant' && Boolean(next.error) && !isAdmittedFailedTurn(messages, index)
+/**
+ * Whether a failed-turn notice may offer its inline resend. Only the latest
+ * failed turn in a writable chat qualifies: a newer user prompt means the
+ * failure is history, a read-only surface (watch window, historical page,
+ * stored transcript) cannot admit a turn, and a running/deduping retry must not
+ * admit a second copy. Callers still gate the actual submit on the same rules.
+ */
+export function failedTurnRetryAllowed(input: {
+  hasPayload: boolean
+  newerUserTurn: boolean
+  readOnly: boolean
+  running: boolean
+  retrying: boolean
+}): boolean {
+  return input.hasPayload && !input.newerUserTurn && !input.readOnly && !input.running && !input.retrying
 }
 
 /**

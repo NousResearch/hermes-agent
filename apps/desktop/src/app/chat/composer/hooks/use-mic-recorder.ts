@@ -138,6 +138,9 @@ export interface MicRecording {
   /** The level meter failed during this take, so `heardSpeech` is unknown
    *  rather than false. */
   meterFailed?: boolean
+  /** Epoch ms the level meter first heard speech; absent when it never did
+   *  (or the meter failed first). */
+  speechStartedAt?: number
 }
 
 export interface MicRecorderErrorCopy {
@@ -261,6 +264,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
   const stopMeterRef = useRef<(() => void) | null>(null)
   const startedAtRef = useRef(0)
   const heardSpeechRef = useRef(false)
+  const speechStartedAtRef = useRef<number | undefined>(undefined)
   const meterFailedRef = useRef(false)
   const silenceTriggeredRef = useRef(false)
   const silenceStartedAtRef = useRef<number | null>(null)
@@ -360,6 +364,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
           if (speechThreshold > 0 && options.onSilence && !silenceTriggeredRef.current) {
             if (isSpeechFrame(normalized, now, heardSpeechRef.current)) {
               heardSpeechRef.current = true
+              speechStartedAtRef.current ??= Date.now()
               silenceStartedAtRef.current = null
 
               return
@@ -450,6 +455,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
     streamRef.current = stream
     recorderRef.current = recorder
     heardSpeechRef.current = false
+    speechStartedAtRef.current = undefined
     meterFailedRef.current = false
     silenceTriggeredRef.current = false
     silenceStartedAtRef.current = null
@@ -471,6 +477,7 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
       const durationMs = Date.now() - startedAtRef.current
       const heardSpeech = heardSpeechRef.current
       const meterFailed = meterFailedRef.current
+      const speechStartedAt = speechStartedAtRef.current
 
       chunksRef.current = []
       cleanup()
@@ -488,7 +495,8 @@ export function useMicRecorder(copy: MicRecorderErrorCopy): {
         audio: new Blob(chunks, { type: recordingType }),
         durationMs,
         heardSpeech,
-        meterFailed
+        meterFailed,
+        speechStartedAt
       })
     }
 

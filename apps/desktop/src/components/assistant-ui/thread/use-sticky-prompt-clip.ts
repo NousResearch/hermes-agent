@@ -180,8 +180,8 @@ function observeStickyPromptClip(viewport: HTMLElement, content: HTMLElement, ed
     frame = 0
     // Boxes are measured in screen pixels; CSS lengths (a prompt's `top`, the clips written below)
     // are not, under the web app's own UI scale. One factor converts between them.
-    const scale = browserUiScale(viewport)
     const viewportRect = viewport.getBoundingClientRect()
+    const scale = browserUiScale(viewport, viewportRect)
     const viewportTop = viewportRect.top
     const { activePrompt, atRest, exclusionBottom } = findActivePrompt(visible, viewportTop, scale)
     const { hasStraddlingClip, next } = activePrompt

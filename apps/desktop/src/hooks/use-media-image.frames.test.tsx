@@ -7,18 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { useMediaImage } from './use-media-image'
 
-// Regression for #74564 (aperture half): the old preview clamp
-// (--image-preview-height: clamp(16.25rem, …, 26.25rem), max-width 34rem)
-// meant the reserved frame for a landscape image could never span the
-// preview width — a 16:9 frame was at most 26.25rem × 16/9 ≈ 46.7rem, and
-// on typical windows the viewport clamp pinned it nearer 16.25rem × 16/9 ≈
-// 28.9rem, so stacked landscape images showed through a small aperture
-// (the reporter measured ~10% of one image's height).
-//
-// The envelope lives in styles.css as two custom properties; both the
-// useMediaImage frame width and the unframed max-h in markdown-text.tsx
-// derive from them. Pin the contract at that seam.
-describe('inline image preview envelope (#74564)', () => {
+// Regression for #74564 (landscape preview width) and HADESK-133 (viewport-fit
+// preview height):
+// - Width stays at 40rem so 16:9 stacked landscape sets span most of the
+//   message column on desktop viewports.
+// - Height tracks the dynamic viewport height (<= 50dvh) with a lower floor
+//   and a 26.25rem ceiling so 1:1 square and 9:16 portrait images fit wholly
+//   between the sticky prompt and the composer dock instead of overflowing at
+//   70vh/40rem, while clicking still expands meaningfully into ImageLightbox.
+describe('inline image preview envelope (#74564, HADESK-133)', () => {
   const stylesheet = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../styles.css'), 'utf8')
 
   beforeEach(() => {
@@ -31,36 +28,46 @@ describe('inline image preview envelope (#74564)', () => {
 
   const maxWidth = Number(stylesheet.match(/--image-preview-max-width:\s*([\d.]+)rem/)?.[1])
 
-  const heightClamp = stylesheet.match(
-    /--image-preview-height:\s*clamp\(([\d.]+)rem,\s*calc\(var\(--vsq\)\s*\*\s*([\d.]+)\),\s*([\d.]+)rem\)/
+  const heightMatch = stylesheet.match(
+    /--image-preview-height:\s*clamp\(([\d.]+)rem,\s*(?:([\d.]+)d?vh|calc\(var\(--vsq\)\s*\*\s*([\d.]+)\)),\s*([\d.]+)rem\)/
   )
 
-  const [floor, vsqFactor, ceiling] = (heightClamp?.slice(1) ?? []).map(Number)
+  const floor = heightMatch ? Number(heightMatch[1]) : Number.NaN
+  const vhPercent = heightMatch ? (heightMatch[2] ? Number(heightMatch[2]) : Number(heightMatch[3]) * 0.5) : Number.NaN
+  const ceiling = heightMatch ? Number(heightMatch[4]) : Number.NaN
 
-  it('guarantees a landscape frame can span the full preview width', () => {
+  it('preserves full 40rem landscape width on standard desktop viewports (#74564)', () => {
     expect(maxWidth).not.toBeNaN()
-    expect(heightClamp).not.toBeNull()
+    expect(heightMatch).not.toBeNull()
 
-    // The height FLOOR must be at least maxWidth × 9/16: then a 16:9 frame
-    // (width = height × 16/9) reaches the full preview width even on the
-    // shortest viewport, instead of collapsing to the old 16.25rem floor.
-    expect(floor).toBeGreaterThanOrEqual((maxWidth * 9) / 16)
-    // And the envelope actually grew from the reported 34rem/16.25rem pair.
-    expect(maxWidth).toBeGreaterThan(34)
-    expect(floor).toBeGreaterThan(16.25)
+    // Keep the widened #74564 preview width (> old 34rem).
+    expect(maxWidth).toBeGreaterThanOrEqual(40)
+
+    // At a 1280x800 desktop viewport (50rem tall), a 16:9 frame must still
+    // reach the full preview max-width (height * 16/9 >= maxWidth).
+    const desktopViewportRem = 800 / 16
+    const desktopHeightRem = Math.min(ceiling, Math.max(floor, (desktopViewportRem * vhPercent) / 100))
+
+    expect((desktopHeightRem * 16) / 9).toBeGreaterThanOrEqual(maxWidth)
   })
 
-  it('keeps growing with the viewport in tall windows', () => {
-    // The middle clamp term scales with --vsq (min(0.5vh, 0.5vw)), so the
-    // preview tracks the window's shorter side between floor and ceiling.
-    // A factor at or below the old 100 — or a ceiling back at the old
-    // 26.25rem cap — would quietly shrink previews in tall windows again.
-    expect(vsqFactor).toBeGreaterThan(100)
-    expect(ceiling).toBeGreaterThan(26.25)
+  it('bounds preview height to fit within the chat viewport (HADESK-133)', () => {
+    expect(heightMatch).not.toBeNull()
+
+    // Viewport-height scaling stays at or below 50dvh so square and portrait
+    // previews fit between the sticky prompt and the composer dock.
+    expect(vhPercent).toBeGreaterThan(0)
+    expect(vhPercent).toBeLessThanOrEqual(50)
+
+    // Floor stays low enough for short desktop windows (e.g. 1280x600) to
+    // shrink instead of locking at the old 26.25rem floor.
+    expect(floor).toBeGreaterThan(0)
+    expect(floor).toBeLessThanOrEqual(16.25)
+
+    // Ceiling grows above the floor on tall monitors without reaching the old
+    // 40rem cap that matched the lightbox height inline.
     expect(ceiling).toBeGreaterThan(floor)
-    // Portrait images lean on the ceiling: it must at least match the width
-    // cap so a 1:1 frame can also fill the preview on a tall enough window.
-    expect(ceiling).toBeGreaterThanOrEqual(maxWidth)
+    expect(ceiling).toBeLessThanOrEqual(26.25)
   })
 
   it('keeps the natural-size cap so a small image is never upscaled', () => {

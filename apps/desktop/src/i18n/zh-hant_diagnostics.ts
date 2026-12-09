@@ -35,6 +35,10 @@ export const zhHantDiagnostics = {
       disabledMessage: name => `已停用 ${name} MCP。可隨時在「功能 → MCP」重新啟用。`,
       disableFailed: name => `無法停用 ${name} MCP。`
     },
+    configIssues: {
+      title: 'config.yaml 有問題',
+      message: (count: number) => `Hermes 在 config.yaml 中發現 ${count} 個問題。修正前這些設定可能會被忽略。`
+    },
     errors: {
       elevenLabsNeedsKey: 'ElevenLabs STT 需要 ELEVENLABS_API_KEY。',
       elevenLabsRejectedKey: 'ElevenLabs 拒絕了該 API 金鑰 (401)。',

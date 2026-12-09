@@ -141,19 +141,27 @@ export const CatalogCard = memo(function CatalogCard({ entry, action, accentInde
           </span>
         </div>
       </div>
-      {variant === 'default' && <div className="catalog-card-metadata px-3 pb-3 [&_button]:relative">
-        <CatalogMetadata
-          entry={entry}
-          onCategory={onCategory}
-          onOpen={() => onOpen(entry)}
-          onSearch={onSearch}
-          onTag={onTag}
-        />
-      </div>}
+      {variant === 'default' && (
+        // Chips and dates share one footer that sits on the card's floor, so every card in a row
+        // aligns its metadata even when the entry has no dates to show.
+        <div className="catalog-card-footer-block mt-auto">
+          <div className="catalog-card-metadata px-3 pb-3 [&_button]:relative">
+            <CatalogMetadata
+              entry={entry}
+              onCategory={onCategory}
+              onOpen={() => onOpen(entry)}
+              onSearch={onSearch}
+              onTag={onTag}
+            />
+          </div>
+          {entry.addedAt || (entry.updatedAt && entry.updatedAt !== entry.addedAt) ? (
+            <div className="catalog-card-dates px-3 pb-3">
+              <CatalogDates entry={entry} />
+            </div>
+          ) : null}
+        </div>
+      )}
       {variant !== 'default' && <CatalogCardFooter action={action} entry={entry} hero={variant === 'hero'} />}
-      {variant === 'default' && <div className="catalog-card-dates mt-auto px-3 pb-3">
-        <CatalogDates entry={entry} />
-      </div>}
     </article>
   )
 })

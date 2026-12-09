@@ -83,7 +83,9 @@ def check_config_version(*, raise_on_parse_error: bool = False) -> tuple[int, in
     return (0 if stamp is None else stamp), latest
 
 
-def note_first_stamp(home, on_disk: dict, to_write: dict) -> list[str]:
+def note_first_stamp(
+    home, on_disk: dict, to_write: dict, *, pinned_out: list[str] | None = None,
+) -> list[str]:
     """``save_config`` is about to give *home*'s config.yaml (*on_disk*: missing or never stamped) its first
     ``_config_version`` outside a migration, so the steps up to that version never see this home. Do into
     *to_write* what they would have done with the home's pre-split files: record the left-core rows in use
@@ -99,7 +101,13 @@ def note_first_stamp(home, on_disk: dict, to_write: dict) -> list[str]:
     from hermes_cli.left_core_migration import LEFT_CORE, record_core_use
     for version in sorted({feature.left_at for feature in LEFT_CORE if feature.left_at}):
         record_core_use(home, to_write, version, first_stamp=True)
-    return adopt_agent_browser_env(home, to_write)
+    return adopt_agent_browser_env(home, to_write, pinned_out=pinned_out)
+
+
+def stamp_new_config(home, config: dict, *, pinned_out: list[str] | None = None) -> list[str]:
+    """Stamp a newly created ``config.yaml`` with the current schema version and run first-stamp adoption."""
+    config["_config_version"] = _coerce_config_version(DEFAULT_CONFIG.get("_config_version", 1)) or 1
+    return note_first_stamp(home, {}, config, pinned_out=pinned_out)
 
 
 def stamp_missing_config() -> bool:

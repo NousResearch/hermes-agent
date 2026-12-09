@@ -1,9 +1,23 @@
+import { mainChatOccupied } from '@/app/open-session'
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import type { SessionInfo } from '@/hermes'
+import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { clearPendingPortalProjectNewChat } from '@/store/portal-projects'
 import { type AgentProfileRoute, newSessionInAgent, newSessionInProfile } from '@/store/profile'
+import { $activeSessionId, $selectedStoredSessionId } from '@/store/session'
 
 import { agentKey, sessionAgentKey, type SimplifiedAgent } from './use-simplified-agents'
+
+/** Whether a New-chat entry point stacks its fresh draft as a tab instead of taking the main
+ *  chat: a ⌘/⌃-modified click always stacks, and a plain click stacks once main already holds a
+ *  chat — classic's workspace "+" rule (HADESK-437). Simple mode keeps its single-chat promise on
+ *  plain clicks (its tab strip is hidden), so only a modifier may stack there. */
+export function newChatOpensNewTab(event?: null | { ctrlKey?: boolean; metaKey?: boolean }): boolean {
+  return (
+    Boolean(event?.metaKey || event?.ctrlKey) ||
+    ($showsAdvancedChrome.get() && mainChatOccupied($activeSessionId.get(), $selectedStoredSessionId.get()))
+  )
+}
 
 export function startSimplifiedAgentSession(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'>,
@@ -30,13 +44,13 @@ export function startSimplifiedAgentSession(
  *  options). No agent leaves the tile on its ordinary new-chat owner. */
 export function newSessionSplitTarget(
   agent: Pick<SimplifiedAgent, 'connectionId' | 'profile' | 'targetProfile'> | undefined
-): { profile?: string; route?: AgentProfileRoute } {
+): { profile?: string; route?: AgentProfileRoute | null } {
   if (!agent) {
     return {}
   }
 
   if (!agent.connectionId) {
-    return { profile: agent.profile }
+    return { profile: agent.profile, route: null }
   }
 
   return {

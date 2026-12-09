@@ -22,7 +22,7 @@ import tempfile
 from dataclasses import dataclass, field
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
 from hermes_cli.plugin_validate_core_override import check_core_override
 from hermes_cli.plugin_validate_desktop import check_desktop_surface
@@ -30,6 +30,9 @@ from hermes_cli.plugin_validate_private_imports import check_private_imports
 from hermes_cli.plugin_validate_locales import check_language_packs
 from hermes_cli.plugins_manifest import _CONFIG_SCHEMA_TYPES
 from hermes_cli._startup_fast import project_root_str
+
+if TYPE_CHECKING:
+    from hermes_cli.plugin_catalog import PluginCatalogEntry
 
 _UPPER_SNAKE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 # Admission accepts exactly the ``config_schema`` types the loader type-checks at load time (and the
@@ -563,13 +566,14 @@ def _builtin_tool_names() -> list[str]:
 
     ``tools.registry`` starts empty — built-in tool modules self-register on
     import, so we must run ``discover_builtin_tools()`` first (idempotent;
-    see the AGENTS.md discover_plugins timing pitfall).
+    see the AGENTS.md discover_plugins timing pitfall). Plugin and MCP tools
+    already loaded into the process are not built-ins and are filtered out.
     """
     try:
         from tools.registry import discover_builtin_tools, registry
 
         discover_builtin_tools()
-        return list(registry.get_all_tool_names())
+        return sorted({e.name for e in registry.get_all_entries() if registry.is_builtin(e)})
     except Exception:
         return []
 
@@ -625,9 +629,12 @@ def _check_builtin_collisions(
 
 def validate_plugin_dir(
     plugin_dir: Path, probe: Optional[tuple[list[str], dict[str, str]]] = None,
+    catalog_entry: Optional[PluginCatalogEntry] = None,
 ) -> ValidationReport:
     """Run every admission check against *plugin_dir* and return the report. *probe* is
-    ``(python argv prefix, env)`` for the capability probe (see ``_run_capability_probe``)."""
+    ``(python argv prefix, env)`` for the capability probe (see ``_run_capability_probe``).
+    *catalog_entry* is the entry being admitted: its ``reviewed_scan_findings`` apply to the
+    security scan when *plugin_dir* is checked out at its ``sha``."""
     report = ValidationReport()
     plugin_dir = Path(plugin_dir)
 
@@ -647,7 +654,7 @@ def validate_plugin_dir(
         # (this branch is only reached when no native manifest exists).
         portable_file = plugin_dir / "plugin.json"
         if portable_file.is_file():
-            return _validate_portable_plugin(report, plugin_dir)
+            return _validate_portable_plugin(report, plugin_dir, catalog_entry)
         report.add(
             "manifest", False,
             "no plugin.yaml (or portable plugin.json) in the plugin directory",
@@ -678,7 +685,7 @@ def validate_plugin_dir(
     recorded = _check_capabilities(report, manifest, plugin_dir, probe)
     _check_builtin_collisions(report, manifest, recorded)
     _check_trusted_inbound(report, recorded)
-    _check_security_scan(report, plugin_dir)
+    _check_security_scan(report, plugin_dir, catalog_entry)
     check_core_override(report, plugin_dir)
     check_private_imports(report, plugin_dir)
     check_desktop_surface(report, plugin_dir)
@@ -742,13 +749,41 @@ def _check_python_dependencies(report: ValidationReport, plugin_dir: Path) -> No
 
 
 
-def _check_security_scan(report: ValidationReport, plugin_dir: Path) -> None:
+def _reviewed_at_pin(report: ValidationReport, plugin_dir: Path,
+                     entry: Optional[PluginCatalogEntry]) -> tuple:
+    """The entry's ``reviewed_scan_findings`` when *plugin_dir* is checked out at the entry's ``sha``
+    (an annotated-tag pin peeled to its commit), as a catalog install requires; else none, said aloud."""
+    if entry is None or not entry.reviewed_scan_findings:
+        return ()
+    from hermes_cli.plugins_cmd import _git_resolve_commit, _resolve_git_executable
+    git_exe = _resolve_git_executable()
+    head = _git_resolve_commit(plugin_dir, git_exe, "HEAD") if git_exe else "HEAD"
+    if head == (_git_resolve_commit(plugin_dir, git_exe, entry.sha) if git_exe else entry.sha):
+        return entry.reviewed_scan_findings
+    report.warn(f"reviewed_scan_findings not applied: the plugin directory is not checked out at the "
+                f"entry's sha {entry.sha[:12]} (HEAD: {head[:12]})")
+    return ()
+
+
+def _check_security_scan(report: ValidationReport, plugin_dir: Path,
+                         catalog_entry: Optional[PluginCatalogEntry] = None) -> None:
     """Run the install-time scanner at admission, so a pin a reviewer approves is one the
     installer will accept: ``dangerous`` fails the entry; ``caution`` findings surface as
-    warnings for the reviewer (the installer trusts them once the pin is merged)."""
-    from hermes_cli.plugins_install_scan import scan_plugin
+    warnings for the reviewer (the installer trusts them once the pin is merged). Findings the
+    entry's ``reviewed_scan_findings`` names (at its pin) are left out of the verdict exactly as the
+    installer leaves them out, and each is listed as a warning. A reviewed finding that no longer
+    occurs warns, never fails: it lets nothing in, and the reviewer drops it from the entry."""
+    from hermes_cli.plugins_install_scan import reviewed_finding_lines, scan_plugin
 
-    result = scan_plugin(plugin_dir)
+    reviewed = _reviewed_at_pin(report, plugin_dir, catalog_entry)
+    result = scan_plugin(plugin_dir, reviewed=reviewed)
+    for line in reviewed_finding_lines(result):
+        report.warn(f"security scan reviewed: {line}")
+    hit = {(h["pattern_id"], h["file"], h["line"]) for h in result.scan_provenance["reviewed_findings"]}
+    for r in reviewed:
+        for line in (n for n in r.lines if (r.pattern_id, r.file, n) not in hit):
+            report.warn(f"stale reviewed_scan_findings line: {r.pattern_id} at {r.file}:{line} no longer "
+                        "occurs at this pin; remove the line from the entry")
     flagged = [f for f in result.findings if f.severity in ("critical", "high")]
     summary = ", ".join(sorted({f"{f.pattern_id} ({Path(f.file).name}:{f.line})" for f in flagged})) or "no findings"
     if result.verdict == "dangerous":
@@ -759,7 +794,8 @@ def _check_security_scan(report: ValidationReport, plugin_dir: Path) -> None:
         report.warn(f"security scan caution: {summary}")
 
 
-def _validate_portable_plugin(report: ValidationReport, plugin_dir: Path) -> ValidationReport:
+def _validate_portable_plugin(report: ValidationReport, plugin_dir: Path,
+                              catalog_entry: Optional[PluginCatalogEntry] = None) -> ValidationReport:
     """Admission checks for a portable Agent Plugins v1 (plugin.json) package.
 
     Portable packages have no register() entry point, so the capability
@@ -810,7 +846,7 @@ def _validate_portable_plugin(report: ValidationReport, plugin_dir: Path) -> Val
         if result.path:
             detail += f", path {result.path}"
         report.add(f"server availability: {server_name}", True, detail)
-    _check_security_scan(report, plugin_dir)
+    _check_security_scan(report, plugin_dir, catalog_entry)
     check_desktop_surface(report, plugin_dir)
     from hermes_cli.plugin_isolation_audit import audit_plugin_dir
     report.isolation = audit_plugin_dir(plugin_dir, manifest).to_dict()

@@ -77,4 +77,19 @@ def _make_gateway_stub():
 
     return _Stub()
 
+
+def test_topup_reports_a_failed_account_fetch_as_unreachable_not_an_empty_balance(_logged_in_account):
+    import asyncio
+
+    from hermes_cli.nous_billing import BillingLookupFailure
+
+    _logged_in_account(_account(source="error", fresh=False, error="HTTP Error 503: Service Unavailable",
+                                failure=BillingLookupFailure.RETRYABLE))
+    view = build_credits_view()
+    assert view.logged_in is False and view.failure is BillingLookupFailure.RETRYABLE
+
+    reply = asyncio.run(_make_gateway_stub()._handle_topup_command(_FakeEvent()))
+    assert "billing service" in reply
+    assert "balance" not in reply.lower() and "Not logged into" not in reply
+
 # ── command registry ────────────────────────────────────────────────────────

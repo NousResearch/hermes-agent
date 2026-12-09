@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-import shlex
 from pathlib import Path
 from typing import Any
 
+from agent.i18n import t
 from utils import is_truthy_value
 
 _LIST_WORDS = {"list", "ls", "browse"}
@@ -49,15 +49,14 @@ def subagent_listing_scope(
     return True, [s for s in excluded if s != SUBAGENT_SOURCE] or None
 
 
-def parse_session_listing_args(raw_args: str) -> tuple[bool, bool, str, str | None]:
-    """Parse `/sessions`-style args into ``(include_all_sources, include_unnamed, target, search_query)``.
+def parse_session_listing_parts(parts: list[str]) -> tuple[bool, bool, str, str | None]:
+    """Parse `/resume` words into ``(include_all_sources, include_unnamed, target, search_query)``.
 
     ``all`` widens source scope, ``full`` keeps unnamed sessions, ``search``/``find`` makes the rest
     a query (``None`` = not requested, ``""`` = requested with no terms). Flags are honored only
     before the first positional word so titles containing "all" aren't misparsed; anything else is
-    a target so `/sessions <id-or-title>` can delegate to `/resume`.
+    the target (a number from the listing, a session id or a title).
     """
-    parts = shlex.split(raw_args or "")
     flags = {"all": False, "full": False}
     target_parts: list[str] = []
     for i, part in enumerate(parts):
@@ -86,6 +85,8 @@ def query_session_listing(
     search_query: str | None = None,
     limit: int = 10,
     exclude_sources: list[str] | None = None,
+    persistence: Any = None,
+    order_by_last_active: bool = False,
 ) -> list[dict[str, Any]]:
     """Return session rows for interactive listing surfaces (shared CLI/gateway policy).
 
@@ -93,17 +94,31 @@ def query_session_listing(
     current session hidden unless requested (then marked ``is_current_session``); ``session_key``
     restricts gateway callers to one lane before the DB limit applies. With ``search_query`` rows
     are filtered by title/id in SQL, ordered by recent activity, and unnamed sessions stay visible
-    since an id match may be the only handle.
+    since an id match may be the only handle; ``order_by_last_active`` ranks a browse by lineage
+    activity too (the messaging picker, #114271). Rows are read through ``persistence`` (a storage
+    interface handle) when given, else through ``session_db``.
     """
     search = (search_query or "").strip()
-    rows = session_db.list_sessions_rich(
-        source=None if include_all_sources else source,
-        session_key=session_key,
-        exclude_sources=exclude_sources,
-        limit=max(limit * 4, limit),
-        search_query=search or None,
-        order_by_last_active=bool(search),
-    )
+    if persistence is not None:
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+        scoped = None if include_all_sources else source
+        entries = persistence.sessions.list_sessions(SessionQuery(
+            sources=(scoped,) if scoped else None,
+            session_key=session_key,
+            exclude_sources=tuple(exclude_sources or ()),
+            search_text=search or None,
+            order=SessionOrder.LAST_ACTIVE if search or order_by_last_active else SessionOrder.STARTED_AT,
+        ), SessionWindow(limit=max(limit * 4, limit)))
+        rows = [entry.as_list_row() for entry in entries]
+    else:
+        rows = session_db.list_sessions_rich(
+            source=None if include_all_sources else source,
+            session_key=session_key,
+            exclude_sources=exclude_sources,
+            limit=max(limit * 4, limit),
+            search_query=search or None,
+            order_by_last_active=bool(search) or order_by_last_active,
+        )
     result: list[dict[str, Any]] = []
     for row in rows:
         is_current = bool(current_session_id and row.get("id") == current_session_id)
@@ -123,32 +138,36 @@ def format_gateway_session_listing(
     include_source: bool = False,
     title: str = "Sessions",
     notice: str | None = None,
+    resume_command: str | None = "/resume",
 ) -> str:
     """Render a compact Markdown-ish session list for gateway messengers.
 
-    ``notice`` adds an explanatory line above the footer — e.g. when a requested scope widening
+    Rows other than the current session are numbered in order and ``resume_command`` (``/resume``
+    with the listing's ``all``/``full`` words) plus a number picks that row; ``None`` (a search,
+    which numbers cannot re-run) offers titles and ids only. The current session is listed
+    unnumbered. ``notice`` adds an explanatory line above the footer — e.g. when a requested scope widening
     (``all``) was declined, so the caller isn't left guessing why sessions are missing.
     """
     if not rows:
-        return "\n".join([
-            "No sessions found.\n"
-            "Use `/title My Session` to name this chat, or `/sessions full` "
-            "to include unnamed sessions.",
-            *([notice] if notice else []),
-        ])
+        return "\n".join([t("gateway.sessions.listing_empty"), *([notice] if notice else [])])
     lines = [f"📋 **{title}**", ""]
-    for idx, row in enumerate(rows, start=1):
-        current_part = " (current)" if row.get("is_current_session") else ""
+    numbered = 0
+    for row in rows:
+        current = bool(row.get("is_current_session"))
+        numbered += not current
+        marker = "•" if current else f"{numbered}."
+        current_part = f" {t('gateway.sessions.listing_current')}" if current else ""
         preview = str(row.get("preview") or "")[:40]
         source = str(row.get("source") or "")
         source_part = f" `{source}`" if include_source and source else ""
         preview_part = f" — _{preview}_" if preview else ""
         lines.append(
-            f"{idx}. **{row.get('title') or '—'}**{current_part}{source_part}"
+            f"{marker} **{row.get('title') or '—'}**{current_part}{source_part}"
             f" — `{row.get('id') or ''}`{preview_part}"
         )
     return "\n".join([
         *lines, "", *([notice] if notice else []),
-        "Resume: `/resume <session id>` or `/resume <number>` from `/resume`.",
-        "More: `/sessions all`, `/sessions full`, `/sessions search <query>`.",
+        t("gateway.sessions.listing_footer_pick", command=resume_command) if resume_command
+        else t("gateway.sessions.listing_footer_ids"),
+        t("gateway.sessions.listing_footer_more"),
     ])

@@ -1,0 +1,19 @@
+name: checkpoint-resume
+repo: https://github.com/laoli-no1/checkpoint-resume
+sha: 56d5d7de0a6295f8afd7812c3634a653927931a9
+description: "Re-arms a working-status digest after a context compaction or when a session opens: at post_compaction, on_session_open and on_session_start it runs the local commands you list in inject_commands, stores their live output as pending per-session state, and the next pre_llm_call returns it as {context: ...} so Hermes appends it to that turn's user message exactly once, letting an agent resume from real status output instead of a paraphrased summary. Config-driven and inert until configured: empty inject_commands (the default) runs nothing and injects nothing, so it costs zero tokens. Not a memory provider, not a compressor, not a conversation checkpoint: the payload is command output. Disclosure — runs shell subprocesses, only the commands the user puts in plugins.entries.checkpoint-resume.settings.inject_commands, each under command_timeout_seconds (default 25 s); those commands inherit the full Hermes process environment (provider API keys included) and can read whatever the user's own scripts can read, and their output is injected into the next turn and sent to the model provider; writes only its own plugin-data state.json through PluginState (host quota 10 MiB); injected text is capped by max_chars (default 2600) and max_commands (default 6); every callback is fail-open; no network calls of its own, no LLM calls, no credentials, no telemetry, no self-updating code."
+maintainer: lilao
+tier: community
+category: general
+docs_url: https://github.com/laoli-no1/checkpoint-resume#readme
+version: "0.2.2"
+requires_hermes: ">=0.23.1"
+platforms: []
+known_issues:
+  - "A digest armed by a compaction is injected on the NEXT turn: core collects pre_llm_call context before turn-start compaction."
+  - "Each arm logs store=PluginState or store=in-process; only the PluginState path survives a process restart."
+capabilities:
+  provides_tools: []
+  provides_hooks: [post_compaction, on_session_open, on_session_start, pre_llm_call]
+  provides_middleware: []
+  requires_env: []

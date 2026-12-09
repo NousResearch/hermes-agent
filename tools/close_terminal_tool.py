@@ -5,7 +5,7 @@ desktop gateway wires to a ``terminal.close`` event. ``desktop_ui`` toolset only
 
 import json
 
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from tools.registry import registry, tool_error
 
 

@@ -426,31 +426,67 @@ async def _swallow(coro):
 
 
 _CHILD_SCRIPT = '''
-import asyncio, sys, time
+import asyncio, sys, threading
 sys.path.insert(0, r"@@REPO@@")
 
 import gateway.run as gateway_run
 import gateway.status as status
+from tests.waiting import wait_until
 
-# A stale record nothing can prove belongs to this home.
 status.get_running_pid = lambda *args, **kwargs: 424242
 gateway_run._replace_target_belongs_to_other_profile = lambda pid: True
 
-# A stalled disk: the background writer takes five seconds to persist, so an
-# unflushed stamp dies with the process (the CLI exits through os._exit).
-def _slow_write(path, payload):
-    time.sleep(5.0)
-    status._write_json_file(path, payload)
+main_tid = threading.get_ident()
+write_started = threading.Event()
+release_write = threading.Event()
+write_finished = threading.Event()
 
-status._get_runtime_status_writer = lambda: status._RuntimeStatusWriter(write_fn=_slow_write)
+
+def _gated_write(path, payload):
+    write_started.set()
+    if not release_write.wait(timeout=30.0):
+        return
+    status._write_json_file(path, payload)
+    write_finished.set()
+
+
+writer = status._RuntimeStatusWriter(write_fn=_gated_write)
+
+
+def _main_waiting_on_writer() -> bool:
+    frame = sys._current_frames().get(main_tid)
+    in_cond_wait = False
+    while frame is not None:
+        if frame.f_code is threading.Condition.wait.__code__:
+            if frame.f_locals.get("self") is writer._condition:
+                in_cond_wait = True
+        elif in_cond_wait and frame.f_code is status._RuntimeStatusWriter.wait.__code__:
+            return True
+        frame = frame.f_back
+    return False
+
+
+# Hold the background write until the caller actually blocks in writer.wait():
+# a fixed sleep either races wait_timeout=5.0 or lets a fire-and-forget path sneak past.
+def _release_once_caller_waits() -> None:
+    if not write_started.wait(timeout=30.0):
+        return
+    try:
+        wait_until(_main_waiting_on_writer, timeout=30.0, interval=0.005)
+    except AssertionError:
+        return
+    release_write.set()
+
+
+threading.Thread(target=_release_once_caller_waits, daemon=True).start()
+status._runtime_status_writer = writer
 
 result = None
 try:
     result = asyncio.run(gateway_run.start_gateway(replace=True))
 except SystemExit as exc:
     result = exc.code
-print(f"start_gateway -> {result!r}", file=sys.stderr)
-# The real CLI exit path (gateway/run.py main()): False -> exit 1 -> os._exit.
+print(f"start_gateway -> {result!r} write_finished={write_finished.is_set()}", file=sys.stderr)
 gateway_run._exit_after_graceful_shutdown(0 if result is True else (1 if result is False else 2))
 '''
 
@@ -482,15 +518,21 @@ class TestStampDurability:
         )
 
         assert proc.returncode == 1, f"child stderr: {proc.stderr[-2000:]}"
+        assert "start_gateway -> False" in proc.stderr, f"child stderr: {proc.stderr[-2000:]}"
         stamped = json.loads((home / "gateway_state.json").read_text(encoding="utf-8"))
-        assert stamped.get("gateway_state") == "startup_failed"
-        assert stamped.get("exit_reason") == "gateway_replace_ownership_unproven"
+        assert stamped.get("gateway_state") == "startup_failed", (
+            f"child stderr: {proc.stderr[-2000:]}"
+        )
+        assert stamped.get("exit_reason") == "gateway_replace_ownership_unproven", (
+            f"child stderr: {proc.stderr[-2000:]}"
+        )
 
         verify = subprocess.run(
             [sys.executable, "-c",
              "import gateway.status as s; print(s.get_runtime_status_running_pid())"],
             env=env, capture_output=True, text=True, timeout=60, cwd=repo_root, check=False,
         )
+        assert verify.returncode == 0, f"verify stderr: {verify.stderr[-2000:]}"
         assert verify.stdout.strip() == "None", (
             "a fresh process must no longer trust the stale PID after the refusal"
         )

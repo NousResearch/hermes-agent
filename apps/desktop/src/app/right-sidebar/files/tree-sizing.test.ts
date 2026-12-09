@@ -1,6 +1,19 @@
+// @vitest-environment jsdom
 import { describe, expect, it, vi } from 'vitest'
 
-import { projectTreeViewportSize } from './tree'
+import { projectTreeRowHeight, projectTreeViewportSize } from './tree'
+
+describe('projectTreeRowHeight', () => {
+  it('keeps the classic and default redesign pitches', () => {
+    expect(projectTreeRowHeight(false, 'comfortable')).toBe(22)
+    expect(projectTreeRowHeight(false, 'compact')).toBe(22)
+    expect(projectTreeRowHeight(true, 'comfortable')).toBe(28)
+  })
+
+  it('tightens the redesign rows under Compact spacing', () => {
+    expect(projectTreeRowHeight(true, 'compact')).toBe(24)
+  })
+})
 
 describe('projectTreeViewportSize', () => {
   it('uses ResizeObserver contentRect without forcing another layout read', () => {

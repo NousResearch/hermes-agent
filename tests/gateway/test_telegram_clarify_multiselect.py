@@ -28,7 +28,7 @@ def _make_adapter():
 
 
 def _clear():
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
     with cm._lock:
         cm._entries.clear()
         cm._session_index.clear()
@@ -67,7 +67,7 @@ class TestMultiSelectRender:
 
     @pytest.mark.asyncio
     async def test_multi_prompt_renders_hint_and_keeps_other(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = MagicMock()
         msg.message_id = 100
@@ -84,7 +84,7 @@ class TestMultiSelectRender:
 
     @pytest.mark.asyncio
     async def test_single_select_prompt_has_no_hint(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = MagicMock()
         msg.message_id = 101
@@ -102,7 +102,7 @@ class TestMultiSelectCallbacks:
 
     @pytest.mark.asyncio
     async def test_toggle_then_send_resolves_with_both_labels(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidM")
         cm.register("cidM", "sk-multi", "Pick", ["red", "green", "blue"], multi_select=True)
@@ -128,7 +128,7 @@ class TestMultiSelectCallbacks:
 
     @pytest.mark.asyncio
     async def test_send_strips_the_recommended_label(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         from tools.clarify_tool import _clean_answer, mark_recommended
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidR")
@@ -145,7 +145,7 @@ class TestMultiSelectCallbacks:
     async def test_refused_toggle_edit_keeps_the_visible_selection(self):
         """A pick Telegram refused to show must not be submitted by Send."""
         from telegram.error import BadRequest
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidF")
         cm.register("cidF", "sk-multi", "Pick", ["red", "green", "blue"], multi_select=True)
@@ -168,7 +168,7 @@ class TestMultiSelectCallbacks:
 
     @pytest.mark.asyncio
     async def test_tap_on_an_expired_card_retires_it(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidX")
         cm.register("cidX", "sk-multi", "Pick", ["red", "green"], multi_select=True)
@@ -183,7 +183,7 @@ class TestMultiSelectCallbacks:
     @pytest.mark.asyncio
     async def test_session_reset_during_toggle_edit_retires_prompt(self):
         """A reset while Telegram is editing must not report a stale checkbox selection."""
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidRace")
         cm.register("cidRace", "sk-multi", "Pick", ["red", "green"], multi_select=True)
@@ -207,7 +207,7 @@ class TestMultiSelectCallbacks:
 
     @pytest.mark.asyncio
     async def test_toggle_off_before_send(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidT")
         cm.register("cidT", "sk-multi", "Pick", ["red", "green"], multi_select=True)
@@ -220,7 +220,7 @@ class TestMultiSelectCallbacks:
 
     @pytest.mark.asyncio
     async def test_send_without_selection_keeps_prompt_armed(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidE")
         cm.register("cidE", "sk-multi", "Pick", ["red", "green"], multi_select=True)
@@ -236,7 +236,7 @@ class TestMultiSelectCallbacks:
 
     @pytest.mark.asyncio
     async def test_legacy_numeric_tap_still_resolves_single_choice(self):
-        from tools import clarify_gateway as cm
+        from approval import clarify_gateway as cm
         adapter = _make_adapter()
         msg = _prompt(adapter, "cidL", "sk-single")
         cm.register("cidL", "sk-single", "Pick", ["red", "green"], multi_select=False)
@@ -280,7 +280,7 @@ async def test_retap_after_lost_toggle_edit_adopts_what_the_card_shows(pre_ticke
 
 async def _retap_after_lost_edit(pre_ticked, expected):
     from plugins.platforms.telegram.telegram_clarify_multi import multi_keyboard
-    from tools import clarify_gateway as cm
+    from approval import clarify_gateway as cm
     _clear()
     adapter = _make_adapter()
     msg = _prompt(adapter, "cidLost")

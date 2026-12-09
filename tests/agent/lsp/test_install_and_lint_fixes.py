@@ -53,7 +53,7 @@ def test_check_lint_returns_error_for_real_ts_type_errors(tmp_path, monkeypatch)
 
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setattr(Path, "home", lambda: tmp_path)
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
     from tools.file_operations import ShellFileOperations
 
     ts_file = tmp_path / "bad.ts"
@@ -127,13 +127,13 @@ def test_every_auto_install_spec_is_an_exact_version():
 
     from agent.lsp.install import INSTALL_RECIPES
 
-    exact = {"npm": r"\d+\.\d+\.\d+", "go": r"v\d+\.\d+\.\d+"}
+    exact = {"npm": r"\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", "go": r"v\d+\.\d+\.\d+", "pip": r"\d+\.\d+\.\d+"}
     floating = []
     for key, recipe in INSTALL_RECIPES.items():
         if recipe["strategy"] == "manual":
             continue
         for spec in [recipe["pkg"], *recipe.get("extra_pkgs", [])]:
-            name, _, version = spec[1:].rpartition("@")
+            name, _, version = spec.partition("==") if recipe["strategy"] == "pip" else spec[1:].rpartition("@")
             if not name or not re.fullmatch(exact[recipe["strategy"]], version):
                 floating.append(f"{key}: {spec}")
     assert not floating, floating

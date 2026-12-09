@@ -1,3 +1,4 @@
+import type { ReadableAtom } from 'nanostores'
 import type { ReactNode } from 'react'
 
 import type { SubmitTextOptions } from '@/app/session/hooks/use-prompt-actions/utils'
@@ -31,6 +32,10 @@ export interface ChatBarState {
     /** False when the catalog says the active model has no reasoning control;
      *  undefined while unknown (loading) so the pill stays put. */
     supportsReasoning?: boolean
+    supportsFast?: boolean
+    supportsUltrafast?: boolean
+    /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
+    contextWindow?: null | number
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }
@@ -50,7 +55,11 @@ export interface ChatBarProps {
   /** The tile's routed profile: scopes the slash palette while a draft has no session yet. */
   profile?: string | null
   cwd?: string | null
+  /** The redesign's empty-chat landing around the composer: the greeting that sits above it, moving
+   *  with it wherever it docks. */
+  landing?: { above: ReactNode }
   onCancel: () => Promise<void> | void
+  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onAddContextRef?: (refText: string, label?: string, detail?: string) => void
   onAddUrl?: (url: string) => void
   onAttachImageBlob?: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
@@ -58,6 +67,7 @@ export interface ChatBarProps {
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage?: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onRemoveAttachment?: (id: string) => void
@@ -72,7 +82,8 @@ export type VoiceStatus = 'idle' | 'recording' | 'transcribing'
 
 export interface VoiceActivityState {
   elapsedSeconds: number
-  level: number
+  /** Read by the meter component only; see useMicRecorder. */
+  levelStore: ReadableAtom<number>
   /** Live STT text so far (stt.streaming); '' when none. */
   partial?: string
   status: VoiceStatus

@@ -21,6 +21,11 @@ import urllib.request
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+try:  # hardened parser wherever defusedxml is installed (every Hermes environment)
+    from defusedxml.ElementTree import fromstring as _xml_fromstring
+except ImportError:  # a bare Python: stdlib, which never fetches external entities
+    from xml.etree.ElementTree import fromstring as _xml_fromstring
+
 sys.path.insert(0, str(Path(__file__).parent))
 from _watermark import Watermark, format_items_as_markdown  # type: ignore
 
@@ -35,8 +40,8 @@ def _parse_feed(xml_bytes: bytes):
     Handles both RSS 2.0 ``<item>`` and Atom ``<entry>``.
     """
     try:
-        root = ET.fromstring(xml_bytes)
-    except ET.ParseError as e:
+        root = _xml_fromstring(xml_bytes)  # noqa: S314 -- defusedxml when installed; the stdlib fallback runs only on a Python without it
+    except (ET.ParseError, ValueError) as e:  # ValueError: defusedxml refusing entity declarations
         print(f"watch_rss: invalid XML: {e}", file=sys.stderr)
         sys.exit(2)
 

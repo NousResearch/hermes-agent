@@ -21,7 +21,7 @@ def _authority(home, multiplex=True):
 def _bound():
     from agent.secret_scope import current_secret_scope, current_secret_scope_home
     from hermes_constants import get_hermes_home_override
-    from tools.terminal_scope import get_terminal_scope
+    from terminal_backends.terminal_scope import get_terminal_scope
     secrets = current_secret_scope()
     terminal = get_terminal_scope()
     return {"home": get_hermes_home_override(),
@@ -43,7 +43,7 @@ def profile(tmp_path):
 @pytest.mark.asyncio
 async def test_async_owner_scope_binds_what_owner_scope_binds_with_the_reads_off_the_loop(profile, monkeypatch):
     from gateway import session_authorities
-    from tools import terminal_scope
+    from terminal_backends import terminal_scope
 
     authority = _authority(profile)
     with session_authorities.owner_scope(authority):
@@ -104,8 +104,8 @@ class _RecordingLock:
 def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
     from gateway import session_ancillary
     lock = _RecordingLock(on_enter)
-    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock))
-    authority = SimpleNamespace(sessions={"s1": live})
+    live = SimpleNamespace(event_stream=SimpleNamespace(lock=lock), source=None)
+    authority = SimpleNamespace(sessions={"s1": live}, persistence=None)
     monkeypatch.setattr(session_ancillary, "authorize", lambda *a, **k: None)
     monkeypatch.setattr(session_ancillary, "control_snapshot", snapshot or (lambda authority, ref: {"revision": "r1"}))
     ref = SimpleNamespace(session_id="s1", profile_id="fixture")
@@ -114,26 +114,29 @@ def _ancillary_fixture(monkeypatch, *, on_enter=None, snapshot=None):
 
 @pytest.mark.asyncio
 async def test_ancillary_polls_take_the_event_lock_off_the_loop(monkeypatch):
-    """The projection takes the session's event lock (held by every streamed token) and reads state.db:
-    it must do both in a worker, not on the event loop."""
-    session_ancillary, connection, ref, lock = _ancillary_fixture(monkeypatch)
+    """Persisted control polls read state.db in a worker without taking the event lock at all; live
+    projections take the session's event lock in a worker, not on the event loop."""
+    threads = []
+    session_ancillary, connection, ref, lock = _ancillary_fixture(
+        monkeypatch, snapshot=lambda authority, ref: (threads.append(threading.get_ident()), {"revision": "r1"})[1])
     result = await session_ancillary.read(connection, ref, {"session_id": "s1"}, kind="control")
     assert result == {"control": {"revision": "r1"}}
-    assert lock.threads and threading.get_ident() not in lock.threads, "the event lock was taken on the loop"
+    assert threads and threading.get_ident() not in threads, "control_snapshot ran on the event loop"
+    assert not lock.threads, "control_snapshot reads storage and must not hold event_stream.lock"
 
 
 @pytest.mark.asyncio
 async def test_ancillary_poll_of_a_session_retired_mid_read_is_not_found(monkeypatch):
     """A chat deleted or pruned while its poll waits in the worker answers not_found (what the loop-side
     check answers), not an internal error from the projection re-indexing ``authority.sessions``."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     def retire_then_index(authority, ref):
         authority.sessions.pop("s1")
         return authority.sessions["s1"]  # physical_target / _require_current_route re-index like this
 
     session_ancillary, connection, ref, _lock = _ancillary_fixture(monkeypatch, snapshot=retire_then_index)
-    with pytest.raises(RuntimeStoreError) as exc:
+    with pytest.raises(AuthorityRefusal) as exc:
         await session_ancillary.read(connection, ref, {"session_id": "s1"}, kind="control")
     assert str(exc.value) == "not_found"
 
@@ -144,13 +147,13 @@ async def test_real_projection_paused_while_the_session_is_retired_is_not_found(
     """The real projection (no stubs past the lock) paused on the event lock while delete/prune retires the
     session: ``retire_live_sessions`` pops ``authority.sessions`` on the loop without that lock, and the
     projection's own re-index (``_require_current_route``) must answer not_found, not a dispatch crash."""
-    from hermes_state_runtime import RuntimeStoreError
+    from persistence.core.errors import AuthorityRefusal
 
     holder = {}
     session_ancillary, connection, ref, lock = _ancillary_fixture(
         monkeypatch, on_enter=lambda: holder["authority"].sessions.pop("s1"))
     holder["authority"] = connection.authority
-    with pytest.raises(RuntimeStoreError) as exc:
+    with pytest.raises(AuthorityRefusal) as exc:
         await session_ancillary.read(connection, ref, {"session_id": "s1", **params}, kind=kind)
     assert str(exc.value) == "not_found"
     assert lock.threads and threading.get_ident() not in lock.threads

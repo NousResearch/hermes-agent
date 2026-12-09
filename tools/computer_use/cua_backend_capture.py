@@ -11,7 +11,7 @@ import re
 import subprocess
 import sys
 from contextlib import contextmanager
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Callable, Dict, Generator, List, Optional, Tuple
 
 from tools.computer_use.backend import ActionResult, CaptureResult, UIElement
 from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
@@ -95,14 +95,17 @@ def _sorted_windows(out: dict[str, Any]) -> list[dict[str, Any]]:
 def _tree_and_title(out: dict[str, Any]) -> tuple[str, str]:
     """``(tree_markdown, window_title)`` from a get_window_state result."""
     tree = _split_tree_text(data if isinstance((data := out.get("data")), str) else "")[1]
-    return tree, (match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else "")
+    title = (out.get("structuredContent") or {}).get("window_title")
+    if not isinstance(title, str) or not title:
+        title = match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else ""
+    return tree, title
 
 def _gws_is_empty(out: dict[str, Any]) -> bool:
     """True when a get_window_state result carries neither a screenshot nor a parseable tree. Modern
     drivers put the payload in structuredContent with no markdown tree — that is NOT empty."""
     sc_ = out.get("structuredContent") or {}
     return not (out.get("images") or sc_.get("elements") or sc_.get("screenshot_png_b64")
-                or _tree_and_title(out)[0].strip())
+                or _parse_elements_from_tree(_tree_and_title(out)[0]))
 
 def _png_metrics(png_b64: str, width: int, height: int) -> tuple[int, int, int]:
     """``(png_bytes_len, width, height)``; the sniffed size wins when the bytes carry a readable PNG/JPEG header."""
@@ -120,8 +123,18 @@ def _is_desktop_window(w: dict[str, Any], names: tuple[str, ...] = _DESKTOP_WIND
 class _CaptureMixin:
     """capture()/list_windows()/list_apps()/focus_app() and their window-discovery helpers."""
 
+    if TYPE_CHECKING:
+        _session: Any
+        _session_id: str
+        _active_pid: Optional[int]
+        _active_window_id: Optional[int]
+
+        def _clear_active_target(self) -> None: ...
+        def _set_active_target(self, target: dict[str, Any]) -> None: ...
+        def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
+
     @contextmanager
-    def _disarming(self) -> Iterator[None]:
+    def _disarming(self) -> Generator[None, None, None]:
         """Forget the sticky target when the wrapped capture-stage step raises."""
         try:
             yield
@@ -248,13 +261,17 @@ class _CaptureMixin:
         surfaced element window at ``_DEFAULT_MAX_ELEMENTS`` (100) and spills the rest to a cache file, so
         walking a 1,444-node Electron tree — or Finder's, whose AX surface is pathologically slow — buys
         latency and nothing else. The bounded tree is a prefix of the unbounded one, so the elements the
-        model sees are unchanged. ``computer_use.ax_max_elements`` tunes it; 0 disables.
+        model sees are unchanged. ``computer_use.ax_max_elements`` tunes it; 0 omits the override
+        (Cua >= 0.35 defaults to 250 nodes, not an unlimited walk).
         """
         args: dict[str, Any] = {"pid": self._active_pid, "window_id": self._active_window_id,
                                 "session": self._session_id}
         from tools.computer_use import cua_backend as _cb  # lazy: cua_backend imports this module at import time
         if capped := _cb._cua_configured_ax_max_elements():
             args["max_elements"] = capped
+        # Cua >= 0.35 defaults to compact Markdown without tokens or frames.
+        if self._session.supports_input_value("get_window_state", "tree_format", "elements"):
+            args["tree_format"] = "elements"
         return args
 
     def _capture_vision(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
@@ -263,17 +280,19 @@ class _CaptureMixin:
         (tree DISCARDED here). Before discovery ran we still try ``screenshot`` first and fall back, so the path
         self-heals on any driver version."""
         png_b64, image_mime_type, window_title = None, None, ""
+        args = self._gws_args()
+        args.pop("tree_format", None)
         if self._session._has_tool("screenshot") or not self._session.capabilities_discovered:
             png_b64, image_mime_type = _image_from_tool_result(self._call_capture_tool("screenshot", {
                 "window_id": self._active_window_id, "format": "jpeg", "quality": 85, "session": self._session_id}))
         if not png_b64:
             # "Unknown tool: screenshot" or an empty image part -> get_window_state. The title is cheap
-            # and useful; `elements` stays empty by contract.
-            gws_out = self._call_capture_tool("get_window_state", self._gws_args())
+            # and useful; `elements` stays empty by contract. Keep the compact default on both transports.
+            gws_out = self._call_capture_tool("get_window_state", args)
             (png_b64, image_mime_type), (_, window_title) = _image_from_tool_result(gws_out), _tree_and_title(gws_out)
         if not png_b64:
             cli_out = self._cli_refetch(
-                "get_window_state", self._gws_args(), 30.0, "vision screenshot",
+                "get_window_state", args, 30.0, "vision screenshot",
                 "cua-driver vision capture returned no image over MCP (window_id=%s); re-fetching via CLI transport",
                 self._active_window_id) or {}
             if cli_out.get("images"):
@@ -298,6 +317,8 @@ class _CaptureMixin:
         sc_elements = (gws_out.get("structuredContent") or {}).get("elements")
         elements = (_parse_elements_from_structured(sc_elements) if isinstance(sc_elements, list) and sc_elements
                     else _parse_elements_from_tree(tree) if tree else [])
+        # Elements-only responses omit the Markdown that previously supplied the title.
+        window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
         return *_image_from_tool_result(gws_out), elements, window_title
@@ -400,7 +421,10 @@ class _CaptureMixin:
                                 f"{self._active_pid}, window {self._active_window_id}) without raising window.")
         if not self._session._has_tool("bring_to_front"):
             return ActionResult(ok=False, action="focus_app", code="bring_to_front_unsupported", message=_BTF_UNSUPPORTED_MSG)
-        focused = self.bring_to_front(pid=self._active_pid, window_id=self._active_window_id)
+        pid = self._active_pid
+        if pid is None:
+            return ActionResult(ok=False, action="focus_app", message=f"No active pid for app '{app}'.")
+        focused = self.bring_to_front(pid=pid, window_id=self._active_window_id)
         if focused.ok:
             focused.action = "focus_app"
             focused.meta["target_selected"] = True

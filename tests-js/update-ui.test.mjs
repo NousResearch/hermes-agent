@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url'
 import { JSDOM } from 'jsdom'
 import { afterEach, expect, test, vi } from 'vitest'
 import updateUi from '../tests/install/e2e-assets/update-ui.cjs'
+import caseCollision from '../tests/install/e2e-assets/case-collision.cjs'
 import sourceBranchProbe from '../tests/install/e2e-assets/source-branch-probe.cjs'
 
 const windows = []
@@ -14,39 +15,72 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-function fixture({ details = true, available = true, statusOverride } = {}) {
+function fixture({
+  details = true,
+  available = true,
+  statusOverride,
+  checkLabel = 'Check now',
+  detailsLabel = "See what's new",
+  alwaysShowDetails = false,
+} = {}) {
   vi.useFakeTimers({ toFake: ['Date'] })
   vi.setSystemTime(0)
   const { window } = new JSDOM('<body></body>', { runScripts: 'outside-only' })
   windows.push(window)
   const { document } = window
   const clicks = []
-  const addButton = (text, onClick) => {
+  const addButton = (text, onClick, attrs = {}) => {
     const button = document.createElement('button')
     button.textContent = text
+    for (const [k, v] of Object.entries(attrs)) button.setAttribute(k, v)
     button.onclick = () => { clicks.push(text); onClick?.() }
     document.body.append(button)
     return button
   }
   const revealUpdate = () => addButton('Update now')
-  const check = addButton('Check now', () => {
+  const check = addButton(checkLabel, () => {
     check.disabled = true
     if (!available) return
     if (details) {
-      const more = addButton("See what's new", () => { more.remove(); revealUpdate() })
+      const more = addButton(detailsLabel, () => { more.remove(); revealUpdate() })
     } else {
       revealUpdate()
     }
   })
+  if (alwaysShowDetails) {
+    addButton(detailsLabel, () => {})
+  }
   const status = statusOverride || { supported: true, behind: available ? 1 : 0 }
   window.hermesDesktop = { updates: { check: async () => status } }
+  let currentUrl = 'file:///app/index.html#/'
+  // Playwright waits poll until ready or timeout. Poll the fake clock the same way,
+  // so one wait can win while another is still pending.
+  const waitUntil = async (ready, timeout, what) => {
+    const deadline = Date.now() + timeout
+    while (!ready()) {
+      if (Date.now() >= deadline) throw new Error(`Timeout ${timeout}ms exceeded waiting for ${what}`)
+      await Promise.resolve()
+      vi.setSystemTime(Date.now() + 100)
+    }
+  }
   const page = {
     getByRole(role, { name }) {
-      expect(role).toBe('button')
-      const selected = () => [...document.querySelectorAll('button')].find(button => name.test(button.textContent))
+      const selected = () => {
+        return [...document.querySelectorAll('button, [role]')].find(el => {
+          const explicitRole = el.getAttribute('role')
+          const implicitRole = el.tagName === 'BUTTON' ? 'button' : null
+          const elRole = explicitRole || implicitRole
+          const accessibleName = el.getAttribute('aria-label') || el.textContent || ''
+          // data-visible-at: the element paints only once the fake clock reaches it.
+          const painted = !(Number(el.dataset.visibleAt) > Date.now())
+          return elRole === role && name.test(accessibleName) && painted
+        }) || null
+      }
       const locator = {
         first: () => locator,
         isVisible: async () => Boolean(selected()),
+        waitFor: ({ state = 'visible', timeout = 4_000 } = {}) =>
+          waitUntil(() => Boolean(selected()) === (state === 'visible'), timeout, `role=${role} state=${state}`),
         click: async () => {
           const button = selected()
           if (!button || button.disabled) throw new Error('button not actionable')
@@ -55,10 +89,51 @@ function fixture({ details = true, available = true, statusOverride } = {}) {
       }
       return locator
     },
+    url: () => currentUrl,
+    waitForURL: (pattern, { timeout = 4_000 } = {}) => waitUntil(() => pattern.test(currentUrl), timeout, `URL ${pattern}`),
+    getByLabel: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
+    getByText: () => ({ first: () => ({ isVisible: async () => false, click: async () => { throw new Error('not found') } }) }),
+    locator: () => ({ first: () => ({ click: async () => { throw new Error('not found') } }) }),
     waitForTimeout: async ms => vi.setSystemTime(Date.now() + ms),
     evaluate: async fn => window.eval(`(${fn.toString()})()`),
   }
-  return { page, clicks, log: vi.fn(), shot: vi.fn() }
+  return {
+    page,
+    clicks,
+    document,
+    addButton,
+    getUrl: () => currentUrl,
+    setUrl: url => { currentUrl = url },
+    log: vi.fn(),
+    shot: vi.fn(),
+  }
+}
+
+// PortalSettingsMenu: the Settings trigger toggles a menu whose About & Updates
+// menuitem navigates to #/settings?tab=about. A dropped click is one a hydration
+// remount lost, and the remount also closes the menu (it unmounts with its open
+// state); paintMs delays the menu's first paint after the trigger click.
+function portalSettingsMenu(f, { open = false, dropSettings = 0, dropAbout = 0, paintMs = 0 } = {}) {
+  f.document.body.innerHTML = ''
+  let items = []
+  const close = () => { items.forEach(el => el.remove()); items = [] }
+  const show = () => {
+    const attrs = { role: 'menuitem', 'data-visible-at': String(Date.now() + paintMs) }
+    items = [
+      f.addButton('Account & Plan', () => {}, attrs),
+      f.addButton('About & Updates', () => {
+        if (dropAbout-- > 0) return close()
+        close()
+        f.setUrl('file:///app/index.html#/settings?tab=about')
+      }, attrs),
+    ]
+  }
+  f.addButton('Settings', () => {
+    if (dropSettings-- > 0) return close()
+    if (items.length) close()
+    else show()
+  }, { 'aria-haspopup': 'menu', 'aria-label': 'Settings' })
+  if (open) show()
 }
 
 test.each([true, false])('reveals the actual update button without applying (details=%s)', async details => {
@@ -67,6 +142,91 @@ test.each([true, false])('reveals the actual update button without applying (det
   expect(await update.isVisible()).toBe(true)
   expect(f.clicks).toEqual(details ? ['Check now', "See what's new"] : ['Check now'])
   expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('redesigned About & Updates triggers Check for updates directly without clicking What’s new', async () => {
+  const f = fixture({
+    details: false,
+    checkLabel: 'Check for updates',
+    detailsLabel: 'What’s new',
+    alwaysShowDetails: true,
+  })
+  const update = await updateUi.waitForUpdate(f.page, f)
+  expect(await update.isVisible()).toBe(true)
+  expect(f.clicks).toEqual(['Check for updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '04-update-available')
+})
+
+test('openAbout prefers exact Settings over Agent settings and opens About & Updates', async () => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  f.addButton('Agent settings', () => {})
+  f.addButton('Settings', () => {
+    f.addButton('Account & Plan', () => {})
+    f.addButton('About & Updates', () => {})
+  })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot })
+  expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([true, false])('openAbout opens PortalSettingsMenu (role=menuitem) and navigates to #/settings?tab=about (confirmSettings=%s)', async confirmSettings => {
+  const f = fixture()
+  portalSettingsMenu(f)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(['Settings', 'About & Updates'])
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '02-settings-open')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([
+  ['a lost Settings click', { dropSettings: 1 }, ['Settings', 'Settings', 'About & Updates']],
+  ['a lost About & Updates click', { dropAbout: 1 }, ['Settings', 'About & Updates', 'Settings', 'About & Updates']],
+  ['a menu that paints 2s after the click', { paintMs: 2_000 }, ['Settings', 'About & Updates']],
+])('openAbout with confirmSettings reaches About through %s', async (_, menu, clicks) => {
+  const f = fixture()
+  portalSettingsMenu(f, menu)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
+  expect(f.clicks).toEqual(clicks)
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
+})
+
+test.each([
+  ['on Classic #/settings with confirmSettings', true, f => f.addButton('Open settings', () => {
+    f.setUrl('file:///app/index.html#/settings')
+    f.addButton('About', () => {}, { role: 'tab', 'data-visible-at': String(Date.now() + 10_000) })
+  }), ['Open settings', 'About']],
+  ['off any settings route without confirmSettings', false, f => f.addButton('Settings', () => {
+    f.addButton('About & Updates', () => {}, { 'data-visible-at': String(Date.now() + 10_000) })
+  }), ['Settings', 'About & Updates']],
+])('openAbout waits for a slow About section %s instead of clicking Settings again', async (_, confirmSettings, build, clicks) => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  build(f)
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(clicks)
+})
+
+test.each([true, false])('openAbout uses an already-open Portal menu instead of toggling it closed (confirmSettings=%s)', async confirmSettings => {
+  const f = fixture()
+  portalSettingsMenu(f, { open: true })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings })
+  expect(f.clicks).toEqual(['About & Updates'])
+  expect(f.getUrl()).toContain('#/settings?tab=about')
+})
+
+test('openAbout still confirms Classic direct #/settings navigation when confirmSettings=true', async () => {
+  const f = fixture()
+  f.document.body.innerHTML = ''
+  f.addButton('Open settings', () => {
+    f.setUrl('file:///app/index.html#/settings')
+    f.addButton('About', () => {}, { role: 'tab' })
+  })
+  await updateUi.openAbout(f.page, { prepare: async () => {}, log: f.log, shot: f.shot, confirmSettings: true })
+  expect(f.clicks).toEqual(['Open settings', 'About'])
+  expect(f.shot).toHaveBeenCalledWith(f.page, '03-about-panel')
 })
 
 test('checks the live Desktop bridge against the staged target before opening About', async () => {
@@ -278,4 +438,192 @@ test('does not turn a completed check without an update into success', async () 
   expect(f.clicks).toEqual(['Check now'])
   expect(f.log).toHaveBeenCalledWith('[update-status] {"supported":true,"behind":0}')
   expect(f.shot).toHaveBeenCalledWith(f.page, 'ERROR-no-update-now')
+})
+
+function initCaseCollisionRepo(root, entries, { ignoreCase = true, autocrlf = false } = {}) {
+  const git = process.env.HERMES_E2E_REAL_GIT || 'git'
+  const run = (args, opts = {}) => execFileSync(git, ['-C', root, ...args], {
+    encoding: 'utf8',
+    ...opts,
+  }).trim()
+  fs.mkdirSync(root, { recursive: true })
+  run(['init', '-b', 'main'])
+  run(['config', 'core.autocrlf', autocrlf ? 'true' : 'false'])
+  run(['config', 'core.ignorecase', ignoreCase ? 'true' : 'false'])
+  for (const { mode = '100644', content, path: relPath } of entries) {
+    const oid = execFileSync(git, ['-C', root, 'hash-object', '-w', '--stdin'], {
+      input: Buffer.isBuffer(content) ? content : Buffer.from(content),
+      encoding: 'utf8',
+    }).trim()
+    run(['update-index', '--add', '--cacheinfo', `${mode},${oid},${relPath}`])
+  }
+  run(['-c', 'user.name=Fixture', '-c', 'user.email=e2e@example.invalid', '-c', 'commit.gpgsign=false', 'commit', '-m', 'base'])
+  run(['checkout', '--force', 'HEAD'])
+  return { git, run }
+}
+
+test('assertStagedBranch tolerates dirty=true only when repoDir has verified HEAD case collisions', async () => {
+  const sha = 'a'.repeat(40)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-case-collision-'))
+  try {
+    const upper = 'contributors/emails/agent@Agents-Mac-mini.local'
+    const lower = 'contributors/emails/agent@agents-Mac-mini.local'
+    const { git, run } = initCaseCollisionRepo(dir, [
+      { path: 'tracked.txt', content: 'v1\n' },
+      { path: upper, content: 'skip-agent\n' },
+      { path: lower, content: 'momomojo\n' },
+    ])
+    fs.writeFileSync(path.join(dir, upper), 'momomojo\n')
+
+    const dirtyStatus = {
+      supported: true, branch: 'main', currentSha: 'b'.repeat(40),
+      targetSha: sha, behind: 1, dirty: true,
+    }
+    const ok = fixture({ statusOverride: dirtyStatus })
+    await updateUi.assertStagedBranch(ok.page, sha, ok.log, { repoDir: dir, gitExe: git })
+    expect(ok.log).toHaveBeenCalledWith(expect.stringContaining('tolerating dirty=true'))
+
+    const wrongTarget = fixture({ statusOverride: { ...dirtyStatus, targetSha: 'c'.repeat(40) } })
+    await expect(updateUi.assertStagedBranch(wrongTarget.page, sha, wrongTarget.log, { repoDir: dir, gitExe: git }))
+      .rejects.toThrow(/refusing to click/)
+
+    fs.writeFileSync(path.join(dir, upper), 'tampered\n')
+    const tampered = fixture({ statusOverride: dirtyStatus })
+    await expect(updateUi.assertStagedBranch(tampered.page, sha, tampered.log, { repoDir: dir, gitExe: git }))
+      .rejects.toThrow(/refusing to click/)
+
+    fs.writeFileSync(path.join(dir, upper), 'momomojo\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'edited\n')
+    const extraDirty = fixture({ statusOverride: dirtyStatus })
+    await expect(updateUi.assertStagedBranch(extraDirty.page, sha, extraDirty.log, { repoDir: dir, gitExe: git }))
+      .rejects.toThrow(/refusing to click/)
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'v1\n')
+
+    fs.writeFileSync(path.join(dir, 'stray.txt'), 'untracked\n')
+    const untracked = fixture({ statusOverride: dirtyStatus })
+    await expect(updateUi.assertStagedBranch(untracked.page, sha, untracked.log, { repoDir: dir, gitExe: git }))
+      .rejects.toThrow(/refusing to click/)
+    fs.unlinkSync(path.join(dir, 'stray.txt'))
+
+    run(['-c', 'core.ignorecase=false', 'add', upper])
+    const staged = fixture({ statusOverride: dirtyStatus })
+    await expect(updateUi.assertStagedBranch(staged.page, sha, staged.log, { repoDir: dir, gitExe: git }))
+      .rejects.toThrow(/refusing to click/)
+    run(['reset', '-q', 'HEAD'])
+
+    run(['config', 'core.ignorecase', 'false'])
+    const caseSensitive = fixture({ statusOverride: dirtyStatus })
+    await expect(updateUi.assertStagedBranch(caseSensitive.page, sha, caseSensitive.log, { repoDir: dir, gitExe: git }))
+      .rejects.toThrow(/refusing to click/)
+
+    const cleanDir = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-clean-'))
+    try {
+      const clean = initCaseCollisionRepo(cleanDir, [{ path: 'a.txt', content: 'ok\n' }])
+      const mismatch = fixture({ statusOverride: dirtyStatus })
+      await expect(updateUi.assertStagedBranch(mismatch.page, sha, mismatch.log, { repoDir: cleanDir, gitExe: clean.git }))
+        .rejects.toThrow(/refusing to click/)
+    } finally {
+      fs.rmSync(cleanDir, { recursive: true, force: true })
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('assertStagedBranch tolerates a sibling blob an autocrlf checkout left with CRLF', async () => {
+  const sha = 'a'.repeat(40)
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-case-collision-crlf-'))
+  try {
+    const upper = 'contributors/emails/agent@Agents-Mac-mini.local'
+    const lower = 'contributors/emails/agent@agents-Mac-mini.local'
+    const { git } = initCaseCollisionRepo(dir, [
+      { path: upper, content: 'skip-agent\n' },
+      { path: lower, content: 'momomojo\n' },
+    ], { autocrlf: true })
+    // On APFS/NTFS both names are one file, holding the sibling checked out last.
+    fs.writeFileSync(path.join(dir, upper), fs.readFileSync(path.join(dir, lower)))
+    expect(fs.readFileSync(path.join(dir, upper), 'latin1')).toBe('momomojo\r\n')
+    expect(caseCollision.inspectCaseCollisionDirty(dir, git)).toEqual({ ignoreCase: true, collisions: [upper], other: [] })
+
+    const crlf = fixture({ statusOverride: {
+      supported: true, branch: 'main', currentSha: 'b'.repeat(40),
+      targetSha: sha, behind: 1, dirty: true,
+    } })
+    await updateUi.assertStagedBranch(crlf.page, sha, crlf.log, { repoDir: dir, gitExe: git })
+    expect(crlf.log).toHaveBeenCalledWith(expect.stringContaining('tolerating dirty=true'))
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('case-collision helper handles spaces, renames, binary blobs, and CLI modes', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'case-collision-edge-'))
+  try {
+    const cli = fileURLToPath(new URL('../tests/install/e2e-assets/case-collision.cjs', import.meta.url))
+    const upperSpace = 'dir with spaces/File Name.txt'
+    const lowerSpace = 'dir with spaces/file name.txt'
+    const upperBin = 'bin/Data.bin'
+    const lowerBin = 'bin/data.bin'
+    const { git, run } = initCaseCollisionRepo(dir, [
+      { path: upperSpace, content: 'alpha\n' },
+      { path: lowerSpace, content: 'beta\n' },
+      { path: upperBin, content: Buffer.from([0x00, 0x01, 0x0a]) },
+      { path: lowerBin, content: Buffer.from([0x00, 0x02, 0x0a]) },
+      { path: 'rename-src.txt', content: 'moved\n' },
+    ])
+
+    fs.writeFileSync(path.join(dir, upperSpace), 'beta\n')
+    fs.writeFileSync(path.join(dir, upperBin), Buffer.from([0x00, 0x02, 0x0a]))
+    expect(caseCollision.inspectCaseCollisionDirty(dir, git)).toEqual({
+      ignoreCase: true,
+      collisions: expect.arrayContaining([upperSpace, upperBin]),
+      other: [],
+    })
+    const onlyOk = spawnSync(process.execPath, [cli, '--only-collisions', dir, '--git', git], { encoding: 'utf8' })
+    expect(onlyOk.status, onlyOk.stderr).toBe(0)
+    const listed = spawnSync(process.execPath, [cli, '--list', dir, '--git', git], { encoding: 'utf8' })
+    expect(listed.status, listed.stderr).toBe(0)
+    expect(JSON.parse(listed.stdout).other).toEqual([])
+
+    // On APFS/NTFS the two names are one file, so the sibling is dirty too.
+    fs.writeFileSync(path.join(dir, upperBin), Buffer.from([0x00, 0x02, 0x0d, 0x0a]))
+    const binBad = caseCollision.inspectCaseCollisionDirty(dir, git)
+    expect(binBad.collisions).toEqual([upperSpace])
+    expect(binBad.other.some(raw => raw.endsWith(` ${upperBin}`))).toBe(true)
+    expect(spawnSync(process.execPath, [cli, '--only-collisions', dir, '--git', git]).status).toBe(1)
+    fs.writeFileSync(path.join(dir, upperBin), Buffer.from([0x00, 0x02, 0x0a]))
+
+    run(['mv', 'rename-src.txt', 'rename-dst.txt'])
+    const renamed = caseCollision.inspectCaseCollisionDirty(dir, git)
+    expect(renamed.other.length).toBe(1)
+    expect(renamed.other[0]).toContain('rename-dst.txt')
+    expect(renamed.other[0]).toContain('rename-src.txt')
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test.skipIf(process.platform === 'win32')('case-collision helper never follows a symlink for a regular-file sibling', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'case-collision-symlink-'))
+  try {
+    const upper = 'docs/Note.txt'
+    const lower = 'docs/note.txt'
+    const { git } = initCaseCollisionRepo(dir, [
+      { path: upper, content: 'one\n' },
+      { path: lower, content: 'two\n' },
+    ])
+    const external = path.join(dir, '..', `external-${path.basename(dir)}.txt`)
+    fs.writeFileSync(external, 'two\n')
+    try {
+      fs.unlinkSync(path.join(dir, upper))
+      fs.symlinkSync(external, path.join(dir, upper))
+      const res = caseCollision.inspectCaseCollisionDirty(dir, git)
+      expect(res.collisions).toEqual([])
+      expect(res.other.some(raw => raw.endsWith(` ${upper}`))).toBe(true)
+    } finally {
+      fs.rmSync(external, { force: true })
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
 })

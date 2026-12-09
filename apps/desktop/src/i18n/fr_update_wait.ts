@@ -1,0 +1,38 @@
+import type { UpdateWaitCopy } from './types_update_wait'
+
+export const frUpdateWait: UpdateWaitCopy = {
+  preflightHeading: count => (count === 1 ? '1 tâche active en cours' : `${count} tâches actives en cours`),
+  preflightBody:
+    'Le travail en cours n’est jamais interrompu. Lancer la mise à jour attend la fin de ces tâches avant le redémarrage.',
+  preflightErrorHeading: 'Impossible de vérifier les tâches actives',
+  retryCheck: 'Réessayer la vérification',
+  updateWhenIdle: 'Mettre à jour une fois inactif',
+  waitingTitle: 'En attente de la fin du travail actif',
+  waitingBody: 'Le travail en cours n’est jamais interrompu. La mise à jour reprendra automatiquement dès la fin.',
+  waitingCountdown: remaining => `Fenêtre d’attente : ${remaining} restantes`,
+  waitingForAnswer: 'Attend votre réponse',
+  openChat: 'Ouvrir le chat',
+  continueInBackground: 'Continuer en arrière-plan',
+  cancelUpdate: 'Annuler la mise à jour',
+  cancelling: 'Annulation…',
+  cancelUnavailable: 'La mise à jour est déjà en cours d’application et ne peut plus être annulée.',
+  forceAction: 'Arrêter le travail actif et mettre à jour',
+  forceConfirmTitle: 'Arrêter le travail actif et mettre à jour maintenant ?',
+  forceConfirmBody: count =>
+    count === 1
+      ? 'Cela interrompt 1 tâche en cours pour redémarrer le backend immédiatement.'
+      : `Cela interrompt ${count} tâches en cours pour redémarrer le backend immédiatement.`,
+  forceConfirmAction: 'Arrêter et mettre à jour',
+  forcing: 'Arrêt du travail actif…',
+  keepWaiting: 'Continuer d’attendre',
+  pillHint: count => (count > 0 ? `attente · ${count}` : 'attente'),
+  pillTooltip: count =>
+    count === 1
+      ? 'Mise à jour du backend en attente d’1 tâche active — cliquer pour voir'
+      : `Mise à jour du backend en attente de ${count} tâches actives — cliquer pour voir`,
+  kindChat: 'Chat actif',
+  kindRoutine: 'Routine en cours',
+  kindSubagent: 'Sous-agent',
+  kindProcess: 'Commande en arrière-plan',
+  kindWork: 'Tâche active'
+}

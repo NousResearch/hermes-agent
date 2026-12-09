@@ -7,17 +7,23 @@ so a CoT dump cannot grow the transcript, and still fail closed when
 both fields are empty (#11978).
 """
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from agent.auxiliary_client import extract_content_or_reasoning
+from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from tests.fakes.fake_llm_provider import MODEL_ID, Text
 
-from agent.context_compressor import ContextCompressor, SUMMARY_PREFIX
 
-
-def _compressor(**overrides):
-    kwargs = dict(model="test/model", quiet_mode=True, tail_mode="legacy")
+def _compressor(fake_llm, **overrides):
+    kwargs = dict(
+        model=MODEL_ID,
+        config_context_length=100_000,
+        provider="custom",
+        base_url=fake_llm.base_url,
+        api_key="sk-fake-test",
+        quiet_mode=True,
+        tail_mode="legacy",
+    )
     kwargs.update(overrides)
-    with patch("agent.context_compressor.get_model_context_length", return_value=100000):
-        return ContextCompressor(**kwargs)
+    return ContextCompressor(**kwargs)
 
 
 def _turns():
@@ -27,21 +33,21 @@ def _turns():
     ]
 
 
-def test_empty_content_uses_reasoning_content():
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(
-            content="",
-            reasoning_content="kept reasoning summary",
-        ))]
-    )
-    with patch("agent.context_compressor.call_llm", return_value=response):
-        out = _compressor()._generate_summary(_turns())
+def test_empty_content_uses_reasoning_content(fake_llm):
+    fake_llm.push_aux(Text("", reasoning="kept reasoning summary"))
+    out = _compressor(fake_llm)._generate_summary(_turns())
     assert out is not None
     assert "kept reasoning summary" in out
     assert out.startswith(SUMMARY_PREFIX)
 
 
-def test_whitespace_content_falls_back_for_dict_and_object():
+def test_whitespace_content_falls_back_for_dict_and_object(fake_llm):
+    fake_llm.push_aux(Text(" ", reasoning="wire reasoning"))
+    out = _compressor(fake_llm)._generate_summary(_turns())
+    assert out is not None
+    assert "wire reasoning" in out
+
+    # Also verify dict-shaped and custom-object message payloads directly.
     class _Msg:
         content = " "
         reasoning_content = "object reasoning"
@@ -50,32 +56,19 @@ def test_whitespace_content_falls_back_for_dict_and_object():
         ({"content": " ", "reasoning_content": "dict reasoning"}, "dict reasoning"),
         (_Msg(), "object reasoning"),
     ):
-        response = {"choices": [{"message": message}]}
-        with patch("agent.context_compressor.call_llm", return_value=response):
-            out = _compressor()._generate_summary(_turns())
-        assert out is not None
-        assert needle in out
+        assert extract_content_or_reasoning({"choices": [{"message": message}]}) == needle
 
 
-def test_oversized_reasoning_fallback_is_truncated():
+def test_oversized_reasoning_fallback_is_truncated(fake_llm):
     reasoning = "t" * 20_000
-    response = SimpleNamespace(
-        choices=[SimpleNamespace(message=SimpleNamespace(
-            content="",
-            reasoning_content=reasoning,
-        ))]
-    )
-    with patch("agent.context_compressor.call_llm", return_value=response):
-        out = _compressor()._generate_summary(_turns())
+    fake_llm.push_aux(Text("", reasoning=reasoning))
+    out = _compressor(fake_llm)._generate_summary(_turns())
     assert out is not None
     assert reasoning not in out
     assert len(out) < 15_000
 
 
-def test_empty_content_without_reasoning_still_fails():
-    mock_response = MagicMock()
-    mock_response.choices = [MagicMock()]
-    mock_response.choices[0].message.content = None
-    with patch("agent.context_compressor.call_llm", return_value=mock_response):
-        out = _compressor()._generate_summary(_turns())
+def test_empty_content_without_reasoning_still_fails(fake_llm):
+    fake_llm.set_aux_responder(lambda _req: Text(None))
+    out = _compressor(fake_llm)._generate_summary(_turns())
     assert out is None

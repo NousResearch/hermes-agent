@@ -173,6 +173,10 @@ ARCHIVE_REFUSALS = {
     "index-not-json": {"members": replace_member("index.json", entry("index.json", b"{"))},
     "blob-hash": {"members": add(entry("blobs/sha256/" + "e" * 64, b"not that"))},
     "layer-size": {"manifest": lambda man, parts: man["layers"][0].update(size=len(parts["layer"]) + 1)},
+    # JSON `true` equals 1 in Python: a 1-byte layer whose descriptor says `"size": true`.
+    "layer-size-bool": {"manifest": lambda man, parts: man["layers"].__setitem__(
+                            0, {**descriptor(GZIP_LAYER, b"x"), "size": True}),
+                        "members": add(blob(b"x"))},
     "config-size": {"manifest": lambda man, parts: man["config"].update(size=len(parts["config"]) - 1)},
     "manifest-size": {"index": lambda idx, parts: idx["manifests"][0].update(size=len(parts["manifest"]) + 1)},
     "missing-layer-blob": {"members": drop_blob("layer")},

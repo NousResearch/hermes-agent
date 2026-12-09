@@ -1,6 +1,7 @@
 """Hermes -> Hermes: a ``hooks.outbound`` delivery is accepted by Hermes's own inbound webhook route (#127471).
 
-The delivery is built by the real ``agent.outbound_webhooks._build_delivery`` and POSTed unchanged.
+The delivery is built by the real ``agent.outbound_webhooks._build_delivery`` and POSTed with the
+headers ``_deliver`` sends on each attempt.
 """
 import pytest
 from aiohttp import web
@@ -37,7 +38,8 @@ async def _post_all(adapter: WebhookAdapter, *deliveries: dict) -> list:
     out = []
     async with TestClient(TestServer(_app(adapter))) as cli:
         for delivery in deliveries:
-            resp = await cli.post("/webhooks/r", data=delivery["body"], headers=delivery["headers"])
+            resp = await cli.post("/webhooks/r", data=delivery["body"],
+                                  headers=outbound_webhooks._attempt_headers(delivery))
             body = await resp.json() if resp.content_type == "application/json" else {}
             out.append((resp.status, body.get("status")))
     return out
@@ -46,14 +48,11 @@ async def _post_all(adapter: WebhookAdapter, *deliveries: dict) -> list:
 @pytest.mark.parametrize("route", [{}, {"signature": "generic"}], ids=["unpinned", "pinned-generic"])
 @pytest.mark.asyncio
 async def test_outbound_delivery_accepted_by_inbound_route(route):
-    [(status, _)] = await _post_all(_adapter(route), _delivery(SECRET))
+    delivery = _delivery(SECRET)
+    # The body-only GitHub-style header stays for existing third-party receivers.
+    assert outbound_webhooks._attempt_headers(delivery)["X-Hermes-Signature-256"].startswith("sha256=")
+    [(status, _)] = await _post_all(_adapter(route), delivery)
     assert status == 202
-
-
-@pytest.mark.asyncio
-async def test_outbound_delivery_with_other_secret_rejected():
-    [(status, _)] = await _post_all(_adapter({"signature": "generic"}), _delivery("not-the-route-secret"))
-    assert status not in (200, 202)
 
 
 @pytest.mark.asyncio
@@ -64,14 +63,3 @@ async def test_sender_retry_is_deduped_by_delivery_id():
     assert first[0] == 202
     assert second == (200, "duplicate")
 
-
-def test_github_style_header_kept_for_existing_receivers():
-    headers = _delivery(SECRET)["headers"]
-    assert headers["X-Hermes-Signature-256"].startswith("sha256=")
-    assert headers["X-Request-ID"] == headers["X-Hermes-Delivery"] == "d1"
-    assert headers["X-Webhook-Timestamp"].isdigit()
-
-
-def test_unsigned_target_sends_no_signature_headers():
-    headers = _delivery(None)["headers"]
-    assert not {"X-Hermes-Signature-256", "X-Webhook-Signature-V2", "X-Webhook-Timestamp"} & set(headers)

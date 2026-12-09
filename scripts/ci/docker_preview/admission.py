@@ -17,8 +17,9 @@ GitHub documents: it is neither finished nor unfinished, so the check cannot dec
 
 Before trusting the list, the check requires it to show S itself, titled for N on attempt 1 with
 its own admit job in progress (a self-check on every request). Anything it cannot establish —
-an HTTP error, a malformed answer, a bound exceeded, the deadline passed — is "unavailable",
-never "proceed". Only ``GET`` requests are made, through the injected ``Fetch``.
+an HTTP error, a malformed answer, a run or job list that is not its ``total_count``, a bound
+exceeded, the deadline passed — is "unavailable", never "proceed". Only ``GET`` requests are
+made, through the injected ``Fetch``.
 
 No text from an API answer is ever printed or written: the per-run diagnostic lines and the
 error detail carry only validated ints, module constants and enum words that matched the
@@ -158,8 +159,9 @@ def _run(item: Any, where: str) -> _Run:
 
 def _unfinished_runs(api: _Api, runs: dict[int, _Run]) -> None:
     """Fill ``runs`` with every unfinished ``issue_comment`` run of this workflow, by id; the
-    first listing wins. A status whose pages hold more runs than its ``total_count``, or whose
-    last allowed page is full with fewer runs than it, cannot have been read whole."""
+    first listing wins. A status whose pages hold more distinct runs than its ``total_count``, or
+    fewer once a short page ends them or the last allowed page is full, cannot have been read
+    whole."""
     for status in UNFINISHED:
         read: set[int] = set()
         for page in range(1, MAX_PAGES + 1):
@@ -177,6 +179,8 @@ def _unfinished_runs(api: _Api, runs: dict[int, _Run]) -> None:
             for run in batch:
                 runs.setdefault(run.id, run)
             if len(batch) < PER_PAGE:
+                if data["total_count"] > len(read):
+                    raise _Unavailable(f"GET {path}: a short last page, fewer {status} runs than its total_count")
                 break
         else:
             if data["total_count"] > len(read):
@@ -184,13 +188,16 @@ def _unfinished_runs(api: _Api, runs: dict[int, _Run]) -> None:
 
 
 def _admit_job(api: _Api, run_id: int, pr: int) -> _Job | None:
-    """The one admit job of PR ``pr`` among run ``run_id``'s attempt-1 jobs, or None."""
+    """The one admit job of PR ``pr`` among run ``run_id``'s attempt-1 jobs, or None. The list must
+    hold exactly ``total_count`` jobs: a job left out may be the admit job."""
     path = _JOBS.format(run_id=run_id)
     data = api.get(path)
     if not isinstance(data, dict) or not _count(data.get("total_count")) or not isinstance(data.get("jobs"), list):
         raise _Unavailable(f"GET {path}: not a job list")
     if data["total_count"] > MAX_JOBS:
         raise _Unavailable(f"run {run_id} has more than {MAX_JOBS} jobs")
+    if len(data["jobs"]) != data["total_count"]:
+        raise _Unavailable(f"GET {path}: {len(data['jobs'])} jobs listed, not its total_count")
     jobs = []
     for item in data["jobs"]:
         if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("status"), str):

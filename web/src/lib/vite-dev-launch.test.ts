@@ -3,7 +3,7 @@
 import { createServer as createHttpServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { runInNewContext } from "node:vm";
@@ -137,5 +137,23 @@ it("does not take a token file it may itself serve as the dev credential", async
     }
   } finally {
     rmSync(tokenFile, { force: true });
+  }
+}, 60_000);
+
+const lanAddress = Object.values(networkInterfaces()).flat()
+  .find((nic) => nic && nic.family === "IPv4" && !nic.internal)?.address;
+
+it.skipIf(!lanAddress)("exchanges the dev ticket only with a loopback peer, even on a wildcard bind", async () => {
+  const { vite, origin, printed } = await startVite(true, { host: "0.0.0.0" });
+  try {
+    const ticket = printedTicket(printed)!;
+    expect(ticket).toBeTruthy();
+    const lan = origin.replace("127.0.0.1", lanAddress!);
+    expect((await redeem(lan, ticket)).status).toBe(403);
+    const local = await redeem(origin, ticket); // the refusal did not spend it
+    expect(local.status).toBe(200);
+    expect((await local.json()).token).toBe(MARKER);
+  } finally {
+    await vite.close();
   }
 }, 60_000);

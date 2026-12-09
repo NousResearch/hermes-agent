@@ -145,7 +145,11 @@ function hermesDevLaunch(): Plugin {
         const presented = Buffer.from(String(req.headers["x-hermes-dev-ticket"] ?? ""));
         const expected = Buffer.from(ticket);
         const sameOrigin = req.headers.origin === `http://${req.headers.host}`;
-        const valid = req.method === "POST" && sameOrigin && !spent && Date.now() < expires
+        // A loopback peer only, even when the dev server listens on every interface (--host): the
+        // answer is the backend token in plain HTTP.
+        const peer = req.socket.remoteAddress ?? "";
+        const loopback = peer === "::1" || /^(::ffff:)?127\./.test(peer);
+        const valid = req.method === "POST" && loopback && sameOrigin && !spent && Date.now() < expires
           && presented.length === expected.length && timingSafeEqual(presented, expected);
         res.setHeader("Cache-Control", "no-store");
         if (!valid) {

@@ -175,15 +175,21 @@ _skin_sig_by_home: dict[str, tuple[str, float | None]] = {}
 _skin_seed_lock = threading.Lock()
 
 
+def _skin_sig_key(home: str | Path) -> str:
+    """Canonical key for ``_skin_sig_by_home`` so symlinked and resolved spellings share one baseline."""
+    return str(_resolve_path_cached(Path(home)))
+
+
 def _seed_skin_baseline(home_str: str, sig: tuple | None = None) -> bool:
     """Record *home_str*'s skin signature (*sig*, else read now) unless one is already kept; True when
     this call seeded it."""
     if sig is None:
         sig = _under_home(home_str, _skin_sig)
+    key = _skin_sig_key(home_str)
     with _skin_seed_lock:
-        if home_str in _skin_sig_by_home:
+        if key in _skin_sig_by_home:
             return False
-        _skin_sig_by_home[home_str] = sig
+        _skin_sig_by_home[key] = sig
         return True
 
 
@@ -209,7 +215,10 @@ def _note_skin_broadcast() -> None:
     global _last_skin_sig
     with contextlib.suppress(Exception):
         if home := _skin_home_for(get_hermes_home_override()):
-            _skin_sig_by_home[home] = _skin_sig()
+            sig = _skin_sig()
+            key = _skin_sig_key(home)
+            with _skin_seed_lock:
+                _skin_sig_by_home[key] = sig
         else:
             _last_skin_sig = _skin_sig()
 
@@ -360,12 +369,13 @@ def _broadcast_skin_if_changed() -> None:
         if (resolved := _resolve_path_cached(home)) != launch_resolved:
             secondary.setdefault(resolved, str(home))
 
-    for home_str in secondary.values():
+    for resolved, home_str in secondary.items():
         with contextlib.suppress(Exception):
             sig = _under_home(home_str, _skin_sig)
+            key = str(resolved)
             with _skin_seed_lock:
-                seen = _skin_sig_by_home.get(home_str)
-                _skin_sig_by_home[home_str] = sig
+                seen = _skin_sig_by_home.get(key)
+                _skin_sig_by_home[key] = sig
             if sig == seen or (seen is None and not host_scoped):
                 continue  # first sight seeds: the attach's ready/describe already carried this skin
             payload = _under_home(home_str, resolve_skin)
@@ -378,7 +388,7 @@ def _broadcast_skin_if_changed() -> None:
 
     # Snapshots: connect and config.set workers seed baselines (and profiles come and go) while
     # this thread prunes, and a live walk raises on a concurrent insert.
-    live_secondary_keys = set(secondary.values()) | {str(h) for h in roots}
+    live_secondary_keys = {str(r) for r in secondary} | {str(_resolve_path_cached(h)) for h in roots}
     for stale in [h for h in list(_skin_sig_by_home) if h not in live_secondary_keys]:
         _skin_sig_by_home.pop(stale, None)
 

@@ -44,7 +44,7 @@ KEEP_SUBMODULE_WORK = "keep-submodule-work"
 
 def _env(wt: Path) -> dict:
     from hermes_cli.worktree_archive import _env as archive_env
-    return {**archive_env(wt), "GIT_OPTIONAL_LOCKS": "0"}
+    return archive_env(wt).updated(GIT_OPTIONAL_LOCKS="0")  # keeps the gated binary it carries
 
 
 def _git(args, wt: Path, env, timeout: float = 120) -> str:

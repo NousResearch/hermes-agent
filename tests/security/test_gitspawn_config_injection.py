@@ -885,6 +885,37 @@ def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     assert not marker.exists()
 
 
+def test_workspace_git_returns_the_binary_its_discovery_ran(tmp_path, monkeypatch):
+    """The git a guarded call spawns is the one the gate checked and discovery ran, not a second
+    lookup that could land on another binary (PATH or the binary changed in between)."""
+    from hermes_cli import _subprocess_compat as compat
+    from hermes_cli.worktree_archive import snapshot_worktree
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    (repo / "tracked.txt").write_text("tracked\n")
+    subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                    "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+    real_lookup, real_workspace_git = compat._workspace_git, compat.workspace_git
+    lookups: list[str] = []
+
+    def later_lookups_differ(env):  # the first lookup after workspace_git() starts is the gate's
+        resolved = real_lookup(env)
+        assert resolved is not None
+        lookups.append(resolved[0])
+        return resolved if len(lookups) == 1 else (str(tmp_path / "other" / "git"), resolved[1])
+
+    def fresh_workspace_git(*args, **kwargs):
+        lookups.clear()
+        return real_workspace_git(*args, **kwargs)
+
+    monkeypatch.setattr(compat, "_workspace_git", later_lookups_differ)
+    monkeypatch.setattr(compat, "workspace_git", fresh_workspace_git)
+    guarded = compat.workspace_git(repo)
+    assert guarded is not None and guarded[0] == lookups[0]
+    snapshot_worktree(str(repo), repo, reason="test")
+
+
 def test_guarded_workspace_git_spawns_the_binary_the_gate_checked(tmp_path, monkeypatch):
     """A bare ``git`` with the workspace env could be a different binary than the one the version
     gate approved (Windows' CreateProcess searches the parent's directories before PATH). Every

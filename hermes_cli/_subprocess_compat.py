@@ -829,6 +829,14 @@ def noninteractive_repo_git_env(
     bounded and fail-closed: if filter discovery cannot be trusted, callers skip the
     automatic git operation instead of running with only partial hardening.
     """
+    guarded = _guarded_workspace(cwd, base)
+    return guarded[1] if guarded else None
+
+
+def _guarded_workspace(
+    cwd: str | os.PathLike[str], base: Mapping[str, str] | None
+) -> tuple[str, dict[str, str]] | None:
+    """:func:`noninteractive_repo_git_env` with the absolute ``git`` its gate and discovery ran."""
     if not _git_usable(base):
         return None
     env = _workspace_base_env(base)
@@ -903,7 +911,7 @@ def noninteractive_repo_git_env(
         env[f"GIT_CONFIG_KEY_{start + offset}"] = key
         env[f"GIT_CONFIG_VALUE_{start + offset}"] = value
     env["GIT_CONFIG_COUNT"] = str(start + len(overrides))
-    return env
+    return git, env
 
 
 def workspace_git(
@@ -921,11 +929,10 @@ def workspace_git(
     different file than the one discovery read. Refuse (None) when the file names such an include,
     as for any other untrusted discovery.
     """
-    env = noninteractive_repo_git_env(cwd, base)
-    resolved = _workspace_git(env) if env is not None else None
-    if env is None or resolved is None:
+    guarded = _guarded_workspace(cwd, base)
+    if guarded is None:
         return None
-    git = resolved[0]
+    git, env = guarded
     if not worktree_add:
         return git, env
     path = _discovery_probe(git, ["-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-path",
@@ -944,13 +951,6 @@ def workspace_git(
         if value.startswith("%(prefix)/") or not os.path.isabs(os.path.expanduser(value)):
             return None
     return git, env
-
-
-def workspace_git_executable(env: Mapping[str, str]) -> str | None:
-    """The absolute ``git`` :func:`workspace_git` returns with *env* (an env it returned), for call
-    sites that keep only the env; None when that binary no longer resolves."""
-    resolved = _workspace_git(env)
-    return resolved[0] if resolved else None
 
 
 def posix_is_zombie(pid: int) -> bool:

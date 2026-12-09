@@ -57,11 +57,23 @@ class Archive:
     staged: str = ""  # staged_state() of exactly the index this archive captured
 
 
-def _env(cwd, index: Optional[str] = None) -> dict:
-    from hermes_cli._subprocess_compat import noninteractive_repo_git_env
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+class _GitEnv(dict):
+    """A guarded workspace env that carries the absolute ``git`` its discovery ran."""
+    git: str
+
+    def updated(self, **values: str) -> _GitEnv:
+        copy = _GitEnv(self, **values)
+        copy.git = self.git
+        return copy
+
+
+def _env(cwd, index: Optional[str] = None) -> _GitEnv:
+    from hermes_cli._subprocess_compat import workspace_git
+    guarded = workspace_git(cwd)
+    if guarded is None:
         raise ArchiveError("git filter discovery failed")
+    env = _GitEnv(guarded[1])
+    env.git = guarded[0]
     env.update(_IDENTITY)
     start = int(env["GIT_CONFIG_COUNT"])
     for offset, (key, value) in enumerate(_RAW_CONFIG):
@@ -73,12 +85,8 @@ def _env(cwd, index: Optional[str] = None) -> dict:
     return env
 
 
-def _run(args, cwd, env, timeout: float = 300, stdin_text: Optional[str] = None):
-    from hermes_cli._subprocess_compat import workspace_git_executable
-    git = workspace_git_executable(env)  # every env here comes from _env: the gated binary
-    if git is None:
-        raise ArchiveError("git is no longer available")
-    return subprocess.run([git, *args], cwd=str(cwd), env=env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
+def _run(args, cwd, env: _GitEnv, timeout: float = 300, stdin_text: Optional[str] = None):
+    return subprocess.run([env.git, *args], cwd=str(cwd), env=env, capture_output=True, text=True,  # windows-footgun: ok -- encoding passed on the next line
                           encoding="utf-8", errors="surrogateescape", timeout=timeout,
                           input=stdin_text, stdin=None if stdin_text is not None else subprocess.DEVNULL,
                           check=False)
@@ -102,12 +110,8 @@ def _raw_attrs(args, cwd, env, empty_tree: str, **kw) -> str:
     return result.stdout
 
 
-def _run_bytes(args, cwd, env, data: bytes, timeout: float = 300) -> bytes:
-    from hermes_cli._subprocess_compat import workspace_git_executable
-    git = workspace_git_executable(env)  # every env here comes from _env: the gated binary
-    if git is None:
-        raise ArchiveError("git is no longer available")
-    result = subprocess.run([git, *args], cwd=str(cwd), env=env, capture_output=True, input=data,
+def _run_bytes(args, cwd, env: _GitEnv, data: bytes, timeout: float = 300) -> bytes:
+    result = subprocess.run([env.git, *args], cwd=str(cwd), env=env, capture_output=True, input=data,
                             timeout=timeout, check=False)
     if result.returncode != 0:
         raise ArchiveError(f"git {args[0]} failed: {result.stderr.decode('utf-8', 'replace').strip()[-300:]}")
@@ -197,7 +201,7 @@ def submodule_work(wt_path, *, gitlinks: bool = True) -> Optional[str]:
     is removed at all.
     """
     wt = Path(wt_path)
-    env = {**_env(wt), "GIT_OPTIONAL_LOCKS": "0"}
+    env = _env(wt).updated(GIT_OPTIONAL_LOCKS="0")
     modules = Path(_ok(["rev-parse", "--absolute-git-dir"], wt, env).strip()) / "modules"
     if modules.is_dir() and any(modules.iterdir()):
         return f"{SUBMODULE_REASON}repository in {modules} would be deleted with the tree"
@@ -217,9 +221,9 @@ def staged_state(wt_path) -> str:
     return _digest_index(wt, _env(wt))
 
 
-def _digest_index(wt: Path, env) -> str:
+def _digest_index(wt: Path, env: _GitEnv) -> str:
     import hashlib
-    env = {**env, "GIT_OPTIONAL_LOCKS": "0"}
+    env = env.updated(GIT_OPTIONAL_LOCKS="0")
     return hashlib.sha256(_ok(["ls-files", "--stage", "-z"], wt, env).encode("utf-8", "surrogateescape")).hexdigest()
 
 

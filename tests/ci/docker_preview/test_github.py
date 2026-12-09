@@ -5,6 +5,7 @@ host and must never see a request.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import urllib.error
@@ -172,8 +173,9 @@ class Opener:
 
 @pytest.mark.parametrize(
     "error",
-    [TimeoutError("timed out"), urllib.error.URLError(ConnectionRefusedError()), ConnectionResetError(), OSError()],
-    ids=["timeout", "refused", "reset", "oserror"],
+    [TimeoutError("timed out"), urllib.error.URLError(ConnectionRefusedError()), ConnectionResetError(), OSError(),
+     http.client.BadStatusLine("garbage")],
+    ids=["timeout", "refused", "reset", "oserror", "bad-status-line"],
 )
 def test_timeouts_and_connection_errors_are_errors(error):
     opener = Opener(error)
@@ -182,6 +184,35 @@ def test_timeouts_and_connection_errors_are_errors(error):
 
     assert isinstance(failure, github.FetchError)
     assert opener.timeouts == [30]
+
+
+class TruncatedResponse:
+    """A 200 answer whose body ends before its Content-Length."""
+
+    status = 200
+
+    def read(self, size=-1):
+        raise http.client.IncompleteRead(b'{"number": 1', 88)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class Answering:
+    def __init__(self, response):
+        self.response = response
+
+    def open(self, request, timeout=None):
+        return self.response
+
+
+def test_a_truncated_body_is_an_error():
+    fetch = github.http_fetch("https://api.github.com", "tok", opener=Answering(TruncatedResponse()))
+
+    assert isinstance(raised(lambda: fetch("GET", "/x", None)), github.FetchError)
 
 
 def test_the_default_opener_follows_no_redirect(api, elsewhere):

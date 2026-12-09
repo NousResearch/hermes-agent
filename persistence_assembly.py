@@ -298,8 +298,6 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     from persistence.sqlite._state.readpool import long_read_slot
 
     path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
-    if path is not None:
-        path = path.resolve(strict=False)
     if path is None or not path.is_file() or not _registry.wal_active(path):
         yield db
         return

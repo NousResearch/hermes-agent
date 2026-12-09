@@ -101,6 +101,21 @@ def test_dock_browser_caps_its_disk_cache():
     assert 0 < int(cap.split("=", 1)[1]) <= 512 * 1024 * 1024
 
 
+@pytest.mark.parametrize("headed", [True, False])
+def test_every_browser_window_on_the_screen_publishes_its_page_to_computer_use(monkeypatch, headed):
+    """Regression for #147973: Chromium publishes a page's elements over AT-SPI only once its window has been
+    the active one, unless it starts with --force-renderer-accessibility. The agent drives its browser in the
+    background, so without the flag computer_use saw its toolbar and no page. The dock's Browser and the
+    agent's headed browser both carry it; a headless browser has no window to read and pays nothing."""
+    from browser import session as browser_session
+
+    flag = "--force-renderer-accessibility"
+    assert flag in browser.dock_argv("/opt/chrome", "/p/dir")
+    monkeypatch.setattr(browser_session, "ensure_screen_for_headed_chromium", lambda: None)  # the screen is up
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: headed)
+    assert (flag in _agent_launch(monkeypatch)["extra_args"]) is headed
+
+
 def _fake_running_instance(user_data_dir, pid: int, port: int) -> None:
     (user_data_dir / "DevToolsActivePort").write_text(f"{port}\n/devtools/browser/abc\n", encoding="utf-8")
     os.symlink(f"host-{pid}", user_data_dir / "SingletonLock")

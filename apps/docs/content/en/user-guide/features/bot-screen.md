@@ -79,7 +79,10 @@ reverse proxy's access log may record an already-spent ticket.
   Without it the screen still works, but captures show only bare windows, so
   the agent can click only by pixel coordinates. A screen started before the
   package was installed needs a restart (`hermes computer-use screen stop`,
-  then `start`).
+  then `start`). The dock's Browser and the agent's browser start with
+  `--force-renderer-accessibility`, so their pages can be read even in a window
+  that is not in front. A Chromium started another way (from the Terminal, say)
+  shows its page only once its window has been the active one.
 - [Computer Use](./computer-use.md) enabled for the agent (cua-driver installed).
 - Memory. Measured in the official image: the gateway idles at ~300 MB, Xvnc +
   Xfce add ~220 MB, and the headed Chromium a human opens during a takeover adds

@@ -373,9 +373,14 @@ class HomeIOGuard:
         # (and can make the operator's own state unreadable to them), and mkfifo/mknod plant a
         # new entry at a guarded path — a fifo at a path a product later opens for write blocks
         # or redirects that open. Both are mutations of the home, not reads of it.
-        for name in ("chown", "lchown"):
-            if hasattr(os, name):
-                wrap(os, name, (("path", "dir_fd"),), destructive=True)
+        # chown follows a symlink and mutates the target's ownership, so it is judged on the
+        # resolved path. lchown mutates only the link entry itself, so it is judged literally,
+        # like unlink and rename: refusing it on an outside symlink that happens to point into
+        # the home would forbid a mutation that never touches the home.
+        if hasattr(os, "chown"):
+            wrap(os, "chown", (("path", "dir_fd"),), destructive=True)
+        if hasattr(os, "lchown"):
+            wrap(os, "lchown", (("path", "dir_fd"),), destructive=True, link_op=True)
         for name in ("mkfifo", "mknod"):
             if hasattr(os, name):
                 wrap(os, name, (("path", "dir_fd"),), destructive=True)
@@ -390,14 +395,23 @@ class HomeIOGuard:
 
         @wraps(original_connect)
         def guarded_connect(database, *args, **kwargs):
-            read_only = False
-            if isinstance(database, str) and database.startswith("file:"):
-                parsed = urlparse(database)
-                if parsed.path:
-                    read_only = parse_qs(parsed.query).get("mode", [""])[0] == "ro"
-                    self.check(unquote(parsed.path), destructive=not read_only,
-                               content_read=read_only)
-            self.check(database, destructive=not read_only, content_read=read_only)
+            # A database that names no file — "" or ":memory:", or a URI whose path is empty or
+            # ":memory:", or whose mode is memory — binds a transient database and performs no
+            # filesystem I/O at all, so there is no path to judge. Refusing those would break
+            # every in-memory test database whenever the suite's cwd sits inside the data home,
+            # which is exactly where a default install runs.
+            target, read_only = database, False
+            if isinstance(database, str):
+                if database.startswith("file:"):
+                    parsed = urlparse(database)
+                    mode = parse_qs(parsed.query).get("mode", [""])[0]
+                    read_only = mode == "ro"
+                    transient = parsed.path in ("", ":memory:") or mode == "memory"
+                    target = "" if transient else unquote(parsed.path)
+                elif database in ("", ":memory:"):
+                    target = ""
+            if target:
+                self.check(target, destructive=not read_only, content_read=read_only)
             return original_connect(database, *args, **kwargs)
 
         monkeypatch.setattr(sqlite3, "connect", guarded_connect)

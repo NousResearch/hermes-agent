@@ -663,3 +663,69 @@ def test_hermes_exported_scratch_tmp_is_not_the_test_temp_root(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "1 passed" in result.stdout
+
+
+def test_transient_sqlite_databases_are_not_home_io(tmp_path, monkeypatch):
+    """`:memory:`, the empty name and sqlite's transient URI forms bind no file at all.
+
+    The guard judges a connection as the write it is by default, and a URI connect is judged on
+    the path the URI names — but a transient database performs no filesystem I/O anywhere, so
+    there is nothing to protect. Refusing them would break every in-memory test database the
+    moment the suite runs with its cwd inside the data home, which is where a default install
+    runs. The guarded database must also stay byte-for-byte what it was.
+    """
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    state = home / "state.db"
+    seeded = sqlite3.connect(state)
+    seeded.execute("create table t (k text)")
+    seeded.execute("insert into t values ('ORIGINAL')")
+    seeded.commit()
+    seeded.close()
+    digest_before = state.read_bytes()
+
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.chdir(home)  # relative names now resolve inside the guarded root
+    try:
+        for target in ("", ":memory:", "file::memory:?cache=shared", "file:scratch?mode=memory"):
+            con = sqlite3.connect(target, uri=target.startswith("file:"))
+            con.execute("create table if not exists t (k text)")
+            con.execute("insert into t values ('transient')")
+            con.commit()
+            assert con.execute("select count(*) from t").fetchone()[0] >= 1
+            con.close()
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+
+    assert state.read_bytes() == digest_before, "a transient database touched the guarded file"
+
+
+def test_lchown_judges_the_link_entry_while_chown_judges_its_target(tmp_path, monkeypatch):
+    """`os.lchown` mutates the link entry, never the target, so a link that lives outside the
+    home and points into it is not home I/O. `os.chown` on the same link follows it and changes
+    the ownership of the guarded file, which is a mutation of the home and stays refused."""
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    state = home / "state.db"
+    state.write_text("real state", encoding="utf-8")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    link = outside / "link-to-home"
+    try:
+        link.symlink_to(state)
+    except OSError:  # Windows without Developer Mode
+        pytest.skip("platform cannot create symlinks")
+    owner = state.stat()
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    try:
+        if hasattr(os, "lchown"):
+            os.lchown(link, owner.st_uid, owner.st_gid)  # the link entry, outside the home
+        with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+            os.chown(link, owner.st_uid, owner.st_gid)   # follows the link into the home
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    assert state.read_text(encoding="utf-8") == "real state"

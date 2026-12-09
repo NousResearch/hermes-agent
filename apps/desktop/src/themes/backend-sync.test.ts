@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { $activeGatewayProfile } from '@/store/profile'
+
 import {
   $backendCustomCSS,
   $backendProfileSkins,
@@ -210,6 +212,26 @@ describe('ingestBackendSkin', () => {
     expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
     expect($backendThemes.get().neon?.name).toBe('neon')
     expect($backendProfileSkins.get().remote).toBeUndefined()
+  })
+
+  it("rebuilds a profile's built-in skin CSS on a switch back exactly as live ingestion left it", () => {
+    $activeGatewayProfile.set('default')
+    const switchAwayAndBack = () => {
+      $activeGatewayProfile.set('work')
+      $activeGatewayProfile.set('default')
+    }
+
+    // `default` and `nous` share one stylesheet key; the later report wins, a stylesheet-less one clears it.
+    ingestBackendSkin(skinWithCSS('default', '.stock {}'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skin('nous'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+    switchAwayAndBack()
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+
+    ingestBackendSkin(skinWithCSS('default', '.stock {}'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().nous).toBe('.stock {}')
+    switchAwayAndBack()
+    expect($backendCustomCSS.get().nous).toBe('.stock {}')
   })
 
   it("registers another connection's custom skin palette without its customCSS", () => {

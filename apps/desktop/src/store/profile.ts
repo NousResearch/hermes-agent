@@ -43,7 +43,7 @@ import {
 } from '@/store/session'
 import type { SessionOwnerRoute } from '@/store/session-request-router'
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
-import type { ProfileInfo } from '@/types/hermes'
+import type { ProfileInfo, UnfinishedProfileDelete } from '@/types/hermes'
 
 import { $sessionListSpansProfiles } from './shell-policy'
 
@@ -84,6 +84,10 @@ export const $activeProfile = atom<string>('default')
 // re-fetches on open so a profile created elsewhere shows up.
 const NO_PROFILES: ProfileInfo[] = []
 export const $profiles = atom<ProfileInfo[]>(NO_PROFILES)
+
+// The active backend's unfinished profile deletes, which $profiles never lists (see UnfinishedDeletesNotice).
+const NO_UNFINISHED_DELETES: UnfinishedProfileDelete[] = []
+export const $unfinishedProfileDeletes = atom<UnfinishedProfileDelete[]>(NO_UNFINISHED_DELETES)
 
 // Successful lists belong to their source, not whichever gateway is active
 // when a rail renders. A re-home repaints from this cache until the incoming
@@ -156,6 +160,7 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
       try {
         const response = await getProfiles()
         const profiles = Array.isArray(response?.profiles) ? response.profiles : []
+        const unfinished = response?.unfinished_deletes?.length ? response.unfinished_deletes : NO_UNFINISHED_DELETES
 
         if (epoch === profileListEpoch && Array.isArray(response?.profiles)) {
           batch(() => {
@@ -164,6 +169,7 @@ export function refreshProfiles(): Promise<ProfileInfo[]> {
             }
 
             $profiles.set(profiles)
+            $unfinishedProfileDeletes.set(unfinished)
           })
         }
 
@@ -226,6 +232,7 @@ $connection.subscribe(connection => {
 
   invalidateProfileListFetches()
   $profiles.set($profilesByConnection.get().get(source) ?? NO_PROFILES)
+  $unfinishedProfileDeletes.set(NO_UNFINISHED_DELETES)
 })
 
 // ── Rail order ─────────────────────────────────────────────────────────────

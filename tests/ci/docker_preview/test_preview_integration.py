@@ -10,19 +10,23 @@ the env its contract names.
 from __future__ import annotations
 
 import collections
+import fnmatch
 import itertools
+import json
 import os
 import re
+from pathlib import Path
 
 import pytest
 
 from scripts.ci.docker_preview import __main__ as cli
-from scripts.ci.docker_preview import admission, comments, gate, github, report
+from scripts.ci.docker_preview import admission, comments, gate, github, oci, report
 from tests.ci import _gha_expr as gha
 from tests.ci.docker_preview import comment_fakes as fakes
+from tests.ci.docker_preview import test_oci as oci_fixtures
 from tests.ci.docker_preview.comment_fakes import Canned, admit, job, jobs_path, list_routes, run
 from tests.ci.docker_preview.test_preview_workflow import github as github_context
-from tests.ci.docker_preview.test_preview_workflow import jobs, steps, workflow
+from tests.ci.docker_preview.test_preview_workflow import PLANS, jobs, step_runs, steps, workflow
 
 PR = 1234
 BASE = "0.23.3"
@@ -288,3 +292,56 @@ def test_it6_the_workflow_runs_each_subcommand_once_and_main_serves_each():
 @pytest.mark.parametrize("subcommand", SUBCOMMANDS)
 def test_it6_each_step_env_is_its_contract_env(subcommand):
     assert set(step_of(subcommand).get("env") or {}) == CONTRACT_ENV[subcommand] - RUNNER
+
+
+# ── IT-7: the downloaded artifacts are the layout validate accepts ───────────
+
+# actions/download-artifact at the pinned 3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c, from
+# src/download-artifact.ts: `name` selects that one artifact and fails when it is absent (L85-95);
+# `pattern` keeps the run's artifacts whose name matches (L157-160); each selected artifact is
+# extracted into `path` itself for a `name` download, with merge-multiple, or when exactly one
+# was selected, else into `path/<artifact name>` (L185-196).
+def download_artifact(inputs: dict[str, str], uploaded: dict[str, str]) -> dict[str, Path]:
+    """Artifact name -> the directory the pinned action extracts it into."""
+    if "name" in inputs:
+        assert inputs["name"] in uploaded, f"artifact {inputs['name']} not found: the step fails"
+        selected = [inputs["name"]]
+    else:
+        selected = [name for name in uploaded if fnmatch.fnmatchcase(name, inputs.get("pattern", "*"))]
+    into_path = "name" in inputs or inputs.get("merge-multiple") == "true" or len(selected) == 1
+    return {name: Path(inputs["path"]) if into_path else Path(inputs["path"]) / name for name in selected}
+
+
+def downloaded(tmp_path, planned: list[str]) -> Path:
+    """Run publish's download steps against the artifacts the build legs of ``planned`` upload
+    (each one file, ``<variant>.oci.tar``), and return the directory validate reads."""
+    runner_temp = tmp_path / "rt"
+    uploaded = {f"preview-image-{variant}": variant for variant in planned}
+    ctx = {"github": github_context(), "runner": {"temp": str(runner_temp)},
+           "needs": {"plan": {"outputs": {"variants": json.dumps(planned)}}}}
+    for spec in steps("publish"):
+        if not str(spec.get("uses", "")).startswith("actions/download-artifact@") or not step_runs(spec, ctx):
+            continue
+        inputs = {key: gha.to_string(gha.render(value, ctx)) for key, value in (spec.get("with") or {}).items()}
+        for name, directory in download_artifact(inputs, uploaded).items():
+            variant = uploaded[name]
+            oci_fixtures.build(directory / f"{variant}.oci.tar", variant)
+    return runner_temp / "in"
+
+
+@pytest.mark.parametrize("planned", PLANS, ids=lambda planned: "+".join(planned) or "none")
+def test_it7_the_downloaded_artifacts_are_exactly_what_validate_accepts(tmp_path, planned):
+    # One missing variant (a retry after a partial publish) downloads one artifact: it must land
+    # in its variant directory as two do, or validate refuses every later request on that head.
+    validated = oci.validate_artifacts(downloaded(tmp_path, planned), planned, oci_fixtures.EXPECTED)
+    assert list(validated) == planned
+
+
+def test_it7_the_model_reproduces_the_single_pattern_match_of_the_pinned_action(tmp_path):
+    # The layout a `pattern: preview-image-*` download leaves for one planned variant.
+    dirs = download_artifact({"pattern": "preview-image-*", "path": str(tmp_path / "in")},
+                             {"preview-image-desktop": "desktop"})
+    assert dirs == {"preview-image-desktop": tmp_path / "in"}
+    oci_fixtures.build(tmp_path / "in" / "desktop.oci.tar", "desktop")
+    with pytest.raises(oci.ArchiveRefused, match="not exactly the planned variants"):
+        oci.validate_artifacts(tmp_path / "in", ["desktop"], oci_fixtures.EXPECTED)

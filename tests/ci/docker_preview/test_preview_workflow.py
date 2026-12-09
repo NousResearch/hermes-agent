@@ -11,6 +11,7 @@ fake ``git``/``docker`` that only records its arguments: nothing is fetched or b
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 import shutil
@@ -399,7 +400,7 @@ def test_build_stops_when_a_fetched_checkout_is_not_the_requested_commit(tmp_pat
     ("auth", ["checkout", "setup-python", "gate", "members-token", "membership", "resolve"]),
     ("plan", ["checkout", "setup-python", "plan"]),
     ("build", ["fetch", "setup-python", "prepare", "buildx-setup", "build", "upload"]),
-    ("publish", ["checkout", "setup-python", "download", "validate", "publish"]),
+    ("publish", ["checkout", "setup-python", "download-slim", "download-desktop", "validate", "publish"]),
     ("report", ["checkout", "setup-python", "report", "upload", "verdict"]),
 ])
 def test_steps_run_in_the_order_of_trust(job_name, order):
@@ -425,14 +426,19 @@ def test_no_expression_is_expanded_inside_a_script():
                 for sid in [s.get("id")] if "${{" in str(s.get("run", ""))]
 
 
-def test_no_shell_override_no_defaults_no_continue_on_error_and_no_step_conditions():
+# The only step conditions: each variant's artifact is downloaded only when it was planned.
+CONDITIONAL_STEPS = {("publish", "download-slim"), ("publish", "download-desktop")}
+
+
+def test_no_shell_override_no_defaults_no_continue_on_error_and_no_other_step_conditions():
     wf = workflow()
     assert "defaults" not in wf
     assert "continue-on-error" not in wf
     for name, spec in jobs().items():
         assert {"defaults", "continue-on-error"}.isdisjoint(spec), name
         for s in spec.get("steps") or []:
-            assert {"shell", "continue-on-error", "if"}.isdisjoint(s), (name, s.get("id"))
+            assert {"shell", "continue-on-error"}.isdisjoint(s), (name, s.get("id"))
+            assert "if" not in s or (name, s.get("id")) in CONDITIONAL_STEPS, (name, s.get("id"))
 
 
 def test_every_step_has_an_id():
@@ -659,10 +665,33 @@ def test_artifacts_are_the_two_images_and_the_trusted_result_only():
         ("build", "upload"): {"name": "preview-image-${{ matrix.variant }}",
                               "path": "${{ runner.temp }}/out/${{ matrix.variant }}.oci.tar",
                               "retention-days": 1, "compression-level": 0, "if-no-files-found": "error"},
-        ("publish", "download"): {"pattern": "preview-image-*", "path": "${{ runner.temp }}/in"},
+        # By name, each into its own directory: with `name` the pinned action extracts into
+        # `path` itself, for one artifact as for two (src/download-artifact.ts L185-196).
+        ("publish", "download-slim"): {"name": "preview-image-slim",
+                                       "path": "${{ runner.temp }}/in/preview-image-slim"},
+        ("publish", "download-desktop"): {"name": "preview-image-desktop",
+                                          "path": "${{ runner.temp }}/in/preview-image-desktop"},
         ("report", "upload"): {"name": "preview-result", "path": "${{ runner.temp }}/preview-result.json",
                                "overwrite": True, "retention-days": 30, "if-no-files-found": "error"},
     }
+
+
+PLANS = [[], ["slim"], ["desktop"], ["slim", "desktop"]]
+
+
+def step_runs(spec: Mapping[str, Any], ctx: Mapping[str, Any]) -> bool:
+    """Whether a step of a running job starts: no ``if`` is ``success()``, and an ``if`` naming no
+    status function is ``success() && (<if>)``; every earlier step succeeded here."""
+    status = {"always": True, "cancelled": False, "failure": False, "success": True}
+    return gha.condition(job_if(spec), {**ctx, "__status__": status})
+
+
+@pytest.mark.parametrize("planned", PLANS, ids=lambda planned: "+".join(planned) or "none")
+def test_publish_downloads_exactly_the_planned_variants(planned):
+    ctx = {"github": github(), "needs": {"plan": {"outputs": {"variants": json.dumps(planned)}}}}
+    names = [(s.get("with") or {}).get("name") for s in steps("publish")
+             if str(s.get("uses", "")).startswith("actions/download-artifact@") and step_runs(s, ctx)]
+    assert names == [f"preview-image-{variant}" for variant in planned]
 
 
 def outputs_of(job_name: str) -> dict:

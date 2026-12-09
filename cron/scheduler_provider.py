@@ -11,8 +11,10 @@ import logging
 import threading
 import time
 from abc import ABC, abstractmethod
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +65,83 @@ def _guarded_store_write(action, description, *args, **kwargs):
         action(*args, **kwargs)
     except BaseException as e:
         logger.warning("Cron %s write failed: %s", description, e, exc_info=True)
+
+
+def _seconds_until_next_due(since: datetime) -> float | None:
+    """Seconds until the earliest ``next_run_at`` after *since* in the scoped store; None when no
+    job that may fire has one, or when the store cannot be read (the regular tick reports that).
+
+    *since* is when the pass that just ran began. An instant at or before it was that
+    pass's business (fired, held, or skipped with its reason) and never counts again, so a job
+    the scan declines to fire cannot keep the ticker awake. One later than *since* but already
+    past came due while the pass ran: the result is then zero or negative, meaning "go again now".
+    """
+    from cron.jobs import (
+        _elapsed_seconds, _hermes_now, _instant_after, _parse_aware,
+        is_job_runnable, is_terminal_job, load_jobs,
+    )
+
+    try:
+        jobs = load_jobs()
+    except BaseException as e:  # as everywhere on the ticker thread: nothing may end it (#111010)
+        logger.warning("Cron next-due lookup failed: %s", e, exc_info=True)
+        return None
+    ahead = []
+    for job in jobs:
+        try:
+            if not is_job_runnable(job) or is_terminal_job(job):
+                continue
+            due = _parse_aware(job.get("next_run_at"))
+            if due is not None and _instant_after(due, since):
+                ahead.append(due)
+        except Exception:
+            # Per-job containment, as in the due scan (which reports the record): one
+            # malformed job must not end the ticker or hide its siblings' instants.
+            logger.debug("Cron next-due lookup skipped a malformed job", exc_info=True)
+    now = _hermes_now()
+    return min((_elapsed_seconds(due, now) for due in ahead), default=None)
+
+
+class _TickPacer:
+    """When the ticker loops wake: at the regular tick, or sooner at a stored job's due instant.
+
+    Regular tick k is due at ``start + k * interval`` whatever a tick cost, and an overrun
+    re-anchors instead of bursting (#114467). A job comes due at any second, though, so sleeping to
+    the regular tick alone fires it up to one interval late, by an amount fixed by the second the
+    gateway booted. ``note_due`` shortens the next ``wait`` to the job's own instant. The pass that
+    follows is an extra one: it leaves the regular schedule where it was, unless it ran into the
+    next regular tick, which it then stands in for.
+    """
+
+    def __init__(self) -> None:
+        self._next_tick = time.monotonic()
+        self._regular = True
+        self._due_at: float | None = None
+
+    def note_due(self, seconds: float | None) -> None:
+        """Keep the earliest instant as a deadline, so time spent on other homes is not added."""
+        if seconds is None:
+            return
+        due_at = time.monotonic() + seconds
+        if self._due_at is None or due_at < self._due_at:
+            self._due_at = due_at
+
+    def wait(self, stop_event, wait_for: float, *, backing_off: bool) -> None:
+        """Sleep to the next pass. While *backing_off* (#87644) the regular tick moves out by
+        ``wait_for`` whichever kind of pass failed, and no due instant shortens the sleep."""
+        now = time.monotonic()
+        due_at, self._due_at = self._due_at, None
+        if self._regular or backing_off or self._next_tick <= now:
+            self._next_tick += wait_for
+            if self._next_tick < now:
+                # Tick overran interval or host was suspended; re-anchor to avoid
+                # burst-firing zero-length sleep cycles (#114467).
+                self._next_tick = now + wait_for
+        wake_at = self._next_tick
+        if due_at is not None and due_at < wake_at and not backing_off:
+            wake_at = due_at
+        self._regular = wake_at == self._next_tick
+        stop_event.wait(max(0.0, wake_at - now))
 
 
 def _profile_entry(entry) -> tuple:
@@ -546,7 +625,9 @@ class InProcessCronScheduler(CronScheduler):
     ):
         from cron.scheduler import CronTickYielded
         from cron.scheduler import tick as cron_tick
-        from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
+        from cron.jobs import (
+            _hermes_now, clear_ticker_error, record_ticker_error, record_ticker_heartbeat,
+        )
         from cron.scheduler_ownership import register_ticked_homes
         from hermes_constants import get_process_hermes_home
         from cron.dispatch_hold import note_dispatching, note_held
@@ -590,9 +671,10 @@ class InProcessCronScheduler(CronScheduler):
             )
         # EMFILE backoff: don't hammer the store while fds are exhausted; a clean tick resets it.
         consecutive_failures = 0
-        next_tick = time.monotonic()
+        pacer = _TickPacer()
         while not stop_event.is_set():
             ok = False
+            pass_started = _hermes_now()
             try:
                 if can_dispatch is not None and not can_dispatch():
                     logger.debug("Cron dispatch paused while gateway drains existing work")
@@ -631,14 +713,11 @@ class InProcessCronScheduler(CronScheduler):
             if ok:
                 _guarded_store_write(clear_ticker_error, "error clear")
                 consecutive_failures = 0
-            wait_for = _backoff_wait_seconds(interval, consecutive_failures)
-            next_tick += wait_for
-            now = time.monotonic()
-            if next_tick < now:
-                # Tick overran interval or host was suspended; re-anchor to avoid
-                # burst-firing zero-length sleep cycles (#114467).
-                next_tick = now + wait_for
-            stop_event.wait(max(0.0, next_tick - now))
+                pacer.note_due(_seconds_until_next_due(pass_started))
+            pacer.wait(
+                stop_event, _backoff_wait_seconds(interval, consecutive_failures),
+                backing_off=consecutive_failures > 0,
+            )
 
     def _start_multiplex(
         self, stop_event, *, profile_homes, adapters=None, loop=None, interval=60,
@@ -650,7 +729,9 @@ class InProcessCronScheduler(CronScheduler):
         heartbeated."""
         from cron.scheduler import tick as cron_tick
         from cron.scheduler import CronTickYielded, _is_fd_exhaustion
-        from cron.jobs import clear_ticker_error, record_ticker_error, record_ticker_heartbeat
+        from cron.jobs import (
+            _hermes_now, clear_ticker_error, record_ticker_error, record_ticker_heartbeat,
+        )
         from cron.scheduler_ownership import register_ticked_homes
         from cron.dispatch_hold import note_dispatching, note_held_profiles
         from cron.scheduler_preflight import primary_routes_pass
@@ -713,9 +794,10 @@ class InProcessCronScheduler(CronScheduler):
                 )
 
         consecutive_failures = 0
-        next_tick = time.monotonic()
+        pacer = _TickPacer()
         while not stop_event.is_set():
             ok = False
+            pass_started = _hermes_now()
             _tick_error = None
             _profile_errors: dict[str, str] = {}
             # Worst failure this cycle (fd exhaustion wins); backoff applied once per cycle.
@@ -753,6 +835,8 @@ class InProcessCronScheduler(CronScheduler):
                 _tick_error = f"{type(e).__name__}: {e}"
                 # EMFILE: reclaim fds + exponential backoff (#87644).
                 consecutive_failures = _note_tick_failure(e, consecutive_failures)
+            if ok:
+                consecutive_failures = 0
             # Completed cycle: each profile's own outcome; aborted cycle: all beats unsuccessful.
             for _, home in cycle_homes:
                 with _profile_cron_scope(home):
@@ -762,6 +846,8 @@ class InProcessCronScheduler(CronScheduler):
                     )
                     if _home_ok:
                         _guarded_store_write(clear_ticker_error, "error clear")
+                        if not consecutive_failures:
+                            pacer.note_due(_seconds_until_next_due(pass_started))
                     elif str(home) in _profile_errors:
                         _guarded_store_write(
                             record_ticker_error,
@@ -772,13 +858,7 @@ class InProcessCronScheduler(CronScheduler):
                         _guarded_store_write(
                             record_ticker_error, "tick error", _tick_error
                         )
-            if ok:
-                consecutive_failures = 0
-            wait_for = _backoff_wait_seconds(interval, consecutive_failures)
-            next_tick += wait_for
-            now = time.monotonic()
-            if next_tick < now:
-                # Tick overran interval or host was suspended; re-anchor to avoid
-                # burst-firing zero-length sleep cycles (#114467).
-                next_tick = now + wait_for
-            stop_event.wait(max(0.0, next_tick - now))
+            pacer.wait(
+                stop_event, _backoff_wait_seconds(interval, consecutive_failures),
+                backing_off=consecutive_failures > 0,
+            )

@@ -1,0 +1,17 @@
+name: telnyx-sms-platform
+repo: https://github.com/team-telnyx/telnyx-hermes-sms
+sha: a7d209fbaedbbfa960d5bf3dda76b4e6477ce3d9
+description: Telnyx SMS/MMS gateway adapter for Hermes. Receives Telnyx Messaging webhooks and replies over the Telnyx Messaging API, including MMS media.
+maintainer: team-telnyx
+tier: community
+category: platform
+docs_url: https://github.com/team-telnyx/telnyx-hermes-sms#readme
+version: "1.0.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - TELNYX_API_KEY
+  - TELNYX_SMS_FROM_NUMBER

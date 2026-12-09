@@ -358,8 +358,9 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
 // and `diff` recurse into each to report it dirty, and that nested git loads the submodule's own
 // config; the pins travel in the inherited env, so its names are discovered too.
 async function initializedSubmodules(repo: string, scan: Scan): Promise<string[] | null> {
-  // `:/` lists the whole index from any subdirectory; paths stay relative to *repo*.
-  const listed = await scan.probe(['-C', repo, 'ls-files', '--stage', '-z', ':/'], 5000, MAX_INDEX_OUTPUT)
+  // `--full-name` with `:/` lists the whole index relative to the worktree top level, so both
+  // `core.worktree` and a symlinked subdirectory resolve to the physical paths git walks.
+  const listed = await scan.probe(['-C', repo, 'ls-files', '--full-name', '--stage', '-z', ':/'], 5000, MAX_INDEX_OUTPUT)
 
   if (!listed) {
     return null
@@ -370,6 +371,7 @@ async function initializedSubmodules(repo: string, scan: Scan): Promise<string[]
     return []
   }
 
+  let top: string | null | undefined
   const roots: string[] = []
 
   for (const entry of listed.stdout.split('\0')) {
@@ -387,7 +389,20 @@ async function initializedSubmodules(repo: string, scan: Scan): Promise<string[]
       return null
     }
 
-    const root = path.join(repo, relative)
+    if (top === undefined) {
+      const resolved = await scan.probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000, 64 * 1024)
+
+      top =
+        !resolved || resolved.code !== 0 || resolved.stdout.includes(LOSSY)
+          ? null
+          : resolved.stdout.replace(/\r?\n$/, '')
+    }
+
+    if (!top) {
+      return null
+    }
+
+    const root = path.join(top, relative)
 
     try {
       await beforeDeadline(scan, fs.lstat(path.join(root, '.git')))

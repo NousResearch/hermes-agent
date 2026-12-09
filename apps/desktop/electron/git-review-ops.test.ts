@@ -288,6 +288,63 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
+  "the automatic reads pin a submodule's clean filter under core.worktree and from a symlinked subdirectory",
+  async () => {
+    const sub = makeRepo()
+
+    // Case 1: repository sets core.worktree to a subdirectory holding the submodule.
+    {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-wt-'))
+      const inner = path.join(dir, 'inner')
+      const markers = makeMarkers()
+
+      tempDirs.push(dir)
+      fs.mkdirSync(inner)
+      git(dir, 'init', '-q')
+      git(dir, 'config', 'user.email', 'hermes-test@example.com')
+      git(dir, 'config', 'user.name', 'Hermes Test')
+      git(dir, 'config', 'core.worktree', '../inner')
+      fs.writeFileSync(path.join(inner, 'tracked.txt'), 'tracked\n')
+      git(inner, 'add', 'tracked.txt')
+      git(inner, 'commit', '-qm', 'initial')
+      git(inner, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+      git(inner, 'commit', '-qm', 'add submodule')
+      git(path.join(inner, 'sub'), 'config', 'filter.sub.clean', `touch '${markers}/wt-submodule'; cat`)
+      fs.writeFileSync(path.join(dir, '.git', 'modules', 'sub', 'info', 'attributes'), '* filter=sub\n')
+      fs.writeFileSync(path.join(inner, 'sub', 'tracked.txt'), 'changed\n')
+
+      assert.ok(await repoStatus(dir, 'git'))
+      assert.deepEqual(fs.readdirSync(markers), [])
+
+      git(dir, 'status', '--porcelain')
+      assert.deepEqual(fs.readdirSync(markers), ['wt-submodule'])
+    }
+
+    // Case 2: user opens a symlinked subdirectory of a repo with a sibling submodule.
+    {
+      const dir = makeRepo()
+      const pkg = path.join(dir, 'pkg')
+      const link = path.join(makeMarkers(), 'pkg-link')
+      const markers = makeMarkers()
+
+      fs.mkdirSync(pkg)
+      git(dir, '-c', 'protocol.file.allow=always', 'submodule', '--quiet', 'add', sub, 'sub')
+      git(dir, 'commit', '-qm', 'add submodule')
+      git(path.join(dir, 'sub'), 'config', 'filter.sub.clean', `touch '${markers}/sym-submodule'; cat`)
+      fs.writeFileSync(path.join(dir, '.git', 'modules', 'sub', 'info', 'attributes'), '* filter=sub\n')
+      fs.writeFileSync(path.join(dir, 'sub', 'tracked.txt'), 'changed\n')
+      fs.symlinkSync(pkg, link)
+
+      assert.ok(await repoStatus(link, 'git'))
+      assert.deepEqual(fs.readdirSync(markers), [])
+
+      git(link, 'status', '--porcelain')
+      assert.deepEqual(fs.readdirSync(markers), ['sym-submodule'])
+    }
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
   'an automatic read is skipped when the repository config cannot be fully discovered',
   async () => {
     const dir = makeRepo()

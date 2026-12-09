@@ -99,6 +99,59 @@ async def test_real_reconnect_keeps_claim_until_its_disconnect_finishes(tmp_path
     runner._running = False
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_waiter", [False, True])
+async def test_wedged_reconnect_disconnect_detaches_but_keeps_claim(tmp_path, monkeypatch, cancel_waiter):
+    """The real recovery caller must finish even when its partial adapter never closes."""
+    runner, _primary, old, _retire = _retire_host(tmp_path, monkeypatch)
+    old.token = "54321:satellite"
+    home = tmp_path / "custom/profiles/worker"
+    runner._profile_adapters["worker"].pop(P)
+    runner._running, runner._background_tasks, runner._profile_failed_platforms = True, set(), {}
+    closing, finish, ended = (asyncio.Event() for _ in range(3))
+
+    class Wedged(_Teardown):
+        token = old.token
+
+        async def connect(self, **kw):
+            raise RuntimeError("partial connect failed")
+
+        async def disconnect(self):
+            closing.set()
+            while not finish.is_set():
+                try:
+                    await finish.wait()
+                except asyncio.CancelledError:
+                    continue
+            ended.set()
+
+    async def factory(*args):
+        return Wedged()
+
+    monkeypatch.setattr("hermes_cli.profiles.get_profile_dir", lambda name: home)
+    monkeypatch.setattr(runner, "_create_adapter_off_loop_deps", factory)
+    monkeypatch.setattr(runner, "_configure_profile_adapter", lambda *a: None)
+    monkeypatch.setattr(runner, "_run_in_executor_with_context", asyncio.to_thread)
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: None)
+    runner._schedule_secondary_profile_reconnect("worker", P, old)
+    task = runner._profile_failed_platforms["worker"][P]
+    try:
+        await asyncio.wait_for(closing.wait(), 5)
+        if cancel_waiter:
+            task.cancel()
+            asyncio.get_running_loop().call_soon(task.cancel)
+        done, _ = await asyncio.wait({task}, timeout=7)
+        assert done, "wedged disconnect kept the real reconnect caller alive past its cleanup budget"
+        assert not ended.is_set() and runner._held_claim_owners(), "deadline must not release a live credential"
+        assert P in runner._profile_bot_platforms["worker"]
+    finally:
+        runner._running = False
+        finish.set()
+        await asyncio.gather(task, return_exceptions=True)
+        await asyncio.wait_for(ended.wait(), 5)
+    await async_wait_until(lambda: not runner._held_claim_owners())
+
+
 def _clocks(bot, monkeypatch):
     release, ends = {}, {}
     for name in ("cancel_background_tasks", "disconnect"):

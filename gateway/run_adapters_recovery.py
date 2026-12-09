@@ -281,6 +281,25 @@ class GatewaySecondaryReconnectMixin:
         if isinstance(owner, asyncio.Future) and (previous is None or previous[0] is not owner):
             owner.add_done_callback(lambda done: self._release_secondary_claims(profile_name, platform, done))
 
+    def _detach_secondary_cleanup(self, cleanup: asyncio.Future) -> None:
+        """Transfer this caller's existing holds to actual cleanup, not its finite join."""
+        caller = asyncio.current_task()
+        keys = set()
+        for (profile, platform), (owner, claims) in tuple(
+                (getattr(self, "_secondary_held_claims", None) or {}).items()):
+            if owner is caller:
+                self._hold_secondary_claims(profile, platform, cleanup, claims)
+                keys.add((profile, platform))
+        teardown = getattr(self, "_teardown_held_claims", None) or {}
+        if (held := teardown.get(id(caller))) is not None and held[0] is caller:
+            _, key, claims = teardown.pop(id(caller))
+            teardown[id(cleanup)] = (cleanup, key, claims)
+            cleanup.add_done_callback(lambda done: self._release_secondary_claims(*key, done))
+            keys.add(key)
+        for profile, _platform in keys:
+            cleanup.add_done_callback(
+                lambda _done, profile=profile: self._schedule_platform_reconcile(profile, "cleanup-settled"))
+
     def _release_secondary_claims(self, profile_name: str, platform: Platform, owner) -> None:
         """Drop the hold on (profile, platform) if ``owner`` still owns it (a newer owner keeps its hold), and
         ``owner``'s teardown hold that outlived its profile's unserve."""

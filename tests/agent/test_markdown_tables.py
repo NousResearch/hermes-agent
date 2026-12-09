@@ -157,14 +157,47 @@ def test_vertical_fallback_wraps_long_cell_text_with_indent():
 
     lines = out.split("\n")
     assert lines[0].startswith("Key: x")
-    # First "Value:" line + at least one continuation indented by 2 spaces.
+    # First "Value:" line + at least one continuation indented by 2 cells (U+00A0 x2, not
+    # plain spaces -- see _render_vertical's docstring on why).
     value_idx = next(i for i, l in enumerate(lines) if l.startswith("Value:"))
-    assert lines[value_idx + 1].startswith("  ")
-    # Every line still fits the budget.
+    assert lines[value_idx + 1].startswith("\u00a0\u00a0")
+    # Every line still fits the budget (the 2 trailing hard-break spaces are invisible
+    # at end-of-line, but still count toward wcswidth, so the budget already reserves them).
     for line in lines:
         assert wcswidth(line) <= 60
 
 
+def test_vertical_fallback_survives_markdown_rendering():
+    """The vertical fallback's line structure must survive once embedded in a larger
+    document and rendered through rich.markdown.Markdown(): CommonMark collapses
+    consecutive non-blank lines into one reflowed paragraph unless each line forces
+    its own break. See the bug this guards against: a wide table rendered through the
+    CLI's modern layout used to come out as one run-on line with no "Header: value"
+    structure and the separator rule merged into the surrounding text."""
+    from rich.console import Console
+    from rich.markdown import Markdown
+    from io import StringIO
+
+    src = dedent(
+        """\
+        | Name | Description |
+        |------|-------------|
+        | alpha | a reasonably long description field goes here |
+        | beta | another fairly long description text also goes here |
+        """
+    )
+    out = realign_markdown_tables(src, available_width=50)
+
+    buf = StringIO()
+    console = Console(file=buf, width=50, force_terminal=True, color_system="truecolor")
+    console.print(Markdown(out), soft_wrap=False, width=50)
+    rendered = buf.getvalue()
+
+    # The two rows must stay on separate lines; a collapse merges "alpha" and "beta"
+    # (and the separator rule) onto one line.
+    lines_with_name = [ln for ln in rendered.split("\n") if "Name:" in ln]
+    assert len(lines_with_name) == 2, rendered
+    assert not any("alpha" in ln and "beta" in ln for ln in rendered.split("\n")), rendered
 
 
 

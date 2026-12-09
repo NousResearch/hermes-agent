@@ -237,27 +237,37 @@ def _render_vertical(rows: list[list[str]], ncols: int, available_width: int) ->
 
     Each body row becomes one block with continuation lines indented two spaces,
     blocks separated by a thin ``─`` rule; every line stays under ``available_width``.
+
+    Every line ends with a CommonMark hard line break (two trailing spaces): this text is
+    later embedded in a larger document and rendered through ``rich.markdown.Markdown``,
+    which treats consecutive non-blank lines with no blank line between them as ONE
+    paragraph and collapses single newlines into spaces -- destroying this block structure
+    entirely unless each line forces its own break. The continuation indent uses U+00A0
+    (non-breaking space) for the same reason: the Markdown parser trims plain leading
+    spaces as insignificant whitespace.
     """
     if not rows:
         return []
     labels = [h or f"Column {i + 1}" for i, h in enumerate(rows[0] + [""] * (ncols - len(rows[0])))]
-    separator = "─" * (max(20, min(40, available_width - 2)) if available_width else 30)
-    cont_budget = max(10, available_width - 2)  # continuation lines are indented two spaces
+    # Each visible line also carries 2 trailing hard-break spaces (see docstring), so every
+    # budget below reserves 2 extra cells to keep "every line fits available_width" true.
+    separator = "─" * (max(20, min(40, available_width - 4)) if available_width else 30)
+    cont_budget = max(10, available_width - 4)  # 2-cell NBSP indent + 2-cell hard break
     out: list[str] = []
     for ri, row in enumerate(rows[1:]):
         if ri > 0:
-            out.append(separator)
+            out.append(separator + "  ")
         for ci, label in enumerate(labels):
             value = row[ci] if ci < len(row) else ""
             if not value:
-                out.append(f"{label}:")
+                out.append(f"{label}:  ")
                 continue
-            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 2))
-            out.append(f"{label}: {wrapped[0]}")
+            wrapped = _wrap_to_width(value, max(10, available_width - _disp_width(label) - 4))
+            out.append(f"{label}: {wrapped[0]}  ")
             # Re-flow continuation text at the wider continuation budget.
             for cl in _wrap_to_width(" ".join(wrapped[1:]), cont_budget) if len(wrapped) > 1 else ():
                 if cl.strip():
-                    out.append(f"  {cl}")
+                    out.append(f"\u00a0\u00a0{cl}  ")
     return out
 
 

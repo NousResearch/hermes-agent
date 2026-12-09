@@ -17,6 +17,10 @@ on:
 # not an admitted request must never cancel, delay or displace a preview that is running.
 permissions: {}
 
+# No job of this workflow can restore or save an Actions cache: the build runner runs PR code
+# inside BuildKit, and its runtime token gets no cache access.
+cache-mode: none
+
 jobs:
   # Who asked, for which PR head. The prefilter only saves a runner for ordinary comments:
   # `gate` decides the exact rule, and a re-run reaches it so it is refused loudly.

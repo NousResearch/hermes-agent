@@ -16,7 +16,13 @@ from awareness.settings import AwarenessSettings
 
 
 def _reply(verdicts: list[str]):
-    body = json.dumps({"items": [{"id": i, "verdict": v, "reason": "r"} for i, v in enumerate(verdicts)]})
+    reply: dict = {"needs_now": {}, "digest": {}, "ignore": []}
+    for i, v in enumerate(verdicts):
+        if v == "ignore":
+            reply["ignore"].append(i)
+        else:
+            reply[v][str(i)] = "r"
+    body = json.dumps(reply)
     return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=body))], usage=None)
 
 

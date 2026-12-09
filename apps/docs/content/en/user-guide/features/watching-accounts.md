@@ -120,7 +120,8 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
 
 1. **Triage, batched.** Each Awareness tick hands everything queued since the last tick to the
    auxiliary model in ONE call (never one per item), which answers `needs_now`, `digest` or
-   `ignore` with a one-line reason per item. The call has no tools, and the items are passed as
+   `ignore`, with a short reason for each `needs_now` and `digest` item (the wake and the digest show
+   it; an ignored item is answered by its id alone, which keeps the reply small). The call has no tools, and the items are passed as
    untrusted data (anyone can write a mail subject). The batch carries your local time (the
    profile's `timezone`) and quiet hours, each item how long ago it arrived, and each event when it
    starts ("in 20 min"), so "soon" means soon. It also carries a short "about you" block (about

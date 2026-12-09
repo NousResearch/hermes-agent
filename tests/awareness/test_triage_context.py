@@ -26,7 +26,7 @@ def _sent_messages(monkeypatch, items) -> list[list[dict]]:
 
     def call(task, *, messages, **kwargs):
         sent.append(messages)
-        body = json.dumps({"items": [{"id": i, "verdict": "digest", "reason": "r"} for i in range(len(items))]})
+        body = json.dumps({"digest": {str(i): "r" for i in range(len(items))}})
         return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=body))], usage=None)
 
     monkeypatch.setattr("agent.auxiliary_client.call_llm", call)

@@ -17,15 +17,16 @@ const FILTER_COMMAND_KEY = /^filter\..*\.(?:clean|smudge|process)$/is
 // hook whose event the user's global config declares. The event-level `hook.<event>.enabled`
 // switch is void once a repository also sets `hook.<event>.command`, so each name is disabled.
 const HOOK_KEY = /^hook\.(.*)\.[^.]*$/is
-// A partial clone fetches a missing blob through the repository's transport unless
-// GIT_NO_LAZY_FETCH is honoured.
-const PARTIAL_CLONE_KEY = /^(?:extensions\.partialclone|remote\..*\.promisor)$/is
+// A partial clone fetches a missing object through the repository's transport unless
+// GIT_NO_LAZY_FETCH is honoured. Read from every scope: a global `remote.<name>.promisor` makes a
+// repository's own remote a promisor.
+const PARTIAL_CLONE_KEY = /^(?:extensions\.partialclone|remote\..*\.(?:promisor|partialclonefilter))$/is
 // `includeIf` is evaluated against the CURRENT checkout (`onbranch:`, `gitdir:`), so the read can
 // load an include this discovery's `--includes` skipped: every include target is read directly.
 const INCLUDE_IF_KEY = /^includeif\..*\.path$/is
 // Any include inside an include target: discovery does not walk it twice.
 const INCLUDE_KEY = /^include(?:if\..*)?\.path$/is
-const DISCOVERY_KEYS_REGEXP = String.raw`^(filter\..*\.(clean|smudge|process)|hook\..*\..*|extensions\.partialclone|remote\..*\.promisor|include\.path|includeif\..*\.path)$`
+const DISCOVERY_KEYS_REGEXP = String.raw`^(filter\..*\.(clean|smudge|process)|hook\..*\..*|extensions\.partialclone|remote\..*\.(promisor|partialclonefilter)|include\.path|includeif\..*\.path)$`
 // Only the repository's own config is untrusted; the user's global/system config stays theirs.
 const REPOSITORY_SCOPES = new Set(['local', 'worktree'])
 const MAX_INCLUDE_TARGETS = 16
@@ -56,6 +57,9 @@ interface Scan {
   config: { bytes: number }
   repos: number
   gitlinks: number
+  // The git honours GIT_NO_LAZY_FETCH; without it a partial clone refuses the read before any
+  // discovery command reads its index or objects.
+  lazyFetchOff: boolean
 }
 
 const versions = new Map<string, Promise<Version | null>>()
@@ -251,6 +255,10 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
     const newline = entry.indexOf('\n')
     const key = newline < 0 ? entry : entry.slice(0, newline)
 
+    if (!scan.lazyFetchOff && PARTIAL_CLONE_KEY.test(key)) {
+      return null
+    }
+
     if (!REPOSITORY_SCOPES.has(scope)) {
       continue
     }
@@ -265,7 +273,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
     const target = file === null ? null : includeTarget(file, newline < 0 ? '' : entry.slice(newline + 1))
     const found = target === null ? null : await includeIfNames(target, targets, scan)
 
-    if (found === null) {
+    if (found === null || (!scan.lazyFetchOff && found.some(name => PARTIAL_CLONE_KEY.test(name)))) {
       return null
     }
 
@@ -351,18 +359,15 @@ async function discoveredNames(cwd: string, scan: Scan): Promise<string[] | null
   return names
 }
 
-// [filter command keys to empty, keys to set false, partial clone seen]; null past the pin cap.
-function pinsFor(names: string[]): [string[], string[], boolean] | null {
+// [filter command keys to empty, keys to set false]; null past the pin cap.
+function pinsFor(names: string[]): [string[], string[]] | null {
   const filters: string[] = []
   const disabled: string[] = []
   const seen = new Set<string>()
-  let partial = false
 
   // Dedup on the exact key git prints: section and variable lowercased, subsection case kept, and
   // `[filter "Evil"]` is a different driver from `[filter "evil"]`.
   for (const key of names) {
-    partial ||= PARTIAL_CLONE_KEY.test(key)
-
     const hook = HOOK_KEY.exec(key)
     const pin = hook ? `hook.${hook[1]}.enabled` : FILTER_COMMAND_KEY.test(key) ? key : null
 
@@ -390,7 +395,7 @@ function pinsFor(names: string[]): [string[], string[], boolean] | null {
     }
   }
 
-  return [filters, disabled, partial]
+  return [filters, disabled]
 }
 
 /**
@@ -413,12 +418,21 @@ export async function repoProgramEnv(
       return null
     }
 
-    // A partial clone's missing blob would otherwise be fetched through the repository's transport.
+    // A partial clone's missing object would otherwise be fetched through the repository's
+    // transport; discovery's own commands carry this and the read's `-c` pins too.
     const base: NodeJS.ProcessEnv = { ...env, GIT_NO_LAZY_FETCH: '1' }
-    const names = await discoveredNames(cwd, { probe: prober(gitBin, base, config), config: { bytes: 0 }, repos: 1, gitlinks: 0 })
+
+    const names = await discoveredNames(cwd, {
+      probe: prober(gitBin, base, config),
+      config: { bytes: 0 },
+      repos: 1,
+      gitlinks: 0,
+      lazyFetchOff: honoursNoLazyFetch(version)
+    })
+
     const planned = names === null ? null : pinsFor(names)
 
-    if (planned === null || (planned[2] && !honoursNoLazyFetch(version))) {
+    if (planned === null) {
       return null
     }
 

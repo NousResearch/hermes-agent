@@ -385,14 +385,17 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
-// A git that reports *version* and otherwise runs the real one.
-function gitReporting(version: string) {
+// A git that reports *version*, appends each argv to *log* if given, and otherwise runs the real one.
+function gitReporting(version: string, log?: string) {
   const dir = makeMarkers()
   const bin = path.join(dir, 'git')
+  const record = log ? `echo "$*" >> '${log}'\n` : ''
 
-  fs.writeFileSync(bin, `#!/bin/sh\n[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\nexec git "$@"\n`, {
-    mode: 0o755
-  })
+  fs.writeFileSync(
+    bin,
+    `#!/bin/sh\n${record}[ "$1" = --version ] && { echo 'git version ${version}'; exit 0; }\nexec git "$@"\n`,
+    { mode: 0o755 }
+  )
 
   return bin
 }
@@ -422,6 +425,42 @@ test.skipIf(process.platform === 'win32')(
     assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
     assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
     assert.ok(await repoStatus(dir, gitReporting('2.45.1')))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  'a git that cannot turn lazy fetching off refuses a partial clone before discovery reads its index',
+  async () => {
+    const dir = makeRepo()
+    const log = path.join(makeMarkers(), 'argv')
+
+    git(dir, 'config', 'remote.origin.partialclonefilter', 'blob:none')
+
+    assert.equal(await repoStatus(dir, gitReporting('2.44.0', log)), null)
+    assert.ok(fs.readFileSync(log, 'utf8').includes(' config '))
+    assert.ok(!fs.readFileSync(log, 'utf8').includes('ls-files'), fs.readFileSync(log, 'utf8'))
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
+  "a promisor declared in the user's global config also refuses the read on such a git",
+  async () => {
+    const dir = makeRepo()
+    const home = makeMarkers()
+    const savedHome = process.env.HOME
+
+    git(dir, 'remote', 'add', 'origin', 'https://example.invalid/repo.git')
+    fs.writeFileSync(path.join(home, '.gitconfig'), '[remote "origin"]\n\tpromisor = true\n')
+    process.env.HOME = home
+
+    try {
+      assert.equal(await repoStatus(dir, gitReporting('2.44.0')), null)
+      assert.ok(await repoStatus(dir, gitReporting('2.44.1')))
+    } finally {
+      process.env.HOME = savedHome
+    }
+
+    assert.ok(await repoStatus(dir, gitReporting('2.44.0')))
   }
 )
 

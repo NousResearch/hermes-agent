@@ -726,12 +726,15 @@ def _import_user_module(plugin_dir: Path, source: str, module_name: str, code_di
 
 def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *,
                               code_dir: Path | None = None) -> None:
-    """Register a plugin's profiles as plugin-host proxies; a profile that cannot cross the host
-    boundary (e.g. it overrides ``create_client``) is imported in-process ALONE, with a warning,
-    so it never takes its hosted siblings down with it. The host is keyed by *plugin_dir*; that in-process
-    import reads *code_dir* (a frozen copy) when given."""
+    """Register a plugin's profiles as plugin-host proxies. A profile that cannot cross the host
+    boundary (e.g. it overrides ``create_client``) is refused with a stated reason, recorded as the
+    dir's load error, while its hosted siblings keep loading: the same refusal the pip entry-point
+    loader gives. Only when ``plugins.isolation`` no longer reads ``host`` is that profile imported
+    in-process ALONE. The host is keyed by *plugin_dir*; that in-process import reads *code_dir* (a
+    frozen copy) when given."""
     global _current_source
     from hermes_cli.plugin_host_profiles import load_hosted_profiles
+    from hermes_cli.plugin_isolation import in_process_provider_refusal
     layer = _REGISTRATION_TARGET.get()
     if layer is not None and module_name in layer.hosted:
         return  # already imported into this home's layer
@@ -746,7 +749,13 @@ def _import_hosted_plugin_dir(plugin_dir: Path, source: str, module_name: str, *
         return
     finally:
         _current_source = None
-    if in_process:
+    # The plugin's own extraction names these profiles, so that answer may only refuse them.
+    refusal = in_process_provider_refusal(plugin_dir.name, in_process) if in_process else None
+    if refusal is not None:
+        logger.warning("%s", refusal)
+        if layer is not None:
+            layer.errors[plugin_dir.name] = refusal
+    elif in_process:
         for name, reason in in_process.items():
             logger.warning("Provider plugin %s: profile %r cannot run in the plugin host (%s); loading it "
                            "in-process, NOT isolated by plugins.isolation: host", plugin_dir.name, name, reason)

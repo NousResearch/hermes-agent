@@ -21,7 +21,7 @@ from fastapi.responses import JSONResponse
 from hermes_cli.web_deps import late
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
-    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
+    _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_inbox, _validate_dashboard_cron_security,
 )
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
@@ -709,6 +709,7 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
             if "skills" in updates and "skill" not in updates:
                 effective["skill"] = None
             _validate_dashboard_cron_effective_job(effective)
+        _validate_dashboard_cron_inbox(effective)
         _validate_dashboard_cron_security(profile_name, effective, updates)
         job = _mutate_cron_for_profile(profile_name, "update_job", job_id, updates)
     except HTTPException:
@@ -807,9 +808,11 @@ async def create_cron_job(body: CronJobCreate, profile: Optional[str] = None):
 
 @router.get("/api/cron/delivery-targets")
 async def get_cron_delivery_targets(profile: Optional[str] = None):
-    """Delivery targets for the cron dropdown: implicit ``local`` plus the
-    configured gateway platforms (a platform without a cron home channel is
-    still listed with ``home_target_set: false`` so the UI can say so).
+    """Delivery targets for the cron dropdown: implicit ``local`` and ``inbox``
+    (the Desktop/Web Inbox, cron/inbox.py; agent jobs only, the pickers hide it
+    for script-only ones) plus the configured gateway platforms (a platform
+    without a cron home channel is still listed with ``home_target_set: false``
+    so the UI can say so).
 
     ``cron_delivery_targets()`` reads each platform's home channel through
     ``get_secret``, which fails closed once this process hosts more than one
@@ -818,7 +821,8 @@ async def get_cron_delivery_targets(profile: Optional[str] = None):
     inside the profile scope, exactly like the sibling cron routes — otherwise
     the poll raises ``UnscopedSecretError`` on every tick and the dropdown
     silently loses every configured platform."""
-    targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None}]
+    targets = [{"id": "local", "name": "Local (save only)", "home_target_set": True, "home_env_var": None},
+               {"id": "inbox", "name": "Inbox", "home_target_set": True, "home_env_var": None}]
     try:
         from cron.scheduler_delivery import cron_delivery_targets
 

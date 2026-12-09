@@ -605,6 +605,7 @@ export const arCommandCenter = {
     },
     deliveryLabels: {
       local: 'سطح المكتب هذا',
+      inbox: 'صندوق الوارد',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

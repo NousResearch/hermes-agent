@@ -622,6 +622,47 @@ describe('editing a routine', () => {
   })
 })
 
+describe('sending a routine to the Inbox', () => {
+  const sweep = { ...brief, deliver: 'local', id: 'job-sweep', name: 'Disk sweep', no_agent: true, prompt: '', script: 'sweep.sh' } as CronJob
+
+  beforeEach(() => {
+    api.getOwnerCronDeliveryTargets.mockResolvedValue([
+      { home_env_var: null, home_target_set: true, id: 'local', name: 'Local (save only)' },
+      { home_env_var: null, home_target_set: true, id: 'inbox', name: 'Inbox' },
+      { home_env_var: null, home_target_set: true, id: 'bot-chat:default', name: 'Bot Chat (default)' }
+    ])
+  })
+
+  async function editSheet(job: CronJob) {
+    setCronJobs([job])
+    api.getCronJobs.mockResolvedValue([job])
+    selectRoutine({ id: job.id, profile: 'default' })
+    renderPage()
+    fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))
+
+    return screen.findByRole('dialog', { name: copy.editTitle(job.name as string) })
+  }
+
+  it('offers the Inbox to an agent routine and saves it', async () => {
+    api.updateCronJob.mockResolvedValue({ ...brief, deliver: 'inbox' })
+    const edit = await editSheet(brief)
+    fireEvent.click(await within(edit).findByRole('checkbox', { name: 'Inbox' }))
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: copy.saveRoutine })))
+
+    expect(api.updateCronJob).toHaveBeenCalledWith(brief.id, expect.objectContaining({ deliver: 'inbox' }), {
+      profile: 'default'
+    })
+  })
+
+  it('does not offer the Inbox to a script-only routine', async () => {
+    const edit = await editSheet(sweep)
+    // The sheet lists its targets once they load; the agent's own chat is always one of them.
+    await waitFor(() => expect(within(edit).getAllByRole('checkbox').length).toBeGreaterThan(0))
+
+    expect(within(edit).queryByRole('checkbox', { name: 'Inbox' })).toBeNull()
+  })
+})
+
 describe('deleting a routine', () => {
   async function confirmDelete(name: string) {
     fireEvent.click(screen.getByRole('button', { name: en.cron.edit }))

@@ -3589,6 +3589,7 @@ export const deOverrides = {
     runAgain: 'Erneut ausführen',
     deliveryLabels: {
       local: 'Dieser Desktop',
+      inbox: 'Posteingang',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

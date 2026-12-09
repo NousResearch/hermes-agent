@@ -83,6 +83,16 @@ def _validate_dashboard_cron_effective_job(job: dict[str, Any]) -> None:
         raise HTTPException(status_code=400, detail="agent cron jobs require a prompt, skill, or script")
 
 
+def _validate_dashboard_cron_inbox(job: dict[str, Any]) -> None:
+    """Refuse an ``inbox`` target on a script-only job, as the agent tool does: a ``no_agent`` fire
+    writes no run session for the Inbox to file, so every fire would fail delivery. Checked on the
+    job as it will be stored, since either field may be the one a save changes."""
+    from cron.inbox import script_job_error
+    error = script_job_error(bool(job.get("no_agent")), job.get("deliver"), job.get("failure_deliver"))
+    if error:
+        raise HTTPException(status_code=400, detail=error)
+
+
 def _validate_dashboard_cron_security(
     profile: str, effective: dict[str, Any], updates: Optional[dict[str, Any]] = None,
 ) -> None:
@@ -314,6 +324,7 @@ def _create_cron_job_sync(body: CronJobCreate, profile: Optional[str] = None):
             repeat = normalize_repeat_value(repeat)
         _validate_dashboard_cron_effective_job(
             {"prompt": body.prompt, "skills": skills, "script": script, "no_agent": no_agent})
+        _validate_dashboard_cron_inbox({"no_agent": no_agent, "deliver": _cron_optional_text(body.deliver)})
         _validate_dashboard_cron_security(profile_name, {
             "prompt": body.prompt,
             "provider": _cron_optional_text(body.provider),

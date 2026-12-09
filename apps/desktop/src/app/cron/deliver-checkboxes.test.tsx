@@ -43,3 +43,49 @@ it('names a bot-chat target as the scheduler reports it', () => {
 
   expect(screen.getByText('Bot Chat (ops)')).toBeTruthy()
 })
+
+// The Inbox files a run's own session; a script-only job writes none, so the backend refuses the
+// pair (#166753). Offer it to agent jobs only, but never drop a route the job already has.
+describe('the Inbox target', () => {
+  const targets = [
+    { home_env_var: null, home_target_set: true, id: 'local', name: 'Local (save only)' },
+    { home_env_var: null, home_target_set: true, id: 'inbox', name: 'Inbox' }
+  ]
+
+  it('is offered to an agent job', () => {
+    render(<DeliverCheckboxes c={en.cron} id="cron-deliver" onChange={() => {}} targets={targets} value="local" />)
+
+    expect(screen.getByRole('checkbox', { name: 'Inbox' })).toBeTruthy()
+  })
+
+  it('is not offered to a script-only job', () => {
+    render(
+      <DeliverCheckboxes
+        c={en.cron}
+        id="cron-deliver"
+        onChange={() => {}}
+        scriptOnly
+        targets={targets}
+        value="local"
+      />
+    )
+
+    expect(screen.getByRole('checkbox', { name: 'This desktop' })).toBeTruthy()
+    expect(screen.queryByRole('checkbox', { name: 'Inbox' })).toBeNull()
+  })
+
+  it('stays listed on a script-only job that already delivers there, so it can be unchecked', () => {
+    render(
+      <DeliverCheckboxes
+        c={en.cron}
+        id="cron-deliver"
+        onChange={() => {}}
+        scriptOnly
+        targets={targets}
+        value="local,inbox"
+      />
+    )
+
+    expect(screen.getByRole('checkbox', { name: 'Inbox' })).toBeTruthy()
+  })
+})

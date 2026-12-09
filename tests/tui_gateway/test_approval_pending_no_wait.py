@@ -100,3 +100,30 @@ def test_approval_pending_unknown_session_returns_4001():
     assert resp["id"] == "req-missing"
     assert resp["error"]["code"] == 4001
     assert "session not found" in resp["error"]["message"]
+
+
+@pytest.mark.parametrize(("method", "params", "result"), [
+    ("approval.pending", {"session_id": "local-owned", "profile": None},
+     {"approvals": [{"request_id": "req-9", "command": "rm x", "description": "d", "choices": ["once"]}]}),
+    ("approval.received", {"session_id": "local-owned", "request_id": "req-9"}, {"acknowledged": True}),
+])
+def test_gateway_owned_session_asks_its_owner(monkeypatch, method, params, result):
+    """#166233: a chat the gateway owns is not in this sidecar's memory; its owner answers."""
+    from tui_gateway import owner_forward
+    calls = []
+    monkeypatch.setattr(owner_forward, "discover_owner", lambda home: "endpoint")
+    monkeypatch.setattr(owner_forward, "forward_rpc",
+                        lambda home, endpoint, m, p: calls.append((endpoint, m, p)) or result)
+    resp = server.handle_request({"id": "r", "method": method, "params": params})
+    assert resp == {"jsonrpc": "2.0", "id": "r", "result": result}
+    assert calls == [("endpoint", method, params)]
+
+
+def test_gateway_owned_session_without_owner_keeps_4001(monkeypatch):
+    from tui_gateway import owner_forward
+
+    def gone(home):
+        raise owner_forward.OwnerNotRunning("stopped")
+    monkeypatch.setattr(owner_forward, "discover_owner", gone)
+    resp = server.handle_request({"id": "r", "method": "approval.pending", "params": {"session_id": "x"}})
+    assert resp["error"]["code"] == 4001

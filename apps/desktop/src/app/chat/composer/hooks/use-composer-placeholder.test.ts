@@ -48,6 +48,15 @@ it('re-rolls to a follow-up as soon as the landing routes to an existing chat, b
   expect(followUps).toContain(result.current.placeholder)
 })
 
+it('hands an existing chat its follow-up line for the redesign headline, and a new chat none', () => {
+  $shellChoice.set(true)
+  const { rerender, result } = renderPlaceholder()
+
+  expect(result.current.followUp).toBeUndefined()
+  rerender({ scope: 'stored-a', sessionId: null })
+  expect(followUps).toContain(result.current.followUp)
+})
+
 it('opens a chat already routed at mount with a follow-up', () => {
   const { result } = renderPlaceholder({ scope: 'stored-a', sessionId: null })
 

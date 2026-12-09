@@ -73,6 +73,8 @@ export function useComposerPlaceholder({
   scope,
   sessionId
 }: UseComposerPlaceholderOptions): {
+  /** The resting follow-up line in an existing conversation (a reply, never a new-chat starter). */
+  followUp?: string
   placeholder: string
   sessionCreated: (scope: string) => void
 } {
@@ -143,5 +145,9 @@ export function useComposerPlaceholder({
         : t.composer.placeholderStarting
       : (newcomerPlaceholder ?? restingPlaceholder)
 
-  return { placeholder, sessionCreated: created => (createdScopeRef.current = created) }
+  return {
+    followUp: inConversation(identity, redesign) ? restingPlaceholder : undefined,
+    placeholder,
+    sessionCreated: created => (createdScopeRef.current = created)
+  }
 }

@@ -90,7 +90,8 @@ export function PortalComposer(props: PortalComposerProps) {
     profile,
     queuedOverlapsDrawer = false,
     queuedPrompts,
-    scopeKey
+    scopeKey,
+    followUp
   } = props
   const { t } = useI18n()
   const c = t.composer
@@ -136,6 +137,7 @@ export function PortalComposer(props: PortalComposerProps) {
   const view = composerView({ attachments: attachments.length, composing, dictating, empty, queued: Boolean(queued) })
   const placeholder = useCyclingPlaceholder({
     agent,
+    followUp,
     scopeKey,
     stopped: touched || !empty || attachments.length > 0 || dictating || conversation.active || busy
   })

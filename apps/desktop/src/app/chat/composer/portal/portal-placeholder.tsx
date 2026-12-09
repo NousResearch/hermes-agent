@@ -46,6 +46,8 @@ interface CyclingPlaceholderOptions {
   stopped: boolean
   /** This chat's agent display name, substituted into each starter line. */
   agent: string
+  /** An existing conversation's resting follow-up line: shown alone and still, never the starters. */
+  followUp?: string
 }
 
 export interface CyclingPlaceholderState {
@@ -98,15 +100,20 @@ function portalStarterLines(configured: unknown, name: string): string[] {
  */
 export function useCyclingPlaceholder({
   agent,
+  followUp,
   scopeKey,
-  stopped
+  stopped: touched
 }: CyclingPlaceholderOptions): CyclingPlaceholderState {
+  const stopped = touched || Boolean(followUp)
   const { t } = useI18n()
   const redesign = usePortalShell()
   const motionDisabled = useAnimationsDisabled()
   const name = agent.trim() || DEFAULT_AGENT_DISPLAY_NAME
   const configuredPlaceholders = t.composer.portalPlaceholders as unknown
-  const phrases = useMemo(() => portalStarterLines(configuredPlaceholders, name), [configuredPlaceholders, name])
+  const phrases = useMemo(
+    () => (followUp ? [followUp] : portalStarterLines(configuredPlaceholders, name)),
+    [configuredPlaceholders, followUp, name]
+  )
   const [index, setIndex] = useState(0)
   const [leaving, setLeaving] = useState<null | string>(null)
   // Enter animations belong to an actual cycle, never the first static paint.

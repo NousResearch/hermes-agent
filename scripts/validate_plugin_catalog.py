@@ -80,6 +80,7 @@ KNOWN_KEYS = {
     "default",
     "known_issues",
     "attested_binaries",
+    "reviewed_scan_findings",
 }
 # Cosmetic labels attached to the pin. ``version`` is never parsed; ``image`` and ``screenshots``
 # may only point at GitHub so the Desktop catalog browser and the docs site never fetch from
@@ -122,7 +123,7 @@ def _is_docs_url(value: str) -> bool:
 
 
 def _check_page_fields(data: dict, errors: list[str]) -> None:
-    """``screenshots``, ``docs_url`` and ``readme`` feed the entry's page at /docs/plugins/<name>; all optional (README on by default)."""
+    """``screenshots``, ``docs_url`` and ``readme`` feed the entry's Marketplace page at /marketplace/<name>; all optional (README on by default)."""
     shots = data.get("screenshots")
     if shots is not None:
         if not isinstance(shots, list) or not all(isinstance(s, str) and _is_allowed_image_url(s) for s in shots):
@@ -260,21 +261,27 @@ def validate_entry(data: object) -> tuple[list[str], list[str]]:
     # build-provenance attestation (README rule 17). The CI gate verifies the
     # attestation; here we only shape-check the paths.
     _check_attested_binaries(data.get("attested_binaries"), errors)
+    _check_reviewed_scan_findings(data.get("reviewed_scan_findings"), errors)
     _check_default(data, errors)
 
     return errors, warnings
 
 
 def _check_default(data: dict, errors: list[str]) -> None:
-    """``default: true`` installs the entry in every home, so only an entry Nous or the vendor stands
-    behind (tier official or verified) may carry it."""
+    """``default: true`` installs the entry in every home (``default: ">=X"``: every home on Hermes X or
+    newer), so only an entry Nous or the vendor stands behind (tier official or verified) may carry it."""
     default = data.get("default")
     if default is None:
         return
-    if not isinstance(default, bool):
-        errors.append(f"default must be true or false, got {default!r}")
-    elif default and data.get("tier", "community") not in DEFAULT_TIERS:
-        errors.append(f"default: true is only allowed on tier {' or '.join(DEFAULT_TIERS)} entries")
+    if isinstance(default, str):
+        if not default.strip() or not all(_COMPARATOR_RE.match(c.strip()) for c in default.split(",")):
+            errors.append(f"default must be true, false or a Hermes version spec like '>=0.23.6', got {default!r}")
+            return
+    elif not isinstance(default, bool):
+        errors.append(f"default must be true, false or a Hermes version spec like '>=0.23.6', got {default!r}")
+        return
+    if default and data.get("tier", "community") not in DEFAULT_TIERS:
+        errors.append(f"default is only allowed on tier {' or '.join(DEFAULT_TIERS)} entries")
 
 
 def _check_attested_binaries(attested: object, errors: list[str]) -> None:
@@ -291,6 +298,52 @@ def _check_attested_binaries(attested: object, errors: list[str]) -> None:
             errors.append(
                 f"attested_binaries path {p!r} must be a relative path without '.' or '..' segments"
             )
+
+
+# The scanner's finding key: its ``pattern_id``, the reported path and each reviewed line, all exact
+# (never a pattern); the pin fixes the file's bytes, so its line numbers are stable.
+_PATTERN_ID_RE = re.compile(r"[a-z0-9_]{1,64}")
+_REVIEWED_FILE_RE = re.compile(r"[A-Za-z0-9._@+-]+(?:/[A-Za-z0-9._@+-]+)*")
+_REVIEWED_KEYS = {"pattern_id", "file", "lines", "reason"}
+
+
+def _reviewed_item_error(item: object) -> str | None:
+    if not isinstance(item, dict) or set(item) != _REVIEWED_KEYS:
+        return f"must be a mapping with exactly {sorted(_REVIEWED_KEYS)}"
+    if not isinstance(item["pattern_id"], str) or not _PATTERN_ID_RE.fullmatch(item["pattern_id"]):
+        return f"pattern_id {item['pattern_id']!r} must be a scanner pattern id ([a-z0-9_]{{1,64}})"
+    path = item["file"]
+    if (not isinstance(path, str) or not _REVIEWED_FILE_RE.fullmatch(path)
+            or any(seg in (".", "..") for seg in path.split("/"))):
+        return (f"file {path!r} must be the exact path the scanner reports, relative to the plugin "
+                "directory (no wildcards, no '.' or '..' segments)")
+    lines = item["lines"]
+    if (not isinstance(lines, list) or not lines
+            or not all(type(n) is int and n > 0 for n in lines) or len(set(lines)) != len(lines)):
+        return (f"lines {lines!r} must be a non-empty list of distinct 1-based line numbers: the exact "
+                "lines the maintainer reviewed in this file at this sha")
+    if not _is_nonempty_str(item["reason"]) or "\n" in item["reason"]:
+        return "reason must be a non-empty one-line string"
+    return None
+
+
+def _check_reviewed_scan_findings(reviewed: object, errors: list[str]) -> None:
+    """Shape-check the maintainer-set ``reviewed_scan_findings`` list (README rule 7)."""
+    if reviewed is None:
+        return
+    if not isinstance(reviewed, list):
+        errors.append("reviewed_scan_findings must be a list")
+        return
+    seen: set[tuple] = set()
+    for index, item in enumerate(reviewed):
+        problem = _reviewed_item_error(item)
+        if problem:
+            errors.append(f"reviewed_scan_findings[{index}]: {problem}")
+            continue
+        key = (item["pattern_id"], item["file"])
+        if key in seen:
+            errors.append(f"reviewed_scan_findings[{index}]: {key[0]} in {key[1]} is listed twice")
+        seen.add(key)
 
 
 def validate_removed(data: object) -> tuple[list[str], list[str]]:
@@ -324,6 +377,8 @@ def validate_removed(data: object) -> tuple[list[str], list[str]]:
 
 def validate_file(path: Path) -> tuple[list[str], list[str]]:
     """Validate one YAML file (dispatching on filename). Returns (errors, warnings)."""
+    if path.suffix != ".yaml":
+        return ["catalog entry files must use the .yaml extension"], []
     try:
         reader = YAML(typ="safe")
         reader.version = (1, 1)
@@ -345,6 +400,8 @@ def collect_paths(args: list[str]) -> list[Path]:
         p = Path(arg)
         if p.is_dir():
             paths.extend(sorted(p.glob("*.yaml")))
+            # Runtime and docs load only *.yaml; collect *.yml so validate_file
+            # fails the gate instead of a stray entry passing CI and never loading.
             paths.extend(sorted(p.glob("*.yml")))
         else:
             paths.append(p)

@@ -465,6 +465,45 @@ class TestSecretRedactionInDisplay:
         assert secret not in captured.out
         assert "Set model.api_key" in captured.out
 
+    def test_redact_config_value_masks_all_digit_secret(self):
+        from hermes_cli.config import redact_config_value
+        # YAML loads an unquoted all-digit password as an int, not a str.
+        cfg = yaml.safe_load(
+            "env:\n  DB_PASSWORD: 48213977261\n  DB_SECRET: 4821.3977\n  USE_TOKEN: true\n  PORT: 5432\n")
+
+        out = redact_config_value(cfg)
+
+        assert "48213977261" not in str(out)
+        assert "4821.3977" not in str(out)
+        assert out["env"]["USE_TOKEN"] is True
+        assert out["env"]["PORT"] == 5432
+
+    def test_set_and_get_mask_all_digit_secret(self, _isolated_hermes_home, capsys):
+        secret = "48213977261"
+        set_config_value("mcp_servers.db.env.DB_PASSWORD", secret)
+        set_output = capsys.readouterr().out
+
+        config_command(argparse.Namespace(
+            config_command="get", key="mcp_servers.db.env.DB_PASSWORD", json=False))
+        leaf_output = capsys.readouterr().out
+        config_command(argparse.Namespace(
+            config_command="get", key="mcp_servers.db", json=False))
+        section_output = capsys.readouterr().out
+
+        assert "Set mcp_servers.db.env.DB_PASSWORD" in set_output
+        for out in (set_output, leaf_output, section_output):
+            assert secret not in out
+
+    def test_set_mapping_value_masks_nested_secret(self, _isolated_hermes_home, capsys):
+        secret = "48213977261"
+        set_config_value("mcp_servers.db.env", f'{{"DB_PASSWORD": {secret}, "PORT": 5432}}')
+        out = capsys.readouterr().out
+
+        assert secret not in out
+        assert "5432" in out
+        saved = yaml.safe_load(_read_config(_isolated_hermes_home))
+        assert saved["mcp_servers"]["db"]["env"]["DB_PASSWORD"] == int(secret)
+
 
 
 # ---------------------------------------------------------------------------
@@ -1126,6 +1165,8 @@ class TestProviderSwitchClearsBaseUrl:
         ("model.provider", "openai-codex", {"provider": "opencode-go", **ROUTE}),  # route IS the target's
         ("model.provider", "mylab", {"provider": "openai", "base_url": "http://10.0.0.5:8000/v1"}),
         ("model.provider", "custom", {"provider": "openai", "base_url": "https://api.openai.com/v1"}),
+        # Typed ``openai`` runs as direct OpenAI, so api.openai.com is its own route.
+        ("model.provider", "openai", {"provider": "openai-api", "base_url": "https://api.openai.com/v1"}),
         ("model.provider", "anthropic", {"provider": "opencode-go", "base_url": "http://proxy.internal:8080/v1"}),
     ])
     def test_route_that_belongs_to_target_is_kept(self, _isolated_hermes_home, capsys, key, target, seed):

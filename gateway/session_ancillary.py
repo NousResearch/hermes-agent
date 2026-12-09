@@ -10,7 +10,8 @@ from pathlib import Path
 import sys
 
 from gateway.session_busy_controls import authorize
-from hermes_state_runtime import RuntimeStoreError
+from gateway.session_contract import SUBSCRIPTION_REQUIRED
+from persistence.core.errors import AuthorityRefusal
 
 
 _SUBAGENT_FIELDS = (
@@ -41,19 +42,20 @@ async def subagent_control(connection, ref, params, *, steer):
     fields = {'session_id', 'profile', 'subagent_id'} | ({'text'} if steer else set())
     if (set(params) - fields or not ref.session_id or any(not isinstance(params.get(k), str) or not params[k]
                                                            for k in fields - {'profile'})):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     if ref.session_id not in connection.authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
     live, sub = connection.authority.sessions[ref.session_id], params['subagent_id']
+    target = physical_target(connection.authority, ref)  # reads storage: before the event lock
     with live.event_stream.lock:
-        _require_current_route(connection.authority, ref)
+        _require_current_route(connection.authority, ref, target=target)
         child = next((r['agent'] for r in _owner_objects(connection.authority, ref)[1] if r.get('subagent_id') == sub), None)
     if not steer:
         from agent.interrupt_compat import request_hard_interrupt
         return {'found': child is not None and bool(request_hard_interrupt(child, f'Interrupted via Desktop ({sub})')),
                 'subagent_id': sub}
-    from tools import delegate_tool_registry as registry
+    from agent.subagents import registry
     with registry._active_subagents_lock:  # linearized with the child's final steer drain
         record = registry._active_subagents.get(sub)
         queued = bool(child is not None and record and record.get('agent') is child and record.get('accepting_steer')
@@ -66,10 +68,10 @@ async def show_tools(connection, ref, params):
     session's toolsets, pre tool_search assembly), resolved in the owner, where the MCP and plugin
     tools live. Rows carry the first description sentence, grouped by toolset."""
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authority = connection.authority
     if ref.session_id not in authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:read')
     from gateway.session_authorities import owner_scope
     from gateway.session_policy import policy_for_source
@@ -77,9 +79,9 @@ async def show_tools(connection, ref, params):
     agent = authority.agent(ref)
 
     def build():
-        import model_tools
+        from tools import schemas as tool_schemas
         from agent.skill_utils import parse_config_string_list
-        from toolsets import session_disabled_toolsets
+        from tools.toolsets import session_disabled_toolsets
         with owner_scope(authority):
             if agent is not None:
                 enabled, disabled = getattr(agent, 'enabled_toolsets', None), getattr(agent, 'disabled_toolsets', None)
@@ -90,7 +92,7 @@ async def show_tools(connection, ref, params):
                     (config.get('agent') or {}).get('disabled_toolsets')) or None,
                     policy.platform if policy is not None else 'cli',
                     oneshot=policy is not None and policy.source == 'oneshot')
-            tools = model_tools.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
+            tools = tool_schemas.get_tool_definitions(enabled_toolsets=enabled, disabled_toolsets=disabled,
                                                      quiet_mode=True, skip_tool_search_assembly=True)
             sections = {}
             for tool in sorted(tools or [], key=lambda item: item['function']['name']):
@@ -98,7 +100,7 @@ async def show_tools(connection, ref, params):
                 desc = str(tool['function'].get('description', '') or '').split('\n')[0]
                 if '. ' in desc:
                     desc = desc[:desc.index('. ') + 1]
-                sections.setdefault(model_tools.get_toolset_for_tool(name) or 'unknown', []).append(
+                sections.setdefault(tool_schemas.get_toolset_for_tool(name) or 'unknown', []).append(
                     {'name': name, 'description': desc})
         return {'sections': [{'name': n, 'tools': rows} for n, rows in sorted(sections.items())],
                 'total': len(tools or [])}
@@ -106,14 +108,14 @@ async def show_tools(connection, ref, params):
 
 
 async def reload_skills(connection, ref, params):
-    """``/reload-skills`` (and the CLI's ``/skills install``): rescan the skill dirs in the owner,
+    """``/reload skills`` (and the CLI's ``/skills install``): rescan the skill dirs in the owner,
     whose skill-command map serves this session's skill and bundle invocations. The CLI renders
     main's lines from ``result`` and queues main's next-turn note itself."""
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authority = connection.authority
     if ref.session_id not in authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
     from gateway.session_authorities import owner_scope
     from gateway.session_policy import policy_for_source, policy_scope
@@ -147,17 +149,17 @@ async def attach_file(connection, ref, params):
     if (set(params) - {'session_id', 'profile', 'path', 'data_url', 'name', 'staged_upload'} or not ref.session_id
             or any(not isinstance(value, str) for key, value in params.items() if key != 'staged_upload')
             or (staged_upload is not None and not isinstance(staged_upload, dict))):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     if ref.session_id not in connection.subscriptions:
-        raise RuntimeStoreError('permission_denied')
+        raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
     authorize(connection, ref, params, 'session:submit')
     if staged_upload is not None and not _reachable_upload_home(connection, staged_upload.get('profile_home')):
-        raise RuntimeStoreError('permission_denied')
+        raise AuthorityRefusal('permission_denied')
     from gateway.session_policy import policy_for_source
     authority = connection.authority
     policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
     if policy is None:
-        raise RuntimeStoreError('permission_denied')
+        raise AuthorityRefusal('permission_denied')
     # The staging helpers are bound onto the sidecar module's globals (method_ctx.bind_module).
     from tui_gateway import server
     session = {'cwd': policy.cwd, 'profile_home': authority.profile_id}
@@ -172,9 +174,9 @@ async def attach_file(connection, ref, params):
     try:
         stored, uploaded = await asyncio.to_thread(stage)
     except (ValueError, OverflowError) as exc:
-        raise RuntimeStoreError('invalid_params') from exc
+        raise AuthorityRefusal('invalid_params') from exc
     except OSError as exc:
-        raise RuntimeStoreError('storage_unavailable') from exc
+        raise AuthorityRefusal('storage_unavailable') from exc
     ref_path = server._attachment_ref_path(session, stored)
     return {'attached': True, 'name': stored.name, 'path': str(stored), 'ref_path': ref_path,
             'ref_text': f'@file:{server._format_ref_value(ref_path)}', 'uploaded': uploaded}
@@ -206,16 +208,16 @@ async def approvals(connection, ref, params, *, ack=False):
     fields = {'session_id', 'profile'} | ({'request_id'} if ack else set())
     if (set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id
             or (ack and (not isinstance(params.get('request_id'), str) or not params['request_id']))):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authority = connection.authority
     if ref.session_id not in authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:read')
     live = authority.sessions[ref.session_id]
     with live.event_stream.lock:
         pending = [(route, prompt) for route, prompt in live.controls.pending.values() if prompt['kind'] == 'approval']
     if ack:
-        from tools.approval import ack_gateway_approval
+        from approval.gate import ack_gateway_approval
         route = next((route for route, prompt in pending if prompt['prompt_id'] == params['request_id']), None)
         return {'acknowledged': route is not None and ack_gateway_approval(route, params['request_id'])}
     return {'approvals': [{'request_id': prompt['prompt_id'], 'command': prompt['command'],
@@ -228,67 +230,95 @@ async def read(connection, ref, params, *, kind):
     if (set(params) - fields or not isinstance(ref.session_id, str) or not ref.session_id
             or (kind == 'tail' and (not isinstance(params.get('subagent_id'), str)
                                    or not params['subagent_id']))):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authority = connection.authority
     # Cold adoption belongs to session.resume, never an ancillary poll.
     if ref.session_id not in authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:read')
     # In a worker thread (it inherits the dispatch's owner scope): the projection takes the session's
     # event lock, which every streamed token takes too, reads state.db (compression lineage, local
     # receipt, control meta) and the process registry under its lock. Clients poll these every 1-5 s per
     # open session, so on the loop they were a large share of loop time with many sessions running.
-    return await asyncio.to_thread(locked_projection, authority, authority.sessions[ref.session_id], ref,
-                                   partial(_project, authority, ref, params, kind))
+    live = authority.sessions[ref.session_id]
+
+    def project():
+        if kind == 'control':  # persisted state only: no live object to read under the event lock
+            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind), lock=False)
+
+        def run():
+            # The receipt and lineage reads touch state.db, so they run BEFORE the event lock (no storage
+            # I/O under it: persistence.core.io_guard): ``approval.pending`` takes that lock on the loop.
+            target = physical_target(authority, ref)
+            lineage = _process_lineage(authority, ref, live) if kind == 'processes' else frozenset()
+            stored = _compression_lineage(getattr(authority, 'persistence', None), target) if kind == 'subagents' else None
+            return locked_projection(authority, live, ref, partial(_project, authority, ref, params, kind, lineage, stored, target))
+
+        return _while_live(authority, live, ref, run)
+    return await asyncio.to_thread(project)
 
 
-def locked_projection(authority, live, ref, project):
-    """``project()`` under the session's event lock, off the loop (``session.transcript`` reads a
-    ``subagent_id``'s roster here)."""
-    with live.event_stream.lock:
-        try:
-            return project()
-        except KeyError:
-            # Popped from authority.sessions before or during the projection (retire_live_sessions runs
-            # on the loop without this lock): the projection re-indexes the map, and a popped session is
-            # not_found.
-            if authority.sessions.get(ref.session_id) is not live:
-                raise RuntimeStoreError('not_found') from None
-            raise
+def _while_live(authority, live, ref, fn):
+    """Run *fn()*; a ``KeyError`` after delete/prune popped *live* from ``authority.sessions`` is
+    ``not_found``, not a dispatch crash."""
+    try:
+        return fn()
+    except KeyError:
+        if authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('not_found') from None
+        raise
 
 
-def _project(authority, ref, params, kind):
+def locked_projection(authority, live, ref, project, *, lock=True):
+    """``project()`` under the session's event lock (``lock=False``: without it), off the loop
+    (``session.transcript`` reads a ``subagent_id``'s roster here)."""
+    from contextlib import nullcontext
+    with live.event_stream.lock if lock else nullcontext():
+        return _while_live(authority, live, ref, project)
+
+
+def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, target=None):
     if kind == 'control':
         # Persisted per session id, never the route's live objects: readable after a messaging
         # route moved on to another conversation.
         return {'control': control_snapshot(authority, ref)}
-    _require_current_route(authority, ref)
-    agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents')
+    _require_current_route(authority, ref, target=target)
+    agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
         return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
-    return {'processes': process_snapshot(authority, ref, agent, records)}
+    return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
 
 
-def _owned_targets(connection, ref, params, *, select):
+async def _owned_targets(connection, ref, params, *, select):
     """``(registry, ids)``: the session's own processes (what ``process.list`` shows) that
-    ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here."""
+    ``select(process)`` keeps; ``(None, [])`` when no process was ever registered here. Off the loop
+    like ``read``, with the state.db lineage walk outside the session's event lock."""
     authority = connection.authority
     if ref.session_id not in authority.sessions:
-        raise RuntimeStoreError('not_found')
+        raise AuthorityRefusal('not_found')
     authorize(connection, ref, params, 'session:control')
+
     live = authority.sessions[ref.session_id]
-    with live.event_stream.lock:
-        _require_current_route(authority, ref)
+
+    def targets(lineage, target):
+        _require_current_route(authority, ref, target=target)
         agent, records = _owner_objects(authority, ref)
-        module = sys.modules.get('tools.process_registry')
+        module = sys.modules.get('terminal_backends.process_registry')
         if module is None:
             return None, []
         registry = module.process_registry
-        keys, owners = _ownership(authority, ref, agent, records)
+        keys, owners = _ownership(authority, ref, agent, records, lineage)
         with registry._lock:
             return registry, [p.id for p in _owned_locked(registry, keys, owners) if select(p)]
+
+    def lookup():
+        return _while_live(
+            authority, live, ref,
+            lambda: locked_projection(authority, live, ref, partial(
+                targets, _process_lineage(authority, ref, live), physical_target(authority, ref))))
+    return await asyncio.to_thread(lookup)
 
 
 async def kill_process(connection, ref, params):
@@ -297,11 +327,11 @@ async def kill_process(connection, ref, params):
     session up in its own table, which never holds an authority session."""
     if (set(params) - {'session_id', 'process_id', 'profile'} or not ref.session_id
             or not isinstance(params.get('process_id'), str) or not params['process_id']):
-        raise RuntimeStoreError('invalid_params')
-    registry, ids = _owned_targets(connection, ref, params, select=lambda p: p.id == params['process_id'])
+        raise AuthorityRefusal('invalid_params')
+    registry, ids = await _owned_targets(connection, ref, params, select=lambda p: p.id == params['process_id'])
     if not ids:
         # Never ``not_found``: Desktop reads that reason as "this chat is gone" (dokterdok N64).
-        raise RuntimeStoreError('process_not_found')
+        raise AuthorityRefusal('process_not_found')
     return await asyncio.to_thread(registry.kill_process, ids[0])
 
 
@@ -315,17 +345,25 @@ async def reload_mcp(connection, ref, params):
     generation), else ``unavailable`` beside the success. A call naming ``rev``, the revision the session
     already holds, is that same nothing-left-to-load, answered as success with ``loaded_rev``."""
     if set(params) - {'session_id', 'confirm', 'rev', 'profile'}:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     if 'session:control' not in connection.actor.capabilities:
-        raise RuntimeStoreError('permission_denied')
+        raise AuthorityRefusal('permission_denied')
     if params.get('confirm') is not True:
         return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
-    from tools.mcp_oauth import suppress_interactive_oauth
-    from tools import mcp_tool_discovery as discovery
+    from tools.mcp.auth import suppress_interactive_oauth
+    from tools.mcp import manager as discovery
 
     def reconcile():
         with suppress_interactive_oauth():
-            return (discovery.reconcile_mcp_servers_with_config(), discovery.mcp_servers_not_connected(),
+            # A ``rev`` call is the TUI config watcher, which re-polls a refusal on its own timer:
+            # only a user's reload skips the connect backoff, or the watcher would bypass it.
+            if 'rev' not in params:
+                discovery.retry_mcp_connections_now()
+            reconciled = discovery.reconcile_mcp_servers_with_config()
+            if 'rev' not in params:
+                from tools.mcp.runtime import wake_disconnected_mcp_servers  # health: allow PLC0415 -- keep mcp lazy
+                wake_disconnected_mcp_servers()
+            return (reconciled, discovery.mcp_servers_not_connected(),
                     discovery.mcp_servers_ready())
     result, failed, ready = await asyncio.to_thread(reconcile)
     # ``added`` is what reconcile attempted: only those now registered (live or lazy) changed anything.
@@ -341,8 +379,8 @@ async def reload_mcp(connection, ref, params):
     # ``reloaded`` retrying a parked server at poll rate with no way to close the handshake (#141769).
     if (failed and session != 'applied' and not (result.get('removed') or result['added'])
             and params.get('rev') != held_rev):
-        raise RuntimeStoreError('mcp_servers_unavailable', field='mcp_servers',
-                                detail=f'did not connect: {", ".join(failed)}')
+        raise AuthorityRefusal('mcp_servers_unavailable', field='mcp_servers',
+                               detail=f'did not connect: {", ".join(failed)}')
     changed = ', '.join(f'{k}: {", ".join(v)}' for k, v in result.items() if v) or 'no server changes'
     note = {'applied': '; this chat\'s tools changed for its next turn',
             'busy': '; this chat is busy: its new tools apply once the turn finishes and reload runs again '
@@ -383,9 +421,9 @@ def _session_servers(authority, sid, ready):
     a platform allowlist enabled, and one the policy names but that parked serves the chat nothing."""
     import json
     from gateway.session_policy import restore_policy
-    from hermes_cli.tools_config import enabled_mcp_server_names
-    from hermes_state_local import local_receipt
-    policy = restore_policy(local_receipt(authority.db, sid)['policy'])
+    from gateway.session_persistence import authority_persistence
+    from tools.toolsets import enabled_mcp_server_names
+    policy = restore_policy(authority_persistence(authority).bindings.receipt(sid).policy)
     return sorted(set(policy.toolsets) & enabled_mcp_server_names(json.loads(policy.config_json)) & set(ready))
 
 
@@ -401,7 +439,7 @@ async def _commit_session_mcp(connection, ref, params):
     from gateway.session_policy_refresh import commit_refresh
     try:
         return 'applied' if await commit_refresh(authority, ref, mcp_only=True) else 'unchanged'
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         if exc.reason not in {'session_busy', 'unknown_execution', 'revision_conflict'}:
             raise
         return 'busy'
@@ -413,8 +451,8 @@ async def stop_processes(connection, ref, params):
     reached every chat, Desktop window and served profile (dokterdok N2). An explicit stop, so a
     ``persist_on_release`` job of THIS session is still reached (#41225)."""
     if set(params) - {'session_id', 'profile'} or not isinstance(ref.session_id, str) or not ref.session_id:
-        raise RuntimeStoreError('invalid_params')
-    registry, targets = _owned_targets(connection, ref, params,
+        raise AuthorityRefusal('invalid_params')
+    registry, targets = await _owned_targets(connection, ref, params,
                                        select=lambda p: not p.exited or p._scope_stop_pending)
 
     def kill():
@@ -428,37 +466,37 @@ async def stop_processes(connection, ref, params):
 def _interrupt_delegations(authority, ref):
     """Main's ``/stop`` also interrupted the background (async) delegations; here only the ones this
     session dispatched (its route or its durable id), never another chat's."""
-    module = sys.modules.get('tools.async_delegation')
+    module = sys.modules.get('agent.subagents.background')
     if module is None:
         return 0
     return module.interrupt_for_session(session_key=authority.sessions[ref.session_id].route,
                                         parent_session_id=physical_target(authority, ref), reason='/stop')
 
 
-def _require_current_route(authority, ref):
+def _require_current_route(authority, ref, *, target=None):
     """The route still serves this conversation (a reused route must not lend its objects)."""
     live = authority.sessions[ref.session_id]
-    target = physical_target(authority, ref)
+    target = physical_target(authority, ref) if target is None else target
     store = authority.runner.session_store
     with store._lock:
         entry = store._entries.get(live.route)
         if entry is None or entry.session_id != target:
-            raise RuntimeStoreError('stale_generation')
+            raise AuthorityRefusal('stale_generation')
 
 
-def _owner_objects(authority, ref, *, include_fallback_evicted=False):
+def _owner_objects(authority, ref, *, include_fallback_evicted=False, stored=None):
     """``(agent, subagent records)`` of this in-process session. Process-local registries cannot
     describe (or stop) another interpreter's live objects: a managed worker is refused rather than
     answered with an empty success."""
     from gateway.session_managed_worker import managed_policy
     if managed_policy(authority, ref) is not None:
-        raise RuntimeStoreError('unsupported_projection')
+        raise AuthorityRefusal('unsupported_projection')
     agent = authority.agent(ref)
-    session_id = physical_target(authority, ref) if include_fallback_evicted else None
+    session_id = (ref.session_id if stored is not None else physical_target(authority, ref)) if include_fallback_evicted else None
     route = authority.sessions[ref.session_id].route if include_fallback_evicted else None
-    session_db = getattr(authority, 'db', None) if include_fallback_evicted else None
+    session_db = getattr(authority, 'persistence', None) if include_fallback_evicted else None
     return agent, subagent_records(
-        agent, session_id=session_id, session_db=session_db, route=route,
+        agent, session_id=session_id, session_db=session_db, route=route, target_sids=stored,
         include_fallback_evicted=include_fallback_evicted)
 
 
@@ -466,8 +504,8 @@ def physical_target(authority, ref):
     from gateway.config import Platform
     source = authority.sessions[ref.session_id].source  # None: a history mount
     if source is not None and source.platform == Platform.LOCAL:
-        from hermes_state_local import local_receipt
-        return local_receipt(authority.db, ref.session_id)['entry']['session_id']
+        from gateway.session_persistence import authority_persistence
+        return authority_persistence(authority).bindings.receipt(ref.session_id).current_target
     return ref.session_id
 
 
@@ -481,16 +519,17 @@ def control_snapshot(authority, ref):
         _safe_goal_snapshot, _safe_loop_snapshot, _safe_heartbeat_snapshot,
         _snapshot_revision, _snapshot_updated_at,
     )
+    from gateway.session_persistence import authority_persistence
+    store = authority_persistence(authority)
     # Compression carries goal/loop/heartbeat to the continuation: read the current segment.
-    target = physical_target(authority, ref)
-    target = authority.db.get_compression_tip(target) or target
+    target = store.lineage.tip(physical_target(authority, ref))
     states = []
     for kind, cls in [('goal', GoalState), ('loop', LoopState), ('heartbeat', HeartbeatState)]:
-        raw = authority.db.get_meta(kind + ':' + target)
+        raw = store.state_meta.get(kind + ':' + target)
         try:
             states.append(cls.from_json(raw) if raw else None)
         except (ValueError, TypeError, AttributeError) as exc:
-            raise RuntimeStoreError('storage_unavailable') from exc
+            raise AuthorityRefusal('storage_unavailable') from exc
     goal_state, loop_state, heartbeat_state = states
     goal = _safe_goal_snapshot(goal_state)
     # Project the persisted barrier, not GoalManager.is_waiting(), which clears
@@ -528,15 +567,17 @@ def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, regis
     return False
 
 
-def subagent_records(parent, session_id=None, *, session_db=None, route=None, include_fallback_evicted=True):
-    registry = sys.modules.get('tools.delegate_tool_registry')
+def subagent_records(parent, session_id=None, *, session_db=None, route=None, include_fallback_evicted=True,
+                     target_sids=None):
+    registry = sys.modules.get('agent.subagents.registry')
     target_sid = (session_id or getattr(parent, 'session_id', None)) if include_fallback_evicted else None
     if registry is None or (parent is None and not target_sid):
         return []
     expected_db = session_db if session_db is not None else getattr(parent, '_session_db', None)
     effective_route = route if route is not None else getattr(parent, 'gateway_session_key', None)
     # A rotating /compress moves the conversation to a new stored id; an evicted parent keeps its earlier one.
-    target_sids = _compression_lineage(expected_db, target_sid)
+    # *target_sids*: that walk, read by a caller that holds the event lock (no storage I/O under it).
+    target_sids = _compression_lineage(expected_db, target_sid) if target_sids is None else target_sids
     with registry._active_subagents_lock:
         records = list(registry._active_subagents.values())
         owned = {id(record): record for record in records
@@ -548,12 +589,13 @@ def subagent_records(parent, session_id=None, *, session_db=None, route=None, in
 
 
 def _below_owned(record, owned, expected_db, registry):
-    """A worker of a child this roster already owns, in the same session database file. After a parent
+    """A worker of a child this roster already owns, in the same profile's store. After a parent
     rebuild or eviction the orchestrator is found by its durable owner id, but its worker's owner id names the
     orchestrator and its spawn ancestry runs through the old parent, so only the orchestrator links it."""
-    expected_path = getattr(expected_db, 'db_path', None)
-    child_path = getattr(getattr(record.get('agent'), '_session_db', None), 'db_path', None)
-    if expected_path is None or child_path is None or str(child_path) != str(expected_path):
+    from persistence_assembly import store_home_key
+
+    expected = store_home_key(expected_db)
+    if expected is None or store_home_key(getattr(record.get('agent'), '_session_db', None)) != expected:
         return False
     return any(registry._is_descendant_of(record.get('agent'), r.get('agent')) for r in owned)
 
@@ -561,21 +603,30 @@ def _below_owned(record, owned, expected_db, registry):
 def _owned_by_lineage(record, target_sids, expected_db):
     """The read-only roster follows the conversation, as ``delegate_task(action="list")`` does: a
     child whose durable owner id is in this session's compression lineage, written to the same
-    session database file. Without it every cached-agent rebuild (``/reasoning``, ``/model``, a
+    profile's store. Without it every cached-agent rebuild (``/reasoning``, ``/model``, a
     policy refresh, idle eviction) hid still-running children from the dock while the status bar
     kept counting them. Control and tail stay pinned to the resident parent."""
     if not target_sids or record.get('owner_agent_session_id') not in target_sids:
         return False
-    expected_path = getattr(expected_db, 'db_path', None)
-    child_path = getattr(getattr(record.get('agent'), '_session_db', None), 'db_path', None)
-    return expected_path is not None and child_path is not None and str(child_path) == str(expected_path)
+    from persistence_assembly import store_home_key
+
+    expected = store_home_key(expected_db)
+    return expected is not None and store_home_key(getattr(record.get('agent'), '_session_db', None)) == expected
 
 
 def _compression_lineage(db, session_id):
     """*session_id* plus the sessions it continues by compression, walked backward so a closed sibling under a compressed parent cannot divert the walk."""
     if not session_id:
         return frozenset()
+    from persistence_assembly import Persistence
     ids, current = {session_id}, session_id
+    if isinstance(db, Persistence):
+        row = db.sessions.get(current)
+        while row and db.lineage.is_compression_child(row) and row.parent_session_id not in ids and len(ids) < 200:
+            current = row.parent_session_id
+            ids.add(current)
+            row = db.sessions.get(current)
+        return frozenset(ids)
     is_child, get = getattr(db, '_is_compression_child_row', None), getattr(db, 'get_session', None)
     if callable(is_child) and callable(get):
         row = get(current)
@@ -613,11 +664,24 @@ def subagent_tail(records, subagent_id):
     return {**result, 'available': True, 'text': text, 'truncated': size > _TAIL_BYTES}
 
 
-def _ownership(authority, ref, agent, records):
+def _process_lineage(authority, ref, live):
+    """The session's compression lineage (``_compression_lineage``, as ``subagent.list`` reads it): a
+    process names the stored id it was spawned under, so a rotating compression would otherwise hide every
+    process started before it. Read without the event lock; a session popped meanwhile is not_found."""
+    from gateway.session_persistence import authority_persistence
+    try:
+        target = physical_target(authority, ref)
+    except KeyError:
+        if authority.sessions.get(ref.session_id) is not live:
+            raise AuthorityRefusal('not_found') from None
+        raise
+    return _compression_lineage(authority_persistence(authority), target)
+
+
+def _ownership(authority, ref, agent, records, lineage):
     """``(routing keys, owners)`` a registry process must match to belong to this session: its
-    routing key AND an owner among the session, its agent and its subagents."""
-    target = physical_target(authority, ref)
-    keys, owners = {authority.sessions[ref.session_id].route, target}, {target}
+    routing key AND an owner among the session's compression *lineage*, its agent and its subagents."""
+    keys, owners = {authority.sessions[ref.session_id].route, *lineage}, set(lineage)
     if agent is not None:
         owners.add(getattr(agent, 'session_id', None))
     owners.update(r.get('subagent_id') for r in records)
@@ -633,12 +697,12 @@ def _owned_locked(registry, keys, owners):
             if p.session_key in keys and (p.owner_task_id or p.task_id) in owners]
 
 
-def process_snapshot(authority, ref, agent, records):
-    module = sys.modules.get('tools.process_registry')
+def process_snapshot(authority, ref, agent, records, lineage):
+    module = sys.modules.get('terminal_backends.process_registry')
     if module is None:
         return []
     registry = module.process_registry
-    keys, owners = _ownership(authority, ref, agent, records)
+    keys, owners = _ownership(authority, ref, agent, records, lineage)
     # Keep ownership and output together.
     with registry._lock:
         return [{'session_id': p.id, 'command': p.command[:200],

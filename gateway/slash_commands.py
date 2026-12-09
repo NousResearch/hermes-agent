@@ -997,14 +997,18 @@ class GatewaySlashCommandsMixin(
         from hermes_cli.write_approval_commands import handle_pending_subcommand
         from approval import write_approval as wa
         from tools.memory_tool import load_on_disk_store
-        # Apply approved writes against a fresh on-disk store (the gateway has no long-lived agent;
-        # the store persists to the same MEMORY/USER.md and honors the configured char limits).
-        out = handle_pending_subcommand(
-            wa.MEMORY, event.get_command_args().strip().split(), memory_store=load_on_disk_store(),
-            set_mode_fn=self._write_approval_setter("memory", event),
-            # No live agent here either: the shared handler opens this profile's configured memory
-            # provider to mirror each approved write (it was skipped at tool-call time as staged).
-            platform=getattr(getattr(getattr(event, "source", None), "platform", None), "value", None) or "gateway")
+        args = event.get_command_args().strip().split()
+        set_mode = self._write_approval_setter("memory", event)
+        platform = getattr(getattr(getattr(event, "source", None), "platform", None), "value", None) or "gateway"
+        # Offload to a worker thread (asyncio.to_thread copies contextvars so routed profile scope is
+        # preserved): approving a write opens the profile's external memory provider and shuts it down
+        # afterwards (e.g. Hindsight writer.join(timeout=10.0)), which must not block the event loop.
+        # The on-disk store persists to the same MEMORY/USER.md and honors the configured char limits.
+        def _run():
+            return handle_pending_subcommand(
+                wa.MEMORY, args, memory_store=load_on_disk_store(),
+                set_mode_fn=set_mode, platform=platform)
+        out = await asyncio.to_thread(_run)
         return out if out is not None else t("gateway.memory.unknown_subcommand")
 
     async def _handle_skills_command(self, event: MessageEvent) -> str:

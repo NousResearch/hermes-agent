@@ -194,3 +194,85 @@ def test_builtin_provider_config_opens_nothing(hermes_home, monkeypatch):
     store = _store()
     _stage_via_tool(store, action="add", target="memory", content="builtin only")
     assert handle_pending_subcommand(wa.MEMORY, ["approve", "all"], memory_store=store).startswith("Approved 1 ")
+
+
+@pytest.mark.asyncio
+async def test_gateway_memory_approve_offloads_off_event_loop_and_preserves_routed_profile(tmp_path, monkeypatch):
+    """Gateway /memory approve must not block the asyncio event loop during provider init/shutdown
+    (e.g. Hindsight writer.join(timeout=10.0)) and must keep the routed profile contextvar scope."""
+    import asyncio
+    import threading
+    import gateway.run as gateway_run
+    from gateway.config import GatewayConfig, Platform
+    from gateway.platforms.event import MessageEvent
+    from gateway.run import GatewayRunner, _profile_runtime_scope
+    from gateway.session import SessionSource
+    import agent.agent_init_memory_provider as amp
+
+    default_home = tmp_path / "default"
+    routed_home = tmp_path / "profiles" / "beta"
+    default_home.mkdir()
+    routed_home.mkdir(parents=True)
+    monkeypatch.setattr(gateway_run, "_hermes_home", default_home)
+    monkeypatch.setenv("HERMES_HOME", str(default_home))
+
+    with _profile_runtime_scope(routed_home):
+        _config(write_approval=True, provider="recording")
+        _stage_via_tool(_store(), action="add", target="memory", content="routed gateway fact")
+
+    entered_shutdown = threading.Event()
+    release_shutdown = threading.Event()
+    shutdown_released = False
+
+    class _BlockingShutdownProvider(_RecordingProvider):
+        def shutdown(self) -> None:
+            nonlocal shutdown_released
+            entered_shutdown.set()
+            shutdown_released = release_shutdown.wait(timeout=1.5)
+            super().shutdown()
+
+    provider = _BlockingShutdownProvider()
+    monkeypatch.setattr(amp, "resolve_memory_provider", lambda name, say=None, agent=None: provider)
+
+    class _Runner(GatewayRunner):
+        def __init__(self):
+            self.config = GatewayConfig(multiplex_profiles=True)
+
+        def _session_key_for_source(self, source):
+            return "k"
+
+        def _evict_cached_agent(self, session_key: str, *, commit_memory: bool = False,
+                                release_after_turn: bool = False) -> None:
+            pass
+
+    event = MessageEvent(
+        text="/memory approve all",
+        source=SessionSource(platform=Platform.TELEGRAM, chat_id="1"),
+    )
+    runner = _Runner()
+    loop_ticked_during_shutdown = False
+
+    async def _unblock_from_loop() -> None:
+        nonlocal loop_ticked_during_shutdown
+        deadline = asyncio.get_running_loop().time() + 1.5
+        while not entered_shutdown.is_set():
+            if asyncio.get_running_loop().time() >= deadline:
+                return
+            await asyncio.sleep(0.01)
+        loop_ticked_during_shutdown = True
+        release_shutdown.set()
+
+    with _profile_runtime_scope(routed_home):
+        out, _ = await asyncio.gather(runner._handle_memory_command(event), _unblock_from_loop())
+
+    assert loop_ticked_during_shutdown is True
+    assert shutdown_released is True
+    assert out.startswith("Approved 1 ")
+    assert [(c["action"], c["target"], c["content"]) for c in provider.calls] == [
+        ("add", "memory", "routed gateway fact")]
+    assert provider.calls[0]["metadata"]["platform"] == "telegram"
+    assert provider.calls[0]["metadata"]["write_origin"] == "write_approval"
+    assert provider.initialized and provider.initialized[0]["hermes_home"] == str(routed_home)
+    assert provider.shut_down == 1
+    assert "routed gateway fact" in (routed_home / "memories" / "MEMORY.md").read_text()
+    assert not (default_home / "memories" / "MEMORY.md").exists()

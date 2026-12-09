@@ -403,7 +403,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
             if load is not None:
                 load.prior.setdefault(name, (current, os.getenv(marker)))
             os.environ[name] = bridged
-            os.environ[marker] = bridged_env_digest(bridged)
+            os.environ[marker] = bridged_env_digest(bridged) or ""
 
     return set_env
 
@@ -555,7 +555,7 @@ def send_error(message: Any, *, nothing_sent: bool = False) -> dict:
     (no credential, or the connection failed before the request left). Only that marker lets cron
     queue the payload for a post-reconnect replay; any other failure may already be on screen, so
     a replay would post it twice."""
-    from tools.send_message_senders import _error
+    from gateway.outbound.senders import _error
     return {**_error(str(message)), **({"retryable": True} if nothing_sent else {})}
 
 

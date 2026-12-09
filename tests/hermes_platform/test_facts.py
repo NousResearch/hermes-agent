@@ -117,3 +117,13 @@ def test_linux_live_cpu_facts_match_cpuinfo(cleared_fact_caches) -> None:
 
     assert facts.cpu_vendor() == facts.parse_cpuinfo_vendor(cpuinfo)
     assert facts.cpu_model() in cpuinfo
+
+
+def test_machine_name_normalizes_case_and_clears_cache(cleared_fact_caches, monkeypatch) -> None:
+    monkeypatch.setattr(facts.platform, "machine", lambda: "  AArch64 ")
+    assert facts.machine_name() == "aarch64"
+
+    monkeypatch.setattr(facts.platform, "machine", lambda: "riscv64")
+    assert facts.machine_name() == "aarch64"
+    facts.clear_caches()
+    assert facts.machine_name() == "riscv64"

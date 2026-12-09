@@ -12,9 +12,11 @@ whole-file overwrite of content this task never saw or that changed since.
 
 import fnmatch
 import os
+import unicodedata
 from pathlib import Path
 
-from agent.file_safety import deny_key, get_nt_namespace_error
+from agent.file_safety import deny_key, get_nt_namespace_error, is_pseudo_filesystem_write_path
+from hermes_constants import get_hermes_home, named_profile_home
 from tools import file_state
 from tools.binary_extensions import (
     has_binary_extension,
@@ -22,7 +24,7 @@ from tools.binary_extensions import (
     is_pdf_path,
     is_sqlite_sidecar,
 )
-from tools.file_tools_paths import (
+from terminal_backends.workspace_paths import (
     _expand_tilde, _resolve_path_for_task, _ssh_path_escapes_home, _terminal_env_type_for_task)
 from tools.file_tools_read_tracking import _has_full_write_baseline, _is_own_blind_patch, _read_mtime_drifted
 import itertools
@@ -36,80 +38,31 @@ _SENSITIVE_PATH_PREFIXES = (
     "/private/var/db/", "/private/var/root/")
 _SENSITIVE_EXACT_PATHS = {"/var/run/docker.sock", "/run/docker.sock"}
 
-# NOTE: these four are a TEST-OVERRIDE surface, not a process cache. Both getters
-# resolve per call in production (below) because ``get_hermes_home()`` /
-# ``get_config_path()`` are per-turn contextvar-scoped: a multiplexed gateway
-# (``gateway.multiplex_profiles: true``) serves many profiles in one process, and
-# a process-wide memo would freeze whichever profile's home/config ran first —
-# making the protected-instruction gate and the ``config.yaml`` hard-block
-# order-dependent, up to letting a later profile rewrite its own ``config.yaml``
-# the block exists to protect (#107327). A test can still pin a value by setting
-# the slot and its ``_loaded`` flag.
-_hermes_config_resolved: str | None = None
-_hermes_config_resolved_loaded = False
-_real_hermes_home_cached: str | None = None
-_real_hermes_home_loaded = False
-
-
-def _config_path_resolved() -> str:
-    from hermes_cli.config import get_config_path
-    return str(get_config_path().resolve())
-
-
-def _hermes_home_real() -> str:
-    from hermes_constants import get_hermes_home
-    return os.path.realpath(str(get_hermes_home()))
-
-
 def _get_hermes_config_resolved() -> str | None:
     """Resolved absolute path of the Hermes config file for the ACTIVE profile.
 
-    Resolved per call so it tracks the per-turn ``HERMES_HOME`` scope (#107327);
-    a test may pin it via ``_hermes_config_resolved`` + ``_hermes_config_resolved_loaded``."""
-    if _hermes_config_resolved_loaded:
-        return _hermes_config_resolved
+    Resolved per call, never memoised: a multiplexed gateway serves many profiles
+    in one process, and a memo would let a later profile rewrite its own
+    ``config.yaml`` (#107327). ``None`` when the home cannot be resolved: no
+    unrelated home is ever substituted."""
     try:
-        return _config_path_resolved()
+        return str((get_hermes_home() / "config.yaml").resolve())
     except Exception:
-        # Resolver failure must stay bound to the ACTIVE profile's home, not the
-        # subprocess HOME. ``_expand_tilde("~/...")`` follows the subprocess-HOME
-        # contract, which under host ``auto`` mode can be the real/default user
-        # home rather than the active multiplex ``HERMES_HOME`` — comparing
-        # beta's ``config.yaml`` against the default/root config would let the
-        # hard-block fail open on the exception path. Re-derive from the same
-        # ``get_hermes_home()`` key the happy path uses, and substitute no
-        # unrelated home if even that is gone (#107327 follow-up; PR #107335).
-        try:
-            from hermes_constants import get_hermes_home
-            return str((Path(str(get_hermes_home())) / "config.yaml").resolve())
-        except Exception:
-            return None
+        return None
 
 
 def _get_real_hermes_home() -> str | None:
     """Realpath of the authoritative Hermes home for the ACTIVE profile.
 
-    Resolved per call so it tracks the per-turn ``HERMES_HOME`` scope (#107327);
-    a test may pin it via ``_real_hermes_home_cached`` + ``_real_hermes_home_loaded``.
-    Consumers exempting a whole TREE want ``_hermes_exempt_homes()``: under a named
-    profile this home is ``<root>/profiles/<name>`` and the root is exempt too."""
-    if _real_hermes_home_loaded:
-        return _real_hermes_home_cached
+    Resolved per call so it tracks the per-turn ``HERMES_HOME`` scope (#107327).
+    ``None`` fails closed at the consumer: the ``~/.hermes`` exemption is skipped,
+    so the gate runs. Consumers exempting a whole TREE want ``_hermes_exempt_homes()``:
+    under a named profile this home is ``<root>/profiles/<name>`` and the root is
+    exempt too."""
     try:
-        return _hermes_home_real()
+        return os.path.realpath(str(get_hermes_home()))
     except Exception:
-        # Same active-profile binding on the exception path (see
-        # ``_get_hermes_config_resolved``): re-derive from ``get_hermes_home()``
-        # rather than ``_expand_tilde("~/.hermes")`` so the protected-instruction
-        # exemption resolves against the active profile — not the subprocess /
-        # default home — and substitute no unrelated home if the active security
-        # path cannot be established (PR #107335). A ``None`` here fails closed at
-        # the consumer: the ``~/.hermes`` exemption is skipped, so the gate runs.
-        try:
-            from hermes_constants import get_hermes_home
-            return os.path.realpath(str(get_hermes_home()))
-        except Exception:
-            return None
+        return None
 
 
 def _hermes_exempt_homes() -> tuple[str, ...]:
@@ -128,7 +81,6 @@ def _hermes_exempt_homes() -> tuple[str, ...]:
     if not home:
         return ()
     try:
-        from hermes_constants import named_profile_home
         profile_home = named_profile_home(home)
     except Exception:
         profile_home = None
@@ -150,7 +102,7 @@ def _writes_host_filesystem(task_id: str) -> bool:
     """Whether this task's writes land on THIS host's disk: only then may a guard stat the target.
     A hosted path names the tenant's sandbox and an SSH/container path the backend's filesystem;
     probing the same string here would judge an unrelated host file."""
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     return hosted_scope() is None and _terminal_env_type_for_task(task_id) == "local"
 
 
@@ -182,6 +134,9 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
         return (
             f"Refusing to write to {filepath}: it climbs above the SSH home and the remote "
             "home could not be detected, so its target cannot be checked. Pass an absolute path.")
+    if any(is_pseudo_filesystem_write_path(c) for c in candidates):
+        return (f"Refusing to write to device or kernel pseudo-filesystem path: {filepath}\n"
+                "Use the terminal tool if you need to write to a device or kernel file.")
     keys = [deny_key(c) for c in candidates]
     if any(k.startswith(_SENSITIVE_PATH_PREFIXES) or k in _SENSITIVE_EXACT_PATHS for k in keys):
         return (
@@ -198,7 +153,7 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
             "Edit ~/.hermes/config.yaml directly or use 'hermes config' instead.")
     # A hosted path names the tenant's sandbox, and its skills are not this host's: resolving it
     # against this profile's locked skills would stat host paths and name host skills.
-    from tools.hosted_tool_policy import host_feature_enabled
+    from tools.context import host_feature_enabled
     if not host_feature_enabled("skills"):
         return None
     from tools.skill_lock import path_refusal
@@ -221,6 +176,12 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
 # probe common case variants too, so the stricter behavior is kept uniform.
 _PROTECTED_INSTRUCTION_BASENAMES = frozenset({
     "agents.md", "claude.md", "soul.md", ".cursorrules"})
+
+
+def _name_key(name: str) -> str:
+    """``name`` as APFS compares it: NFC, then full Unicode case folding. ``.lower()`` keeps ``ſ`` and
+    ``ß``, which APFS folds to ``s``/``ss``, so ``AGENTſ.md`` opens ``AGENTS.md`` (CERT/CC VU#604762)."""
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", name).casefold())
 
 
 def _protected_instruction_config() -> tuple[bool, list[str]]:
@@ -256,7 +217,7 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
     if not enabled:
         return None
 
-    from tools.environments.sandbox_scope import hosted_scope, sandbox_lexical_path
+    from terminal_backends.hosted_scope import hosted_scope, sandbox_lexical_path
     hosted = hosted_scope() is not None
     try:
         normalized = os.path.normpath(_expand_tilde(filepath, task_id))
@@ -276,9 +237,12 @@ def _protected_instruction_reason(filepath: str, task_id: str = "default",
     # no other file-tool guard covers them (#92146).
     for candidate in (normalized, resolved):
         base = os.path.basename(candidate)
-        base_lower = base.lower()
-        if base_lower in _PROTECTED_INSTRUCTION_BASENAMES or any(
-                fnmatch.fnmatch(base_lower, pattern.lower()) for pattern in extra_patterns):
+        # Folded keys only ADD matches: the lowercase pair stays, since a glob's ``?`` or ``[ß]`` matches the
+        # one-char ``ß`` but not its folded ``ss``.
+        keys = (base.lower(), _name_key(base))
+        if keys[1] in _PROTECTED_INSTRUCTION_BASENAMES or any(
+                fnmatch.fnmatch(key, norm(pattern)) for pattern in extra_patterns
+                for key, norm in zip(keys, (str.lower, _name_key))):
             return base
 
     # The ``.hermes`` component rule below targets PROJECT-LOCAL config, and the home
@@ -325,10 +289,10 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
     denied = blocked.format(why="was denied by the user.")
 
     try:
-        import tools.approval as _approval
-        from tools.approval_context import _fire_approval_hook, get_current_session_key
-        from tools.approval_gateway_wait import _await_gateway_decision
-        from tools.approval_prompt import prompt_dangerous_approval
+        import approval.gate as _approval
+        from approval.context import _fire_approval_hook, get_current_session_key
+        from approval.gateway_wait import _await_gateway_decision
+        from approval.prompt import prompt_dangerous_approval
     except Exception:
         return blocked.format(why=_APPROVAL_UNAVAILABLE)
 
@@ -365,11 +329,11 @@ def _request_protected_instruction_approval(reasons: list[str], task_id: str = "
             return blocked.format(why=_NO_HUMAN)
         # -q (every kanban worker), cron and unattended platforms can have a callback registered that nobody
         # answers: fail closed now, and never auto-approve, whatever approvals.<context>_mode says.
-        from tools.approval_context import _no_user_can_answer
+        from approval.context import _no_user_can_answer
         if _no_user_can_answer():
             return blocked.format(why=_NO_HUMAN)
         # Same observer payload as the gateway branch (#131876), fired like the
-        # dangerous-command CLI prompt in tools/approval.py.
+        # dangerous-command CLI prompt in approval/gate.py.
         hook_kwargs = dict(command=display, description=description, pattern_key="protected_instruction_file",
                            pattern_keys=["protected_instruction_file"], session_key=session_key, surface="cli")
         _fire_approval_hook("pre_approval_request", **hook_kwargs)
@@ -438,7 +402,7 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
             "without the user's explicit consent.")
 
         try:
-            import tools.approval as _approval
+            import approval.gate as _approval
         except Exception:
             return blocked.format(why=_APPROVAL_UNAVAILABLE)
 
@@ -452,6 +416,11 @@ def _check_approval_required_write(paths: list[str], task_id: str = "default") -
                     "without a user present to approve it. To allow flagged "
                     "actions in single-query mode, set approvals.single_query_mode: "
                     "approve in config.yaml."),
+            # The gate's clause: an unattended platform (named) or a turn Hermes started itself.
+            unattended_deny_message=blocked.format(
+                why=f"requires approval but {_approval._unattended_clause()}. To allow "
+                    "flagged actions when no user is present, set "
+                    "approvals.unattended_mode: approve in config.yaml."),
             autoapprove_log_prefix=pattern_key,
             fail_closed_when_no_human=True,
             no_human_block_message=blocked.format(why=_NO_HUMAN))
@@ -630,7 +599,7 @@ def _stale_overwrite_blocker(filepath: str, resolved: str | None, task_id: str) 
         return (
             f"{filepath} was modified since you last read it (external edit or "
             "concurrent agent). Re-read the file before writing.")
-    from tools.environments.sandbox_scope import hosted_scope
+    from terminal_backends.hosted_scope import hosted_scope
     if not resolved or hosted_scope() is not None or _has_full_write_baseline(resolved, task_id):
         # A hosted agent's path names its sandbox, where no host baseline can exist (as for any
         # remote backend, whose files the host-side existence check below never finds).

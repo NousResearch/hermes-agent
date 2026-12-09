@@ -1,0 +1,19 @@
+name: yogurt
+title: Yogurt
+repo: https://github.com/FrigadeHQ/yogurt
+sha: 6a17f5cc5bc864ef452b250b717f47da55aa6f46
+subdir: integrations/hermes
+version: "0.1.0"
+description: "Search and read your meetings in Yogurt, the free, open-source meeting notes app that records, transcribes and writes notes on your own computer (Mac, Windows, Linux): notes, summaries, transcripts and calendar details, plus questions answered across meetings by Yogurt's local model. Portable Agent Plugins v1 package (plugin.json + mcp.json + one skill), configuration only. Disclosure — runs the yogurt-mcp@0.1.0 npm package over stdio through npx (Node.js 18+ required; downloaded from npm on first start); it makes no network calls and has no telemetry, and only starts the helper inside the installed Yogurt app, which talks to the app over a local socket and opens Yogurt in the background when it is closed. Yogurt must be installed, with Settings, AI apps turned on; without it every tool answers that Yogurt is needed. Tool results (meeting notes, transcripts, attendees' names and emails) go into the model context. Tools that rename, file, edit or trash meetings or start and stop a recording work only after a second switch in Yogurt, off by default; the package marks the server untrusted, so Hermes also asks before every tool not annotated read-only and refuses them in unattended runs. The tool set comes from the installed Yogurt app, not from the pinned sha."
+maintainer: Frigade
+tier: community
+category: tools
+docs_url: https://github.com/FrigadeHQ/yogurt/tree/main/integrations/hermes#readme
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

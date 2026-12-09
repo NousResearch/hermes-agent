@@ -8,7 +8,6 @@ it, so catalog probes and runtime resolution must be able to read its own key po
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -22,6 +21,21 @@ def default_api_key_base_url(api_key: str, default: str, env_url: str) -> str:
     return env_url.rstrip("/") if env_url else default
 
 
+def resolve_provider_base_url(provider_id: str, api_key: str, default: str, env_url: str, *, bundled_only: bool = False) -> str:
+    from hermes_cli.auth import _credential_profile
+    from providers import bundled_profile
+
+    profile = _credential_profile(provider_id) if not bundled_only else None
+    bundled = bundled_profile(provider_id)
+    for candidate in (profile, bundled if bundled is not profile else None):
+        if candidate is None:
+            continue
+        result = candidate.runtime_base_url(api_key=api_key, default=default, env_url=env_url)
+        if result is not None:
+            return result
+    return default_api_key_base_url(api_key, default, env_url)
+
+
 def provider_env_base_url(pconfig: Any) -> str:
     if pconfig.id == "actual":
         from hermes_cli.config import read_raw_config
@@ -32,7 +46,13 @@ def provider_env_base_url(pconfig: Any) -> str:
             configured_url = str(model.get("base_url") or "").strip()
             if configured_url:
                 return configured_url
-    return os.getenv(pconfig.base_url_env_var, "").strip() if pconfig.base_url_env_var else ""
+    if not pconfig.base_url_env_var:
+        return ""
+    # Same read as the provider's key (_resolve_api_key_provider_secret): a URL kept only in the
+    # profile's .env or secret scope never reaches os.environ, so os.getenv paired the right key
+    # with the registry default endpoint (#18757).
+    from hermes_cli.config import get_env_value_prefer_dotenv
+    return (get_env_value_prefer_dotenv(pconfig.base_url_env_var) or "").strip()
 
 
 def resolve_declared_api_key_provider(provider_id: str) -> dict[str, Any]:
@@ -106,8 +126,9 @@ def relay_probe_api_key(provider_id: str, relay: str, api_key: str, cred_base_ur
 def custom_catalog_probe_api_key(model_cfg: dict[str, Any], base_url: str, *, minted: bool = True) -> Any:
     """Key for a bare ``custom`` catalog probe of *base_url*, else ``""`` (keyless).
 
-    The runtime resolver's order (#145452): ``model.api_key`` / ``model.key_env`` when *base_url*
-    is ``model.base_url``, then the key of
+    The runtime resolver's order (#145452): the key the runtime authenticates ``model.base_url``
+    with when *base_url* is that URL (:func:`main_endpoint_probe_selection`; a pool that selected a
+    keyless row ends the lookup keyless, as the runtime sends ``no-key-required``), then the key of
     a ``providers:`` entry owning the URL; only a URL no entry declares a credential for falls back
     to ``CUSTOM_API_KEY`` and the host-gated env keys (#91308), so an ambient OpenAI or OpenRouter
     key never reaches a third-party endpoint. ``minted=False`` hands back a ``key_cmd`` entry's token
@@ -116,11 +137,10 @@ def custom_catalog_probe_api_key(model_cfg: dict[str, Any], base_url: str, *, mi
     from agent.command_token_source import materialize_probe_api_key
     from agent.secret_scope import get_secret_str
     from hermes_cli import runtime_provider as rp
-    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _owning_entry_credential
+    from hermes_cli.runtime_provider_custom import _owning_entry_credential, main_endpoint_probe_selection
 
-    is_cfg_url = str(model_cfg.get("base_url") or "").strip().rstrip("/") == (base_url or "").strip().rstrip("/")
-    own = (str(model_cfg.get("api_key") or "").strip() if is_cfg_url else "") or _model_cfg_key_env_for(model_cfg, base_url)
-    if rp.has_usable_secret(own):
+    own = main_endpoint_probe_selection(model_cfg, base_url)
+    if own is not None:
         return own
     declared, entry_key = _owning_entry_credential(rp, base_url)
     if declared:

@@ -11,7 +11,9 @@ from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
-from hermes_state_runtime import ADMITTED_REQUEST_CONFLICT, RuntimeStoreError
+from gateway.session_persistence import authority_persistence
+from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
+from persistence.core.errors import AuthorityRefusal
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,7 @@ async def admit_message(authority, event):
         receipt = await authority.admit_native(event)
         if committed is not None and not committed.done():
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         if exc.reason == 'stale_generation' and exc.field == 'route':
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
         if exc.reason == 'invalid_params' and exc.field:
@@ -90,10 +92,10 @@ async def admit_message(authority, event):
         adopters[receipt.admission_id] = event
     # A drain already running can claim, run and settle the row before this caller resumes; one
     # that settled it already sent (or owes) the reply itself and resolves no waiter registered now.
-    from hermes_state_runtime import get_session_admission
-    row = get_session_admission(authority.db, admission_id=receipt.admission_id)
-    status = 'terminal' if row is None else row['status']  # None: deleted with its chat, nothing owed
-    note_busy_admitted(event, receipt.admission_id, status, None if row is None else row.get('outcome'))
+    admissions = authority_persistence(authority).admissions
+    row = admissions.get(admission_id=receipt.admission_id)
+    status = 'terminal' if row is None else row.status  # None: deleted with its chat, nothing owed
+    note_busy_admitted(event, receipt.admission_id, status, None if row is None else row.outcome)
     if status in ('terminal', 'unknown'):
         authority.native_waiters.discard(receipt.admission_id)
         if authority.waiters.get(receipt.admission_id) is waiter:
@@ -105,9 +107,9 @@ async def admit_message(authority, event):
         accepted.set_result(None)
     try:
         return await asyncio.shield(waiter)
-    except RuntimeStoreError as exc:
-        row = get_session_admission(authority.db, admission_id=receipt.admission_id)
-        if row is not None and row['status'] == 'terminal':
+    except AuthorityRefusal as exc:
+        row = admissions.get(admission_id=receipt.admission_id)
+        if row is not None and row.status == 'terminal':
             # The drain refused this head (``_refuse_head``): cancelled, not saved behind a pause.
             return (f'⚠️ Hermes did not answer this message ({exc.reason}): the conversation it was '
                     'queued for moved, so it was dropped. Send it again to continue.')
@@ -455,14 +457,32 @@ async def _execution_scope(authority, home):
 
     def load():
         from pathlib import Path
+        from agent.prepared_scopes import scope_generation
+        from gateway.run_profile_scope import prepare_profile_runtime_scope
         scope_home = home
         if scope_home is None:  # owner_scope's home; symbolic test ids keep the ambient scope
             owner = Path(str(authority.profile_id))
             scope_home = owner if owner.is_absolute() and owner.is_dir() else None
-        return scope_home, scope_home and _load_profile_secret_scope(scope_home)
+        if scope_home is None:
+            return None, None, (0, 0)
+        generation = scope_generation()
+        return scope_home, prepare_profile_runtime_scope(scope_home, _load_profile_secret_scope,
+                                                         _profile_runtime_scope), generation
 
-    scope_home, secrets = await asyncio.to_thread(load)
-    return nullcontext() if scope_home is None else _profile_runtime_scope(scope_home, secrets)
+    scope_home, prepared, generation = await asyncio.to_thread(load)
+    if scope_home is None:
+        return nullcontext()
+    # The terminal policy is prepared here too, and recorded for the body: the turn re-enters this
+    # home from synchronous helpers on the loop (``_run_agent``), which then read no file (#153063).
+    from contextlib import contextmanager
+    from agent.prepared_scopes import remember_prepared
+
+    @contextmanager
+    def bound():
+        with _profile_runtime_scope(scope_home, prepared[0], prepared_terminal_scope=prepared[1]), \
+                remember_prepared(scope_home, prepared, generation):
+            yield
+    return bound()
 
 
 async def deliver_settled(authority, admission_id):
@@ -509,17 +529,19 @@ async def deliver_response(adapter, event, session_key, response):
     """Send a turn's reply; whether it was delivered (``_process_message_background``'s verdict:
     nothing to send, or at least one send that succeeded)."""
     from gateway.platforms.base import _thread_metadata_for_event, _mark_notify_metadata
+    from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     text, ttl = adapter._unwrap_ephemeral(response)
     if not text:
         return True
-    extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0)
-    metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
     results = []
-    if extracted.text_content:
-        await adapter._send_final_text(event, session_key, extracted.text_content,
-                                       metadata, ttl > 0, ttl, results.append)
-    await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
-                                       record_delivery=results.append)
+    async with prefetched_delivery_scopes(adapter, event):  # its scope binds read no file on the loop
+        extracted = await adapter._extract_response_content(text, event, session_key, is_ephemeral_response=ttl > 0)
+        metadata = _mark_notify_metadata(_thread_metadata_for_event(event))
+        if extracted.text_content:
+            await adapter._send_final_text(event, session_key, extracted.text_content,
+                                           metadata, ttl > 0, ttl, results.append)
+        await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
+                                           record_delivery=results.append)
     return any(getattr(result, 'success', False) for result in results if result is not None)
 
 

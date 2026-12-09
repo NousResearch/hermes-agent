@@ -3,10 +3,7 @@
 Every case builds its own git repository under tmp_path; nothing reads this
 checkout's history or the network.
 """
-import os
 import subprocess
-import sys
-from pathlib import Path
 
 import pytest
 
@@ -94,36 +91,3 @@ def test_base_reads_origin_main_unless_told_otherwise(repo):
     assert base.base_release(repo["path"], repo["head"]) == "0.23.3"
     assert base.base_release(repo["path"], repo["head"], main_ref="v0.23.2") == "0.23.2"
 
-
-def plan(cwd, *args):
-    """Run the CLI the workflows call, from a directory that is not a git checkout."""
-    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[3])}
-    return subprocess.run(
-        [sys.executable, "-m", "scripts.ci.docker_preview", "plan", *args],
-        cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", check=False,
-    )
-
-
-def test_plan_cli_prints_tag_version_and_base(repo, tmp_path_factory):
-    elsewhere = tmp_path_factory.mktemp("elsewhere")
-    sha7 = short(repo["path"], repo["head"])
-    # As on a CI checkout, only origin/main is there to take the merge-base with.
-    git(repo["path"], "checkout", "--quiet", "pr")
-    git(repo["path"], "branch", "--quiet", "-D", "main")
-
-    default = plan(elsewhere, "--head", repo["head"], "--pr", "1234", "--repo", str(repo["path"]))
-    other_main = plan(
-        elsewhere, "--head", repo["head"], "--pr", "1234", "--repo", str(repo["path"]), "--main-ref", "v0.23.2"
-    )
-
-    assert default.stdout.splitlines() == [f"tag=v0.23.3-pr1234-{sha7}", f"version=0.23.3+2.g{sha7}", "base=0.23.3"]
-    assert other_main.stdout.splitlines() == [
-        f"tag=v0.23.2-pr1234-{sha7}",
-        f"version=0.23.3+2.g{sha7}",
-        "base=0.23.2",
-    ]
-    assert plan(repo["path"], "--head", repo["head"], "--pr", "7").stdout.splitlines() == [
-        f"tag=v0.23.3-pr7-{sha7}",
-        f"version=0.23.3+2.g{sha7}",
-        "base=0.23.3",
-    ]

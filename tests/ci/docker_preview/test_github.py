@@ -1,6 +1,6 @@
 """GitHub list endpoints are read to their last page."""
 from scripts.ci.docker_preview import github
-from tests.ci.docker_preview.publish_fakes import Canned
+from tests.ci.docker_preview.fakes import Canned
 
 
 def test_pages_reads_until_a_short_page():
@@ -10,7 +10,7 @@ def test_pages_reads_until_a_short_page():
         page = int(path.rsplit("page=", 1)[1])
         return 200, {"total_count": 201, "artifacts": pages.get(page, [])}
 
-    fetch = Canned({("GET", "/repos/o/r/actions/runs/1/artifacts"): answer})
+    fetch = Canned({("GET", f"/repos/o/r/actions/runs/1/artifacts?per_page=100&page={page}"): answer for page in (1, 2, 3)})
 
     items = github.pages(fetch, "/repos/o/r/actions/runs/1/artifacts", "artifacts")
 
@@ -20,6 +20,6 @@ def test_pages_reads_until_a_short_page():
 
 
 def test_pages_reads_a_bare_list():
-    fetch = Canned({("GET", "/repos/o/r/issues/1/events"): (200, [{"event": "labeled"}])})
+    fetch = Canned({("GET", "/repos/o/r/issues/1/events?per_page=100&page=1"): (200, [{"event": "closed"}])})
 
-    assert github.pages(fetch, "/repos/o/r/issues/1/events") == [{"event": "labeled"}]
+    assert github.pages(fetch, "/repos/o/r/issues/1/events") == [{"event": "closed"}]

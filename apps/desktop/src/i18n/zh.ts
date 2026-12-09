@@ -203,7 +203,8 @@ export const zhOverrides = {
       gatewayConnectionLost: '与网关的连接已断开',
       gatewayConnectionLostDetail: 'Still retrying in the background. You can keep reading and drafting — open Gateway settings if this persists.',
       gatewaySignInRequired: '需要登录网关',
-      ipcBridgeUnavailable: '桌面 IPC 桥不可用。'
+      ipcBridgeUnavailable: '桌面 IPC 桥不可用。',
+      reconnectSwitchInFlight: '连接切换正在进行中，请完成后重试。'
     },
     failure: {
       title: 'Hermes 无法启动',
@@ -4245,6 +4246,9 @@ export const zhOverrides = {
       gatewayChecking: '检查中',
       gatewayConnecting: '连接中',
       gatewayOffline: '离线',
+      backendUnreachable: '无法连接',
+      backendUnreachableTitle: '后端进程正在运行，但应用连接已关闭',
+      backendStopped: '已停止',
       gatewayRestarting: '重启中…',
       gatewayTitle: '网关',
       customizeTitle: '在状态栏中显示',

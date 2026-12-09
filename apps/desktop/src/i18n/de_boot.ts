@@ -37,7 +37,8 @@ export const deBoot = {
       gatewaySignInRequiredDetail:
         'Melden Sie sich erneut an, um die Verbindung wiederherzustellen. Ihre Chats und Einstellungen sind sicher.',
       signInAgain: 'Erneut anmelden',
-      ipcBridgeUnavailable: 'Der Desktop-IPC-Bridge ist nicht verfügbar.'
+      ipcBridgeUnavailable: 'Der Desktop-IPC-Bridge ist nicht verfügbar.',
+      reconnectSwitchInFlight: 'Ein Verbindungswechsel läuft bereits. Versuchen Sie es erneut, sobald er abgeschlossen ist.'
     },
     causes: {
       exitedEarly: 'Der Hintergrunddienst von Hermes hat direkt nach dem Start aufgehört.',

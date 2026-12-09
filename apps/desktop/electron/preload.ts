@@ -60,6 +60,7 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
   getConnectionFor: payload => ipcRenderer.invoke('hermes:connection:for', payload).then(unwrapCloudSignInIpc),
   getProfileRoutes: profiles => ipcRenderer.invoke('hermes:plugin-profile-routes', profiles),
   revalidateConnection: () => ipcRenderer.invoke('hermes:connection:revalidate'),
+  getBackendLiveness: profile => ipcRenderer.invoke('hermes:backend:liveness', profile),
   getGatewayWsUrl: (profile, options) =>
     ipcRenderer
       .invoke('hermes:gateway:ws-url', profile, options?.wake ? { wake: true } : undefined)

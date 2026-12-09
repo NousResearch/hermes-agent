@@ -68,7 +68,6 @@ import {
 } from '@/store/gateway'
 import { $primaryGatewayRoute } from '@/store/gateway-primary-route'
 import {
-  type GatewayReconnectOptions,
   reconnectGateway,
   registerGatewayReconnect,
   registerPrimaryGatewayRecovery
@@ -127,6 +126,7 @@ import { sshGatewayAttachErrorKind } from '../../../../../shared/src/ssh-gateway
 
 import * as cloudPrimary from './cloud-primary'
 import { stashGatewaySurvivor, survivorIsStale, takeGatewaySurvivor } from './gateway-hmr-survivor'
+import { createActiveReconnectTracker, executeGatewayReconnect } from './gateway-manual-reconnect'
 import { createPrimaryReauthState } from './primary-reauth-notice'
 import { fetchPrimaryRouteConnection, syncMovedPrimaryConnection } from './primary-reconnect-route'
 import { redialMovedProfile } from './redial-moved-profile'
@@ -510,6 +510,8 @@ export function useGatewayBoot({
       probe: () => probeGatewayLiveness(gateway)
     })
 
+    const activeReconnect = createActiveReconnectTracker()
+
     const attemptReconnect = async (
       manual?: { profile: string; activationEpoch: number },
       source: ReconnectAttemptSource = 'backoff'
@@ -525,6 +527,7 @@ export function useGatewayBoot({
       const dialedRow = cloudPrimary.cloudPrimaryRowId()
       const answeredRow = () => (wakeRecovery.isRouteCurrent(attempt) ? dialedRow : null)
       let refreshRevision: number | null = null
+      const releaseReconnect = activeReconnect.begin(attempt.id)
 
       try {
         // Drop a stale REMOTE backend cache before re-dialing. After sleep/wake a
@@ -661,6 +664,7 @@ export function useGatewayBoot({
         cloudPrimary.notePrimaryDialOutcome(err, answeredRow())
         wakeRecovery.settleReconnectDial(attempt, { connected: false, reauthError })
       } finally {
+        releaseReconnect()
         // A Cloud primary's real failure waits on the user (its reason shown); no background redial.
         const retryAction = cloudPrimary.retryUnlessWaitingOnUser(
           wakeRecovery.finishReconnectAttempt(attempt),
@@ -683,7 +687,10 @@ export function useGatewayBoot({
               durationMs: 0,
               action: {
                 label: translateNow('boot.errors.reconnectNow'),
-                onClick: () => void reconnectGateway().catch(() => undefined)
+                onClick: () =>
+                  void reconnectGateway().catch(err =>
+                    notifyError(err, translateNow('shell.gatewayMenu.reconnectGateway'))
+                  )
               },
               secondaryAction: RECOVERY_ACTIONS.openGateways()
             })
@@ -1405,86 +1412,35 @@ export function useGatewayBoot({
     })
     const offPrimaryRecovery = registerPrimaryGatewayRecovery(gateway, primaryRecovery)
 
-    const offGatewayReconnect = registerGatewayReconnect(async (options?: GatewayReconnectOptions) => {
-      if (cancelled || !bootCompleted || $gatewaySwitching.get()) {
-        return
-      }
-
-      // Explicit recovery targets the route the user is viewing, not every
-      // warm profile. A responsive ping does not prove delivery is unstuck.
-      if (!isActivePrimary()) {
-        activeGateway()?.close()
-
-        if (!(await ensureActiveGatewayOpen({ explicit: true }))) {
-          throw new Error('Hermes gateway is not connected')
-        }
-
-        return
-      }
-
-      // Only MANUAL recovery may retry a credential that requires sign-in;
-      // it keeps the unconditional re-dial as the escape hatch for a socket
-      // the probe path cannot certify.
-      if (options?.source !== 'restart-followthrough') {
-        primaryReauth.clear()
-        ownCloseReason = 'manual'
-        gateway.close()
-        clearReconnectTimer()
-        resetReconnectBackoff()
-
-        if (wakeRecovery.isReconnecting()) {
-          wakeRecovery.noteWakeWhileReconnecting('manual')
-
-          return
-        }
-
-        await attemptReconnect(
-          {
-            profile: normalizeProfileKey($activeGatewayProfile.get()),
-            activationEpoch: gatewayActivationEpoch()
-          },
-          'manual'
-        )
-
-        return
-      }
-
-      if (gatewayOpen()) {
-        const outcome = await wakeRecovery.probeLiveness()
-
-        if (outcome.status !== 'dead') {
-          return
-        }
-
-        if (wakeRecovery.consumeForceClose(outcome.token)) {
-          ownCloseReason = 'manual'
-          gateway.close()
-        } else if (!wakeRecovery.isRouteCurrent(outcome.token) || gatewayOpen()) {
-          return
-        }
-      }
-
-      if (cancelled || $gatewaySwitching.get()) {
-        return
-      }
-
-      clearReconnectTimer()
-      resetReconnectBackoff()
-
-      if (wakeRecovery.isReconnecting()) {
-        wakeRecovery.noteWakeWhileReconnecting('manual')
-
-        return
-      }
-
-      await attemptReconnect(
+    const offGatewayReconnect = registerGatewayReconnect(options =>
+      executeGatewayReconnect(
         {
-          profile: normalizeProfileKey($activeGatewayProfile.get()),
-          activationEpoch: gatewayActivationEpoch()
+          activeProfile: () => normalizeProfileKey($activeGatewayProfile.get()),
+          attemptPrimaryManualReconnect: profile =>
+            attemptReconnect({ activationEpoch: gatewayActivationEpoch(), profile }, 'manual'),
+          clearBootRetryTimer,
+          clearReconnectTimer,
+          closeActiveSecondary: () => activeGateway()?.close(),
+          closePrimaryManual: () => {
+            ownCloseReason = 'manual'
+            gateway.close()
+          },
+          ensureActiveSecondaryOpen: () => ensureActiveGatewayOpen({ explicit: true }),
+          gatewayOpen,
+          isBootCompleted: () => bootCompleted,
+          isBootFailed: () => bootFailed,
+          isCancelled: () => cancelled,
+          isPrimaryActive: isActivePrimary,
+          isSwitching: () => $gatewaySwitching.get(),
+          resetBootstrap: desktop.resetBootstrap,
+          resetPrimaryReauth: primaryReauth.clear,
+          resetReconnectBackoff,
+          waitForActiveReconnect: () => activeReconnect.wait(),
+          wakeRecovery
         },
-        'manual'
+        options
       )
-    })
+    )
 
     // Registry lifecycle: a removed connection's secondaries must close NOW
     // (remote/cloud have no local process whose death would drop the socket —

@@ -714,3 +714,55 @@ describe('backend statusbar pill when /api/status reports an unknown version', (
     expect(afterRefresh?.label).toBe('backend v0.24.0+2 · waiting · 1')
   })
 })
+
+describe('statusbar gateway pill out-of-band liveness (#164424)', () => {
+  const originalDesktop = window.hermesDesktop
+
+  afterEach(() => {
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = originalDesktop
+  })
+
+  it('paints Backend unreachable instead of Backend offline when main reports the local process alive', async () => {
+    const getBackendLiveness = vi.fn(async () => ({ heartbeatAgeSeconds: 4, pid: 6468, state: 'alive' as const }))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { getBackendLiveness }
+    $connection.set({ mode: 'local' } as never)
+
+    const { result } = renderHook(
+      () =>
+        useStatusbarItems({
+          ...statusbarOptions,
+          gatewayState: 'closed'
+        }),
+      { wrapper }
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    expect(getBackendLiveness).toHaveBeenCalledTimes(1)
+    const pill = [...result.current.leftStatusbarItems, ...result.current.statusbarItems].find(
+      item => item.id === 'gateway-health'
+    )
+    expect(pill?.label).toBe(en.shell.statusbar.backend)
+    expect(pill?.detail).toBe(en.shell.statusbar.backendUnreachable)
+    expect(pill?.title).toBe(en.shell.statusbar.backendUnreachableTitle)
+    expect(pill?.className).toContain('text-ds-warning')
+  })
+
+  it('does not probe local liveness for remote connections or while the socket is open', async () => {
+    const getBackendLiveness = vi.fn(async () => ({ pid: 6468, state: 'alive' as const }))
+    ;(window as { hermesDesktop?: unknown }).hermesDesktop = { getBackendLiveness }
+    $connection.set({ mode: 'remote' } as never)
+
+    renderHook(() => useStatusbarItems({ ...statusbarOptions, gatewayState: 'closed' }), { wrapper })
+    renderHook(() => useStatusbarItems({ ...statusbarOptions, gatewayState: 'open' }), { wrapper })
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(getBackendLiveness).not.toHaveBeenCalled()
+  })
+})

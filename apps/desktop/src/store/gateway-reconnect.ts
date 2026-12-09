@@ -1,5 +1,6 @@
 import type { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { notifyError } from '@/store/notifications'
 
 export type GatewayReconnectSource = 'manual' | 'restart-followthrough'
 
@@ -52,10 +53,14 @@ let inFlight: Promise<void> | null = null
 
 export function registerGatewayReconnect(handler: GatewayReconnectHandler): () => void {
   activeHandler = handler
+  // A fresh boot mount replaces the previous owner: drop any stale in-flight
+  // promise from an unmounted handler so clicks are never trapped behind it.
+  inFlight = null
 
   return () => {
     if (activeHandler === handler) {
       activeHandler = null
+      inFlight = null
     }
   }
 }
@@ -71,13 +76,17 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
     return Promise.reject(new Error('Gateway reconnect is unavailable'))
   }
 
-  inFlight = Promise.resolve()
+  const pending = Promise.resolve()
     .then(() => handler(options))
     .finally(() => {
-      inFlight = null
+      if (inFlight === pending) {
+        inFlight = null
+      }
     })
 
-  return inFlight
+  inFlight = pending
+
+  return pending
 }
 
 /** Toast button that re-dials the active connection — attached wherever a
@@ -85,6 +94,7 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
 export function reconnectAction(): { label: string; onClick: () => void } {
   return {
     label: translateNow('prompts.reconnect'),
-    onClick: () => void reconnectGateway().catch(() => undefined)
+    onClick: () =>
+      void reconnectGateway().catch(err => notifyError(err, translateNow('shell.gatewayMenu.reconnectGateway')))
   }
 }

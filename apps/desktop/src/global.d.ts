@@ -2,6 +2,7 @@ import type { GatewayWsUrlResult } from '@hermes/shared'
 import type { HermesSkin } from '@hermes/shared/skin'
 import type { TranslucencyState } from '@hermes/shared/translucency'
 
+import type { BackendLiveness } from '../electron/backend-liveness-types'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
@@ -34,6 +35,7 @@ import type {
 
 export {}
 
+export type DesktopBackendLiveness = BackendLiveness
 export type DesktopMachineProfile = MachineProfile
 
 declare global {
@@ -99,6 +101,11 @@ declare global {
       // self-heal via the child 'exit' handler). `rebuilt` is true when a stale
       // remote cache was dropped.
       revalidateConnection: () => Promise<{ ok: boolean; rebuilt: boolean }>
+      // Out-of-band liveness of the local backend process (owned child or
+      // canonical gateway's gateway_state.json + PID check), independent of
+      // the renderer WebSocket. Returns `{ state: 'unknown' }` for remote
+      // backends or when no state is available.
+      getBackendLiveness?: (profile?: null | string) => Promise<DesktopBackendLiveness>
       getGatewayWsUrl: (
         profile?: null | string,
         options?: { signal?: AbortSignal; wake?: boolean }

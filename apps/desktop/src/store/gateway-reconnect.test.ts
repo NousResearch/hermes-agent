@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { $notifications, clearNotifications } from '@/store/notifications'
 import type { HermesGateway } from '@/hermes'
 
 import {
+  reconnectAction,
   reconnectGateway,
   recoverRegisteredPrimaryGateway,
   registerGatewayReconnect,
@@ -15,6 +18,8 @@ afterEach(() => {
   while (disposers.length > 0) {
     disposers.pop()?.()
   }
+
+  clearNotifications()
 })
 
 describe('gateway reconnect controller', () => {
@@ -87,5 +92,32 @@ describe('gateway reconnect controller', () => {
 
     disposeCurrent()
     expect(recoverRegisteredPrimaryGateway(gatewayA)).toBeNull()
+  })
+
+  it('clears a wedged in-flight attempt when a new boot owner registers (#164424)', async () => {
+    const wedged = vi.fn(() => new Promise<void>(() => undefined))
+    const fresh = vi.fn().mockResolvedValue(undefined)
+
+    disposers.push(registerGatewayReconnect(wedged))
+    void reconnectGateway()
+    await Promise.resolve()
+    expect(wedged).toHaveBeenCalledOnce()
+
+    // Re-mounting the boot owner installs a fresh handler and must not stay
+    // trapped behind the unmounted owner's unsettled promise.
+    disposers.push(registerGatewayReconnect(fresh))
+    await reconnectGateway()
+    expect(fresh).toHaveBeenCalledOnce()
+  })
+
+  it('reconnectAction surfaces an error toast instead of swallowing rejections (#164424)', async () => {
+    const action = reconnectAction()
+    action.onClick()
+
+    await vi.waitFor(() => {
+      const errorToast = $notifications.get().find(entry => entry.kind === 'error')
+      expect(errorToast).toBeTruthy()
+      expect(errorToast?.message).toMatch(/unavailable/i)
+    })
   })
 })

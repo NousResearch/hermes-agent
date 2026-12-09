@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 
-import { assertDescriptorStillOwned, forgetFailedDescriptor, forgetStaleConnectionDescriptor, forgetStaleDescriptor, sameGatewayDescriptor } from './backend-descriptor-cache'
+import { createBackendConnectionState } from './backend-connection-state'
+import {
+  assertDescriptorStillOwned,
+  forgetFailedDescriptor,
+  forgetPrimaryStaleDescriptor,
+  forgetStaleConnectionDescriptor,
+  forgetStaleDescriptor,
+  sameGatewayDescriptor
+} from './backend-descriptor-cache'
 import { backendScopeKey } from './connection-registry'
 import { resolveSharedSshProfileBackend } from './ssh-shared-profile-backend'
 
@@ -126,5 +134,57 @@ describe('retiring a named profile that rides an SSH connection\'s default backe
     expect(await forgetStaleConnectionDescriptor(cache, scope, 'work', { ...shared, gatewayEndpoint: { ...endpoint } })).toBeNull()
     expect(await forgetStaleConnectionDescriptor(cache, scope, 'work')).toBeNull()
     expect(cache.has(scope('default'))).toBe(true)
+  })
+})
+
+describe('retiring the primary backend promise on stale-endpoint errors (#164424)', () => {
+  const endpoint1 = { instance_id: 'gw-1' }
+  const endpoint2 = { instance_id: 'gw-2' }
+  const staleDesc = { baseUrl: 'http://127.0.0.1:8001', gatewayEndpoint: endpoint1 }
+  const freshDesc = { baseUrl: 'http://127.0.0.1:8002', gatewayEndpoint: endpoint2 }
+
+  it('retires the cached primary once across concurrent stale failures and returns false when already empty', async () => {
+    const state = createBackendConnectionState<unknown, typeof staleDesc>()
+    const attempt = state.startAttempt()
+    const resolved = Promise.resolve(staleDesc)
+    state.setPromise(attempt, resolved)
+    await resolved
+
+    const results = await Promise.all([
+      forgetPrimaryStaleDescriptor(state, staleDesc),
+      forgetPrimaryStaleDescriptor(state, staleDesc),
+      forgetPrimaryStaleDescriptor(state, staleDesc)
+    ])
+
+    expect(results.filter(Boolean)).toHaveLength(1)
+    expect(state.getPromise()).toBeNull()
+    expect(await forgetPrimaryStaleDescriptor(state, staleDesc)).toBe(false)
+  })
+
+  it('never evicts a newer in-flight startHermes() promise when a late caller forgets an older descriptor', async () => {
+    const state = createBackendConnectionState<unknown, typeof staleDesc>()
+    const firstAttempt = state.startAttempt()
+    const firstPromise = Promise.resolve(staleDesc)
+    state.setPromise(firstAttempt, firstPromise)
+    await firstPromise
+
+    // Request 1 retires staleDesc and starts a fresh ensure that is still pending.
+    expect(await forgetPrimaryStaleDescriptor(state, staleDesc)).toBe(true)
+    let resolveFresh: (value: typeof freshDesc) => void = () => undefined
+    const pendingFresh = new Promise<typeof freshDesc>(resolve => {
+      resolveFresh = resolve
+    })
+    const secondAttempt = state.startAttempt()
+    state.setPromise(secondAttempt, pendingFresh)
+
+    // Request 2 arrives late with the old staleDesc: must NOT evict pendingFresh or block on it.
+    expect(await forgetPrimaryStaleDescriptor(state, staleDesc)).toBe(false)
+    expect(state.getPromise()).toBe(pendingFresh)
+
+    // Even after pendingFresh resolves to freshDesc, staleDesc still must not evict it.
+    resolveFresh(freshDesc)
+    await pendingFresh
+    expect(await forgetPrimaryStaleDescriptor(state, staleDesc)).toBe(false)
+    expect(state.getPromise()).toBe(pendingFresh)
   })
 })

@@ -544,24 +544,26 @@ class A2AAdapter(BasePlatformAdapter):
 
     _MAX_CONTEXT_OWNERS = 10000
 
-    def _claim_context(self, context_id: str, owner: str) -> bool:
-        """True when ``owner`` may use ``context_id``: it already owns it, or nobody does and it
-        now claims it. Check and claim are one step under the lock; a conversation log that exists
-        but cannot be read refuses everyone rather than reopening the context."""
+    def _claim_context(self, context_id: str, owner: str) -> Optional[str]:
+        """None when ``owner`` may use ``context_id``: it already owns it, or nobody does and its
+        claim is now on disk. Otherwise the rejection text. Check and claim are one step under the
+        lock, and the cache only holds owners already in the log, so evicting one loses nothing."""
         with self._context_owners_lock:
             held = self._context_owners.get(context_id)
             if held is None:
                 try:
                     held = protocol.context_owner(context_id)
+                    if held is None:
+                        protocol.stamp_owner(context_id, owner)
+                        held = owner
                 except (OSError, ValueError):
-                    logger.warning("A2A: conversation log for context %s unreadable; refusing", context_id, exc_info=True)
-                    return False
-                held = owner if held is None else held
+                    logger.warning("A2A: owner of context %s unreadable or unrecordable; refusing", context_id, exc_info=True)
+                    return "This conversation is unavailable right now. Omit contextId to start a new one."
             self._context_owners[context_id] = held
             self._context_owners.move_to_end(context_id)
             while len(self._context_owners) > self._MAX_CONTEXT_OWNERS:
                 self._context_owners.popitem(last=False)
-        return held == owner
+        return None if held == owner else "This contextId belongs to another client. Omit contextId to start a new conversation."
 
     def _pop_pending(self, task_id: str) -> None:
         with self._pending_lock:
@@ -617,10 +619,10 @@ class A2AAdapter(BasePlatformAdapter):
             context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
         # A named peer's context is its own conversation: another client naming that contextId
         # would otherwise be dispatched into the same gateway session and read its history.
-        if not self._claim_context(context_id, owner):
+        # Without named peers every caller is one owner, so there is nothing to claim.
+        if self._security_context.peer_tokens and (refusal := self._claim_context(context_id, owner)):
             rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
-            return self._end_task(rec, protocol.STATE_REJECTED, "This contextId belongs to another client. "
-                                  "Omit contextId to start a new conversation.")
+            return self._end_task(rec, protocol.STATE_REJECTED, refusal)
         # A retry after a timeout must find its accepted work, not queue a second turn.
         input_id = ("a2a-msg:" + hashlib.sha256(f"{context_id}\0{message_id}".encode()).hexdigest()
                     if message_id else None)
@@ -646,7 +648,7 @@ class A2AAdapter(BasePlatformAdapter):
         framed = security.wrap_inbound(peer, text)
         security.audit("inbound", peer, task_id, text)
         if not retry:
-            protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "", owner=owner)
+            protocol.persist_message(context_id, "user", text, task_id, input_id=input_id or "")
             protocol.metrics.inbound_total += 1
         self._register_inline_push(task_id, params, agent=agent, peer=peer)
         if forwarded:

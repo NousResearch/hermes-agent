@@ -147,6 +147,74 @@ def test_contexts_whose_log_files_coincide_stay_separate(monkeypatch):
                 for headers, ctx in ((_ALICE, "project.v1"), (_BOB, "projectv1"))]
 
     assert _serve(adapter, scenario) == [protocol.STATE_COMPLETED, protocol.STATE_COMPLETED]
+    assert [m["role"] for m in protocol.load_conversation("projectv1")] == ["user", "agent"] * 2  # stamps are not messages
+
+
+def test_send_is_refused_when_its_owner_cannot_be_recorded(monkeypatch):
+    """Ownership lives in the conversation log: when the first message's owner cannot be written
+    there, the send is refused instead of reaching the agent as an unowned conversation."""
+    _named_peers(monkeypatch)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "unwritable.jsonl").symlink_to(logs / "missing-dir" / "target.jsonl")  # reads as absent, writes fail
+
+    def scenario():
+        return _rpc(base, _ALICE, "SendMessage", _send_body("hi", ctx="unwritable")["params"])["result"]["task"]["status"]["state"]
+
+    assert _serve(adapter, scenario) == protocol.STATE_REJECTED
+    assert dispatched == []
+
+
+def test_without_named_peers_nothing_is_claimed(monkeypatch):
+    """Shared-token and localhost callers are one owner: no claim is recorded, so a log that
+    cannot be written does not turn their sends away."""
+    monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+    logs.mkdir(parents=True, exist_ok=True)
+    (logs / "unwritable.jsonl").symlink_to(logs / "missing-dir" / "target.jsonl")
+
+    def scenario():
+        return _rpc(base, {}, "SendMessage", _send_body("hi", ctx="unwritable")["params"])["result"]["task"]["status"]["state"]
+
+    assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
+
+
+def test_a_claim_outlives_the_in_memory_cache(monkeypatch):
+    """The owner cache is bounded. A context pushed out of it while its first message is still
+    being admitted must still belong to that sender, not to the next client that names it."""
+    _named_peers(monkeypatch)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
+    adapter._MAX_CONTEXT_OWNERS = 1
+    held, release = threading.Event(), threading.Event()
+    real_max_turns = protocol.max_pingpong_turns
+
+    def hold_first_admission():
+        if not held.is_set():
+            held.set()
+            release.wait(timeout=10)
+        return real_max_turns()
+
+    monkeypatch.setattr(protocol, "max_pingpong_turns", hold_first_admission)
+
+    def scenario():
+        first: dict = {}
+        sender = threading.Thread(target=lambda: first.update(
+            _rpc(base, _ALICE, "SendMessage", _send_body("first", ctx="held-ctx")["params"])["result"]["task"]))
+        sender.start()
+        assert held.wait(timeout=10)
+        other = _rpc(base, _ALICE, "SendMessage", _send_body("other", ctx="other-ctx")["params"])["result"]["task"]
+        bob = _rpc(base, _BOB, "SendMessage", _send_body("me too", ctx="held-ctx")["params"])["result"]["task"]
+        release.set()
+        sender.join(30)
+        return first["status"]["state"], other["status"]["state"], bob["status"]["state"]
+
+    assert _serve(adapter, scenario) == (protocol.STATE_COMPLETED, protocol.STATE_COMPLETED, protocol.STATE_REJECTED)
+    assert dispatched == ["alice", "alice"]
 
 
 def test_context_with_an_unreadable_log_is_refused(monkeypatch):

@@ -454,25 +454,33 @@ def _conv_path(context_id: str) -> Path:
     return get_hermes_home() / "a2a_conversations" / f"{safe}.jsonl"
 
 
-def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "",
-                    owner: Optional[str] = None) -> None:
-    """Append one message to the context's on-disk conversation log. Never raises. ``owner``: the
-    inbound client owning the context (``TaskStore`` owner key), stamped with the exact
-    ``context_id`` because ``_conv_path`` folds some ids onto one file."""
+def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> None:
+    """Append one message to the context's on-disk conversation log. Never raises."""
     try:
         path = _conv_path(context_id)
         mkdir_under_hermes_home(path.parent)
-        entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {}),
-                 **({"owner": owner, "context_id": context_id} if owner is not None else {})}
+        entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {})}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
 
 
+def stamp_owner(context_id: str, owner: str) -> None:
+    """Record ``owner`` (``TaskStore`` owner key) as the context's owner in its log, synced to disk.
+    Raises OSError when it cannot be written: admission must not proceed without it. The stamp
+    carries the exact ``context_id`` because ``_conv_path`` folds some ids onto one file."""
+    path = _conv_path(context_id)
+    mkdir_under_hermes_home(path.parent)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ts": time.time(), "owner": owner, "context_id": context_id}, ensure_ascii=False) + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
 def context_owner(context_id: str) -> Optional[str]:
-    """Owner key of the first inbound client that wrote to ``context_id``, or None when no
-    owner-stamped entry exists (new context, outbound-only log, or one written before stamping).
+    """Owner key stamped on ``context_id`` (``stamp_owner``), or None when it has no stamp (new
+    context, outbound-only log, or one written before stamping).
     Raises OSError / ValueError when an existing log cannot be read, so callers can refuse."""
     return next((e["owner"] for e in _log_entries(context_id)
                  if isinstance(e.get("owner"), str) and e.get("context_id") == context_id), None)
@@ -503,9 +511,9 @@ def _log_entries(context_id: str) -> list[dict]:
 
 
 def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
-    """Last *limit* messages for a context (empty list if none / unreadable)."""
+    """Last *limit* messages for a context (empty list if none / unreadable); owner stamps are not messages."""
     try:
-        return _log_entries(context_id)[-limit:]
+        return [e for e in _log_entries(context_id) if "role" in e][-limit:]
     except (OSError, ValueError):
         return []
 

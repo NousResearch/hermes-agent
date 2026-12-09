@@ -27,6 +27,13 @@ _DISCORD_DEFAULT_UPLOAD_LIMIT_BYTES = 20 * 1024 * 1024
 _DISCORD_REPLY_FILE_MAX_BYTES = 7 * 1024 * 1024
 
 
+def files_not_the_senders(message: Any, replied_to: Any, snapshot_files: list, replied_files: list) -> list:
+    """Attachments that are not the sender's text: a file on someone else's replied-to message, or on a
+    forwarded one (a snapshot names no author). They are cached with a path note, never inlined."""
+    replied_author_id = getattr(getattr(replied_to, "author", None), "id", None)
+    return snapshot_files + ([] if replied_author_id == message.author.id else replied_files)
+
+
 _OPUS_GRANULE_RATE = 48000  # Ogg/Opus granule positions always count 48 kHz samples (RFC 7845 §4)
 
 

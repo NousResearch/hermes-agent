@@ -119,3 +119,16 @@ def test_plain_string_reasoning_details_remain_displayable():
     message = _message(reasoning_details="Readable persisted reasoning.")
 
     assert extract_reasoning(None, message) == "Readable persisted reasoning."
+
+def test_nested_encrypted_carrier_fields_are_not_rendered():
+    message = _message(
+        reasoning_details=[
+            {
+                "type": "reasoning.encrypted",
+                "thinking": "opaque-carrier-string",
+                "data": "encrypted-replay-payload",
+            },
+        ],
+    )
+
+    assert extract_reasoning(None, message) is None

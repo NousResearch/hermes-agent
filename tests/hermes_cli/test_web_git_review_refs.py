@@ -88,10 +88,21 @@ def test_ordinary_revisions_still_review(client, repo):
     assert [f["path"] for f in listed["files"]] == ["a.txt"] and listed["base"] == head
     diff = client.get("/api/git/review/diff", params={**params, "file": "a.txt"}).json()["diff"]
     assert "+three" in diff
-    branch = client.get("/api/git/review/diff", params={"path": str(repo), "file": "a.txt", "scope": "branch"})
-    assert branch.status_code == 200
     assert client.get("/api/git/review/rev-parse", params={"path": str(repo)}).json() == {"sha": head}
     assert client.get("/api/git/review/rev-parse", params={"path": str(repo), "ref": "HEAD"}).json() == {"sha": head}
+
+
+def test_branch_scope_lists_and_diffs_commits_ahead_of_main(client, repo):
+    _git(repo, "checkout", "-q", "-B", "main")
+    _git(repo, "checkout", "-q", "-b", "feature")
+    (repo / "b.txt").write_text("feature line\n", encoding="utf-8")
+    _git(repo, "add", "b.txt")
+    _git(repo, "commit", "-qm", "feature")
+    params = {"path": str(repo), "scope": "branch"}
+    listed = client.get("/api/git/review/list", params=params).json()
+    assert [f["path"] for f in listed["files"]] == ["b.txt"]
+    diff = client.get("/api/git/review/diff", params={**params, "file": "b.txt"}).json()["diff"]
+    assert "+feature line" in diff
 
 
 @pytest.mark.parametrize("base", ["a.txt", ":/"], ids=["tracked-file", "root-pathspec"])

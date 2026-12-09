@@ -698,3 +698,36 @@ def test_app_control_block_keeps_a_pin_equal_to_the_automatic_choice(tmp_path, m
 
     assert browser is None and err is not None and spawned == [str(chrome)]
     assert "Application Control" in err and str(chrome) in err
+
+
+@pytest.mark.platforms("posix")
+def test_app_control_block_of_every_candidate_is_not_respawned(tmp_path, monkeypatch):
+    """Once PM's Chromium and every signed fallback were blocked, a later launch returns the Application
+    Control error without spawning a blocked binary again (each spawn raises another policy prompt)."""
+    from hermes_cli import browser_runtime
+
+    blocked_exe = tmp_path / "pm-chrome.exe"
+    blocked_exe.write_bytes(b"unsigned")
+    edge = tmp_path / "msedge.exe"
+    edge.write_bytes(b"blocked too")
+    monkeypatch.setattr(browser_runtime, "chromium_executable", lambda *, allow_override=True: str(blocked_exe))
+    monkeypatch.setattr(browser_runtime, "windows_system_chromium_candidates", lambda: [str(edge)])
+    monkeypatch.setattr(launcher, "_app_control_blocked", set())
+    monkeypatch.setattr(launcher, "needs_chromium_sandbox_bypass", lambda: False)
+    monkeypatch.setattr("browser.session_cloud.chromium_args", list)
+    monkeypatch.setattr("browser.session_cloud.is_headed_mode", lambda: False)
+    spawned: list[str] = []
+
+    def blocked_spawn(argv, env, udd):
+        spawned.append(argv[0])
+        raise _WinAppControlError("An Application Control policy has blocked this file")
+
+    monkeypatch.setattr(launcher, "_spawn", blocked_spawn)
+    first, err = launcher.launch_chromium("sac-exhaust-1", env=dict(os.environ), timeout=10)
+    assert first is None and err is not None and "Application Control" in err
+    assert spawned == [str(blocked_exe), str(edge)]
+
+    second, err = launcher.launch_chromium("sac-exhaust-2", env=dict(os.environ), timeout=10)
+    assert second is None and err is not None
+    assert "Application Control" in err and "browser.executable_path" in err
+    assert spawned == [str(blocked_exe), str(edge)]

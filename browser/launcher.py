@@ -794,6 +794,11 @@ def _launch_owned(key: str, executable: str, udd: str, *, ephemeral: bool, packa
         env = build_browser_env()
     from hermes_cli.browser_runtime import windows_system_chromium_candidates
     allow_fallback = packaged and not _explicit_executable_configured()
+    with _lock:
+        known_blocked = _norm_exe_path(executable) in _app_control_blocked
+    if allow_fallback and known_blocked:
+        # _resolve_executable found no unblocked candidate; another spawn would only raise the policy prompt again.
+        return None, _app_control_error_message(executable, "earlier in this process; not retried")
     is_system_fallback = (
         allow_fallback
         and _norm_exe_path(executable) in {_norm_exe_path(c) for c in windows_system_chromium_candidates()}

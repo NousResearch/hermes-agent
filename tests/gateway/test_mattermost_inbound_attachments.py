@@ -14,7 +14,7 @@ from aiohttp import web
 
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 
-OWNER, STRANGER = "owner_user", "stranger_user"
+OWNER, STRANGER, PEER_BOT = "owner_user", "stranger_user", "peer_bot"
 
 
 @pytest_asyncio.fixture
@@ -23,12 +23,24 @@ async def mattermost(tmp_path, monkeypatch):
     from gateway.run import GatewayRunner
     from plugins.platforms.mattermost.adapter import MattermostAdapter
 
-    for key in ("GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS", "MATTERMOST_ALLOW_ALL_USERS"):
+    for key in ("GATEWAY_ALLOWED_USERS", "GATEWAY_ALLOW_ALL_USERS", "MATTERMOST_ALLOW_ALL_USERS",
+                "MATTERMOST_BOT_USERS"):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setenv("MATTERMOST_ALLOWED_USERS", OWNER)
     monkeypatch.setattr("gateway.pairing.PAIRING_DIR", tmp_path / "pairing")
 
-    sizes, hits = {}, []
+    sizes, hits, user_lookups = {}, [], []
+    users = {OWNER: {"id": OWNER}, STRANGER: {"id": STRANGER, "is_bot": False},
+             PEER_BOT: {"id": PEER_BOT, "is_bot": True}}
+
+    async def user(request):
+        user_id = request.match_info["user_id"]
+        user_lookups.append(user_id)
+        if user_id not in users:
+            raise web.HTTPServiceUnavailable()
+        if users[user_id] is None:
+            return web.Response(text="not JSON", content_type="application/json")
+        return web.json_response(users[user_id])
 
     async def info(request):
         hits.append(request.path)
@@ -48,6 +60,7 @@ async def mattermost(tmp_path, monkeypatch):
         return resp
 
     app = web.Application()
+    app.router.add_get("/api/v4/users/{user_id}", user)
     app.router.add_get("/api/v4/files/{fid}/info", info)
     app.router.add_get("/api/v4/files/{fid}", body)
     server = web.AppRunner(app)
@@ -70,22 +83,22 @@ async def mattermost(tmp_path, monkeypatch):
         events.append(event)
     adapter.handle_message = capture
 
-    async def dm(post_id, user_id, file_sizes, props=None):
+    async def dm(post_id, user_id, file_sizes):
         sizes.update(file_sizes)
         post = {"id": post_id, "user_id": user_id, "channel_id": "dm_chan", "message": "see attached",
-                "file_ids": list(file_sizes), "props": props or {}}
+                "file_ids": list(file_sizes)}
         await adapter._handle_ws_event({"event": "posted", "data": {
             "channel_type": "D", "sender_name": "@someone", "post": json.dumps(post)}})
         return events[-1]
 
-    yield dm, hits
+    yield dm, hits, user_lookups, users, runner._is_user_authorized, adapter.config
     await adapter._session.close()
     await server.cleanup()
 
 
 @pytest.mark.asyncio
 async def test_attachments_are_fetched_only_for_authorized_senders(mattermost):
-    dm, hits = mattermost
+    dm, hits, *_ = mattermost
 
     denied = await dm("p1", STRANGER, {"stranger_doc": 1024})
     assert hits == []
@@ -100,13 +113,80 @@ async def test_attachments_are_fetched_only_for_authorized_senders(mattermost):
 @pytest.mark.asyncio
 async def test_bot_admitted_by_allow_bots_keeps_its_attachments(mattermost, monkeypatch):
     monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
-    dm, hits = mattermost
-
-    event = await dm("p4", "peer_bot", {"bot_doc": 1024}, props={"from_bot": "true"})
+    dm, hits, user_lookups, _, authorized, _ = mattermost
+    event = await dm("p4", PEER_BOT, {"bot_doc": 1024})
 
     assert event.source.is_bot
+    assert authorized(event.source)
     assert len(event.media_urls) == 1
     assert hits
+
+    await dm("p5", STRANGER, {})
+    cached = await dm("p6", PEER_BOT, {})
+    assert cached.source.is_bot
+    assert user_lookups == [PEER_BOT, STRANGER]
+
+
+@pytest.mark.asyncio
+async def test_user_lookup_failure_uses_human_allowlist(mattermost, monkeypatch):
+    monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
+    dm, hits, user_lookups, users, authorized, _ = mattermost
+    del users[PEER_BOT]
+    unknown = await dm("p4", PEER_BOT, {"unknown_doc": 1024})
+    assert not unknown.source.is_bot
+    assert not authorized(unknown.source)
+    assert hits == []
+
+    users[PEER_BOT] = {"id": PEER_BOT, "is_bot": True}
+    recovered = await dm("p5", PEER_BOT, {})
+    assert recovered.source.is_bot
+    assert user_lookups == [PEER_BOT, PEER_BOT]
+
+    from plugins.platforms.mattermost import adapter
+    monkeypatch.setattr(adapter, "monotonic", lambda: float("inf"))
+    del users[PEER_BOT]
+    expired = await dm("p6", PEER_BOT, {})
+    assert not expired.source.is_bot
+    assert not authorized(expired.source)
+    assert user_lookups == [PEER_BOT, PEER_BOT, PEER_BOT]
+
+    users[PEER_BOT] = None
+    invalid = await dm("p7", PEER_BOT, {})
+    assert not invalid.source.is_bot
+    assert not authorized(invalid.source)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account", [{"id": STRANGER, "is_bot": False},
+                                     {"id": STRANGER, "is_bot": "true"},
+                                     {"id": PEER_BOT, "is_bot": True}])
+async def test_user_lookup_requires_matching_bot_account(mattermost, monkeypatch, account):
+    monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
+    dm, hits, _, users, authorized, _ = mattermost
+    users[STRANGER] = account
+    event = await dm("p4", STRANGER, {"doc": 1024})
+
+    assert not event.source.is_bot
+    assert not authorized(event.source)
+    assert event.media_urls == []
+    assert hits == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setting", ["env", "yaml"])
+async def test_explicit_peer_bot_keeps_its_attachments(mattermost, monkeypatch, setting):
+    monkeypatch.setenv("MATTERMOST_ALLOW_BOTS", "all")
+    dm, _, _, users, authorized, config = mattermost
+    del users[PEER_BOT]
+    if setting == "env":
+        monkeypatch.setenv("MATTERMOST_BOT_USERS", PEER_BOT)
+    else:
+        config.extra["bot_users"] = [PEER_BOT]
+
+    event = await dm("p4", PEER_BOT, {"bot_doc": 1024})
+    assert event.source.is_bot
+    assert authorized(event.source)
+    assert len(event.media_urls) == 1
 
 
 @pytest.mark.asyncio
@@ -116,7 +196,7 @@ async def test_attachment_body_is_read_under_inbound_media_cap(mattermost):
     Path(os.environ["HERMES_HOME"], "config.yaml").write_text("gateway:\n  max_inbound_media_bytes: 1048576\n")
     cap = get_inbound_media_max_bytes()
     assert cap == 1048576
-    dm, _hits = mattermost
+    dm, *_ = mattermost
 
     event = await dm("p3", OWNER, {"huge_doc": 4 * cap})
 

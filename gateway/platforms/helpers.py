@@ -262,7 +262,9 @@ def inline_document_text(caption: str, injection: Optional[str], inlined: list) 
 def skipped_attachment_notice(platform: str, label: str, size: Any, limit: int, kind: str = "") -> str:
     """The line an attachment notice gives the agent for a file the size gate skipped, so a
     "see attached" turn does not arrive with nothing attached and nothing said. Sizes keep their
-    precision at any limit (a 1 KB cap reads ``1.0 KB``, never ``0 MB``)."""
+    precision at any limit (a 1 KB cap reads ``1.0 KB``, never ``0 MB``). The label's ``@`` is
+    neutralized: it is the uploader's filename, and the notice joins text read for ``@`` references."""
+    label = label.replace("@", "_")
     detail = ", ".join(p for p in (format_bytes(size) if size else "size unknown", kind) if p)
     reason = (f"it is over the {format_bytes(limit)} attachment limit" if size
               else f"no size was reported, and files over {format_bytes(limit)} are skipped")

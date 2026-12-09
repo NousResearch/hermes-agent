@@ -10,6 +10,26 @@ class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
 
 
+def job_executes_in_gateway(job: dict) -> bool:
+    """Whether *job*'s work runs inside the gateway process via ``run_canonical_job``.
+
+    Only script-only jobs (``no_agent=True``) execute inside an external worker process; every
+    other job submits its turn back to the gateway over RPC, so a gateway restart ends the fire
+    even when the observing worker owns its own transient systemd scope.
+    """
+    return not bool(job.get("no_agent"))
+
+
+def external_worker_is_restart_safe(job: dict, dispatch_mode: str) -> bool:
+    """True only when the worker owns its own scope AND executes *job* outside the gateway."""
+    return dispatch_mode == "scoped" and not job_executes_in_gateway(job)
+
+
+def external_worker_work_label(job: dict) -> str:
+    """Log description of where an external worker's job actually executes."""
+    return "gateway (a restart ends this fire)" if job_executes_in_gateway(job) else "worker"
+
+
 def journal_path(job_id, request_id):
     from hermes_constants import get_hermes_home
     key = hashlib.sha256(json.dumps([job_id, request_id]).encode()).hexdigest()

@@ -1395,7 +1395,8 @@ def abort_turn_on_interrupt(
     abort_message: str, interrupt_text: str,
 ) -> dict[str, Any]:
     """Announce ``abort_message``, close any open tool sequence with ``interrupt_text``,
-    persist, clear the interrupt and return the ``interrupted`` result dict."""
+    persist, clear the interrupt and return the ``interrupted`` result dict (with a leftover
+    ``pending_steer`` unless the interrupt is the user's own Stop)."""
     _vlines(agent, f"⚡ {abort_message}")
     # Empty-response recovery can leave a synthetic assistant+nudge pair after an
     # already-executed tool result. Strip only that request-local scaffold before
@@ -1403,13 +1404,19 @@ def abort_turn_on_interrupt(
     agent._drop_trailing_empty_response_scaffolding(messages)
     close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
     agent._persist_session(messages, conversation_history)
-    # The turn was stopped, not rebuilt: a pending steer was aimed at this turn's next
-    # tool iteration, which will no longer happen — drop it (hard-cancel semantics).
-    agent.clear_interrupt(hard_cancel=True)
-    return {
+    result = {
         "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
         "completed": False, "interrupted": True,
     }
+    # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
+    # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
+    # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
+    # owner to withdraw. This exit never reaches the finalizer, so the hand-back happens here.
+    from agent.interrupt_control import settle_turn_end_steer
+    _leftover_steer = settle_turn_end_steer(agent)
+    if _leftover_steer:
+        result["pending_steer"] = _leftover_steer
+    return result
 
 
 def interruptible_backoff_sleep(

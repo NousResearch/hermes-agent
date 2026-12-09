@@ -23,15 +23,17 @@ const ROLE_LABEL: Partial<Record<ChatMessage['role'], string>> = {
   user: 'User'
 }
 
-/** The transcript as `Role: text` blocks, newest-first budget, oldest dropped. */
-export function sideChatTranscript(messages: readonly ChatMessage[]): string {
-  const lines: string[] = []
-  let used = 0
-  let dropped = 0
+/** One speakable line of the transcript, already filtered and trimmed. */
+interface TranscriptLine {
+  label: string
+  text: string
+}
 
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index]
+/** The messages worth quoting: visible, with a role label and non-empty text. */
+function transcriptLines(messages: readonly ChatMessage[]): TranscriptLine[] {
+  const lines: TranscriptLine[] = []
 
+  for (const message of messages) {
     if (!message || message.hidden) {
       continue
     }
@@ -44,35 +46,50 @@ export function sideChatTranscript(messages: readonly ChatMessage[]): string {
 
     const text = chatMessageText(message).trim()
 
-    if (!text) {
-      continue
-    }
-
-    const line = `${label}: ${text}`
-
-    if (lines.length > 0 && used + line.length > SIDE_CHAT_CHAR_LIMIT) {
-      dropped = index + 1
-
-      break
-    }
-
-    lines.push(line)
-    used += line.length + 1
-
-    if (lines.length >= SIDE_CHAT_MESSAGE_LIMIT) {
-      dropped = index
-
-      break
+    if (text) {
+      lines.push({ label, text })
     }
   }
 
-  if (lines.length === 0) {
+  return lines
+}
+
+/**
+ * The transcript as `Role: text` blocks, newest-first budget, oldest dropped.
+ * The newest message is always kept even when it alone exceeds the character
+ * budget: a context window that drops the thing being asked about is worse than
+ * one that is a message too long. The cut is announced with the number of
+ * messages actually left out.
+ */
+export function sideChatTranscript(messages: readonly ChatMessage[]): string {
+  const lines = transcriptLines(messages)
+  let first = lines.length
+  let used = 0
+
+  while (first > 0) {
+    const line = lines[first - 1]
+    const cost = line.label.length + line.text.length + 2
+    const kept = lines.length - first + 1
+
+    if (kept > SIDE_CHAT_MESSAGE_LIMIT || (used > 0 && used + cost > SIDE_CHAT_CHAR_LIMIT)) {
+      break
+    }
+
+    used += cost
+    first -= 1
+  }
+
+  if (first === lines.length) {
     return ''
   }
 
-  const body = lines.reverse().join('\n\n')
+  const body = lines
+    .slice(first)
+    .map(line => `${line.label}: ${line.text}`)
+    .join('\n\n')
+  const omitted = first
 
-  return dropped > 0 ? `(${dropped} earlier message${dropped === 1 ? '' : 's'} omitted)\n\n${body}` : body
+  return omitted > 0 ? `(${omitted} earlier message${omitted === 1 ? '' : 's'} omitted)\n\n${body}` : body
 }
 
 /**

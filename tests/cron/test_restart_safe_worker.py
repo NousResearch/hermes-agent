@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import signal
 import subprocess
@@ -1369,3 +1370,53 @@ def test_restart_wait_counts_exclude_only_scoped_workers(tmp_path, monkeypatch):
     keys = {scheduler._inflight_key(job_id) for job_id in jobs}
     assert not keys & scheduler._scope_isolated_job_ids
     assert not keys & set(scheduler._running_worker_pids)
+
+
+@pytest.mark.parametrize(
+    ("job", "dispatch_mode", "expect_restart_safe", "expect_work_log"),
+    [
+        ({"id": "job-agent", "execution_id": "exec-1", "prompt": "check"}, "scoped", False, "work=gateway"),
+        ({"id": "job-script", "execution_id": "exec-1", "script": "s.sh", "no_agent": True}, "scoped", True, "work=worker"),
+        ({"id": "job-script-deg", "execution_id": "exec-1", "script": "s.sh", "no_agent": True}, "degraded", False, "work=worker"),
+    ],
+)
+def test_launch_external_worker_restart_safety_depends_on_where_work_runs(
+    tmp_path, monkeypatch, caplog, job, dispatch_mode, expect_restart_safe, expect_work_log
+):
+    """Regression for #166197: only a scoped no_agent worker executes outside the gateway."""
+    from cron import scheduler
+    from gateway.systemd_scope import GatewayChildDispatch
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr("cron.jobs.load_jobs", list)
+    monkeypatch.setattr(
+        "gateway.systemd_scope.restart_safe_gateway_child_argv",
+        lambda command, **_: GatewayChildDispatch(dispatch_mode, command),
+    )
+    _stub_external_worker_launch(scheduler, monkeypatch)
+    observed = {}
+
+    def capture_mid_run(_process, **_kw):
+        observed["counts"] = scheduler.get_restart_wait_cron_counts()
+        observed["details"] = scheduler.get_running_job_details()
+        observed["marked"] = scheduler.mark_running_jobs_interrupted("shutdown")
+        return True
+
+    monkeypatch.setattr(scheduler, "_wait_for_external_cron_worker_body", capture_mid_run)
+    assert scheduler.try_register_running_job(job["id"])
+    try:
+        with caplog.at_level(logging.INFO, logger="cron.scheduler"):
+            assert scheduler._launch_external_cron_worker(job) is True
+    finally:
+        scheduler.release_running_job(job["id"])
+        scheduler._interrupted_job_ids.discard(scheduler._inflight_key(job["id"]))
+
+    assert observed["counts"] == {
+        "awaitable": 0 if expect_restart_safe else 1,
+        "wedged": 0,
+        "restart_safe": 1 if expect_restart_safe else 0,
+    }
+    assert observed["details"][0]["restart_safe"] is expect_restart_safe
+    assert observed["details"][0]["worker_pid"] == 4321
+    assert observed["marked"] == ([] if expect_restart_safe else [job["id"]])
+    assert expect_work_log in caplog.text

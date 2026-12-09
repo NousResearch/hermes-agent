@@ -617,10 +617,11 @@ _cache_expiry_lock = threading.Lock()
 _CACHE_EXPIRY_CONCURRENCY = 3
 _cache_expiry_queue: queue.SimpleQueue = queue.SimpleQueue()
 _cache_expiry_workers: list[threading.Thread] = []
+# Sids whose cache edge is reserved: a claim in progress (ticker or reaper) or its queued/running job.
 _cache_expiry_in_flight: set[str] = set()
-# Reaper closes waiting behind a ticker job already queued for that sid: run once it finishes, so the
-# close never lands first (the job would see ``_closing`` and drop its compaction or offload).
-_cache_expiry_after: dict[str, list[Callable[[], None]]] = {}
+# Reaper closes waiting behind such a reservation: run when it is released, so the close never lands
+# first (a job would see ``_closing`` and drop its compaction or offload); see ``_release_cache_edge``.
+_cache_expiry_after: dict[str, list[Callable[[bool], None]]] = {}
 # Sessions a reaper is releasing behind their release-time compaction: the session cap counts them as gone.
 _cache_expiry_releasing: set[str] = set()
 
@@ -638,35 +639,82 @@ def _cache_expiry_worker() -> None:
 def _cache_expiry_submit(job: Callable[..., Any], *args: Any) -> concurrent.futures.Future:
     """Queue *job* for the cache-edge workers, under the caller's contextvars (profile scope). At most
     ``_CACHE_EXPIRY_CONCURRENCY`` daemon workers exist: a burst of due chats waits in the queue, not on
-    a thread each, and a summary still running never holds the process open at exit."""
+    a thread each, and a summary still running never holds the process open at exit. Workers start
+    before *job* is queued, and one that cannot start takes no pool slot; with no worker alive this
+    raises and *job* is not queued, so a raise means *job* never runs."""
     from agent.memory_provider import ctx_bound, spawn_context_thread
-    future: concurrent.futures.Future = concurrent.futures.Future()
-    _cache_expiry_queue.put((future, ctx_bound(job), args))
     with _cache_expiry_lock:
         while len(_cache_expiry_workers) < _CACHE_EXPIRY_CONCURRENCY:
             worker = spawn_context_thread(_cache_expiry_worker, name=f"cache-expiry-{len(_cache_expiry_workers)}")
+            try:
+                worker.start()
+            except Exception:
+                if _cache_expiry_workers:  # a live worker runs the job
+                    break
+                raise
             _cache_expiry_workers.append(worker)
-            worker.start()
+    future: concurrent.futures.Future = concurrent.futures.Future()
+    _cache_expiry_queue.put((future, ctx_bound(job), args))
     return future
+
+
+def _reserve_cache_edge(sid: str) -> bool:
+    """Own *sid*'s cache edge before the ticker claims it: True when nothing else holds it. A reaper
+    arriving meanwhile waits behind the reservation (``_compact_then_close``) instead of closing the
+    session between the claim and the job; a tick arriving while a reaper holds it skips the sid."""
+    with _cache_expiry_lock:
+        if sid in _cache_expiry_in_flight:
+            return False
+        _cache_expiry_in_flight.add(sid)
+        return True
+
+
+def _release_cache_edge(sid: str, *, reclaim: bool) -> None:
+    """Drop a reservation and run the closes that waited behind it. ``reclaim``: the ticker's claim
+    answered nothing or failed (or its job was never queued), so each waiting reaper makes its own
+    release-time claim; otherwise a job ran, or a reaper's own release-time claim was made, and they
+    just close."""
+    with _cache_expiry_lock:
+        _cache_expiry_in_flight.discard(sid)
+        waiting = _cache_expiry_after.pop(sid, [])
+    for then in waiting:
+        then(reclaim)
+
+
+def _claim_reserved_edge(sid: str, session: dict, warmer: Any, *, releasing: bool) -> str | None:
+    """Claim the edge reserved for *sid*: the action, or None. On None (the claim answered nothing or
+    failed, logged) the reservation is dropped: a ticker's claim hands the edge to the reapers waiting
+    behind it, a reaper's own claim is the release-time claim, so they just close."""
+    action = None
+    try:
+        with _session_profile_runtime_scope(session):
+            action = warmer.claim_edge(releasing=releasing)
+    except Exception:  # one session's claim must not strand an edge or abort the sweep
+        logger.debug(  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            "cache-edge claim failed sid=%s", sid, exc_info=True)
+    finally:
+        if not action:
+            _release_cache_edge(sid, reclaim=not releasing)
+    return action or None
 
 
 def _cache_expiry_candidates() -> list[tuple[str, dict, str]]:
     """Due sessions as ``(sid, session, action)``: the claim (``PromptCacheWarmer.claim_edge``) latched
-    each one's stretch and says whether it is compacted or offloaded."""
+    each one's stretch and says whether it is compacted or offloaded. Each returned sid stays reserved
+    (in flight) for its job; a sid whose claim answers nothing or fails is released at once."""
     with _sessions_lock:
         live = list(_sessions.items())
-    with _cache_expiry_lock:
-        busy = set(_cache_expiry_in_flight)
     picked = []
     for sid, session in live:
         agent = session.get("agent")
         warmer = getattr(agent, "_prompt_cache_warmer", None)
-        if warmer is None or sid in busy or session.get("running") or session.get("_closing"):
+        if warmer is None or session.get("running") or session.get("_closing"):
             continue
         if _session_uses_compute_host(session):
             continue  # the compute host owns that transcript; it is not compacted from here
-        with _session_profile_runtime_scope(session):
-            action = warmer.claim_edge()
+        if not _reserve_cache_edge(sid):
+            continue  # a job or a reaper's release already owns this edge
+        action = _claim_reserved_edge(sid, session, warmer, releasing=False)
         if action:
             picked.append((sid, session, action))
     return picked
@@ -729,21 +777,20 @@ def _cache_expiry_job(sid: str, session: dict, action: str = "compact") -> None:
     except Exception:
         logger.warning("cache-expiry compaction failed sid=%s", sid, exc_info=True)
     finally:
-        with _cache_expiry_lock:
-            _cache_expiry_in_flight.discard(sid)
-            waiting = _cache_expiry_after.pop(sid, [])
-        for then in waiting:
-            then()
+        _release_cache_edge(sid, reclaim=False)
 
 
 def _cache_expiry_tick() -> list[concurrent.futures.Future]:
     """Queue one job per due session on the bounded pool (contextvars carried, so the profile scope
     survives the hop); a sid already in flight is never claimed again. Returns the queued futures."""
-    futures = []
-    for sid, session, action in _cache_expiry_candidates():
-        with _cache_expiry_lock:
-            _cache_expiry_in_flight.add(sid)
-        futures.append(_cache_expiry_submit(_cache_expiry_job, sid, session, action))
+    picked, futures = _cache_expiry_candidates(), []
+    for at, (sid, session, action) in enumerate(picked):
+        try:
+            futures.append(_cache_expiry_submit(_cache_expiry_job, sid, session, action))
+        except BaseException:  # no job will release the edges still reserved: release them here
+            for unqueued, _session, _action in picked[at:]:
+                _release_cache_edge(unqueued, reclaim=True)
+            raise
     return futures
 
 
@@ -753,13 +800,24 @@ def _pending_release_closes() -> int:
         return len(_cache_expiry_releasing)
 
 
+def _settle_from(target: concurrent.futures.Future, source: concurrent.futures.Future) -> None:
+    exc = source.exception()
+    if exc is not None:
+        target.set_exception(exc)
+    else:
+        target.set_result(source.result())
+
+
 def _compact_then_close(sid: str, session: dict, *, end_reason: str, still_due=None):
     """A reaper's release: when the cache edge is due at release (``claim_edge(releasing=True)`` ends the
     budget now, so nothing is warmed after it), compact or offload on the bounded pool first and close
     afterwards if the session is still reapable then and ``still_due()`` (the session cap: other closes
     may have brought it under) still holds. Returns that job's future, or None when the caller closes
-    the session now as before. A ticker job already queued for *sid* is waited for, never pre-empted:
-    closing first would make it see ``_closing`` and drop the compaction or offload it claimed."""
+    the session now as before. A reservation already held for *sid* (a claim in progress or a queued
+    job) is waited for, never pre-empted: closing first would make the job see ``_closing`` and drop the
+    compaction or offload it claimed. When the ticker's claim it waited for answers nothing or fails,
+    this release makes its own release-time claim then; a release-time claim that fails, or a job that
+    cannot be queued, is logged and the session is closed as without one."""
     warmer = getattr(session.get("agent"), "_prompt_cache_warmer", None)
     if warmer is None or _session_uses_compute_host(session):
         return None
@@ -775,15 +833,22 @@ def _compact_then_close(sid: str, session: dict, *, end_reason: str, still_due=N
                 _cache_expiry_releasing.discard(sid)
 
     with _cache_expiry_lock:
-        if sid in _cache_expiry_releasing:  # a close already waits behind this sid's job
+        if sid in _cache_expiry_releasing:  # a close already waits behind this sid's reservation
             done: concurrent.futures.Future = concurrent.futures.Future()
             done.set_result(None)
             return done
-        if sid in _cache_expiry_in_flight:  # the ticker's job is queued or running: close after it
+        if sid in _cache_expiry_in_flight:  # reserved (a claim in progress or a job): close after it
             closed: concurrent.futures.Future = concurrent.futures.Future()
 
-            def _after_queued() -> None:
+            def _after_queued(reclaim: bool) -> None:
                 try:
+                    if reclaim:  # the ticker's claim answered nothing or failed, or its job never queued: claim now
+                        with _cache_expiry_lock:
+                            _cache_expiry_releasing.discard(sid)
+                        job = _compact_then_close(sid, session, end_reason=end_reason, still_due=still_due)
+                        if job is not None:
+                            job.add_done_callback(lambda done: _settle_from(closed, done))
+                            return
                     closed.set_result(_close())
                 except BaseException as exc:  # health: allow BLE001 -- handed to the future's owner
                     closed.set_exception(exc)
@@ -791,12 +856,11 @@ def _compact_then_close(sid: str, session: dict, *, end_reason: str, still_due=N
             _cache_expiry_releasing.add(sid)
             _cache_expiry_after.setdefault(sid, []).append(_after_queued)
             return closed
-    with _session_profile_runtime_scope(session):
-        action = warmer.claim_edge(releasing=True)
+        _cache_expiry_in_flight.add(sid)  # reserve inline: same lock hold as the checks above
+    action = _claim_reserved_edge(sid, session, warmer, releasing=True)
     if action is None:
         return None
     with _cache_expiry_lock:
-        _cache_expiry_in_flight.add(sid)
         _cache_expiry_releasing.add(sid)
 
     def _job() -> None:
@@ -805,7 +869,17 @@ def _compact_then_close(sid: str, session: dict, *, end_reason: str, still_due=N
         finally:
             _close()
 
-    return _cache_expiry_submit(_job)
+    try:
+        return _cache_expiry_submit(_job)
+    except BaseException as exc:  # the job never runs: undo both marks and close as without a claim
+        with _cache_expiry_lock:
+            _cache_expiry_releasing.discard(sid)
+        _release_cache_edge(sid, reclaim=False)
+        if not isinstance(exc, Exception):
+            raise
+        logger.debug(  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
+            "release-time cache-edge job could not be queued sid=%s", sid, exc_info=True)
+        return None
 
 
 def _start_cache_expiry_compactor() -> None:

@@ -336,4 +336,63 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     $activeGatewayProfile.set('default')
     expect($backendCustomCSS.get().mono).toBe('.default-mono {}')
   })
+
+  it('treats a profile a reconnect leaves out as a live switch to the stock skin', () => {
+    const ready = (profileSkins: Record<string, unknown>, launchSkin: Record<string, unknown> = { name: 'default' }) =>
+      skinEventCtx(
+        'gateway.ready',
+        { skin: launchSkin, skin_profile: 'default', profile_skins: profileSkins },
+        { eventProfile: 'hermes-contributor' }
+      )
+
+    const stockCSS = { name: 'default', profile: 'hermes-contributor', customCSS: '.work-stock {}' }
+    const launchStockCSS = { name: 'default', customCSS: '.launch-stock {}' }
+
+    // On screen: the stylesheet of its old `default` skin goes, and so does its fallback. Its mono
+    // overlay stays for a saved mono pick, as it does after a live switch to stock.
+    handleLifecycleEvent(skinEventCtx('skin.changed', stockCSS, { eventProfile: 'hermes-contributor' }))
+    handleLifecycleEvent(
+      ready({ 'hermes-contributor': { name: 'mono', profile: 'hermes-contributor', customCSS: '.work-mono {}' } })
+    )
+    expect($backendCustomCSS.get().nous).toBe('.work-stock {}')
+    $pendingSkinApply.set(null)
+
+    handleLifecycleEvent(ready({}))
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+    expect($backendProfileSkins.get()['hermes-contributor']).toBeUndefined()
+    expect($backendCustomCSS.get().mono).toBe('.work-mono {}')
+
+    // In the background: the profile on screen keeps its own `default` stylesheet, and switching back
+    // never brings the left-out profile's old one back.
+    handleLifecycleEvent(ready({ 'hermes-contributor': stockCSS }))
+    $activeGatewayProfile.set('default')
+    handleLifecycleEvent(ready({}, launchStockCSS))
+    expect($backendCustomCSS.get().nous).toBe('.launch-stock {}')
+    $activeGatewayProfile.set('hermes-contributor')
+    expect($backendCustomCSS.get().nous).toBeUndefined()
+
+    // The backend never left `default`: a later CSS edit there repaints the stylesheet without an
+    // activation over a saved pick, while a switch back to mono repaints.
+    handleLifecycleEvent(skinEventCtx('skin.changed', stockCSS, { eventProfile: 'hermes-contributor' }))
+    $pendingSkinApply.set(null)
+    handleLifecycleEvent(ready({}))
+    handleLifecycleEvent(
+      skinEventCtx(
+        'skin.changed',
+        { ...stockCSS, customCSS: '.work-stock-v2 {}' },
+        { eventProfile: 'hermes-contributor' }
+      )
+    )
+    expect($backendCustomCSS.get().nous).toBe('.work-stock-v2 {}')
+    expect($pendingSkinApply.get()).toBeNull()
+
+    handleLifecycleEvent(
+      skinEventCtx(
+        'skin.changed',
+        { name: 'mono', profile: 'hermes-contributor' },
+        { eventProfile: 'hermes-contributor' }
+      )
+    )
+    expect($pendingSkinApply.get()).toBe('mono')
+  })
 })

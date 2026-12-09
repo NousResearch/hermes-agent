@@ -150,21 +150,19 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
   }
 }
 
-/** Forget the backend skin of every profile outside *reported*: a host-scoped `gateway.ready`
- *  lists each served profile that is off the stock skin, so the rest went back to it. Their apply
- *  baselines go too, so switching back to the skin they had repaints. */
+/** A host-scoped `gateway.ready` lists every served profile that is off the stock skin, so each
+ *  profile it leaves out reports the stock skin, exactly as a live switch to it would: its fallback
+ *  goes, the stylesheet on its `default` skin goes, its other remembered skins stay (they are skin
+ *  files it can switch back to), and a named-skin apply baseline turns into a stock one, so
+ *  switching back repaints while a later `default` report keeps its own baseline. */
 export function retainBackendProfileSkins(reported: ReadonlySet<string>): void {
-  const current = Object.entries($backendProfileSkins.get())
-  const kept = current.filter(([profile]) => reported.has(profile))
+  const active = normalizeProfileKey($activeGatewayProfile.get())
+  const known = new Set([...Object.keys($backendProfileSkins.get()), ...skinsByProfile.keys()])
 
-  if (kept.length !== current.length) {
-    for (const [profile] of current) {
-      if (!reported.has(profile)) {
-        lastSyncedByProfile.delete(profile)
-      }
+  for (const profile of known) {
+    if (!reported.has(profile)) {
+      ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active })
     }
-
-    $backendProfileSkins.set(Object.fromEntries(kept))
   }
 }
 

@@ -15,8 +15,7 @@ import {
   userDeviceAgentKey,
   type UserDeviceMode,
   type UserDeviceState,
-  withAgentUserDeviceMode,
-  withoutUserDeviceMachine
+  withAgentUserDeviceMode
 } from '../../../shared/src/user-device'
 import { onConnectionEvicted } from '../connection-caches'
 import { applyWindowsMsysBashEnvDefaults } from '../windows-msys-bash-env'
@@ -187,20 +186,14 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
   // A connection removed or pointed at another machine (`evictConnectionCaches`): its agents' settings and
   // grants were for the machine it named.
   const stopForgetting = onConnectionEvicted(connectionId => {
-    const before = authority.agents
-    const agents = withoutUserDeviceMachine(before, connectionId)
-    const gone = Object.keys(before).filter(key => !(key in agents))
-    const unknown = userDeviceAgentKey({ connectionId, profile: null })
-
-    if (!gone.length) {
-      authority.replaceAgents(before, [unknown])
-
-      return
-    }
-
+    const saved = Object.keys(authority.agents).length
     // Revoked here first: the connection is already gone, so a failed save must not keep its grants or stop
     // the caller's own cleanup. Unsaved, the next launch still lists them, for an id nothing names.
-    authority.replaceAgents(agents, [...gone, unknown])
+    const agents = authority.forgetMachine(connectionId)
+
+    if (Object.keys(agents).length === saved) {
+      return
+    }
 
     try {
       save(agents, () => {})

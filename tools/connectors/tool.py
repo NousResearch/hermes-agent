@@ -159,8 +159,9 @@ def manage_connections(
 MANAGE_CONNECTIONS_SCHEMA: dict[str, Any] = {
     "name": "manage_connections",
     "description": (
-        "Connect hosted app accounts (Nous Portal) and install or manage plain MCP servers (every install). "
-        "Action 'status' inspects hosted connectors and/or plain MCP servers (cached; supports kind/state/query). "
+        "Connect hosted app accounts and install or manage plain MCP servers. "
+        "Action 'status' inspects hosted connectors (Nous Portal) and plain MCP servers (every install; cached; "
+        "supports kind/state/query). "
         "Hosted actions: display, connect, reconnect, rename (disconnecting is portal/desktop-only). "
         "Plain MCP actions (require mcp:true): install (add/update HTTP/OAuth or stdio server; pass url or "
         "command/args/cwd/headers/env/env_keys/auth; list secrets in env_keys and reference ${VAR} — never raw "

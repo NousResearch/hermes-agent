@@ -193,6 +193,18 @@ def test_an_auto_row_goes_once_its_machine_leaves_the_listing(gateway, portal):
     assert registry["primary"] == "local" and not registry.get("disconnectedCloudMachines")
 
 
+def test_incomplete_listing_keeps_saved_machine(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    server.listings[INSTALL] = (200, {"org": TEAM_A})
+    _refresh(http)
+    assert {r["cloudMachineId"] for r in _rows(home).values()} == {"m1"}
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": []})
+    _refresh(http)
+    assert not _rows(home)
+
+
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [

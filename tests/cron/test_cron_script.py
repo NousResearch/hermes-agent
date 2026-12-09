@@ -481,7 +481,7 @@ class TestBuildJobPromptWithScript:
         with caplog.at_level(logging.WARNING, logger="cron.scheduler"):
             prompt = _build_job_prompt({"id": "ab12cd34", "prompt": "Report status.", "script": "crash.py"})
         assert "## Script Error" in prompt and "Script exited with code 1" in prompt, prompt
-        assert "secret-token" not in prompt and "`hermes logs`" in prompt, prompt
+        assert "secret-token" not in prompt and "`hermes logs errors`" in prompt, prompt
         # The captured output reached the log; assert a plain marker, not the credential, which
         # a future redaction rule may mask there too.
         assert "Command ['curl'" in caplog.text and "Command ['curl'" not in prompt

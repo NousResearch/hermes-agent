@@ -21,9 +21,16 @@ Spawn a subagent with an isolated context + terminal session.
 - **Nesting:** decided from depth, not per call: a child may delegate
   while depth stays below `delegation.max_spawn_depth` (default 1 =
   flat) and `delegation.orchestrator_enabled` is on.
-- **Not durable.** A backgrounded child is still process-local — if the
-  parent process exits, the child is lost. For work that must outlive
-  the process, use `cronjob`;
+- **Resumable, not durable.** A backgrounded child still runs inside the
+  owning process and stops when it exits. A gateway shutdown marks running
+  children resumable (kept for `delegation.resumable_ttl_hours`, default
+  48, at most `delegation.max_resumable`, default 32), and on the next
+  start abandoned multi-child units are recovered with the results their
+  children had already recorded; other abandoned records are classed as
+  outcome unknown. Continue a stopped or finished child with
+  `delegate_task(action='continue', subagent_id=...)`;
+  `delegation.auto_resume` (default off) resumes them without asking.
+  For scheduled or unattended recurring work, use `cronjob`;
   `terminal(background=True, persist_on_release=True)` survives the
   session ending, not a gateway or host shutdown.
 
@@ -53,8 +60,11 @@ User docs: https://hermesagent.com/docs/user-guide/features/cron
 ### Curator (skill lifecycle)
 
 Background maintenance for agent-created skills. Tracks usage, marks
-idle skills stale, archives stale ones, keeps a pre-run tar.gz backup
-so nothing is lost.
+idle skills stale, and archives stale ones by moving them into
+`.archive/`, which is also their undo. A pre-run tar.gz snapshot is taken
+only before an aux-model consolidation pass (`curator.consolidate: true`
+or `hermes curator run --consolidate`); the default prune-only pass takes
+none.
 
 - **CLI:** `hermes curator <verb>` — `status`, `usage`, `run`, `pause`,
   `resume`, `pin`, `unpin`, `archive`, `restore`, `list-archived`, `prune`,

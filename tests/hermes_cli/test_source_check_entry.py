@@ -1,8 +1,10 @@
-"""The standalone update-check entry runs the process bootstrap before it starts any program.
+"""The standalone update-check entry keeps bare ``git`` off the current folder on Windows.
 
 Desktop runs ``hermes_cli/source_check.py`` by path when an install has no launcher, and the module
 also runs as ``python -m``. Neither route goes through an entry point that imports
-``hermes_bootstrap``, which sets the Windows switch that keeps bare ``git`` off the current folder.
+``hermes_bootstrap``, which sets the Windows switch (``NoDefaultCurrentDirectoryInExePath``) that
+keeps bare ``git`` off the current folder. The check is passive, so it sets just that switch rather
+than running the bootstrap's launch work (update recovery, dependency activation, relaunch).
 """
 
 import os
@@ -13,17 +15,25 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+_SWITCH = "NoDefaultCurrentDirectoryInExePath"
 
-# Record whether the bootstrap ran when the first program is requested; launch nothing.
+# Record the process state at the first git request; launch nothing. ``os_family`` is the
+# hermes_platform seam the entry reads to decide it runs on Windows.
 _DRIVER = """
-import runpy, subprocess, sys
+import os, runpy, subprocess, sys
+from hermes_platform.host import facts
+facts.os_family = lambda: {family!r}
 class Stop(BaseException):
     pass
+real_popen = subprocess.Popen
 def record(argv, *args, **kwargs):
-    print("first-spawn bootstrapped=%s" % ("hermes_bootstrap" in sys.modules), file=sys.__stdout__, flush=True)
+    if os.path.basename(str(argv[0])) not in ("git", "git.exe"):
+        return real_popen(argv, *args, **kwargs)
+    print("git-request switch=%s bootstrap=%s" % ({switch!r} in os.environ, "hermes_bootstrap" in sys.modules),
+          file=sys.__stdout__, flush=True)
     raise Stop
 subprocess.Popen = record
-sys.argv = ["source_check", "--install-root", sys.argv[2], "--home", sys.argv[3], "--git", ""]
+sys.argv = ["source_check", "--install-root", sys.argv[2], "--home", sys.argv[3], "--git", "git"]
 try:
     if {style!r} == "by-path":
         runpy.run_path("hermes_cli/source_check.py")["main"]()
@@ -34,10 +44,24 @@ except Stop:
 """
 
 
-@pytest.mark.parametrize("style", ["by-path", "module"])
-def test_entry_bootstraps_before_its_first_program(style, tmp_path):
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+def _git_request(style: str, family: str, tmp_path: Path) -> str:
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", _SWITCH)}
     result = subprocess.run(
-        [sys.executable, "-c", _DRIVER.format(style=style), "-", str(ROOT), str(tmp_path / "home")],
+        [sys.executable, "-c", _DRIVER.format(style=style, family=family, switch=_SWITCH), "-",
+         str(ROOT), str(tmp_path / "home")],
         cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False)
-    assert "first-spawn bootstrapped=True" in result.stdout, result.stdout + result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.startswith("git-request ")]
+    assert lines, result.stdout + result.stderr
+    return lines[0]
+
+
+@pytest.mark.parametrize("style", ["by-path", "module"])
+def test_windows_git_request_runs_with_the_cwd_lookup_switch(style, tmp_path):
+    expected = "git-request switch=True bootstrap=False"
+    assert _git_request(style, "win32", tmp_path) == expected
+
+
+@pytest.mark.parametrize("style", ["by-path", "module"])
+def test_other_hosts_leave_the_environment_alone(style, tmp_path):
+    expected = "git-request switch=False bootstrap=False"
+    assert _git_request(style, "linux", tmp_path) == expected

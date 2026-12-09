@@ -223,6 +223,25 @@
   --portal-sidebar-chat-row: 2rem;
 }
 
+/* Sidebar style (store/portal-sidebar-style.ts; cards is the default above). Slim: one 36px line per
+   agent card (a 24px tile, 6px over and under) under a 32px machine header. Rows: 28px cards (a 20px
+   tile, 4px over and under) under a 28px header, and 32px chat rows. Both lay the card's name and its
+   bare chat count on that one line (portal-sidebar.css). */
+:root[data-shell='portal'][data-portal-sidebar='slim'] {
+  --portal-sidebar-machine-head: 2rem;
+  --portal-sidebar-agent-pad-block: 0.375rem;
+  --portal-sidebar-agent-avatar: 1.5rem;
+  --portal-sidebar-agent-gap: 0.625rem;
+}
+
+:root[data-shell='portal'][data-portal-sidebar='rows'] {
+  --portal-sidebar-machine-head: 1.75rem;
+  --portal-sidebar-agent-pad-block: 0.25rem;
+  --portal-sidebar-agent-avatar: 1.25rem;
+  --portal-sidebar-agent-gap: 0.5rem;
+  --portal-sidebar-chat-row: 2rem;
+}
+
 :root[data-shell='portal']:not(.dark) {
   --portal-sidebar-agent-fill: color-mix(
     in srgb,

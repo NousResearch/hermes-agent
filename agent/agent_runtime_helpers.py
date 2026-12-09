@@ -1559,15 +1559,15 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         keepalive_http = agent._build_keepalive_http_client(client_kwargs.get("base_url", ""), verify=httpx_verify)
         if keepalive_http is not None:
             client_kwargs["http_client"] = keepalive_http
-    # Retries belong to the outer conversation loop (honors Retry-After); SDK retries would
-    # double-retry inside it. auxiliary_client keeps SDK retries as it isn't wrapped.
-    # Delegate all rate-limit / 5xx retry to hermes's outer conversation loop, which honors Retry-After and
-    # applies adaptive/jittered backoff. The OpenAI SDK default (max_retries=2) uses its own 1-2s backoff
-    # that ignores Retry-After and double-retries inside our loop — the same deadlock the Anthropic clients
-    # hit (#26293). This is the single chokepoint every primary OpenAI/aggregator client passes through
-    # (init, switch_model, recovery, restore, request-scoped); auxiliary_client builds its own clients and
-    # keeps SDK retries because it is NOT wrapped by the conversation loop.
+    # Retries belong to the outer conversation loop (honors Retry-After, adaptive backoff); the
+    # OpenAI SDK default (max_retries=2, 1-2s backoff, ignores Retry-After) double-retries inside
+    # it — the same deadlock the Anthropic clients hit (#26293). Auxiliary_client is NOT wrapped
+    # by the conversation loop, so it keeps SDK retries; explicit callers can still override.
     client_kwargs.setdefault("max_retries", 0)
+    # Managed llama.cpp runtime: its pinned router build rejects the SDK's Bearer auth header (#161684) — send raw.
+    from hermes_cli.local_runtime.auth import install_supervised_runtime_auth
+
+    install_supervised_runtime_auth(client_kwargs)
     _ensure_route_client_headers(client_kwargs, str(getattr(agent, "provider", "") or ""))
     # All primary construction and recovery paths must identify Hermes to the official Codex
     # endpoint, including snapshots with custom header overrides.

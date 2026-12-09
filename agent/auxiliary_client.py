@@ -201,15 +201,15 @@ def _create_openai_client(*, api_key: str, base_url: str, **kwargs: Any) -> Any:
         return _AuxProbeClientStub(api_key=api_key, base_url=base_url)
     kwargs = {**_openai_http_client_kwargs(base_url), **kwargs}
     _apply_required_codex_headers(kwargs, access_token=api_key, base_url=base_url)
-    # Hermes owns aux retry/fallback policy; the SDK default (max_retries=2) would triple
-    # wall time on a hung endpoint before Hermes sees one failure.
     # Hermes owns auxiliary retry + provider/model fallback policy (the same-provider transient retry in
-    # call_llm plus the except-chain fallback). The OpenAI SDK's own default (max_retries=2 → up to 3
-    # attempts) silently multiplies the effective wall time of every aux call by 3× on a slow/hung endpoint,
-    # so a 120s timeout can stall ~360s before Hermes sees a single failure (issue #54465). Disable
-    # SDK-internal retries by default and let Hermes control the budget; explicit callers can still override
-    # via kwargs.
+    # call_llm plus the except-chain fallback): the OpenAI SDK default (max_retries=2 → up to 3 attempts,
+    # 1-2s backoff) triples the effective wall time of every aux call on a slow/hung endpoint — a 120s
+    # timeout stalls ~360s before Hermes sees one failure (#54465). Disable it; callers can still override.
     kwargs.setdefault("max_retries", 0)
+    # Same auth contract as the primary clients: the supervised runtime's pinned router build
+    # rejects the SDK's "Bearer <key>" whole-header comparison — send the raw key (#161684).
+    from hermes_cli.local_runtime.auth import install_supervised_runtime_auth
+    install_supervised_runtime_auth(kwargs, api_key=api_key, base_url=base_url)
     return OpenAI(api_key=api_key, base_url=base_url, **kwargs)
 
 

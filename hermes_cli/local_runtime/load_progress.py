@@ -15,6 +15,8 @@ import threading
 import time
 import urllib.request
 
+from hermes_cli.local_runtime.auth import managed_auth_headers
+
 logger = logging.getLogger(__name__)
 
 _TEXT_STAGE_SHARE = 0.85     # composite range share for the text model
@@ -87,7 +89,7 @@ def _watch() -> None:
         base, key = endpoint
         try:
             req = urllib.request.Request(f"{base}/models/sse", headers={
-                "Authorization": f"Bearer {key}", "Accept": "text/event-stream"})
+                **managed_auth_headers(key), "Accept": "text/event-stream"})
             with urllib.request.urlopen(req, timeout=60) as r:
                 buf = b""
                 while True:

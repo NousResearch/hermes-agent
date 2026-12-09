@@ -61,7 +61,7 @@
    screen needs the ordinary bottom dock so the composer never floats on top of it. */
 @container chat-stage (min-height: 34rem) {
   :root[data-shell='portal']
-    [data-chat-landing='true']:not(:has([data-chat-empty-host]:not(:empty)))
+    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
     top: calc(50% - 0.9375rem);
     bottom: auto;
@@ -70,7 +70,7 @@
   }
 
   :root[data-shell='portal']
-    [data-chat-landing='true']:not(:has([data-chat-empty-host]:not(:empty)))
+    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
     content: none;
   }

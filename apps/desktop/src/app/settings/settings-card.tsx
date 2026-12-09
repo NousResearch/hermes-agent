@@ -27,7 +27,7 @@ export function SettingsOverview({ children, className }: SettingsOverviewProps)
 }
 
 interface SettingsGroupProps {
-  children: ReactNode
+  children?: ReactNode
   /** Omitted, the header still renders for a `description`/`action` on a page whose own H1 names it. */
   title?: ReactNode
   /** One line under the heading (895:17703 "Messages sent here reach this agent."). */
@@ -50,15 +50,24 @@ export function SettingsGroup({ action, children, description, id, meta, title }
   // A page whose route frame already names the section (a Settings sub-page's H1) still needs the
   // description and its action on a header row; render that row on the same shared classes.
   if (title === undefined) {
+    const hasHead = Boolean(description || meta !== undefined || action)
+
     return (
       <section className="global-settings-section" data-slot="portal-section" id={id}>
-        <div className="flex flex-wrap items-center justify-between gap-3" data-slot="portal-section-head">
-          {description && <p className="portal-section-description min-w-0 flex-1">{description}</p>}
-          <div className="portal-section-trailing shrink-0">
-            {meta !== undefined && <span className="portal-section-meta">{meta}</span>}
-            {action}
+        {hasHead && (
+          <div
+            className="global-settings-section-head-headless flex flex-wrap items-center justify-between gap-3"
+            data-slot="portal-section-head"
+          >
+            {description && <p className="portal-section-description min-w-0">{description}</p>}
+            {(meta !== undefined || action) && (
+              <div className="portal-section-trailing shrink-0">
+                {meta !== undefined && <span className="portal-section-meta">{meta}</span>}
+                {action}
+              </div>
+            )}
           </div>
-        </div>
+        )}
         {children}
       </section>
     )

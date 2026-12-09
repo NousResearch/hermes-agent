@@ -201,8 +201,9 @@ interface ModeOptionProps {
 /** The picker row's skin: Portal's flush card row (its card draws the hairline), or classic's box. */
 function modeOptionClass(portal: boolean, selected: boolean, blocked: boolean, available: boolean): string {
   if (portal) {
-    return 'portal-row-bleed-hover transition-colors'
+    return cn(!selected && available && 'portal-row-bleed-hover', 'transition-colors')
   }
+
   return cn(
     'rounded-lg border transition-colors hover:transition-none',
     selected

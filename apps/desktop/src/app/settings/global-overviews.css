@@ -509,11 +509,21 @@
    grew too (they are tuned for the full-width bar), which pushed the value into a middle column;
    here only the label grows, so the value lands flush against the trailing action. The popover's
    12px inset is dropped so the rows sit on the card's own text edge. */
-.system-status-rows [data-slot='portal-system-status'] {
+:root[data-shell='portal'] .global-settings-section-head-headless > .portal-section-description {
+  flex: 1 1 0%;
+}
+
+:root[data-shell='portal']
+  .global-settings-overview
+  > .global-settings-section:has(> [data-slot='portal-section-head']:only-child) {
+  margin-bottom: calc(0.75rem - var(--settings-section-gap));
+}
+
+:root[data-shell='portal'] .system-status-rows [data-slot='portal-system-status'] {
   padding-inline: 0;
 }
 
-.system-status-rows [data-slot='sidebar-status'] > div > button > span.truncate:last-of-type {
+.system-status-rows [data-slot='sidebar-status'] > div > button > span.truncate + span.truncate {
   flex: 0 0 auto;
 }
 

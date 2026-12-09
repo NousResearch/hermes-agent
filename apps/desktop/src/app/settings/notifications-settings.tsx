@@ -218,7 +218,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
       />
       <ListRow
         action={
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Select
               onValueChange={value => {
                 const variantId = Number.parseInt(value, 10)

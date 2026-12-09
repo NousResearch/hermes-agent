@@ -173,9 +173,9 @@ function dispatchServerRequest(request: ServerRequest, profile: string, connecti
   return true
 }
 
-/** Fan a primary-socket server request into the registry handler with the active source tags. */
+/** Hand a primary-socket server request to the registry, tagged with that socket's own connection. */
 export function dispatchPrimaryServerRequest(request: ServerRequest, profile: string): boolean {
-  return dispatchServerRequest(request, profile, g.config?.activeConnectionId?.() ?? null)
+  return dispatchServerRequest(request, profile, primaryConnectionId())
 }
 
 /** Registry source currently served by the window primary socket, when known. */

@@ -1,7 +1,7 @@
 name: postsyncer
 title: PostSyncer
 repo: https://github.com/PostSyncer/agent-plugin
-sha: 56dffeabfa6b44bf5f3b5a0846cf286363d7cd8c
+sha: 68f6d5d81af405292f943bd3bf8a120a673e19b0
 version: "1.8.3"
 description: >-
   Schedule, publish and analyze social media posts through PostSyncer's hosted MCP server

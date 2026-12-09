@@ -22,6 +22,10 @@ COMMANDS: dict[str, Handler] = {
     "prepare-context": stamp.main,
     "validate": oci.main,
     "publish": publish.main,
+    "admit": lambda env: 0,
+    "ack": lambda env: 0,
+    "notify": lambda env: 0,
+    "finish": lambda env: 0,
 }
 
 

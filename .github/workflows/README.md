@@ -451,6 +451,11 @@ Security notes:
    and nothing is built. Adding the permission also gives every other workflow's token from that
    App members read.
 
+2. **Fork previews**: a member's `/preview` on a fork PR publishes that fork's code under the
+   official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it. The
+   member's comment is the only gate, so members read the diff before commenting. This is a
+   deliberate choice: the enterprise team works from forks.
+
 Nothing else to configure: `trusted-automation` and `container-publish`, with `APP_CLIENT_ID`,
 `APP_PRIVATE_KEY`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, already exist, and so does team
 `all-of-nous`.

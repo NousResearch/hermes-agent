@@ -12,6 +12,7 @@ import posixpath
 import shlex
 import shutil
 import signal
+import stat
 import tarfile
 import tempfile
 import threading
@@ -145,6 +146,17 @@ def _cleanup_stale_sync_back_temp(temp_dir: Path | None = None) -> int:
         except OSError:
             logger.debug("sync_back: could not remove stale temporary entry %s", candidate)
     return removed
+
+
+def _extractable_members(tar: tarfile.TarFile) -> list[tarfile.TarInfo]:
+    """The regular-file and directory members of a sync-back tar. Link, device and FIFO members are
+    never extracted: a link in staging would make the hash and copy read the file it points at, so
+    the ``data`` filter's link checks are not the only thing keeping host files out of the copy."""
+    members = [m for m in tar.getmembers() if m.isfile() or m.isdir()]
+    skipped = len(tar.getmembers()) - len(members)
+    if skipped:
+        logger.warning("sync_back: not extracting %d link or special tar member(s)", skipped)
+    return members
 
 
 def iter_sync_files(container_base: str = "/root/.hermes") -> list[SyncEntry]:
@@ -485,13 +497,17 @@ class FileSyncManager:
 
             with tempfile.TemporaryDirectory(prefix=_sync_back_temp_prefix()) as staging:
                 with tarfile.open(tar_path) as tar:
-                    tar.extractall(staging, filter="data")
+                    tar.extractall(staging, members=_extractable_members(tar), filter="data")
 
                 upload_only = self._upload_only_host_paths | _credential_host_paths()
                 applied = 0
                 for dirpath, _dirnames, filenames in os.walk(staging):
                     for fname in filenames:
                         staged_file = os.path.join(dirpath, fname)
+                        # Hash and copy follow links: only a regular file's own bytes may reach the host.
+                        if not stat.S_ISREG(os.lstat(staged_file).st_mode):
+                            logger.debug("sync_back: skipping %s (not a regular file)", staged_file)
+                            continue
                         # Remote keys are POSIX; relpath uses host separators (backslashes on Windows).
                         remote_path = "/" + Path(os.path.relpath(staged_file, staging)).as_posix()
                         applied += self._apply_staged_file(staged_file, remote_path, file_mapping, upload_only)

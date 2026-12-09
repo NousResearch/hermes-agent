@@ -553,6 +553,11 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
+.portal-sidebar .portal-section-action:is([aria-expanded='true'], [data-active='true']) {
+  background: var(--portal-sidebar-press);
+  color: var(--ui-text-primary);
+}
+
 /* An action that waits (a machine that cannot take an agent yet) stays in place, stepped back. */
 .portal-sidebar .portal-section-action[aria-disabled='true'] {
   background: none;

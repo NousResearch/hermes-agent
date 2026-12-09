@@ -247,17 +247,22 @@ export function deriveRosterPresentation({
   }
 }
 
+/** The classic Bots pane clock, in milliseconds. The newer of created (already ms) and the
+ *  fresher of the canonical Bot Chat and the newest visible session (`botActivitySession`,
+ *  seconds). A new bot with no chat therefore sorts by `created` and tops the list until another
+ *  bot is newer. Not the sidebar session list, and not `worker_session`. */
+export function rosterActivityMs(bot: RosterRow, allMeta: Record<string, BotMeta>): number {
+  const created = botRosterMeta(bot, allMeta)?.created || bot.ui_meta?.['hermes-bots']?.created || 0
+  const lastMsg = (botActivitySession(bot)?.last_active || 0) * 1000
+
+  return Math.max(created, lastMsg)
+}
+
 export function sortRosterBots(sourceWithSelectedOwner: RosterRow[], allMeta: Record<string, BotMeta>) {
   // Messaging-app order: most recent activity first, where "activity" is
-  // the newest of (bot created, last message in any of its sessions). A
-  // freshly created bot tops the list until another bot gets a message.
-  // No special slot for the primary bot — it competes on recency too.
-  const activityOf = (bot: RosterRow): number => {
-    const created = botRosterMeta(bot, allMeta)?.created || bot.ui_meta?.['hermes-bots']?.created || 0
-    const lastMsg = (botActivitySession(bot)?.last_active || 0) * 1000
-
-    return Math.max(created, lastMsg)
-  }
+  // the newer of (bot created, last message). A freshly created bot tops the
+  // list until another bot gets a message. No special slot for the primary bot.
+  const activityOf = (bot: RosterRow): number => rosterActivityMs(bot, allMeta)
 
   // Pin is a source-qualified Desktop preference, not gateway profile state.
   const isPinned = (bot: RosterRow): boolean => isBotPinned(bot, allMeta)

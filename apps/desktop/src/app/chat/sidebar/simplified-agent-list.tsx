@@ -25,6 +25,7 @@ import type { NewSessionSplitHandler } from '../new-session-drag'
 
 import { type NewAgentOffer, useNewAgentOffers } from './portal/new-agent-offers'
 import { agentMatches, PortalAgentGroups } from './portal/portal-agent-groups'
+import { PortalAgentOrderMenu } from './portal/portal-agent-order-menu'
 import { PortalSectionHeader } from './portal/portal-section-header'
 import { useFleetRoster } from './use-fleet-roster'
 import { agentKey, type SimplifiedAgent, type useSimplifiedAgents } from './use-simplified-agents'
@@ -309,6 +310,7 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
       <PortalSectionHeader
         action={
           <>
+            <PortalAgentOrderMenu />
             {props.headerAction}
             {!rowsShown && offers.length > 0 && <NewAgentFallback offers={offers} onPick={setCreating} />}
           </>

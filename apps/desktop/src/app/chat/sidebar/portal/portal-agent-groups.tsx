@@ -33,11 +33,11 @@ import { $hydratingSecondaryConnections } from '@/store/gateway-kept-routes'
 import { recordIaAction } from '@/store/ia-metrics'
 import {
   $portalMachineOrder,
+  commitAgentReorder,
   compareMachineOrder,
   machineOrderKey,
   moveAgentOrder,
   moveMachineOrder,
-  persistAgentOrder,
   persistMachineOrder,
   reorderAgentList,
   reorderMachineList
@@ -378,9 +378,7 @@ interface AgentDragState {
 function moveAgentInMachine(machineKey: string, visibleKeys: string[], agent: SimplifiedAgent, delta: -1 | 1) {
   const next = moveAgentOrder(machineKey, visibleKeys, agentKey(agent), delta)
 
-  if (next !== visibleKeys) {
-    persistAgentOrder(machineKey, visibleKeys, next)
-  }
+  commitAgentReorder(machineKey, visibleKeys, next)
 }
 
 interface MachineGroup {
@@ -536,9 +534,7 @@ function agentOrderFor(
 
       const next = reorderAgentList(machineKey, keys, state.dragging.key, key)
 
-      if (next !== keys) {
-        persistAgentOrder(machineKey, keys, next)
-      }
+      commitAgentReorder(machineKey, keys, next)
 
       state.setDragging(null)
       state.setDropTarget(null)

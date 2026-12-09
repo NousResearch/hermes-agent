@@ -205,6 +205,7 @@ def test_vulkan_device_type_decides_discrete_vs_unified(monkeypatch, tmp_path, d
         "description": "AMD Radeon RX 9060 XT", "type": device_type, "free": total, "total": total}])
     monkeypatch.setattr(hw, "_accelerator_cache", {})
     monkeypatch.setattr(hw, "_nvidia_vram", lambda: None)
+    monkeypatch.setattr(hw, "gpu_class", lambda: "amd")  # the modelled machine's, whatever the host has
     monkeypatch.setattr(hw, "_device_pool_view", lambda: None)
     monkeypatch.setattr(hw, "_ram_bytes", lambda: (32 * GIB, 20 * GIB))
     monkeypatch.setattr(gpu_adapters, "windows_gpu_adapters", tuple)

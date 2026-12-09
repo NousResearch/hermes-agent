@@ -167,7 +167,7 @@ def _published_store_entries(directory: Path) -> frozenset[str]:
     return frozenset(name for name in names if (directory / name).is_dir())
 
 
-_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog", "optional-mcps"})
+_ROOT_DATA_DIRS = frozenset({"locales", "skills", "optional-skills", "plugin-catalog"})
 
 
 def _copy_core_inputs(source: Path, destination: Path) -> None:
@@ -205,9 +205,9 @@ def _copy_core_inputs(source: Path, destination: Path) -> None:
                 or name in published or name.endswith(".egg-info") or (Path(directory) / name).is_symlink()]
 
     # Runtime data dirs ride the same one-pass directory sweep: they are read beside the
-    # project root (agent/i18n.py, tools/skills_sync.py, hermes_cli/plugin_catalog.py,
-    # hermes_cli/mcp_catalog.py), not as package data, and are deliberately not setuptools
-    # packages. Naming them here keeps a single copy even when the include patterns (or their
+    # project root (agent/i18n.py, tools/skills_sync.py, hermes_cli/plugin_catalog.py),
+    # not as package data, and are deliberately not setuptools packages. Naming them here
+    # keeps a single copy even when the include patterns (or their
     # ["*"] default) already match — a second pass would collide with the copied directory.
     for entry in source.iterdir():
         if (entry.is_dir() and not entry.is_symlink() and entry.name not in excluded
@@ -431,7 +431,8 @@ def select_workspace_members(
 
 def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
                            installing: Path | None = None,
-                           skip_invalid_secondary: bool = False) -> list[tuple[Path, str, Path]]:
+                           skip_invalid_secondary: bool = False,
+                           staged: Path | None = None) -> list[tuple[Path, str, Path]]:
     """``(home plugins dir, selection key, plugin dir)`` for every selected plugin, in config order.
 
     The key is what the home's config names, so a caller can edit that home's selection.
@@ -440,7 +441,7 @@ def enabled_plugin_entries(*, proposed_home=None, enabled=None, disabled=None,
 
     selection = enabled_selection(
         proposed_home=proposed_home, enabled=enabled, disabled=disabled, installing=installing,
-        skip_invalid_secondary=skip_invalid_secondary,
+        skip_invalid_secondary=skip_invalid_secondary, staged=staged,
     )
     entries = []
     for plugins_dir, pairs in selection.items():
@@ -474,11 +475,22 @@ def selected_plugin_dir(plugins_dir: Path, name: str, *, installing: Path | None
 
 
 def enabled_plugin_dirs(*, proposed_home=None, enabled=None, disabled=None,
-                        installing: Path | None = None, skip_invalid_secondary: bool = False) -> list[Path]:
+                        installing: Path | None = None, skip_invalid_secondary: bool = False,
+                        staged: Path | None = None) -> list[Path]:
     """Resolve the effective plugin selection without filtering dependency declarations."""
     entries = enabled_plugin_entries(proposed_home=proposed_home, enabled=enabled, disabled=disabled,
-                                     installing=installing, skip_invalid_secondary=skip_invalid_secondary)
+                                     installing=installing, skip_invalid_secondary=skip_invalid_secondary,
+                                     staged=staged)
     return list(dict.fromkeys(plugin_dir for _plugins_dir, _name, plugin_dir in entries))
+
+
+def staged_plugin_active(staged: Path, target: Path) -> bool:
+    """Whether *target* is selected once *staged* replaces it: enabled by config, or a default-on
+    model-provider judged on the STAGED manifest (an update may add or drop ``kind: model-provider``)."""
+    from pm.plugins_state import is_active_model_provider_dir
+
+    return (target.resolve() in enabled_plugin_dirs(installing=target, staged=staged)
+            or is_active_model_provider_dir(staged, target))
 
 
 def enabled_member_dirs(*, proposed_home=None, enabled=None, disabled=None,

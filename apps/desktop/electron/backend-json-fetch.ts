@@ -1,0 +1,121 @@
+import type { BackendFetchOptions } from './api-transport'
+import { joinBackendApiUrl } from './backend-api-url'
+import { requestWithOauthFallback } from './oauth-rest-request'
+import {
+  fetchAllProfilesAggregatePerProfile,
+  fetchAllProfilesSessionsPerProfile,
+  isAllProfilesAggregateRequest,
+  isAllProfilesSessionListRequest
+} from './profile-session-routing'
+
+export interface BackendJsonDescriptor {
+  authMode?: string
+  baseUrl: string
+  gatewayEndpoint?: unknown
+  headers?: Record<string, string>
+  token?: null | string
+}
+
+export interface BackendJsonTransportDeps {
+  ensureNativeAccessToken: (baseUrl: string) => Promise<null | string>
+  fetchJson: (
+    url: string,
+    token: null | string | undefined,
+    opts: {
+      bearer?: string
+      body?: unknown
+      freshSocket?: boolean
+      gatewayDescriptor?: BackendJsonDescriptor
+      headers?: Record<string, string>
+      method?: string
+      timeoutMs?: number
+      upload?: unknown
+    }
+  ) => Promise<unknown>
+  fetchJsonViaOauthSession: (
+    url: string,
+    opts: {
+      body?: unknown
+      freshSocket?: boolean
+      headers?: Record<string, string>
+      method?: string
+      timeoutMs?: number
+    }
+  ) => Promise<unknown>
+}
+
+/**
+ * Shared REST transport for resolved backend descriptors. Attaches
+ * `descriptor.headers` and (when present) `gatewayDescriptor` on every
+ * native-gateway / token call, and carries `descriptor.headers` through both
+ * bearer and cookie legs of OAuth fallback (#112072).
+ */
+export function createBackendJsonFetcher(deps: BackendJsonTransportDeps) {
+  async function fetchJsonForBackend(
+    descriptor: any,
+    path: string,
+    opts: BackendFetchOptions = {}
+  ): Promise<any> {
+    const url = joinBackendApiUrl(descriptor.baseUrl, path)
+
+    // A native grant names one profile and the gateway refuses `all`: assemble the unified
+    // session lists, project tree and PR scan from one read per profile, each carrying that
+    // profile's own grant.
+    if (descriptor.gatewayEndpoint && !opts.profileScoped) {
+      const sessions = isAllProfilesSessionListRequest(opts.method, path)
+
+      if (sessions || isAllProfilesAggregateRequest(opts.method, path)) {
+        const listing = (await fetchJsonForBackend(descriptor, '/api/profiles', { timeoutMs: opts.timeoutMs })) as {
+          profiles?: Array<{ name?: unknown }>
+        }
+
+        const profiles = (Array.isArray(listing?.profiles) ? listing.profiles : [])
+          .map(profile => profile?.name)
+          .filter((name): name is string => typeof name === 'string' && name.length > 0)
+
+        const readProfile = (_profile: string, scoped: string) =>
+          fetchJsonForBackend(descriptor, scoped, {
+            body: opts.body,
+            method: opts.method,
+            profileScoped: true,
+            timeoutMs: opts.timeoutMs
+          })
+
+        return sessions
+          ? fetchAllProfilesSessionsPerProfile(path, profiles, readProfile)
+          : fetchAllProfilesAggregatePerProfile(path, profiles, readProfile)
+      }
+    }
+
+    if (descriptor.authMode === 'oauth') {
+      const { body, freshSocket, method, timeoutMs } = opts
+      const options = { body, freshSocket, headers: descriptor.headers, method, timeoutMs }
+
+      // The bearer leg is fetchJson, which carries multipart; the cookie leg rides electron.net with
+      // JSON headers only, so an upload there fails loudly rather than corrupting the file.
+      return requestWithOauthFallback(descriptor.baseUrl, {
+        ensureNativeAccessToken: deps.ensureNativeAccessToken,
+        requestWithBearer: (bearer: string) => deps.fetchJson(url, null, { ...options, bearer, upload: opts.upload }),
+        requestWithCookie: async () => {
+          if (opts.upload) {
+            throw new Error('File uploads are not supported against OAuth-gated remote backends yet.')
+          }
+
+          return deps.fetchJsonViaOauthSession(url, options)
+        }
+      })
+    }
+
+    return deps.fetchJson(url, descriptor.token, {
+      body: opts.body,
+      freshSocket: opts.freshSocket,
+      gatewayDescriptor: descriptor.gatewayEndpoint ? descriptor : undefined,
+      headers: descriptor.headers,
+      method: opts.method,
+      timeoutMs: opts.timeoutMs,
+      upload: opts.upload
+    })
+  }
+
+  return fetchJsonForBackend
+}

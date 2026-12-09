@@ -15,8 +15,9 @@ export const sameRoutine = (job: Pick<CronJob, 'id' | 'profile'>, ref: null | Ro
 
 export const refOf = (job: Pick<CronJob, 'id' | 'profile'>): RoutineRef => ({ id: job.id, profile: job.profile ?? '' })
 
-/** The routine the page's stage shows; null shows the first one (the list itself below wide). In
- *  memory only, so every window keeps its own and reopening Routines returns to where it left off. */
+/** The routine the page's stage shows; null shows the Routines list. In memory only, so every window
+ *  keeps its own. Leaving Routines or picking it in the rail clears it: coming back to Routines shows
+ *  the list, as classic did, while a link to one routine sets it on the way in. */
 export const $routineSelection = atom<null | RoutineRef>(null)
 
 export function selectRoutine(ref: null | RoutineRef): void {

@@ -287,7 +287,7 @@ gateway:
     level_disabled: "none (deshabilitado)"
     scope_session: "anulación de sesión"
     scope_global: "configuración global"
-    status: "🧠 **Ajustes de razonamiento**\n\n**Esfuerzo:** `{level}`\n**Alcance:** {scope}\n**Visualización:** {display}\n\n_Uso:_ `/reasoning <none|minimal|low|medium|high|xhigh|max|ultra|reset|show|hide> [--global]`"
+    status: "🧠 **Ajustes de razonamiento**\n\n**Esfuerzo:** `{level}`\n**Alcance:** {scope}\n**Visualización:** {display}\n\n_Uso:_ `/reasoning <{levels}|reset|show|hide> [--global]`"
     display_on: "activada ✓"
     display_off: "desactivada"
     display_set_on: "🧠 ✓ Visualización de razonamiento: **ACTIVADA**\nEl pensamiento del modelo se mostrará antes de cada respuesta en **{platform}**."
@@ -627,6 +627,8 @@ gateway:
   yolo:
     disabled: "⚠️ Modo YOLO **DESACTIVADO** en esta sesión — los comandos peligrosos requerirán aprobación."
     enabled: "⚡ Modo YOLO **ACTIVADO** en esta sesión — todos los comandos se aprueban automáticamente. Úsalo con precaución."
+    admin_only: "Solo los administradores del gateway pueden activar el modo YOLO."
+    shared_refused: "El modo YOLO no se puede activar en un chat o hilo compartido: los demás miembros lo heredarían. Usa un mensaje directo."
   shared:
     fallback_model_suffix: " — respaldo de `{primary}`"
     session_db_unavailable: "Base de datos de sesiones no disponible."
@@ -731,6 +733,7 @@ gateway:
     no_credentials: "⚠️ No pude conectar con el servicio del modelo de IA, así que este mensaje no se procesó. Usa /login para iniciar sesión de nuevo, o /model para elegir otro modelo. Si sigue fallando, ejecuta `hermes doctor` en el host."
     cron_session_read_only: "⚠️ Este chat pertenece a una tarea programada y solo ejecuta esa tarea, así que tu mensaje no se ejecutó. Empieza un chat nuevo para enviarlo."
     workspace_unavailable: "⚠️ La carpeta de trabajo de este chat ya no existe ({path}), así que tu mensaje no se ejecutó. Vuelve a crear la carpeta o mueve el chat a otra (`/worktree new` en la CLI, «Mover a proyecto» en la app de escritorio) y vuelve a enviar tu mensaje."
+    workspace_recreated: "⚠️ El worktree de este chat ya no existía, así que Hermes creó uno nuevo en {path}. Los cambios sin confirmar del anterior no están en él."
     launch_credentials_unavailable: "⚠️ Este chat ya no puede usar la clave de API con la que se inició{detail}, así que ya no se puede ejecutar nada en él. Un chat abierto nunca cambia por sí solo a otra clave, así que /retry falla de la misma forma. Usa /new para empezar un chat nuevo con tu clave actual."
   skills:
     disabled: "La skill **{name}** está instalada pero desactivada.\nActívala con: `hermes skills config`"
@@ -2709,10 +2712,10 @@ cli:
       full_state_clamped: "recortado a 10 líneas"
       effort_line: "Esfuerzo de razonamiento:  {level}"
       display_line: "Visualización del razonamiento: {display} ({full})"
-      usage: "Uso: /reasoning <none|minimal|low|medium|high|xhigh|max|ultra|show|hide|full|clamp> [--global]"
+      usage: "Uso: /reasoning <{levels}|show|hide|full|clamp> [--global]"
       display_saved: "✓ Visualización del razonamiento: {headline} (guardado)"
       display_off_note: "Nota: la visualización del razonamiento está OFF — ejecuta /reasoning show para verlo."
-      valid_levels: "Niveles válidos: none, minimal, low, medium, high, xhigh, max, ultra"
+      valid_levels: "Niveles válidos: {levels}"
       valid_display: "Visualización: show, hide"
       valid_scope: "Alcance:       solo esta sesión por defecto, --global para que persista"
       effort_set: "✓ Esfuerzo de razonamiento establecido en '{effort}' {scope}"
@@ -3735,9 +3738,9 @@ tips:
   t181: "Camofox (Firefox antidetección) ahora es un plugin: hermes plugins install camofox."
   t182: "browser_exec ejecuta varios pasos del navegador en una sola llamada de Python: navegar, extraer y hacer clic a la vez."
   t183: "browser.dialog_policy define cómo se gestionan los diálogos nativos de la página: must_respond (el agente responde con browser_dialog), auto_dismiss o auto_accept."
-  t184: "hermes mcp abre un selector interactivo de MCPs aprobados por Nous que puedes instalar con una sola tecla."
-  t185: "hermes mcp catalog lista los servidores MCP aprobados por Nous que se incluyen con el repositorio."
-  t186: "hermes mcp install <name> instala una entrada del catálogo, pide las credenciales y te deja elegir cuáles de sus herramientas activar."
+  t184: "hermes mcp add <name> --url <url> --auth oauth conecta un servidor MCP remoto e inicia sesión con OAuth."
+  t185: "hermes mcp configure <name> abre una lista para elegir qué herramientas de un servidor ve el agente."
+  t186: "hermes mcp test <name> se conecta a un servidor MCP configurado y lista sus herramientas: una comprobación rápida tras añadirlo."
   t187: "Los servidores MCP se configuran en config.yaml: se admiten los transportes stdio y HTTP."
   t188: "Filtrado de herramientas por servidor: tools.include permite y tools.exclude bloquea herramientas concretas."
   t189: "Los servidores MCP generan sus conjuntos de herramientas al arrancar; hermes tools los activa o desactiva por plataforma."
@@ -3958,6 +3961,9 @@ plan_usage:
   then_wait: "solo modelos gratuitos hasta entonces"
   then_wait_large: "modelos grandes en pausa hasta entonces"
 shared:
+  # A named profile with no model.provider (hermes_cli/auth.py no_provider_message): selection is
+  # per profile by design, logins are shared; the line names the profile and its config.yaml.
+  no_provider_for_profile: "El perfil '{profile}' no tiene ningún proveedor de modelo configurado. El proveedor se elige por perfil: ejecuta `hermes -p {profile} model` o define model.provider en {config_path}."
   # /undo's line naming the files the undone turns changed (agent/checkpoints/undo_hint.py).
   undo_rollback:
     list: "↶ Archivos cambiados en los turnos deshechos: {files}. Ejecuta /rollback para listar los checkpoints y restaurar uno."

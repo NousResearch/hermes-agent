@@ -157,15 +157,27 @@ def _parse_managed_env(path: Path) -> dict[str, str]:
     return load_env_file(path)
 
 
+def promote_bare_models(config: dict, managed: dict) -> tuple[dict, dict]:
+    """Promote bare root ``model: x`` strings to ``{"default": x}`` before the deep merge: always on
+    the managed side, and on the user side when the managed model is a mapping, so a managed
+    ``model.provider`` keeps the user's model. A promoted side is a shallow copy; the other is
+    returned as passed."""
+    if isinstance(managed.get("model"), str):
+        managed = {**managed, "model": {"default": managed["model"]}}
+    if isinstance(config.get("model"), str) and isinstance(managed.get("model"), dict):
+        config = {**config, "model": {"default": config["model"]}}
+    return config, managed
+
+
 def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
     """Overlay administrator-pinned config values on top of an already-built dict.
 
     ``${VAR}`` refs in the managed config expand against the PROCESS env only, so a user cannot
     shadow a managed literal via a ref they control; a bare root ``model: x/y`` string is promoted
     to ``model.default`` so it can't clobber the dict shape callers expect; managed values
-    deep-merge ON TOP per leaf while sibling keys stay user-controlled. Fail-open: returns
-    ``config`` unchanged when no scope is present or on any error; *strict* raises instead.
-    Mutates and returns ``config``.
+    deep-merge ON TOP per leaf while sibling keys stay user-controlled. Returns ``config`` unchanged
+    when no scope is present; an error also returns it unchanged, or raises under *strict*.
+    Otherwise returns a merged copy.
     """
     try:
         managed = load_managed_config(strict=strict)
@@ -174,13 +186,7 @@ def apply_managed_overlay(config: dict, *, strict: bool = False) -> dict:
         # Imported lazily to avoid an import cycle (config imports managed_scope).
         from hermes_cli.config import _deep_merge, _expand_env_vars, _normalize_root_model_keys
         managed_expanded = _normalize_root_model_keys(_expand_env_vars(managed))
-        # _normalize_root_model_keys only promotes the string when root provider/base_url
-        # keys exist to migrate; handle the bare case here (matches cli.py) so _deep_merge
-        # never replaces the caller's ``model`` dict with a string.
-        if isinstance(managed_expanded.get("model"), str):
-            managed_expanded = dict(managed_expanded)
-            managed_expanded["model"] = {"default": managed_expanded["model"]}
-        return _deep_merge(config, managed_expanded)
+        return _deep_merge(*promote_bare_models(config, managed_expanded))
     except Exception:
         if strict:
             raise

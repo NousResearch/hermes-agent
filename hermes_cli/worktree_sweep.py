@@ -24,7 +24,7 @@ import sys
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 
 logger = logging.getLogger("cli")
 
@@ -55,7 +55,7 @@ class Decision:
 
 def sweep_settings() -> dict:
     """``worktrees.*`` from the active profile's config (defaults on any read failure)."""
-    settings = dict(_DEFAULTS)
+    settings: dict[str, Any] = dict(_DEFAULTS)
     try:
         from hermes_cli.config import load_config_readonly
         section = load_config_readonly().get("worktrees") or {}
@@ -489,4 +489,4 @@ def run_sweep(repo_root: str, max_age_hours: int, settings: dict) -> None:
     expired = prune_expired_archives(repo_root, settings["archive_retention_days"])
     if expired:
         logger.info("Deleted %d worktree archive(s) older than %g days", len(expired), settings["archive_retention_days"])
-    ops._prune_orphaned_branches(repo_root, protect=kept_branches)
+    ops._prune_orphaned_branches(repo_root, protect=kept_branches, max_age_hours=max_age_hours)

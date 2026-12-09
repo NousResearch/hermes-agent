@@ -1124,6 +1124,35 @@ export function cachedUnionRoster(): RosterSnapshot | null {
  *  source label so BotRow can badge them, warm the captured agent, and route
  *  every open directly through that descriptor. Pure — exercised directly by
  *  the tests. */
+function activeSourceRosterRow(profile: RosterRow, name: string, activeId: string): RosterRow {
+  if (!activeId) {
+    return { ...profile, name }
+  }
+
+  const route = {
+    connectionId: activeId,
+    mode: activeId === 'local' ? ('local' as const) : ('remote' as const),
+    profile: name,
+    targetProfile: String(profile?.targetProfile || name).trim() || name
+  }
+
+  // Keep single-device local rows untagged on `connectionId` / `sourceScoped`
+  // when the union is empty (preserving legacy single-source roster identity),
+  // while still pinning `route.connectionId = 'local'` so background sweeps
+  // never drift onto another gateway if the window switches before they run.
+  if (activeId === 'local') {
+    return { ...profile, name, route }
+  }
+
+  return {
+    ...profile,
+    connectionId: activeId,
+    name,
+    route,
+    sourceScoped: true
+  }
+}
+
 export function mergeMultiSourceRoster(
   local: RosterSnapshot | null | undefined,
   union: UnionRoster | null | undefined,
@@ -1184,10 +1213,7 @@ export function mergeMultiSourceRoster(
     }
 
     if (!activeByName.has(name)) {
-      activeByName.set(name, {
-        ...profile,
-        name
-      })
+      activeByName.set(name, activeSourceRosterRow(profile, name, activeId))
     }
   }
 
@@ -1453,14 +1479,12 @@ export function isActiveRosterBot(
  *  load-bearing on the nullable overload — callers use it to CLEAR a
  *  selection, so it must never be coerced to a 'default' fallback the way
  *  botRosterKey does. A real row always yields a key (`name` is required). */
-/* eslint-disable no-redeclare -- overload signatures; the rule predates TS */
 export function botSelectionKey(bot: RosterRow): string
 export function botSelectionKey(bot: Partial<RosterRow> | null | undefined): string | undefined
 
 export function botSelectionKey(bot: Partial<RosterRow> | null | undefined): string | undefined {
   return bot?.sourceScoped || bot?.remoteSource ? botRosterKey(bot) : bot?.name
 }
-/* eslint-enable no-redeclare */
 
 export function isDefaultBot(bot: Partial<RosterRow> | null | undefined): boolean {
   // Render-path read (bot-row context menu, hidden-bots selection over the whole roster):
@@ -1635,7 +1659,6 @@ export function botRosterKey(bot: Partial<RosterRow> | null | undefined): string
 /** The key a bot's persisted appearance/meta lives under. Same nullable
  *  contract as botSelectionKey: a real row always resolves to a key, a
  *  partial/absent one may not. */
-/* eslint-disable no-redeclare -- overload signatures; the rule predates TS */
 export function botMetaKey(bot: RosterRow): string
 export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string | undefined
 
@@ -1650,7 +1673,6 @@ export function botMetaKey(bot: Partial<RosterRow> | null | undefined): string |
 
   return resolved.route ? botRouteKey(resolved.route) : bot?.name
 }
-/* eslint-enable no-redeclare */
 
 export function persistBotMetaSnapshot(value: Record<string, BotMeta>, scoped = false): Promise<void> {
   try {

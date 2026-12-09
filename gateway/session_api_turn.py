@@ -442,16 +442,36 @@ def observe_api_controls(admitted, sink):
         return
     events = live.event_stream
 
+    seen_requests: set[str] = set()
+
     def observer(frame):
         params = frame['params']
         if params.get('admission_id') == row['admission_id'] and params.get('type') in _CONTROL_EVENTS:
-            sink(params['type'], params.get('payload') or {})
+            payload = params.get('payload') or {}
+            if params['type'].endswith('.request') and payload.get('prompt_id'):
+                seen_requests.add(payload['prompt_id'])
+            sink(params['type'], payload)
+
+    # Register live observer first (under events.lock, zero storage I/O), read admission status outside
+    # the lock, then replay any already-open prompt not yet delivered live: unrelated tool frames
+    # cannot invalidate setup or block scheduling an already-admitted turn.
     with events.lock:
         events.observers.add(observer)
+    try:
         current = admission_row(authority_persistence(authority).admissions.get(admission_id=row['admission_id'])) or row
         if current['status'] == 'started':
-            for prompt in live.controls.snapshot(ref.session_id, current['generation']):
-                sink(prompt['kind'] + '.request', prompt)
+            with events.lock:
+                for prompt in live.controls.snapshot(ref.session_id, current['generation']):
+                    pid = prompt.get('prompt_id')
+                    if pid and pid in seen_requests:
+                        continue
+                    if pid:
+                        seen_requests.add(pid)
+                    sink(prompt['kind'] + '.request', prompt)
+    except BaseException:
+        with events.lock:
+            events.observers.discard(observer)
+        raise
     try:
         yield
     finally:
@@ -504,12 +524,11 @@ def wire_api_observers(agent, owner, want_interim):
     authority, session_id, generation = owner
 
     def publish(key, *args, **kwargs):
-        with authority.sessions[session_id].event_stream.lock:
-            try:
-                authority.check_approval_generation(session_id, generation)
-            except AuthorityRefusal:
-                return False
-            return _notify_observers(authority, session_id, key, *args, **kwargs)
+        try:
+            return authority.with_running_generation(
+                session_id, generation, lambda: _notify_observers(authority, session_id, key, *args, **kwargs))
+        except AuthorityRefusal:
+            return False
 
     status, interim = agent.status_callback, agent.interim_assistant_callback
 
@@ -545,27 +564,26 @@ def publish_api_event(authority, session_id, event_type, payload):
 def publish_api_tool_progress(authority, session_id, generation, *args, **kwargs):
     """A ``tool_progress_callback`` tool event as its producer emitted it, for the admission's
     progress-only observers; never inferred again from formatted or bounded result text."""
-    with authority.sessions[session_id].event_stream.lock:
-        try:
-            authority.check_approval_generation(session_id, generation)
-        except AuthorityRefusal:
-            return
-        _notify_observers(authority, session_id, 'tool_progress_callback', *args, **kwargs)
+    try:
+        authority.with_running_generation(
+            session_id, generation, lambda: _notify_observers(authority, session_id, 'tool_progress_callback', *args, **kwargs))
+    except AuthorityRefusal:
+        return
 
 
 def publish_api_tool_event(authority, session_id, generation, event_type, call_id, tool_name, args, result=None):
     """Real tool arguments/results for the admission's API observers (Responses streaming,
     runs SSE); never part of the shared viewer event stream."""
-    live = authority.sessions[session_id]
-    with live.event_stream.lock:
-        try:
-            authority.check_approval_generation(session_id, generation)
-        except AuthorityRefusal:
-            return
+    def emit():
         if event_type == 'tool.start':
             _notify_observers(authority, session_id, 'tool_start_callback', call_id, tool_name, args or {})
         elif event_type == 'tool.complete':
             _notify_observers(authority, session_id, 'tool_complete_callback', call_id, tool_name, args or {}, result)
+
+    try:
+        authority.with_running_generation(session_id, generation, emit)
+    except AuthorityRefusal:
+        return
 
 
 def api_runtime_locked():

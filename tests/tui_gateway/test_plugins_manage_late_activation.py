@@ -50,7 +50,7 @@ def test_plugins_manage_install_rescans_fires_on_plugin_loaded_and_exposes_mcp_s
          patch("hermes_cli.plugins_cmd._python_dependency_summary", return_value=[]), \
          patch("hermes_cli.plugins_admission.admit_plugin_set_change", _commit_plugin_selection), \
          patch("gateway.control_socket.reload_gateway_plugins", return_value=None), \
-         patch("tools.mcp.discovery.register_mcp_servers", return_value=[]), \
+         patch("tools.mcp.manager.register_mcp_servers", return_value=[]), \
          patch("tools.connectors.mcp._registered_tool_names", return_value=[]):  # no gateway, no real server
         resp = server.handle_request({"id": "1", "method": "plugins.manage",
                                       "params": {"action": "install", "repo": "owner/late-mcp", "enable": True}})
@@ -60,7 +60,7 @@ def test_plugins_manage_install_rescans_fires_on_plugin_loaded_and_exposes_mcp_s
     assert servers == ["worker"]  # exactly the mcp.json name, as mcp.servers.* know it
     assert result["gateway_reloaded"] is False and result["restart_required"] is True
     # The invariant that was broken: a later NON-forced discovery (what reload.mcp runs) sees the servers.
-    from tools.mcp.config import _portable_mcp_servers
+    from tools.mcp.transport import _portable_mcp_servers
     merged: dict = {}
     _portable_mcp_servers(merged)
     assert set(merged) == set(servers)

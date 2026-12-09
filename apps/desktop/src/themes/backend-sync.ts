@@ -118,9 +118,11 @@ export interface IngestBackendSkinOptions {
   background?: boolean
 }
 
+const cssKeyOf = (name: string) => (name === 'default' ? DEFAULT_SKIN_NAME : name)
+
 function syncBuiltInCustomCSS(name: string, rawCSS: string | undefined): void {
   const css = rawCSS?.trim() ?? ''
-  const cssKey = name === 'default' ? DEFAULT_SKIN_NAME : name
+  const cssKey = cssKeyOf(name)
   const current = $backendCustomCSS.get()
 
   if (css) {
@@ -183,10 +185,26 @@ function rememberProfileSkin(profileKey: string, name: string, skin: HermesSkin)
   skinsByProfile.set(profileKey, skins)
 }
 
-/** The active profile changed: its own copies of every skin it reported take the shared entries. */
+/** The active profile changed: its own copies of every skin it reported take the shared entries,
+ *  and the built-in-named CSS becomes exactly its own (a name it never reported carries none). */
 function publishProfileSkins(profile: string): void {
+  const css: Record<string, string> = {}
+
   for (const [name, skin] of skinsByProfile.get(normalizeProfileKey(profile)) ?? []) {
-    publishSkin(name, cacheable(name) ? skinToDesktopTheme(skin) : null, skin.customCSS, true)
+    if (cacheable(name)) {
+      publishSkin(name, skinToDesktopTheme(skin), undefined, false)
+    } else if (skin.customCSS?.trim()) {
+      css[cssKeyOf(name)] = skin.customCSS.trim()
+    }
+  }
+
+  const current = $backendCustomCSS.get()
+
+  if (
+    Object.keys(css).length !== Object.keys(current).length ||
+    Object.keys(css).some(key => css[key] !== current[key])
+  ) {
+    $backendCustomCSS.set(css)
   }
 }
 

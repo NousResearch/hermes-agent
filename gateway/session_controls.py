@@ -728,7 +728,7 @@ class AuthorityConnection:
         if opening is not None:
             opening.fire(policy, live.route)
         from gateway.session_local_inventory import snapshot_info
-        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
+        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
     async def resume(self, ref, params):
         requested = ref.session_id

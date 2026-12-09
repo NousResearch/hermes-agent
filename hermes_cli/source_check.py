@@ -726,9 +726,16 @@ def main() -> None:
     # Desktop runs this by path when the install has no launcher, so no entry point applied
     # hermes_bootstrap's switch: without it, Windows looks for the bare ``git`` in the checkout
     # before PATH. Set only the switch; the bootstrap's launch work does not belong in a passive check.
-    from hermes_platform.host.facts import os_family
-
-    if os_family() == "win32":
+    try:
+        from hermes_platform.host.facts import os_family
+        windows = os_family() == "win32"
+    except ModuleNotFoundError as exc:
+        if (exc.name or "").split(".", 1)[0] != "hermes_platform":
+            raise
+        # A partial checkout without hermes_platform (tolerated by the subprocess layer) still
+        # runs the check; os.name is the only other way to tell Windows here.
+        windows = os.name == "nt"
+    if windows:
         os.environ.setdefault("NoDefaultCurrentDirectoryInExePath", "1")
     import argparse
     import contextlib

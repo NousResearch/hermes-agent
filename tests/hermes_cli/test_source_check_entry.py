@@ -21,8 +21,16 @@ _SWITCH = "NoDefaultCurrentDirectoryInExePath"
 # hermes_platform seam the entry reads to decide it runs on Windows.
 _DRIVER = """
 import os, runpy, subprocess, sys
-from hermes_platform.host import facts
-facts.os_family = lambda: {family!r}
+if {family!r} == "absent":
+    import importlib.abc
+    class Absent(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path=None, target=None):
+            if name.split(".")[0] == "hermes_platform":
+                raise ModuleNotFoundError(name, name=name)
+    sys.meta_path.insert(0, Absent())
+else:
+    from hermes_platform.host import facts
+    facts.os_family = lambda: {family!r}
 class Stop(BaseException):
     pass
 real_popen = subprocess.Popen
@@ -65,3 +73,10 @@ def test_windows_git_request_runs_with_the_cwd_lookup_switch(style, tmp_path):
 def test_other_hosts_leave_the_environment_alone(style, tmp_path):
     expected = "git-request switch=False bootstrap=False"
     assert _git_request(style, "linux", tmp_path) == expected
+
+
+@pytest.mark.platforms("linux", "macos")  # os.name decides when hermes_platform is absent
+def test_without_hermes_platform_other_hosts_still_reach_git(tmp_path):
+    """A partial checkout without ``hermes_platform`` (which the subprocess layer tolerates) still
+    runs the check off Windows instead of failing at the switch."""
+    assert _git_request("by-path", "absent", tmp_path) == "git-request switch=False bootstrap=False"

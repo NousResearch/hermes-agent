@@ -3,7 +3,7 @@ import { act, cleanup, render } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesGateway } from '@/api/client'
-import { closeSecondaryGateways, type ScopedServerRequest } from '@/store/gateway'
+import { closeSecondaryGateways, type ScopedServerRequest, setPrimaryGatewayConnection } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $connection, $gatewayState } from '@/store/session'
 
@@ -188,5 +188,20 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
     )
 
     expect(requests.map(request => request.connectionId)).toEqual(['tower'])
+  })
+
+  it('declares for the connection the primary was last pointed at, whichever boot effect recorded it', async () => {
+    render(<Harness />)
+    await flushAsync()
+
+    const socket = DeviceBackendSocket.instances[0]!
+
+    // A hot reload's new boot effect adopts this gateway and records the primary moving to spark: the
+    // gateway's own dial target follows, never the identity the effect that built it captured.
+    setPrimaryGatewayConnection(spark)
+    primary!.redeclareDevice()
+    await flushAsync()
+
+    expect(socket.declarations().at(-1)).toMatchObject({ connection_id: 'spark', off_profiles: ['default'] })
   })
 })

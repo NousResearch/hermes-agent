@@ -12,7 +12,7 @@ import {
 import { batch } from 'nanostores'
 
 import { canonicalOwnerProfile } from '@/api/canonical-protocol'
-import { setConnectionAnswering } from '@/api/client'
+import { type GatewayDialTarget, setConnectionAnswering } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
@@ -257,11 +257,9 @@ export function dialedGatewayModeFor(connectionId: null | string, profile: strin
   return mode === 'local' || mode === 'remote' ? mode : null
 }
 
-/** Publish the registry source owned by the window primary socket. */
-export function setPrimaryGatewayConnection(
-  connection: Pick<HermesConnection, 'connectionId' | 'mode'> | null,
-  profile?: string
-): void {
+/** Publish the registry source owned by the window primary socket: the connection it now dials for. */
+export function setPrimaryGatewayConnection(connection: GatewayDialTarget | null, profile?: string): void {
+  g.primaryDialTarget = connection
   setPrimaryGatewayConnectionId(connection?.connectionId, connection?.mode, profile)
 }
 

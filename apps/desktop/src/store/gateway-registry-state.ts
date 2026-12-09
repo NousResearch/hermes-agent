@@ -1,5 +1,6 @@
 import { atom } from 'nanostores'
 
+import type { GatewayDialTarget } from '@/api/client'
 import type { HermesGateway } from '@/hermes'
 import { initialGatewayProfile } from '@/lib/platform'
 import type { RegistryConfig } from '@/store/gateway-registry-config'
@@ -19,6 +20,8 @@ import type { Secondary } from '@/store/gateway-socket-entry'
 export interface GatewayRegistryState {
   config: RegistryConfig | null
   primaryGateway: HermesGateway | null
+  /** The connection the primary gateway dials for (setPrimaryGatewayConnection). */
+  primaryDialTarget: GatewayDialTarget | null
   primaryProfile: string
   activeKey: string
   secondaries: Map<string, Secondary>
@@ -45,6 +48,7 @@ function createRegistryState(): GatewayRegistryState {
   return {
     config: null,
     primaryGateway: null,
+    primaryDialTarget: null,
     primaryProfile: initialGatewayProfile(),
     activeKey: initialGatewayProfile(),
     secondaries: new Map<string, Secondary>(),
@@ -91,3 +95,6 @@ export function gatewayState(): GatewayRegistryState {
 
   return createRegistryState()
 }
+
+/** The primary gateway's dial target: HMR-stable, so a hot-reload-adopted gateway reads the current one. */
+export const primaryDialTarget = (): GatewayDialTarget | null => gatewayState().primaryDialTarget

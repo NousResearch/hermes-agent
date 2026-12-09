@@ -519,8 +519,10 @@ the check, and blocks direct Python socket connections to catch accidental
 network access while registration runs. This is not a sandbox: plugin code still
 executes in-process with the current user's permissions and can spawn subprocesses,
 so only run Doctor on code you trust enough to import. Under
-`plugins.isolation: host` Doctor runs none of the plugin's code and reports that
-the check needs `in_process`; run it from a profile that uses `in_process`.
+`plugins.isolation: host` Doctor runs no third-party plugin code (bundled plugins
+are still checked) and reports that the check needs `in_process`; run it from a
+separate development profile that uses `in_process` rather than changing the
+current profile's setting.
 
 ## Step 2: Write the manifest
 

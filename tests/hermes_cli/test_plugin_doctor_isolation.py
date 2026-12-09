@@ -115,8 +115,10 @@ def test_doctor_under_host_isolation_runs_none_of_the_plugin_code(home, tmp_path
     directory, marker = _plugin(tmp_path, kind)
     _config(home, "host")
     cmd_plugin_doctor(str(directory))
-    out = capsys.readouterr().out
+    out = " ".join(capsys.readouterr().out.split())
     assert "plugins.isolation is 'host'" in out
+    assert "separate development profile that sets plugins.isolation: in_process" in out
+    assert "to load it" not in out, "Doctor's refusal suggests switching this profile off host isolation"
     assert _ran(marker) == [], "Doctor ran the plugin's code (here or in a child) under host isolation"
 
 

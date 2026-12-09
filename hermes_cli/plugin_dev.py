@@ -68,11 +68,16 @@ def _refuse_to_run(plugin_path: Path) -> None:
             "register against that profile's real home instead of Doctor's temporary one")
     from hermes_cli.plugins import get_bundled_plugins_dir
     bundled = plugin_path.is_relative_to(get_bundled_plugins_dir().resolve())
-    refusal = in_process_import_refusal(
-        f"Plugin Doctor's import and registration check of {plugin_path.name!r}",
-        source="bundled" if bundled else "user", config=load_config_readonly() or {})
-    if refusal is not None:
-        raise _DoctorLoadError(refusal)
+    what = f"Plugin Doctor's import and registration check of {plugin_path.name!r}"
+    if in_process_import_refusal(what, source="bundled" if bundled else "user",
+                                 config=load_config_readonly() or {}) is not None:
+        # Doctor is a development check: point at a throwaway profile rather than at turning this
+        # profile's host isolation off.
+        raise _DoctorLoadError(
+            f"{what} runs only in-process, and plugins.isolation is 'host' (third-party plugin code never "
+            "runs inside the Hermes process); run it from a separate development profile that sets "
+            "plugins.isolation: in_process (hermes -p <dev-profile> plugins doctor <path>) instead of "
+            "changing this profile's setting")
 
 
 @contextmanager

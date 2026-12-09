@@ -440,14 +440,15 @@ class CodexAppServerSession:
             result.projected_messages.extend(projection.messages)
         if projection.is_tool_iteration:
             result.tool_iterations += 1
-        aborted = False
         if projection.final_text is not None:
-            # Multiple agentMessage items per turn: the last one is canonical.
+            # Multiple terminal candidates per turn: the last one is canonical.
             result.final_text = projection.final_text
-            aborted = _has_turn_aborted_marker(projection.final_text)
-            if aborted:
-                result.interrupted = True
-                result.error = result.error or "codex reported turn_aborted"
+        item = (note.get("params") or {}).get("item") or {}
+        aborted = (note.get("method") == "item/completed" and item.get("type") == "agentMessage"
+                   and _has_turn_aborted_marker(item.get("text") or ""))
+        if aborted:
+            result.interrupted = True
+            result.error = result.error or "codex reported turn_aborted"
         return projection, aborted
 
     def run_turn(

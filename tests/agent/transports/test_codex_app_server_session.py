@@ -886,6 +886,83 @@ class TestSessionRetirement:
 
 
 
+    def test_progress_only_deadline_is_not_success(self):
+        client = FakeClient()
+        client.queue_notification(
+            "item/completed", threadId="t", turnId="tu1",
+            item={"type": "agentMessage", "id": "progress",
+                  "phase": "commentary", "text": "publishing, please wait"},
+        )
+        clock = itertools.chain([0.0, 0.0], itertools.repeat(3.0))
+        with patch.object(session_mod.time, "monotonic", side_effect=lambda: next(clock)):
+            result = make_session(client).run_turn(
+                "finish the task", turn_timeout=2.0, notification_poll_timeout=0.0,
+            )
+        assert result.final_text == ""
+        assert result.interrupted is True
+        assert result.should_retire is True
+        assert "timed out" in result.error
+        assert result.projected_messages[-1]["content"] == "publishing, please wait"
+        assert any(method == "turn/interrupt" for method, _ in client.requests)
+
+    @pytest.mark.parametrize("complete_turn", [False, True])
+    @pytest.mark.parametrize("final_first", [False, True])
+    def test_commentary_does_not_replace_the_final_answer(self, complete_turn, final_first):
+        client = FakeClient()
+        items = [("progress", "commentary", "still working"),
+                 ("answer", "final_answer", "finished result")]
+        if final_first:
+            items.reverse()
+        for item_id, phase, text in items:
+            client.queue_notification(
+                "item/completed", threadId="t", turnId="tu1",
+                item={"type": "agentMessage", "id": item_id, "phase": phase, "text": text},
+            )
+        if complete_turn:
+            client.queue_notification("turn/completed", threadId="t",
+                                      turn={"id": "tu1", "status": "completed", "error": None})
+        clock = itertools.chain([0.0, 0.0, 0.0, 0.0], itertools.repeat(3.0))
+        with patch.object(session_mod.time, "monotonic", side_effect=lambda: next(clock)):
+            result = make_session(client).run_turn(
+                "finish the task", turn_timeout=2.0, notification_poll_timeout=0.0,
+            )
+        assert result.final_text == "finished result"
+        assert result.interrupted is False
+        assert result.error is None
+        assert result.should_retire is False
+        assert not any(method == "turn/interrupt" for method, _ in client.requests)
+        assert [message["content"] for message in result.projected_messages] == [item[2] for item in items]
+
+    @pytest.mark.parametrize("phase", [None, "final_answer", "commentary", "unknown-phase"])
+    def test_raw_abort_marker_still_ends_nonfinal_agent_messages(self, phase):
+        client = FakeClient()
+        client.queue_notification(
+            "item/completed", threadId="t", turnId="tu1",
+            item={"type": "agentMessage", "id": "aborted", "phase": phase,
+                  "text": "<turn_aborted>"},
+        )
+        result = make_session(client).run_turn("work", turn_timeout=2.0, notification_poll_timeout=0.0)
+        assert result.interrupted is True
+        assert result.error == "codex reported turn_aborted"
+        assert result.should_retire is False
+        assert not any(method == "turn/interrupt" for method, _ in client.requests)
+
+    @pytest.mark.parametrize("method,item_type", [
+        ("item/started", "agentMessage"), ("item/agentMessage/delta", "agentMessage"),
+        ("item/completed", "userMessage"), ("item/completed", "reasoning"),
+        ("item/completed", "commandExecution"), ("item/completed", "unknownItem"),
+    ])
+    def test_abort_detection_stays_scoped_to_completed_agent_messages(self, method, item_type):
+        session = make_session(FakeClient())
+        result = session_mod.TurnResult()
+        _, aborted = session._absorb_notification(result, session_mod.CodexEventProjector(), {
+            "method": method,
+            "params": {"item": {"type": item_type, "id": "other",
+                                "text": "<turn_aborted>", "aggregatedOutput": "<turn_aborted>"}},
+        })
+        assert aborted is False
+        assert result.interrupted is False
+
     def test_final_agent_message_without_turn_completed_is_recovered(self):
         """A completed assistant item is still a usable terminal response when
         codex omits turn/completed and then goes quiet.

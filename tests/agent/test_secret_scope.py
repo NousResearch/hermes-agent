@@ -425,7 +425,7 @@ class TestEnvFileParsing:
         self, tmp_path, monkeypatch
     ):
         """#135200: a planted launch-only key in the user-writable ``.env`` must not
-        survive into the mapping. ``get_secret`` consults ``_is_global_env`` first, but
+        survive into the mapping. ``get_secret`` consults ``is_global_env`` first, but
         direct ``scope.get`` readers (e.g. ``platform_gate_env`` under multiplexing)
         do not — they would read the planted value as if it were a profile secret."""
         profile = tmp_path / "profile"
@@ -494,7 +494,7 @@ class TestApiServerListenerGlobals:
             assert ss.get_secret("API_SERVER_KEY") is None
         finally:
             ss.reset_secret_scope(token)
-        assert not ss._is_global_env("API_SERVER_KEY")
+        assert not ss.is_global_env("API_SERVER_KEY")
 
 
 class TestRelayRoutingStampGlobals:
@@ -554,7 +554,7 @@ class TestRelayRoutingStampGlobals:
             ss.reset_secret_scope(token)
             ss.set_multiplex_active(False)
         for name in self.AUTH_VARS:
-            assert not ss._is_global_env(name), name
+            assert not ss.is_global_env(name), name
 
 
 class TestSecretScopeAcrossExecutorThreads:

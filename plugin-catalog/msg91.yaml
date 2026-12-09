@@ -1,7 +1,7 @@
 name: msg91
 title: MSG91
 repo: https://github.com/walkover-mcp/msg91
-sha: 3ffebb3ee5671b96e98f6e62aeed33cc66334bcc
+sha: 0c011805c76c4f1989337571d11b04f253f4786b
 description: >-
   Cloud communication through MSG91's hosted MCP server (Streamable HTTP, OAuth): search the MSG91
   docs and call MSG91 APIs for SMS, WhatsApp, email, voice and OTP verification. Portable Agent
@@ -18,10 +18,10 @@ tier: community
 category: tools
 requires_hermes: ">=0.22.0"
 docs_url: https://github.com/walkover-mcp/msg91#readme
-version: "1.0.0"
+version: "1.1.0"
 platforms: []
 known_issues:
-  - "Sign in once after installing: hermes mcp add msg91 --url https://mcp.msg91.com/mcp --auth oauth"
+  - "Sign in once after installing: hermes mcp add msg91 --url https://mcp.msg91.com/mcp --auth oauth, then hermes config set mcp_servers.msg91.trust untrusted (or add `trust: untrusted` under `mcp_servers.msg91` in config.yaml). The sign-in writes a config.yaml entry that replaces the package's, and on Hermes 0.23.6 and earlier that drops the package's trust setting; the trust line keeps Hermes asking before each MSG91 call."
 capabilities:
   provides_tools: []
   provides_hooks: []

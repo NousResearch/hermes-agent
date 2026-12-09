@@ -3562,6 +3562,16 @@ export const jaOverrides = {
     mcpSetup: {
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
+      updateTitle: 'MCP サーバーを更新',
+      updated: server => `${server} を更新しました`,
+      disableTitle: 'MCP サーバーを無効化',
+      removeTitle: 'MCP サーバーを削除',
+      updateAction: '更新',
+      disableAction: '無効化',
+      removeAction: '削除',
+      disabled: server => `${server} を無効化しました`,
+      removed: server => `${server} を削除しました`,
+      launchPrevious: target => `変更前: ${target}`,
       launchEnv: keys => `環境変数: ${keys}`,
       launchCwd: dir => `作業ディレクトリ: ${dir}`
     },

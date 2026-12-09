@@ -6,6 +6,16 @@ export const zhHantAssistant = {
     mcpSetup: {
       launchCommand: target => `將執行：${target}`,
       launchRemote: target => `將連線：${target}`,
+      updateTitle: '更新 MCP 伺服器',
+      updated: server => `已更新 ${server}`,
+      disableTitle: '停用 MCP 伺服器',
+      removeTitle: '移除 MCP 伺服器',
+      updateAction: '更新',
+      disableAction: '停用',
+      removeAction: '移除',
+      disabled: server => `已停用 ${server}`,
+      removed: server => `已移除 ${server}`,
+      launchPrevious: target => `先前：${target}`,
       launchEnv: keys => `環境變數：${keys}`,
       launchCwd: dir => `工作目錄：${dir}`
     },

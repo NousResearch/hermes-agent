@@ -607,13 +607,40 @@ def test_every_cache_save_step_skips_commit_and_channel_claims():
 
 
 def test_win32_assembly_cache_uses_exact_key_without_prefix_restore_keys():
-    jobs = _workflow("desktop-release-win32-bundle.yml")["jobs"]
-    assembler = jobs[universal_assembler(jobs)]
-    assert assembler["cache-mode"] == "read"
-    restore = next(step for step in assembler["steps"]
-                   if step.get("name") == "Restore the bundle-assembly caches")
-    assert "win32-assembly-v1-" in restore["with"]["key"]
-    assert "restore-keys" not in restore["with"]
+    # Both candidate (desktop-release-win32-bundle.yml) and direct-dispatch (desktop-bundled-release.yml)
+    # assemblers keep inline post-checkout setup so older maintenance commits without new local actions
+    # still check out and assemble; keep their cache, install, and OIDC signing steps in lockstep order.
+    tracked_names = {
+        "Set up the locked build toolchain",
+        "Restore the bundle-assembly caches",
+        "Install the locked Windows bundle tooling",
+        "Azure login (OIDC)",
+        "Mint federated token for the signing dlib",
+    }
+    shared_sequences: dict[str, list[dict]] = {}
+    for workflow_name in ("desktop-release-win32-bundle.yml", "desktop-bundled-release.yml"):
+        jobs = _workflow(workflow_name)["jobs"]
+        assembler = jobs[universal_assembler(jobs)]
+        assert assembler["cache-mode"] == "read", workflow_name
+        sequence: list[dict] = []
+        for step in assembler["steps"]:
+            name = step.get("name")
+            if name not in tracked_names:
+                continue
+            if name == "Restore the bundle-assembly caches":
+                assert "win32-assembly-v1-" in step["with"]["key"], workflow_name
+                assert "restore-keys" not in step["with"], workflow_name
+            if name == "Set up the locked build toolchain":
+                assert step["with"]["save-tools-cache"] is False, workflow_name
+                assert step["with"]["cache-node"] is False, workflow_name
+                # Direct-dispatch gates archive-inputs on disposable inputs; candidate always sets true.
+                normalized = {**step, "with": {k: v for k, v in step["with"].items() if k != "archive-inputs"}}
+                sequence.append(normalized)
+            else:
+                sequence.append(step)
+        assert {step["name"] for step in sequence} == tracked_names, workflow_name
+        shared_sequences[workflow_name] = sequence
+    assert shared_sequences["desktop-release-win32-bundle.yml"] == shared_sequences["desktop-bundled-release.yml"]
 
 
 def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_sandbox():

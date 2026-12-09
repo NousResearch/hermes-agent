@@ -321,7 +321,7 @@ class TestDispatchIntegration(unittest.TestCase):
             "kernel": {"reused": True, "remote": True, "execution_count": 3},
         }
         env = ScriptedEnv([
-            ("command -v python3", lambda c: {"output": "OK\n", "returncode": 0}),
+            ("command -v python3", lambda c: {"output": "HERMES_PYTHON_OK\n", "returncode": 0}),
         ])
         with patch("tools.code_execution_tool._load_config",
                    return_value={"timeout": 30, "max_tool_calls": 5}), \
@@ -339,7 +339,7 @@ class TestDispatchIntegration(unittest.TestCase):
         from unittest.mock import MagicMock
 
         env = ScriptedEnv([
-            ("command -v python3", lambda c: {"output": "OK\n", "returncode": 0}),
+            ("command -v python3", lambda c: {"output": "HERMES_PYTHON_OK\n", "returncode": 0}),
             ("python3 script.py", lambda c: {"output": "per-call ran\n",
                                              "returncode": 0}),
         ])

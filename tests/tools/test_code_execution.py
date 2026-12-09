@@ -146,7 +146,7 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
+                    return {"output": "HERMES_PYTHON_OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "hello\n", "returncode": 0}
                 return {"output": "", "returncode": 0}
@@ -197,7 +197,7 @@ class TestExecuteCodeRemoteTempDir(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
+                    return {"output": "HERMES_PYTHON_OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "hello\n", "returncode": 0}
                 return {"output": "", "returncode": 0}
@@ -250,7 +250,7 @@ class TestRemoteSharedHostLockdown(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
+                    return {"output": "HERMES_PYTHON_OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "hello\n", "returncode": 0}
                 return {"output": "", "returncode": 0}
@@ -925,7 +925,7 @@ class TestHeadTailTruncation(unittest.TestCase):
             def execute(self, command, cwd=None, timeout=None):
                 self.commands.append((command, cwd, timeout))
                 if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
+                    return {"output": "HERMES_PYTHON_OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": "HEAD\n" + ("x" * 80_000) + "\nTAIL\n", "returncode": 0}
                 return {"output": "", "returncode": 0}
@@ -968,7 +968,7 @@ class TestHeadTailTruncation(unittest.TestCase):
 
             def execute(self, command, cwd=None, timeout=None):
                 if "command -v python3" in command:
-                    return {"output": "OK\n", "returncode": 0}
+                    return {"output": "HERMES_PYTHON_OK\n", "returncode": 0}
                 if "python3 script.py" in command:
                     return {"output": ("HEAD\n" + secret + "\n\x1b[31m"
                                        + ("x" * 80_000) + "\x1b[0m\nTAIL\n"),

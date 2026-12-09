@@ -15,11 +15,15 @@ import socket
 import threading
 import time
 
+from typing import Any, Optional
+
+from agent.redact import redact_code_output
 from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
 from tools import calls as tool_calls
 from tools.file_tools_read_tracking import programmatic_file_read
 from tools.registry import tool_error
+from utils.text import strip_ansi
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -121,25 +125,56 @@ def _handle_rpc_request(request: dict, *, allowed_tools: frozenset, tool_call_co
         logger.error("Tool call failed in %s: %s", where, exc, exc_info=True)
         result = tool_error(str(exc))
     tool_call_counter[0] += 1
-    entry = {"tool": tool_name, "args_preview": str(tool_args)[:80],
-             "duration": round(time.monotonic() - call_start, 2)}
-    error = _result_error(result)
-    if error:
-        entry["error"] = error
-    tool_call_log.append(entry)
+    _log_tool_call(tool_call_log, tool_name, tool_args, call_start, result)
     return result
+
+
+_APPROVAL_REFUSAL_STATUSES = frozenset({"blocked", "pending_approval"})
+
+
+def _result_error_and_refused(result) -> tuple[str, bool]:
+    """Return ``(error_text, refused)`` for a JSON-object tool result.
+
+    ``refused`` is True for approval/policy refusals (``status`` in
+    ``{"blocked", "pending_approval"}`` or ``approval_pending`` truthy).
+    """
+    if not isinstance(result, str) or not result.startswith("{"):
+        return "", False
+    if '"error"' not in result and '"status"' not in result and '"approval_pending"' not in result:
+        return "", False
+    try:
+        body = json.loads(result)
+    except ValueError:
+        return "", False
+    if not isinstance(body, dict):
+        return "", False
+    error = body.get("error")
+    error_text = str(error)[:300] if error else ""
+    refused = (
+        body.get("status") in _APPROVAL_REFUSAL_STATUSES
+        or bool(body.get("approval_pending"))
+    )
+    return error_text, refused
 
 
 def _result_error(result) -> str:
     """The ``error`` text of a JSON-object tool result, else ``""``."""
-    if not isinstance(result, str) or not result.startswith("{") or '"error"' not in result:
-        return ""
-    try:
-        body = json.loads(result)
-    except ValueError:
-        return ""
-    error = body.get("error") if isinstance(body, dict) else None
-    return str(error)[:300] if error else ""
+    return _result_error_and_refused(result)[0]
+
+
+def _log_tool_call(tool_call_log: list, tool_name: str, tool_args, call_start: float, result) -> None:
+    """Record one dispatched tool call's telemetry and error/refusal classification."""
+    entry: dict = {
+        "tool": tool_name,
+        "args_preview": str(tool_args)[:80],
+        "duration": round(time.monotonic() - call_start, 2),
+    }
+    error, refused = _result_error_and_refused(result)
+    if error:
+        entry["error"] = error
+    if refused:
+        entry["refused"] = True
+    tool_call_log.append(entry)
 
 
 def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
@@ -147,6 +182,61 @@ def tool_errors_since(tool_call_log: list, start: int = 0) -> list:
     ignores a helper's ``{"error": ...}`` return would otherwise report plain success while
     the write/patch it relied on never happened."""
     return [{"tool": e["tool"], "error": e["error"]} for e in tool_call_log[start:] if e.get("error")][:5]
+
+
+def tool_failures_since(tool_call_log: list, start: int = 0) -> tuple[int, int]:
+    """``(calls, failures)`` since *start* — the untruncated counts behind ``tool_errors_since``.
+    A cell whose calls ALL failed did not do the work its output implies, and the five entries
+    that fit in the result cannot tell that from a cell that lost one call of fifty. Approval
+    refusals (``refused``) are excluded from the failure count: a user denial or pending
+    approval is an intentional policy decision, not a tool malfunction."""
+    entries = tool_call_log[start:]
+    return len(entries), sum(1 for entry in entries if entry.get("error") and not entry.get("refused"))
+
+
+def _sanitize_output_text(text: str) -> str:
+    """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
+    so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
+    return redact_code_output(strip_ansi(text))
+
+
+def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
+                  user_summary: Optional[str] = None) -> str:
+    body: dict[str, Any] = {
+        "status": "error", "error": error, "tool_calls_made": tool_calls_made, "duration_seconds": duration,
+    }
+    if user_summary:
+        body["user_summary"] = user_summary  # one human sentence; surfaces show it before the model text
+    return json.dumps(body, ensure_ascii=False)
+
+
+def _tool_failure_notice(tool_calls: int, tool_errors: list) -> str:
+    """One sentence naming the tool failure that voids a cell's output."""
+    first = tool_errors[0] if tool_errors else {}
+    detail = f"{first.get('tool', 'tool')}: {first.get('error', '')}" if first.get("error") else ""
+    notice = (f"all {tool_calls} execute_code tool call(s) failed, so nothing they were asked "
+              "to do took effect")
+    return f"{notice} (first: {detail})" if detail else notice
+
+
+def _apply_tool_failure_status(result: dict[str, Any], *, tool_calls: int,
+                               tool_failures: int, output_key: str = "output") -> None:
+    """A cell whose in-script tool calls ALL failed must not read as a plain success: the script
+    can drop a helper's ``{"error": ...}`` return and still print a confident summary (or die to
+    ``KeyError: 'output'`` because the error body has no ``output`` key), and the model then
+    treats a failed sweep as done. Whatever the script itself produced stays in ``output``; one
+    call that went through is enough to keep the plain result (the script recovered)."""
+    if (tool_calls <= 0 or tool_failures < tool_calls
+            or result.get("status") not in ("success", "error")):
+        return  # timeout/interrupted already say why the cell is not a success
+    notice = _sanitize_output_text(_tool_failure_notice(tool_calls, result.get("tool_errors") or []))
+    output = result.get(output_key) or ""
+    result[output_key] = f"{output}\n\n⚠️ {notice}" if output else f"⚠️ {notice}"
+    if result["status"] == "success":
+        result["status"] = "error"
+        result["error"] = notice
+    else:
+        result["error"] = f"{result.get('error') or 'The cell failed.'} — {notice}"
 
 
 def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: list,

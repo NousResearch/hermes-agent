@@ -31,7 +31,8 @@ from tools.registry import registry, tool_error
 from hermes_time import get_timezone_name
 from tools.code_execution_env import _child_cwd_ladder, _resolve_child_cwd, _resolve_child_python
 from tools.code_execution_rpc import (
-    _execute_checked, _private_dirs_cmd, _remote_write, _rpc_poll_loop, tool_errors_since,
+    _apply_tool_failure_status, _error_result, _execute_checked, _private_dirs_cmd, _remote_write,
+    _rpc_poll_loop, _sanitize_output_text, tool_errors_since, tool_failures_since,
 )
 from tools.results import head_tail_split, truncation_notice
 
@@ -513,14 +514,6 @@ def _format_interrupted_output(stdout_text: str) -> str:
     return f"{stdout_text}\n{marker}" if stdout_text else marker
 
 
-def _sanitize_output_text(text: str) -> str:
-    """ANSI strip + secret redaction for tool-bound output text. Output often echoes source/config,
-    so redact_code_output keeps code_file=True except on env-dump-shaped lines."""
-    from utils.text import strip_ansi
-    from agent.redact import redact_code_output
-    return redact_code_output(strip_ansi(text))
-
-
 def _clean_output(stdout_text: str, env: Any = None) -> tuple[str, dict[str, Any]]:
     """Shared output pipeline: ANSI strip, secret redaction, then byte-cap (with spill).
     Redact before the cap, as the local kernel does: a cut can separate ``DB_PASSWORD=`` from its value."""
@@ -533,14 +526,6 @@ def _with_timeout_notice(stdout_text: str, timeout_msg: str) -> str:
     return stdout_text + f"\n\n⏰ {timeout_msg}" if stdout_text else f"⏰ {timeout_msg}"
 
 
-def _error_result(error: str, *, tool_calls_made: int = 0, duration: float = 0,
-                  user_summary: Optional[str] = None) -> str:
-    body = {"status": "error", "error": error, "tool_calls_made": tool_calls_made, "duration_seconds": duration}
-    if user_summary:
-        body["user_summary"] = user_summary  # one human sentence; surfaces show it before the model text
-    return json.dumps(body, ensure_ascii=False)
-
-
 def _remote_failure(exc: BaseException, exec_start: float, tool_calls_made: int) -> str:
     duration = round(time.monotonic() - exec_start, 2)
     logger.error("execute_code remote failed after %ss with %d tool calls: %s: %s",
@@ -549,6 +534,10 @@ def _remote_failure(exc: BaseException, exec_start: float, tool_calls_made: int)
 
 
 _REMOTE_EXIT_STATUS = {124: "timeout", 130: "interrupted"}
+
+# Printed by the remote interpreter probe: the marker, not the command's exit code, is the
+# evidence that python3 actually ran code there.
+_PYTHON_PROBE_MARKER = "HERMES_PYTHON_OK"
 
 
 def _remote_result(status: str, raw_stdout: str, exec_start: float, fields: dict[str, Any],
@@ -667,6 +656,8 @@ def _run_remote_per_call(env, env_type: str, code: str, effective_task_id: str,
     elif exit_code != 0:
         result["status"] = "error"
         result["error"] = f"Script exited with code {exit_code}"
+    calls, failures = tool_failures_since(tool_call_log)
+    _apply_tool_failure_status(result, tool_calls=calls, tool_failures=failures)
     return json.dumps(result, ensure_ascii=False)
 
 
@@ -685,10 +676,21 @@ def _execute_remote(code: str, task_id: Optional[str], enabled_tools: Optional[l
     with _call_in_flight(_resolve_container_task_id(effective_task_id)):
         exec_start = time.monotonic()
         try:
-            py_check = env.execute("command -v python3 >/dev/null 2>&1 && echo OK", cwd="/", timeout=15)
-            if "OK" not in py_check.get("output", ""):
-                return _error_result(f"Python 3 is not available in the {env_type} terminal "
-                                     "environment. Install Python to use execute_code with remote backends.")
+            py_check = env.execute(
+                "command -v python3 >/dev/null 2>&1 && "
+                "python3 -c 'import sys; print(\"HERMES_PYTHON_\" + \"OK\")'",
+                cwd="/", timeout=15,
+            )
+            if (py_check.get("returncode", 0) != 0
+                    or _PYTHON_PROBE_MARKER not in (py_check.get("output") or "")):
+                # Proof the interpreter EXECUTES our code, not just that the name resolves: a
+                # launcher shim whose interpreter is gone prints a shebang error and can still
+                # exit 0, so the script "ran" and reported success without a cell.
+                detail = _sanitize_output_text((py_check.get("output") or "").strip())[:500] or "no output"
+                return _error_result(
+                    f"Python 3 is not usable in the {env_type} terminal environment ({detail}). "
+                    "Fix python3 there to use execute_code with remote backends."
+                )
             # Session-kernel path: one persistent kernel per owner on the
             # run-to-completion transport. Spawn failure falls OPEN to the per-call
             # path below so a degraded remote host never blocks execution.

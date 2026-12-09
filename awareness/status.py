@@ -156,7 +156,8 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     wakes = set().union(*(r.wakes for r in accounts))
     return StatusReport(
         accounts=accounts, triage_calls=len(calls), wakes=len(wakes), wakes_today=wakes_today,
-        triaged_today=sum(int(e["items"]) for e in today if e["kind"] == "triage"),
+        # Sorted: by triage, or in code before it (clear machine mail, awareness.filters.automated_mail).
+        triaged_today=sum(int(e["items"]) for e in today if e["kind"] in ("triage", queue.EVENT_SORTED_IN_CODE)),
         cost_today_usd=sum(float(e["cost_usd"] or 0.0) for e in today),
         digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
         total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),

@@ -218,6 +218,24 @@ function parseDisplayMetadata(metadata: SessionMessage['display_metadata']): nul
 
 // A micro-compaction merge (`display_metadata.model_only`) is the model's copy of prompts whose originals
 // the history shows: the owner's resume snapshot keeps it as an undo target, and it is never painted.
+// awareness/session.py::TURN_START_KEY: a hidden row that opens a delivery as its own turn.
+const TURN_START_METADATA_KEY = 'awareness_turn_start'
+
+function opensTurn(message: SessionMessage): boolean {
+  return message.display_kind === 'hidden' && parseDisplayMetadata(message.display_metadata)?.[TURN_START_METADATA_KEY] === true
+}
+
+/** The first assistant bubble after each opener starts its own turn (no person's row in between). */
+function markTurnStarts(result: ChatMessage[], openers: readonly number[]) {
+  for (const at of openers) {
+    const first = result.slice(at).find(message => message.role !== 'system')
+
+    if (first?.role === 'assistant') {
+      first.turnStart = true
+    }
+  }
+}
+
 function isPainted(message: SessionMessage): boolean {
   return parseDisplayMetadata(message.display_metadata)?.model_only !== true
 }
@@ -649,7 +667,22 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
   // `index` stays the stored row position (it keys tool-part and message ids), so skipped merges shift nothing.
   const painted = messages.flatMap((message, index) => (isPainted(message) ? [{ index, message }] : []))
 
+  // Where in ``result`` each delivery Hermes opened as its own turn begins (opensTurn).
+  const turnOpeners: number[] = []
+
+  const noteTurnOpener = (message: SessionMessage, index: number) => {
+    if (!opensTurn(message)) {
+      return
+    }
+
+    flushPendingTools(index)
+    activeAssistantIndex = null
+    turnOpeners.push(result.length)
+  }
+
   painted.forEach(({ message, index }) => {
+    noteTurnOpener(message, index)
+
     if (message.role === 'assistant') {
       nearestAssistant = message
     } else if (message.role === 'user' || message.role === 'system') {
@@ -866,6 +899,7 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     drawnRow(result[result.length - 1])
   })
   flushPendingTools(messages.length)
+  markTurnStarts(result, turnOpeners)
 
   const withoutGeneratedImageEchoes = result.map(message =>
     message.role === 'assistant'

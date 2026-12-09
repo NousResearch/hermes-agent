@@ -111,3 +111,25 @@ def test_status_carries_the_model_the_people_and_how_quiet_hours_were_decided(ho
     assert status["people"] == [{"name": "Dana Lee", "reason": "you reply within an hour",
                                  "reasons": ["reply_hour"], "sent": 14}]
     assert status["quiet_source"] in {"activity", "default"} and status["quiet_label"]
+
+
+def test_the_panel_shows_the_learned_digest_time_and_counts_mail_sorted_in_code(homes, monkeypatch):
+    """"Next 8:00 AM" next to a learned 7:30: the next digest is read from the time in force, the
+    one the scheduler moves the job to, before the job itself has moved. Machine mail the filter
+    dropped before triage counts among the items sorted."""
+    from datetime import datetime, timedelta
+
+    from awareness import queue
+    from awareness.rhythm import add_activity
+    from hermes_time import now as hermes_now
+
+    _call("awareness.watch.set", account="mcp:mailfeed", on=True)
+    day = hermes_now().replace(hour=0, minute=15, second=0, microsecond=0) - timedelta(days=20)
+    with monkeypatch.context() as patch:
+        patch.setenv("HERMES_HOME", str(homes[1]))
+        add_activity([(day + timedelta(days=d, hours=h), "mail") for d in range(14) for h in range(7, 22)])  # up at 7
+        queue.record_event(queue.EVENT_SORTED_IN_CODE, account="mcp:mailfeed", items=3)
+    status = _call("awareness.status")["result"]
+    assert status["digest_at"] == "07:30" and status["digest_source"] == "activity"
+    assert datetime.fromisoformat(status["next_digest_at"]).strftime("%H:%M") == "07:30"
+    assert status["triaged_today"] == 3

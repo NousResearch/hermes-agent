@@ -46,14 +46,16 @@ interface ResponseMessagesProps {
   ids: readonly string[]
 }
 
-interface ResponseRow {
+export interface ResponseRow {
   id: string
   role: string
   hasText: boolean
   rows: number[]
+  /** A delivery Hermes opened as its own turn (ChatMessage.turnStart): a new section, timed from itself. */
+  turnStart?: boolean
 }
 
-interface ResponseSection {
+export interface ResponseSection {
   key: string
   ids: string[]
   assistantIds: string[]
@@ -84,6 +86,46 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
   a === b || (a.length === b.length && a.every((id, index) => id === b[index]))
 
 /**
+ * The transcript rows as response sections: a run of replies (and background deliveries) answering
+ * one prompt is one section; a delivery Hermes opened as its own turn (`turnStart`) starts a new one.
+ */
+export function responseSections(rows: readonly ResponseRow[]): ResponseSection[] {
+  const result: ResponseSection[] = []
+  let promptId: string | undefined
+
+  for (const row of rows) {
+    if (row.role === 'user') {
+      promptId = row.id
+    }
+
+    const response = row.role === 'assistant' || row.role === 'background'
+    const previous = result.at(-1)
+
+    if (row.turnStart) {
+      promptId = undefined
+    }
+
+    const section: ResponseSection =
+      response && previous?.response && !row.turnStart
+        ? previous
+        : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId }
+
+    if (section !== previous) {
+      result.push(section)
+    }
+
+    section.ids.push(row.id)
+    section.rows.push(...row.rows)
+
+    if (row.role === 'assistant' && row.hasText) {
+      section.assistantIds.push(row.id)
+    }
+  }
+
+  return result
+}
+
+/**
  * Keep message runtimes intact; only their visual container and footer are shared.
  *
  * memo() on the ids themselves: the list rebuilds its groups whenever the transcript changes
@@ -107,7 +149,8 @@ export const ResponseMessages = memo(
                   id,
                   role: responseMessageRole(message),
                   hasText: contentHasVisibleText(message.content),
-                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])]
+                  rows: [...renderedRowIds(message), ...(receipted.get(id) ?? [])],
+                  ...(message.metadata?.custom?.turnStart === true ? { turnStart: true } : {})
                 }
               ]
             : []
@@ -115,38 +158,7 @@ export const ResponseMessages = memo(
       )
     })
 
-    const sections = useMemo(() => {
-      const rows = JSON.parse(signature) as ResponseRow[]
-      const result: ResponseSection[] = []
-      let promptId: string | undefined
-
-      for (const row of rows) {
-        if (row.role === 'user') {
-          promptId = row.id
-        }
-
-        const response = row.role === 'assistant' || row.role === 'background'
-        const previous = result.at(-1)
-
-        const section: ResponseSection =
-          response && previous?.response
-            ? previous
-            : { key: row.id, ids: [], assistantIds: [], rows: [], response, promptId }
-
-        if (section !== previous) {
-          result.push(section)
-        }
-
-        section.ids.push(row.id)
-        section.rows.push(...row.rows)
-
-        if (row.role === 'assistant' && row.hasText) {
-          section.assistantIds.push(row.id)
-        }
-      }
-
-      return result
-    }, [signature])
+    const sections = useMemo(() => responseSections(JSON.parse(signature) as ResponseRow[]), [signature])
 
     return sections.map(section =>
       section.response ? (

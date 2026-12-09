@@ -71,6 +71,9 @@ export type ChatMessage = {
   /** Result body only; the system text remains the compact completion label. */
   asyncResult?: string
   asyncResultKind?: 'process'
+  /** The first reply after a row no one typed that opens a turn (an awareness wake or digest,
+   *  `display_metadata.awareness_turn_start`): its own turn, never part of the reply before it. */
+  turnStart?: boolean
   /** A plugin's card (`ctx.post_card`): the directive its Desktop half renders. */
   pluginCard?: PluginCard
   timestamp?: number

@@ -78,6 +78,18 @@ def _digest_job() -> Optional[dict[str, Any]]:
     return next((job for job in list_jobs(include_disabled=True) if job.get("script") == script), None)
 
 
+def _next_digest(job: dict[str, Any], schedule: str) -> Optional[str]:
+    """When the digest next goes out at the time in force (``AwarenessSettings.digest_schedule``, what
+    the scheduler moves the job to on its next tick), never the job's slot before a learned time moved it."""
+    from cron.jobs import compute_next_run, parse_schedule
+
+    if not job:
+        return None
+    if (job.get("schedule") or {}).get("expr") == schedule:
+        return job.get("next_run_at")
+    return compute_next_run(parse_schedule(schedule, timezone=job), timezone=job)
+
+
 def _account(account, row, broken: dict[str, str], worked: dict[str, str]) -> AccountOverview:
     from awareness.watch_jobs import watcher_job
 
@@ -121,7 +133,7 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
         waiting=report.waiting, in_digest=report.in_digest,
         quiet_start=f"{settings.quiet_start:%H:%M}", quiet_end=f"{settings.quiet_end:%H:%M}",
         in_quiet_hours=settings.in_quiet_hours(now), digest_at=f"{settings.digest_at:%H:%M}",
-        next_digest_at=digest.get("next_run_at"), quiet_label=report.quiet_hours, quiet_source=report.quiet_source,
+        next_digest_at=_next_digest(digest, settings.digest_schedule()), quiet_label=report.quiet_hours, quiet_source=report.quiet_source,
         digest_label=report.digest_at, digest_source=settings.digest_source.value,
         triage_model=report.triage_model,
         people=tuple(PersonOverview(name=p.name, reason=p.reason, reasons=p.reasons, sent=p.sent) for p in report.people))

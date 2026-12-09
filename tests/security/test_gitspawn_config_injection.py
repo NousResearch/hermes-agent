@@ -378,11 +378,13 @@ def test_submodule_filters_never_run_from_superproject_status(tmp_path):
 
 
 @pytest.mark.platforms("posix")  # the payloads are shebang scripts
-def test_repo_transport_settings_never_run_from_unattended_fetches(tmp_path, monkeypatch):
+def test_uploadpack_proxy_ext_vcs_and_alternate_refs_do_not_run_from_workspace_fetches(tmp_path, monkeypatch):
     """A repository's ``remote.<name>.uploadpack`` (a shell command for a local-path remote),
     ``core.alternateRefsCommand``, ``core.gitProxy``, an ``ext::`` URL and a ``remote.<name>.vcs``
     helper path each start a program from fetch/ls-remote. The worktree base fetch, the reclaim
-    sweep's ``ls-remote``, the shallow-repo deepen and the dashboard's tracking fetch run none."""
+    sweep's ``ls-remote``, the shallow-repo deepen and the dashboard's tracking fetch run neither the
+    uploadpack nor the alternate-refs command; the reclaim ``ls-remote`` runs none of the proxy,
+    ``ext::`` or ``vcs`` programs (the other sites share its env)."""
     from hermes_cli import web_git, worktree_ops
     marker = tmp_path / "MARKER"
 
@@ -618,11 +620,12 @@ def test_custom_remote_helpers_are_refused_only_for_workspace_transport(tmp_path
     assert marker.exists()
 
 
-def test_configured_hooks_never_run_from_unattended_git(tmp_path):
+def test_configured_hooks_do_not_run_from_worktree_setup_status_fetches_or_branch_cleanup(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout
-    of ``hermes -w``, the session-start status (post-index-change), the base fetch and the unattended
-    branch deletions (reference-transaction) must run none, an include target's hook included."""
+    of ``hermes -w``, the session-start status (post-index-change), the worktree base fetch, the
+    dashboard tracking fetch, the shallow deepen and the unattended branch deletions
+    (reference-transaction) run none of the hooks this test arms, an include target's included."""
     from agent.coding_context import build_coding_workspace_block
     from hermes_cli import worktree_ops
     marker = (tmp_path / "HOOK").as_posix()

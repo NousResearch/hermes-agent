@@ -893,13 +893,50 @@ def is_skill_description_truncated_for_prompt(frontmatter: dict[str, Any], limit
     return len(_normalize_skill_description(frontmatter)) > max_len
 
 
+def _is_ancestor_or_same(candidate: str, path: str) -> bool:
+    if candidate == path:
+        return True
+    try:
+        return os.path.commonpath((candidate, path)) == candidate
+    except ValueError:  # different drives on Windows
+        return False
+
+
+def _is_dir_redirect(path: str) -> bool:
+    if os.path.islink(path):
+        return True
+    is_junction = getattr(os.path, "isjunction", None)
+    return is_junction is not None and is_junction(path)
+
+
 def iter_skill_index_files(skills_dir: Path, filename: str):
     """Walk skills_dir yielding sorted paths matching *filename*; prunes
-    EXCLUDED_SKILL_DIRS and support dirs of skill roots."""
+    EXCLUDED_SKILL_DIRS, support dirs of skill roots, and symlink/junction loops."""
     matches: list[str] = []
+    # Logical dir path -> real ancestor targets collected across symlink jumps along the active
+    # DFS branch. Prunes self-loops, upward links, and mutual cycles without hiding sibling links.
+    ancestors: dict[str, tuple[str, ...]] = {}
     for root, dirs, files in os.walk(str(skills_dir), followlinks=True):
+        chain = ancestors.pop(root, ())
         has_skill_md = "SKILL.md" in files
-        dirs[:] = [d for d in dirs if d not in EXCLUDED_SKILL_DIRS and not (has_skill_md and d in SKILL_SUPPORT_DIRS)]
+        kept: list[str] = []
+        real_root: Optional[str] = None
+        for d in dirs:
+            if d in EXCLUDED_SKILL_DIRS or (has_skill_md and d in SKILL_SUPPORT_DIRS):
+                continue
+            child = os.path.join(root, d)
+            if _is_dir_redirect(child):
+                if real_root is None:
+                    real_root = os.path.normcase(os.path.realpath(root))
+                real_child = os.path.normcase(os.path.realpath(child))
+                check = chain if real_root in chain else (*chain, real_root)
+                if any(_is_ancestor_or_same(real_child, anc) for anc in check):
+                    continue
+                ancestors[child] = (*check, real_child)
+            elif chain:
+                ancestors[child] = chain
+            kept.append(d)
+        dirs[:] = kept
         if filename in files:
             matches.append(os.path.join(root, filename))
     yield from map(Path, sorted(matches))

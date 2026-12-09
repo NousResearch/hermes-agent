@@ -482,6 +482,82 @@ describe('createMediaProtocolHandler', () => {
     }
   })
 
+  it('reads a local owner clip from disk only when its backend resolves to this machine', async () => {
+    const overridden = dependencies({
+      resolveRemoteConnection: vi.fn(async () => ({
+        authMode: 'token' as const,
+        baseUrl: 'https://override.test',
+        mode: 'remote' as const,
+        token: 'secret'
+      }))
+    })
+
+    const viaOverride = await createMediaProtocolHandler(overridden)(
+      request('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?connectionId=local&profile=work')
+    )
+
+    expect(viaOverride.status).toBe(206)
+    expect(overridden.resolveRemoteConnection).toHaveBeenCalledWith({ connectionId: 'local', profile: 'work' })
+    expect(overridden.fetchLocal).not.toHaveBeenCalled()
+    expect(new URL(vi.mocked(overridden.fetchRemote).mock.calls[0][0]).origin).toBe('https://override.test')
+
+    const onDevice = dependencies({
+      resolveRemoteConnection: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:9119', mode: 'local' as const }))
+    })
+
+    const local = await createMediaProtocolHandler(onDevice)(
+      request('hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=work', { Range: 'bytes=0-1' })
+    )
+
+    expect(local.status).toBe(206)
+    expect(onDevice.resolveLocalFile).toHaveBeenCalledWith('/tmp/clip.mp4')
+    expect(vi.mocked(onDevice.fetchLocal).mock.calls[0][1].get('range')).toBe('bytes=0-1')
+    expect(onDevice.fetchRemote).not.toHaveBeenCalled()
+  })
+
+  it('keeps the chat profile on a native SSH primary shared by a named profile', async () => {
+    const endpoint: GatewayEndpoint = {
+      api_origin: 'http://127.0.0.1:47002',
+      authority_epoch: 1,
+      capabilities: ['session-authority-v1'],
+      instance_id: 'ssh-gw-shared',
+      profile_id: '/home/user/.hermes',
+      runtime_protocol: 1,
+      supervisor: 'none',
+      transport: 'ssh'
+    }
+    const baseUrl = 'http://127.0.0.1:51235'
+    const descriptor = {
+      ...sshGatewayConnectionDescriptor({
+        baseUrl,
+        endpoint,
+        hostLabel: 'user@vps',
+        ownershipId: 'vps-ssh',
+        source: 'registry:vps'
+      }),
+      profile: 'research',
+      sharedPrimary: true
+    }
+    const mint = vi.fn(async () => 'native-ticket')
+    const unregister = registerRemoteGatewayTickets(baseUrl, endpoint, { mint })
+
+    try {
+      const deps = dependencies({ resolveRemoteConnection: vi.fn(async () => descriptor as never) })
+
+      const response = await createMediaProtocolHandler(deps)(
+        request('hermes-media://remote/%2Fhome%2Fuser%2Fclip.mp4?profile=research')
+      )
+
+      expect(response.status).toBe(206)
+      const [rawUrl, headers] = vi.mocked(deps.fetchRemote).mock.calls[0]
+      expect(new URL(rawUrl).searchParams.get('profile')).toBe('research')
+      expect(headers.get('x-hermes-gateway-ticket')).toBe('native-ticket')
+      expect(mint.mock.calls).toEqual([['native-http', 'research']])
+    } finally {
+      unregister()
+    }
+  })
+
   it('fails closed for unsupported extensions and missing remote auth', async () => {
     const deps = dependencies({
       resolveRemoteConnection: vi.fn(async () => ({

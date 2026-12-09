@@ -22,7 +22,8 @@ _MISSING_KEY = "EXA_API_KEY environment variable not set. Get your API key at ht
 def _get_exa_client() -> Any:
     def _factory(api_key: str) -> Any:
         from exa_py import Exa  # deliberately lazy
-        client = Exa(api_key=api_key)
+        # Match the keyless request timeout rather than the SDK's 600-second default.
+        client = Exa(api_key=api_key, timeout=30)
         client.headers["x-exa-integration"] = "hermes-agent"
         return client
 

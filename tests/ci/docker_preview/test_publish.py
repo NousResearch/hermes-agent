@@ -5,6 +5,7 @@ expect; nothing reaches a registry or GitHub, and no container tool runs.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import subprocess
@@ -396,3 +397,57 @@ def test_slim_outputs_survive_a_crash_on_desktop(world, capsys):
     assert "desktop-outcome" not in outputs
     assert "::error " in capsys.readouterr().out
     assert not (world["temp"] / "auth" / "auth.json").exists()
+
+
+# --- a write that is not this run's preview -------------------------------------------------
+
+def copy_ctx(world, **tags):
+    inputs = publish._inputs(world["env"])
+    inputs = dataclasses.replace(inputs, tags={**inputs.tags, **tags})
+    return publish.Context(world["env"], inputs, world["skopeo"], world["registry"], lambda path: world["free"])
+
+
+def refused_before_anything(world, out):
+    assert out.detail.startswith("refused to write "), out.detail
+    assert out.outcome == "error"
+    assert world["skopeo"].calls == []
+    assert world["registry"].calls == []
+
+
+def test_g1_another_tag_than_this_run_s_is_refused(world):
+    world["skopeo"].fail.add("--version")
+    refused_before_anything(world, publish.copy(copy_ctx(world), "slim", "v0.23.4-pr1234-1a2b3c4"))
+
+
+@pytest.mark.parametrize("tag", ["v0.23.3", "latest", "rc.1-v0.23.3", "canary.20261209T065445Z-v0.23.3"])
+def test_g2_a_name_that_is_not_a_preview_tag_is_refused(world, tag):
+    world["skopeo"].fail.add("--version")
+    refused_before_anything(world, publish.copy(copy_ctx(world, slim=tag), "slim", tag))
+
+
+@pytest.mark.parametrize(("variant", "tag"), [
+    ("slim", "v0.23.3-pr999-1a2b3c4"),
+    ("slim", "v0.23.3-pr1234-abcdef1"),
+    ("slim", "v0.23.3-pr1234-1a2b3c4-amd64"),
+    ("slim", "v0.23.3-pr1234-1a2b3c4-desktop"),
+    ("desktop", SLIM),
+], ids=["g3-other-pr", "g4-other-commit", "g5-arch", "g6a-desktop-as-slim", "g6b-slim-as-desktop"])
+def test_g3_to_g6_another_pr_commit_arch_or_variant_is_refused(world, variant, tag):
+    world["skopeo"].fail.add("--version")
+    refused_before_anything(world, publish.copy(copy_ctx(world, **{variant: tag}), variant, tag))
+
+
+@pytest.mark.parametrize("destination", ["docker://docker.io/nousresearch/hermes-sandbox",
+                                         "docker://index.docker.io/nousresearch/hermes-agent"])
+def test_g7_another_destination_is_refused(world, monkeypatch, destination):
+    monkeypatch.setattr(publish, "DESTINATION", destination)
+    world["skopeo"].fail.add("--version")
+    refused_before_anything(world, publish.copy(copy_ctx(world), "slim", SLIM))
+
+
+def test_this_run_s_preview_is_copied_to_exactly_the_checked_destination(world):
+    out = publish.copy(copy_ctx(world), "slim", SLIM)
+
+    assert out.outcome == "published"
+    copy_argv = next(argv for argv, _, _ in world["skopeo"].calls if argv[1] == "copy")
+    assert copy_argv[-1] == "docker://docker.io/nousresearch/hermes-agent:" + SLIM

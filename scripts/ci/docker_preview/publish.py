@@ -142,8 +142,35 @@ class Context:
         return {**{key: value for key, value in self.env.items() if key not in _SECRETS}, **extra}
 
 
+def _write_refusal(inputs: Inputs, variant: str, tag: str, destination: str) -> str | None:
+    """Why writing ``destination`` is not exactly this run's ``variant`` preview, else None.
+
+    The Docker Hub credential can also write release tags, so nothing else may be written."""
+    if tag != inputs.tags.get(variant):
+        return "not this run's tag"
+    parsed = tags.parse(tag)
+    if parsed is None:
+        return "not a preview tag"
+    if parsed.pr != inputs.pr:
+        return "not this run's PR"
+    if parsed.commit != inputs.head_sha[:7]:
+        return "not this run's commit"
+    if parsed.arch is not None:
+        return "a single-arch tag"
+    if parsed.desktop != (variant == "desktop"):
+        return f"not the {variant} tag"
+    if destination != "docker://docker.io/nousresearch/hermes-agent:" + tag:
+        return "not the preview repository"
+    return None
+
+
 def copy(ctx: Context, variant: str, tag: str) -> Outcome:
-    """skopeo copy of the validated archive to ``tag``, verified twice; logs out in any case."""
+    """skopeo copy of the validated archive to ``tag``, verified twice; logs out in any case.
+    Anything but this run's preview of ``variant`` is refused before any command or request."""
+    destination = f"{DESTINATION}:{tag}"
+    refusal = _write_refusal(ctx.inputs, variant, tag, destination)
+    if refusal is not None:
+        return Outcome("error", "", f"refused to write {tag!r}: {refusal}")
     inputs, entry = ctx.inputs, ctx.inputs.validated[variant]
     code, _ = ctx.run(["skopeo", "--version"], None, ctx.child_env())
     if code != 0:
@@ -163,7 +190,7 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
         if ctx.run(login, ctx.env["DOCKERHUB_TOKEN"].encode("utf-8"), ctx.child_env())[0] != 0:
             return Outcome("error", "", "registry login failed")
         argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile", str(digest_file),
-                f"oci-archive:{entry['path']}", f"{DESTINATION}:{tag}"]
+                f"oci-archive:{entry['path']}", destination]
         code, output = ctx.run(argv, None, ctx.child_env(TMPDIR=str(scratch)))
         print(output)
         if code != 0:

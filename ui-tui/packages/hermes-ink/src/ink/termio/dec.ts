@@ -20,6 +20,9 @@ export const DEC = {
   MOUSE_SGR: 1006,
   FOCUS_EVENTS: 1004,
   BRACKETED_PASTE: 2004,
+  // Color-scheme update notices: the terminal sends CSI ? 997 ; 1|2 n when its
+  // theme flips dark/light (contour, kitty, ghostty, foot, ...).
+  COLOR_SCHEME_UPDATES: 2031,
   SYNCHRONIZED_UPDATE: 2026
 } as const
 
@@ -40,6 +43,9 @@ export const EBP = decset(DEC.BRACKETED_PASTE)
 export const DBP = decreset(DEC.BRACKETED_PASTE)
 export const EFE = decset(DEC.FOCUS_EVENTS)
 export const DFE = decreset(DEC.FOCUS_EVENTS)
+export const ENABLE_COLOR_SCHEME_UPDATES = decset(DEC.COLOR_SCHEME_UPDATES)
+export const DISABLE_COLOR_SCHEME_UPDATES = decreset(DEC.COLOR_SCHEME_UPDATES)
+export const DISABLE_FOCUS_AND_SCHEME_REPORTS = DFE + DISABLE_COLOR_SCHEME_UPDATES
 export const SHOW_CURSOR = decset(DEC.CURSOR_VISIBLE)
 export const HIDE_CURSOR = decreset(DEC.CURSOR_VISIBLE)
 export const ENTER_ALT_SCREEN = decset(DEC.ALT_SCREEN_CLEAR)

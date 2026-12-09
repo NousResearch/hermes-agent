@@ -1,5 +1,5 @@
 import { useStore } from '@nanostores/react'
-import { type PointerEvent as ReactPointerEvent, useRef } from 'react'
+import { type PointerEvent as ReactPointerEvent, useEffect, useRef } from 'react'
 
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
@@ -12,32 +12,43 @@ import {
   setChatColumnWidth
 } from '@/store/chat-column-width'
 
+/** A gesture in flight, owned by the gutter that started it. */
+interface DragSession {
+  /** Pending animation frame, 0 when the last move has already been painted. */
+  frame: number
+  /** The width the release will commit. */
+  next: number
+  /** Ends the gesture: detaches listeners, drops the frame, commits or reverts. */
+  end: (commit: boolean) => void
+}
+
 /**
  * The draggable gutters beside the conversation.
  *
- * They only exist while the column is capped — an uncapped column has no edge
- * to grab, and a gutter on a full-width transcript would look like a divider
- * that does nothing. Dragging measures from the THREAD's center (not the
- * window's: side rails and panes shift the column), paints every frame through
- * the CSS variable, and commits one value on release so the store is written
- * once per gesture rather than once per pixel.
+ * Two rules carry the feel:
+ *
+ * - The measure comes from the THREAD's centre, not the window's. Side rails and
+ *   pane splits move the column, and a window-relative number would drift away
+ *   from the text it is sizing.
+ * - Moves paint the CSS variable every animation frame and commit ONE store
+ *   write on release, so a gesture costs one persistence write rather than one
+ *   per pixel.
+ *
+ * They render even when the column is UNCAPPED. A full-width column still has
+ * edges at the pane's sides, and dragging inward from there is the way back to a
+ * readable measure without a trip to Settings — dropping the gutters at `100%`
+ * would leave the widest state as the one state you cannot drag out of. The CSS
+ * pins them to the edge when there is no cap (`max(0.25rem, …)`), so they stay
+ * grabbable at that width.
  */
 export function ChatColumnGutter() {
   const { t } = useI18n()
   const width = useStore($chatColumnWidth)
-  const drag = useRef<{ frame: number; next: number } | null>(null)
+  const session = useRef<DragSession | null>(null)
 
-  if (width <= 0) {
-    return null
-  }
-
-  const commit = (next: number) => {
-    setChatColumnWidth(next)
-
-    if (next !== width) {
-      triggerHaptic('tap')
-    }
-  }
+  // A tile can be closed, a route changed, or a split collapsed mid-drag; ending
+  // the gesture here keeps the listeners off a dead element.
+  useEffect(() => () => session.current?.end(false), [])
 
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) {
@@ -54,70 +65,90 @@ export function ChatColumnGutter() {
     event.preventDefault()
     element.setPointerCapture(event.pointerId)
 
-    const rect = thread.getBoundingClientRect()
-    const centerX = rect.left + rect.width / 2
-    const ceiling = Math.max(CHAT_COLUMN_WIDTH_MIN, Math.min(CHAT_COLUMN_WIDTH_MAX, rect.width))
-
-    drag.current = { frame: 0, next: width }
-
+    /**
+     * A symmetric column's width from the pointer's distance to the centre.
+     * `0` means "past the pane's own edge" — nothing left to cap.
+     */
     const measure = (clientX: number) => {
-      const half = Math.abs(clientX - centerX)
+      const rect = thread.getBoundingClientRect()
+      const half = Math.abs(clientX - (rect.left + rect.width / 2))
 
-      // Past the pane's own width there is nothing left to cap.
-      return Math.round(half * 2) >= rect.width - 32 ? 0 : Math.round(half * 2)
+      return half * 2 >= rect.width - 16 ? 0 : Math.round(half * 2)
     }
 
     const paint = () => {
-      const state = drag.current
+      const live = session.current
 
-      if (!state) {
+      if (!live) {
         return
       }
 
-      state.frame = 0
-      paintChatColumnWidth(state.next)
+      live.frame = 0
+      paintChatColumnWidth(live.next)
     }
 
-    const move = (clientX: number) => {
-      const state = drag.current
+    const track = (clientX: number) => {
+      const live = session.current
 
-      if (!state) {
+      if (!live) {
         return
       }
 
+      // Re-read the pane every move: a drag can outlive a window resize, and a
+      // stale ceiling would let the column grow past the pane or clamp early.
+      const paneWidth = thread.getBoundingClientRect().width
+      const ceiling = Math.max(CHAT_COLUMN_WIDTH_MIN, Math.min(CHAT_COLUMN_WIDTH_MAX, paneWidth))
       const raw = measure(clientX)
 
-      state.next = raw === 0 ? 0 : Math.min(Math.max(raw, CHAT_COLUMN_WIDTH_MIN), ceiling)
+      live.next = raw === 0 ? 0 : Math.min(Math.max(raw, CHAT_COLUMN_WIDTH_MIN), ceiling)
 
-      // Coalesce to one paint per frame; pointermove can outrun the compositor.
-      if (!state.frame) {
-        state.frame = requestAnimationFrame(paint)
+      // One paint per frame: pointermove outruns the compositor.
+      if (!live.frame) {
+        live.frame = requestAnimationFrame(paint)
       }
     }
 
-    const onMove = (moveEvent: PointerEvent) => move(moveEvent.clientX)
+    const onMove = (moveEvent: PointerEvent) => track(moveEvent.clientX)
 
-    const finish = () => {
-      const state = drag.current
+    function onRelease() {
+      end(true)
+    }
 
-      drag.current = null
+    function end(commit: boolean) {
+      const live = session.current
 
-      if (state?.frame) {
-        cancelAnimationFrame(state.frame)
-      }
-
+      session.current = null
       element.removeEventListener('pointermove', onMove)
-      element.removeEventListener('pointerup', finish)
-      element.removeEventListener('pointercancel', finish)
+      element.removeEventListener('pointerup', onRelease)
+      element.removeEventListener('pointercancel', onRelease)
 
-      if (state) {
-        commit(state.next)
+      if (!live) {
+        return
       }
+
+      if (live.frame) {
+        cancelAnimationFrame(live.frame)
+      }
+
+      if (!commit) {
+        // Cancelled: put the committed value back on screen.
+        paintChatColumnWidth($chatColumnWidth.get())
+
+        return
+      }
+
+      if (live.next !== width) {
+        triggerHaptic('tap')
+      }
+
+      setChatColumnWidth(live.next)
     }
+
+    session.current = { end, frame: 0, next: width }
 
     element.addEventListener('pointermove', onMove)
-    element.addEventListener('pointerup', finish)
-    element.addEventListener('pointercancel', finish)
+    element.addEventListener('pointerup', onRelease)
+    element.addEventListener('pointercancel', onRelease)
   }
 
   const gutter = (side: 'left' | 'right') => (

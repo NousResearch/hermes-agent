@@ -41,9 +41,11 @@ export function clampChatColumnWidth(value: number): number {
 }
 
 function storedChatColumnWidth(): number {
-  const raw = storedString(KEY)
+  const raw = storedString(KEY)?.trim()
 
-  if (raw === null) {
+  // Absent or blank means "never chose" — `Number('')` is 0, which would read as
+  // an explicit full-width choice and make a corrupt write look deliberate.
+  if (!raw) {
     return CHAT_COLUMN_WIDTH_DEFAULT
   }
 

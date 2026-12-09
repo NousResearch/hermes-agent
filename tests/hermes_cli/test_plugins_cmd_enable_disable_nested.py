@@ -56,6 +56,66 @@ def test_ambiguous_and_unknown_names_cannot_change_config(plugin_world):
     assert (world.home / "config.yaml").read_bytes() == before
 
 
+def test_exact_key_beats_nested_manifest_name_and_duplicate_names_fail(plugin_world, caplog, capsys):
+    """Regression for #166417 (A): exact key wins over a nested manifest-name match; duplicate
+    manifest names without an exact key refuse and name both directories."""
+    import logging
+    from hermes_cli import plugins_cmd
+
+    world = plugin_world
+    for rel, mname in (("REPO/plugin", "my-provider"), ("my-provider", "my-provider"),
+                       ("REPO1/plugin", "dup-provider"), ("REPO2/plugin", "dup-provider")):
+        d = world.home / "plugins" / rel
+        d.mkdir(parents=True)
+        (d / "plugin.yaml").write_text(f"name: {mname}\n", encoding="utf-8")
+        (d / "__init__.py").write_text("def register(ctx):\n    pass\n", encoding="utf-8")
+    (world.home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": ["REPO/plugin"], "disabled": []}}), encoding="utf-8")
+
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins_cmd"):
+        entry = plugins_cmd._find_plugin_entry("my-provider")
+    assert entry is not None and entry[5] == "my-provider"
+    assert "REPO/plugin" in caplog.text and "my-provider" in caplog.text
+    world.command("enable", name="my-provider", no_allow_tool_override=True)
+    assert "my-provider" in world.enabled()
+
+    before = (world.home / "config.yaml").read_bytes()
+    assert plugins_cmd._find_plugin_entry("dup-provider") is None
+    capsys.readouterr()
+    with pytest.raises(SystemExit) as exc:
+        world.command("enable", name="dup-provider")
+    assert exc.value.code == 1
+    out = capsys.readouterr().out
+    assert "REPO1/plugin" in out and "REPO2/plugin" in out
+    assert (world.home / "config.yaml").read_bytes() == before
+
+
+def test_default_on_model_provider_install_prepares_python_dependencies_without_enable(plugin_world):
+    """Regression for #166417 (B): a flat kind: model-provider plugin installed with --no-enable
+    is active by default and must get its declared python_dependencies installed by PM."""
+    from pm import client
+    from tests.hermes_cli.plugin_worker_support import git
+
+    world = plugin_world
+    client.sync_venv(explicit=True)
+    repo = world.root / "mp-proof-origin"
+    repo.mkdir()
+    git(repo, "init", "-qb", "main")
+    (repo / "plugin.yaml").write_text(
+        yaml.safe_dump({"name": "mp-proof", "kind": "model-provider", "version": "1.0",
+                        "python_dependencies": ["plugin-proof-dep==1.0"]}), encoding="utf-8")
+    (repo / "__init__.py").write_text(
+        "import plugin_proof_dep\nVERSION = '1.0'\n"
+        "def register(ctx):\n    return (VERSION, plugin_proof_dep.__version__)\n", encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "fixture 1.0")
+    sha = git(repo, "rev-parse", "HEAD")
+
+    world.command("install", identifier=repo.as_uri(), ref=sha, no_enable=True, yes_deps=True, allow_removed=True)
+    assert world.enabled() == []
+    world.imports("mp-proof")
+
+
 def test_dependency_free_enable_no_churn_and_tool_override_fails_closed(plugin_world, monkeypatch):
     from hermes_cli import plugins_cmd
     from pm import client, receipt

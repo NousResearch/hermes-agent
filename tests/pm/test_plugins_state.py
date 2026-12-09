@@ -336,3 +336,25 @@ def test_a_staged_catalog_update_never_replaces_a_local_plugin_under_the_old_key
     with (home / "config.yaml").open("w", encoding="utf-8") as f:
         yaml.safe_dump({"plugins": {"enabled": ["google_meet"], "disabled": ["google-meet"]}}, f)
     assert [tree for _d, _n, tree in enabled_plugin_entries(installing=staged)] == [local]
+
+
+def test_default_on_model_providers_join_dependency_union_unless_disabled(homes):
+    """Regression for #166417 (B): default-on kind: model-provider plugins (flat and nested)
+    join PM's workspace union without a plugins.enabled entry, and plugins.disabled excludes them."""
+    import hermes_yaml as yaml
+    from pm.workspace import enabled_member_dirs
+
+    home, _ = homes
+    flat = home / "plugins" / "flat-prov"
+    nested = home / "plugins" / "model-providers" / "nested-prov"
+    for d, name in ((flat, "flat-prov"), (nested, "nested-prov")):
+        d.mkdir(parents=True)
+        (d / "plugin.yaml").write_text(
+            f"name: {name}\nkind: model-provider\npython_dependencies: [fixturedep>=1]\n", encoding="utf-8")
+    _write_config(home, [])
+    assert enabled_member_dirs() == [nested, flat]
+
+    (home / "config.yaml").write_text(
+        yaml.safe_dump({"plugins": {"enabled": [], "disabled": ["flat-prov", "model-providers/nested-prov"]}}),
+        encoding="utf-8")
+    assert enabled_member_dirs() == []

@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Dict, Optional
 
-from hermes_cli._subprocess_compat import _git_argv0_unusable, noninteractive_git_env
+from hermes_cli._subprocess_compat import UPLOAD_PACK_ARGS, _git_argv0_unusable, noninteractive_git_env
 from hermes_cli.git_commit_graph import (
     claim_commit_graph_refresh,
     claim_maintenance_slot,
@@ -208,7 +208,8 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
         if age is not None and age < freshness_window and _ref_exists(ref):
             return ref, f"{ref} (fetched {int(age)}s ago)"
         try:
-            fetched = _run(["fetch", remote, tracking_refspec(remote, branch)], timeout=fetch_timeout)
+            fetched = _run(["fetch", *UPLOAD_PACK_ARGS, remote, tracking_refspec(remote, branch)],
+                           timeout=fetch_timeout)
             if fetched.returncode == 0:
                 return ref, f"{ref} (fetched)"
             reason = "fetch failed"
@@ -239,13 +240,13 @@ def _resolve_worktree_base(repo_root: str, fetch_timeout: float = 5,
                        if head_ref.returncode == 0 else "")
         if not default_ref:
             # origin/HEAD not set locally; ask the remote (network, capped like the fetch).
-            show = _run(["remote", "show", "origin"], timeout=max(fetch_timeout, 5))
+            # ls-remote, not ``remote show``: only it takes the upload-pack override.
+            show = _run(["ls-remote", *UPLOAD_PACK_ARGS, "--symref", "origin", "HEAD"],
+                        timeout=max(fetch_timeout, 5))
             for line in show.stdout.splitlines():
-                line = line.strip()
-                if line.startswith("HEAD branch:"):
-                    _branch = line.split(":", 1)[1].strip()
-                    if _branch and _branch != "(unknown)":
-                        default_ref = "origin/" + _branch
+                target, _, name = line.partition("\t")
+                if name == "HEAD" and target.startswith("ref: refs/heads/"):
+                    default_ref = "origin/" + target[len("ref: refs/heads/"):]
                     break
         if default_ref and "/" in default_ref:
             remote, branch = default_ref.split("/", 1)
@@ -598,7 +599,8 @@ def _deepen_shallow_repo(repo_root: str, timeout: int = 600) -> bool:
             for extra in (["--filter=blob:none"], []):
                 try:
                     # Unattended fetch: a repo-level core.sshCommand / credential.helper must not run.
-                    result = _git(["fetch", remote, "--unshallow", *extra], repo_root, timeout=timeout,
+                    result = _git(["fetch", *UPLOAD_PACK_ARGS, remote, "--unshallow", *extra], repo_root,
+                                  timeout=timeout,
                                   stdin=subprocess.DEVNULL, env=noninteractive_git_env())
                 except subprocess.TimeoutExpired:
                     return False
@@ -750,7 +752,7 @@ def _fetch_remote_branch_heads(repo_root: str, timeout: int = 20) -> Optional[di
     """
     try:
         # Runs from the reclaim sweep, unattended: same transport pins as the base fetch.
-        result = _git(["ls-remote", "--heads", "origin"], repo_root, timeout=timeout,
+        result = _git(["ls-remote", *UPLOAD_PACK_ARGS, "--heads", "origin"], repo_root, timeout=timeout,
                       stdin=subprocess.DEVNULL, env=noninteractive_git_env())
         if result.returncode != 0:
             return None

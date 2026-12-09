@@ -23,6 +23,7 @@ __all__ = [
     "IS_WINDOWS",
     "NO_DRIVER_DIFF_FLAGS",
     "NO_LAZY_FETCH_ENV",
+    "UPLOAD_PACK_ARGS",
     "bounded_git_probe",
     "bounded_probe_run",
     "expose_pm_git",
@@ -324,6 +325,15 @@ def reap_in_background(proc: subprocess.Popen) -> None:
 # probe fails fast on the missing object instead (git >= 2.44; older git ignores the variable).
 NO_LAZY_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1"}
 
+# ``remote.<name>.uploadpack`` is a shell command git runs on THIS host for a local-path remote, and
+# git keeps the FIRST value it reads, so a command-scope override cannot outrank the repository's.
+# Only the command-line option does; internal fetch/ls-remote of a repository Hermes did not create
+# pass it. (Over ssh the value names the remote-side program, so a custom remote path is not used.)
+UPLOAD_PACK_ARGS = ("--upload-pack=git-upload-pack",)
+# Transports internal git may use. Overrides every ``protocol.*.allow`` a repository sets, so its
+# ``ext::`` URL or ``remote.<name>.vcs`` helper path cannot start a program.
+_INTERNAL_GIT_PROTOCOLS = "file:git:ssh:http:https"
+
 
 # GIT_CONFIG_KEY_n/VALUE_n overrides for internal git children: no credential/askpass prompts, no
 # repo-configured fsmonitor/hooks/pager/editor/external-diff programs.
@@ -341,6 +351,8 @@ _GIT_CONFIG_OVERRIDES = {
     "core.editor": "true",
     "sequence.editor": "true",
     "diff.external": "",
+    # Run as a shell command against each alternate on fetch; ``true`` advertises no extra tips.
+    "core.alternateRefsCommand": "true",
     # Hermes parses diff/log text; a repo's `color.ui`/`color.diff = always` wraps every line in ANSI
     # codes (the review pane then finds no `@@` hunk and shows nothing) and `diff.suppressBlankEmpty`
     # drops the ' ' marker on blank context lines. Command-scope config outranks the repo's own.
@@ -560,6 +572,9 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     env["GIT_PAGER"] = "cat"
     env["PAGER"] = "cat"
     env["GIT_EDITOR"] = "true"
+    # An empty GIT_PROXY_COMMAND makes git skip the repository's ``core.gitProxy`` for git:// URLs.
+    env.setdefault("GIT_PROXY_COMMAND", "")
+    env.setdefault("GIT_ALLOW_PROTOCOL", _INTERNAL_GIT_PROTOCOLS)
     overrides = list(_GIT_CONFIG_OVERRIDES.items())
     # safe.directory is honoured ONLY from global/system config (git rejects it from repo-level
     # config so a hostile repo cannot self-authorise), and both are blanked just above. Without

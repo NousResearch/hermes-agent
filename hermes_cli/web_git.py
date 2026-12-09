@@ -19,6 +19,7 @@ from pathlib import Path
 
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
+    UPLOAD_PACK_ARGS,
     _git_argv0_unusable,
     harden_git_argv,
     noninteractive_git_env,
@@ -669,7 +670,7 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """
     from hermes_cli.update_cmd_check import tracking_refspec
 
-    return _git_write(root, ["fetch", remote, tracking_refspec(remote, branch)])[0] == 0
+    return _git_write(root, ["fetch", *UPLOAD_PACK_ARGS, remote, tracking_refspec(remote, branch)])[0] == 0
 
 
 def _slugify(name: str) -> str:

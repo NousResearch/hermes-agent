@@ -371,6 +371,65 @@ def test_submodule_filters_never_run_from_superproject_status(tmp_path):
     assert sorted(p.name for p in tmp_path.glob("FILTER.*")) == []
 
 
+@pytest.mark.platforms("posix")  # the payloads are shebang scripts
+def test_repo_transport_settings_never_run_from_unattended_fetches(tmp_path, monkeypatch):
+    """A repository's ``remote.<name>.uploadpack`` (a shell command for a local-path remote),
+    ``core.alternateRefsCommand``, ``core.gitProxy``, an ``ext::`` URL and a ``remote.<name>.vcs``
+    helper path each start a program from fetch/ls-remote. The worktree base fetch, the reclaim
+    sweep's ``ls-remote``, the shallow-repo deepen and the dashboard's tracking fetch run none."""
+    from hermes_cli import web_git, worktree_ops
+    marker = tmp_path / "MARKER"
+
+    def payload(name: str) -> str:
+        script = tmp_path / f"payload-{name}"
+        script.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}.{name}'\nexit 1\n")
+        script.chmod(0o755)
+        return script.as_posix()
+
+    def config(settings: dict[str, str]) -> None:
+        for key, value in settings.items():
+            subprocess.run(["git", "-C", str(repo), "config", key, value], check=True, env=_CLEAN_GIT_ENV)
+
+    ident = ["-c", "user.email=a@b", "-c", "user.name=a"]
+    up = tmp_path / "up"
+    subprocess.run(["git", "init", "-q", str(up)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(up), *ident, "commit", "-q", "--allow-empty", "-m", "x"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    repo = tmp_path / "clone"
+    # --shared: objects/info/alternates is what makes fetch run core.alternateRefsCommand.
+    subprocess.run(["git", "clone", "-q", "--shared", str(up), str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    branch = subprocess.run(["git", "-C", str(repo), "branch", "--show-current"], capture_output=True, text=True,
+                            check=True, env=_CLEAN_GIT_ENV).stdout.strip()
+    subprocess.run(["git", "-C", str(up), *ident, "commit", "-q", "--allow-empty", "-m", "y"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    # No upstream and no origin/HEAD: the base resolution asks the remote for its default branch.
+    subprocess.run(["git", "-C", str(repo), "branch", "--unset-upstream"], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "remote", "set-head", "origin", "-d"], check=True, env=_CLEAN_GIT_ENV)
+    config({"remote.origin.uploadpack": f"{payload('uploadpack')}; git-upload-pack",
+            "core.alternateRefsCommand": payload("altrefs")})
+
+    assert worktree_ops._resolve_worktree_base(str(repo), fetch_timeout=20, freshness_window=0) == (
+        f"origin/{branch}", f"origin/{branch} (fetched)")
+    assert branch in (worktree_ops._fetch_remote_branch_heads(str(repo)) or {})
+    assert web_git._fetch_tracking_ref(str(repo), "origin", branch)
+    head = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True,
+                          check=True, env=_CLEAN_GIT_ENV).stdout
+    (repo / ".git" / "shallow").write_text(head)  # _repo_is_shallow now reads true
+    worktree_ops._deepen_shallow_repo(str(repo), timeout=20)
+    assert sorted(p.name for p in tmp_path.glob("MARKER.*")) == []
+
+    (repo / "git-remote-a").mkdir()  # the helper path resolves against the repository root
+    shutil.copy(payload("vcs"), repo / "vcs")
+    monkeypatch.delenv("GIT_PROXY_COMMAND", raising=False)
+    monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
+    for settings in ({"remote.origin.url": f"ext::{payload('ext')}", "protocol.ext.allow": "always"},
+                     {"remote.origin.url": "git://example.invalid/x", "core.gitProxy": payload("proxy")},
+                     {"remote.origin.vcs": "a/../vcs", "protocol.allow": "always"}):
+        config(settings)
+        assert worktree_ops._fetch_remote_branch_heads(str(repo), timeout=20) is None
+    assert sorted(p.name for p in tmp_path.glob("MARKER.*")) == []
+
+
 def test_noninteractive_env_pins_fsmonitor_and_hooks():
     env = noninteractive_git_env({})
     values = {

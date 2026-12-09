@@ -107,14 +107,16 @@ export function agentUserDeviceMode(state: Pick<UserDeviceState, 'agents'>, agen
   return anyOff ? 'off' : 'ask'
 }
 
+/** The agent saved under *key* (a `userDeviceAgentKey`) is on the machine *connectionId*. */
+export const isUserDeviceMachineKey = (key: string, connectionId: string): boolean =>
+  (JSON.parse(key) as [string])[0] === agentMachine({ connectionId })
+
 /** *agents* without every agent of the machine *connectionId* (a removed or re-pointed connection). */
 export function withoutUserDeviceMachine(
   agents: Record<string, UserDeviceMode>,
   connectionId: string
 ): Record<string, UserDeviceMode> {
-  const machine = agentMachine({ connectionId })
-
-  return Object.fromEntries(Object.entries(agents).filter(([key]) => (JSON.parse(key) as [string])[0] !== machine))
+  return Object.fromEntries(Object.entries(agents).filter(([key]) => !isUserDeviceMachineKey(key, connectionId)))
 }
 
 /** *agents* with *agent* set to *mode* (an agent back on the default is dropped). */

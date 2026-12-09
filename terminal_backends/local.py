@@ -596,6 +596,14 @@ def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = 
     while the name came only from the process env (systemd ``Environment=``)."""
     source = os.environ if base is None else base
     env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    return keep_launch_login_name(env, target_home, source)
+
+
+def keep_launch_login_name(env: dict, target_home: str | Path, source: Mapping[str, str] | None = None) -> dict:
+    """Put the launch dashboard login's username from *source* (the process env) into the env of a
+    child that starts *target_home*'s gateway, when that home is the launch profile's own; a routed
+    profile's gateway never gets it."""
+    source = os.environ if source is None else source
     if source.get(DASHBOARD_LOGIN_NAME_ENV) and not env.get(DASHBOARD_LOGIN_NAME_ENV) and not _is_routed_home(target_home):
         env[DASHBOARD_LOGIN_NAME_ENV] = source[DASHBOARD_LOGIN_NAME_ENV]
     return env

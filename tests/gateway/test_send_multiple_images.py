@@ -281,13 +281,16 @@ class TestDiscordMultiImage:
 
             def get(self, url, **kwargs):
                 assert kwargs.get("allow_redirects") is False
+                requested_urls.append(url)
                 return FakeResponse()
 
+        requested_urls = []
         fake_aiohttp = types.SimpleNamespace(
             ClientSession=lambda **kwargs: FakeSession(),
             ClientTimeout=lambda **kwargs: kwargs,
         )
         monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
+        monkeypatch.setattr("utils.url_safety.create_ssrf_safe_aiohttp_session", lambda *a, **k: FakeSession())
         monkeypatch.setattr(
             discord_adapter,
             "is_safe_url",
@@ -302,6 +305,7 @@ class TestDiscordMultiImage:
 
         _run(adapter.send_image("67890", public_url, "caption"))
 
+        assert requested_urls == [public_url]  # the public hop was fetched; the metadata hop was not
         mock_channel.send.assert_not_awaited()
 
 

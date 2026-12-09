@@ -684,8 +684,10 @@ def create_ssrf_safe_client(**kwargs: Any) -> Any:
 
 def _proxy_hostnames(request_kwargs: dict, trust_env: bool) -> frozenset:
     """Hostnames of the proxies an aiohttp session may dial: the explicit ``proxy=`` request kwarg
-    and, under ``trust_env``, the proxy env vars. Those are the trusted egress hop, never a target."""
-    urls = [request_kwargs.get("proxy")] + ([os.environ.get(v) for v in _PROXY_ENV_VARS] if trust_env else [])
+    and, under ``trust_env``, every ``*_proxy`` env entry aiohttp itself reads (``getproxies()``:
+    http/https/ws/wss/all). Those are the trusted egress hop, never a target."""
+    from urllib.request import getproxies  # health: allow PLC0415 -- only the aiohttp path needs it
+    urls = [request_kwargs.get("proxy")] + ([u for k, u in getproxies().items() if k != "no"] if trust_env else [])
     return frozenset(_normalize_hostname(urlsplit(str(u)).hostname) for u in urls if u)
 
 

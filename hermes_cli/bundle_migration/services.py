@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -11,6 +12,7 @@ import sys
 from xml.parsers.expat import ExpatError
 
 from hermes_cli.bundle_migration._paths import (
+    _argv_references_source,
     _is_bundle_path_text,
     _norm_path_key,
     _profile_homes,
@@ -230,6 +232,106 @@ def _discover_systemd_services(
     return found, has_foreign
 
 
+_JXA_SYSTEM_RE = re.compile(r"\$\.system\(\s*(?=\")")
+_APPLESCRIPT_SHELL_RE = re.compile(r"\bdo\s+shell\s+script\s+(?=\")", re.IGNORECASE)
+_SHELL_REDIRECT_TOKENS = {">", ">>", "<", "1>", "1>>", "2>", "2>>", "&>", "&>>"}
+
+
+def _split_shell_command_argv(shell_cmd: str) -> list[str]:
+    try:
+        tokens = shlex.split(shell_cmd)
+    except ValueError:
+        tokens = shell_cmd.split()
+    if tokens and tokens[0] == "exec":
+        tokens = tokens[1:]
+    argv: list[str] = []
+    for tok in tokens:
+        if tok in _SHELL_REDIRECT_TOKENS or tok.startswith((">>", "2>>", "1>>")):
+            break
+        argv.append(tok)
+    return argv
+
+
+def _extract_embedded_shell_from_script(script: str) -> str | None:
+    decoder = json.JSONDecoder()
+    for pattern in (_JXA_SYSTEM_RE, _APPLESCRIPT_SHELL_RE):
+        match = pattern.search(script)
+        if not match:
+            continue
+        try:
+            decoded, _ = decoder.raw_decode(script, match.end())
+        except ValueError:
+            continue
+        if isinstance(decoded, str) and decoded.strip():
+            return decoded
+    return None
+
+
+def _extract_launchd_command(raw_args: list[str]) -> tuple[list[str], str]:
+    """Unwrap macOS launchd ``ProgramArguments`` (including ``osascript`` JXA and ``sh -c`` wrappers).
+
+    Returns ``(argv, command_text)`` preserving exact argv token boundaries for paths with spaces.
+    """
+    args = [str(a) for a in raw_args if a is not None]
+    if not args:
+        return [], ""
+    exe_name = Path(args[0]).name
+    if exe_name == "osascript":
+        for idx, arg in enumerate(args[:-1]):
+            if arg != "-e":
+                continue
+            embedded = _extract_embedded_shell_from_script(args[idx + 1])
+            if embedded:
+                return _split_shell_command_argv(embedded), embedded
+    elif exe_name in {"sh", "bash", "zsh"}:
+        for idx, arg in enumerate(args[:-1]):
+            if arg == "-c" and args[idx + 1].strip():
+                cmd_str = args[idx + 1]
+                return _split_shell_command_argv(cmd_str), cmd_str
+    return args, shlex.join(args)
+
+
+def _extract_source_root_from_argv(argv: list[str], hermes_home: Path) -> Path | None:
+    """Extract a source checkout root from exact argv tokens without breaking paths with spaces."""
+    for arg in argv:
+        if not arg or _is_bundle_path_text(arg):
+            continue
+        norm = arg.replace("\\", "/")
+        for marker in ("/.venv/", "/venv/"):
+            idx = norm.find(marker)
+            if idx > 0:
+                candidate = Path(arg[:idx])
+                if candidate.is_absolute():
+                    return candidate
+        if norm.endswith("/.hermes/bin/hermes") or norm.endswith("/.hermes/bin/hermes-acp"):
+            idx = norm.rfind("/.hermes/bin/")
+            if idx > 0:
+                candidate = Path(arg[:idx])
+                if candidate.is_absolute():
+                    return candidate
+        installs_match = re.search(r"installs[/\\]([0-9a-f]{16})[/\\]", arg, re.IGNORECASE)
+        if installs_match:
+            marker_file = hermes_home / "installs" / installs_match.group(1) / "inputs" / ".project-root"
+            if marker_file.is_file():
+                try:
+                    recorded = marker_file.read_text(encoding="utf-8-sig").strip()
+                    if recorded and not _is_bundle_path_text(recorded):
+                        return Path(recorded)
+                except (OSError, UnicodeError):
+                    return None
+    return None
+
+
+def _is_dangling_source_argv(argv: list[str], hermes_home: Path, *, platform: str) -> bool:
+    if not argv or any(_is_bundle_path_text(arg) for arg in argv):
+        return False
+    extracted = _extract_source_root_from_argv(argv, hermes_home)
+    if extracted is not None:
+        return not extracted.is_dir()
+    default_root = hermes_home / "hermes-agent"
+    return not default_root.exists() and _argv_references_source(argv, default_root, hermes_home, platform=platform)
+
+
 def _discover_launchd_services(
     hermes_home: Path,
     *,
@@ -256,11 +358,11 @@ def _discover_launchd_services(
         args = data.get("ProgramArguments")
         if not isinstance(args, list) or not args:
             continue
-        joined = shlex.join([str(a) for a in args])
+        cmd_argv, cmd_text = _extract_launchd_command([str(a) for a in args])
         matches = (
-            _text_references_source(joined, source_root, hermes_home, platform="darwin")
+            _argv_references_source(cmd_argv, source_root, hermes_home, platform="darwin")
             if source_root is not None
-            else _is_dangling_source_text(joined, hermes_home)
+            else _is_dangling_source_argv(cmd_argv, hermes_home, platform="darwin")
         )
         if not matches:
             continue
@@ -282,7 +384,7 @@ def _discover_launchd_services(
                     hermes_home=str(service_home) if service_home is not None else None,
                 )
             )
-        elif "hermes" in label.lower() and ("dashboard" in joined or "serve" in joined):
+        elif "hermes" in label.lower() and ("dashboard" in cmd_text or "serve" in cmd_text):
             found.append(
                 SourceServiceRef(
                     kind="launchd_dashboard",

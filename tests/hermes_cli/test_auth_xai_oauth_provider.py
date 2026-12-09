@@ -988,3 +988,212 @@ def test_pool_sync_back_preserves_active_provider(tmp_path, monkeypatch):
     state = raw_after["providers"]["xai-oauth"]["tokens"]
     assert state["access_token"] == new_access
     assert state["refresh_token"] == "rt-rotated"
+
+
+# ---------------------------------------------------------------------------
+# Grok Build proxy origin (issue #137690, SuperGrok subscription quota)
+# ---------------------------------------------------------------------------
+
+
+def test_default_xai_oauth_base_url_and_escape_hatch(monkeypatch):
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_xai import _xai_oauth_inference_base_url
+
+    assert DEFAULT_XAI_OAUTH_BASE_URL == "https://cli-chat-proxy.grok.com/v1"
+    assert PROVIDER_REGISTRY["xai-oauth"].inference_base_url == "https://cli-chat-proxy.grok.com/v1"
+    assert PROVIDER_REGISTRY["xai"].inference_base_url == "https://api.x.ai/v1"
+
+    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+    monkeypatch.delenv("XAI_BASE_URL", raising=False)
+    assert _xai_oauth_inference_base_url() == "https://cli-chat-proxy.grok.com/v1"
+
+    monkeypatch.setenv("HERMES_XAI_BASE_URL", "https://api.x.ai/v1")
+    assert _xai_oauth_inference_base_url() == "https://api.x.ai/v1"
+
+
+def test_grok_proxy_origin_guard_and_oidc_pinning():
+    from hermes_cli.auth_xai import _xai_validate_inference_base_url, _xai_validate_oauth_endpoint
+
+    fb = "https://api.x.ai/v1"
+    assert _xai_validate_inference_base_url("https://cli-chat-proxy.grok.com/v1", fallback=fb) == "https://cli-chat-proxy.grok.com/v1"
+    assert _xai_validate_inference_base_url("https://cli-chat-proxy.grok.com:443/v1", fallback=fb) == "https://cli-chat-proxy.grok.com:443/v1"
+    assert _xai_validate_inference_base_url("https://api.x.ai/v1", fallback=fb) == "https://api.x.ai/v1"
+
+    for bad in (
+        "http://cli-chat-proxy.grok.com/v1",
+        "https://user:pass@cli-chat-proxy.grok.com/v1",
+        "https://evil\\@cli-chat-proxy.grok.com/v1",
+        "https://cli-chat-proxy.grok.com:8443/v1",
+        "https://grok.com/v1",
+        "https://evil.grok.com/v1",
+        "https://sub.cli-chat-proxy.grok.com/v1",
+        "https://evil.example.com/v1",
+    ):
+        assert _xai_validate_inference_base_url(bad, fallback=fb) == fb, bad
+
+    # OIDC discovery must stay strictly pinned to x.ai / *.x.ai.
+    with pytest.raises(AuthError):
+        _xai_validate_oauth_endpoint("https://cli-chat-proxy.grok.com/oauth2/token", field="token_endpoint")
+
+
+def test_xai_grok_proxy_headers_origin_scoped_and_add_only():
+    from hermes_cli.auth import (
+        XAI_GROK_PROXY_REQUIRED_HEADERS,
+        apply_xai_grok_proxy_headers,
+        xai_grok_proxy_headers_for,
+    )
+
+    h = xai_grok_proxy_headers_for("https://cli-chat-proxy.grok.com/v1")
+    assert h == {
+        "X-XAI-Token-Auth": "xai-grok-cli",
+        "x-authenticateresponse": "authenticate-response",
+        "x-grok-client-mode": "headless",
+        "x-grok-client-version": "1.0.67",
+        "x-grok-client-identifier": "grok-shell",
+    }
+    assert set(h) == set(XAI_GROK_PROXY_REQUIRED_HEADERS)
+    assert xai_grok_proxy_headers_for("https://cli-chat-proxy.grok.com:443/v1") == h
+
+    for other in (
+        "https://api.x.ai/v1",
+        "https://grok.com/v1",
+        "https://evil.grok.com/v1",
+        "http://cli-chat-proxy.grok.com/v1",
+        "https://cli-chat-proxy.grok.com:8443/v1",
+        "https://u:p@cli-chat-proxy.grok.com/v1",
+        "",
+    ):
+        assert xai_grok_proxy_headers_for(other) == {}, other
+
+    kwargs = {
+        "base_url": "https://cli-chat-proxy.grok.com/v1",
+        "default_headers": {"X-Grok-Client-Version": "1.0.99", "X-Custom": "keep"},
+    }
+    apply_xai_grok_proxy_headers(kwargs)
+    assert kwargs["default_headers"]["X-Grok-Client-Version"] == "1.0.99"
+    assert "x-grok-client-version" not in kwargs["default_headers"]
+    assert kwargs["default_headers"]["X-XAI-Token-Auth"] == "xai-grok-cli"
+    assert kwargs["default_headers"]["X-Custom"] == "keep"
+
+
+_EXPECTED_GROK_PROXY_HEADERS = {
+    "X-XAI-Token-Auth": "xai-grok-cli",
+    "x-authenticateresponse": "authenticate-response",
+    "x-grok-client-mode": "headless",
+    "x-grok-client-version": "1.0.67",
+    "x-grok-client-identifier": "grok-shell",
+}
+
+
+def test_primary_aux_sync_and_async_clients_inject_grok_proxy_headers(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from agent.agent_init import _host_default_headers_factory
+    from agent.agent_runtime_helpers import create_openai_client
+    from agent.auxiliary_client import _create_openai_client, _resolve_xai_oauth_for_aux, _to_async_client
+    from agent.credential_pool import AUTH_TYPE_OAUTH, PooledCredential, load_pool
+
+    factory = _host_default_headers_factory("https://cli-chat-proxy.grok.com/v1")
+    assert factory is not None
+    assert factory("tok", "https://cli-chat-proxy.grok.com/v1") == _EXPECTED_GROK_PROXY_HEADERS
+
+    captured: list[dict] = []
+
+    class _StubClient:
+        def __init__(self, **kw):
+            self.api_key = kw.get("api_key", "")
+            self.base_url = kw.get("base_url", "")
+            self._custom_headers = dict(kw.get("default_headers") or {})
+            captured.append(kw)
+
+    # 1. Primary client chokepoint (add-only, origin-scoped).
+    agent = SimpleNamespace(
+        provider="xai-oauth",
+        model="grok-4.7",
+        _build_keepalive_http_client=lambda *_a, **_kw: None,
+        _client_log_context=lambda: "",
+    )
+    monkeypatch.setattr("agent.process_bootstrap.OpenAI", _StubClient)
+    create_openai_client(
+        agent,
+        {"api_key": "tok", "base_url": "https://cli-chat-proxy.grok.com/v1"},
+        reason="test",
+        shared=True,
+    )
+    assert captured[-1]["default_headers"] == _EXPECTED_GROK_PROXY_HEADERS
+
+    create_openai_client(
+        agent,
+        {"api_key": "tok", "base_url": "https://api.x.ai/v1"},
+        reason="test",
+        shared=True,
+    )
+    assert not captured[-1].get("default_headers")
+
+    # 2. Aux sync + _to_async_client (with config model.default_headers version override).
+    monkeypatch.setattr("agent.auxiliary_client.OpenAI", _StubClient)
+    monkeypatch.setattr("openai.AsyncOpenAI", _StubClient)
+    monkeypatch.setattr("agent.auxiliary_client._openai_http_client_kwargs", lambda *_a, **_kw: {})
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config",
+        lambda: {"model": {"default_headers": {"x-grok-client-version": "1.0.99"}}},
+    )
+
+    sync_client = _create_openai_client(api_key="tok", base_url="https://cli-chat-proxy.grok.com/v1")
+    assert captured[-1]["default_headers"] == _EXPECTED_GROK_PROXY_HEADERS
+
+    _to_async_client(sync_client, "grok-4.7")
+    async_headers = captured[-1]["default_headers"]
+    assert async_headers["X-XAI-Token-Auth"] == "xai-grok-cli"
+    assert async_headers["x-grok-client-identifier"] == "grok-shell"
+    assert async_headers["x-grok-client-version"] == "1.0.99"
+
+    # Non-proxy sync client -> async client must NOT leak proxy headers.
+    api_sync = _create_openai_client(api_key="tok", base_url="https://api.x.ai/v1")
+    _to_async_client(api_sync, "grok-4.7")
+    assert "X-XAI-Token-Auth" not in (captured[-1].get("default_headers") or {})
+
+    # 3. _resolve_xai_oauth_for_aux migrates legacy api.x.ai pool rows unless overridden.
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    (hermes_home / "auth.json").write_text(json.dumps({"version": 1, "providers": {}}))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+    monkeypatch.delenv("XAI_BASE_URL", raising=False)
+    pool = load_pool("xai-oauth")
+    pool.add_entry(PooledCredential(
+        provider="xai-oauth", id="legacy1", label="legacy", auth_type=AUTH_TYPE_OAUTH,
+        priority=0, source="manual:xai_pkce", access_token="pool-tok",
+        refresh_token="pool-rt", base_url="https://api.x.ai/v1",
+    ))
+    assert _resolve_xai_oauth_for_aux() == ("pool-tok", "https://cli-chat-proxy.grok.com/v1")
+    monkeypatch.setenv("HERMES_XAI_BASE_URL", "https://api.x.ai/v1")
+    assert _resolve_xai_oauth_for_aux() == ("pool-tok", "https://api.x.ai/v1")
+
+
+def test_xai_proxy_adapter_attaches_origin_scoped_grok_headers(tmp_path, monkeypatch):
+    from hermes_cli.proxy.adapters.xai import XAIGrokAdapter
+
+    hermes_home = tmp_path / "hermes"
+    hermes_home.mkdir(parents=True, exist_ok=True)
+    (hermes_home / "auth.json").write_text(json.dumps({
+        "version": 1,
+        "providers": {},
+        "credential_pool": {"xai-oauth": [{
+            "id": "xai1", "label": "legacy", "auth_type": "oauth", "priority": 0,
+            "source": "manual:xai_pkce", "access_token": "tok-1",
+            "refresh_token": "rt-1", "base_url": "https://api.x.ai/v1",
+        }]},
+    }))
+    monkeypatch.setenv("HERMES_HOME", str(hermes_home))
+    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+    monkeypatch.delenv("XAI_BASE_URL", raising=False)
+
+    cred = XAIGrokAdapter().get_credential()
+    assert cred.base_url == "https://cli-chat-proxy.grok.com/v1"
+    assert dict(cred.extra_headers) == _EXPECTED_GROK_PROXY_HEADERS
+
+    monkeypatch.setenv("HERMES_XAI_BASE_URL", "https://api.x.ai/v1")
+    escaped = XAIGrokAdapter().get_credential()
+    assert escaped.base_url == "https://api.x.ai/v1"
+    assert escaped.extra_headers == ()

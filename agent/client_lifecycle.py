@@ -54,6 +54,7 @@ _ROUTE_DEFAULT_HEADERS = (
     ("portal.qwen.ai", lambda self, url: _qwen_portal_headers()),
     ("chatgpt.com", lambda self, url: _lazy_attr("agent.codex_headers", "codex_cloudflare_headers")(
         self._client_kwargs.get("api_key", ""), base_url=url)),
+    ("cli-chat-proxy.grok.com", lambda self, url: _lazy_attr("hermes_cli.auth_xai", "xai_grok_proxy_headers_for")(url)),
     # Covers provider=xai and provider=xai-oauth (api.x.ai).
     ("x.ai", lambda self, url: xai_default_headers()),
 )
@@ -649,10 +650,14 @@ class ClientLifecycleMixin:
     def _adopt_openai_credentials(self, api_key: str, base_url: str, *, reason: str) -> bool:
         """Apply a fresh key/base_url to the OpenAI-style kwargs and rebuild the shared client."""
         from agent.route_verdicts import reset_route_verdicts_if_moved
+        from hermes_cli.route_identity import normalize_route_base_url
         prior_base_url = self.base_url
         self.api_key, self.base_url = api_key.strip(), base_url.strip().rstrip("/")
+        route_changed = normalize_route_base_url(prior_base_url) != normalize_route_base_url(self.base_url)
         reset_route_verdicts_if_moved(self, prior_base_url)
         self._sync_client_kwargs_credentials()
+        if route_changed and callable(getattr(self, "_reapply_route_client_config", None)):
+            self._reapply_route_client_config(route_changed=True)
         return self._replace_primary_openai_client(reason=reason)
 
     def _try_refresh_codex_client_credentials(self, *, force: bool = True) -> bool:
@@ -1136,8 +1141,8 @@ class ClientLifecycleMixin:
     # ------------------------------------------------------------------ route-derived client config
     def _apply_client_headers_for_base_url(self, base_url: str, *, apply_user_headers: bool = True) -> None:
         for host, build in _ROUTE_DEFAULT_HEADERS:
-            if base_url_host_matches(base_url, host):
-                self._client_kwargs["default_headers"] = build(self, base_url)
+            if base_url_host_matches(base_url, host) and (built := build(self, base_url)):
+                self._client_kwargs["default_headers"] = built
                 break
         else:
             # No URL-specific headers — a profile's endpoint headers, else profile.default_headers, else clear.
@@ -1188,6 +1193,9 @@ class ClientLifecycleMixin:
             logger.info("Credential %s skipped: no usable key after preparation", getattr(entry, "id", "?"))
             return False
         runtime_base = getattr(entry, "runtime_base_url", None) or getattr(entry, "base_url", None) or self.base_url
+        if getattr(self, "provider", None) == "xai-oauth":
+            from hermes_cli.runtime_provider import pool_row_route_override
+            runtime_base = pool_row_route_override("xai-oauth", runtime_base) or runtime_base
         from hermes_cli.providers import is_actual_route
         actual_route = is_actual_route(getattr(self, "provider", ""), runtime_base)
         if actual_route:

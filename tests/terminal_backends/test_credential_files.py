@@ -856,6 +856,23 @@ class TestSkillDeclaredAgentState:
                 "creds/token.json", "creds/../state.db"]
             assert get_credential_file_mounts() == []
 
+    @pytest.mark.platforms("posix")
+    def test_protected_name_that_is_a_symlink_elsewhere_is_refused(self, tmp_path):
+        """The declared spelling is judged too: ``config.yaml`` or ``memories/`` pointing at an
+        unlisted location is still Hermes' state by the name every reader uses."""
+        home = tmp_path / ".hermes"
+        (home / "creds").mkdir(parents=True)
+        (home / "creds" / "plain.json").write_text("cfg")
+        (home / "notes").mkdir()
+        (home / "notes" / "MEMORY.md").write_text("mem")
+        (home / "config.yaml").symlink_to(home / "creds" / "plain.json")
+        (home / "memories").symlink_to(home / "notes", target_is_directory=True)
+        with patch.dict(os.environ, {"HERMES_HOME": str(home)}):
+            assert register_credential_files(["config.yaml", "memories/MEMORY.md", "../.hermes/config.yaml"]) == [
+                "config.yaml", "memories/MEMORY.md", "../.hermes/config.yaml"]
+            assert get_credential_file_mounts() == []
+            assert register_credential_files(["creds/plain.json"]) == []
+
     def test_operator_configured_agent_state_still_mounts(self, tmp_path):
         home = tmp_path / ".hermes"
         home.mkdir()

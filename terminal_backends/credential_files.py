@@ -118,11 +118,14 @@ def _read_guard_allows_mount(rel: str, resolved: Path, hermes_home: Path, refusa
     return True
 
 
-def _is_agent_state(resolved: Path, hermes_home: Path) -> bool:
-    """True when *resolved* (the path the upload reads, symlinks followed) is Hermes' own agent state
+def _is_agent_state(rel_parts: tuple[str, ...]) -> bool:
+    """True when the HERMES_HOME-relative *rel_parts* name Hermes' own agent state
     (``SKILL_UNMOUNTABLE_SUBPATHS``, also under ``profiles/<name>/``), matched case-insensitively;
-    ``state.db-wal`` and other ``-`` sidecars count as their store."""
-    rel = [part.lower() for part in resolved.relative_to(hermes_home.resolve()).parts]
+    ``state.db-wal`` and other ``-`` sidecars count as their store. A spelling that climbs out of
+    the home (``../.hermes/config.yaml``) cannot be judged by name, so it counts as state."""
+    rel = [part.lower() for part in rel_parts]
+    if rel[:1] == [os.pardir]:
+        return True
     if len(rel) >= 3 and rel[0] == "profiles":
         rel = rel[2:]
     rel_path = "/".join(rel)
@@ -149,7 +152,10 @@ def register_credential_file(relative_path: str, container_base: str = "/root/.h
         return False
     if not _read_guard_allows_mount(relative_path, resolved, get_hermes_home(), _SKILL_REFUSALS):
         return False
-    if _is_agent_state(resolved, get_hermes_home()):
+    # Both spellings: the declared one (a protected name that is a symlink elsewhere is still
+    # protected) and the resolved file the upload reads.
+    if (_is_agent_state(Path(os.path.normpath(relative_path)).parts)
+            or _is_agent_state(resolved.relative_to(get_hermes_home().resolve()).parts)):
         logger.warning("credential_files: refused %r — Hermes agent state is not a skill credential file", relative_path)
         return False
 

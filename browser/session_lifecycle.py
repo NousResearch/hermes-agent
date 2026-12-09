@@ -202,14 +202,18 @@ def _daemons_for_session(cache_key: str, session_info: dict[str, Any], *,
     name = _named_daemon_name(cache_key)
     if not name:
         return []
-    home = session_info.get("home_key")
     if exclusive:
-        bs = _bs()
-        with bs._cleanup_lock:
-            others = [(k, info) for k, info in bs._active_sessions.items() if k != cache_key]
-        if any(_named_daemon_name(k) == name and info.get("home_key") in (None, "", home) for k, info in others):
-            return []
-    return _bu_cli().named_harness_daemons(name, home)
+        with _bs()._cleanup_lock:
+            if _daemon_name_shared(cache_key, session_info):
+                return []
+    return _bu_cli().named_harness_daemons(name, session_info.get("home_key"))
+
+
+def _daemon_name_shared(cache_key: str, session_info: dict[str, Any]) -> bool:
+    """Whether another live record maps to ``cache_key``'s daemon name and home; hold ``_cleanup_lock``."""
+    name, home = _named_daemon_name(cache_key), session_info.get("home_key")
+    return any(k != cache_key and _named_daemon_name(k) == name and info.get("home_key") in (None, "", home)
+               for k, info in _bs()._active_sessions.items())
 
 
 def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
@@ -223,9 +227,16 @@ def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
     return targets
 
 
-def _stop_session_daemons(daemons: list[tuple[str, ...]]) -> None:
-    if daemons:
-        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_driven_daemons(daemons))
+def _stop_session_daemons(cache_key: str, session_info: dict[str, Any], daemons: list[tuple[str, ...]]) -> bool:
+    """Stop ``daemons`` unless a sibling record published for the same daemon meanwhile; the check and
+    untracking share ``_cleanup_lock`` with ``_publish`` (lock order: ``_cleanup_lock`` then the daemon lock)."""
+    if not daemons:
+        return False
+    with _bs()._cleanup_lock:
+        claimed = [] if _daemon_name_shared(cache_key, session_info) else _bu_cli().forget_driven_daemons(daemons)
+    if claimed:
+        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_driven_daemons(claimed))
+    return bool(claimed)
 
 
 def _supervisor_driven_target(cache_key: str, session_info: dict[str, Any], *,
@@ -456,8 +467,9 @@ def _release_shared_session_tabs(cache_key: str, session_info: dict[str, Any]) -
     if bs.human_holds_shared_browser(session_info):
         return
     daemons = _daemons_for_session(cache_key, session_info, exclusive=True)
-    driven.update(_daemon_current_targets(daemons))
-    _stop_session_daemons(daemons)
+    current = _daemon_current_targets(daemons)
+    if _stop_session_daemons(cache_key, session_info, daemons):
+        driven.update(current)
     with _tab_state_lock:  # a driven tab closes only if Hermes created it, never a pre-existing (human) page
         close_ids.update(driven & _hermes_created_tabs.get(launcher_key, set()))
     other_owned.update(tid for k, info in siblings for tid in _live_session_targets(k, info))

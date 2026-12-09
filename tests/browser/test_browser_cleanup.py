@@ -753,6 +753,42 @@ class TestSharedBrowserTabCleanup:
             assert daemon in bu_cli._driven_daemons
             assert cdp.closed == []
 
+    def test_cloud_sibling_publishing_during_target_read_keeps_the_daemon_running(
+            self, isolated_sessions, monkeypatch):
+        from tools import browser_harness_dirs, browser_use_cli as bu_cli
+
+        daemon = ("/rt", "1", "/tmp", "1", "topic")
+        reloaded: list = []
+        reading, published = threading.Event(), threading.Event()
+
+        def paused_target_read(env, timeout=1.0):
+            reading.set()
+            assert published.wait(5)
+            return "T1"
+
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {daemon: "home1"})
+        monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))
+        monkeypatch.setattr(browser_harness_dirs, "harness_current_target", paused_target_read)
+        with _FakeCdpBrowser([_page("T0"), _page("T1")]) as cdp:
+            isolated_sessions["bu-named-topic::rp"] = {
+                "session_name": "rp", "cdp_url": cdp.cdp_url, "launcher_key": "hermes-real-profile@home1",
+                "shared_profile": True, "features": {"local": True, "real_profile": True}, "home_key": "home1",
+            }
+            lifecycle.record_session_created_targets("t", ["T1"], launcher_key="hermes-real-profile@home1")
+            teardown = threading.Thread(target=lifecycle.cleanup_single_session, args=("bu-named-topic::rp",))
+            teardown.start()
+            assert reading.wait(5)
+            with bs._cleanup_lock:
+                bs._publish("bu-named-topic", {"session_name": "c", "cdp_url": "wss://cloud.test/x",
+                                               "features": {}}, "home1")
+            published.set()
+            teardown.join(5)
+
+            assert not teardown.is_alive()
+            assert reloaded == []
+            assert daemon in bu_cli._driven_daemons
+            assert cdp.closed == []
+
     def test_janitor_evicts_only_unowned_hermes_tabs_preserving_human_and_sibling_tabs(
             self, fake_sandbox, isolated_sessions, monkeypatch):
         from browser.session_sandbox import create_sandbox_session

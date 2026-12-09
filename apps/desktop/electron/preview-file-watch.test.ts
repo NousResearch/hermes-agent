@@ -125,6 +125,30 @@ describe('onPreviewWatchOwnerDestroyed', () => {
     assert.equal(tornDown, 0)
   })
 
+  test('many watches share one destroyed listener on the owner', () => {
+    const owner = makeOwner()
+    let onceCalls = 0
+    const once = owner.once.bind(owner)
+    owner.once = (event, listener) => {
+      onceCalls += 1
+
+      return once(event, listener)
+    }
+    let tornDown = 0
+    const offs = Array.from({ length: 12 }, () =>
+      onPreviewWatchOwnerDestroyed(owner, () => {
+        tornDown += 1
+      })
+    )
+
+    offs[0]()
+    owner.emitDestroyed()
+
+    // Twelve watches, one listener (no MaxListenersExceededWarning); the closed one stays quiet.
+    assert.equal(onceCalls, 1)
+    assert.equal(tornDown, 11)
+  })
+
   test('tolerates a missing owner without exploding', () => {
     const off = onPreviewWatchOwnerDestroyed(null, () => {})
 

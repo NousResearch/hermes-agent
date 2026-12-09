@@ -41,6 +41,11 @@ export function sendPreviewFileChangedToOwner(
   return true
 }
 
+// One `destroyed` listener per owner, shared by all of its watches. A listener
+// per watch put 11+ on the main window at startup (every disk plugin watches
+// its own files) and tripped Node's MaxListenersExceededWarning.
+const ownerTeardowns = new WeakMap<PreviewWatchOwner, Set<() => void>>()
+
 /**
  * Tear `teardown` down the moment the owner window dies, not at the next
  * (never-arriving) change event: an fs.watch handle for a closed window
@@ -55,9 +60,25 @@ export function onPreviewWatchOwnerDestroyed(
     return () => {}
   }
 
-  owner.once('destroyed', teardown)
+  let teardowns = ownerTeardowns.get(owner)
+
+  if (!teardowns) {
+    const armed = new Set<() => void>()
+    teardowns = armed
+    ownerTeardowns.set(owner, armed)
+    owner.once('destroyed', () => {
+      ownerTeardowns.delete(owner)
+
+      for (const run of [...armed]) {
+        run()
+      }
+    })
+  }
+
+  const armed = teardowns
+  armed.add(teardown)
 
   return () => {
-    owner.removeListener('destroyed', teardown)
+    armed.delete(teardown)
   }
 }

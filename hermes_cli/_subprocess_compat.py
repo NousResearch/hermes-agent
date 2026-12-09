@@ -650,6 +650,12 @@ def _honours_no_lazy_fetch(version: tuple[int, int, int]) -> bool:
     return version >= _NO_LAZY_FETCH_SINCE or (major == 2 and patch >= _NO_LAZY_FETCH_BACKPORTS.get(minor, 1 << 30))
 
 
+def supports_no_lazy_fetch(git: str, env: Mapping[str, str]) -> bool:
+    """Can this exact executable safely operate on a newly created partial clone?"""
+    version = _read_git_version(git, env)
+    return version is not None and _honours_no_lazy_fetch(version)
+
+
 def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, str] | None = None) -> str | None:
     """The git upgrade :func:`noninteractive_repo_git_env` needs for *cwd*, as user-facing text, or
     None when the git version is not why it refuses."""

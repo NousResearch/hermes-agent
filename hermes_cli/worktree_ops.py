@@ -20,6 +20,7 @@ from typing import Dict, Optional
 
 from hermes_cli._subprocess_compat import (
     UPLOAD_PACK_ARGS,
+    supports_no_lazy_fetch,
     _git_argv0_unusable,
     noninteractive_git_env,
     workspace_git,
@@ -603,14 +604,16 @@ def _deepen_shallow_repo(repo_root: str, timeout: int = 600) -> bool:
         return True
     try:
         remotes = _git_out(["remote"], repo_root)
-        git, env = workspace_git(repo_root) or (None, None)
-        if not remotes or env is None:
+        guarded = workspace_git(repo_root)
+        if not remotes or guarded is None:
             return False
+        git, env = guarded
         names = [r.strip() for r in remotes.splitlines() if r.strip()]
         remote = "origin" if "origin" in names else names[0]
 
         try:
-            for extra in (["--filter=blob:none"], []):
+            attempts = (["--filter=blob:none"], []) if supports_no_lazy_fetch(git, env) else ([],)
+            for extra in attempts:
                 try:
                     # Unattended fetch: a repo-level core.sshCommand / credential.helper must not run.
                     result = _git(["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, "--unshallow",

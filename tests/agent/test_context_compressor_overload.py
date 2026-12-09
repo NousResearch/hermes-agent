@@ -188,7 +188,8 @@ class TestServerErrorSummaryAbort:
         assert c._last_summary_server_failure is False and c._last_compress_aborted is False
         assert c._last_summary_fallback_used is True
 
-    def test_hard_overflow_defers_instead_of_exhausting_on_summary_server_failure(self, fake_llm):
+    @pytest.mark.parametrize("stale_empty_abort", [False, True], ids=["fresh", "after_empty_content_abort"])
+    def test_hard_overflow_defers_instead_of_exhausting_on_summary_server_failure(self, fake_llm, stale_empty_abort):
         from types import SimpleNamespace
 
         from agent.turn_overflow import _Recovery, _recover_context_length
@@ -196,9 +197,15 @@ class TestServerErrorSummaryAbort:
 
         c, msgs = self._compressor(fake_llm), self._msgs()
         err500 = Error(500, "Internal Server Error")
+        if stale_empty_abort:  # an earlier empty-content abort must not mask this attempt's 500
+            fake_llm.push_aux(Text(""), Text(""))
+            assert c.compress(msgs, current_tokens=999999, force=True) == msgs
+            assert c._last_summary_empty_content_failure is True
         fake_llm.push_aux(err500, err500)
 
         def _fake_compress_context(m, sys_msg, **kw):
+            agent._compression_attempt_id = "overflow-attempt"
+            c._compression_telemetry_seed = {"attempt_id": "overflow-attempt"}
             out = c.compress(m, current_tokens=kw.get("approx_tokens"), bypass_cooldown=kw.get("bypass_cooldown", False))
             return (m if out == m else out), sys_msg
 
@@ -215,6 +222,9 @@ class TestServerErrorSummaryAbort:
             messages=msgs, conversation_history=msgs, approx_tokens=150_000, compression_attempts=0,
         )
         verdict = _recover_context_length(st, TurnRetryState(), "prompt is too long: 150000 tokens")
+        telemetry = c._last_compression_telemetry or {}
+        assert (telemetry.get("attempt_id"), telemetry.get("failure_class")) == ("overflow-attempt", "summary_server_failure")
         assert verdict.action == "return" and verdict.messages == msgs and verdict.compression_attempts == 0
         assert verdict.result is not None and verdict.result["compression_deferred"] is True
         assert not verdict.result.get("compression_exhausted") and verdict.result["failed"] is False
+        assert "temporarily paused" in verdict.result["final_response"]  # reason="transient_block"

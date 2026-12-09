@@ -3780,6 +3780,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             if self._last_summary_overload_degraded:
                 self._clear_terminal_summary_failures()
         elif kind.server_error and not kind.timeout and not access_error:
+            self._clear_terminal_summary_failures()  # the current 5xx replaces any stale terminal class
             self._last_summary_server_failure = True
 
     def _on_summary_failure(
@@ -3791,8 +3792,7 @@ Write only the summary body. Do not include any preamble or prefix."""
         from agent.conversation_compression import _raise_if_stale_attempt
 
         _raise_if_stale_attempt(self)
-        # Clear any prior server-error abort before recording this fresh attempt's outcome;
-        # cooldown early-returns bypass _on_summary_failure so they retain the prior flag.
+        # Clear any prior server-error abort before recording this fresh attempt (cooldown bypasses this).
         self._last_summary_server_failure = False
         # Only a genuine no-provider RuntimeError gets the long cooldown; empty/invalid-response
         # RuntimeErrors are transient and must get the main-model retry below first (#11978, #11914).

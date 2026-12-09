@@ -620,9 +620,11 @@ class EmailAdapter(BasePlatformAdapter):
             # rejection is more likely transient than permanent — treating it as terminal evicted
             # the platform from the reconnect queue silently and for days while the service still
             # reported "active" (#161791). A sustained run of rejections is still terminal.
-            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + 1
+            # A temporary 4xx (454) is the provider asking for a later retry: never spend the budget on it.
+            temporary = 400 <= (e.smtp_code or 0) < 500
+            streak = EmailAdapter._smtp_auth_streak.get(self._address, 0) + (not temporary)
             EmailAdapter._smtp_auth_streak[self._address] = streak
-            retryable = streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+            retryable = temporary or streak < EmailAdapter._SMTP_AUTH_RETRY_LIMIT
             # The hint stays while retrying: a genuinely wrong password is just as likely meanwhile.
             detail = (f"SMTP authentication failed for {self._address}: {e} "
                       f"(consecutive failure {streak}/{EmailAdapter._SMTP_AUTH_RETRY_LIMIT}). Check "

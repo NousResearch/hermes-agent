@@ -31,7 +31,7 @@ import type { SessionOwnerScope } from '@/store/session-request-router'
 import { $sessionTiles, dropSessionState, sessionTileDelegate, unbindTileRuntime } from '@/store/session-states'
 // Leaf import (not the `@/themes` barrel) to avoid pulling the ThemeProvider
 // module graph into the gateway event hot path.
-import { ingestBackendSkin } from '@/themes/backend-sync'
+import { ingestBackendSkin, retainBackendProfileSkins } from '@/themes/backend-sync'
 
 import type { GatewayEventContext } from './types'
 
@@ -70,10 +70,16 @@ function onGatewayReady(
   // active non-default skins, kept per profile so switching to (or booting on)
   // a secondary profile has its custom theme registered immediately.
   if (activeConn && ready?.profile_skins && typeof ready.profile_skins === 'object') {
+    const reported = new Set(launchProfile ? [launchProfile] : [])
+
     for (const [profile, profileSkin] of Object.entries(ready.profile_skins)) {
       const normalized = normalizeProfileKey(profile)
+      reported.add(normalized)
       ingestBackendSkin(profileSkin, { apply: false, profile: normalized, background: normalized !== activeProfile })
     }
+
+    // The list is complete: a profile it leaves out went back to the stock skin.
+    retainBackendProfileSkins(reported)
   }
 
   // Backends with the change watcher broadcast pet/cron/sessions change

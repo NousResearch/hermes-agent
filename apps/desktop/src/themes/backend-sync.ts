@@ -148,6 +148,17 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
   }
 }
 
+/** Forget the backend skin of every profile outside *reported*: a host-scoped `gateway.ready`
+ *  lists each served profile that is off the stock skin, so the rest went back to it. */
+export function retainBackendProfileSkins(reported: ReadonlySet<string>): void {
+  const current = Object.entries($backendProfileSkins.get())
+  const kept = current.filter(([profile]) => reported.has(profile))
+
+  if (kept.length !== current.length) {
+    $backendProfileSkins.set(Object.fromEntries(kept))
+  }
+}
+
 function publishSkin(name: string, theme: DesktopTheme | null, customCSS: string | undefined, css: boolean): void {
   // `default` (like every retired name) is "no opinion" on the PALETTE — the desktop keeps its
   // own default (nous), so a converted theme is never registered under `default`, and built-in

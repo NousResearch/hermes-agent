@@ -32,7 +32,7 @@ from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
-    _HERMES_PROVIDER_ENV_FORCE_PREFIX,
+    _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
     _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
@@ -1463,15 +1463,18 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders and plugin strip keys: a key the snapshot captured before its
-        declaration (or the plugin's registration) stays out."""
+        config-declared key holders, secret-source bootstrap tokens and plugin strip keys: a key the
+        snapshot captured before its declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
-        # Strip keys match in any case (``_filter_secret_env``), so every spelling the env or the
-        # captured shell state holds is excluded too: a login profile may export its own spelling.
-        folded = _plugin_terminal_env_strip_folded()
-        live = {n for n in self._captured_env_names() if n.upper() in folded} if folded else set()
-        declared = (n for n in _home_declared_key_env() | folded | live
-                    if _SHELL_ENV_NAME_RE.fullmatch(n))
+        # These names match in any case, and the declared ones and the tokens with a numbered
+        # suffix too (``_filter_secret_env``, ``_is_provider_env_blocklisted``), so every such
+        # spelling the env or the captured shell state holds is excluded: a login profile may
+        # export its own spelling.
+        registered = _home_declared_key_env() | _bootstrap_token_env_now()
+        folded = _plugin_terminal_env_strip_folded() | registered
+        live = {n for n in self._captured_env_names()
+                if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
+        declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
 
     def _captured_env_names(self) -> set[str]:

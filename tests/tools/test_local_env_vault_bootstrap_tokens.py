@@ -173,3 +173,27 @@ def test_profile_scoped_and_renamed_tokens_never_reach_other_children(monkeypatc
     assert observe_child(local.hermes_subprocess_env(inherit_credentials=True), names) == dict.fromkeys(names)
     own = local.served_profile_child_env(target_home=str(get_hermes_home()), inherit_credentials=True)
     assert observe_child(own, ["MY_VAULT_TOKEN"]) == {"MY_VAULT_TOKEN": "fake-MY_VAULT_TOKEN"}
+
+
+def test_a_terminal_opened_before_the_source_registered_drops_the_token(monkeypatch, child_env):  # health: allow F811 -- pytest resolves the fixture by its parameter name
+    """A terminal that captured a plugin source's token before the source registered (plugin
+    discovery runs after the first terminal on some paths, or a plugin reload) must not restore it
+    from its saved shell state: the secret handoff for token-shaped names, the snapshot otherwise."""
+    import agent.secret_sources.registry as reg
+    from tests.tools._child_env_fixtures import observe_terminal
+
+    names = ["PLUGIN_VAULT_TOKEN", "plugin_vault_token", "PLUGIN_VAULT_TOKEN_2"]
+    kept = {"PLUGIN_VAULT_TOKEN_V2": "fake-kept"}  # not a numbered sibling
+    for name in names:
+        monkeypatch.setenv(name, "fake-" + name)
+    monkeypatch.setenv(*next(iter(kept.items())))
+    reg._reset_registry_for_tests()
+    env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
+    try:
+        assert observe_terminal(env, names) == {n: "fake-" + n for n in names}
+        assert reg.register_source(_PluginVaultSource())
+        for _ in range(2):  # the second command sources the snapshot the first one re-dumped
+            assert observe_terminal(env, [*names, *kept]) == {**dict.fromkeys(names), **kept}
+    finally:
+        env.cleanup()
+        reg._reset_registry_for_tests()

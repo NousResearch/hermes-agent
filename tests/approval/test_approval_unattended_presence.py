@@ -81,10 +81,16 @@ def api_session_turn(unattended_session):
     approval_mod.register_gateway_notify(SESSION, lambda data: None)
     tokens = []
 
-    def start(observers=(), capabilities=()):
-        live = SimpleNamespace(event_stream=SimpleNamespace(lock=threading.Lock(), observers=set(observers)),
-                               subscribers={"viewer": SimpleNamespace(capabilities=set(capabilities))})
-        tokens.append(api_execution.set({"live": live}))
+    def start(observers=(), capabilities=(), *, admission_id="adm-1", durable_approvals=False):
+        live = SimpleNamespace(
+            event_stream=SimpleNamespace(
+                lock=threading.Lock(),
+                observers=set(observers),
+                execution={"admission_id": admission_id},
+            ),
+            subscribers={"viewer": SimpleNamespace(capabilities=set(capabilities))},
+        )
+        tokens.append(api_execution.set({"live": live, "durable_approvals": durable_approvals}))
     yield start
     for token in reversed(tokens):
         api_execution.reset(token)
@@ -98,7 +104,28 @@ def test_api_server_session_turn_nobody_answers_resolves_from_unattended_mode(
     assert approval_mod.check_execute_code_guard("print(1)", "local")["approved"] is (unattended_mode == "approve")
 
 
-@pytest.mark.parametrize("answerer", [{"observers": [print]}, {"capabilities": ["session:approve"]}])
+class _Obs:
+    def __init__(self, admission_id: str):
+        self._api_admission_id = admission_id
+
+    def __call__(self, _frame):
+        pass
+
+
+def test_queued_other_admission_observer_does_not_hold_running_unattended_turn(api_session_turn, monkeypatch):
+    monkeypatch.setattr(approval_context, "_get_unattended_approval_mode", lambda: "approve")
+    api_session_turn(observers=[_Obs("adm-queued")], admission_id="adm-running")
+    assert approval_mod.check_execute_code_guard("print(1)", "local")["approved"] is True
+
+
+@pytest.mark.parametrize(
+    "answerer",
+    [
+        {"observers": [_Obs("adm-1")]},
+        {"capabilities": ["session:approve"]},
+        {"durable_approvals": True},
+    ],
+)
 def test_api_server_session_turn_with_an_answering_client_keeps_the_card(api_session_turn, answerer):
     api_session_turn(**answerer)
     assert approval_mod._presence()[3] is True

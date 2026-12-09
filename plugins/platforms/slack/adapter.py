@@ -2286,7 +2286,27 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         raw = result.raw_response
         return isinstance(raw, dict) and bool(raw.get(self._DELIVERY_UNCERTAIN))
 
+    # Whole budget for the post-timeout lookup (waits + every history call). The lookup only runs
+    # when Slack was slow enough to time out a post, so its own calls may be slow too; without a cap
+    # the 30 s SDK timeout per call could hold the send for minutes.
+    _TIMEOUT_LOOKUP_BUDGET = 20.0
+
     async def _find_reply_posted_after_timeout(
+        self, chat_id: str, team_id: Optional[str], thread_ts: Optional[str], since: float,
+        delivery_id: str,
+    ) -> Optional[str]:
+        """``_poll_for_posted_reply`` within ``_TIMEOUT_LOOKUP_BUDGET`` seconds; ``None`` (not found,
+        so the delivery ledger redelivers) when the budget runs out."""
+        try:
+            async with asyncio.timeout(self._TIMEOUT_LOOKUP_BUDGET):
+                return await self._poll_for_posted_reply(
+                    chat_id, team_id, thread_ts, since, delivery_id)
+        except TimeoutError:
+            logger.warning("[Slack] Gave up checking whether a timed-out reply was posted after %.0fs",
+                           self._TIMEOUT_LOOKUP_BUDGET)
+            return None
+
+    async def _poll_for_posted_reply(
         self, chat_id: str, team_id: Optional[str], thread_ts: Optional[str], since: float,
         delivery_id: str,
     ) -> Optional[str]:

@@ -232,6 +232,26 @@ class TestSlackSendTimeoutLookup:
         assert calls == [None]
 
     @pytest.mark.asyncio
+    async def test_timeout_check_gives_up_after_its_budget(self, adapter):
+        """A history call that never returns is cut off by the lookup budget: not found, so the
+        reply stays redeliverable and the send is not held for the SDK's per-call timeouts."""
+        adapter._TIMEOUT_LOOKUP_BUDGET = 0.05
+        adapter._app.client.chat_postMessage, _ = self._recording_post([TimeoutError()])
+
+        async def hangs(**kw):
+            await asyncio.Event().wait()
+        adapter._app.client.conversations_replies = AsyncMock(side_effect=hangs)
+
+        with patch("asyncio.sleep", new_callable=AsyncMock):
+            result = await asyncio.wait_for(
+                adapter._send_with_retry("C123", "final answer", reply_to="parent_ts"), timeout=5)
+
+        assert not result.success
+        assert result.raw_response == {"delivery_uncertain": True}
+        assert adapter._app.client.chat_postMessage.await_count == 1
+        assert adapter._app.client.conversations_replies.await_count == 1
+
+    @pytest.mark.asyncio
     async def test_timeout_check_ignores_another_bot_post_in_the_thread(self, adapter):
         """Another post by this bot (same text, no or other metadata) is not this reply."""
         adapter._app.client.chat_postMessage, posted = self._recording_post([TimeoutError()])

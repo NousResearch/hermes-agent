@@ -83,6 +83,26 @@ def _set_worktrees_config(text):
     (home / "config.yaml").write_text(text, encoding="utf-8")
 
 
+@pytest.mark.platforms("macos")
+def test_raw_restore_does_not_deadlock_when_both_pipes_fill(repo):
+    """A large index request and an early large blob must never fill both cat-file pipes."""
+    from hermes_cli import worktree_archive
+
+    first = repo / ".gitattributes"
+    first.write_bytes(b"#" + b"x" * (256 * 1024))
+    rest = [f"critical/{index:04d}-{'p' * 72}.py" for index in range(400)]
+    for rel in rest:
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("value = 1\n", encoding="utf-8")
+    _git(["add", "."], repo)
+
+    worktree_archive._write_raw(repo, worktree_archive._env(repo))
+
+    assert first.read_bytes() == b"#" + b"x" * (256 * 1024)
+    assert all((repo / rel).read_bytes() == b"value = 1\n" for rel in rest)
+
+
 def test_removed_dirty_tree_restores_byte_for_byte_and_archiving_never_touches_the_tree(repo):
     """I1 + I4: HEAD, staged, unstaged (CRLF) and untracked bytes survive delete -> restore,
     even under eol rules from info/attributes and core.attributesFile (which ``--attr-source``

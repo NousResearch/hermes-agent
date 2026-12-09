@@ -270,6 +270,47 @@ def test_the_preflight_reads_every_critical_file_in_one_git_spawn(tmp_path, monk
     assert spawns == [["cat-file", "--batch"]]
 
 
+@pytest.mark.platforms("macos")
+def test_the_preflight_batch_reader_does_not_deadlock_when_both_pipes_fill(tmp_path, monkeypatch):
+    """Regression for the updater parking forever at ``Fetching updates...`` on macOS.
+
+    ``git cat-file --batch`` answers each request before reading the next. A request list larger
+    than the stdin pipe plus a first blob larger than the stdout pipe can therefore fill both
+    directions while ``subprocess.communicate`` is still writing. The updater must not use paired
+    pipes for a request body it already has in full.
+    """
+    from hermes_cli import update_cmd_commit as commit
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=tmp_path, check=True, capture_output=True,
+                              text=True, encoding="utf-8").stdout.strip()
+
+    git("init", "-b", "main")
+    git("config", "user.email", "test@example.invalid")
+    git("config", "user.name", "Test")
+    first = "first.py"
+    (tmp_path / first).write_bytes(b"value = 1\n#" + b"x" * (256 * 1024))
+    rest = [f"critical/{index:04d}-{'p' * 72}.py" for index in range(400)]
+    for rel in rest:
+        path = tmp_path / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("value = 1\n", encoding="utf-8")
+    git("add", ".")
+    git("commit", "-m", "large syntax preflight")
+
+    real = commit.run_git
+
+    def bounded(git_cmd, args, **kwargs):
+        kwargs["timeout"] = 3
+        return real(git_cmd, args, **kwargs)
+
+    monkeypatch.setattr(commit, "run_git", bounded)
+    found = commit.read_target_files(["git"], tmp_path, "HEAD", [first, *rest])
+
+    assert found[first] == (tmp_path / first).read_bytes()
+    assert all(found[rel] == b"value = 1\n" for rel in rest)
+
+
 def test_the_tree_move_marker_records_the_absolute_git_the_repair_reruns(tmp_path, monkeypatch):
     """The next launch's repair cannot ask ``pm`` for the store git when the move tore a module ``pm``
     imports, so the marker carries the absolute git this run resolved (PATH or ``expose_pm_git``)."""

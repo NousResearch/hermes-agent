@@ -66,6 +66,34 @@ def test_every_updater_git_runner_forbids_detached_children(repo):
     assert not missing, f"updater git runners that may fork a detached gc/maintenance child: {missing}"
 
 
+@pytest.mark.platforms("macos")
+def test_locked_run_git_spools_batch_input_before_owner_watched_transport(repo, tmp_path):
+    """The live updater's lock-held macOS branch must avoid the same duplex pipe deadlock."""
+    from hermes_cli.update_custody import run_git
+
+    first = "000-first.bin"
+    (repo / first).write_bytes(b"x" * (256 * 1024))
+    rest = [f"critical/{index:04d}-{'p' * 72}.txt" for index in range(400)]
+    for rel in rest:
+        path = repo / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("value\n", encoding="utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "large batch")
+    request = "".join(f"HEAD:{rel}\n" for rel in [first, *rest]).encode()
+
+    lock = ul.UpdateLock(path=tmp_path / "marker", install_root=repo)
+    assert lock.acquire()
+    try:
+        result = run_git(["git"], ["cat-file", "--batch"], cwd=repo, input=request,
+                         capture_output=True, timeout=3)
+    finally:
+        lock.release()
+
+    assert result.returncode == 0
+    assert b"x" * (256 * 1024) in result.stdout
+
+
 # Records whether the checkout lock file is among this process's open fds, then hands over.
 _RECORDER = textwrap.dedent("""\
     #!/bin/sh

@@ -64,6 +64,7 @@ def test_disabled_relay_startup_hook_has_no_side_effects(profile, monkeypatch, s
     write_disable(profile, spelling, monkeypatch)
     http = Mock(side_effect=AssertionError("disabled relay reached the connector"))
     monkeypatch.setattr("urllib.request.urlopen", http)
+    monkeypatch.setattr(relay, "open_credentialed_url", http)
     monkeypatch.setattr(relay, "_resolve_relay_identity_token", http)
     before = {k: v for k, v in os.environ.items() if k.startswith("GATEWAY_RELAY_")}
 

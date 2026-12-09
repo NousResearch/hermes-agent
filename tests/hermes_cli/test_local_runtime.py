@@ -829,7 +829,7 @@ def test_external_server_on_a_configured_detect_port_is_used(tmp_path, monkeypat
     this, and every provider path called the endpoint resolver without a config (#116143, #116249)."""
     port, handler = stub_server
     handler.props = {"build_info": "b10964-test", "model_path": "/models/ext-model.gguf",
-                     "default_generation_settings": {"n_ctx": 4096}}
+                     "default_generation_settings": {"n_ctx": 65536}}
     handler.models = {"data": [{"id": "ext-model", "owned_by": "llamacpp"}]}
     home = tmp_path / ".hermes"
     monkeypatch.setenv("HERMES_HOME", str(home))

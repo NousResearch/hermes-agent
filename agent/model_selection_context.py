@@ -58,6 +58,7 @@ def validate_model_selection(result, custom_providers=None):
     )
     _configure_ollama_num_ctx(candidate, cfg.get("model", {}), pin)
     validate_resolved_context(candidate, context, custom_providers, pin)
+    return result
 
 
 def update_switch_compressor(agent, custom_providers, effective_context_length, snapshot):

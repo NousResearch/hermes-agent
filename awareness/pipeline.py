@@ -368,8 +368,8 @@ def run_digest_job(job: dict, _argument: str) -> tuple[bool, str]:
 
 
 def _route(job: Optional[dict], target: Target) -> Target:
-    """Point the firing job's delivery at ``target``, resolved now (Inbox, else the first home
-    channel), not when the job was created: the scheduler delivers this run's output through the
+    """Point the firing job's delivery at ``target``, resolved now (Bot Chat, Inbox, else the first
+    home channel), not when the job was created: the scheduler delivers this run's output through the
     dispatched job record, and the saved job follows so every surface shows the real destination."""
     from cron.jobs import update_job
 

@@ -154,10 +154,19 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    a few lines or stays silent. A job it would suggest is written as a `PROPOSE JOB:` line and listed
    in the digest for you to create yourself; it is never saved for you.
 
-The session speaks in your **Inbox** (Desktop and the Web app; the Awareness session is filed there
-as one unread item) when the profile has used an Inbox client, otherwise on the first platform with a
-home channel, otherwise in the Inbox for whenever you open it. The destination is chosen each time a
-message goes out, so a home channel you set up later receives the next wake, notice or digest.
+Where it speaks, checked in this order each time a message goes out:
+
+1. **A Bot Mode bot's Bot Chat.** When the watched profile has a canonical Bot Chat, every wake,
+   digest and broken-watcher notice goes there through the same `bot-chat` delivery a cron job
+   uses: the bot gets it as a scheduled-job turn and says it in its own chat. While the bot's
+   gateway is down or starting, the message is held and handed over on a later tick.
+2. **Your Inbox** (Desktop and the Web app; the Awareness session is filed there as one unread
+   item) when the profile has used an Inbox client.
+3. **The first platform with a home channel.**
+4. Otherwise **the Inbox**, for whenever you open it.
+
+Because the destination is chosen per message, a home channel you set up later receives the next
+wake, notice or digest.
 
 ## The daily digest
 

@@ -4,8 +4,9 @@ Every wake resumes the same conversation (root id ``awareness``, titled ``Awaren
 moves it onto a continuation, so the live tip is read each time). Its own history is its memory of
 what it already told the user and what they declined.
 
-Where it speaks: the profile's Inbox when the profile has an Inbox client (a Desktop/Web session, or
-an Inbox item already filed), else the first platform with a home channel, else the Inbox anyway
+Where it speaks: a Bot Mode bot's canonical Bot Chat (the ``bot-chat`` delivery cron uses, so the bot
+says it in its own chat); else the profile's Inbox when it has an Inbox client (a Desktop/Web session,
+or an Inbox item already filed); else the first platform with a home channel; else the Inbox anyway
 (Desktop and the Web app list it whenever they connect). Filing marks the awareness session itself as
 the unread Inbox item, so the user opens one thread, not one item per wake.
 """
@@ -33,7 +34,8 @@ AUX_TASK = "awareness"
 
 @dataclass(frozen=True)
 class Target:
-    """``inbox`` (``platform`` None) or a platform's home channel."""
+    """``inbox`` (``platform`` None), the profile's own Bot Chat (``bot-chat``) or a platform's home
+    channel. ``platform`` is the job's ``deliver`` value for every target but the Inbox."""
 
     platform: Optional[str] = None
 
@@ -42,8 +44,16 @@ class Target:
         return self.platform is None
 
     @property
+    def bot_chat(self) -> bool:
+        from cron.scheduler_delivery import BOT_CHAT_PLATFORM
+
+        return self.platform == BOT_CHAT_PLATFORM
+
+    @property
     def label(self) -> str:
-        return "Inbox" if self.inbox else f"{self.platform} home channel"
+        if self.inbox:
+            return "Inbox"
+        return "Bot Chat" if self.bot_chat else f"{self.platform} home channel"
 
 
 def open_store() -> Any:
@@ -121,7 +131,21 @@ def _home_platform() -> Optional[str]:
         return None
 
 
+def _has_bot_chat(store: Any) -> bool:
+    """Whether this profile is a Bot Mode bot: it has the canonical Bot Chat (titled exactly
+    ``Bot Chat``; ``get_by_title`` skips a retired one)."""
+    from bots.roster_probe import BOT_CHAT_TITLE
+
+    return store.sessions.get_by_title(BOT_CHAT_TITLE) is not None
+
+
 def resolve_target(store: Any) -> Target:
+    """Bot Chat for a Bot Mode bot, else the Inbox when a client reads it, else the first home
+    channel, else the Inbox anyway."""
+    from cron.scheduler_delivery import BOT_CHAT_PLATFORM
+
+    if _has_bot_chat(store):
+        return Target(platform=BOT_CHAT_PLATFORM)
     if _has_inbox_client(store):
         return Target()
     return Target(platform=_home_platform())

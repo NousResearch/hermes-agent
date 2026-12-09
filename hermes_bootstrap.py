@@ -313,11 +313,15 @@ def _which_skipping_cwd(cmd, mode=os.F_OK | os.X_OK, path=None):
     if hit is None or not mode & os.X_OK or os.path.dirname(cmd) or os.path.dirname(os.fsdecode(hit)) != os.curdir:
         return hit
     entries = os.fsdecode(os.environ.get("PATH", os.defpath) if path is None else path).split(os.pathsep)
-    if any(entry and os.path.normpath(entry) == os.curdir for entry in entries):
-        return hit  # the user listed the cwd: 3.12+ searches it too
-    # Listed last, the cwd is not prepended; a hit only it supplies is the implicit one.
-    hit = _stdlib_which(cmd, mode, os.pathsep.join([*entries, os.curdir]))
-    return None if hit is None or os.path.dirname(os.fsdecode(hit)) == os.curdir else hit
+    if os.curdir in entries:
+        return hit  # 3.11 prepends nothing when PATH lists a literal ".", so the hit is that entry's
+    # Walk PATH in order. A trailing "." stops 3.11's prepend; a hit only it supplies is that
+    # implicit entry, unless this entry is another spelling of the cwd (".\\", "sub\\..").
+    for entry in entries:
+        hit = _stdlib_which(cmd, mode, entry + os.pathsep + os.curdir)
+        if hit is not None and (os.path.dirname(os.fsdecode(hit)) != os.curdir or os.path.normpath(entry) == os.curdir):
+            return hit
+    return None
 
 
 def disable_cwd_executable_search() -> bool:

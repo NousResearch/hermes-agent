@@ -704,6 +704,38 @@ class TestCwdExecutableSearch:
         assert hb._which_skipping_cwd(str(planted / "tool"), path="") == str(planted / "tool")
         assert hb._which_skipping_cwd("tool", mode=os.F_OK, path=str(real_bin)) == in_cwd
 
+    @pytest.mark.platforms("linux", "macos")  # files named without a PATHEXT suffix
+    @pytest.mark.parametrize("entries", [
+        ["{bin}", "./"], ["{bin}", "sub/.."], ["./", "{bin}"], ["{empty}", "./"],
+        ["{empty}", "sub/.."], ["{bin}", "."], [".", "{bin}"], ["{empty}"],
+    ])
+    @pytest.mark.parametrize("as_bytes", [False, True])
+    def test_which_skipping_cwd_keeps_path_order(self, entries, as_bytes, tmp_path, monkeypatch):
+        """Other spellings of the cwd on PATH (``./``, ``sub/..``) are searched where they are
+        listed: a later one never wins over an earlier PATH directory. The result is 3.11's lookup
+        without the implicit cwd entry — the plain PATH walk this POSIX ``which`` does."""
+        hb = _fresh_import()
+        real_which = hb._stdlib_which
+
+        def legacy_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+            listed = os.fsdecode(path).split(os.pathsep)
+            if os.curdir not in listed:
+                listed.insert(0, os.curdir)
+            return real_which(cmd, mode, os.pathsep.join(listed))
+
+        monkeypatch.setattr(hb, "_stdlib_which", legacy_which)
+        planted, real_bin, empty_bin = tmp_path / "repo", tmp_path / "bin", tmp_path / "empty"
+        for directory in (planted / "sub", real_bin, empty_bin):
+            directory.mkdir(parents=True)
+        for directory in (planted, real_bin):
+            (directory / "tool").write_bytes(b"")
+            (directory / "tool").chmod(0o755)
+        monkeypatch.chdir(planted)
+        path = os.pathsep.join(e.format(bin=real_bin, empty=empty_bin) for e in entries)
+        cmd, path = (b"tool", os.fsencode(path)) if as_bytes else ("tool", path)
+
+        assert hb._which_skipping_cwd(cmd, path=path) == real_which(cmd, path=path)
+
     @pytest.mark.platforms("linux", "macos")
     def test_posix_host_untouched(self, monkeypatch):
         monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)

@@ -889,6 +889,10 @@ class SessionStore(
         # workers only read the fences, under _save_lock.
         self._last_full_snapshot_generation = 0
         self._key_persistence_fences: dict[str, tuple[int, str]] = {}
+        # A whole-index save reached sessions.json but not state.db; ``_ensure_loaded`` retries it
+        # no sooner than the monotonic _routing_db_retry_at. Written under _save_lock.
+        self._routing_db_sync_pending = False
+        self._routing_db_retry_at = 0.0
         self._inflight_lock = threading.Lock()
         self._inflight_sessions: dict[str, _SessionFlight] = {}
         # Ids a route names before their state.db row is live: a route transition publishes under

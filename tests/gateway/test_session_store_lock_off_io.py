@@ -579,3 +579,98 @@ def test_external_route_published_mid_replace_reaches_sqlite_and_mirror(tmp_path
     assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-reset"
     mirror = json.loads((store.sessions_dir / "sessions.json").read_text())
     assert mirror[old.session_key]["session_id"] == "sid-reset"
+
+
+
+def test_failed_fence_write_back_is_not_counted_as_saved_and_is_retried(tmp_path, monkeypatch):
+    """A route published mid-replace whose write-back UPSERT fails is still owed to state.db: the
+    save reports failure, keeps the fence, writes the mirror (even with mirror writes off), and the
+    next ``_ensure_loaded`` writes the route to state.db."""
+    import json
+
+    store = _make_store(tmp_path)
+    store._loaded = True
+    store._routing_db_loaded = True
+    store._write_sessions_json = False
+    old = _telegram_entry("1", "sid-old")
+    new = SessionEntry.from_dict({**old.to_dict(), "session_id": "sid-reset"})
+    store._entries[old.session_key] = old
+
+    class _FlakyRouting(_FakeRouting):
+        failing_upserts = 1
+
+        def replace_routing_entries(self, entries, *, routing_scope=""):
+            if store._entries[old.session_key] is old:
+                store.publish_external_route(new)  # its own commit failed to land in this test
+            return super().replace_routing_entries(entries, routing_scope=routing_scope)
+
+        def upsert_routing_entry(self, session_key, entry_json, *, routing_scope=""):
+            if self.failing_upserts:
+                self.failing_upserts -= 1
+                raise OSError("disk I/O error")
+            super().upsert_routing_entry(session_key, entry_json, routing_scope=routing_scope)
+
+    routing = _FlakyRouting({old.session_key: json.dumps(old.to_dict())})
+    _fake_routing_store(monkeypatch, routing)
+    with store._lock:
+        data, generation = store._snapshot_routing_locked()
+    assert store._persist_routing_data(data, generation) is False
+
+    assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-old"
+    assert store._routing_db_sync_pending is True
+    assert json.loads(store._key_persistence_fences[old.session_key][1])["session_id"] == "sid-reset"
+    mirror = json.loads((store.sessions_dir / "sessions.json").read_text())
+    assert mirror[old.session_key]["session_id"] == "sid-reset"
+
+    store._ensure_loaded()  # within the retry spacing: nothing yet
+    assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-old"
+    store._routing_db_retry_at = 0.0
+    store._ensure_loaded()
+    assert json.loads(routing.rows[old.session_key])["session_id"] == "sid-reset"
+    assert store._routing_db_sync_pending is False
+
+
+def test_failed_recovery_save_of_a_stop_is_retried(tmp_path, monkeypatch):
+    """state.db answers reads again but the write of the reconciled ``/stop`` fails: a later load
+    check retries it, so the next start does not bring the session back active."""
+    _assert_failed_recovery_save_retried(tmp_path, monkeypatch, locked=False)
+
+
+def test_failed_recovery_save_of_a_stop_is_retried_by_the_locked_load_path(tmp_path, monkeypatch):
+    _assert_failed_recovery_save_retried(tmp_path, monkeypatch, locked=True)
+
+
+def _assert_failed_recovery_save_retried(tmp_path, monkeypatch, *, locked: bool) -> None:
+    import json
+
+    class _FailingReplace(_FakeRouting):
+        failing_replaces = 1
+
+        def replace_routing_entries(self, entries, *, routing_scope=""):
+            if self.failing_replaces:
+                self.failing_replaces -= 1
+                raise OSError("disk I/O error")
+            return super().replace_routing_entries(entries, routing_scope=routing_scope)
+
+    entry = _telegram_entry("1", "sid-stopped")
+    routing = _FailingReplace({entry.session_key: json.dumps(entry.to_dict())}, failing_loads=10**6)
+    _fake_routing_store(monkeypatch, routing)
+    store = _make_store(tmp_path)
+    store._save_sessions_json({entry.session_key: entry.to_dict()})
+    store._ensure_loaded()  # boot: routing read fails, the mirror loads
+    assert store.suspend_session(entry.session_key)
+
+    routing.failing_loads = 0  # reads recover; the reconciled write fails once
+    store._ensure_loaded()
+    assert store._routing_db_loaded is True
+    assert json.loads(routing.rows[entry.session_key]).get("suspended") is not True
+    assert store._routing_db_sync_pending is True
+
+    store._routing_db_retry_at = 0.0
+    if locked:
+        with store._lock:
+            store._ensure_loaded_locked()
+    else:
+        store._ensure_loaded()
+    assert json.loads(routing.rows[entry.session_key])["suspended"] is True
+    assert store._routing_db_sync_pending is False

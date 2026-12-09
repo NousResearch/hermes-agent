@@ -27,6 +27,7 @@ _OBSERVER_KEYS = ('stream_delta_callback', 'tool_start_callback', 'tool_complete
 _TOOL_SINKS = {'tool_start_callback', 'tool_complete_callback'}
 _SETTING_KEYS = ('ephemeral_system_prompt', 'requested_model', 'requested_provider',
                  'model_options', 'route', 'session_model', 'confirmed_runtime_lock',
+                 'bot_chat_pick',
                  'requested_runtime', 'route_source', 'room_dispatch', 'room_execution_policy',
                  'session_history_delivery')
 _OWNER_SCOPE_RE = re.compile(r'[0-9a-f]{64}')
@@ -627,11 +628,14 @@ def prepare_api_runtime(model, runtime_kwargs):
     configured = current['adapter']._model_routes.get(options.get('requested_model'))
     if configured and {k: v for k, v in configured.items() if k != 'api_key'} == route:
         route = configured
+    # The Bot Chat composer projection rides the settings exactly as in the direct
+    # _create_agent path — decided at the call site, JSON-safe, row-free (#161017).
     model, _, _, _ = current['adapter']._select_agent_runtime(runtime_kwargs, model,
         requested_model=options.get('requested_model'), requested_provider=options.get('requested_provider'),
         route=route, session_model=options.get('session_model'),
         confirmed_runtime_lock=bool(options.get('confirmed_runtime_lock')),
-        gateway_session_key=None, session_id=None)
+        gateway_session_key=None, session_id=None,
+        bot_chat_pick=options.get('bot_chat_pick'))
     if options.get('confirmed_runtime_lock'):
         # The lock's provider as the catalog resolved it (a named ``providers:`` entry -> ``custom``):
         # the settled turn is checked against this, not the request's alias (#148601).

@@ -10,8 +10,13 @@ session as an API conversation (``run_api_turn``) would be a second writer and i
 """
 import asyncio
 import logging
+from pathlib import Path
 from types import SimpleNamespace
+import time
+from typing import Any, Optional
 import uuid
+
+from aiohttp import web
 
 from gateway.platforms.api_server_store import authority_store
 from gateway.session_contract import SessionActor
@@ -24,6 +29,39 @@ _PENDING = ('queued', 'claimed')
 _PEER_SUBJECT = 'api-peer'
 # The whole body ``hermes peer dm`` sends (``hermes_cli/subcommands/peer.py::_ensure_bot_chat``).
 _PEER_CREATE_FIELDS = frozenset({'title', 'source'})
+
+# Sentinel: a canonical Bot Chat whose composer pick must NOT pin the session — stale
+# (the profile config it was picked against moved on), saved without a provider, or its
+# provider unresolvable. The session-persisted-model branch skips the pin entirely for it
+# (#161017).
+_BOT_PICK_STALE = object()
+
+
+def bot_chat_pick_provider(session_row, *, config_model_target):
+    """The provider a canonical Bot Chat's live composer pick runs on, per Desktop's
+    contract (``tui_gateway/agent_factory._stored_session_runtime_overrides``).
+
+    Returns the provider saved beside the pick (``model_config.provider``) while
+    ``composer_override_profile`` still matches the profile's current config; the
+    ``_BOT_PICK_STALE`` sentinel when a canonical Bot Chat's pick is stale or
+    provider-less (the pick must not pin the session; an unresolvable provider is
+    decided by the caller's resolver, in _select_agent_runtime); and None for any other
+    row — API-created sessions keep the profile-provider pairing they always had
+    (#161017)."""
+    if not isinstance(session_row, dict):
+        return None
+    raw_config = session_row.get('model_config')
+    config = raw_config if isinstance(raw_config, dict) else {}
+    if not (config.get('follow_profile_config')
+            or str(session_row.get('title') or '').strip() == 'Bot Chat'):
+        return None
+    composer_profile = config.get('composer_override_profile')
+    live = (isinstance(composer_profile, dict)
+            and (str(composer_profile.get('model') or '').strip(),
+                 str(composer_profile.get('provider') or '').strip()) == tuple(config_model_target))
+    if not live:
+        return _BOT_PICK_STALE
+    return str(config.get('provider') or '').strip() or _BOT_PICK_STALE
 
 
 def _authority(runner):
@@ -230,3 +268,131 @@ async def _owner_published(authority, record, deadline):
 def _receipt(authority, record):
     from gateway.session_bot import _result
     return {**record, **_result(authority, record)}
+
+
+async def admit_to_live_bot_chat(
+    adapter, session_id: str, message: Any, author: Optional[dict[str, Any]],
+) -> Optional[tuple[Path, dict[str, Any]]]:
+    """Admit a turn aimed at the canonical Bot Chat to the Desktop session that holds it live.
+
+    ``(profile home, mailbox record)`` when a live owner took it; None when this process should
+    run the turn itself — the session is not the canonical Bot Chat's own lineage, or nobody
+    holds that chat. Both peer transports (``/api/sessions/{id}/chat`` for ``peer dm``,
+    ``/v1/runs`` for ``peer run``) go through here, so the two lanes cannot drift.
+    """
+    if not isinstance(message, str):
+        return None
+    # Under session authority the Bot Chat is a LOCAL session whose only writer is the
+    # authority FIFO (a Desktop showing it is a viewer, not a lease holder): the turn enters
+    # through the same door as ``bot_relay.deliver`` and the receipt is its admission's.
+    if getattr(adapter.gateway_runner, "session_authority", None) is not None:
+        return await admit_peer_turn(adapter.gateway_runner, session_id, message, author)
+    store = adapter._store_beside(await adapter._ensure_store_async())
+    if store is None:
+        return None
+    home = store.scope.profile_dir
+    from tools.bot_live_delivery import deliver_to_live_owner, find_canonical_live_owner
+
+    def _admit() -> Optional[dict[str, Any]]:
+        try:
+            owner = find_canonical_live_owner(home)
+        except ValueError:
+            # No reachable profile authority to hand the chat to: this process runs the turn.
+            return None
+        # Only the canonical Bot Chat's own lineage: a peer turn into any other session runs here.
+        if owner is None or store.lineage.tip(session_id) != owner["session_id"]:
+            return None
+        return deliver_to_live_owner(home, owner, message, author=author)
+
+    record = await asyncio.to_thread(_admit)
+    return None if record is None else (home, record)
+
+
+async def answer_through_live_bot_chat(adapter, ctx: dict[str, Any]) -> Optional[web.Response]:
+    """Hand a turn aimed at a canonical Bot Chat that a Desktop holds live to that owner.
+
+    This is the ``hermes peer dm`` transport. Running the turn here would make this process a
+    second writer beside the lease holder: the open chat never shows the message or the reply,
+    its live context never learns of them, and the two transcripts interleave in state.db.
+    Local and relayed DMs already hand such a message to the owner's mailbox
+    (``tools/bot_mode_dm.py``, ``tui_gateway/methods_bot_relay.py``). This waits for the owner's
+    receipt on the same budget as the local path, so the peer still gets the reply on this call.
+    """
+    from gateway.platforms.api_server import _error_response
+    admitted = await admit_to_live_bot_chat(adapter, ctx["session_id"], ctx["user_message"], ctx["run_kwargs"].get("turn_author"))
+    if admitted is None:
+        return None
+    session_id = admitted[1].get("session_id") or ctx["session_id"]  # a moved-aside API row: the local chat (MSG-21)
+    record = await await_live_bot_chat_receipt(adapter, *admitted)
+    delivery_id = record["delivery_id"]
+    headers = adapter._session_headers(session_id, ctx["gateway_session_key"])
+    if record["status"] == "settled":
+        return web.json_response(
+            {"object": "hermes.session.chat.completion", "session_id": session_id,
+             "message": {"role": "assistant", "content": record.get("reply") or ""},
+             "usage": {}, "runtime": {}, "delivery_id": delivery_id}, headers=headers)
+    if record["status"] in ("queued", "claimed"):
+        return web.json_response(
+            {"object": "hermes.session.chat.queued", "session_id": session_id,
+             "status": record["status"], "delivery_id": delivery_id}, status=202, headers=headers)
+    return _error_response(record.get("error") or f"Bot Chat delivery {record['status']}", 502,
+                           code=record.get("reason") or record["status"], headers=headers)
+
+
+async def await_live_bot_chat_receipt(adapter, home: Path, record: dict[str, Any], *, keepalive=None) -> dict[str, Any]:
+    """Wait on the live Bot Chat's receipt (the authority admission's waiter, or the legacy owner
+    mailbox through ``await_delivery_async``) until it settles or the local DM budget runs out;
+    ``keepalive`` (async) is called every SSE keepalive interval so a streaming caller's proxy
+    keeps the socket."""
+    from gateway.platforms.api_server import CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS
+    from tools.bot_mode_dm import _LIVE_WAIT_SECONDS
+    deadline = time.monotonic() + _LIVE_WAIT_SECONDS
+    while record["status"] in ("queued", "claimed"):
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        budget = remaining if keepalive is None else min(remaining, CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS)
+        record = await await_live_delivery(adapter, home, record, budget)
+        if keepalive is not None and record["status"] in ("queued", "claimed"):
+            await keepalive()
+    return record
+
+
+async def stream_through_live_bot_chat(adapter, request: web.Request, ctx: dict[str, Any]) -> Optional[web.StreamResponse]:
+    """``answer_through_live_bot_chat`` for the SSE sibling route: the owner's settled receipt is
+    the run's single ``assistant.completed`` event; a receipt still open at the budget is a
+    ``run.queued`` event (the 202 shape), a failed one an ``error`` event carrying the reason."""
+    admitted = await admit_to_live_bot_chat(adapter, ctx["session_id"], ctx["user_message"], ctx["run_kwargs"].get("turn_author"))
+    if admitted is None:
+        return None
+    session_id = admitted[1].get("session_id") or ctx["session_id"]  # a moved-aside API row: the local chat (MSG-21)
+    from gateway.platforms.api_server import _SessionEventQueue, _sse_frame
+    events = _SessionEventQueue(session_id, f"run_{uuid.uuid4().hex}")
+    response = await adapter._prepare_sse_response(request, session_id, ctx["gateway_session_key"])
+
+    async def _write(name: str, payload: dict[str, Any]) -> None:
+        name, payload = events.payload(name, payload)
+        await response.write(_sse_frame(payload, event=name, ensure_ascii=False))
+
+    async def _keepalive() -> None:
+        await response.write(b": keepalive\n\n")
+
+    try:
+        await _write("run.started", {"user_message": {"role": "user", "content": ctx["user_message"]}, "runtime": {}})
+        record = await await_live_bot_chat_receipt(adapter, *admitted, keepalive=_keepalive)
+        delivery_id = record["delivery_id"]
+        if record["status"] == "settled":
+            message_id = f"msg_{uuid.uuid4().hex}"
+            await _write("message.started", {"message": {"id": message_id, "role": "assistant"}})
+            await _write("assistant.completed", {
+                "message_id": message_id, "content": record.get("reply") or "", "delivery_id": delivery_id, "runtime": {}})
+            await _write("run.completed", {"message_id": message_id, "delivery_id": delivery_id, "usage": {}, "runtime": {}})
+        elif record["status"] in ("queued", "claimed"):
+            await _write("run.queued", {"status": record["status"], "delivery_id": delivery_id})
+        else:
+            await _write("error", {"message": record.get("error") or f"Bot Chat delivery {record['status']}",
+                                   "code": record.get("reason") or record["status"], "delivery_id": delivery_id})
+        await _write("done", {})
+    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
+        logger.info("Session SSE client disconnected while a live Bot Chat held the turn")
+    return response

@@ -2285,8 +2285,8 @@ class TestCORS:
             with (
                 patch.object(adapter, "_get_existing_session_or_404", return_value=({"id": "s1"}, None)),
                 patch.object(adapter, "_conversation_history_for_session", return_value=[]),
-                patch.object(adapter, "_admit_to_live_bot_chat", new_callable=AsyncMock, return_value=admitted),
-                patch.object(adapter, "_await_live_bot_chat_receipt", new_callable=AsyncMock, return_value=settled),
+                patch("gateway.platforms.api_server_bot_chat.admit_to_live_bot_chat", new_callable=AsyncMock, return_value=admitted),
+                patch("gateway.platforms.api_server_bot_chat.await_live_bot_chat_receipt", new_callable=AsyncMock, return_value=settled),
                 patch.object(adapter, "_run_agent", new_callable=AsyncMock) as mock_run,
             ):
                 mock_run.return_value = (

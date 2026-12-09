@@ -116,7 +116,10 @@ from gateway.platforms import (
 from gateway.platforms import api_server_drain as _api_drain
 from gateway.platforms.api_server_openai_routes import OpenAICompatRoutesMixin
 from gateway.platforms.api_server_memory_sessions import ApiServerMemorySessions
-from gateway.platforms.api_server_bot_chat import reset_local_title_owner
+from gateway.platforms.api_server_bot_chat import (
+    _BOT_PICK_STALE, answer_through_live_bot_chat, bot_chat_pick_provider,
+    reset_local_title_owner, stream_through_live_bot_chat)
+from gateway.session_policy import profile_target
 from gateway.platforms.base import (
     MEDIA_TAG_CLEANUP_RE, BasePlatformAdapter, SendResult, _terminal_sentinel_start, is_network_accessible,
     validate_media_delivery_path)
@@ -2096,6 +2099,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         self, runtime_kwargs: dict[str, Any], model: str, *, requested_model: Optional[str],
         requested_provider: Optional[str], route: Optional[dict[str, Any]], session_model: Optional[str],
         confirmed_runtime_lock: bool, gateway_session_key: Optional[str], session_id: Optional[str],
+        bot_chat_pick: Optional[dict[str, Any]] = None,
         require_selected_provider: bool = False) -> tuple:
         """Apply the model/provider precedence chain for one agent (mutates ``runtime_kwargs``):
         confirmed Browser lock > session ``/model`` override > session-persisted model >
@@ -2111,6 +2115,22 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session_row_model = _clean_request_string(session_model)
         current_provider = _clean_request_string(runtime_kwargs.get("provider"))
         session_override = None if confirmed_runtime_lock else self._session_model_override_for(session_key)
+        # Desktop's Bot Chat composer contract, decided where the row was in hand and
+        # carried as a JSON-safe projection: a stale or provider-less pick does not pin
+        # the session, a live pick runs on its own provider — but only while that
+        # provider actually resolves; an unresolvable one is the original pairing bug
+        # again (#161017).
+        pick_provider, pick_runtime = None, None
+        if session_row_model and not confirmed_runtime_lock and not session_override:
+            if (bot_chat_pick or {}).get("stale"):
+                session_row_model = None
+            else:
+                pick_provider = bot_chat_pick.get("provider") if bot_chat_pick else None
+                if pick_provider:
+                    pick_runtime = self._resolve_provider_runtime(
+                        pick_provider, target_model=session_row_model, required=False)
+                    if not pick_runtime:  # falsy = not applied, matching _apply_provider_runtime
+                        session_row_model = None
         # Model-string precedence (override > session-persisted > global) is owned by
         # hermes_cli.model_switch.resolve_effective_model.
         from hermes_cli.model_switch import resolve_effective_model
@@ -2128,9 +2148,14 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                     session_key or "")
         elif session_row_model and not confirmed_runtime_lock:
             # A session-persisted raw model (no route alias) is a standing selection that pins
-            # this session's turns ahead of per-request body values.
-            self._apply_provider_runtime(
-                runtime_kwargs, current_provider, target_model=session_row_model)
+            # this session's turns ahead of per-request body values. A canonical Bot Chat's
+            # live composer pick runs on the provider resolved beside the pick, not the
+            # profile's (#161017); every other row keeps the profile pairing.
+            if pick_runtime is not None:
+                _apply_runtime_agent_overrides(runtime_kwargs, pick_runtime)
+            else:
+                self._apply_provider_runtime(
+                    runtime_kwargs, current_provider, target_model=session_row_model)
             model = resolve_effective_model(None, session_row_model, model)
             if request_model or request_provider:
                 logger.debug(
@@ -2171,6 +2196,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         requested_model: Optional[str] = None, requested_provider: Optional[str] = None,
         model_options: Optional[dict[str, Any]] = None, route: Optional[dict[str, Any]] = None,
         session_model: Optional[str] = None, confirmed_runtime_lock: bool = False,
+        bot_chat_pick: Optional[dict[str, Any]] = None,
         room_dispatch: Optional[dict[str, Any]] = None,
         room_execution_policy: Optional[dict[str, Any]] = None) -> Any:
         """Create an AIAgent from the gateway runtime config + platform toolsets.
@@ -2205,11 +2231,13 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         from agent.primary_auth_fallback import RUNTIME_KEY, attach_primary_auth_failure, failure_for_route, route_snapshot
         _primary_auth_failure, resolved_route = runtime_kwargs.pop(RUNTIME_KEY, None), route_snapshot(runtime_kwargs)
         request_reasoning_config, request_service_tier = _request_reasoning_config(model_options), _request_service_tier(model_options)
+        user_config = _load_gateway_config()
         model, session_override, request_model, request_provider = self._select_agent_runtime(
             runtime_kwargs, model,
             requested_model=requested_model, requested_provider=requested_provider, route=route,
             session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock,
             gateway_session_key=gateway_session_key, session_id=session_id,
+            bot_chat_pick=bot_chat_pick,
             require_selected_provider=bool(selected_provider))
         user_config = _load_gateway_config()
         enabled_toolsets = sorted(_get_platform_tools(user_config, "api_server"))
@@ -2804,6 +2832,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if lock_active:
             route = runtime_request.get("route")
             session_model = None
+            bot_chat_pick = None
             requested = runtime_request.get("requested") or {}
             agent_overrides: dict[str, Any] = {}
             for src_key, dst_key in (("model", "requested_model"), ("provider", "requested_provider")):
@@ -2816,6 +2845,23 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             stored_route = self._resolve_route(stored_model)
             route = stored_route or self._resolve_route(body.get("model"))
             session_model = stored_model if (stored_model and stored_route is None) else None
+            # Desktop's Bot Chat composer contract, resolved where the row is in hand and
+            # reduced to a JSON-safe projection for the run kwargs — the full row (system
+            # prompt, counters) must never land in the durable admission JSON (#161017).
+            bot_chat_pick = None
+            if session_model:
+                from gateway.run import _load_gateway_config
+                # The profile-prefix middleware scopes the request home via a contextvar
+                # (_profile_runtime_scope → set_hermes_home_override, docstring: "reaches
+                # the agent worker via copy_context()"), and asyncio.to_thread carries that
+                # context into the worker thread — so the implicit-home read resolves to
+                # the same active-profile config.yaml. Off-loop so the YAML read never
+                # blocks the event loop.
+                target = profile_target(await asyncio.to_thread(_load_gateway_config))
+                pick = bot_chat_pick_provider(session, config_model_target=target)
+                bot_chat_pick = (
+                    {"stale": True} if pick is _BOT_PICK_STALE
+                    else {"provider": pick} if isinstance(pick, str) else None)
             agent_overrides = _request_agent_overrides(body, virtual_model=self._model_name)
             selection_error = self._request_route_conflict_error(
                 session_id=session_id, gateway_session_key=gateway_session_key,
@@ -2826,6 +2872,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         run_kwargs = dict(
             user_message=user_message, ephemeral_system_prompt=system_prompt, session_id=session_id,
             gateway_session_key=gateway_session_key, route=route, session_model=session_model,
+            # The Bot Chat composer projection (see above): JSON-safe, row-free (#161017).
+            bot_chat_pick=bot_chat_pick,
             requested_runtime=runtime_request.get("requested") or {},
             route_source=runtime_request.get("route_source") or "global",
             confirmed_runtime_lock=lock_active, turn_author=turn_author,
@@ -2876,129 +2924,6 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
             return ""
         return "confirmed" if runtime else "accepted"
 
-    async def _admit_to_live_bot_chat(
-        self, session_id: str, message: Any, author: Optional[dict[str, Any]],
-    ) -> Optional[tuple[Path, dict[str, Any]]]:
-        """Admit a turn aimed at the canonical Bot Chat to the Desktop session that holds it live.
-
-        ``(profile home, mailbox record)`` when a live owner took it; None when this process should
-        run the turn itself — the session is not the canonical Bot Chat's own lineage, or nobody
-        holds that chat. Both peer transports (``/api/sessions/{id}/chat`` for ``peer dm``,
-        ``/v1/runs`` for ``peer run``) go through here, so the two lanes cannot drift.
-        """
-        if not isinstance(message, str):
-            return None
-        # Under session authority the Bot Chat is a LOCAL session whose only writer is the
-        # authority FIFO (a Desktop showing it is a viewer, not a lease holder): the turn enters
-        # through the same door as ``bot_relay.deliver`` and the receipt is its admission's.
-        if getattr(self.gateway_runner, "session_authority", None) is not None:
-            from gateway.platforms.api_server_bot_chat import admit_peer_turn
-            return await admit_peer_turn(self.gateway_runner, session_id, message, author)
-        store = self._store_beside(await self._ensure_store_async())
-        if store is None:
-            return None
-        home = store.scope.profile_dir
-        from bots.live_delivery import deliver_to_live_owner, find_canonical_live_owner
-
-        def _admit() -> Optional[dict[str, Any]]:
-            try:
-                owner = find_canonical_live_owner(home)
-            except ValueError:
-                # No reachable profile authority to hand the chat to: this process runs the turn.
-                return None
-            # Only the canonical Bot Chat's own lineage: a peer turn into any other session runs here.
-            if owner is None or store.lineage.tip(session_id) != owner["session_id"]:
-                return None
-            return deliver_to_live_owner(home, owner, message, author=author)
-
-        record = await _api_drain.drain_gate(self).to_thread(_admit)
-        return None if record is None else (home, record)
-
-    async def _answer_through_live_bot_chat(self, ctx: dict[str, Any]) -> Optional[web.Response]:
-        """Hand a turn aimed at a canonical Bot Chat that a Desktop holds live to that owner.
-
-        This is the ``hermes peer dm`` transport. Running the turn here would make this process a
-        second writer beside the lease holder: the open chat never shows the message or the reply,
-        its live context never learns of them, and the two transcripts interleave in state.db.
-        Local and relayed DMs already hand such a message to the owner's mailbox
-        (``bots/dm_delivery.py``, ``tui_gateway/methods_bot_relay.py``). This waits for the owner's
-        receipt on the same budget as the local path, so the peer still gets the reply on this call.
-        """
-        admitted = await self._admit_to_live_bot_chat(ctx["session_id"], ctx["user_message"], ctx["run_kwargs"].get("turn_author"))
-        if admitted is None:
-            return None
-        session_id = admitted[1].get("session_id") or ctx["session_id"]  # a moved-aside API row: the local chat (MSG-21)
-        record = await self._await_live_bot_chat_receipt(*admitted)
-        delivery_id = record["delivery_id"]
-        headers = self._session_headers(session_id, ctx["gateway_session_key"])
-        if record["status"] == "settled":
-            return web.json_response(
-                {"object": "hermes.session.chat.completion", "session_id": session_id,
-                 "message": {"role": "assistant", "content": record.get("reply") or ""},
-                 "usage": {}, "runtime": {}, "delivery_id": delivery_id}, headers=headers)
-        if record["status"] in ("queued", "claimed"):
-            return web.json_response(
-                {"object": "hermes.session.chat.queued", "session_id": session_id,
-                 "status": record["status"], "delivery_id": delivery_id}, status=202, headers=headers)
-        return _error_response(record.get("error") or f"Bot Chat delivery {record['status']}", 502,
-                               code=record.get("reason") or record["status"], headers=headers)
-
-    async def _await_live_bot_chat_receipt(self, home: Path, record: dict[str, Any], *, keepalive=None) -> dict[str, Any]:
-        """Wait on the live Bot Chat's receipt (the authority admission's waiter, or the legacy owner
-        mailbox through ``await_delivery_async``) until it settles or the local DM budget runs out;
-        ``keepalive`` (async) is called every SSE keepalive interval so a streaming caller's proxy
-        keeps the socket."""
-        from gateway.platforms.api_server_bot_chat import await_live_delivery
-        from bots.dm_delivery import _LIVE_WAIT_SECONDS
-        deadline = time.monotonic() + _LIVE_WAIT_SECONDS
-        while record["status"] in ("queued", "claimed"):
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            budget = remaining if keepalive is None else min(remaining, CHAT_COMPLETIONS_SSE_KEEPALIVE_SECONDS)
-            record = await await_live_delivery(self, home, record, budget)
-            if keepalive is not None and record["status"] in ("queued", "claimed"):
-                await keepalive()
-        return record
-
-    async def _stream_through_live_bot_chat(self, request: web.Request, ctx: dict[str, Any]) -> Optional[web.StreamResponse]:
-        """``_answer_through_live_bot_chat`` for the SSE sibling route: the owner's settled receipt is
-        the run's single ``assistant.completed`` event; a receipt still open at the budget is a
-        ``run.queued`` event (the 202 shape), a failed one an ``error`` event carrying the reason."""
-        admitted = await self._admit_to_live_bot_chat(ctx["session_id"], ctx["user_message"], ctx["run_kwargs"].get("turn_author"))
-        if admitted is None:
-            return None
-        session_id = admitted[1].get("session_id") or ctx["session_id"]  # a moved-aside API row: the local chat (MSG-21)
-        events = _SessionEventQueue(session_id, f"run_{uuid.uuid4().hex}")
-        response = await self._prepare_sse_response(request, session_id, ctx["gateway_session_key"])
-
-        async def _write(name: str, payload: dict[str, Any]) -> None:
-            name, payload = events.payload(name, payload)
-            await response.write(_sse_frame(payload, event=name, ensure_ascii=False))
-
-        async def _keepalive() -> None:
-            await response.write(b": keepalive\n\n")
-
-        try:
-            await _write("run.started", {"user_message": {"role": "user", "content": ctx["user_message"]}, "runtime": {}})
-            record = await self._await_live_bot_chat_receipt(*admitted, keepalive=_keepalive)
-            delivery_id = record["delivery_id"]
-            if record["status"] == "settled":
-                message_id = f"msg_{uuid.uuid4().hex}"
-                await _write("message.started", {"message": {"id": message_id, "role": "assistant"}})
-                await _write("assistant.completed", {
-                    "message_id": message_id, "content": record.get("reply") or "", "delivery_id": delivery_id, "runtime": {}})
-                await _write("run.completed", {"message_id": message_id, "delivery_id": delivery_id, "usage": {}, "runtime": {}})
-            elif record["status"] in ("queued", "claimed"):
-                await _write("run.queued", {"status": record["status"], "delivery_id": delivery_id})
-            else:
-                await _write("error", {"message": record.get("error") or f"Bot Chat delivery {record['status']}",
-                                       "code": record.get("reason") or record["status"], "delivery_id": delivery_id})
-            await _write("done", {})
-        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
-            logger.info("Session SSE client disconnected while a live Bot Chat held the turn")
-        return response
-
     @_admit_api_agent_request
     async def _handle_session_chat(self, request: web.Request) -> web.Response:
         """POST /api/sessions/{session_id}/chat — one synchronous agent turn (plus the delivery lanes'
@@ -3014,7 +2939,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         if err is not None:
             return err
         from gateway.platforms.api_server_openai_routes import _response_status
-        handed_off = await self._answer_through_live_bot_chat(ctx)
+        handed_off = await answer_through_live_bot_chat(self, ctx)
         if handed_off is not None:
             return handed_off
         gateway_session_key = ctx["gateway_session_key"]
@@ -3055,7 +2980,7 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         ctx, err = await self._prepare_session_chat(request)
         if err is not None:
             return err
-        handed_off = await self._stream_through_live_bot_chat(request, ctx)
+        handed_off = await stream_through_live_bot_chat(self, request, ctx)
         if handed_off is not None:
             return handed_off
         gateway_session_key, session_id = ctx["gateway_session_key"], ctx["session_id"]
@@ -3603,7 +3528,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
         session_history_delivery: str = "", turn_author: Optional[dict[str, Any]] = None,
         relay_metadata: Optional[dict[str, Any]] = None, notification_category: str = "result",
         resume_unanswered_turn: bool = False, approval_notify_callback=None,
-        approval_session_key: Optional[str] = None, walked_from: Optional[str] = None) -> tuple:
+        approval_session_key: Optional[str] = None, walked_from: Optional[str] = None,
+        bot_chat_pick: Optional[dict[str, Any]] = None) -> tuple:
         """Create an agent and run one turn in a thread executor -> ``(result, usage)``.
         ``approval_notify_callback`` (with ``approval_session_key``) routes dangerous-command
         approval requests to the caller's stream, keyed like ``/v1/runs`` approvals (#51871).
@@ -3632,8 +3558,10 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                 route_source=route_source, confirmed_runtime_lock=confirmed_runtime_lock,
                 bind_declared_conversation=bind_declared_conversation, request_id=request_id, run_owner_scope=run_owner_scope,
                 history_from_session=history_from_session, session_history_delivery=session_history_delivery,
-                turn_author=turn_author, resume_unanswered_turn=resume_unanswered_turn, relay_metadata=relay_metadata,
-                approval_notify_callback=approval_notify_callback, approval_session_key=approval_session_key)
+                turn_author=turn_author, resume_unanswered_turn=resume_unanswered_turn,
+                relay_metadata=relay_metadata,
+                approval_notify_callback=approval_notify_callback, approval_session_key=approval_session_key,
+                bot_chat_pick=bot_chat_pick)
         loop = asyncio.get_running_loop()
         # ContextVars do not follow run_in_executor threads: capture here, re-enter in _run().
         request_profile = _api_request_profile.get()
@@ -3658,7 +3586,8 @@ class APIServerAdapter(OpenAICompatRoutesMixin, BasePlatformAdapter):
                         reasoning_callback=reasoning_callback, status_callback=status_callback,
                         gateway_session_key=gateway_session_key, requested_model=requested_model,
                         requested_provider=requested_provider, model_options=model_options, route=route,
-                        session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock)
+                        session_model=session_model, confirmed_runtime_lock=confirmed_runtime_lock,
+                        bot_chat_pick=bot_chat_pick)
                     if agent_ref is not None:
                         agent_ref[0] = agent
                     if resume_unanswered_turn:

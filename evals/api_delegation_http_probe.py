@@ -34,7 +34,7 @@ async def probe():
     adapter = APIServerAdapter(PlatformConfig(enabled=True, extra={"key": "fixture-api-key"}))
     captured = []
 
-    def create_agent(**kwargs):
+    def create_agent(**kwargs):  # ty: ignore[invalid-assignment] — kwargs stub absorbs the full signature
         agent = MagicMock()
         agent.session_id = kwargs.get("session_id")
         agent.session_prompt_tokens = agent.session_completion_tokens = agent.session_total_tokens = 0
@@ -50,7 +50,7 @@ async def probe():
             return {"final_response": "fixture reply", "session_id": sid, "messages": [], "api_calls": 1}
         agent.run_conversation.side_effect = run
         return agent
-    adapter._create_agent = create_agent
+    adapter._create_agent = create_agent  # ty: ignore[invalid-assignment] — kwargs stub absorbs the full signature
     app = web.Application()
     app.router.add_post("/v1/chat/completions", adapter._handle_chat_completions)
     app.router.add_post("/v1/runs", adapter._handle_runs)

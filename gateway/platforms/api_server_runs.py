@@ -917,7 +917,8 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
     # receipt drives this run's status, so `peer run` keeps its run_id and `peer status` still works.
     # Under session authority the same call admits the turn to the Bot Chat's own FIFO, which is
     # why it is decided BEFORE ``admit_api_turn`` would bind the chat as an API conversation.
-    admitted = await self._admit_to_live_bot_chat(session_id, user_message, turn_author) if selected_session_id else None
+    from gateway.platforms.api_server_bot_chat import admit_to_live_bot_chat
+    admitted = await admit_to_live_bot_chat(self, session_id, user_message, turn_author) if selected_session_id else None
     _retarget_to_delivered_chat(self, launch, admitted)
     if admitted is None and getattr(self.gateway_runner, 'session_authority', None) is not None:
         refused = await _admit_run_to_authority(

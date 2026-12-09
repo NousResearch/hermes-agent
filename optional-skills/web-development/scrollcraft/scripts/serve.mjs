@@ -36,10 +36,13 @@ http.createServer((req, res) => {
   // admits a sibling like `<root>-evil`. Loopback-only dev server serving
   // the operator's own --root.
   if (file !== ROOT && !file.startsWith(ROOT + path.sep)) { res.writeHead(403).end("forbidden"); return; }
-  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html"); // codeql[js/path-injection]
+  // codeql[js/path-injection]
+  if (fs.existsSync(file) && fs.statSync(file).isDirectory()) file = path.join(file, "index.html");
+  // codeql[js/path-injection]
   if (!fs.existsSync(file)) { res.writeHead(404).end("not found"); return; }
 
   const ext = path.extname(file).toLowerCase();
+  // codeql[js/path-injection]
   const stat = fs.statSync(file);
   res.writeHead(200, {
     "Content-Type": TYPES[ext] || "application/octet-stream",
@@ -49,7 +52,8 @@ http.createServer((req, res) => {
     "Cache-Control": "no-store",
     "Accept-Ranges": "bytes",
   });
-  fs.createReadStream(file).pipe(res); // codeql[js/path-injection]
+  // codeql[js/path-injection]
+  fs.createReadStream(file).pipe(res);
 }).listen(PORT, "127.0.0.1", () => {
   console.log(`scrollcraft: ${ROOT}\n  http://127.0.0.1:${PORT}`);
 });

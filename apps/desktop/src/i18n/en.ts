@@ -14,8 +14,8 @@ import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
 import { enCronControl } from './en_cron_control'
 import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
+import { enErrorCard } from './en_error_card'
 import { enErrorCodes } from './en_error_codes'
-import { enErrorLayers } from './en_error_layers'
 import { enExternalOpenFailed } from './en_external_open'
 import { enFirstRun } from './en_first_run'
 import { enGatewayAutostart } from './en_gateway_autostart'
@@ -1689,6 +1689,7 @@ export const en: Translations = {
         customAmount: 'Custom credit amount',
         title: 'Buy credits now',
         buyButton: 'Buy',
+        portalAction: 'Buy credits',
         processing: 'Processing… checking settlement',
         added: amount => `${amount} added. Balance is refreshing.`,
         retry: 'Retry',
@@ -1760,6 +1761,8 @@ export const en: Translations = {
           description: 'Manage the card used for top-ups and subscription renewals.',
           addAction: 'Add payment method',
           updateAction: 'Update',
+          manageAction: 'Manage',
+          managePaymentMethodAction: 'Manage payment method',
           provenance: {
             autoRefill: 'auto-refill card',
             customerDefault: 'customer default',
@@ -3310,6 +3313,9 @@ export const en: Translations = {
       profile: 'Profile',
       project: 'Project',
       archived: 'Archived',
+      source: 'Source',
+      hideMessagingChats: 'Hide messaging chats',
+      messagingChatsHidden: 'Messaging chats hidden',
       resetToDefaults: 'Reset to defaults',
       expandAll: 'Expand all',
       collapseAll: 'Collapse all',
@@ -3755,6 +3761,7 @@ export const en: Translations = {
     todos: (done, total) => `Tasks ${done}/${total}`,
     previousTodos: (done, total) => `Previous tasks ${done}/${total}`,
     running: 'Running',
+    tasksRunning: count => `${count} task${count === 1 ? '' : 's'} running`,
     stop: 'Stop',
     dismiss: 'Dismiss',
     exit: code => `exit ${code}`,
@@ -4713,6 +4720,8 @@ export const en: Translations = {
       thought: 'Thought',
       thoughtBriefly: 'Thought briefly',
       thoughtFor: duration => `Thought for ${duration}`,
+      worked: 'Worked',
+      workedFor: duration => `Worked for ${duration}`,
       turnDuration: duration => `This turn took ${duration}`,
       today: time => `Today, ${time}`,
       yesterday: time => `Yesterday, ${time}`,
@@ -4730,7 +4739,7 @@ export const en: Translations = {
         action: 'Send it again',
         after: ' if you still want me to carry it out.'
       },
-      ...enErrorLayers,
+      ...enErrorCard,
       errorCodes: enErrorCodes,
       errorAuthKinds: {
         api_key: {
@@ -5148,7 +5157,7 @@ export const en: Translations = {
     agent: 'What this agent can do, what it knows, and when it works on its own.',
     providers: 'The AI services your agents run on. Sign in with an account or add a key.',
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
-    mainModel: 'The model new chats start with, and how hard it thinks.',
+    mainModel: 'The model new chats start with, backup models if it fails, and how hard it thinks.',
     behavior: 'How your agents talk to you and what they show in a chat.',
     projectsDiscovery:
       'Where your agents work on this computer, and which folders Hermes checks for projects.'

@@ -26,6 +26,7 @@ from gateway.session_live_listing import masked_pending, shown_before_read
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
 from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
+from gateway.user_device_bridge import note_connection as note_device_connection
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
@@ -474,6 +475,7 @@ class SessionAuthority:
                 live.event_stream.catch_up(transport, *replay_from)
             live.event_stream.fanout.attach(transport)
             live.event_stream.on_overflow = partial(self._retire_overflowed, ref.session_id)
+            note_device_connection(self, ref.session_id, transport)  # a declared user computer becomes the chat's
         active_generation = handle.execution_generation if handle.execution_state == "running" else None
         prompts = live.controls.snapshot(ref.session_id, active_generation)
         epoch, sequence = live.event_stream.watermark()
@@ -941,6 +943,8 @@ class SessionAuthority:
         ``resumes_hold``: a person's ``prompt.submit``, which resumes the queue their Stop held
         (``session_queue_hold``) when, and only when, this write admitted it as new."""
         self.authorize(actor, request.ref, 'session:submit')
+        if (transport := self.events.get(actor.transport_id)) is not None:
+            note_device_connection(self, request.ref.session_id, transport)
         async with self.sessions[request.ref.session_id].mutation_lock:
             # Deletion can retire this session while the caller waits on its writer.
             self.authorize(actor, request.ref, 'session:submit')
@@ -1465,7 +1469,12 @@ class SessionAuthority:
                 from gateway.session_local_recovery import reopen_local_session
                 from gateway.session_runtime_workers import tracked_write
                 from gateway.session_completion_notes import noted_completion
-                if not noted_completion(first):  # a note leaves a closed row closed (session_completion_notes)
+                from gateway.session_cron import refuses_input
+                # A note leaves a closed row closed (session_completion_notes); so does input a scheduled
+                # job's session is about to refuse: reopening for it would leave a finished run looking
+                # unfinished, and its Inbox item no longer continuable. Decided on the owner loop (only
+                # reads owner-owned maps, and skips the off-loop write entirely when refused).
+                if not noted_completion(first) and not refuses_input(self, ref, first):
                     await tracked_write(self, partial(reopen_local_session, self, ref))
             if first is not None and 'native_text_v1' in first['payload']:
                 from gateway.session_envelope import check_native_route

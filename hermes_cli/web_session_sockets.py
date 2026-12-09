@@ -237,8 +237,14 @@ def _plugin_ticket_profile_matches(ws, profile_home: Optional[str]) -> bool:
     return True
 
 
+def absent_origin_is_native(ws) -> bool:
+    """True when a WS upgrade omits ``Origin`` in a shape no browser page produces
+    (``Sec-Fetch-Site`` absent or ``["none"]``, matching ``cookie_origin_is_allowed``)."""
+    return not ws.headers.getlist("origin") and ws.headers.getlist("sec-fetch-site") in ([], ["none"])
+
+
 def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tuple[Optional[dict[str, Any]], int, str]:
-    """Validate and consume a browser plugin WS subprotocol ticket once.
+    """Validate and consume a plugin WS subprotocol ticket once.
 
     Returns ``(info, 0, "")`` on admission, or ``(None, close_code, close_reason)`` on refusal.
     """
@@ -253,7 +259,7 @@ def redeem_plugin_ws_ticket(ws, plugin_name: str, *, auth_required: bool) -> tup
     ticket, proto_reason = _plugin_ws_ticket_from_subprotocol(ws)
     if proto_reason != "ok":
         return _reject("plugin ticket subprotocol malformed")
-    if not ws.headers.get("origin"):
+    if not (ws.headers.get("origin") or "").strip() and not absent_origin_is_native(ws):
         return _reject("plugin ticket requires browser Origin", code=4403, close_reason="origin_missing")
     if "token" in ws.query_params or "ticket" in ws.query_params or "relay_ticket" in ws.query_params:
         return _reject("url credential forbidden with plugin ticket", close_reason="auth: url_credential_forbidden")

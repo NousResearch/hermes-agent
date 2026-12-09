@@ -103,23 +103,11 @@ def node_abi_error(server_name: str, stderr_text: str) -> Optional[NodeAbiMismat
     root, package = _addon_package_of(module) if module else (None, "")
     return NodeAbiMismatchError(f"{head}: {_node_abi_remedy(root, package, node, npm)}")
 
-# Stateless (2026-07-28) servers reject a legacy ``initialize`` with this or plain method-not-found.
-_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION = -32022
-
-
 def _jsonrpc_matches(exc: BaseException, codes: tuple, markers: tuple, code=None) -> bool:
     """Structural ``MCPError.error.code`` (or *code*) in *codes*, else any *marker* in ``str(exc).lower()``. Never
     ``isinstance`` on SDK exception types: they arrive wrapped in ExceptionGroups and drift across generations."""
     code = getattr(getattr(exc, "error", None), "code", None) or code
     return code in codes or any(marker in str(exc).lower() for marker in markers)
-
-
-def _handshake_rejected_as_modern(exc: BaseException) -> bool:
-    """True when a failed ``initialize`` signals a stateless-only (2026-07-28) server."""
-    return _jsonrpc_matches(
-        exc, (_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION, _models._JSONRPC_METHOD_NOT_FOUND),
-        ("unsupported protocol version", str(_JSONRPC_UNSUPPORTED_PROTOCOL_VERSION)),
-        code=getattr(exc, "code", None)) or _is_method_not_found_error(exc)
 
 
 def _handshake_answered_with_unsupported_version(exc: BaseException) -> bool:
@@ -195,6 +183,7 @@ _TOOL_CALL_STATUSES: contextvars.ContextVar[Optional[dict]] = contextvars.Contex
 
 
 _TRACKED_RPC_METHODS = frozenset({
+    "ping",  # keepalive: a folded 401/403 must not fall back to list_tools
     "tools/call",
     "resources/list",
     "resources/read",

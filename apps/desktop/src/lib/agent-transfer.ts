@@ -190,15 +190,31 @@ export function failureText(lines: string[]): string {
   return lines.slice(-3).join('\n')
 }
 
-/** `hermes backup` on `owner`; resolves to the archive path on that backend. */
-export async function runBackup(
+interface BackupOptions {
+  /** A transfer: the archive's scheduled jobs are paused, so a cloud agent older than the restore's
+   *  own `--routines-paused` still never runs a routine the source runs. */
+  routinesPaused?: boolean
+  signal?: AbortSignal
+  timing?: TransferTiming
+}
+
+/** The line `hermes backup --routines-paused` ends with: how many jobs it paused. */
+const ROUTINES_PAUSED_LINE = 'Routines paused: '
+
+const routinesPausedIn = (lines: string[]): number => {
+  const count = Number(lines.find(line => line.startsWith(ROUTINES_PAUSED_LINE))?.slice(ROUTINES_PAUSED_LINE.length))
+
+  return Number.isInteger(count) ? count : 0
+}
+
+async function backupAction(
   request: TransferRequestFn,
   owner: TransferEndpoint,
-  onLine: (line: string) => void = () => undefined,
-  { signal, timing = realTiming }: { signal?: AbortSignal; timing?: TransferTiming } = {}
-): Promise<string> {
+  onLine: (line: string) => void,
+  { routinesPaused = false, signal, timing = realTiming }: BackupOptions
+): Promise<{ archive: string; status: ActionStatus }> {
   const started = await request<{ archive?: string; name: string }>(owner, {
-    body: {},
+    body: routinesPaused ? { routines_paused: true } : {},
     method: 'POST',
     path: '/api/ops/backup'
   })
@@ -207,9 +223,19 @@ export async function runBackup(
     throw new Error('The backup did not say where it was written.')
   }
 
-  await waitForAction(request, owner, started.name, onLine, { signal, timing })
+  const status = await waitForAction(request, owner, started.name, onLine, { signal, timing })
 
-  return started.archive
+  return { archive: started.archive, status }
+}
+
+/** `hermes backup` on `owner`; resolves to the archive path on that backend. */
+export async function runBackup(
+  request: TransferRequestFn,
+  owner: TransferEndpoint,
+  onLine: (line: string) => void = () => undefined,
+  options: BackupOptions = {}
+): Promise<string> {
+  return (await backupAction(request, owner, onLine, options)).archive
 }
 
 interface SourceChunk {
@@ -388,7 +414,12 @@ export async function transferAgent(
   }
 
   onProgress({ phase: 'backup' })
-  const archive = await runBackup(request, source, line => onProgress({ line, phase: 'backup' }), { signal, timing })
+  const { archive, status: backedUp } = await backupAction(
+    request,
+    source,
+    line => onProgress({ line, phase: 'backup' }),
+    { routinesPaused: true, signal, timing }
+  )
 
   onProgress({ fraction: 0, phase: 'upload' })
 
@@ -440,7 +471,8 @@ export async function transferAgent(
   return {
     gatewayDown: Boolean(finished.gateway_down),
     messagingOff: finished.messaging_off ?? [],
-    routinesPaused: finished.routines_paused ?? 0,
+    // The jobs arrive paused from the archive, so a current agent's own restore finds none to pause.
+    routinesPaused: Math.max(finished.routines_paused ?? 0, routinesPausedIn(backedUp.lines)),
     undoArchive
   }
 }

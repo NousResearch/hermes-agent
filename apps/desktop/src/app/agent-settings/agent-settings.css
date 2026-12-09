@@ -499,8 +499,12 @@
 
 .agent-directory-sections {
   display: flex;
+  min-width: 0;
   flex-direction: column;
   gap: 2.1875rem;
+  /* Scale the 2-column grid gap with the directory's available content width, not viewport width
+     (HADESK-605). Context menus and dialogs portal to body, so layout containment is inert. */
+  container: agent-directory-sections / inline-size;
 }
 
 /* A Bot Mode section of the grid: main's section head one level down (h3, count as its quiet meta),
@@ -555,12 +559,14 @@
 .agent-directory-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0.25rem 2rem;
+  column-gap: var(--portal-directory-column-gap);
+  row-gap: 0.25rem;
 }
 
 @media (max-width: 639.98px) {
   .agent-directory-grid {
     grid-template-columns: minmax(0, 1fr);
+    column-gap: 0;
   }
 }
 
@@ -842,6 +848,21 @@
 
 :root[data-shell='portal']:not(.dark) .agent-sheet {
   background: var(--portal-surface-elevated);
+}
+
+/* Self-drawn window controls (Windows/Linux/WSLg) paint over the sheet's top-right corner. The
+   sheet keeps its full height; only its top row moves down. 5px sheet inset + (34px bar + 11px)
+   padding puts the 30px × at y = 50px, i.e. 16px below the bar — the sheet's own 1rem rhythm. */
+:root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+  padding-block-start: calc(2.125rem + 0.6875rem);
+}
+
+@media (min-width: 640px) {
+  /* Portal desktop: 6px card inset + 48px chat bar = 54px; 5px sheet top + 65px padding puts
+     the × at y = 70px, exactly 16px (1rem) below the cluster. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height) + 0.6875rem);
+  }
 }
 
 .agent-sheet-toprow {
@@ -1199,6 +1220,11 @@
     border: 0;
     border-radius: 0;
     padding: 1.25rem 1rem;
+  }
+
+  /* Compact is flush with the window top: 34px bar + 16px rhythm. */
+  :root[data-shell='portal'][data-window-controls-end] .agent-sheet {
+    padding-block-start: calc(2.125rem + 1rem);
   }
 
   .agent-sheet-header {

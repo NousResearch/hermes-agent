@@ -1160,10 +1160,11 @@ class ClientLifecycleMixin:
         # Per-provider extra_headers last so they survive swaps/rebuilds. SECURITY: may carry credentials; never log.
         if self.api_mode not in ("anthropic_messages", "bedrock_converse"):
             try:
-                from agent.custom_entry_pool import custom_runtime_name
+                from agent.custom_entry_pool import custom_header_name
                 from hermes_cli.config import apply_custom_provider_extra_headers_to_client_kwargs
                 apply_custom_provider_extra_headers_to_client_kwargs(self._client_kwargs, base_url, provider_name=(
-                    custom_runtime_name(getattr(self, "provider", None), getattr(self, "requested_provider", None), base_url)))
+                    custom_header_name(getattr(self, "provider", None), getattr(self, "requested_provider", None), base_url,
+                                       getattr(self, "api_key", None))))
             except Exception:
                 logger.debug("custom-provider extra_headers skipped", exc_info=True)
 

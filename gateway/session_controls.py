@@ -38,6 +38,9 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
         # Nothing of this request was admitted: bot_relay.deliver's sender may finalize with
         # ``bot_relay.settle``; groups.send's words may come back for editing.
         data['admitted'] = False
+    # Flat keys: the client keeps only scalar ``error.data`` values (``gateway_client._bounded_error_data``).
+    for key, value in (getattr(exc, 'holder', None) or {}).items():
+        data[f'holder_{key}'] = value
     return data
 
 
@@ -1103,7 +1106,8 @@ class AuthorityConnection:
             settler.append(connection)
             return connection is not None
         # A person's answer is their input on this connection, for the profile that asked.
-        if not resolve(frame, session_ok=entitled, answered=lambda session_id: seen(settler[-1], session_id)):
+        if not resolve(frame, session_ok=entitled, answered=lambda session_id: seen(settler[-1], session_id),
+                       transport=self.transport):
             import logging
             what = 'a server request this connection may not settle' if asked else 'unknown server request'
             logging.getLogger(__name__).debug('dropping response for %s id=%r', what, frame.get('id'))

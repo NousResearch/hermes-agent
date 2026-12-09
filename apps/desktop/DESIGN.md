@@ -1020,7 +1020,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-panel-reveal-height` | `2.5rem` | ″ |  |
 | `--portal-panel-reveal-inset` | `1rem` | ″ |  |
 | `--portal-panel-reveal-glyph` | `1.125rem` | ″ |  |
-| `--portal-sheet-width` | `min(var(--sessions-pane-width), 100vw - 3.5rem)` | ″ | Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving a 56px strip of scrim to tap. |
+| `--portal-sheet-width` | `min(var(--sessions-pane-width), calc((100vw - 3.5rem) / var(--browser-ui-scale, 1)))` | ″ | Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving a 56px strip of scrim to tap. Divide (100vw - 3.5rem) by --browser-ui-scale so Webapp zoom > 100% keeps the dismiss scrim at 56 screen px instead of clipping past the viewport edge or bloating it. |
 | `--portal-sheet-panel-width` | `calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve))` | ″ | The sheet's panel past the rail: the whole sheet on medium (the rail stays in the layout), the sheet less the rail on compact (the rail rides the sheet). |
 | `--portal-sheet-panel-max-width` | `calc(100vw - 3.5rem - var(--portal-rail-width))` | ″ | The widest a sheet's panel may be: from the rail's edge to the scrim strip. A plugin pane's sheet keeps the width the pane declares, up to this. |
 | `--portal-touch-target` | `2.75rem` | ″ | The smallest hit area on a coarse pointer (WCAG 2.5.5); a control's visual may stay smaller. |
@@ -1057,6 +1057,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--page-content-inset` | `1.5rem` | ″ | The least a page's column keeps clear of its stage's sides, when the stage is narrower than the column. `(max-width: 639.98px)`: `1rem`. |
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
+| `--portal-directory-column-gap` | `clamp(1.5rem, calc(10cqw - 2.5rem), 4rem)` | ″ | Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and 64px from 1040px up (HADESK-605). |
 | `--portal-scrollbar-size` | `0.5rem` | ″ | The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling page stage reserves on both sides and gives back from its gutters. |
 | `--portal-page-end-space` | `2rem` | ″ | The space a page scroller keeps below its last row, under its bottom fade. |
 | `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
@@ -1222,16 +1223,16 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--sessions-pane-min-width` | `17.5rem` | ″ | Below this the New-chat split and the agent cards start to truncate (sash drags); the sash reaches 40px past the default. |
 | `--sessions-pane-max-width` | `23.75rem` | ″ |  |
 | `--sessions-pane-collapse-width` | `calc(var(--sessions-pane-min-width) - 4.5rem)` | ″ | Dragging the sash this far under the minimum folds the sidebar away (1054:22350), as ⌘B does; a drag that stops short of it rests at the minimum. Classic has no such width, so it never folds. |
-| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). |
-| `--portal-sidebar-head-bottom` | `1.5rem` | ″ |  |
-| `--portal-sidebar-head-start` | `1.875rem` | ″ |  |
-| `--portal-sidebar-head-end` | `1.75rem` | ″ |  |
-| `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). |
-| `--portal-sidebar-wordmark-line` | `2.25rem` | ″ |  |
+| `--portal-sidebar-head-top` | `1.875rem` | ″ | The header (Top 16292:15498): the wordmark and its caption on a 30px inset, 30px under the panel's top edge, the search button 28px from its end edge; 24px over New chat (its own 12 plus the list's 12px top pad). `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-head-bottom` | `1.5rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-head-start` | `1.875rem` | ″ | `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-head-end` | `1.75rem` | ″ | `(max-width: 639.98px)`: `0.75rem`. |
+| `--portal-sidebar-wordmark-size` | `2rem` | ″ | Chats column title (Figma 2659:20401: Oswald Light 32/36, -1px). `(max-width: 639.98px)`: `1.5rem`. |
+| `--portal-sidebar-wordmark-line` | `2.25rem` | ″ | `(max-width: 639.98px)`: `1.75rem`. |
 | `--portal-sidebar-wordmark-tracking` | `-1px` | ″ |  |
 | `--portal-sidebar-wordmark-gap` | `0.625rem` | ″ |  |
-| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. |
-| `--portal-sidebar-bleed` | `0.75rem` | ″ |  |
+| `--portal-sidebar-inset` | `2rem` | ″ | The list (Centre 16292:15509): section captions and row text on a 32px inset; New chat and row fills bleed 12px past it (the 300px New chat in a 340px panel); 12px between the actions and the first section. `(max-width: 639.98px)`: `1rem`. |
+| `--portal-sidebar-bleed` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.375rem`. |
 | `--portal-sidebar-gutter` | `calc(var(--portal-sidebar-inset) - var(--portal-sidebar-bleed))` | ″ |  |
 | `--portal-sidebar-actions-gap` | `0.75rem` | ″ |  |
 | `--portal-sidebar-row` | `2rem` | ″ | A caption sits 10px under what precedes it and 16px over its first row's text; rows are 20px of text 16px apart (36 pitch, 04 · Workspace/Agent); an agent's chats are 40px (16292:15602). |
@@ -1280,11 +1281,11 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-inset` | `0.25rem` | ″ | Agent cards (16292:15592): radius 9, 6px leading pad (12 to the name past the 32px tile), 16px trailing, 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
 | `--portal-sidebar-agent-radius` | `9px` | ″ |  |
 | `--portal-sidebar-agent-pad-block` | `0.75rem` | ″ |  |
-| `--portal-sidebar-agent-pad-start` | `0.375rem` | ″ |  |
-| `--portal-sidebar-agent-pad-end` | `1rem` | ″ |  |
-| `--portal-sidebar-agent-gap` | `0.75rem` | ″ |  |
-| `--portal-sidebar-agent-action-gap` | `0.25rem` | ″ |  |
-| `--portal-sidebar-agent-avatar` | `2rem` | ″ |  |
+| `--portal-sidebar-agent-pad-start` | `0.375rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
+| `--portal-sidebar-agent-pad-end` | `1rem` | ″ | `(max-width: 639.98px)`: `0.25rem`. |
+| `--portal-sidebar-agent-gap` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
+| `--portal-sidebar-agent-action-gap` | `0.25rem` | ″ | `(max-width: 639.98px)`: `0`. |
+| `--portal-sidebar-agent-avatar` | `2rem` | ″ | `(max-width: 639.98px)`: `1.75rem`. |
 | `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-round)` | ″ |  |
 | `--portal-sidebar-agent-shadow` | `0 1px 4px var(--portal-raw-shadow-20)` | `0 0 transparent` |  |
 | `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
@@ -1296,8 +1297,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-subtitle` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-agent-subtitle-open` | `var(--ui-text-secondary)` | `var(--ui-text-quaternary)` | On the open agent's brand slab the floor needs .7 to hold 4.5:1. |
 | `--portal-sidebar-chats-pad` | `0.375rem` | ″ | An agent's chats (list 1250:37633): 6px over and under, rows as wide as the agent's card, the dot 24px into the row, the title 22px after it, the age 14px from the row's end. |
-| `--portal-sidebar-chat-start` | `0.75rem` | ″ |  |
-| `--portal-sidebar-chat-end` | `0.625rem` | ″ |  |
+| `--portal-sidebar-chat-start` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
+| `--portal-sidebar-chat-end` | `0.625rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
 | `--portal-sidebar-chat-dot-gap` | `0.625rem` | ″ |  |
 | `--portal-sidebar-chat-title` | `calc( var(--portal-sidebar-chat-start) + var(--portal-sidebar-dot) + var(--portal-sidebar-chat-dot-gap) )` | ″ |  |
 | `--portal-sidebar-branch-indent` | `1.5rem` | ″ | Branched chat rows (Figma 3159:10891 / 3159:10935): indented 24px from the parent's leading edge with zero connector lines/elbows; 32px pill on a 36px pitch (4px gap) and 10px inner horizontal padding. |
@@ -1312,7 +1313,8 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-green` | `var(--portal-status-online)` | ″ |  |
 | `--portal-sidebar-orange` | `var(--portal-status-pending)` | ″ |  |
 | `--portal-device-dot` | `0.375rem` | ″ | Device row (HADESK-435): a 6px dot, the name, the folded count, a reserved 88px status slot, New agent, and the disclosure at the far right. The dropdown is 300 wide with 16px insets and 36px detail/action rows; it borrows the sidebar's popover radius and the floating shadow. |
-| `--portal-device-status-slot` | `5.5rem` | ″ |  |
+| `--portal-device-heading-gap` | `0.25rem` | ″ | `(max-width: 639.98px)`: `0.125rem`. |
+| `--portal-device-status-slot` | `5.5rem` | ″ | `(hover: none), (pointer: coarse)`: `1.75rem`. |
 | `--portal-device-menu-width` | `18.75rem` | ″ |  |
 | `--portal-device-menu-radius` | `var(--portal-sidebar-popover-radius)` | ″ |  |
 | `--portal-device-row` | `2.25rem` | ″ |  |
@@ -1533,8 +1535,10 @@ the composer card, the sidebar's agent slabs) and the skin's own primary (`--dt-
 shared component's default button outside pages and dialogs still paints) stay as they are. Every
 accent keeps the blue's AA duties in both modes (`tokens/portal-accent-contrast.test.ts`).
 
-A newcomer's empty chat is headed like the splash ("Welcome to Hermes", Figma 18695:18388) and the
-composer asks for a task instead of rotating starters (`app/discovery/starter-ideas.tsx`). The
+A newcomer's empty chat is headed in two lines ("Welcome to Hermes Agent" over "What would you like
+your agent to work on?", Figma 18695:18388; the heading names the hosted Portal where sign up is
+required) and the composer asks for a task instead of rotating starters
+(`app/discovery/starter-ideas.tsx`). The
 starter-idea strip the spec drew under it (four ideas with their glyphs, then Hide) was removed
 (HADESK-65). Where the visitor must sign up before anything runs (`store/visitor-access.ts`; no page
 served today asks it), the composer's model

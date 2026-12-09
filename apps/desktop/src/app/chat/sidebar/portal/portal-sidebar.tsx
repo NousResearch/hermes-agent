@@ -67,6 +67,7 @@ import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
+import { useSidebarMessagingViewMetric } from '../use-sidebar-messaging'
 import { agentKey, agentOwner, sessionAgentLabeler } from '../use-simplified-agents'
 
 import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeAgentChatLimits, computeShowMoreStep } from './agent-chat-cap'
@@ -212,6 +213,19 @@ function isOwnerSessionPinned(
   return owner.connectionId === 'local' && pinnedKeys.has(sessionRowKey({ connection_id: undefined, id, profile }))
 }
 
+/** Per-row project filter predicate (undefined when neither status nor hide-messaging narrows rows). */
+function projectSessionFilter(
+  statusFilter: ReturnType<typeof useAgentSidebar>['statusFilter'],
+  dotStates: ReturnType<typeof useAgentSidebar>['dotStates'],
+  hideMessaging: boolean
+): ((row: SessionInfo) => boolean) | undefined {
+  if (statusFilter.length === 0 && !hideMessaging) {
+    return undefined
+  }
+
+  return row => filterPortalSessions([row], statusFilter, dotStates, hideMessaging).length > 0
+}
+
 function resolveAgentProjectSessions(
   agentProjects: ReturnType<typeof agentPortalProjectsFor>,
   agentSessions: readonly SessionInfo[],
@@ -333,6 +347,7 @@ function buildAgentChatLimits(params: {
   const backendOwnersByAgent = new Map<string, Map<string, string>>()
   let collapsedAgentCount = 0
   let projectRowsOverhead = 0
+  let provisionalRowsOverhead = 0
 
   for (const agent of params.agents.agents) {
     const isOpen = params.expanded[agentKey(agent)] ?? true
@@ -342,11 +357,10 @@ function buildAgentChatLimits(params: {
     const validProjectIds = new Set(agentProjects.projects.filter(p => !p.archived).map(project => project.id))
     const backendOwnerMap = backendProjectOwnerMapForAgent(params.projectSessionsCache, owner, validProjectIds)
     backendOwnersByAgent.set(agentKey(agent), backendOwnerMap)
+    const agentRows = params.agents.sessionsByAgent.get(agentKey(agent)) ?? []
     // Open unsent drafts are rendered rows, not chats: they must not take a
     // project slot or move a project's count.
-    const rawAgentSessions = (params.agents.sessionsByAgent.get(agentKey(agent)) ?? []).filter(
-      row => !row.provisional
-    )
+    const rawAgentSessions = agentRows.filter(row => !row.provisional)
     const backendSupportsProjectId = ownerSupportsProjectMembership(owner, rawAgentSessions, params.backendSupport)
     const allAgentSessionsById = new Map(rawAgentSessions.map(row => [row.id, row]))
     // Pinned chats live in the Pinned section alone: they never spend an agent's rows or its cap.
@@ -362,6 +376,8 @@ function buildAgentChatLimits(params: {
       collapsedAgentCount += 1
       continue
     }
+
+    provisionalRowsOverhead += agentRows.length - rawAgentSessions.length
 
     const projectCounts = new Map<string, number>()
 
@@ -405,12 +421,13 @@ function buildAgentChatLimits(params: {
   }
 
   const projectPx = projectRowsOverhead * (params.compact ? 32 : 40)
+  const provisionalPx = provisionalRowsOverhead * (params.compact ? 32 : 40)
   const dynamicLimits = computeAgentChatLimits({
     agentsViewportHeight: params.agentsViewportHeight > 0 ? Math.max(0, params.agentsViewportHeight - projectPx) : 0,
     availableHeight: Math.max(0, params.sectionsHeight - projectPx),
     collapsedAgentCount,
     compact: params.compact,
-    extraChromePx: params.screenChromePx,
+    extraChromePx: params.screenChromePx + provisionalPx,
     groupRows: params.groupRows,
     machineCount: machineIds.size,
     openAgents,
@@ -458,11 +475,14 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     ordering,
     statusFilter,
     showArchived,
+    hideMessaging,
     dotStates,
     filtering,
+    statusOrArchivedFiltering,
     pinned,
     agentHasMore
   } = useAgentSidebar(props)
+  useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
@@ -689,16 +709,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               }
             />
           ) : (
-            !searching && !filtering && <PortalPinnedShelf />
+            !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
           )}
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
             agents={agents}
             allSessions={all}
             expanded={expanded}
-            filtering={filtering}
+            filtering={statusOrArchivedFiltering}
             hasMore={agentHasMore}
             headerAction={noGroupChats ? <PortalNewGroupChatAction variant="chat-plus" /> : undefined}
+            hideMessaging={hideMessaging}
             onNewSessionSplit={props.onNewSessionSplit}
             onResumeSession={shared.onResumeSession}
             onToggle={(id, open) => setExpanded(current => ({ ...current, [id]: !open }))}
@@ -757,10 +778,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
               const projectLoading = new Map<string, boolean>()
               const projectLoadingMore = new Map<string, boolean>()
               const projectFailed = new Map<string, boolean>()
-              const filterProjectRow =
-                statusFilter.length > 0
-                  ? (row: (typeof ordered)[number]) => filterPortalSessions([row], statusFilter, dotStates).length > 0
-                  : undefined
+              const filterProjectRow = projectSessionFilter(statusFilter, dotStates, hideMessaging)
 
               if (!showArchived) {
                 for (const project of agentProjects.projects) {
@@ -776,7 +794,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                     ),
                     backendOwnerMap,
                     backendSupportsProjectId,
-                    filtering,
+                    filtering: statusOrArchivedFiltering,
                     filterSession: filterProjectRow,
                     isPinned: (id, row) => isOwnerSessionPinned(shared.pinnedIds, owner, id, row),
                     loadedProjectSessions: loadedByProject.get(project.id) ?? [],
@@ -799,7 +817,9 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
               const allAgentSessionIds =
                 allSessionIdsByOwner.get(ownerBucketKey(owner.connectionId, owner.profile)) ?? NO_SESSION_IDS
-              const looseClusterCount = countPortalTopLevelClusters(looseSessions)
+              // Provisional rows sit outside the stored-chat cap, so Show more / Load more steps
+              // measure stored top-level clusters only.
+              const looseClusterCount = countPortalTopLevelClusters(looseSessions.filter(row => !row.provisional))
 
               return (
                 <div className="portal-agent-sessions">
@@ -825,7 +845,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
                           sessions={projectChats}
                         />
                       )}
-                      searching={searching || filtering}
+                      searching={searching || statusOrArchivedFiltering}
                       sessionsByProject={sessionsByProject}
                     />
                   )}

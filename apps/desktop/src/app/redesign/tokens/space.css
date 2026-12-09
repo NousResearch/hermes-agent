@@ -44,8 +44,9 @@
      breakpoint token: every redesign query repeats the literal (max-width: 639.98px / 1023.98px) with
      a comment naming the class. */
   /* Below wide the chat sidebar and page panels are sheets over the stage: the sidebar's width, leaving
-     a 56px strip of scrim to tap. */
-  --portal-sheet-width: min(var(--sessions-pane-width), 100vw - 3.5rem);
+     a 56px strip of scrim to tap. Divide (100vw - 3.5rem) by --browser-ui-scale so Webapp zoom > 100%
+     keeps the dismiss scrim at 56 screen px instead of clipping past the viewport edge or bloating it. */
+  --portal-sheet-width: min(var(--sessions-pane-width), calc((100vw - 3.5rem) / var(--browser-ui-scale, 1)));
   /* The sheet's panel past the rail: the whole sheet on medium (the rail stays in the layout), the
      sheet less the rail on compact (the rail rides the sheet). */
   --portal-sheet-panel-width: calc(var(--portal-sheet-width) - var(--portal-rail-width) + var(--portal-rail-reserve));
@@ -135,6 +136,10 @@
   /* How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). */
   --portal-scroll-edge-fade: 1.5rem;
   --page-content-max-width: calc(var(--portal-column-page) + 2 * var(--page-content-inset));
+  /* Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their
+     column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and
+     64px from 1040px up (HADESK-605). */
+  --portal-directory-column-gap: clamp(1.5rem, calc(10cqw - 2.5rem), 4rem);
   /* The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling
      page stage reserves on both sides and gives back from its gutters. */
   --portal-scrollbar-size: 0.5rem;

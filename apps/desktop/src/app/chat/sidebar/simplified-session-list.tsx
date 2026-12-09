@@ -15,6 +15,7 @@ import {
 
 import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
+import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
@@ -35,6 +36,7 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
+import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -49,6 +51,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
@@ -114,6 +117,24 @@ function clusterRows(cluster: PortalBranchCluster): SessionInfo[] {
   return cluster.branches.length ? [cluster.parent, ...cluster.branches] : [cluster.parent]
 }
 
+function isProvisionalCluster(cluster: PortalBranchCluster): boolean {
+  return Boolean(cluster.parent.provisional)
+}
+
+function storedClusterIndices(clusters: readonly PortalBranchCluster[]): Map<string, number> {
+  const indexOf = new Map<string, number>()
+  let storedIndex = 0
+
+  for (const cluster of clusters) {
+    if (!isProvisionalCluster(cluster)) {
+      indexOf.set(sessionRowKey(cluster.parent), storedIndex)
+      storedIndex += 1
+    }
+  }
+
+  return indexOf
+}
+
 function resolveSessionFold(
   ordered: PortalBranchCluster[],
   cap: SessionListCap | undefined,
@@ -134,11 +155,13 @@ function resolveSessionFold(
   const extra = cap.extra ?? 0
   const folded = capAgentChats(ordered, cap.limit + extra, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep: softKeepCluster
+    softKeep: softKeepCluster,
+    uncounted: isProvisionalCluster
   })
   const baseFolded = capAgentChats(ordered, cap.limit, keepCluster, {
     maxSoftKeep: MAX_FOLDED_UNREAD_KEEP,
-    softKeep: softKeepCluster
+    softKeep: softKeepCluster,
+    uncounted: isProvisionalCluster
   })
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
@@ -321,10 +344,11 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged, live
- *  status. Kept out of `SessionRow` so the accessible-name format stays one contract and the row
- *  carries no branch for it. */
+/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged,
+ *  messaging platform origin, and live status. Kept out of `SessionRow` so the accessible-name
+ *  format stays one contract and the row carries no branch for it. */
 function sessionRowAccessibleName(
+  row: SessionInfo,
   title: string,
   branchParent: SessionInfo | null | undefined,
   branchTag: PortalWorktreeTag | undefined,
@@ -332,10 +356,14 @@ function sessionRowAccessibleName(
   t: Translations,
   branchCopy: PortalBranchCopy
 ): string {
+  const messagingSource = messagingSessionSource(row.source)
+  const messagingPlatform = messagingSource ? (sessionSourceLabel(messagingSource) ?? messagingSource) : undefined
+
   return [
     title,
     branchParent ? branchCopy.branchOf(sessionTitle(branchParent)) : undefined,
     branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined,
+    messagingPlatform,
     stateLabel
   ]
     .filter(Boolean)
@@ -377,6 +405,33 @@ interface SessionRowTrailingMetaProps {
   agentLabel?: (row: SessionInfo) => null | string
 }
 
+function SessionSourceBadge({ source }: { source: string }) {
+  const platformLabel = sessionSourceLabel(source) ?? source
+  const wasOpenRef = useRef(false)
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (open && !wasOpenRef.current) {
+      recordMessagingSourceTooltipShown()
+    }
+
+    wasOpenRef.current = open
+  }, [])
+
+  return (
+    <Tip label={platformLabel} onOpenChange={handleOpenChange} placement="row" side="top">
+      <PlatformSourceGlyph
+        aria-label={platformLabel}
+        className="portal-session-source-badge"
+        data-messaging-source={source}
+        data-slot="session-source-badge"
+        platformId={source}
+        platformName={platformLabel}
+        role="img"
+        tabIndex={0}
+      />
+    </Tip>
+  )
+}
+
 function SessionRowTrailingMeta({
   activeSubagents,
   agentLabel,
@@ -393,6 +448,7 @@ function SessionRowTrailingMeta({
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
       align="end"
@@ -418,6 +474,7 @@ function SessionRowTrailingMeta({
         </>
       )}
       {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
+      {messagingSource && <SessionSourceBadge source={messagingSource} />}
       {live ? (
         label
       ) : (
@@ -566,7 +623,7 @@ function StoredSessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -585,9 +642,10 @@ function StoredSessionRow({
   const pinned = props.pinnedIds.has(sessionRowKey(row))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
-  // whose id is live in two profiles has no single owner to open: its menu stands down too.
-  // A provisional new-chat row only fronts its own draft tab: it has no stored chat to drag,
-  // pin, label or delete until the first send promotes it.
+  // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
+  // and its menus stand down (see the twin guard below). A provisional new-chat row only fronts its
+  // own draft tab: it has no stored chat to drag, pin, label or delete until the first send
+  // promotes it.
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
@@ -786,7 +844,10 @@ function StoredSessionRow({
     </div>
   )
 
-  // shortcut: legacy actions accept bare IDs; restore menus for twins when those actions accept owners.
+  // A genuine twin (the same stored id under two DIFFERENT owners) keeps its menu closed: most verbs
+  // still resolve the id into that owner before mutating, so offering them could delete/rename the
+  // wrong machine's twin. `ambiguousSessionIds` normalizes untagged ambient and `local` to one owner,
+  // so a search hit for the local row it shadows is never miscast as a twin (HADESK-608).
   return ambiguous ? item : <SessionContextMenu {...actions}>{item}</SessionContextMenu>
 }
 
@@ -942,11 +1003,11 @@ export function SimplifiedSessionList({
   // never swallow sibling agents.
   const foldAt = cap && !cap.showAll && !props.searching ? cap.limit + (cap.extra ?? 0) : null
   const opened = orderedClusters
-    .filter(cluster => clusterRows(cluster).some(isRowSelected))
+    .filter(cluster => !isProvisionalCluster(cluster) && clusterRows(cluster).some(isRowSelected))
     .map(cluster => sessionRowKey(cluster.parent))
 
   if (foldAt !== null) {
-    const indexOf = new Map(orderedClusters.map((cluster, index) => [sessionRowKey(cluster.parent), index]))
+    const indexOf = storedClusterIndices(orderedClusters)
     // A key leaves once its chat is gone or back inside the visible window.
     const pastFold = (key: string) => (indexOf.get(key) ?? -1) >= foldAt
     const held = visited.held.filter(key => opened.includes(key))

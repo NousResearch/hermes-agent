@@ -53,6 +53,7 @@ import {
   portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
+import { normalizeProfileKey } from '@/store/profile'
 import {
   $projectTree,
   applyRenamedSessionTitle,
@@ -155,18 +156,20 @@ export async function renameSessionPreferringRpc(
   const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile)
+  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile, resolvedProfile)
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
-    : $sessionTiles
-        .get()
-        .find(
-          tile =>
-            tile.storedSessionId === storedSessionId &&
-            tile.ownerRoute?.connectionId === resolvedOwner?.connectionId &&
-            tile.ownerRoute?.profile === resolvedOwner?.profile
-        )?.runtimeId
+    : resolvedOwner
+      ? $sessionTiles
+          .get()
+          .find(
+            tile =>
+              tile.storedSessionId === storedSessionId &&
+              tile.ownerRoute?.connectionId === resolvedOwner.connectionId &&
+              tile.ownerRoute?.profile === resolvedOwner.profile
+          )?.runtimeId
+      : undefined
 
   const gateway = activeGateway()
 
@@ -456,11 +459,20 @@ function PortalMoveToProjectItems({
     </>
   )
 }
-function matchesAmbientSessionOwner(ownerRoute: SessionOwnerRoute | undefined, profile: string | null): boolean {
-  return (
-    !ownerRoute ||
-    (ownerRoute.connectionId === ambientOwnerConnectionId() && ownerRoute.profile === (profile || 'default'))
-  )
+/** Whether a row is the ambient owner. An untagged row rides the ambient CONNECTION, but only
+ *  when its own profile names the ambient profile: a search-only hit served by another profile is
+ *  a different backend profile, never this window's owner — treating it as ambient let Rename
+ *  resolve a same-id runtime from the active profile's tile and retitle the wrong chat (HADESK-608). */
+function matchesAmbientSessionOwner(
+  ownerRoute: SessionOwnerRoute | undefined,
+  profile: string | null,
+  rowProfile?: string | null
+): boolean {
+  if (ownerRoute) {
+    return ownerRoute.connectionId === ambientOwnerConnectionId() && ownerRoute.profile === (profile || 'default')
+  }
+
+  return !rowProfile || normalizeProfileKey(rowProfile) === normalizeProfileKey(profile)
 }
 
 /** The redesign's list spans every profile and machine, so a row's terminal and project moves are
@@ -472,7 +484,7 @@ function sessionActionScope(
   ambientOnly: boolean,
   scopeProfile: string | null
 ) {
-  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scopeProfile)
+  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scopeProfile, profile)
 
   return {
     profile: ownerRoute ?? profile,

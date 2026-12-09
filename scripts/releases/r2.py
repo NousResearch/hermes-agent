@@ -538,6 +538,10 @@ class _TransferMismatch(ValueError):
     """A completed download whose size or SHA256 disagrees with its receipt."""
 
 
+class _RangedPartTruncated(_TransferMismatch):
+    """A ranged 206 part ended before delivering its full byte range."""
+
+
 def download_public_object(
     base: str, key: str, file: Path, *, expected_size: int, expected_sha256: str,
     part_size: int | None = None, ranged: bool = False,
@@ -573,13 +577,14 @@ def _download_url(
                 expected_size=expected_size, expected_sha256=expected_sha256, part_size=effective_part_size,
             ):
                 return
-        except TimeoutError as error:
+        except (TimeoutError, _RangedPartTruncated) as error:
             if _is_cancelled():
                 raise _DownloadCancelled() from error
             if _budget_exhausted():
                 raise
+            reason = "timed out" if isinstance(error, TimeoutError) else "truncated"
             log(
-                f"  ! {urlparse(url).path} parallel ranged download timed out "
+                f"  ! {urlparse(url).path} parallel ranged download {reason} "
                 f"({type(error).__name__}: {error}); falling back to single-stream GET"
             )
         fallback_fresh_timestamp = True

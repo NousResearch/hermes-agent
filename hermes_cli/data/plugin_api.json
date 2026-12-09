@@ -2,7 +2,7 @@
   "_comment": [
     "The modules and names a plugin may import from Hermes core. `hermes plugins validate` warns on any other",
     "Hermes import (hermes_cli/plugin_validate_private_imports.py), and scripts/gen_plugin_api_docs.py renders",
-    "website/docs/developer-guide/plugins/public-api.md from this file.",
+    "apps/docs/content/en/developer-guide/plugins/public-api.md from this file.",
     "A `module` entry allows the module and its non-underscore names; `module:Name` allows that one name.",
     "Harvested from the Hermes-module imports in the developer-guide and plugin docs, what PluginContext hands",
     "out, and the names those pages tell authors to call, raise, return or subclass. Re-harvest when they change."
@@ -162,6 +162,7 @@
         "gateway.approval_actor:approval_is_list_only",
         "gateway.approval_actor:refusal_text",
         "gateway.approval_actor:slash_confirm_refusal",
+        "approval.slash_confirm:resolve",
         "gateway.approval_actor:clarify_refusal",
         "gateway.approval_actor:picker_refusal",
         "gateway.approval_actor:update_prompt_refusal",
@@ -230,6 +231,7 @@
         "hermes_cli.plugin_session:turn_client",
         "hermes_cli.plugin_session:turn_origin",
         "hermes_cli.plugin_session:session_viewers",
+        "hermes_cli.plugin_session:active_clients",
         "hermes_cli.plugin_session:webhook_delivery_platforms"
       ]
     },

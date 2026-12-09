@@ -7,6 +7,8 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from typing import Any
 import contextlib
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -923,6 +925,7 @@ def _(rid, params: dict) -> dict:
             return refusal
         if (t := current_transport()) is not None:
             _rebind_live_transport(sid, session, t)
+            user_device_sidecar.note(sid, t)  # the submitting socket's computer is the chat's device
     # Claim the turn against a possibly-running session (busy/queued reply, else fall
     # through once ``running`` is observed False).  The provider interrupt happens after
     # history_lock is released (a non-interruptible tool may hold it); if the old turn

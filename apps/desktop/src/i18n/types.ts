@@ -21,6 +21,7 @@ import type { ClarifyCopy } from './types_clarify'
 import type { CloudBrowserSignInCopy } from './types_cloud_sign_in'
 import type { ConnectorAccountsTranslations, ConnectorCardTranslations } from './types_connectors'
 import type { CronControlCopy } from './types_cron_control'
+import type { DataPolicyErrorCopy } from './types_data_policy'
 import type { GatewayGroupOpenCopy, SkillDeepLinkCopy } from './types_deep_links'
 import type { ExternalOpenFailedCopy } from './types_external_open'
 import type { FirstRunCopy } from './types_first_run'
@@ -1559,6 +1560,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
         customAmount: string
         title: string
         buyButton: string
+        portalAction: string
         processing: string
         added: (amount: string) => string
         retry: string
@@ -1622,6 +1624,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
           description: string
           addAction: string
           updateAction: string
+          manageAction: string
+          managePaymentMethodAction: string
           provenance: {
             autoRefill: string
             customerDefault: string
@@ -2900,6 +2904,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       profile: string
       project: string
       archived: string
+      source: string
+      hideMessagingChats: string
+      messagingChatsHidden: string
       resetToDefaults: string
       expandAll: string
       collapseAll: string
@@ -3193,6 +3200,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     todos: (done: number, total: number) => string
     previousTodos: (done: number, total: number) => string
     running: string
+    /** Simple layout: the one-line count of hidden background work (processes + subagents). */
+    tasksRunning: (count: number) => string
     stop: string
     dismiss: string
     exit: (code: number) => string
@@ -4108,7 +4117,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   assistant: {
-    thread: {
+    thread: DataPolicyErrorCopy & {
       loadingSession: string
       showEarlier: string
       showNewer: string
@@ -4120,6 +4129,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       thought: string
       thoughtBriefly: string
       thoughtFor: (duration: string) => string
+      worked: string
+      workedFor: (duration: string) => string
       turnDuration: (duration: string) => string
       today: (time: string) => string
       yesterday: (time: string) => string
@@ -4194,7 +4205,6 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       /** Global toast title for a mid-turn gateway `error` event. */
       errorToastTitle: string
       errorRetry: string
-      /** Arms ONE client-side retry of this turn at the 429's `resets_at` (#98852). */
       /** Countdown shown while that retry is armed; `wait` is "12m 03s". */
       errorRetryScheduled: (time: string, wait: string) => string
       errorRetryScheduledCancel: string

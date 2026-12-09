@@ -74,12 +74,15 @@
 }
 
 .portal-sidebar-wordmark {
+  overflow: hidden;
   color: var(--ui-text-primary);
   font-family: var(--portal-font-display);
   font-size: var(--portal-sidebar-wordmark-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-sidebar-wordmark-tracking);
   line-height: var(--portal-sidebar-wordmark-line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .portal-sidebar-brand-caption {
@@ -119,9 +122,10 @@
 
 .portal-sidebar-filter-bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--portal-space-compact);
+  gap: 0.25rem var(--portal-space-compact);
   padding-inline: var(--portal-sidebar-action-pad);
   padding-block: var(--portal-sidebar-chats-pad);
   border-radius: var(--portal-radius-control);
@@ -133,14 +137,13 @@
 
 .portal-sidebar-filter-summary {
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  flex: 1 1 auto;
 }
 
 .portal-sidebar-filter-reset {
   flex-shrink: 0;
   height: auto;
+  margin-inline-start: auto;
   padding-inline: var(--portal-space-compact);
   padding-block: 0;
   color: var(--ui-text-primary);
@@ -164,7 +167,7 @@
 }
 
 /* The shared ring (portal-controls.css) for the sidebar's own rows; Buttons get it from there. */
-.portal-sidebar :is(button, [data-slot='row-button'], input):focus-visible {
+.portal-sidebar :is(button, [data-slot='row-button'], input, [data-slot='session-source-badge']):focus-visible {
   outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
   outline-offset: var(--portal-focus-ring-offset);
   box-shadow: none;
@@ -929,6 +932,8 @@ button.portal-section-title:hover {
 
 /* A row's meta shows an age, or on Pinned rows an agent name + age where the agent name ellipsizes first. */
 .portal-session-meta {
+  gap: 0.375rem;
+  overflow: visible;
   letter-spacing: var(--portal-tracking-ui);
 }
 
@@ -936,6 +941,46 @@ button.portal-section-title:hover {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.portal-session-source-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 0.875rem;
+  height: 0.875rem;
+  border-radius: var(--portal-radius-control);
+  color: var(--portal-sidebar-meta);
+}
+
+.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']) {
+  color: var(--ui-text-primary);
+}
+
+.portal-session-source-svg {
+  display: block;
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.portal-session-source-monogram {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.8125rem;
+  height: 0.8125rem;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-sidebar-meta);
+  color: var(--portal-sidebar-background);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-micro-size);
+  font-weight: var(--portal-weight-semibold);
+  line-height: 1;
+}
+
+.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']) .portal-session-source-monogram {
+  background: var(--ui-text-primary);
 }
 
 /* The worktree branch tag on a project chat row (HADESK-531, Figma 3175:10891): a neutral ink
@@ -960,6 +1005,11 @@ button.portal-section-title:hover {
 .portal-session-meta-sep,
 .portal-session-meta time {
   flex-shrink: 0;
+}
+
+.portal-session-meta time {
+  min-width: 1.5rem;
+  text-align: end;
 }
 
 .portal-group-icon {
@@ -1034,9 +1084,17 @@ button.portal-section-title:hover {
   color: var(--ui-text-primary);
 }
 
-.portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open']))
+.portal-session-item:is(:hover, :has(:focus-visible), [data-state='open'], :has(.portal-row-action[data-state='open'])):not(
+    :has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']))
+  )
   > .portal-row-action {
   opacity: 1;
+}
+
+.portal-session-item:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open']))
+  > .portal-row-action {
+  opacity: 0;
+  pointer-events: none;
 }
 
 .portal-session-item[data-actions]:is(
@@ -1044,8 +1102,8 @@ button.portal-section-title:hover {
     :has(:focus-visible),
     [data-state='open'],
     :has(.portal-row-action[data-state='open'])
-  )
-  :is(.portal-session-meta, [data-slot='canonical-group-meta']) {
+  ):not(:has(.portal-session-source-badge:is(:hover, :focus-visible, [data-state='open'])))
+  :is(.portal-session-meta > :not(.portal-session-source-badge), [data-slot='canonical-group-meta']) {
   opacity: 0;
 }
 
@@ -1091,7 +1149,7 @@ button.portal-section-title:hover {
   display: flex;
   min-width: 0;
   align-items: center;
-  gap: 0.25rem;
+  gap: var(--portal-device-heading-gap);
   border-radius: var(--portal-sidebar-row-radius);
   padding-inline-end: 0;
 }
@@ -1314,6 +1372,9 @@ button.portal-section-title:hover {
   }
 
   .portal-machine-status .portal-status-more {
+    inset: 0;
+    width: 100%;
+    height: 100%;
     opacity: 1;
   }
 }
@@ -2150,9 +2211,32 @@ button.portal-section-title:hover {
       .portal-section-title,
       .portal-new-session > button,
       [data-slot='gateway-heading'],
-      [data-slot='agent-heading']
+      [data-slot='agent-heading'],
+      .portal-machine-status
     ) {
     min-height: var(--portal-touch-target);
+  }
+}
+
+/* Compact (breakpoints.ts: max-width 639.98px): wrap the header action cluster onto its own row
+   when the sheet is too narrow (e.g. 320px or >100% Webapp UI scale) rather than colliding with
+   the Chats wordmark, and tighten nested project/meta spacing. */
+@media (max-width: 639.98px) {
+  .portal-sidebar-head {
+    align-items: center;
+    flex-wrap: wrap;
+    row-gap: var(--portal-space-tight);
+  }
+
+  .portal-sidebar-head [data-slot='portal-sidebar-head-actions'] {
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    margin-inline-start: auto;
+  }
+
+  .portal-agent-sessions .portal-session-meta {
+    margin-inline-start: var(--portal-space-tight);
   }
 }
 
@@ -2282,8 +2366,50 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* No hover on touch: keep the project menu visible (it carries New chat), drop the separate plus
+   button as agent cards do, and reserve the trailing lane so count and chevron stay legible. */
+@media (hover: none), (pointer: coarse) {
+  .portal-project-actions {
+    opacity: 1;
+  }
+
+  .portal-project-new {
+    display: none;
+  }
+
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-collapsed-rollup,
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-count,
+  .portal-project-item:is(:hover, :focus-within, :has([data-state='open'])) .portal-project-chevron {
+    opacity: 1;
+  }
+
+  .portal-project-row {
+    padding-inline-end: 2.5rem;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-actions {
+    inset-inline-end: 0;
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-menu-trigger {
+    width: var(--portal-touch-target);
+    min-width: var(--portal-touch-target);
+    height: var(--portal-touch-target);
+  }
+
+  html[data-hermes-desktop-host='browser'][data-shell='portal'] .portal-sidebar .portal-project-row {
+    padding-inline-end: var(--portal-touch-target);
+  }
+}
+
 .portal-project-chats {
   padding-inline-start: 0.75rem;
+}
+
+@media (max-width: 639.98px) {
+  .portal-project-chats {
+    padding-inline-start: var(--portal-space-tight);
+  }
 }
 
 .portal-project-empty-new {

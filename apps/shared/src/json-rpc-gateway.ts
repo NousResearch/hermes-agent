@@ -11,6 +11,7 @@ import {
   type ServerRequestHandler,
   wireFrameText
 } from './json-rpc-channel.js'
+import type { UserDeviceDeclaration } from './user-device.js'
 import { BROWSER_NATIVE_DIAL } from './websocket-url.js'
 
 export type { GatewayEvent, GatewayEventName } from './gateway-events.js'
@@ -277,6 +278,14 @@ export class JsonRpcGatewayClient {
     return null
   }
 
+  /**
+   * The user's own computer this client offers a backend on another machine
+   * (`JsonRpcRequestChannelOptions.userDevice`); none by default. Only the Desktop's client offers one.
+   */
+  protected userDevice(): UserDeviceDeclaration | null | Promise<UserDeviceDeclaration | null> {
+    return null
+  }
+
   constructor(options: GatewayClientOptions = {}) {
     this.options = {
       closedErrorMessage: options.closedErrorMessage ?? 'WebSocket closed',
@@ -318,6 +327,7 @@ export class JsonRpcGatewayClient {
       onUncorrelatedError: this.options.onUncorrelatedError,
       onUnhandledRequest: this.options.onUnhandledRequest,
       requestTimeoutMs: this.options.requestTimeoutMs,
+      userDevice: () => this.userDevice(),
       workingSessionCount: this.options.workingSessionCount
     })
   }
@@ -350,6 +360,11 @@ export class JsonRpcGatewayClient {
     return this.channel.clientActivity
   }
 
+  /** The connected backend keeps a connection-level presence record (`client_activity_connection`). */
+  get clientActivityConnection(): boolean {
+    return this.channel.clientActivityConnection
+  }
+
   /** The connected backend supports cursor-paged `projects.tree` / `projects.project_sessions` (`client.capabilities`). */
   get projectSessionsPaging(): boolean {
     return this.channel.projectSessionsPaging
@@ -358,6 +373,11 @@ export class JsonRpcGatewayClient {
   /** Resolves once the connected backend's `client.capabilities` handshake has settled. */
   waitForCapabilities(): Promise<void> {
     return this.channel.waitForCapabilities()
+  }
+
+  /** Re-send the user device declaration (the setting changed); a no-op off a `device_bridge` backend. */
+  redeclareDevice(): void {
+    this.channel.redeclareDevice()
   }
 
   async connect(wsUrl: string): Promise<void> {

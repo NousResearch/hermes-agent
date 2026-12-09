@@ -12,7 +12,9 @@ import { EmptyState } from '@/components/ui/empty-state'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { offerCloudSignInRefusal } from '@/lib/browser-transport'
+import { isBrowserHostedDesktop } from '@/lib/platform'
 import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
+import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile } from '@/store/agent-plugins'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
@@ -28,18 +30,12 @@ import { PROFILES_ROUTE } from '../routes'
 import { SettingsOwnerContext, settingsScopeLabel } from '../settings/profile-scope'
 import type { SettingsPageProps } from '../settings/types'
 
-import { agentPageHref, type AgentPageRoute, agentSettingsPage } from './agent-page-route'
+import { agentPageHref, type AgentPageRoute, agentPluginSettingsHref, agentSettingsPage } from './agent-page-route'
 import { AgentCollectionPage } from './collection-page'
 import { useAgentSettingsCopy } from './copy'
 import type { AgentRouteOwner } from './data'
 import { LeaveInstructionsDialog } from './instructions-dialog'
-import {
-  clearPendingInstructionsNavigation,
-  discardInstructionsNavigation,
-  pendingInstructionsNavigation,
-  setInstructionsDirtyUrl,
-  subscribeInstructionsGuard
-} from './instructions-guard'
+import { armInstructionsGuard, type InstructionsGuard } from './instructions-guard'
 import type { AgentSettingsLabels } from './labels'
 import { agentMachine, rememberViewedAgent } from './landing'
 import { AgentOverview } from './overview'
@@ -192,12 +188,9 @@ function AgentSettingsContent({
   const profile = profiles.find(item => item.name === owner.profile)
   const roster = useStore($fleetRoster)
   const route = agentSettingsPage(params)
-  const pageKey =
-    route.kind === 'collection'
-      ? `collection:${route.collection}`
-      : route.kind === 'legacy'
-        ? `legacy:${route.section}`
-        : route.kind
+  const requestedPlugin = requestedPluginKey(route, params)
+  const pluginTitle = useAgentPluginTitle(owner, requestedPlugin)
+  const pageKey = agentPageKey(route, requestedPlugin)
   const pageScroll = useRef<HTMLDivElement | null>(null)
 
   // A subpage is a fresh page: entering Skills/Chats/Instructions from a deep Overview position
@@ -209,45 +202,32 @@ function AgentSettingsContent({
   }, [pageKey])
 
   const instructions = useContext(AgentInstructionsDraftContext)
-  const dirty = Boolean(instructions?.[0].text !== null)
+  // The editor stores `null` whenever its text matches the saved SOUL.md (settings-general.tsx).
+  const dirty = Boolean(instructions && instructions[0].text !== null)
   const [leaveTarget, setLeaveTarget] = useState<null | string>(null)
   const [blockedNavigation, setBlockedNavigation] = useState(0)
-  const instructionsUrl = useRef<null | string>(null)
+  const guard = useRef<InstructionsGuard | null>(null)
   const here = location.pathname + search
 
-  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the last Instructions URL is a navigation checkpoint, not an atom mirror
-  useEffect(() => {
-    if (route.kind === 'instructions') {
-      instructionsUrl.current = here
-    }
-  }, [here, route.kind])
-
   // The router's own navigation runs through window.history; the guard module stops it before
-  // React Router renders the next route and tells this page to ask. The draft never unmounts.
+  // React Router renders the next route and asks THIS page, through the callback it armed with.
+  // The draft never unmounts. Another mounted agent page arms and releases only its own entry.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- the ref holds this page's guard release handle, not an atom mirror
   useEffect(() => {
     if (!dirty) {
-      setInstructionsDirtyUrl(null)
-
       return
     }
 
-    setInstructionsDirtyUrl(window.location.href)
+    const armed = armInstructionsGuard(window.location.href, () => setBlockedNavigation(value => value + 1))
+    guard.current = armed
 
-    return () => setInstructionsDirtyUrl(null)
+    return armed.release
   }, [dirty, here])
 
-  useEffect(
-    () =>
-      subscribeInstructionsGuard(() => {
-        if (pendingInstructionsNavigation()) {
-          setBlockedNavigation(value => value + 1)
-        }
-      }),
-    []
-  )
-
+  // Electron shows no dialog for a refused unload: a guarded reload or window close would just do
+  // nothing, so only a browser tab (which asks natively) keeps the unload prompt.
   useEffect(() => {
-    if (!dirty) {
+    if (!dirty || !isBrowserHostedDesktop()) {
       return
     }
 
@@ -276,17 +256,17 @@ function AgentSettingsContent({
 
     // Replay the blocked navigation first: it owns its own native history call and must run before
     // any state update tears the guarded entry down. Only a pure breadcrumb falls through here.
-    if (pendingInstructionsNavigation()) {
+    if (guard.current?.hasPending()) {
       setLeaveTarget(null)
       setBlockedNavigation(0)
-      discardInstructionsNavigation()
+      guard.current.discard()
 
       return
     }
 
     const target = leaveTarget
     setLeaveTarget(null)
-    setInstructionsDirtyUrl(null)
+    guard.current?.release()
     void navigate(target ?? agentPageHref(owner, { kind: 'overview', choice: null }))
   }
 
@@ -312,26 +292,21 @@ function AgentSettingsContent({
   }
 
   const agentName = settingsScopeLabel(profile ?? { name: owner.profile })
-  const subpage = subpageLabel(route, copy, sectionLabels, editorCopy)
-  const breadcrumbItems = [
-    { label: t.simplifiedAgents.agents, onClick: () => go(PROFILES_ROUTE) },
-    {
-      label: agentName,
-      onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null })) : undefined
-    },
-    ...(subpage ? [{ label: subpage.label }] : [])
-  ]
+  const subpage = pluginTitle ? { label: pluginTitle } : subpageLabel(route, copy, sectionLabels, editorCopy)
+  const breadcrumbItems = agentBreadcrumbItems({
+    agentName,
+    agentsLabel: t.simplifiedAgents.agents,
+    go,
+    owner,
+    pluginsLabel: copy.plugins,
+    pluginTitle,
+    subpage
+  })
+  const redirectTarget = agentRedirectTarget(owner, route, params)
 
-  // An old link to the Connectors page this agent's settings had.
-  if (isAgentConnectorsLink(params)) {
-    return <Navigate replace to={agentConnectorsHref(owner)} />
+  if (redirectTarget) {
+    return <Navigate replace to={redirectTarget} />
   }
-
-  // An agent's routines and connected apps have their own pages; an old section link goes there.
-  if (route.kind === 'routines' || route.kind === 'connections') {
-    return <Navigate replace to={agentPageHref(owner, route)} />
-  }
-
   const closeSheet = () => navigate(agentPageHref(owner, { kind: 'overview', choice: null }))
 
   return (
@@ -374,7 +349,7 @@ function AgentSettingsContent({
       <LeaveInstructionsDialog
         onDiscard={discardAndGo}
         onKeepEditing={() => {
-          clearPendingInstructionsNavigation()
+          guard.current?.keepEditing()
           setLeaveTarget(null)
           setBlockedNavigation(0)
         }}
@@ -382,6 +357,101 @@ function AgentSettingsContent({
       />
     </Panel>
   )
+}
+
+function agentRedirectTarget(owner: AgentRouteOwner, route: AgentPageRoute, params: URLSearchParams): null | string {
+  // An old link to the Connectors page this agent's settings had.
+  if (isAgentConnectorsLink(params)) {
+    return agentConnectorsHref(owner)
+  }
+
+  // An agent's routines and connected apps have their own pages; an old section link goes there.
+  if (route.kind === 'routines' || route.kind === 'connections') {
+    return agentPageHref(owner, route)
+  }
+
+  // Pre-HADESK-622 agent plugin settings links wrote `?plugin=<key>` instead of `?agent=<key>`.
+  const legacyPlugin =
+    route.kind === 'legacy' && route.section === 'plugins' && !params.get('agent') && !params.get('ppage')
+      ? params.get('plugin')
+      : null
+
+  return legacyPlugin ? agentPluginSettingsHref(owner, legacyPlugin) : null
+}
+
+function requestedPluginKey(route: AgentPageRoute, params: URLSearchParams): null | string {
+  return route.kind === 'legacy' && route.section === 'plugins' ? params.get('agent') : null
+}
+
+function useAgentPluginTitle(owner: AgentRouteOwner, requested: null | string): null | string {
+  const rows = useStore($agentPlugins)
+  const loadedOwnerKey = useStore($agentPluginsOwnerKey)
+  const loadedProfile = useStore($agentPluginsProfile)
+
+  if (!requested) {
+    return null
+  }
+
+  const ownerKey = JSON.stringify([owner.connectionId ?? '', owner.profile])
+  const matched =
+    loadedOwnerKey === ownerKey && loadedProfile === owner.profile
+      ? rows.find(row => row.key === requested)?.name
+      : undefined
+
+  return matched || requested
+}
+
+function agentPageKey(route: AgentPageRoute, requestedPlugin: null | string): string {
+  if (route.kind === 'collection') {
+    return `collection:${route.collection}`
+  }
+
+  if (route.kind === 'legacy') {
+    return requestedPlugin ? `legacy:${route.section}:${requestedPlugin}` : `legacy:${route.section}`
+  }
+
+  return route.kind
+}
+
+function agentBreadcrumbItems({
+  agentName,
+  agentsLabel,
+  go,
+  owner,
+  pluginsLabel,
+  pluginTitle,
+  subpage
+}: {
+  agentName: string
+  agentsLabel: string
+  go: (target: string) => void
+  owner: AgentRouteOwner
+  pluginsLabel: string
+  pluginTitle: null | string
+  subpage: { label: string } | null
+}) {
+  const trail: { label: string; onClick?: () => void }[] = [
+    { label: agentsLabel, onClick: () => go(PROFILES_ROUTE) },
+    {
+      label: agentName,
+      onClick: subpage ? () => go(agentPageHref(owner, { kind: 'overview', choice: null })) : undefined
+    }
+  ]
+
+  if (pluginTitle) {
+    trail.push(
+      { label: pluginsLabel, onClick: () => go(agentPageHref(owner, { collection: 'plugins', kind: 'collection' })) },
+      { label: pluginTitle }
+    )
+
+    return trail
+  }
+
+  if (subpage) {
+    trail.push({ label: subpage.label })
+  }
+
+  return trail
 }
 
 function subpageLabel(

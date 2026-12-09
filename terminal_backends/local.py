@@ -32,12 +32,13 @@ from gateway.status import _pid_exists
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from terminal_backends.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
-    _HERMES_PROVIDER_ENV_FORCE_PREFIX,
+    _HERMES_PROVIDER_ENV_FORCE_PREFIX, _NUMBERED_SIBLING_RE,
     _is_hermes_internal_secret, _is_provider_env_blocklisted, _is_terminal_first_party_env,
     _home_adapter_secret_env, _home_declared_key_env, _matches_terminal_first_party_prefix,
-    _plugin_terminal_env_strip_keys,
+    _plugin_terminal_env_strip_folded, _plugin_terminal_env_strip_keys,
+    _bootstrap_token_env_now, _per_call_secret_env,
     _registered_adapter_secret_env, _registry_adapter_secret_env, _secret_source_bootstrap_env,
-    DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
+    DASHBOARD_LOGIN_NAME_ENV, DEPLOYMENT_STAMP_ENV, strip_profile_gate_env, strip_supervised_process_identity)
 from terminal_backends.local_pythonpath import (
     _build_hermes_repo_root_aliases, _strip_hermes_owned_pythonpath_and_runtime_markers)
 from terminal_backends.environment_session_env import (
@@ -62,6 +63,8 @@ _terminal_temp_pruned_once = False
 # server's .pid never changes mtime while its .log does, so age is judged per
 # GROUP (newest mtime sharing a stem) to keep pid/exit files of live sessions.
 _BG_GROUP_RE = re.compile(r"^(hermes_bg_[A-Za-z0-9_-]+)\.(log|pid|exit)$")
+# An ``export -p`` line's name (``declare -x NAME=...``; ``export NAME=...`` in POSIX mode).
+_SNAPSHOT_EXPORT_NAME_RE = re.compile(rb"^(?:declare -[A-Za-z-]+|export) ([A-Za-z_][A-Za-z0-9_]*)", re.MULTILINE)
 
 
 def _default_terminal_temp_dir() -> Path | None:
@@ -326,7 +329,7 @@ def _filter_secret_env(
     except Exception:
         is_env_passthrough, resolve_passthrough_value = (lambda _: False), (lambda _n, fb: fb)
     plugin_strip_folded = frozenset(k.upper() for k in plugin_strip)
-    registered = _registered_adapter_secret_env() | _home_declared_key_env()
+    registered = _per_call_secret_env()
     for key, value in items.items():
         if key.startswith(_HERMES_PROVIDER_ENV_FORCE_PREFIX):
             if not unwrap_force:
@@ -373,7 +376,8 @@ def _scrubbed_env(parts, plugin_strip: frozenset, fix_path) -> dict:
     # Unguarded on purpose: a scope/config failure here must be loud, not silently drop the
     # declared secret again (#114209); _scrub_child_env calls it the same way.
     from terminal_backends.env_passthrough import scoped_passthrough_additions
-    out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k not in plugin_strip)
+    strip_folded = {k.upper() for k in plugin_strip}  # case-folded like _filter_secret_env
+    out.update((k, v) for k, v in scoped_passthrough_additions(out).items() if k.upper() not in strip_folded)
     path_key = _path_env_key(out)
     # Keep bare ``hermes`` invocations available to child jobs even when the gateway was launched by a
     # service manager or cron without the console script's directory on PATH. The terminal environment
@@ -421,7 +425,10 @@ def _scrub_credentials(env: dict, *, inherit_credentials: bool) -> dict:
     # Credential names fold to uppercase for membership: on Windows the env block
     # itself is case-insensitive, so a lowercase-stored ``gh_token`` IS GH_TOKEN.
     home_secrets = _home_adapter_secret_env()  # one manifest stamp per scrub
-    strip_folded = _ALWAYS_STRIP_FOLDED | {k.upper() for k in _plugin_terminal_env_strip_keys()} | home_secrets
+    # Secret-source bootstrap tokens are Tier 1 at call time: a plugin source registers after
+    # the frozen sets snapped, so its token must strip even under inherit_credentials (#161034).
+    strip_folded = (_ALWAYS_STRIP_FOLDED | _plugin_terminal_env_strip_folded()
+                    | home_secrets | _bootstrap_token_env_now())
     registered = _registry_adapter_secret_env() | _home_declared_key_env()  # home_secrets already strip above
     drop_bridge_markers(env)
     for key in list(env):
@@ -573,16 +580,33 @@ def _carry_bridge_markers(env: dict, source: Mapping[str, str], *, own_profile: 
 def _restore_bootstrap_tokens(env: dict[str, str], source: Mapping[str, str]) -> None:
     """A credentialed child of the launch home (a gateway it starts, a ``key_cmd`` helper such as
     ``op read``) authenticates to the home's vault itself, so it keeps the bootstrap token the Tier-1
-    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins)."""
-    for name in _secret_source_bootstrap_env():
-        if name not in env and source.get(name):
-            env[name] = source[name]
+    scrub removed, from the process env (systemd, Docker ``-e``) or ``.env`` (an overlay wins). The
+    names are the ones the scrub removed (:func:`_bootstrap_token_env_now`), renamed tokens included."""
+    names = _bootstrap_token_env_now()
+    for key, value in source.items():
+        if key.upper() in names and key not in env and value:
+            env[key] = value
 
 
 def gateway_child_env(target_home: str | Path, base: Mapping[str, str] | None = None) -> dict[str, str]:
     """Child env for a gateway this process starts on *target_home*: that profile's environment,
-    with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``)."""
-    return keep_deployment_stamps(_profile_child_env(base, target_home, True), os.environ if base is None else base)
+    with each launch stamp it lacks filled from *base* (``keep_deployment_stamps``). A gateway for
+    the launch profile itself (a restart) also keeps the launch dashboard login's username, which
+    the Tier-1 scrub removes from every other child: its ``password_hash`` may live in config.yaml
+    while the name came only from the process env (systemd ``Environment=``)."""
+    source = os.environ if base is None else base
+    env = keep_deployment_stamps(_profile_child_env(base, target_home, True), source)
+    return keep_launch_login_name(env, target_home, source)
+
+
+def keep_launch_login_name(env: dict, target_home: str | Path, source: Mapping[str, str] | None = None) -> dict:
+    """Put the launch dashboard login's username from *source* (the process env) into the env of a
+    child that starts *target_home*'s gateway, when that home is the launch profile's own; a routed
+    profile's gateway never gets it."""
+    source = os.environ if source is None else source
+    if source.get(DASHBOARD_LOGIN_NAME_ENV) and not env.get(DASHBOARD_LOGIN_NAME_ENV) and not _is_routed_home(target_home):
+        env[DASHBOARD_LOGIN_NAME_ENV] = source[DASHBOARD_LOGIN_NAME_ENV]
+    return env
 
 
 def host_gateway_child_env(
@@ -930,7 +954,7 @@ def _make_run_env(env: dict) -> dict:
     base = routed_terminal_base()
     run_env = _scrubbed_env(
         [(dict(toolchain_environ(base) | env), True)],
-        frozenset(),
+        _plugin_terminal_env_strip_keys(),
         lambda p: _user_tools_first(_append_missing_sane_path_entries(p)),
     )
     # While this profile's Bot Desktop is running, its DISPLAY/XAUTHORITY/DBUS ride along so GUI
@@ -1447,10 +1471,33 @@ class LocalEnvironment(BaseEnvironment):
 
     def _snapshot_excluded_passthrough_names(self) -> tuple[str, ...]:
         """Plus the plugins' session env names: each command gets its own session's values. Plus the
-        config-declared key holders: a key the snapshot captured before its declaration stays out."""
+        config-declared key holders, secret-source bootstrap tokens and plugin strip keys: a key the
+        snapshot captured before its declaration (or the plugin's registration) stays out."""
         from hermes_cli.plugins_session_env import session_env_names
-        declared = (n for n in _home_declared_key_env() if _SHELL_ENV_NAME_RE.fullmatch(n))
+        # These names match in any case, and the declared ones and the tokens with a numbered
+        # suffix too (``_filter_secret_env``, ``_is_provider_env_blocklisted``), so every such
+        # spelling the env or the captured shell state holds is excluded: a login profile may
+        # export its own spelling.
+        registered = _home_declared_key_env() | _bootstrap_token_env_now()
+        folded = _plugin_terminal_env_strip_folded() | registered
+        live = {n for n in self._captured_env_names()
+                if n.upper() in folded or _NUMBERED_SIBLING_RE.sub("", n.upper()) in registered}
+        declared = (n for n in folded | live if _SHELL_ENV_NAME_RE.fullmatch(n))
         return tuple(sorted({*super()._snapshot_excluded_passthrough_names(), *session_env_names(), *declared}))
+
+    def _captured_env_names(self) -> set[str]:
+        """Every env name this terminal's commands may get: the process and backend env, the secret
+        exports handed off between commands, and the exports in the snapshot files they source."""
+        names = {*os.environ, *(getattr(self, "env", None) or {})}  # absent on bare test doubles (__new__)
+        if (handoff := getattr(self, "_secret_handoff", None)) is not None:
+            names |= handoff.names()
+        for path in self._shell_state_paths() if getattr(self, "_snapshot_path", None) else ():
+            try:
+                with open(path, "rb") as snapshot:
+                    names.update(m.decode("ascii") for m in _SNAPSHOT_EXPORT_NAME_RE.findall(snapshot.read()))
+            except OSError:
+                continue
+        return {n for n in names if isinstance(n, str)}
 
     def __init__(self, cwd: str = "", timeout: int = 60, env: dict | None = None, persistent: bool = True):
         super().__init__(cwd=_resolve_local_initial_cwd(cwd), timeout=timeout, env=env, persist_env=persistent)

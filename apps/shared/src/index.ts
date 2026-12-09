@@ -232,6 +232,7 @@ export {
   usageFromTick,
   type UsageTickPayload
 } from './usage-tick'
+export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,

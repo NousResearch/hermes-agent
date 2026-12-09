@@ -688,8 +688,7 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
                     # ≤limit messages while the preview fills; single-message mode can defer
                     # pagination to the turn-final (adapter overflow split) instead, keeping
                     # the live phase as one message. See _eager_overflow_split().
-                    if self._eager_overflow_split():
-                        await self._seal_overflow_heads()
+                    await self._maybe_seal_overflow_heads()
                     # The split tail goes out now, so a commentary or tool boundary drained in
                     # this tick still lands after it instead of being dropped.
                     await self._push_update(tick)
@@ -1003,6 +1002,11 @@ class GatewayStreamConsumer(StreamTransportMixin, StreamFallbackMixin, StreamThi
 
     def _first_send_overflows(self) -> bool:
         return self._message_id is None and self._overflows()
+
+    async def _maybe_seal_overflow_heads(self) -> None:
+        """Eager 4096 policy: seal finished head chunks before the next preview update."""
+        if self._eager_overflow_split():
+            await self._seal_overflow_heads()
 
     async def _seal_overflow_heads(self, *, final: bool = False, done: bool = False) -> bool:
         """Existing message overflowing: seal it with the head, start a new message for the rest.

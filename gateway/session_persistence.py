@@ -1091,6 +1091,7 @@ class SessionPersistenceMixin:
                             db_saved, db_failed, mirror_written = False, True, False
                     data[key] = json.loads(entry_json)
                     mirrored[key] = revision
+                    mirror_written = False  # the mirror already written lacks this route: rewrite it
                 if write_mirror and not mirror_written:
                     if db_failed:
                         self._mark_routing_db_sync(failed=True)  # before a mirror failure can raise

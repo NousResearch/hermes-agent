@@ -30,6 +30,8 @@ export interface PortalProjectsCopy {
   creating: string
   createAndMove: string
   createProject: string
+  /** The caption above an agent’s project folders, which follow its chats. */
+  projectsHeading: string
   /** One-time import of chats filed into projects in this browser's `localStorage`. */
   importPrompt: (count: number) => string
   importSync: string
@@ -70,6 +72,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'Creating…',
     createAndMove: 'Create and move',
     createProject: 'Create project',
+    projectsHeading: 'Projects',
     importPrompt: count => `Sync ${count} local project filing${count === 1 ? '' : 's'} to this Hermes?`,
     importSync: 'Sync',
     importSyncing: 'Syncing…',
@@ -108,6 +111,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'Création…',
     createAndMove: 'Créer et déplacer',
     createProject: 'Créer le projet',
+    projectsHeading: 'Projets',
     importPrompt: count =>
       `Synchroniser avec ce Hermes ${count} discussion${count > 1 ? 's' : ''} classée${count > 1 ? 's' : ''} localement ?`,
     importSync: 'Synchroniser',
@@ -147,6 +151,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'Wird erstellt…',
     createAndMove: 'Erstellen & verschieben',
     createProject: 'Projekt erstellen',
+    projectsHeading: 'Projekte',
     importPrompt: count => `Lokale Projektzuordnungen von Chats mit diesem Hermes synchronisieren (${count})?`,
     importSync: 'Synchronisieren',
     importSyncing: 'Wird synchronisiert…',
@@ -185,6 +190,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'Creando…',
     createAndMove: 'Crear y mover',
     createProject: 'Crear proyecto',
+    projectsHeading: 'Proyectos',
     importPrompt: count => `¿Sincronizar con este Hermes las asignaciones locales de chats a proyectos (${count})?`,
     importSync: 'Sincronizar',
     importSyncing: 'Sincronizando…',
@@ -223,6 +229,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: '作成中…',
     createAndMove: '作成して移動',
     createProject: 'プロジェクトを作成',
+    projectsHeading: 'プロジェクト',
     importPrompt: count => `ローカルでプロジェクトに整理したチャット ${count} 件をこの Hermes に同期しますか？`,
     importSync: '同期',
     importSyncing: '同期中…',
@@ -261,6 +268,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: '正在创建…',
     createAndMove: '创建并移动',
     createProject: '创建项目',
+    projectsHeading: '项目',
     importPrompt: count => `将本地归入项目的 ${count} 个对话同步到此 Hermes？`,
     importSync: '同步',
     importSyncing: '正在同步…',
@@ -298,6 +306,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: '正在建立…',
     createAndMove: '建立並移動',
     createProject: '建立專案',
+    projectsHeading: '專案',
     importPrompt: count => `要將本機歸入專案的 ${count} 個對話同步到此 Hermes 嗎？`,
     importSync: '同步',
     importSyncing: '正在同步…',
@@ -335,6 +344,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'Создание…',
     createAndMove: 'Создать и переместить',
     createProject: 'Создать проект',
+    projectsHeading: 'Проекты',
     importPrompt: count => `Синхронизировать с этим Hermes локальные привязки чатов к проектам (${count})?`,
     importSync: 'Синхронизировать',
     importSyncing: 'Синхронизация…',
@@ -373,6 +383,7 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
     creating: 'جارٍ الإنشاء…',
     createAndMove: 'إنشاء ونقل',
     createProject: 'إنشاء مشروع',
+    projectsHeading: 'المشاريع',
     importPrompt: count => `هل تريد مزامنة الروابط المحلية بين المحادثات والمشاريع (${count}) مع Hermes هذا؟`,
     importSync: 'مزامنة',
     importSyncing: 'جارٍ المزامنة…',

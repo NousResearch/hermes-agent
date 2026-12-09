@@ -85,3 +85,12 @@ def test_quoted_end_marker_does_not_suppress_restatement() -> None:
     ]
     out = _make_compressor()._reappend_inflight_user_task(compressed, {"role": "user", "content": "do_the_thing"})
     assert [m for m in out if m is not carrier and _INFLIGHT_TASK_REPLAY_HEADER in str(m.get("content"))]
+
+    # Leading layout: a live request ENDING with the marker text is still after the
+    # real boundary, so the carrier is already actionable and nothing is re-appended.
+    leading = {"role": "user", "content": "Inspect this delimiter: " + _SUMMARY_END_MARKER}
+    _make_compressor()._merge_summary_into_tail_row(leading, SUMMARY_PREFIX + "\n## S\nx", "user", True)
+    before = leading["content"]
+    out = _make_compressor()._reappend_inflight_user_task(
+        [{"role": "system", "content": "You are Hermes."}, leading], {"role": "user", "content": "do_the_thing"})
+    assert len(out) == 2 and out[1]["content"] == before

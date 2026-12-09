@@ -4363,11 +4363,11 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         carrier = compressed[carrier_idx]
         carrier_text = _content_text_for_contains(carrier.get("content"))
-        if _SUMMARY_END_MARKER not in carrier_text:
-            return compressed
-        if carrier_text.rsplit(_SUMMARY_END_MARKER, 1)[1].strip():
-            # The _force_user_leading layout keeps the live request on the
-            # carrier itself, after the marker. Already actionable.
+        # Line-start boundaries, as every reader: a merged summary starts after its delimiter line.
+        merged = _turns._split_after_marker_line(carrier_text, _MERGED_SUMMARY_DELIMITER)
+        live = _turns._split_after_marker_line(carrier_text if merged is None else merged, _SUMMARY_END_MARKER)
+        if live is None or live.strip():
+            # No boundary, or the _force_user_leading layout keeps the live request after it.
             return compressed
 
         # Keep any reply pointer: the restated task still needs its disambiguation.

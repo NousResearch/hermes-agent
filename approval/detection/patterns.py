@@ -423,9 +423,10 @@ def hardline_scan_incomplete(command: str) -> bool:
 
 
 # Bash expands `${name@P}` and, under `set -x`, PS4 as prompt strings: prompt escapes are decoded
-# (`\140` is a backtick) and command substitution then runs, so a value that reads as data
-# (`a='\140reboot\140'`) executes when expanded. The other @-transforms (Q K k A a E u U L) produce a
-# word that is not re-parsed — no more hidden than a plain `$name`.
+# (`\140` is a backtick) and, with `promptvars` on (the default), command substitution then runs, so
+# a value that reads as data (`a='\140touch marker\140'`) executes when expanded. The other
+# @-transforms (Q K k A a E u U L) do not prompt-expand: they produce a word that is not re-parsed —
+# no more hidden than a plain `$name`.
 _PS4_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])PS4(?![A-Za-z0-9_])")
 _QUOTE_CHARS = str.maketrans("", "", "'\"\\")
 

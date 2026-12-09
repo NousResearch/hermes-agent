@@ -1,10 +1,11 @@
 """`${name@P}` runs code the approval scan cannot read.
 
 Bash expands `${name@P}` as a prompt string: prompt escapes are decoded (`\\140` is a backtick) and
-command substitution then runs, so `a='\\140reboot\\140'; echo ${a@P}` reboots although the scanners
-only see data. PS4 is expanded the same way for each `set -x` trace line. Such a command is treated
-like one the hardline scan could not read to the end: only a person may approve it, once. Quoted or
-commented mentions are flagged too. The other @-transforms produce a word that is never re-parsed
+(with bash's default `promptvars`) command substitution then runs, so
+`a='\\140touch marker\\140'; echo ${a@P}` creates `marker` although the scanners only see data. PS4
+is expanded the same way for each `set -x` trace line. Such a command is treated like one the
+hardline scan could not read to the end: only a person may approve it, once. Quoted or commented
+mentions are flagged too. The other @-transforms do not prompt-expand (their word is never re-parsed)
 and stay unaffected. Command strings are only passed to the detectors, never run.
 """
 from unittest.mock import MagicMock
@@ -21,15 +22,15 @@ from approval.gate import check_all_command_guards, check_preconfirmed_command_g
 SESSION = "prompt-expansion-human-only"
 
 PROMPT_EXPANSIONS = [
-    pytest.param("${a=\\140reboot\\140}${a@P}", id="default-assign"),
-    pytest.param("a='\\140reboot\\140'; echo ${a@P}", id="single-quoted-value"),
+    pytest.param("${a=\\140touch marker\\140}${a@P}", id="default-assign"),
+    pytest.param("a='\\140touch marker\\140'; echo ${a@P}", id="single-quoted-value"),
     pytest.param("a='$(touch marker)'; echo \"${a@P}\"", id="double-quoted-expansion"),
-    pytest.param("a='\\140reboot\\140'; ${a[0]@P}", id="array-element"),
+    pytest.param("a='\\140touch marker\\140'; ${a[0]@P}", id="array-element"),
     pytest.param("echo ${a[ 0 ]@P}", id="subscript-with-spaces"),
     pytest.param("i=0; echo ${a[${i}]@P}", id="subscript-with-braces"),
     pytest.param("echo ${a[$(echo 0 )]@P}", id="subscript-with-substitution"),
-    pytest.param("a='\\140reboot\\140'; echo $(echo ${a@P})", id="in-substitution"),
-    pytest.param("a='\\140reboot\\140'; echo ${a@\\\nP}", id="line-continuation"),
+    pytest.param("a='\\140touch marker\\140'; echo $(echo ${a@P})", id="in-substitution"),
+    pytest.param("a='\\140touch marker\\140'; echo ${a@\\\nP}", id="line-continuation"),
     pytest.param("bash -c 'a=\"\\140touch marker\\140\"; echo ${a@P}'", id="shell-carrier-argument"),
     pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body"),
     pytest.param("echo $'\\'' ${a@P} \\'", id="after-ansi-c-quote"),
@@ -42,12 +43,12 @@ PROMPT_EXPANSIONS = [
     pytest.param("echo \\${a@P}", id="escaped-mention"),
     pytest.param("echo ok  # ${a@P}", id="commented-mention"),
     pytest.param("echo ${a//@P}", id="pattern-text"),
-    pytest.param("PS4='\\140reboot\\140'; set -x; :", id="ps4-xtrace"),
-    pytest.param("export PS4='\\140reboot\\140'; set -x; :", id="ps4-export"),
-    pytest.param("export P\"S4\"='\\140reboot\\140'; set -x; :", id="ps4-quoted-name"),
+    pytest.param("PS4='\\140touch marker\\140'; set -x; :", id="ps4-xtrace"),
+    pytest.param("export PS4='\\140touch marker\\140'; set -x; :", id="ps4-export"),
+    pytest.param("export P\"S4\"='\\140touch marker\\140'; set -x; :", id="ps4-quoted-name"),
     pytest.param("printf -v PS4 %s x; set -x; :", id="ps4-printf-v"),
     pytest.param("declare -n r=PS4; r=x; set -x; :", id="ps4-nameref"),
-    pytest.param("env PS4='\\140reboot\\140' bash -xc :", id="ps4-env"),
+    pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env"),
 ]
 
 NOT_RUN = [
@@ -97,9 +98,11 @@ def test_prompt_expansion_is_a_finding_only_a_human_may_approve_once(command, ga
 
 @pytest.mark.parametrize("bypass", ["yolo", "off"])
 @pytest.mark.parametrize("command", [
-    pytest.param("${a=\\140reboot\\140}${a@P}", id="default-assign"),
+    pytest.param("${a=\\140touch marker\\140}${a@P}", id="default-assign"),
     pytest.param("echo ${a[ 0 ]@P}", id="subscript-with-spaces"),
-    pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body")])
+    pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body"),
+    pytest.param("PS4='\\140touch marker\\140'; set -x; :", id="ps4-xtrace"),
+    pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env")])
 def test_yolo_and_off_refuse_a_prompt_expansion(bypass, command, gate, monkeypatch):
     if bypass == "yolo":
         monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", True)
@@ -110,11 +113,14 @@ def test_yolo_and_off_refuse_a_prompt_expansion(bypass, command, gate, monkeypat
     assert check_all_command_guards("echo ${a@Q}", "local", approval_callback=MagicMock())["approved"] is True
 
 
-def test_cron_approve_mode_refuses_a_prompt_expansion(gate, monkeypatch, tmp_path):
+@pytest.mark.parametrize("command", [
+    pytest.param("a='\\140touch marker\\140'; echo ${a@P}", id="at-p"),
+    pytest.param("PS4='\\140touch marker\\140'; set -x; :", id="ps4-xtrace")])
+def test_cron_approve_mode_refuses_a_prompt_expansion(command, gate, monkeypatch, tmp_path):
     (tmp_path / "config.yaml").write_text("approvals:\n  cron_mode: approve\n", encoding="utf-8")
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_CRON_SESSION", "1")
-    result = check_all_command_guards("a='\\140reboot\\140'; echo ${a@P}", "local")
+    result = check_all_command_guards(command, "local")
     assert result["approved"] is False and "no human is present" in result["message"]
 
 

@@ -2016,6 +2016,20 @@ display:
   #         cleanup_progress: true
   cleanup_progress: false
 
+  # Completion message effects (Telegram only; off by default).
+  # The final reply of a turn that ran at least message_effect_min_seconds gets a Bot API
+  # message effect (private chats only; groups/channels ignore it). message_effect names a
+  # verified emoji (👍 👎 🔥 🎉 🎊) or a numeric effect id; unknown names are skipped.
+  # Per-platform override: display.platforms.telegram.message_effects
+  #   true:  Animate the final message of long turns
+  #   false: Never attach an effect (default)
+  #   display:
+  #     platforms:
+  #       telegram:
+  #         message_effects: true
+  #         message_effect: "🎉"
+  #         message_effect_min_seconds: 60
+
   # Natural mid-turn assistant updates.
   # On gateway platforms, when true, completed assistant status messages are
   # sent as separate chat messages. On the Desktop app, when true, mid-turn

@@ -268,6 +268,10 @@ async def send_rich_parts(
     parts = _fitting_parts(adapter, content)
     if parts is None or not all(adapter._rich_content_ok(part, check_size=False) for part in parts):
         return None
+    # The completion effect belongs on the one message that IS the completion: an oversized
+    # reply is several messages, so none of them carries it.
+    if (metadata or {}).get("message_effect"):
+        metadata = {key: value for key, value in (metadata or {}).items() if key != "message_effect"}
     from plugins.platforms.telegram.telegram_split import split_reply_anchor
     sent: list[SendResult] = []
     reply_to = split_reply_anchor(adapter, chat_id, reply_to, metadata, len(parts))

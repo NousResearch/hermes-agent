@@ -1091,6 +1091,21 @@ display:
 
 Defaults to `false`. Only platforms whose adapter implements `delete_message` honor the setting (currently Telegram and Discord). Failed runs **skip** cleanup so the bubbles remain as breadcrumbs.
 
+### Completion message effects (Telegram, opt-in)
+
+Telegram can animate the final message of a turn with a Bot API message effect. Hermes only attaches one when the turn is a *completion*: the reply must be a fresh final send, the turn must have lasted at least `message_effect_min_seconds`, and the chat must be a private chat (groups and channels reject the field server-side). Split replies — several messages for one answer — never carry it, because no single message is the completion.
+
+```yaml
+display:
+  platforms:
+    telegram:
+      message_effects: true      # default false
+      message_effect: "🎉"       # verified: 👍 👎 🔥 🎉 🎊, or a numeric effect id
+      message_effect_min_seconds: 60   # 0 = every turn
+```
+
+Off by default. `message_effect` accepts the verified emoji names above or a numeric id Telegram issued for the bot; an unknown name is skipped rather than sent. The effect rides both final-send paths — the legacy MarkdownV2 `sendMessage` and the Bot API rich `sendRichMessage` — so a native table reply animates too. Turn-final replies delivered by editing a streamed preview cannot animate (Telegram has no effect on edits); enable fresh finals (`streaming.fresh_final_after_seconds`) if you want effects on streamed turns.
+
 ## Next Steps
 
 - [Telegram Setup](telegram.md)

@@ -81,12 +81,15 @@ def strip_markdown_for_tts(text: str) -> str:
     return _MD_TABLE_PIPE_RE.sub("; ", text)
 
 
+_ELLIPSIS_RANGE_RE = re.compile(r"(?<![\w.])([-+]?\d+(?:\.\d+)?)\.{2,3}([-+]?\d+(?:\.\d+)?)(?!\w)")
+
+
 def _normalize_temperature_ranges(text: str) -> str:
-    """``11-17°C`` -> ``11 to 17 degrees Celsius`` (en/em dash or hyphen; unicode minus normalized)."""
+    """``11-17°C`` -> ``11 to 17 degrees Celsius`` (en/em dash, hyphen or ellipsis; unicode minus normalized)."""
     number = r"([-+\u2212]?\d+(?:\.\d+)?)"
     for unit, word in _DEGREE_UNITS:
         text = re.sub(
-            r"(?<!\w)" + number + r"\s*[\u2013\u2014-]\s*" + number + r"\s*°\s*" + unit + r"\b",
+            r"(?<!\w)" + number + r"\s*(?:[\u2013\u2014-]|\.{2,3})\s*" + number + r"\s*°\s*" + unit + r"\b",
             lambda m, w=word: (
                 f"{m.group(1).replace(chr(0x2212), '-')} to {m.group(2).replace(chr(0x2212), '-')} degrees {w}"
             ),
@@ -110,6 +113,9 @@ def normalize_symbols_for_tts(text: str) -> str:
     for unit, word in _DEGREE_UNITS:
         text = re.sub(r"°\s*" + unit + r"\b", "degrees " + word, text, flags=re.IGNORECASE)
     text = re.sub(r"(?<!\w)([-+]?\d+(?:\.\d+)?)\s*°", r"\1 degrees", text).replace("°", " degrees")
+    # Bare ellipsis ranges ("-7...-12" -> "-7 to -12", #166217). The dots must touch both
+    # numbers: a spaced "1... 2... 3" is a pause, not a range.
+    text = _ELLIPSIS_RANGE_RE.sub(r"\1 to \2", text)
     # Common weather/travel units.
     for pattern, word in _UNIT_WORDS:
         text = re.sub(r"(?<=\d)\s*" + pattern + r"\b", " " + word, text, flags=re.IGNORECASE)
@@ -151,12 +157,16 @@ _HASH_PREFIX_HEX_RE = re.compile(
 _HEX_RUN_RE = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{7,64}(?![0-9a-fA-F])")
 _IDENTIFIER_TOKEN_RE = re.compile(r"[A-Za-z0-9_./~@-]+")
 _DATE_TOKEN_RE = re.compile(r"\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?")
+# Numeric ranges ("-7...-12", "-7--12") are numbers to speak, not identifiers (#166217).
+_NUMERIC_RANGE_RE = re.compile(r"-?\d+(?:\.\d+)?(?:\.{2,3}|-)-?\d+(?:\.\d+)?")
 
 
 def _is_dense_identifier(token: str) -> bool:
     """True for a machine token a voice would spell out character by character."""
-    if "@" in token or _DATE_TOKEN_RE.fullmatch(token):
-        return False  # email addresses, dates ("2026-09-28", "2026/06/02")
+    if token.endswith(".") and not token.endswith(".."):
+        token = token[:-1]  # a full stop that ends the sentence ("... down to -12.") is not part of the token
+    if "@" in token or _DATE_TOKEN_RE.fullmatch(token) or _NUMERIC_RANGE_RE.fullmatch(token):
+        return False  # email addresses, dates ("2026-09-28", "2026/06/02"), ranges ("-7...-12")
     if token.startswith(("~/", "./", "../", "/")):
         return True  # filesystem paths
     if "/" in token and (_FILENAME_EXT_RE.search(token) or any(char.isdigit() for char in token)):
@@ -183,7 +193,19 @@ def prune_identifier_tokens_for_tts(text: str) -> str:
         return ""
     text = _HASH_PREFIX_HEX_RE.sub(" ", text)
     return _IDENTIFIER_TOKEN_RE.sub(
-        lambda m: " " if _is_dense_identifier(m.group(0)) else m.group(0), text)
+        lambda m: m.group(0) if _is_glued_slash(m) or not _is_dense_identifier(m.group(0)) else " ", text)
+
+
+def _is_glued_slash(match: re.Match) -> bool:
+    """Keep a lone ``/`` between two non-ASCII words, e.g. ``Баня/сауна`` (#166217).
+
+    The token pattern is ASCII-only: in ``bath/sauna`` the whole word is one token and survives,
+    but between Cyrillic words it sees just ``/`` and would silence it as a path."""
+    text, start, end = match.string, match.start(), match.end()
+    if match.group(0) != "/" or start == 0 or end == len(text):
+        return False
+    before, after = text[start - 1], text[end]
+    return all(not ch.isascii() and not ch.isspace() for ch in (before, after))
 
 
 def smooth_whitespace_for_tts(text: str) -> str:

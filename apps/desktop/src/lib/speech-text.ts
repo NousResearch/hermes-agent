@@ -35,10 +35,23 @@ const HASH_PREFIX_HEX_RE = /\b(?:sha(?:-?256|-?512|-?1|3)?|blake2[ab]?|md5|crc32
 const HEX_RUN_RE = /[0-9a-fA-F]{7,64}/
 const IDENTIFIER_TOKEN_RE = /[A-Za-z0-9_./~@-]+/g
 const DATE_TOKEN_RE = /^\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?$/
+// Numeric ranges ("-7...-12", "-7--12") are numbers to speak, not identifiers (#166217).
+const NUMERIC_RANGE_RE = /^-?\d+(?:\.\d+)?(?:\.{2,3}|-)-?\d+(?:\.\d+)?$/
 
-function isDenseIdentifier(token: string): boolean {
-  if (token.includes('@') || DATE_TOKEN_RE.test(token)) {
-    return false // email addresses, dates ("2026-09-28", "2026/06/02")
+// Bare ellipsis ranges ("-7...-12", "-7…-12") read as "-7 to -12" (#166217). The dots must
+// touch both numbers: a spaced "1... 2... 3" is a pause, not a range.
+const ELLIPSIS_RANGE_RE = /(?<![\w.])([-+\u2212]?\d+(?:\.\d+)?)(?:\.{2,3}|\u2026)([-+\u2212]?\d+(?:\.\d+)?)(?!\w)/g
+
+function speakEllipsisRange(_match: string, from: string, to: string): string {
+  return `${from.replace('\u2212', '-')} to ${to.replace('\u2212', '-')}`
+}
+
+function isDenseIdentifier(raw: string): boolean {
+  // A full stop that ends the sentence ("... down to -12.") is not part of the token.
+  const token = raw.endsWith('.') && !raw.endsWith('..') ? raw.slice(0, -1) : raw
+
+  if (token.includes('@') || DATE_TOKEN_RE.test(token) || NUMERIC_RANGE_RE.test(token)) {
+    return false // email addresses, dates ("2026-09-28", "2026/06/02"), ranges ("-7...-12")
   }
 
   if (/^(?:~\/|\.\.?\/|\/)/.test(token)) {
@@ -73,10 +86,25 @@ function isDenseIdentifier(token: string): boolean {
   return token.includes('/') || (hyphens >= 1 && seps >= 1)
 }
 
+// A lone "/" glued to non-ASCII text on both sides ("Баня/сауна", "₽/сутки") is
+// prose, like "and/or" in ASCII, whose letters the ASCII token pattern swallows (#166217).
+function isGluedSlash(token: string, offset: number, text: string): boolean {
+  const before = text[offset - 1]
+  const after = text[offset + token.length]
+
+  return token === '/' && isNonAsciiText(before) && isNonAsciiText(after)
+}
+
+function isNonAsciiText(char: string | undefined): boolean {
+  return char !== undefined && char.charCodeAt(0) > 0x7f && /\S/.test(char)
+}
+
 function pruneIdentifierTokens(text: string): string {
   return text
     .replace(HASH_PREFIX_HEX_RE, ' ')
-    .replace(IDENTIFIER_TOKEN_RE, token => (isDenseIdentifier(token) ? ' ' : token))
+    .replace(IDENTIFIER_TOKEN_RE, (token: string, offset: number, whole: string) =>
+      isGluedSlash(token, offset, whole) || !isDenseIdentifier(token) ? token : ' '
+    )
 }
 
 const MARKDOWN_TABLE_DELIMITER_CELL_RE = /^:?-{3,}:?$/
@@ -343,6 +371,7 @@ export function sanitizeTextForSpeech(text: string): string {
       .replace(URL_RE, '')
       .replace(MEDIA_PATH_RE, '')
       .replace(EMOJI_RE, ' ')
+      .replace(ELLIPSIS_RANGE_RE, speakEllipsisRange)
   )
 
   return withoutIdentifiers

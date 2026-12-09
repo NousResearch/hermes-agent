@@ -1618,19 +1618,20 @@ def cfg_get(cfg: Optional[dict[str, Any]], *keys: str, default: Any = None) -> A
 
 
 def _raw_config_cache_hit(path_key: str, cache_key: tuple[Any, ...]) -> Optional[dict[str, Any]]:
-    """Pure lookup: the cached raw config for ``path_key`` if its signature equals ``cache_key``,
-    else ``None``. Shared by the lock-free fast path and the locked re-check of
-    ``_read_raw_config_impl`` so the predicate cannot drift between them."""
+    """Cached raw config for ``path_key`` when its signature equals ``cache_key``, else ``None``."""
     cached = _RAW_CONFIG_CACHE.get(path_key)
-    if cached is not None and cached[:len(cache_key)] == cache_key:
-        return cached[len(cache_key)]
-    return None
+    return cached[len(cache_key)] if cached is not None and cached[:len(cache_key)] == cache_key else None
 
 
 def _raw_config_cache_store(path_key: str, cache_key: tuple[Any, ...], data: dict[str, Any]) -> None:
-    """Publish ``data`` (caller-owned copy) as the raw config for ``path_key`` at ``cache_key``.
-    One whole-tuple replace, so the lock-free readers see either the old or the new entry."""
+    """Publish ``data`` (caller-owned copy) as the raw config for ``path_key`` at ``cache_key``."""
     _RAW_CONFIG_CACHE[path_key] = (*cache_key, data)
+
+
+def _raw_config_cache_last(path_key: str) -> Optional[dict[str, Any]]:
+    """Last successfully parsed raw config for ``path_key`` regardless of signature, or ``None``."""
+    cached = _RAW_CONFIG_CACHE.get(path_key)
+    return cached[-1] if cached is not None else None
 
 
 def _worker_config_snapshot() -> Optional[dict[str, Any]]:
@@ -1646,16 +1647,13 @@ def _worker_config_snapshot() -> Optional[dict[str, Any]]:
     return worker_config_snapshot()
 
 
-def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
+def _read_raw_config_impl(*, want_deepcopy: bool, warn: bool = True) -> dict[str, Any]:
     snapshot = _worker_config_snapshot()
     if snapshot is not None:
         return snapshot
 
-    # Lock-free fast path for cache hits — same shape as `_load_config_impl`. `_RAW_CONFIG_CACHE`
-    # publishes each entry as ONE `(*sig, data)` tuple replaced wholesale, so a reader sees either
-    # the complete old entry or the complete new one; `_CONFIG_LOCK` only serializes the re-parse
-    # and the writers (`save_config()` holds it across an atomic YAML write, which used to stall
-    # every cached read for the duration). A lost race just falls through to the locked re-check.
+    # Lock-free fast path for cache hits — `_RAW_CONFIG_CACHE` replaces each `(*sig, data)` tuple
+    # wholesale; `_CONFIG_LOCK` only serializes re-parses and writers (`save_config()`).
     try:
         config_path = get_config_path()
         cache_key = config_cache_version(config_path)
@@ -1682,7 +1680,8 @@ def _read_raw_config_impl(*, want_deepcopy: bool) -> dict[str, Any]:
         try:
             data = read_config_doc(config_path) or {}
         except Exception as e:
-            _warn_config_parse_failure(config_path, e)
+            if warn:
+                _warn_config_parse_failure(config_path, e)
             return FailedConfigRead(error=e)
 
         if not isinstance(data, dict):

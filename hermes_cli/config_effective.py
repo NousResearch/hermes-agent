@@ -30,12 +30,7 @@ from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc, user_config_ignored
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
-from hermes_cli.config_read_errors import (
-    RAW_READ_RECOVERING,
-    FailedConfigRead,
-    _warn_config_parse_failure,
-    section_mapping,
-)
+from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
@@ -83,17 +78,23 @@ def _effective(raw: dict[str, Any]) -> dict[str, Any]:
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})
 
 
-def _recover_user_raw(config_path: Path, path_key: str, exc: Exception) -> dict[str, Any]:
-    """Last-known-good raw user mapping after a parse failure: this process's last good parse,
-    else the newest ``good`` copy in backups/config/, else ``{}`` (warned as defaults)."""
+def _recover_user_raw(
+    config_path: Path, path_key: str, exc: Exception, *, want_deepcopy: bool = True
+) -> dict[str, Any]:
+    """Last-known-good raw user mapping after a parse failure: this process's last good parse
+    (effective or raw cache), else the newest ``good`` copy in backups/config/, else ``{}``."""
     raw = _LAST_GOOD_USER_RAW.get(path_key)
+    if raw is None:
+        raw = _config._raw_config_cache_last(path_key)
     fallback = "last-known-good"
     if raw is None:
         from hermes_cli.config_backups import load_newest_good_backup
         raw = load_newest_good_backup(config_path)
         fallback = "last-known-good-backup"
     _warn_config_parse_failure(config_path, exc, fallback=fallback if raw is not None else "defaults")
-    return copy.deepcopy(raw) if raw is not None else {}
+    if raw is None:
+        return {}
+    return copy.deepcopy(raw) if want_deepcopy else raw
 
 
 @one_override_scope_per_read
@@ -184,27 +185,17 @@ def load_user_config_raw_last_good() -> dict[str, Any]:
     """The user ``config.yaml`` as written (no defaults, managed overlay or ``${VAR}`` expansion),
     from the shared raw-read cache. While the file cannot be read or parsed: the last good parse
     instead (this process's, then the newest ``backups/config/*.good`` copy a ``load_config()`` or
-    effective load left, else ``{}``), warned
-    once per file signature, so a torn write never reads as "nothing configured". For read-only
-    callers that expand values themselves (skill paths expand against the tool HOME, #12260).
-    The result may be the shared cached object: never mutate it."""
-    token = RAW_READ_RECOVERING.set(True)
-    try:
-        raw = _config.read_raw_config_readonly()
-    finally:
-        RAW_READ_RECOVERING.reset(token)
+    effective load left, else ``{}``), warned once per file signature, so a torn write never reads
+    as "nothing configured". For read-only callers that expand values themselves (skill paths
+    expand against the tool HOME, #12260). The result may be the shared cached object: never mutate."""
+    raw = _config._read_raw_config_impl(want_deepcopy=False, warn=False)
     if not isinstance(raw, FailedConfigRead):
         return raw
     error = raw.read_error
     if not isinstance(error, Exception):  # a backend outage (SystemExit) is not a bad file to recover from
         raise error
     config_path = _config.get_config_path()
-    path_key = str(config_path)
-    previous = _config._RAW_CONFIG_CACHE.get(path_key)  # a failed read never replaces the last good parse
-    if previous is not None:
-        _warn_config_parse_failure(config_path, error, fallback="last-known-good")
-        return previous[-1]
-    return _recover_user_raw(config_path, path_key, error)
+    return _recover_user_raw(config_path, str(config_path), error, want_deepcopy=False)
 
 
 class RootConfigUnavailable(RuntimeError):

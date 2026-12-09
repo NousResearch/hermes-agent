@@ -279,9 +279,6 @@ class TestDisabledSkillsJsonArrayString:
             encoding="utf-8",
         )
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
-        from agent import skill_utils
-
-    
         assert get_disabled_skill_names() == {"skill-a", "skill-b"}
 
 

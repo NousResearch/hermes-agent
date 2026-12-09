@@ -18,7 +18,9 @@ import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { forkParentId } from '@/lib/session-branch-tree'
 import {
+  $hiddenSidebarAgents,
   $portalAgentChatOrder,
+  $portalMainChatOwner,
   agentSidebarKey,
   type AgentSidebarOwner,
   setAgentChatOrder
@@ -84,6 +86,7 @@ import {
   PortalNewGroupChatAction,
   useGroupChatMatches
 } from './portal-group-chats'
+import { PortalMainChats } from './portal-main-chats'
 import { PortalPinnedEmpty } from './portal-pinned-empty'
 import { PortalSectionHeader } from './portal-section-header'
 import { filterPortalSessions, sortPortalSessions } from './portal-session-filter'
@@ -91,6 +94,7 @@ import { PortalSidebarHead, PortalSidebarSearchField, usePortalSidebarSearch } f
 import { PortalSidebarLiveRegion } from './portal-sidebar-live-region'
 import { PortalSubagentPopoverHost } from './portal-subagent-popover'
 import { UsageStatsCard } from './usage-stats-card'
+import { useMainChatCache } from './use-main-chat-cache'
 import { useSyncPortalBackendProjects } from './use-sync-portal-backend-projects'
 
 /** The owner pair an agent card filters its machine's sessions by: connection and served profile. */
@@ -438,6 +442,9 @@ function buildAgentChatLimits(params: {
 }
 
 export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
+  const mainOwner = useStore($portalMainChatOwner)
+  const hiddenAgents = useStore($hiddenSidebarAgents)
+  const mainCache = useMainChatCache()
   const gatewayState = useStore($gatewayState)
   const snapshotRefreshing = useStore($sidebarSnapshotRefreshing)
   const activeConnection = useStore($activeConnectionId)
@@ -481,7 +488,17 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     statusOrArchivedFiltering,
     pinned,
     agentHasMore
-  } = useAgentSidebar(props)
+  } = useAgentSidebar(props, mainCache)
+  const mainKey = mainOwner ? agentSidebarKey(mainOwner) : null
+  const mainAgent = agents.agents.find(agent => agentKey(agent) === mainKey)
+  const otherAgents = mainOwner
+    ? { ...agents, agents: agents.agents.filter(agent => agentKey(agent) !== mainKey) }
+    : agents
+  const mainSessions = mainAgent
+    ? (agents.sessionsByAgent.get(agentKey(mainAgent)) ?? [])
+        .filter(row => !shared.pinnedIds.has(sessionRowKey(row)))
+        .sort((a, b) => (b.last_active ?? b.started_at) - (a.last_active ?? a.started_at))
+    : []
   useSidebarMessagingViewMetric()
 
   const searchBox = usePortalSidebarSearch(setQuery)
@@ -660,7 +677,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     const { backendOwnersByAgent, dynamicLimits, resolvedProjectsByAgent } = buildAgentChatLimits({
       activeConnection,
       activeProfile,
-      agents,
+      agents: otherAgents,
       agentsViewportHeight: layoutMetrics.agentsViewportHeight,
       allProjects,
       archivedIds: archivedSessionIds,
@@ -711,9 +728,18 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
           )}
+          {mainOwner && (searching || !hiddenAgents.includes(mainKey!)) && (
+            <PortalMainChats
+              {...shared}
+              hasMore={Boolean(mainAgent && agentHasMore(mainAgent))}
+              loading={loading || loadingMore}
+              onLoadMore={() => void loadMore()}
+              sessions={mainSessions}
+            />
+          )}
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
-            agents={agents}
+            agents={otherAgents}
             allSessions={all}
             expanded={expanded}
             filtering={statusOrArchivedFiltering}

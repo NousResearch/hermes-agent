@@ -53,6 +53,7 @@ async function migrateRenamedProfileState(
     target.scope && typeof target.scope === 'object' ? target.scope.connectionId?.trim() || null : null
 
   if (scopedConnectionId && scopedConnectionId !== 'local') {
+    migrateAgentSidebarPreferences({ connectionId: scopedConnectionId, profile: currentName }, nextName)
     rekeyPortalAgentProjects(
       { connectionId: scopedConnectionId, profile: currentName },
       { connectionId: scopedConnectionId, profile: nextName }

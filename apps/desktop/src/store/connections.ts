@@ -49,6 +49,7 @@ import { currentUserSessionOpen, LAUNCH_USER_SESSION_OPEN } from '@/store/sessio
 import { reloadOpenStarmapGraph, resetStarmapGraph } from '@/store/starmap'
 import { isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 
+import { $portalMainChatOwner } from './agent-sidebar-preferences'
 import { launchTargetUnreachable, servedProfileSet, startupProfileForConnection } from './startup-profile-restore'
 
 const LAST_PROFILE_STORAGE_KEY = 'hermes.desktop.lastProfileByConnection'
@@ -270,6 +271,11 @@ function undoDraftRehome(rehome: DraftRehome): void {
 
 export function setConnectionsRegistry(registry: DesktopConnectionsRegistry): void {
   $connectionsRegistry.set(registry)
+  const main = $portalMainChatOwner.get()
+
+  if (main && !registry.connections.some(connection => connection.id === main.connectionId)) {
+    $portalMainChatOwner.set(null)
+  }
 }
 
 /** Refresh the renderer cache from Electron's local registry. No backend is contacted. */

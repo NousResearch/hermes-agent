@@ -76,3 +76,39 @@ it("carries an agent's Show all through a rename and drops it with the agent, so
   prefs.migrateAgentSidebarPreferences(owner, 'renamed')
   expect(prefs.$portalAgentShowAll.get()).toEqual({ [prefs.agentSidebarKey(remote)]: true })
 })
+
+it('keeps the opt-in main owner through reload and migrates or drops only that owner', async () => {
+  let prefs = await import('./agent-sidebar-preferences')
+  expect(prefs.$portalMainChatOwner.get()).toBeNull()
+  const owner = { connectionId: 'remote', profile: 'research' }
+  prefs.$portalMainChatOwner.set(owner)
+  vi.resetModules()
+  prefs = await import('./agent-sidebar-preferences')
+  expect(prefs.$portalMainChatOwner.get()).toEqual(owner)
+  prefs.migrateAgentSidebarPreferences({ connectionId: 'local', profile: 'research' }, 'local-renamed')
+  expect(prefs.$portalMainChatOwner.get()).toEqual(owner)
+  prefs.migrateAgentSidebarPreferences(owner, 'renamed')
+  expect(prefs.$portalMainChatOwner.get()).toEqual({ ...owner, profile: 'renamed' })
+  prefs.dropAgentSidebarPreferences(owner)
+  expect(prefs.$portalMainChatOwner.get()).not.toBeNull()
+  prefs.dropAgentSidebarPreferences({ ...owner, profile: 'renamed' })
+  expect(prefs.$portalMainChatOwner.get()).toBeNull()
+})
+
+it('clears the main owner only when its saved connection is removed', async () => {
+  const prefs = await import('./agent-sidebar-preferences')
+  const { setConnectionsRegistry } = await import('./connections')
+  const owner = { connectionId: 'main-remote', profile: 'default' }
+  prefs.$portalMainChatOwner.set(owner)
+  const connection = {
+    id: owner.connectionId,
+    kind: 'remote' as const,
+    label: 'Renamed connection',
+    tokenSet: false,
+    tokenPreview: null
+  }
+  setConnectionsRegistry({ version: 1, primary: 'main-remote', secureTokenStorage: true, connections: [connection] })
+  expect(prefs.$portalMainChatOwner.get()).toEqual(owner)
+  setConnectionsRegistry({ version: 1, primary: 'local', secureTokenStorage: true, connections: [] })
+  expect(prefs.$portalMainChatOwner.get()).toBeNull()
+})

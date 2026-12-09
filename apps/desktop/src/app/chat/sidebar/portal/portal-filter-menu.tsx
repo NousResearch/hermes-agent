@@ -18,7 +18,10 @@ import {
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
+import { $portalMainChatOwner, agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $activeConnectionId } from '@/store/connections'
 import { type DesktopActionVia } from '@/store/desktop-metrics'
+import { $fleetRoster, agentBackendProfile } from '@/store/fleet-roster'
 import {
   $sidebarOrdering,
   $sidebarShowArchived,
@@ -28,6 +31,7 @@ import {
   type SidebarOrdering,
   toggleSidebarStatusFilter
 } from '@/store/layout'
+import { $activeGatewayProfile } from '@/store/profile'
 import type { SessionStatusBucket } from '@/store/session-dot-state'
 import { $sessionsHaveCost } from '@/store/sidebar-archive'
 import {
@@ -36,6 +40,9 @@ import {
   applySidebarHideMessagingChange
 } from '@/store/sidebar-messaging'
 
+import { useSimplifiedOwner } from '../use-simplified-agents'
+
+import { useMainChatCopy } from './main-chat-copy'
 import { effectivePortalOrdering, isPortalFilterViewCustomized } from './portal-session-filter'
 
 interface FilterOption<T extends string = string> {
@@ -76,6 +83,16 @@ export function PortalFilterMenu() {
   const showArchived = useStore($sidebarShowArchived)
   const messagingEligible = useStore($sidebarMessagingEligible)
   const hideMessaging = useStore($sidebarEffectiveHideMessaging)
+  const mainOwner = useStore($portalMainChatOwner)
+  const activeConnection = useStore($activeConnectionId)
+  const ownerConnection = useSimplifiedOwner()
+  const profile = useStore($activeGatewayProfile)
+  const mainCopy = useMainChatCopy()
+  const roster = useStore($fleetRoster)
+  const connectionId = activeConnection || ownerConnection || 'local'
+  const backendProfile = agentBackendProfile({ connectionId, profile: profile || 'default' }, roster)
+  const activeOwner = backendProfile ? { connectionId, profile: backendProfile } : null
+  const activeIsMain = Boolean(mainOwner && activeOwner && agentSidebarKey(mainOwner) === agentSidebarKey(activeOwner))
   const hasCost = useStore($sessionsHaveCost)
   const customized = isPortalFilterViewCustomized(statusFilter, showArchived, ordering, hideMessaging)
 
@@ -179,6 +196,21 @@ export function PortalFilterMenu() {
             </DropdownMenuGroup>
           </>
         ) : null}
+
+        <DropdownMenuSeparator />
+        <DropdownMenuGroup>
+          <DropdownMenuLabel>{mainCopy.section}</DropdownMenuLabel>
+          <DropdownMenuCheckboxItem
+            checked={activeIsMain}
+            disabled={!activeOwner}
+            onSelect={() => $portalMainChatOwner.set(activeIsMain ? null : activeOwner)}
+          >
+            {mainCopy.useActive}
+          </DropdownMenuCheckboxItem>
+          {mainOwner && !activeIsMain && (
+            <DropdownMenuItem onSelect={() => $portalMainChatOwner.set(null)}>{mainCopy.disable}</DropdownMenuItem>
+          )}
+        </DropdownMenuGroup>
 
         {customized ? (
           <>

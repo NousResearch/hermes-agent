@@ -318,3 +318,27 @@ def test_the_reattach_link_opens_the_profile_and_signs_one_tab_in(dashboard, mon
     assert f"{link.scheme}://{link.netloc}" == ORIGIN
     assert parse_qs(link.fragment)["query"] == ["?profile=work"]
     assert _spend(client, _ticket(links[0])).status_code == 200
+
+
+def test_the_reattach_names_the_link_fallback_after_opening_a_browser(dashboard, monkeypatch, capsys):
+    """The reattach opens its link through a user-only file page; a confined browser (Snap, Flatpak)
+    may not read it while the launcher still reports success, so the user is told how to get a link."""
+    import httpx
+    from types import SimpleNamespace
+
+    from gateway import host_rendezvous as hr
+    from hermes_cli import webapp_launcher
+    from hermes_cli.main_dashboard import _open_attached_dashboard
+
+    client = TestClient(web_server.app, base_url=ORIGIN)
+    monkeypatch.setattr(hr, "read_token", lambda role: web_server._SESSION_TOKEN)
+    monkeypatch.setattr(httpx, "post", lambda url, headers, **_: client.post(urlsplit(url).path, headers=headers))
+    monkeypatch.setattr(webapp_launcher, "_open_privately", lambda home, link: True)
+
+    _open_attached_dashboard(SimpleNamespace(role="serve"), ORIGIN, f"{ORIGIN}/?profile=work", "work",
+                             no_open=False)
+
+    out = capsys.readouterr().out
+    assert "Opened it in your browser." in out
+    assert "hermes dashboard --no-open" in out
+    assert "/webapp/launch#" not in out

@@ -1155,6 +1155,7 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
     # Nothing checks who spends this ticket, so it never crosses a browser launcher's argv.
     if not no_open and _open_privately(get_hermes_home(), link):
         print("  Opened it in your browser.")
+        print("  If no browser opened, run `hermes dashboard --no-open` for a link.")
         return
     out = _terminal_stdout()  # the real stdout when it is an open terminal; logs and pipes never get a link
     with contextlib.suppress(OSError, ValueError):  # optional output never aborts the reattach

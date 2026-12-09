@@ -198,7 +198,15 @@ export function registerUserDeviceIpc(deps: UserDeviceIpcDeps): UserDeviceIpcApi
       return
     }
 
-    save(agents, () => authority.replaceAgents(agents, [...gone, unknown]))
+    // Revoked here first: the connection is already gone, so a failed save must not keep its grants or stop
+    // the caller's own cleanup. Unsaved, the next launch still lists them, for an id nothing names.
+    authority.replaceAgents(agents, [...gone, unknown])
+
+    try {
+      save(agents, () => {})
+    } catch (error) {
+      rememberLog(`[user-device] could not forget a removed connection's settings: ${String(error)}`)
+    }
   })
 
   return {

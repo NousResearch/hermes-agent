@@ -879,7 +879,7 @@ export function ConnectionsRegistrySection({
           {s.addConnection}
         </Button>
       </SettingsPageHeaderActions>
-      <SettingsGroup description={pages.gateway.savedDesc} title={pages.gateway.saved}>
+      <SettingsGroup>
         {searchField}
         <SettingsCard>{connectionRows}</SettingsCard>
         {editor && <SettingsCard className="gateway-connection-editor">{editorFields}</SettingsCard>}

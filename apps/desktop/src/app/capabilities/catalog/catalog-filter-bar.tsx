@@ -556,7 +556,15 @@ export function CatalogToolbar({
             onChange={setQuick}
             options={[
               { id: 'all', label: t.skills.all },
-              { id: 'installed', label: `${c.installed} ${installedCount}` },
+              {
+                id: 'installed',
+                label: (
+                  <>
+                    {c.installed}{' '}
+                    <span className="catalog-count">{installedCount}</span>
+                  </>
+                )
+              },
               ...(showUpdates
                 ? [
                     {

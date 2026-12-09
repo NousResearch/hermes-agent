@@ -275,6 +275,7 @@ export function CapabilityScopeSelector({
           aria-label={quiet ? t.skills.configuringProfile : undefined}
           className={quiet ? undefined : cn('text-xs', compact ? 'h-6 min-w-0 w-full px-2 truncate' : 'h-7 w-56')}
         >
+          {quiet && <span aria-hidden className="capability-scope-dot" />}
           {compact ? (
             <span className="min-w-0 truncate" data-slot="compact-select-value">
               <SelectValue />

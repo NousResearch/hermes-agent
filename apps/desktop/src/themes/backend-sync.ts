@@ -37,7 +37,7 @@ const BACKEND_THEMES_KEY = 'hermes-desktop-backend-themes-v1'
 // gateway cannot leave a first-time custom skin unknown to the theme registry.
 const localSkinPayload = typeof window === 'undefined' ? null : (window.hermesDesktop?.localSkin ?? null)
 const localSkin = localSkinPayload?.skin ?? null
-export const localDisplaySkinName = (localSkin?.name ?? '').trim() || null
+const localDisplaySkinName = (localSkin?.name ?? '').trim() || null
 export const localDisplaySkinProfile = localDisplaySkinName
   ? (localSkinPayload?.profile ?? '').trim() || 'default'
   : null

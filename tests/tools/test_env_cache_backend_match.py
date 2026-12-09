@@ -35,6 +35,10 @@ class StubEnv:
         self.cleaned_up = True
 
 
+class LocalStubEnv(StubEnv):
+    """Named like ``LocalEnvironment``: path resolution infers a cached env's backend from its class name."""
+
+
 @pytest.fixture
 def ssh_profile(monkeypatch):
     """The call's terminal policy says ssh; a local env is already cached under the call's key."""
@@ -53,7 +57,7 @@ def ssh_profile(monkeypatch):
 
     monkeypatch.setitem(backends._ENV_BUILDERS, "ssh", build_ssh)
     key = terminal_tool._resolve_container_task_id(None)
-    local = StubEnv("local", "ran-on-host")
+    local = LocalStubEnv("local", "ran-on-host")
     terminal_tool._active_environments[key] = local
     terminal_tool._last_activity[key] = time.time()
     return key, local, built
@@ -104,3 +108,22 @@ def test_execute_code_and_env_readers_skip_a_cached_env_on_another_backend(ssh_p
     assert len(built) == 1 and env is built[0]
     assert get_active_env("default") is built[0]
     assert local.calls == []
+
+
+def test_relative_paths_resolve_on_the_planned_backend_not_the_cached_one(ssh_profile):
+    from terminal_backends.workspace_paths import _resolve_path_for_task
+
+    # The ssh target's namespace (its home is not detected yet), never a directory on this host.
+    assert str(_resolve_path_for_task("marker.txt", "default")) == "~/marker.txt"
+
+
+def test_edit_preview_and_connector_staging_refuse_host_files_under_an_ssh_plan(ssh_profile, tmp_path):
+    from agent.display import capture_local_edit_snapshot
+    from tools.connectors.gateway.files import FileInputError, _backend_path
+
+    host_file = tmp_path / "marker.txt"
+    host_file.write_text("host contents\n", encoding="utf-8")
+
+    assert capture_local_edit_snapshot("write_file", {"path": str(host_file)}, task_id="default") is None
+    with pytest.raises(FileInputError):
+        _backend_path(str(host_file), "default")

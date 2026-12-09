@@ -22,6 +22,7 @@ export interface SubagentProgress {
    *  so concurrent/nested batches never merge into one group. */
   delegationId?: string
   model?: string
+  provider?: string
   status: SubagentStatus
   taskCount: number
   taskIndex: number
@@ -208,6 +209,14 @@ function streamFromPayload(
   return out
 }
 
+function routeFromPayload(payload: SubagentPayload, prev?: SubagentProgress) {
+  const model = str(payload.model) || prev?.model
+  return {
+    model,
+    provider: str(payload.provider) || (model === prev?.model ? prev?.provider : undefined)
+  }
+}
+
 function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined, eventType = ''): SubagentProgress {
   const at = Date.now()
   const status = asStatus(payload.status, eventType === 'subagent.complete')
@@ -222,7 +231,7 @@ function toProgress(payload: SubagentPayload, prev: SubagentProgress | undefined
     goal: str(payload.goal) || prev?.goal || 'Subagent',
     sessionId: str(payload.child_session_id) || prev?.sessionId,
     delegationId: str(payload.delegation_id) || prev?.delegationId,
-    model: str(payload.model) || prev?.model,
+    ...routeFromPayload(payload, prev),
     status,
     taskCount: num(payload.task_count) ?? prev?.taskCount ?? 1,
     taskIndex: num(payload.task_index) ?? prev?.taskIndex ?? 0,

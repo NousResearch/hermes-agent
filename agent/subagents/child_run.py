@@ -17,6 +17,7 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.session_activity import format_iteration_progress
 from dataclasses import dataclass, field
 from tools import file_state
+from agent.subagents.status import child_runtime_route
 from agent.subagents.config import _get_child_timeout, _get_subagent_approval_callback, _get_worktree_isolation
 from agent.subagents.progress import _quiet, _resolve_workspace_hint, _safe_progress
 from agent.subagents.registry import (
@@ -113,6 +114,7 @@ def _fabricated_entry(idx: int, status: str, error: str, child: Any, duration: f
     """Result entry for a child that raised, never finished, or was abandoned."""
     entry = {
         "task_index": idx, "status": status, "summary": None, "error": error, "api_calls": 0,
+        **child_runtime_route(child),
         "duration_seconds": duration, "_child_role": getattr(child, "_delegate_role", None),
     }
     route = _route_report(child)
@@ -505,7 +507,7 @@ def _register_child(
         "goal": goal,
         "goal_preview": goal_preview,
         "delegation_id": _str_or_none(getattr(child, "_delegation_id", None)),
-        "model": _str_or_none(getattr(child, "model", None)),
+        **child_runtime_route(child),
         "started_at": time.time(), "status": "running", "tool_count": 0, "agent": child,
         # Owning conversation's durable session id (same lineage completion delivery routes by), sourced from the
         # child's stamp so it survives a parent_agent rebuild between dispatch and run; used for list/steer/stop
@@ -754,6 +756,7 @@ def _build_result_entry(
         "api_calls": result.get("api_calls", 0),
         "duration_seconds": duration,
         "model": _str_or_none(getattr(child, "model", None)),
+        "provider": _str_or_none(getattr(child, "provider", None)),
         "exit_reason": exit_reason,
         # A budget-exhausted child still returns a summary (status stays
         # "completed"), so the parent needs this explicit flag.

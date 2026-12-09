@@ -9,6 +9,7 @@ import { GlyphSpinner } from '@/components/ui/glyph-spinner'
 import { OverflowTip } from '@/components/ui/tooltip'
 import { useViewedInterval } from '@/hooks/use-viewed-interval'
 import { useI18n } from '@/i18n'
+import { displayModelName } from '@/lib/model-status-label'
 import { useSessionSlice } from '@/lib/use-session-slice'
 import type { SubagentPopoverTask } from '@/store/session-subagent-summary'
 import { $sessionWorktreesBySession } from '@/store/session-worktrees'
@@ -170,7 +171,13 @@ export function SubagentSection({ defaultCollapsed, seedCount = 0, seedTasks = [
       expanded: selected === item.id,
       goal: item.goal,
       id: item.id,
-      line: item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity),
+      line: [
+        item.model && displayModelName(item.model),
+        item.provider,
+        item.stream.at(-1)?.text || (item.status === 'queued' ? t.agents.queued : t.agents.waitingActivity)
+      ]
+        .filter(Boolean)
+        .join(' · '),
       onActivate: () => setSelected(selected === item.id ? null : item.id),
       seconds: Math.max(0, Math.floor((nowMs - item.startedAt) / 1000)),
       status: item.status === 'queued' ? 'queued' : 'running'

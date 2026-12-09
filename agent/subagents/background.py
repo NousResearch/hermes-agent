@@ -29,6 +29,7 @@ from agent.daemon_pool import DaemonThreadPoolExecutor
 from tools.context import propagate_context_to_thread
 from agent.subagents.worker_ledger import worker_ledger, require_ledger_owner
 from agent.subagents.progress import SUBAGENT_FAILURE_STATUSES
+from agent.subagents.status import shared_route_value
 from agent.subagents.redaction import redact_child_result, redact_completion_event
 
 logger = logging.getLogger(__name__)
@@ -1057,7 +1058,7 @@ def completion_event(record: dict[str, Any], result: dict[str, Any], status: str
         "parent_session_id": record.get("parent_session_id"),
         "goal": record.get("goal", ""), **({"goals": record.get("goals")} if is_batch else {}),
         "context": record.get("context"), "toolsets": record.get("toolsets"), "role": record.get("role"),
-        "model": record.get("model") if is_batch else (result.get("model") or record.get("model")),
+        "model": shared_route_value(children if is_batch else [result], "model", record.get("model")),
         "status": status, **payload, "dispatched_at": dispatched_at, "completed_at": completed_at,
         **({} if is_batch else {"exit_reason": result.get("exit_reason")}),
         **{k: record[k] for k in _ROUTING_KEYS if record.get(k)},
@@ -1125,7 +1126,8 @@ def push_task_failure_notice(delegation_id: str, entry: dict[str, Any], *, n_tas
         "origin_session_id": snapshot.get("origin_session_id", ""),
         "parent_session_id": snapshot.get("parent_session_id"),
         "goal": snapshot.get("goal", ""), "goals": snapshot.get("goals"), "context": snapshot.get("context"),
-        "toolsets": snapshot.get("toolsets"), "role": snapshot.get("role"), "model": snapshot.get("model"),
+        "toolsets": snapshot.get("toolsets"), "role": snapshot.get("role"),
+        "model": entry.get("model") or snapshot.get("model"),
         "status": "running", "dispatched_at": snapshot.get("dispatched_at") or time.time(), "completed_at": time.time(),
         **{k: snapshot[k] for k in _ROUTING_KEYS if snapshot.get(k)}}
     try:

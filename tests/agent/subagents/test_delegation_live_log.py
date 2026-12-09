@@ -329,6 +329,17 @@ def test_manifest_records_inherited_child_model(tmp_path):
     assert [t["model"] for t in manifest["tasks"]] == ["parent/model", "parent/model"]
 
 
+def test_manifest_keeps_each_finished_units_route(tmp_path):
+    delegation, _, paths = create_live_transcripts(
+        [{"goal": "review"}, {"goal": "check"}], model="primary", provider="first", home=tmp_path)
+    for i, (model, provider) in enumerate([("primary", "first"), ("fallback", "backup")]):
+        update_manifest_statuses(delegation, [{"task_index": i, "status": "completed", "model": model,
+                                               "provider": provider}], home=tmp_path)
+    manifest = json.loads((Path(paths[0]).parent / "manifest.json").read_text(encoding="utf-8"))
+    assert [(t["model"], t["provider"]) for t in manifest["tasks"]] == [("primary", "first"), ("fallback", "backup")]
+    assert manifest["model"] is None and manifest["provider"] is None
+
+
 def test_parent_without_session_db_warns_and_skips_pin(caplog):
     """A parent with no persistence handle cannot be pinned; the skip must be
     observable (ambient fallback is the #91996 failure mode), not silent."""

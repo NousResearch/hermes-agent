@@ -7,6 +7,7 @@ import json
 import threading
 import time
 from typing import Any, Dict, List, Optional
+from agent.subagents.status import child_runtime_route
 from agent.interrupt_compat import request_hard_interrupt
 from tools.registry import tool_error
 
@@ -219,7 +220,8 @@ def list_active_subagents() -> list[dict[str, Any]]:
     """Copy of the running subagent tree ({subagent_id, parent_id, depth, goal, model,
     started_at, tool_count, status, ...}); safe from any thread."""
     with _active_subagents_lock:
-        return [{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS} for r in _active_subagents.values()]
+        return [{**{k: v for k, v in r.items() if k not in _PRIVATE_RECORD_KEYS}, **child_runtime_route(r.get("agent"))}
+                for r in _active_subagents.values()]
 
 def _is_descendant_of(child_agent: Any, parent_agent: Any, max_hops: int = 8) -> bool:
     """True when *child_agent* sits below *parent_agent* in the spawn tree (walks the ``_delegate_parent_ref`` weakref
@@ -295,6 +297,7 @@ def _list_payload(parent_agent: Any) -> dict[str, Any]:
             "parent_id": r.get("parent_id"),
             "goal": r.get("goal"),
             "model": r.get("model"),
+            **child_runtime_route(r.get("agent")),
             "status": r.get("status"),
             "running_seconds": round(time.time() - started, 1) if isinstance(started, (int, float)) else None,
             "accepting_steer": bool(r.get("accepting_steer", False)),

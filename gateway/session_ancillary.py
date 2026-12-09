@@ -9,15 +9,12 @@ from functools import partial
 from pathlib import Path
 import sys
 
+from agent.subagents.status import subagent_snapshot
 from gateway.session_busy_controls import authorize
 from gateway.session_contract import SUBSCRIPTION_REQUIRED
 from persistence.core.errors import AuthorityRefusal
 
 
-_SUBAGENT_FIELDS = (
-    'subagent_id', 'parent_id', 'depth', 'goal', 'delegation_id', 'model',
-    'started_at', 'status', 'tool_count', 'last_tool', 'accepting_steer',
-)
 _TAIL_BYTES = 16384
 _PROCESS_TAIL_CHARS = 32768  # main's dock tail view (cli_process_dock.process_tail)
 
@@ -285,7 +282,7 @@ def _project(authority, ref, params, kind, lineage=frozenset(), stored=None, tar
     _require_current_route(authority, ref, target=target)
     agent, records = _owner_objects(authority, ref, include_fallback_evicted=kind == 'subagents', stored=stored)
     if kind == 'subagents':
-        return {'subagents': [subagent_row(record) for record in records], 'delegations': []}
+        return {'subagents': [subagent_snapshot(record) for record in records], 'delegations': []}
     if kind == 'tail':
         return subagent_tail(records, params['subagent_id'])
     return {'processes': process_snapshot(authority, ref, agent, records, lineage)}
@@ -638,14 +635,6 @@ def _compression_lineage(db, session_id):
     lineage = getattr(db, 'get_compression_lineage', None)
     found = lineage(session_id) if callable(lineage) else None
     return frozenset(found if isinstance(found, (list, tuple)) else ()) | ids
-
-
-def subagent_row(record):
-    """One ``subagent.list`` row; ``child_session_id`` is the child's own stored session, the one
-    ``session.transcript`` reads for its ``subagent_id``."""
-    child = getattr(record.get('agent'), 'session_id', None)
-    return {**{key: record.get(key) for key in _SUBAGENT_FIELDS},
-            'child_session_id': child if isinstance(child, str) and child else None}
 
 
 def subagent_tail(records, subagent_id):

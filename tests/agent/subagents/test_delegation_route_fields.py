@@ -135,6 +135,23 @@ def test_route_tier_survives_a_provider_extra_body_merged_at_construction():
     assert parent.request_overrides == {"service_tier": "priority"}  # the parent is untouched
 
 
+def test_progress_and_result_follow_the_child_when_its_route_changes():
+    from agent.subagents.child_run import _SchemaOutcome, _build_result_entry
+
+    parent = _parent()
+    events = []
+    parent.tool_progress_callback = lambda event, *args, **kw: events.append((event, kw["model"], kw["provider"]))
+    _, (kwargs,), (child,) = _spawn([CODEX], parent=parent)
+    assert events[-1] == ("subagent.spawn_requested", "gpt-6-astra", "openai-codex")
+    child.model, child.provider = "backup-model", "custom:backup"
+    kwargs["tool_progress_callback"]("tool.started", "terminal")
+    assert events[-1] == ("subagent.tool", "backup-model", "custom:backup")
+
+    result = _build_result_entry(child, {"final_response": "ok", "completed": True}, 0, 1,
+                                _SchemaOutcome(None, None, [], 0))
+    assert (result["model"], result["provider"]) == ("backup-model", "custom:backup")
+
+
 def test_default_backend_never_reads_a_tier_from_the_delegation_section():
     """``service_tier`` is not a delegation-section key: the default route stays exactly today's."""
     from agent.delegation_registry import get_active_provider

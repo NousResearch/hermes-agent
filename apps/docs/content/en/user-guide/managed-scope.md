@@ -25,7 +25,8 @@ rather than locking the whole config. The two are independent and can coexist.
 
 ## Where it lives
 
-Managed scope is read from a system-level directory, default `/etc/hermes`:
+Managed scope is read from a system-level directory, default `/etc/hermes` on
+Linux and macOS (Windows has no default; see below):
 
 ```text
 /etc/hermes/
@@ -69,10 +70,13 @@ export HERMES_MANAGED_DIR=/opt/org/hermes-policy
 ```
 
 On Windows there is no default directory: `/etc/hermes` would mean
-`C:\etc\hermes`, a folder any local account may create, so Hermes does not read
-it. Set `HERMES_MANAGED_DIR` as a machine-level environment variable pointing at
-a folder where only administrators can create or change files (a folder under
-`C:\ProgramData` inherits a rule that lets every user add files: remove it).
+`<drive>:\etc\hermes` (for example `C:\etc\hermes`), a folder any local account
+may create, so Hermes reads nothing from it.
+Set `HERMES_MANAGED_DIR` in the environment of an administrator-controlled
+launcher or service, pointing at a folder where only administrators can create
+or change files (a folder under `C:\ProgramData` inherits a rule that lets every
+user add files: remove it). A machine-wide environment variable alone does not
+pin it, because a per-user variable of the same name overrides it.
 
 :::warning
 A user who can set `HERMES_MANAGED_DIR` can repoint managed scope at a directory

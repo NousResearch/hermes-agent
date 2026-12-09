@@ -101,6 +101,15 @@ def test_list_base_is_never_read_as_a_path(client, repo, base):
     assert resp.json()["files"] == []
 
 
+def test_worktree_add_refusal_leaves_a_plain_folder_untouched(client, tmp_path):
+    folder = tmp_path / "plain"
+    folder.mkdir()
+    resp = client.post("/api/git/worktree/add", json={"path": str(folder), "name": "x", "base": "-"})
+    assert resp.status_code == 400, resp.text
+    assert "Invalid revision" in resp.json()["detail"]
+    assert list(folder.iterdir()) == []
+
+
 def test_worktree_add_refuses_option_shaped_base(client, repo):
     resp = client.post("/api/git/worktree/add", json={"path": str(repo), "name": "x", "base": "--lock"})
     assert resp.status_code == 400, resp.text

@@ -777,9 +777,11 @@ def _worktree_for_existing(root: str, raw_name: str) -> dict:
 
 
 def worktree_add(cwd: str, options: dict) -> dict:
+    options = options or {}
+    if not options.get("existingBranch") and options.get("base"):
+        _revision_arg(str(options["base"]))  # before _ensure_repo may init a plain folder
     _ensure_repo(cwd)
     root = _main_root(cwd)
-    options = options or {}
     if options.get("existingBranch"):
         result = _worktree_for_existing(root, options["existingBranch"])
         if result.get("path") != root:  # a new checkout, not a switch of the main tree
@@ -792,7 +794,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
     target = _unique_dir(os.path.join(root, ".worktrees", slug))
     args = ["worktree", "add", "-b", branch, target]
     if options.get("base"):
-        base = _revision_arg(str(options["base"]))
+        base = str(options["base"])
         # Fetch just that branch so a stale remote-tracking ref is fresh; fetch failures
         # (offline / no remote) are ignored — git uses the local ref or raises a clear error
         # below if it is entirely missing.

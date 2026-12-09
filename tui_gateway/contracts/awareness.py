@@ -78,7 +78,7 @@ class AwarenessStatusResult(Result):
     accounts: list[AwarenessAccountStatus]
     watchable_apps: list[str]
     wakes_today: int
-    max_wakes_per_day: int
+    held_by_cap_today: int  # items the daily wake limit sent to the digest today; the cap itself is not shown
     triage_calls: int
     triaged_today: int
     total_cost_usd: float

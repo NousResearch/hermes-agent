@@ -28,8 +28,8 @@ export const jaAwareness: AwarenessCopy = {
     retry: '再試行',
     today: '今日',
     settings: 'Hermes が知らせるタイミング',
-    steppedIn: 'Hermes が知らせた回数',
-    steppedInValue: (used: number, cap: number) => `今日 ${used} / ${cap}`,
+    steppedIn: (n: number) => `今日、Hermes が ${n} 回知らせました`,
+    dailyLimitReached: (n: number) => `1 日の上限に達しました: Hermes はさらに ${n} 件をダイジェスト用に保存しました`,
     itemsSorted: '仕分けた項目',
     costToday: '今日の費用',
     costUnderCent: '0.01 ドル未満',
@@ -40,7 +40,6 @@ export const jaAwareness: AwarenessCopy = {
     quietSource: { activity: '普段アクティブな時間から判断', config: '設定どおり', default: '一般的な夜間の時間帯' },
     quietHint: '重要な送信者のときだけ知らせます',
     quietNow: '現在おやすみ時間',
-    dailyCap: '1 日の上限',
     digestAt: '毎日のダイジェスト',
     nextDigest: (when: string) => `次回 ${when}`,
     accounts: '見守り中のアカウント',
@@ -61,7 +60,6 @@ export const jaAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'メールにスターを付けている'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first}、${second}` : first),
-    wakeCap: (n: number) => `1 日 ${n} 回まで`,
     digestWindow: (at: string, source: string) => `${at} (${source})`,
     digestSource: {
       activity: '普段の一日の始まりの少し後',

@@ -27,8 +27,8 @@ export const esAwareness: AwarenessCopy = {
     retry: 'Reintentar',
     today: 'Hoy',
     settings: 'Cuándo interviene Hermes',
-    steppedIn: 'Veces que Hermes intervino',
-    steppedInValue: (used: number, cap: number) => `${used} de ${cap} hoy`,
+    steppedIn: (n: number) => `Hermes intervino ${n} ${n === 1 ? 'vez' : 'veces'} hoy`,
+    dailyLimitReached: (n: number) => `Límite diario alcanzado: Hermes guardó ${n} más para tu resumen`,
     itemsSorted: 'Elementos ordenados',
     costToday: 'Coste de hoy',
     costUnderCent: 'menos de 0,01 $',
@@ -43,7 +43,6 @@ export const esAwareness: AwarenessCopy = {
     },
     quietHint: 'Hermes solo interviene por remitentes importantes',
     quietNow: 'En silencio ahora',
-    dailyCap: 'Máximo por día',
     digestAt: 'Resumen diario',
     nextDigest: (when: string) => `Próximo ${when}`,
     accounts: 'Cuentas vigiladas',
@@ -64,7 +63,6 @@ export const esAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'destacas sus correos'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} y ${second}` : first),
-    wakeCap: (n: number) => `Hasta ${n} veces al día`,
     digestWindow: (at: string, source: string) => `${at} (${source})`,
     digestSource: {
       activity: 'poco después de que suele empezar tu día',

@@ -27,8 +27,8 @@ export const deAwareness: AwarenessCopy = {
     retry: 'Erneut versuchen',
     today: 'Heute',
     settings: 'Wann Hermes sich meldet',
-    steppedIn: 'So oft hat sich Hermes gemeldet',
-    steppedInValue: (used: number, cap: number) => `${used} von ${cap} heute`,
+    steppedIn: (n: number) => `Hermes hat sich heute ${n}-mal gemeldet`,
+    dailyLimitReached: (n: number) => `Tageslimit erreicht: Hermes hat ${n} weitere für deine Zusammenfassung aufgehoben`,
     itemsSorted: 'Sortierte Einträge',
     costToday: 'Kosten heute',
     costUnderCent: 'unter 0,01 $',
@@ -43,7 +43,6 @@ export const deAwareness: AwarenessCopy = {
     },
     quietHint: 'Hermes meldet sich nur bei wichtigen Absendern',
     quietNow: 'Gerade Ruhezeit',
-    dailyCap: 'Höchstens pro Tag',
     digestAt: 'Tägliche Zusammenfassung',
     nextDigest: (when: string) => `Nächste ${when}`,
     accounts: 'Beobachtete Konten',
@@ -64,7 +63,6 @@ export const deAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'du markierst ihre Mails mit Stern'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} und ${second}` : first),
-    wakeCap: (n: number) => `Bis zu ${n}-mal am Tag`,
     digestWindow: (at: string, source: string) => `${at} (${source})`,
     digestSource: {
       activity: 'kurz nachdem dein Tag meist beginnt',

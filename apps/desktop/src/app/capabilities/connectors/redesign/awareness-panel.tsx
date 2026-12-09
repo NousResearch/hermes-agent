@@ -69,7 +69,6 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
   }
 
   const stats: readonly [string, string, string?][] = [
-    [copy.steppedIn, copy.steppedInValue(status.wakes_today, status.max_wakes_per_day)],
     [copy.itemsSorted, String(status.triaged_today)],
     [
       copy.costToday,
@@ -121,7 +120,16 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
 
           <section aria-label={copy.today} className="grid gap-3" data-slot="awareness-today">
             <h3 className={GROUP_TITLE}>{copy.today}</h3>
-            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4" data-slot="awareness-stats">
+            {/* The daily cap is a budget guard, not a number to track: named only once it held something back. */}
+            <p className="text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)" data-slot="awareness-stepped-in">
+              {copy.steppedIn(status.wakes_today)}
+            </p>
+            {status.held_by_cap_today > 0 ? (
+              <p className={META} data-slot="awareness-daily-limit">
+                {copy.dailyLimitReached(status.held_by_cap_today)}
+              </p>
+            ) : null}
+            <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3" data-slot="awareness-stats">
               {stats.map(([label, value, hint]) => (
                 <div className="grid gap-0.5" key={label}>
                   <dt className={META}>{label}</dt>
@@ -179,12 +187,6 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
                   {quietWindow}
                 </span>
                 <span className={META}>{copy.quietHint}</span>
-              </div>
-              <div className="grid gap-1" data-slot="awareness-wake-cap">
-                <span className={META}>{copy.dailyCap}</span>
-                <span className="text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
-                  {copy.wakeCap(status.max_wakes_per_day)}
-                </span>
               </div>
               <div className="grid gap-1" data-slot="awareness-digest-at">
                 <span className={META}>{copy.digestAt}</span>

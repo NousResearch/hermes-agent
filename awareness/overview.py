@@ -49,7 +49,7 @@ class AwarenessOverview:
     accounts: tuple[AccountOverview, ...]
     watchable_apps: tuple[str, ...]
     wakes_today: int
-    max_wakes_per_day: int
+    held_by_cap_today: int  # the daily limit's holds today; 0 = it has not been reached
     triage_calls: int
     triaged_today: int
     total_cost_usd: float
@@ -127,7 +127,7 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
     return AwarenessOverview(
         accounts=tuple(_account(a, rows.get(a.key), broken, worked) for a in accounts),
         watchable_apps=tuple(sorted(DEFINITIONS)),
-        wakes_today=report.wakes_today, max_wakes_per_day=settings.max_wakes_per_day,
+        wakes_today=report.wakes_today, held_by_cap_today=report.held_by_cap_today,
         triage_calls=report.triage_calls, triaged_today=report.triaged_today,
         total_cost_usd=report.total_cost_usd, cost_today_usd=report.cost_today_usd,
         waiting=report.waiting, in_digest=report.in_digest,

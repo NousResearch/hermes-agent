@@ -6281,8 +6281,8 @@
             "title": "Wakes Today",
             "type": "integer"
           },
-          "max_wakes_per_day": {
-            "title": "Max Wakes Per Day",
+          "held_by_cap_today": {
+            "title": "Held By Cap Today",
             "type": "integer"
           },
           "triage_calls": {
@@ -6374,7 +6374,7 @@
           "accounts",
           "watchable_apps",
           "wakes_today",
-          "max_wakes_per_day",
+          "held_by_cap_today",
           "triage_calls",
           "triaged_today",
           "total_cost_usd",

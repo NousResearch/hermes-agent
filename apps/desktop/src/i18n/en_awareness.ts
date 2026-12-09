@@ -27,8 +27,8 @@ export const enAwareness: AwarenessCopy = {
     retry: 'Try again',
     today: 'Today',
     settings: 'How Hermes steps in',
-    steppedIn: 'Times Hermes stepped in',
-    steppedInValue: (used: number, cap: number) => `${used} of ${cap} today`,
+    steppedIn: (n: number) => `Hermes stepped in ${n} ${n === 1 ? 'time' : 'times'} today`,
+    dailyLimitReached: (n: number) => `Daily limit reached: Hermes saved ${n} more for your digest`,
     itemsSorted: 'Items sorted',
     costToday: 'Cost today',
     costUnderCent: 'under $0.01',
@@ -43,7 +43,6 @@ export const enAwareness: AwarenessCopy = {
     },
     quietHint: 'Hermes only steps in for important senders',
     quietNow: 'Quiet now',
-    dailyCap: 'Most times per day',
     digestAt: 'Daily digest',
     nextDigest: (when: string) => `Next ${when}`,
     accounts: 'Watched accounts',
@@ -64,7 +63,6 @@ export const enAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'you star their mail'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} and ${second}` : first),
-    wakeCap: (n: number) => `Up to ${n} times a day`,
     digestWindow: (at: string, source: string) => `${at} (${source})`,
     digestSource: {
       activity: 'shortly after your day usually starts',

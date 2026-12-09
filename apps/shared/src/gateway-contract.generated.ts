@@ -25,7 +25,7 @@ export interface AwarenessStatusResult {
   accounts: AwarenessAccountStatus[]
   watchable_apps: string[]
   wakes_today: number
-  max_wakes_per_day: number
+  held_by_cap_today: number
   triage_calls: number
   triaged_today: number
   total_cost_usd: number

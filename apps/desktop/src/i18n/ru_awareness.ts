@@ -28,8 +28,8 @@ export const ruAwareness: AwarenessCopy = {
     retry: 'Повторить',
     today: 'Сегодня',
     settings: 'Когда Hermes вмешивается',
-    steppedIn: 'Сколько раз Hermes вмешался',
-    steppedInValue: (used: number, cap: number) => `${used} из ${cap} сегодня`,
+    steppedIn: (n: number) => `Сегодня Hermes вмешался ${n} ${n % 10 === 1 && n % 100 !== 11 ? 'раз' : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? 'раза' : 'раз'}`,
+    dailyLimitReached: (n: number) => `Дневной лимит достигнут: Hermes отложил ещё ${n} для сводки`,
     itemsSorted: 'Разобрано элементов',
     costToday: 'Стоимость сегодня',
     costUnderCent: 'меньше $0,01',
@@ -49,7 +49,6 @@ export const ruAwareness: AwarenessCopy = {
     },
     quietHint: 'Hermes вмешивается только ради важных отправителей',
     quietNow: 'Сейчас тихие часы',
-    dailyCap: 'Не больше в день',
     digestAt: 'Ежедневная сводка',
     nextDigest: (when: string) => `Следующая ${when}`,
     accounts: 'Отслеживаемые аккаунты',
@@ -70,7 +69,6 @@ export const ruAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'вы помечаете их письма звёздочкой'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} и ${second}` : first),
-    wakeCap: (n: number) => `До ${n} раз в день`,
     digestWindow: (at: string, source: string) => `${at} (${source})`,
     digestSource: {
       activity: 'вскоре после того, как обычно начинается ваш день',

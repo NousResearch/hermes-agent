@@ -26,8 +26,8 @@ export const zhHantAwareness: AwarenessCopy = {
     retry: '重試',
     today: '今天',
     settings: 'Hermes 何時提醒你',
-    steppedIn: 'Hermes 提醒你的次數',
-    steppedInValue: (used: number, cap: number) => `今天 ${used} / ${cap}`,
+    steppedIn: (n: number) => `Hermes 今天提醒了你 ${n} 次`,
+    dailyLimitReached: (n: number) => `已達每日上限：Hermes 又把 ${n} 則留到了摘要中`,
     itemsSorted: '已分揀項目',
     costToday: '今日費用',
     costUnderCent: '不到 $0.01',
@@ -38,7 +38,6 @@ export const zhHantAwareness: AwarenessCopy = {
     quietSource: { activity: '根據你平時活躍的時間', config: '依你的設定', default: '一般的夜間時段' },
     quietHint: '只有重要寄件者時 Hermes 才會提醒',
     quietNow: '目前為勿擾',
-    dailyCap: '每天最多',
     digestAt: '每日摘要',
     nextDigest: (when: string) => `下次 ${when}`,
     accounts: '留意中的帳號',
@@ -59,7 +58,6 @@ export const zhHantAwareness: AwarenessCopy = {
       starred: (_sent: number) => '你會為他們的郵件加上星號'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first}，${second}` : first),
-    wakeCap: (n: number) => `每天最多 ${n} 次`,
     digestWindow: (at: string, source: string) => `${at} (${source})`,
     digestSource: {
       activity: '在你一天通常開始後不久',

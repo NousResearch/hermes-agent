@@ -151,7 +151,8 @@ def _save_items(store: Any, session_id: str, items: Sequence[QueuedChange]) -> N
         "id": call_id, "type": "function",
         "function": {"name": "connector_read", "arguments": json.dumps({"app": "awareness", "tool": "flagged_changes"})}}]}
     result = {**make_tool_result_message("connector_read", _items_json(items), call_id), "display_kind": _HIDDEN}
-    store.messages.append_batch(session_id, [turn_opener(WAKE_TURN_PROMPT), *(NewMessage.from_live(row) for row in (call, result))])
+    rows = [turn_opener(WAKE_TURN_PROMPT), NewMessage.from_live(call), NewMessage.from_live(result)]
+    store.messages.append_batch(session_id, rows)
 
 
 def _staged(store: Any, items: Sequence[QueuedChange]) -> str:

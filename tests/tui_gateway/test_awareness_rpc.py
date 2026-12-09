@@ -58,7 +58,8 @@ def test_watch_switch_writes_the_calling_profile_and_status_lists_it(homes):
     assert _watched(launch) == []
     status = _call("awareness.status")["result"]
     assert [a["key"] for a in status["accounts"]] == ["mcp:mailfeed"]
-    assert status["max_wakes_per_day"] == 12 and status["wakes_today"] == 0
+    assert status["held_by_cap_today"] == 0 and status["wakes_today"] == 0
+    assert "max_wakes_per_day" not in status  # a budget guard, not a number the panel shows
     assert status["quiet_start"] == "22:00" and status["digest_at"] == "08:00"
     assert status["next_digest_at"]  # watching created the digest job
     assert _call("awareness.status")["result"]["accounts"][0]["broken"] is None
@@ -80,7 +81,7 @@ def test_an_unknown_app_is_refused_and_nothing_is_written(homes):
 
 def test_nothing_in_the_panel_is_a_setting_and_status_shows_what_was_learned(homes):
     """Nothing to configure: the panel's old settings are no longer config.set keys (nothing is
-    written), and status shows the cap and the digest time read-only, with where the time came from."""
+    written), and status shows the digest time read-only, with where the time came from."""
     launch, worker = homes
 
     for key, value in (("awareness.max_wakes_per_day", "4"), ("awareness.digest_at", "09:30"),
@@ -88,7 +89,7 @@ def test_nothing_in_the_panel_is_a_setting_and_status_shows_what_was_learned(hom
         assert "error" in _call("config.set", key=key, value=value)
     assert "awareness" not in _read(worker) and "awareness" not in _read(launch)
     status = _call("awareness.status")["result"]
-    assert status["max_wakes_per_day"] == 12 and status["digest_at"] == "08:00"
+    assert status["held_by_cap_today"] == 0 and status["digest_at"] == "08:00"
     assert status["digest_source"] == "default" and status["digest_label"].startswith("8am (the default")
 
 

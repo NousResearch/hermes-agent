@@ -81,9 +81,9 @@ def test_each_digest_or_notice_is_its_own_turn_never_part_of_the_last_reply(stor
     assert [dict(m.display_metadata or {}).get(TURN_START_KEY) for m in rows] == [True, None] * 2
 
 
-def test_each_wake_opens_its_own_turn_before_its_header(store, monkeypatch):
-    """The night alert landed under yesterday's turn: a wake's first row is the opener, so the visible
-    header and the reply are one turn of their own; the wake prompt itself opens nothing."""
+def test_each_wake_opens_its_own_turn_before_its_items(store, monkeypatch):
+    """The night alert landed under yesterday's turn: a wake's first row is the opener, so its reply
+    is a turn of its own; the wake prompt itself opens nothing."""
     monkeypatch.setattr("run_agent.AIAgent", lambda **kw: SimpleNamespace(
         session_id=kw["session_id"], run_conversation=lambda *a, **k: {"final_response": "Dana needs you."}))
     monkeypatch.setattr(wake, "_runtime", lambda: ({}, "m"))
@@ -93,7 +93,7 @@ def test_each_wake_opens_its_own_turn_before_its_header(store, monkeypatch):
     rows = store.messages.read_conversation(AWARENESS_SESSION_ID)
     assert (rows[0].role, rows[0].display_kind, dict(rows[0].display_metadata or {}).get(TURN_START_KEY)) == (
         "user", "hidden", True)
-    assert rows[1].as_openai_message()["content"].startswith("Hermes checked your accounts")
+    assert rows[1].as_openai_message()["tool_calls"][0]["function"]["name"] == "connector_read"  # the items, hidden
     assert sum(bool(dict(m.display_metadata or {}).get(TURN_START_KEY)) for m in rows) == 1
 
 

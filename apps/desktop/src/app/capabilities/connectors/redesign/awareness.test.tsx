@@ -69,13 +69,13 @@ function entry(
 }
 
 /** A stand-in gateway that keeps consent the way the backend does and answers status from it. */
-function serveAwareness(initial: AwarenessAccountStatus[] = []) {
+function serveAwareness(initial: AwarenessAccountStatus[] = [], extra: Partial<AwarenessStatusResult> = {}) {
   const watched = [...initial]
 
   const settings = {
     digest_at: '06:30',
     digest_source: 'activity',
-    max_wakes_per_day: 12,
+    held_by_cap_today: 0,
     quiet_end: '07:00',
     quiet_start: '22:00'
   }
@@ -92,7 +92,8 @@ function serveAwareness(initial: AwarenessAccountStatus[] = []) {
     waiting: 1,
     wakes_today: 3,
     watchable_apps: ['gmail', 'googlecalendar', 'slack'],
-    ...settings
+    ...settings,
+    ...extra
   })
 
   const request = vi.fn(async (method: string, params: Record<string, unknown>) => {
@@ -238,6 +239,30 @@ describe('Let Hermes watch this', () => {
   })
 })
 
+describe('Watching a plugin\'s server', () => {
+  it('offers a server a plugin brings like the user\'s own, as mcp:<server>', async () => {
+    const request = serveAwareness()
+
+    renderWith(<Watch accounts={[]} card={{ ...MAILFEED, plugin: 'mailplug' } as ConnectorCardModel} />)
+
+    fireEvent.click(await screen.findByRole('switch', { name: 'Let Hermes watch Mailfeed' }))
+    await waitFor(() => expect(calls(request, 'awareness.watch.set')).toHaveLength(1))
+    expect(calls(request, 'awareness.watch.set')).toEqual([{ account: 'mcp:mailfeed', on: true }])
+  })
+})
+
+describe('The daily limit', () => {
+  it('is named in one line only once it held something back today', async () => {
+    serveAwareness([], { held_by_cap_today: 3, wakes_today: 1 })
+
+    renderWith(<AwarenessPanel cards={[MAILFEED]} profile={SCOPE} />)
+
+    const today = await screen.findByRole('region', { name: 'Today' })
+    expect(within(today).getByText('Hermes stepped in 1 time today')).toBeTruthy()
+    expect(within(today).getByText('Daily limit reached: Hermes saved 3 more for your digest')).toBeTruthy()
+  })
+})
+
 describe('watchedEntry', () => {
   it('matches an id-keyed entry by its connection only, a name-keyed one by its name', () => {
     const target = { alias: 'work', app: 'gmail', connectionId: 'conn_2', kind: 'hosted', name: 'work' } as const
@@ -252,7 +277,7 @@ describe('watchedEntry', () => {
 })
 
 describe('Awareness panel', () => {
-  it("shows today's numbers in plain words and, read-only, the cap and the learned digest time", async () => {
+  it("shows today's numbers in plain words and, read-only, the learned digest time, never the cap", async () => {
     const request = serveAwareness([
       entry({
         key: 'mcp:mailfeed',
@@ -272,7 +297,9 @@ describe('Awareness panel', () => {
 
     const today = await screen.findByRole('region', { name: 'Today' })
     const stat = (label: string) => within(today).getByText(label).nextElementSibling?.textContent
-    expect(stat('Times Hermes stepped in')).toBe('3 of 12 today')
+    // No denominator: the daily cap is a budget guard, not a number to track.
+    expect(within(today).getByText('Hermes stepped in 3 times today')).toBeTruthy()
+    expect(today.textContent).not.toMatch(/12|Daily limit/)
     // Items, not the 5 model calls that sorted them.
     expect(stat('Items sorted')).toBe('7')
     expect(stat('Cost today')).toBe('under $0.01')
@@ -286,7 +313,7 @@ describe('Awareness panel', () => {
 
     const settings = screen.getByRole('region', { name: 'How Hermes steps in' })
     const value = (label: string) => within(settings).getByText(label).nextElementSibling?.textContent
-    expect(value('Most times per day')).toBe('Up to 12 times a day')
+    expect(settings.textContent).not.toMatch(/12|per day|a day/)
     expect(value('Daily digest')).toMatch(/^6:30\s?AM \(shortly after your day usually starts\)$/)
     expect(within(settings).getByText('Hermes only steps in for important senders')).toBeTruthy()
     // Nothing to edit, and nothing is ever written.
@@ -312,12 +339,12 @@ describe('Awareness panel', () => {
       renderWith(<AwarenessPanel cards={[MAILFEED]} profile={SCOPE} />)
 
       const today = await screen.findByRole('region', { name: 'Today' })
-      const stepped = () => within(today).getByText('Times Hermes stepped in').nextElementSibling?.textContent
-      expect(stepped()).toBe('3 of 12 today')
+      const stepped = () => within(today).getByText(/^Hermes stepped in/).textContent
+      expect(stepped()).toBe('Hermes stepped in 3 times today')
 
       wakes = 4 // the awareness tick woke Hermes in the background
       await vi.advanceTimersByTimeAsync(30_000)
-      await waitFor(() => expect(stepped()).toBe('4 of 12 today'))
+      await waitFor(() => expect(stepped()).toBe('Hermes stepped in 4 times today'))
 
       Object.defineProperty(window.document, 'hidden', { configurable: true, value: true })
       window.document.dispatchEvent(new Event('visibilitychange'))

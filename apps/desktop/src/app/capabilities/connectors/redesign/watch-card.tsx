@@ -33,8 +33,9 @@ export function useWatchingLocalServer(card: ConnectorCardModel, profile: Profil
 
 /**
  * What the app's page can offer to watch: each connected hosted account of an app Hermes has a
- * watcher for, or the profile's own MCP server (`mcp:<server>`, which the CLI watches too). A
- * plugin's server is not in `mcp_servers`, so it has no switch.
+ * watcher for, or a local MCP server (`mcp:<server>`, which the CLI watches too), the user's own
+ * or one a plugin brings: the backend's server inventory merges both, and watches, reads and
+ * trust-gates them alike.
  */
 export function watchTargets(
   card: ConnectorCardModel,
@@ -57,7 +58,7 @@ export function watchTargets(
       }))
   }
 
-  if (card.ways.local !== null && card.plugin === undefined) {
+  if (card.ways.local !== null) {
     return [{ kind: 'mcp', name: card.name, server: localServerName(card) }]
   }
 

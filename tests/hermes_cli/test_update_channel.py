@@ -516,6 +516,73 @@ class TestSetChannel:
         assert str(exc.value) == f"channels don't apply here; updates are owned by {expected_owner}"
         assert cfg.read_bytes() == before
 
+    @pytest.mark.parametrize(
+        "stamp,expected_default,expected_refusal",
+        [
+            (
+                {"schemaVersion": 2, "payload": [], "updateMechanism": "external"},
+                "main",
+                "channels don't apply here; updates are owned by an external steward",
+            ),
+            (
+                {"schemaVersion": 2, "payload": "bundled", "updateMechanism": []},
+                "stable",
+                "channels don't apply here; updates are owned by an external steward\n",
+            ),
+            (
+                {"schemaVersion": 2, "payload": {}, "updateMechanism": "external"},
+                "main",
+                "channels don't apply here; updates are owned by an external steward",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bundled",
+                    "distribution": ["apt-termux"],
+                    "updateMechanism": "external",
+                },
+                "stable",
+                "channels don't apply here; updates are owned by an external steward",
+            ),
+        ],
+        ids=[
+            "list-payload-external",
+            "list-mechanism-bundled",
+            "dict-payload-external",
+            "list-distribution-bundled",
+        ],
+    )
+    def test_malformed_unhashable_stamp_fields_never_raise_type_error(
+        self, tmp_path, monkeypatch, stamp, expected_default, expected_refusal
+    ):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "malformed-stamp"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(json.dumps(stamp), encoding="utf-8")
+
+        assert default_channel(root) == expected_default
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("canary", root)
+
+        message = str(exc.value)
+        if expected_refusal.endswith("\n"):
+            assert message.startswith(expected_refusal)
+        else:
+            assert message == expected_refusal
+        assert cfg.read_bytes() == before
+
+    def test_malformed_list_update_mechanism_does_not_break_default_channel(self, tmp_path):
+        root = tmp_path / "list-mechanism-only"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps({"schemaVersion": 2, "updateMechanism": []}),
+            encoding="utf-8",
+        )
+        assert default_channel(root) == "main"
+
     def test_bootstrap_desktop_install_keeps_source_channel_switching(self, tmp_path, monkeypatch):
         import hermes_yaml as yaml
 

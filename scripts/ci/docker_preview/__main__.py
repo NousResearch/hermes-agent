@@ -3,16 +3,54 @@
 Every subcommand reads its inputs from environment variables (and ``$GITHUB_EVENT_PATH``),
 writes ``$GITHUB_OUTPUT``/``$GITHUB_STEP_SUMMARY`` where it has outputs, and on refusal prints
 one ``::error`` line and exits 1.
+
+``admit``, ``ack``, ``notify`` and ``finish`` run the admission and PR-comment steps: each gets
+the process environment and a GitHub transport bound to ``https://api.github.com`` and
+``GH_TOKEN``, and the process exits with exactly what that step returns (``admit``'s exit code
+is the admission marker other runs read, so it is never rewritten here; an exception ends the
+process non-zero). The modules are imported when the subcommand runs.
 """
 from __future__ import annotations
 
 import os
 import sys
+import time
 from collections.abc import Callable, Mapping
 
-from scripts.ci.docker_preview import gate, membership, oci, plan, pr, publish, stamp
+from scripts.ci.docker_preview import gate, github, membership, oci, plan, pr, publish, stamp
+
+API = "https://api.github.com"
 
 Handler = Callable[[Mapping[str, str]], int]
+
+
+def _api(env: Mapping[str, str]) -> github.Fetch:
+    return github.http_fetch(API, env.get("GH_TOKEN"))
+
+
+def _admit(env: Mapping[str, str]) -> int:
+    from scripts.ci.docker_preview import admission
+
+    return admission.main(env, _api(env), time.monotonic)
+
+
+def _ack(env: Mapping[str, str]) -> int:
+    from scripts.ci.docker_preview import comments
+
+    return comments.main_ack(env, _api(env))
+
+
+def _notify(env: Mapping[str, str]) -> int:
+    from scripts.ci.docker_preview import comments
+
+    return comments.main_notify(env, _api(env))
+
+
+def _finish(env: Mapping[str, str]) -> int:
+    from scripts.ci.docker_preview import comments
+
+    return comments.main_finish(env, _api(env))
+
 
 COMMANDS: dict[str, Handler] = {
     "gate": gate.main,
@@ -22,10 +60,10 @@ COMMANDS: dict[str, Handler] = {
     "prepare-context": stamp.main,
     "validate": oci.main,
     "publish": publish.main,
-    "admit": lambda env: 0,
-    "ack": lambda env: 0,
-    "notify": lambda env: 0,
-    "finish": lambda env: 0,
+    "admit": _admit,
+    "ack": _ack,
+    "notify": _notify,
+    "finish": _finish,
 }
 
 

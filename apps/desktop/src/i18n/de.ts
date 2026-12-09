@@ -3991,7 +3991,6 @@ export const deOverrides = {
     endConversation: 'Sprachkonversation beenden',
     endShort: 'Ende',
     stopDictation: 'Diktat stoppen',
-    transcribingDictation: 'Transkribiert Diktat',
     voiceControls: 'Sprache',
     sessionControls: 'Sitzungssteuerung',
     voiceEngine: 'Sprachchat-Engine',

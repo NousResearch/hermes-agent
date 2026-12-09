@@ -42,10 +42,11 @@ export interface VoiceMenuProps {
  * one click on the rare change and gives the row back to the input.
  *
  * The trigger is not a static glyph: it REPORTS the loudest live voice state
- * (recording, transcribing, listening for the wake word, speaking replies), so
- * folding the controls away never hides the fact that something is listening.
- * A collapsed menu that looked idle while the mic was hot would be a worse
- * trade than the space it saves.
+ * (recording, listening for the wake word, speaking replies), so folding the
+ * controls away never hides the fact that something is listening. A collapsed
+ * menu that looked idle while the mic was hot would be a worse trade than the
+ * space it saves. Transcribing is NOT one of those states: the clip is out of
+ * the microphone's hands, so the next take can start while it decodes.
  */
 function WakeWordMenuItem({
   disabled,
@@ -105,18 +106,14 @@ export function VoiceMenu({
   const wake = useStore($wakeWord)
 
   const phrase = wake.phrase || 'hey hermes'
-  const dictating = state.voice.active || voiceStatus !== 'idle'
+  const recording = voiceStatus === 'recording'
+  const dictating = state.voice.active || recording
   const wakeListening = wake.listening
   // Anything live keeps the trigger lit, so a folded menu can never look idle
   // while the mic is open.
   const active = dictating || wakeListening || autoSpeak
 
-  const dictationLabel =
-    voiceStatus === 'recording'
-      ? c.stopDictation
-      : voiceStatus === 'transcribing'
-        ? c.transcribingDictation
-        : c.voiceDictation
+  const dictationLabel = recording ? c.stopDictation : c.voiceDictation
 
   const wakeLabel = wakeListening ? c.wakeWordListening(phrase) : c.wakeWordOff(phrase)
   const triggerLabel = dictating ? dictationLabel : wakeListening ? wakeLabel : c.voiceControls
@@ -133,10 +130,8 @@ export function VoiceMenu({
             type="button"
             variant="ghost"
           >
-            {voiceStatus === 'recording' ? (
+            {recording ? (
               <Square className={cn('fill-current', iconSize.xs)} />
-            ) : voiceStatus === 'transcribing' ? (
-              <Loader2 className={cn('animate-spin', iconSize.sm)} />
             ) : wakeListening ? (
               <Ear className={iconSize.sm} />
             ) : (
@@ -166,7 +161,7 @@ export function VoiceMenu({
         <DropdownMenuCheckboxItem
           checked={dictating}
           className={dropdownMenuRow}
-          disabled={disabled || !state.voice.enabled || voiceStatus === 'transcribing'}
+          disabled={disabled || !state.voice.enabled}
           onSelect={event => {
             // Keep the menu open: dictation is a mode you watch, and closing
             // on select hides the recording state the trigger just entered.

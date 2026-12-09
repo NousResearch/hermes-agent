@@ -2786,7 +2786,6 @@ export const ruOverrides = {
     endConversation: 'Завершить голосовой разговор',
     endShort: 'Завершить',
     stopDictation: 'Остановить диктовку',
-    transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
     sessionControls: 'Управление сеансом',
     voiceDictation: 'Голосовая диктовка',

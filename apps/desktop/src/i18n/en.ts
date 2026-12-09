@@ -3527,7 +3527,6 @@ export const en: Translations = {
     endConversation: 'End voice conversation',
     endShort: 'End',
     stopDictation: 'Stop dictation',
-    transcribingDictation: 'Transcribing dictation',
     voiceControls: 'Voice',
     sessionControls: 'Session controls',
     voiceEngine: 'Voice chat engine',

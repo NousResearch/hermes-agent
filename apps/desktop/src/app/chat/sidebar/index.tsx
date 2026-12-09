@@ -620,13 +620,8 @@ export function ChatSidebar({
     [pinnedSessionIds, sessionByAnyId, visibleSessions, projectTree, hideMessaging, cronSessions, visibleMessagingSessions, unconfirmedPinWrites]
   )
 
-  // Every id a pin is reachable under: the raw stored ids, plus BOTH identities
-  // of each session we resolved one to. A pin is stored on the durable lineage
-  // root, but the lists that must filter it out are fed from three independent
-  // fetches (recents, the messaging slice, the backend project tree) and each
-  // can surface the same conversation under either its live tip or its root.
-  // Comparing one identity against the other is how a pinned session ended up
-  // rendered twice — once in Pinned, once in its project group.
+  // Pins can be stored on a lineage root while the lists show its live tip.
+  // Keep both ids so Recents and Home can deduplicate against Pinned.
   const pinnedIdentitySet = useMemo(() => {
     const ids = new Set(pinnedSessionIds)
 
@@ -641,8 +636,6 @@ export function ChatSidebar({
     return ids
   }, [pinnedSessionIds, pinnedSessions])
 
-  // Match either identity when deduplicating pins against Recents and Home:
-  // snapshots can surface either side of a compression tip rotation.
   const isPinnedSession = useCallback(
     (session: SessionInfo) =>
       pinnedIdentitySet.has(session.id) ||

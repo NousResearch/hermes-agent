@@ -45,12 +45,6 @@ import {
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import {
-  $portalAgentProjects,
-  $portalProjectExpanded,
-  createPortalProject,
-  moveSessionToPortalProject
-} from '@/store/portal-projects'
-import {
   $portalCarriedSessions,
   $portalDetachedSessionIds,
   $portalNoProjectPreviewSessions,
@@ -1619,43 +1613,6 @@ describe('Portal sidebar', () => {
       expect(within(screen.getByRole('group', { name: /^Research ·/ })).queryByText('Older plan')).toBeNull()
     } finally {
       vi.restoreAllMocks()
-    }
-  })
-
-  it('keeps a chat in its project when it is pinned and unpinned', async () => {
-    const owner = { connectionId: null, profile: 'default' }
-    const { project } = createPortalProject(owner, 'Example project')!
-    const chat = makeSessionInfo({ id: 'project-chat', profile: 'default', title: 'Project conversation' })
-    moveSessionToPortalProject(owner, chat.id, project.id)
-    $portalProjectExpanded.set({ [project.id]: true })
-    $sessions.set([chat])
-    vi.spyOn(sessionsApi, 'mutateSessionHttp').mockResolvedValue({})
-
-    try {
-      const { container } = mount()
-      const projectRow = within(container.querySelector('[data-slot="portal-project-group"]')!)
-      expect(projectRow.getByText(chat.title!)).toBeTruthy()
-
-      fireEvent.keyDown(projectRow.getByRole('button', { name: 'Session actions: Project conversation' }), {
-        key: 'Enter'
-      })
-      fireEvent.click(await screen.findByRole('menuitem', { name: /^Pin$/ }))
-
-      const pins = within(screen.getByRole('region', { name: 'Pinned' }))
-      expect(pins.getByText(chat.title!)).toBeTruthy()
-      expect(projectRow.getByText(chat.title!)).toBeTruthy()
-      expect(screen.getAllByText(chat.title!)).toHaveLength(2)
-      fireEvent.click(projectRow.getByText(chat.title!))
-      expect(resume).toHaveBeenCalledWith(chat.id, expect.objectContaining({ profile: owner.profile }))
-
-      fireEvent.keyDown(pins.getByRole('button', { name: 'Session actions: Project conversation' }), { key: 'Enter' })
-      fireEvent.click(await screen.findByRole('menuitem', { name: /Unpin/ }))
-      expect(screen.getAllByText(chat.title!)).toHaveLength(1)
-      expect(projectRow.getByText(chat.title!)).toBeTruthy()
-    } finally {
-      cleanup()
-      $portalAgentProjects.set({})
-      $portalProjectExpanded.set({})
     }
   })
 

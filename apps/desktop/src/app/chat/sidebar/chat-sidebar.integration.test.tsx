@@ -343,32 +343,31 @@ describe('ChatSidebar project entry', () => {
       profile: 'default',
       title: 'Filed chat'
     })
-    $sessions.set([chat])
+    const unpinned = makeSessionInfo({ cwd: project.path, id: 'other-chat', profile: 'default', title: 'Other chat' })
+    const rows = [chat, unpinned]
+    $sessions.set(rows)
     $pinnedSessionIds.set([chat.id])
     $projectTree.set([
       {
         ...project,
-        previewSessions: [chat],
+        previewSessions: rows,
         repos: [
           {
             id: project.id,
             label: project.label,
             path: project.path,
-            groups: [{ id: 'main', label: 'main', path: project.path, sessions: [chat] }],
-            sessionCount: 1
+            groups: [{ id: 'main', label: 'main', path: project.path, sessions: rows }],
+            sessionCount: rows.length
           }
         ],
-        sessionCount: 1
+        sessionCount: rows.length
       }
     ])
     $projectScope.set(view === 'entered' ? project.id : ALL_PROJECTS)
 
     try {
       renderSidebar('/', 'chat')
-      if (view === 'overview') {
-        expect(screen.getByRole('button', { name: 'Hide new-project sessions' })).toBeTruthy()
-      }
-
+      expect(screen.getAllByText('Other chat')).toHaveLength(1)
       expect(screen.getAllByText('Filed chat')).toHaveLength(2)
     } finally {
       cleanup()

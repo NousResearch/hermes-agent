@@ -246,7 +246,12 @@ class MattermostAdapter(BasePlatformAdapter):
         if not self._base_url or not self._token:
             logger.error("Mattermost: URL or token not configured")
             return False
-        self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=30), trust_env=gateway_trust_env())
+        # Retire idle HTTP connections promptly when Mattermost sits behind a proxy.
+        self._session = aiohttp.ClientSession(
+            timeout=aiohttp.ClientTimeout(total=30),
+            trust_env=gateway_trust_env(),
+            connector=aiohttp.TCPConnector(keepalive_timeout=2.0),
+        )
         self._closing = False
         me = await self._api_get("users/me")
         if not me or "id" not in me:

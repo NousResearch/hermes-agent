@@ -64,14 +64,15 @@ def record_session_created_targets(cache_key: str, target_ids: Iterable[str], *,
                     if active.get("cdp_url") == cdp_url and active.get("launcher_key"):
                         lk = str(active["launcher_key"])
                         break
+    if not lk:
+        return  # no shared browser to clean up (cloud, Lightpanda, /browser connect): track nothing
     now = time.monotonic()
     with _tab_state_lock:
         _session_targets.setdefault(cache_key, set()).update(tids)
-        if lk:
-            _hermes_created_tabs.setdefault(lk, set()).update(tids)
-            activity = _shared_tab_activity.setdefault(lk, {})
-            for tid in tids:
-                activity[tid] = now
+        _hermes_created_tabs.setdefault(lk, set()).update(tids)
+        activity = _shared_tab_activity.setdefault(lk, {})
+        for tid in tids:
+            activity[tid] = now
 
 
 def _bs():
@@ -181,7 +182,7 @@ def _named_daemon_name(cache_key: str) -> Optional[str]:
     """``BU_NAME`` of a named ``browser_exec`` session key (``bu-named-<name>[@<home>][::local]``), else None."""
     bs = _bs()
     sidecar = bs.is_local_sidecar_key(cache_key)
-    base = cache_key[:-len(bs.LOCAL_SUFFIX)] if sidecar else cache_key
+    base = cache_key[:-len(bs.LOCAL_SUFFIX)] if sidecar else cache_key.removesuffix(bs.REAL_PROFILE_SUFFIX)
     stem = base.rsplit("@", 1)[0] if "@" in base else base
     if not stem.startswith("bu-named-"):
         return None
@@ -199,11 +200,7 @@ def _daemons_for_session(cache_key: str, session_info: dict[str, Any]) -> list[t
     name = _named_daemon_name(cache_key)
     if not name:
         return []
-    home_key = session_info.get("home_key")
-    bu_cli = _bu_cli()
-    with bu_cli._driven_daemons_lock:
-        return [d for d, home in bu_cli._driven_daemons.items()
-                if d and d[-1] == name and (not home_key or home == home_key)]
+    return _bu_cli().named_harness_daemons(name, session_info.get("home_key"))
 
 
 def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
@@ -218,13 +215,8 @@ def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
 
 
 def _stop_session_daemons(daemons: list[tuple[str, ...]]) -> None:
-    if not daemons:
-        return
-    bu_cli = _bu_cli()
-    with bu_cli._driven_daemons_lock:
-        for daemon in daemons:
-            bu_cli._driven_daemons.pop(daemon, None)
-    _best_effort("Harness daemon stop", lambda: bu_cli._reload_daemons(daemons))
+    if daemons:
+        _best_effort("Harness daemon stop", lambda: _bu_cli().stop_driven_daemons(daemons))
 
 
 def _supervisor_driven_target(cache_key: str, session_info: dict[str, Any], *,
@@ -251,8 +243,9 @@ def _remember_supervisor_target(cache_key: str, session_info: dict[str, Any]) ->
         )
     tid = _supervisor_driven_target(cache_key, session_info, allow_owner_lookup=not owner_shared)
     if tid:
-        with _tab_state_lock:
-            _session_targets.setdefault(cache_key, set()).add(tid)
+        with _tab_state_lock:  # a driven pre-existing (human) page is never ours to close
+            if tid in _hermes_created_tabs.get(session_info["launcher_key"], ()):
+                _session_targets.setdefault(cache_key, set()).add(tid)
 
 
 def _live_session_targets(cache_key: str, session_info: dict[str, Any]) -> set[str]:
@@ -277,11 +270,29 @@ def _cdp_rpc(ws, msg_id: int, method: str, params: Optional[dict[str, Any]] = No
     raise TimeoutError(f"{method} timed out")
 
 
-def _sync_shared_tab_activity(launcher_key: str, pages: list[str],
-                              protected: set[str], now: float) -> tuple[dict[str, float], set[str]]:
-    """Prune vanished tabs and track idle timestamps ONLY for positively identified Hermes-created tabs."""
+def _active_launcher_sessions(launcher_key: str) -> tuple[list[str], set[str]]:
+    """Live session keys on ``launcher_key`` and their explicit ``target_ids``, read now (not at teardown start)."""
+    if not launcher_key:
+        return [], set()
+    bs = _bs()
+    with bs._cleanup_lock:
+        active = [(k, info) for k, info in bs._active_sessions.items() if info.get("launcher_key") == launcher_key]
+    explicit: set[str] = set()
+    for _, info in active:
+        explicit.update(_session_explicit_targets(info))
+    return [k for k, _ in active], explicit
+
+
+def _sync_shared_tab_activity(launcher_key: str, pages: list[str], protected: set[str], now: float, *,
+                              active_keys: Iterable[str] = ()) -> tuple[dict[str, float], set[str], set[str]]:
+    """Prune vanished tabs and track idle timestamps ONLY for positively identified Hermes-created tabs;
+    live sessions' ``_session_targets`` merge into the protected set under the same lock, so a tab a sibling
+    created after the caller's snapshot is never evicted."""
     page_set = set(pages)
     with _tab_state_lock:
+        live_protected = set(protected)
+        for key in active_keys:
+            live_protected.update(_session_targets.get(key, ()))
         created = _hermes_created_tabs.get(launcher_key)
         if created is not None:
             created.intersection_update(page_set)
@@ -296,13 +307,13 @@ def _sync_shared_tab_activity(launcher_key: str, pages: list[str],
         for tid in pages:
             if tid not in hermes_pages:
                 continue
-            if tid in protected:
+            if tid in live_protected:
                 activity[tid] = now
             else:
                 activity.setdefault(tid, now)
         if not activity:
             _shared_tab_activity.pop(launcher_key, None)
-        return dict(activity), hermes_pages
+        return dict(activity), hermes_pages, live_protected
 
 
 def _select_tabs_to_close(pages: list[str], ages: dict[str, float], now: float, *,
@@ -389,9 +400,11 @@ def _prune_shared_browser_tabs(launcher_key: str, cdp_url: str, *,
                 infos = _cdp_rpc(ws, 1, "Target.getTargets", deadline=deadline).get("targetInfos") or []
                 pages = [t["targetId"] for t in infos if t.get("type") == "page" and t.get("targetId")]
                 now = time.monotonic()
-                ages, evictable_ids = _sync_shared_tab_activity(launcher_key, pages, protected, now)
+                active_keys, explicit_protected = _active_launcher_sessions(launcher_key)
+                ages, evictable_ids, live_protected = _sync_shared_tab_activity(
+                    launcher_key, pages, protected | explicit_protected, now, active_keys=active_keys)
                 to_close = _select_tabs_to_close(
-                    pages, ages, now, close_ids=close_set, protected_ids=protected,
+                    pages, ages, now, close_ids=close_set, protected_ids=live_protected,
                     evictable_ids=evictable_ids,
                     max_tabs=MAX_SHARED_BROWSER_TABS, idle_timeout_s=SHARED_TAB_IDLE_TIMEOUT_S,
                 )
@@ -426,15 +439,18 @@ def _release_shared_session_tabs(cache_key: str, session_info: dict[str, Any]) -
         close_ids = set(_session_targets.pop(cache_key, set()))
         other_owned = {tid for k, _ in siblings for tid in _session_targets.get(k, ())}
     close_ids.update(_session_explicit_targets(session_info))
+    driven = set()
     if sup_tid := _supervisor_driven_target(cache_key, session_info, allow_owner_lookup=not siblings):
-        close_ids.add(sup_tid)
+        driven.add(sup_tid)
     for _, info in siblings:
         other_owned.update(_session_explicit_targets(info))
     if bs.human_holds_shared_browser(session_info):
         return
     daemons = _daemons_for_session(cache_key, session_info)
-    close_ids.update(_daemon_current_targets(daemons))
+    driven.update(_daemon_current_targets(daemons))
     _stop_session_daemons(daemons)
+    with _tab_state_lock:  # a driven tab closes only if Hermes created it, never a pre-existing (human) page
+        close_ids.update(driven & _hermes_created_tabs.get(launcher_key, set()))
     other_owned.update(tid for k, info in siblings for tid in _live_session_targets(k, info))
     to_close = close_ids - other_owned
     if to_close and launcher_key:

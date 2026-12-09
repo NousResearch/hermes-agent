@@ -261,6 +261,51 @@ async function downloadFullSequential(url, temporary, signal, fetchImpl) {
   return streamToTemporary(response, temporary, signal)
 }
 
+async function downloadRangedAttempt(url, temporary, { chunkBytes, concurrency, signal, fetchImpl }) {
+  const response = await fetchValidated(url, {
+    headers: { Range: `bytes=0-${chunkBytes - 1}` },
+    signal: combinedSignal(signal, FULL_TIMEOUT_MS),
+    fetchImpl,
+  })
+  if (response.status === 416 || response.status >= 500 || response.status === 429) {
+    await response.body?.cancel?.().catch(() => {})
+    throw rangeRecoverableError(`range probe returned HTTP ${response.status}`)
+  }
+  if (!response.ok || !response.body) {
+    await response.body?.cancel?.().catch(() => {})
+    throw new Error(`Package download returned HTTP ${response.status}`)
+  }
+  if (response.status === 200) {
+    return streamToTemporary(response, temporary, signal)
+  }
+  if (response.status !== 206) {
+    await response.body?.cancel?.().catch(() => {})
+    throw rangeRecoverableError(`range probe returned unexpected HTTP ${response.status}`)
+  }
+  const rangeMatch = CONTENT_RANGE_RE.exec(response.headers.get('content-range') || '')
+  const start = rangeMatch ? Number(rangeMatch[1]) : -1
+  const end = rangeMatch ? Number(rangeMatch[2]) : -1
+  const total = rangeMatch ? Number(rangeMatch[3]) : -1
+  if (!rangeMatch || start !== 0 || total <= 0 || end < 0 || end >= total) {
+    await response.body?.cancel?.().catch(() => {})
+    throw rangeRecoverableError(`range probe returned unusable Content-Range (${response.headers.get('content-range')})`)
+  }
+  if (end === total - 1) {
+    return streamToTemporary(response, temporary, signal)
+  }
+  // Cloudflare edge populates MISS/REVALIDATED/Age:0 objects sequentially from byte 0,
+  // stalling high-offset Range bodies until the fill catches up.
+  const cacheFill = cdnCacheFillStatus(response.headers)
+  if (cacheFill) {
+    await response.body?.cancel?.().catch(() => {})
+    throw rangeRecoverableError(`cold CDN cache fill (${cacheFill})`)
+  }
+  const firstChunk = await readResponseBuffer(response, end - start + 1, signal)
+  const etag = response.headers.get('etag') || undefined
+  await downloadRangedRemaining(url, temporary, firstChunk, total, chunkBytes, concurrency, etag, signal, fetchImpl)
+  return hashFile(temporary)
+}
+
 export async function downloadArtifact(artifact, destination, options = {}) {
   const url = artifactUrl(artifact.url)
   const chunkBytes = options.chunkBytes ?? DEFAULT_CHUNK_BYTES
@@ -270,90 +315,20 @@ export async function downloadArtifact(artifact, destination, options = {}) {
   const temporary = `${destination}.partial`
   let preferRanges = true
 
-  async function fallbackSequential(reason) {
-    preferRanges = false
-    await rm(temporary, { force: true })
-    console.error(`${reason}; falling back to sequential GET`)
-    return downloadFullSequential(url, temporary, signal, fetchImpl)
-  }
-
   await withRetries(async () => {
     try {
-      let actualSha256
-      await transient(async () => {
+      const actualSha256 = await transient(async () => {
         if (!preferRanges) {
-          actualSha256 = await downloadFullSequential(url, temporary, signal, fetchImpl)
-          return
-        }
-        let response
-        try {
-          response = await fetchValidated(url, {
-            headers: { Range: `bytes=0-${chunkBytes - 1}` },
-            signal: combinedSignal(signal, FULL_TIMEOUT_MS),
-            fetchImpl,
-          })
-        } catch (error) {
-          if (signal?.aborted || !isRecoverableRangeError(error)) throw error
-          actualSha256 = await fallbackSequential(`range probe failed (${error.message})`)
-          return
-        }
-        if (response.status === 416 || response.status >= 500 || response.status === 429) {
-          await response.body?.cancel?.().catch(() => {})
-          actualSha256 = await fallbackSequential(`range probe returned HTTP ${response.status}`)
-          return
-        }
-        if (!response.ok || !response.body) {
-          await response.body?.cancel?.().catch(() => {})
-          throw new Error(`Package download returned HTTP ${response.status}`)
-        }
-        if (response.status === 200) {
-          try {
-            actualSha256 = await streamToTemporary(response, temporary, signal)
-          } catch (error) {
-            if (signal?.aborted || !isRecoverableRangeError(error)) throw error
-            actualSha256 = await fallbackSequential(`range probe 200 body failed (${error.message})`)
-          }
-          return
-        }
-        if (response.status !== 206) {
-          await response.body?.cancel?.().catch(() => {})
-          actualSha256 = await fallbackSequential(`range probe returned unexpected HTTP ${response.status}`)
-          return
-        }
-        const rangeMatch = CONTENT_RANGE_RE.exec(response.headers.get('content-range') || '')
-        const start = rangeMatch ? Number(rangeMatch[1]) : -1
-        const end = rangeMatch ? Number(rangeMatch[2]) : -1
-        const total = rangeMatch ? Number(rangeMatch[3]) : -1
-        if (!rangeMatch || start !== 0 || total <= 0 || end < 0 || end >= total) {
-          await response.body?.cancel?.().catch(() => {})
-          actualSha256 = await fallbackSequential(`range probe returned unusable Content-Range (${response.headers.get('content-range')})`)
-          return
-        }
-        if (end === total - 1) {
-          try {
-            actualSha256 = await streamToTemporary(response, temporary, signal)
-          } catch (error) {
-            if (signal?.aborted || !isRecoverableRangeError(error)) throw error
-            actualSha256 = await fallbackSequential(`whole-object 206 body failed (${error.message})`)
-          }
-          return
-        }
-        // Cloudflare edge populates MISS/REVALIDATED/Age:0 objects sequentially from byte 0,
-        // stalling high-offset Range bodies until the fill catches up.
-        const cacheFill = cdnCacheFillStatus(response.headers)
-        if (cacheFill) {
-          await response.body?.cancel?.().catch(() => {})
-          actualSha256 = await fallbackSequential(`cold CDN cache fill (${cacheFill})`)
-          return
+          return downloadFullSequential(url, temporary, signal, fetchImpl)
         }
         try {
-          const firstChunk = await readResponseBuffer(response, end - start + 1, signal)
-          const etag = response.headers.get('etag') || undefined
-          await downloadRangedRemaining(url, temporary, firstChunk, total, chunkBytes, concurrency, etag, signal, fetchImpl)
-          actualSha256 = await hashFile(temporary)
+          return await downloadRangedAttempt(url, temporary, { chunkBytes, concurrency, signal, fetchImpl })
         } catch (error) {
           if (signal?.aborted || !isRecoverableRangeError(error)) throw error
-          actualSha256 = await fallbackSequential(`ranged download failed (${error.message})`)
+          preferRanges = false
+          await rm(temporary, { force: true })
+          console.error(`${error.message}; falling back to sequential GET`)
+          return downloadFullSequential(url, temporary, signal, fetchImpl)
         }
       }, signal)
       if (signal?.aborted) throw signal.reason ?? new Error('Download aborted')

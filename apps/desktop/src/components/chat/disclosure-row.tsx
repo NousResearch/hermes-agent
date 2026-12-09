@@ -24,6 +24,7 @@ export function DisclosureRow({
   caretEase,
   children,
   instantMotion,
+  onActivate,
   onToggle,
   open,
   toggleRef,
@@ -36,12 +37,16 @@ export function DisclosureRow({
   children: ReactNode
   /** Reduced motion / animations paused: no caret transition. */
   instantMotion?: boolean
+  /** Direct click handler for non-collapsible rows (e.g. jumping to a file diff). */
+  onActivate?: () => void
   onToggle?: () => void
   open: boolean
   /** Header toggle target for focus when a retracting drawer releases focus. */
   toggleRef?: Ref<HTMLButtonElement>
   trailing?: ReactNode
 }) {
+  const isInteractive = Boolean(onToggle || onActivate)
+
   return (
     <div
       className="group/disclosure-row relative flex w-full max-w-full min-w-0 text-(--ui-text-tertiary)"
@@ -53,11 +58,11 @@ export function DisclosureRow({
           // max-w-fit so the click target hugs the title text width — no
           // background fill, just the cursor + the affordance caret.
           'flex min-w-0 max-w-fit items-start gap-1.5 text-left transition-colors',
-          onToggle ? 'hover:text-foreground focus-visible:text-foreground' : 'cursor-default'
+          isInteractive ? 'cursor-pointer hover:text-foreground focus-visible:text-foreground' : 'cursor-default'
         )}
         data-slot="disclosure-row-toggle"
-        disabled={!onToggle}
-        onClick={onToggle}
+        disabled={!isInteractive}
+        onClick={onToggle ?? onActivate}
         ref={toggleRef}
         type="button"
       >

@@ -1,0 +1,777 @@
+/* ============================================================================
+ * Inline Agent Activity Log — collapsible turn summary, semantic stage
+ * sub-groups, MCP/connector badges, memory provider pills, and clean icon-led
+ * hierarchy. Zero literal colors: every surface, hairline, and ink rides theme
+ * tokens.
+ * ============================================================================ */
+
+/* Keep the Activity Log header crisp instead of dimming it to 0.67.
+   The thread-content chain (0,3,0) outranks the scaffold fade (0,2,0)
+   regardless of import order. */
+[data-slot='aui_thread-content'] [data-slot='aui_turn-work-summary'][data-conversation-scaffold] {
+  opacity: 1;
+}
+
+[data-slot='aui_turn-work-summary'][data-activity-open][data-conversation-scaffold] {
+  opacity: 1;
+  margin-bottom: 0.25rem;
+}
+
+.activity-log-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  min-height: 2rem;
+  padding: 0.25rem 0.625rem 0.25rem 0.4375rem;
+  border: 1px solid var(--portal-stroke-edge, var(--ui-stroke-secondary, var(--ui-stroke-tertiary)));
+  border-radius: 0.5625rem;
+  background: var(--portal-surface-card, var(--ui-bg-secondary));
+  color: var(--ui-text-primary);
+  font-size: var(--conversation-tool-font-size, 0.8125rem);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease;
+}
+
+.activity-log-header:hover,
+.activity-log-header:focus-visible {
+  background: var(--portal-surface-elevated, var(--ui-bg-secondary));
+  border-color: var(--portal-stroke-edge, var(--ui-stroke-secondary, var(--ui-stroke-tertiary)));
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  outline: none;
+}
+
+.activity-log-status {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.125rem;
+  height: 1.125rem;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ui-text-tertiary) 14%, transparent);
+  color: var(--portal-text-primary, var(--ui-text-primary));
+}
+
+.activity-log-status-error {
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 16%, transparent);
+  color: var(--portal-text-danger, var(--destructive));
+}
+
+.activity-log-title {
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.activity-log-pills {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.3125rem;
+  min-width: 0;
+  margin-left: 0.125rem;
+}
+
+.activity-log-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 0.375rem;
+  border: 0;
+  background: color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 6%, transparent);
+  color: var(--portal-text-secondary, var(--ui-text-secondary));
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.activity-log-pill-icon {
+  flex-shrink: 0;
+  opacity: 0.78;
+}
+
+.activity-log-pill[data-stage='memory'] {
+  background: color-mix(in srgb, var(--ui-purple) 14%, transparent);
+  color: color-mix(in srgb, var(--ui-purple) 78%, var(--ui-text-secondary));
+}
+
+.activity-log-pill[data-stage='mcp'] {
+  background: color-mix(in srgb, var(--ui-cyan) 14%, transparent);
+  color: color-mix(in srgb, var(--ui-cyan) 78%, var(--ui-text-secondary));
+}
+
+.activity-log-error-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.4375rem;
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 12%, transparent);
+  color: var(--portal-text-danger, var(--destructive));
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.activity-log-chevron {
+  margin-left: 0.125rem;
+  flex-shrink: 0;
+  color: var(--ui-text-tertiary);
+  transition: transform 180ms ease;
+}
+
+/* ============================================================================
+ * Expanded Activity Log Timeline
+ * When the user expands a turn's Activity Log, work items (thoughts and tool
+ * steps) sit flush at the text column: tool actions at primary ink, thoughts
+ * receded, rails only inside stage sub-groups (preview structure), with clean
+ * separation before the final answer prose.
+ * ============================================================================ */
+
+/* Lift the default 0.67 scaffold fade once the user opens the Activity Log */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_assistant-message-content']
+  [data-conversation-scaffold] {
+  opacity: 1;
+}
+
+/* Work items sit flush on a single 16px icon grid (X=0 icon, X=24px label). */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_assistant-message-content']
+  > :is([data-slot='aui_thinking-disclosure'], [data-slot='tool-block']) {
+  position: relative;
+  margin-top: 0;
+  margin-bottom: 0;
+  padding: 0.125rem 0;
+  border-radius: 0.4375rem;
+  overflow: visible;
+  transition: background-color 120ms ease;
+}
+
+/* Uniform rhythm between consecutive stage groups inside one tool block */
+[data-slot='aui_response-group'][data-activity-expanded] [data-tool-steps] {
+  gap: 0.375rem;
+}
+
+/* Match Thought row icon-to-label gap (8px) to stage headers */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_thinking-disclosure']
+  [data-slot='disclosure-row-toggle']
+  > span
+  > span {
+  gap: 0.5rem;
+}
+
+/* Gentle breathing room before prose without expensive :has() selectors */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_assistant-message-content']
+  > :is([data-slot='aui_thinking-disclosure'], [data-slot='tool-block'])
+  + :not([data-slot='tool-block']):not([data-slot='aui_thinking-disclosure']) {
+  margin-top: 0.5rem;
+}
+
+/* No per-item rail nodes (preview): hierarchy comes from ink contrast and
+   the sub-group rail, not a dot column. Error steps keep their tint below. */
+
+/* Visual hierarchy: tool actions read crisp and primary; thoughts recede cleanly */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_assistant-message-content']
+  > [data-slot='tool-block'] {
+  --conversation-scaffold-text: var(--portal-text-primary, var(--ui-text-primary));
+  --conversation-scaffold-meta: var(--portal-text-secondary, var(--ui-text-secondary));
+  color: var(--portal-text-primary, var(--ui-text-primary));
+}
+
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-tool-row]:not([data-tool-status='error'])
+  [data-slot='tool-title'] {
+  color: var(--portal-text-primary, var(--ui-text-primary));
+}
+
+/* Trailing meta (durations, byte counts) clears the title instead of
+   jamming against the summary text. */
+[data-slot='aui_response-group'][data-activity-expanded] [data-slot='tool-meta'] {
+  margin-left: 0.5rem;
+}
+
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_assistant-message-content']
+  [data-tool-row][data-tool-status='error'] {
+  padding: 0.125rem 0.4375rem 0.125rem 0.375rem;
+  margin-left: -0.375rem;
+  border-radius: 0.375rem;
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 4%, transparent);
+}
+
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_assistant-message-content']
+  [data-tool-row][data-tool-status='error']:hover {
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 8%, transparent);
+}
+
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_thinking-disclosure'] {
+  color: var(--ui-text-tertiary);
+}
+
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_thinking-snippet'] {
+  color: color-mix(in srgb, var(--ui-text-tertiary) 86%, transparent);
+  font-style: italic;
+}
+
+/* Thought label reads primary/medium (preview "Thought for 4s"); the
+   one-line snippet beside it stays muted italic and truncates. */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-slot='aui_thinking-disclosure']
+  [data-slot='aui_thinking-label'] {
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  font-weight: 550;
+}
+
+/* Stage sub-group child rows at primary ink (upstream scaffold vars wash
+   them to 64% ink; the (0,5,0) portal chain outranks those rules). */
+:root[data-shell='portal'] [data-slot='aui_thread-content'] [data-activity-stage-rows] [data-tool-row] {
+  --conversation-scaffold-text: var(--portal-text-primary, var(--ui-text-primary));
+}
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-activity-stage-rows]
+  [data-tool-row]
+  [data-slot='tool-title'] {
+  color: var(--portal-text-primary, var(--ui-text-primary));
+}
+
+/* Collapsible stage sub-groups inside a ToolRun */
+.activity-stage-group {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+
+.activity-stage-header {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+  min-height: 1.5rem;
+  margin-left: -0.375rem;
+  padding: 0.125rem 0.5rem 0.125rem 0.375rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  font-size: var(--conversation-tool-font-size, 0.8125rem);
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  justify-self: start;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.activity-stage-header:hover,
+.activity-stage-header:focus-visible {
+  background: color-mix(in srgb, var(--ui-bg-tertiary) 55%, transparent);
+  color: var(--ui-text-primary);
+  outline: none;
+}
+
+.activity-stage-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--ui-text-tertiary);
+}
+
+.activity-stage-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+
+.activity-stage-error-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 0.375rem;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 14%, transparent);
+  color: var(--portal-text-danger, var(--destructive));
+  font-size: calc(0.65rem * var(--conversation-meta-scale, 1));
+  font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.activity-stage-chevron {
+  flex-shrink: 0;
+  color: var(--ui-text-tertiary);
+  opacity: 0.7;
+  transition: transform 180ms ease, opacity 120ms ease;
+}
+
+.activity-stage-header:hover .activity-stage-chevron {
+  opacity: 1;
+}
+
+/* Vertical rail dead-center under the 16px stage icon (center = 8px);
+   child row icons sit at 24px, flush with the stage title text above. */
+.activity-stage-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.3125rem;
+  margin-left: 0.453125rem;
+  margin-top: 0.25rem;
+  margin-bottom: 0.125rem;
+  padding-left: 1rem;
+  border-left: 1.5px solid color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 14%, transparent);
+  transition: border-color 140ms ease;
+}
+
+/* Inline MCP / Connector server badge (clickable to customize icon) */
+.activity-mcp-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  padding: 0.03125rem 0.375rem;
+  border: 1px solid color-mix(in srgb, var(--ui-stroke-tertiary) 80%, transparent);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ui-bg-secondary) 80%, transparent);
+  color: var(--ui-text-secondary);
+  font-size: calc(0.65rem * var(--conversation-meta-scale, 1));
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.activity-mcp-badge:hover,
+.activity-mcp-badge:focus-visible {
+  background: var(--ui-bg-tertiary);
+  border-color: var(--ui-stroke-secondary, var(--ui-stroke-tertiary));
+  color: var(--ui-text-primary);
+  outline: none;
+}
+
+/* Built-in & external memory provider badge */
+.activity-memory-badge {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0.03125rem 0.4375rem;
+  border: 1px solid color-mix(in srgb, var(--ui-purple) 26%, transparent);
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--ui-purple) 11%, transparent);
+  color: color-mix(in srgb, var(--ui-purple) 78%, var(--ui-text-secondary));
+  font-size: calc(0.65rem * var(--conversation-meta-scale, 1));
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.activity-memory-badge[data-memory-provider='external'] {
+  border-color: color-mix(in srgb, var(--ui-cyan) 30%, transparent);
+  background: color-mix(in srgb, var(--ui-cyan) 12%, transparent);
+  color: color-mix(in srgb, var(--ui-cyan) 80%, var(--ui-text-secondary));
+}
+
+/* Clean subtle vertical rule on expanded reasoning bodies — matching stage rails */
+[data-slot='aui_thinking-body'] {
+  margin-top: 0.25rem;
+  margin-left: 0.453125rem;
+  margin-bottom: 0.25rem;
+  padding-left: 1rem;
+  border-left: 1.5px solid color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 14%, transparent);
+  color: var(--portal-text-secondary, var(--ui-text-secondary));
+  max-width: 68ch;
+  line-height: 1.55;
+}
+
+/* Native borderless expanded tool detail: strip any outer bordered card
+   so expanded tool rows stay inline on the same vertical rail with zero header jump. */
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-slot='tool-block'][data-tool-row][data-tool-open] {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+:root[data-shell='portal']
+  [data-slot='aui_thread-content']
+  [data-slot='tool-block'][data-tool-row][data-tool-open][data-tool-status='error'] {
+  border: 0;
+  border-radius: var(--portal-radius-chip);
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 4%, transparent);
+}
+
+[data-tool-row][data-tool-open] [data-slot='tool-entry-body'] {
+  margin-top: 0.25rem;
+  margin-left: 0.453125rem;
+  margin-bottom: 0.375rem;
+  padding: 0.25rem 0 0.25rem 1rem;
+  border-left: 1.5px solid color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 14%, transparent);
+  max-width: 44rem;
+}
+
+/* Keep child tool glyphs on the exact same 16px icon column */
+[data-tool-row] [data-slot='tool-glyph'] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+}
+
+/* Keep memory writes readable and cohesive inside expanded Activity Log */
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-tool-row]
+  .tool-memory-legendary-title {
+  background-image: none;
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  color: var(--portal-text-primary, var(--ui-text-primary)) !important;
+  font-weight: 500;
+}
+
+[data-slot='aui_response-group'][data-activity-expanded]
+  [data-tool-row]
+  .tool-memory-legendary-glyph {
+  filter: none;
+  color: var(--ui-purple);
+}
+
+/* Preview parity in expanded turns: reading-size rows (14px titles) and
+   stage-tinted sub-group icons. */
+
+[data-slot='aui_response-group'][data-activity-expanded] [data-tool-row] [data-slot='tool-title'],
+[data-slot='aui_response-group'][data-activity-expanded] [data-slot='aui_thinking-disclosure'] [data-slot='aui_thinking-label'] {
+  font-size: 0.875rem;
+}
+
+[data-slot='aui_response-group'][data-activity-expanded] [data-tool-row] [data-slot='tool-title'] {
+  font-weight: 500;
+}
+
+[data-activity-stage='edit'] .activity-stage-icon {
+  color: var(--ui-orange);
+}
+[data-activity-stage='run'] .activity-stage-icon {
+  color: var(--ui-green);
+}
+[data-activity-stage='memory'] .activity-stage-icon {
+  color: var(--ui-purple);
+}
+[data-activity-stage='mcp'] .activity-stage-icon {
+  color: var(--ui-cyan);
+}
+[data-activity-stage='explore'] .activity-stage-icon,
+[data-activity-stage='research'] .activity-stage-icon,
+[data-activity-stage='delegate'] .activity-stage-icon,
+[data-activity-stage='skill'] .activity-stage-icon {
+  color: var(--portal-text-secondary, var(--ui-text-secondary));
+}
+
+/* ============================================================================
+ * Interactive Open Activity Bar & Live Stage/Error Filters
+ * ============================================================================ */
+.activity-log-bar {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  max-width: 100%;
+}
+
+.activity-log-bar-open {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.3125rem 0.1875rem 0.25rem;
+  border: 1px solid var(--portal-stroke-edge, var(--ui-stroke-secondary, var(--ui-stroke-tertiary)));
+  border-radius: 0.5625rem;
+  background: var(--portal-surface-card, var(--ui-bg-secondary));
+}
+
+.activity-log-bar-open .activity-log-header {
+  min-height: 1.625rem;
+  padding: 0.125rem 0.4375rem 0.125rem 0.25rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+}
+
+.activity-log-bar-open .activity-log-header:hover,
+.activity-log-bar-open .activity-log-header:focus-visible {
+  background: color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 7%, transparent);
+}
+
+/* Trailing utility controls: inline search, collapse/expand all, copy trace */
+.activity-log-utilities {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  margin-left: 0.125rem;
+  padding-left: 0.375rem;
+  border-left: 1px solid color-mix(in srgb, var(--portal-stroke-edge, var(--ui-stroke-tertiary)) 70%, transparent);
+}
+
+.activity-log-util-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  padding: 0;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--ui-text-tertiary);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.activity-log-util-btn:hover,
+.activity-log-util-btn:focus-visible {
+  background: color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 10%, transparent);
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  outline: none;
+}
+
+.activity-log-util-btn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--portal-text-brand, var(--ui-accent, var(--ui-text-primary))) 15%, transparent);
+  color: var(--portal-text-primary, var(--ui-text-primary));
+}
+
+.activity-log-util-btn-copied {
+  color: var(--ui-green);
+}
+
+.activity-log-util-btn-error {
+  color: var(--portal-text-danger, var(--destructive));
+}
+
+.activity-log-search-box {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  height: 1.375rem;
+  padding: 0 0.125rem 0 0.375rem;
+  border: 1px solid var(--portal-stroke-edge, var(--ui-stroke-secondary, var(--ui-stroke-tertiary)));
+  border-radius: 0.375rem;
+  background: var(--portal-surface-field, var(--ui-bg-primary));
+}
+
+.activity-log-search-box:focus-within {
+  border-color: var(--portal-text-brand, var(--ui-accent, var(--ui-text-primary)));
+}
+
+.activity-log-search-icon {
+  color: var(--ui-text-tertiary);
+  flex-shrink: 0;
+}
+
+.activity-log-search-input {
+  width: 8.5rem;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  font-size: calc(0.75rem * var(--conversation-meta-scale, 1));
+  line-height: 1.2;
+  outline: none;
+}
+
+.activity-log-search-input::placeholder {
+  color: var(--ui-text-tertiary);
+}
+
+.activity-log-search-count {
+  padding: 0 0.25rem;
+  color: var(--ui-text-tertiary);
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.activity-log-empty-search {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.25rem;
+  color: var(--ui-text-tertiary);
+  font-size: var(--conversation-tool-font-size, 0.8125rem);
+}
+
+.activity-stage-mcp-stack {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin-left: 0.125rem;
+}
+
+.activity-stage-mcp-stack-item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 0.9375rem;
+  height: 0.9375rem;
+}
+
+.activity-stage-group[data-stage-has-error] .activity-stage-icon {
+  color: var(--portal-text-danger, var(--destructive));
+}
+
+.activity-log-filter-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.125rem;
+  padding-left: 0.375rem;
+  border-left: 1px solid color-mix(in srgb, var(--portal-stroke-edge, var(--ui-stroke-tertiary)) 70%, transparent);
+}
+
+.activity-log-filter-pill {
+  padding: 0.125rem 0.4375rem;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--portal-text-secondary, var(--ui-text-secondary));
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+}
+
+.activity-log-filter-pill[data-stage='mcp'],
+.activity-log-filter-pill[data-stage='memory'] {
+  background: transparent;
+}
+
+.activity-log-error-pill.activity-log-filter-pill {
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 10%, transparent);
+  color: var(--portal-text-danger, var(--destructive));
+}
+
+.activity-log-filter-pill:hover,
+.activity-log-filter-pill:focus-visible {
+  background: color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 8%, transparent);
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  outline: none;
+}
+
+.activity-log-filter-pill[aria-pressed='true'] {
+  border-color: var(--portal-stroke-edge, var(--ui-stroke-secondary, var(--ui-stroke-tertiary)));
+  background: var(--portal-surface-field, var(--ui-bg-primary));
+  color: var(--portal-text-primary, var(--ui-text-primary));
+}
+
+.activity-log-error-pill.activity-log-filter-pill[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 45%, transparent);
+  background: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 18%, transparent);
+  color: var(--portal-text-danger, var(--destructive));
+}
+
+.activity-log-filter-clear {
+  border: 0;
+  padding: 0.0625rem 0.375rem;
+  border-radius: 9999px;
+  background: transparent;
+  color: var(--ui-text-tertiary);
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  font-weight: 500;
+  cursor: pointer;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.activity-log-filter-clear:hover,
+.activity-log-filter-clear:focus-visible {
+  color: var(--portal-text-primary, var(--ui-text-primary));
+  background: color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 8%, transparent);
+  outline: none;
+}
+
+/* ============================================================================
+ * Inline Row Context Chips, Error Reason Previews, & Stage Duration / Hover Rails
+ * ============================================================================ */
+.activity-row-context {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+  padding: 0.03125rem 0.375rem;
+  border-radius: 0.25rem;
+  background: color-mix(in srgb, var(--portal-text-primary, var(--ui-text-primary)) 6%, transparent);
+  color: var(--portal-text-secondary, var(--ui-text-secondary));
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  line-height: 1.4;
+}
+
+.activity-row-error-reason {
+  display: inline-block;
+  vertical-align: middle;
+  max-width: 38ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 1;
+  padding: 0;
+  color: color-mix(in srgb, var(--portal-text-danger, var(--destructive)) 78%, var(--ui-text-secondary));
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  line-height: 1.4;
+}
+
+.activity-stage-duration {
+  color: var(--ui-text-tertiary);
+  font-size: calc(0.6875rem * var(--conversation-meta-scale, 1));
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Subtle stage-colored hover tint on nested vertical rails */
+.activity-stage-group[data-activity-stage='edit']:hover .activity-stage-rows {
+  border-left-color: color-mix(in srgb, var(--ui-orange) 55%, transparent);
+}
+
+.activity-stage-group[data-activity-stage='run']:hover .activity-stage-rows {
+  border-left-color: color-mix(in srgb, var(--ui-green) 55%, transparent);
+}
+
+.activity-stage-group[data-activity-stage='memory']:hover .activity-stage-rows {
+  border-left-color: color-mix(in srgb, var(--ui-purple) 55%, transparent);
+}
+
+.activity-stage-group[data-activity-stage='mcp']:hover .activity-stage-rows {
+  border-left-color: color-mix(in srgb, var(--ui-cyan) 55%, transparent);
+}

@@ -70,6 +70,16 @@ export function resolveShowEarlierAction(hiddenCount: number, olderAvailable: bo
  */
 export const TOP_EDGE_PX = 48
 
+/**
+ * Prefetch margin (px): upward/downward reading pages the next chunk in
+ * BEFORE the edge, so scrolling never hits the wall and waits on a prepend.
+ * A prepend restores the anchor by the prepended height, which carries
+ * scrollTop back out of this margin — paging stays one page ahead of intent
+ * instead of cascading. Touch swipes keep the true-edge constants above for
+ * intent detection.
+ */
+export const PREFETCH_EDGE_PX = 1400
+
 export interface ShouldAutoShowEarlierInput {
   action: 'dom' | 'window' | null
   isAtBottom: boolean
@@ -95,7 +105,7 @@ export function shouldAutoShowEarlier({
   scrollTop,
   wheelDeltaY
 }: ShouldAutoShowEarlierInput): boolean {
-  if (action == null || !loadSettled || restorePending || isAtBottom || scrollTop > TOP_EDGE_PX) {
+  if (action == null || !loadSettled || restorePending || isAtBottom || scrollTop > PREFETCH_EDGE_PX) {
     return false
   }
 
@@ -126,7 +136,7 @@ export function shouldAutoShowNewer({
   remaining,
   wheelDeltaY
 }: ShouldAutoShowNewerInput): boolean {
-  if (!newerAvailable || !loadSettled || restorePending || remaining > BOTTOM_EDGE_PX) {
+  if (!newerAvailable || !loadSettled || restorePending || remaining > PREFETCH_EDGE_PX) {
     return false
   }
 

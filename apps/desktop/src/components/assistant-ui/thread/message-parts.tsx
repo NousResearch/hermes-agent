@@ -22,7 +22,12 @@ import { AgentDeliveryNotice, deliveryTargetFromCommand } from '@/components/ass
 import { rememberDisclosure, rememberedDisclosure } from '@/components/assistant-ui/thread/reasoning-disclosure-memory'
 import { TranscriptRowKeysContext } from '@/components/assistant-ui/thread/row-keys'
 import { TimelineTimestamp } from '@/components/assistant-ui/thread/timeline-timestamp'
-import { useTextPartFolded, useWorkFolded } from '@/components/assistant-ui/thread/turn-work-fold'
+import {
+  ActivityControlContext,
+  useTextPartFolded,
+  useWorkFolded
+} from '@/components/assistant-ui/thread/turn-work-fold'
+import { matchesActivityQuery } from '@/components/assistant-ui/tool/activity-stages'
 import { DelegateTool } from '@/components/assistant-ui/tool/delegate'
 import { ToolFallback, ToolGroupSlot } from '@/components/assistant-ui/tool/fallback'
 import { parseMaybeObject, toolCallFailed } from '@/components/assistant-ui/tool/fallback-model'
@@ -30,6 +35,7 @@ import { formatElapsed, useElapsedSeconds, useMeasuredDuration } from '@/compone
 import { ActivityTimerText } from '@/components/chat/activity-timer-text'
 import { GeneratedImage } from '@/components/chat/generated-image-result'
 import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/components/chat/scaffold-row'
+import { Codicon } from '@/components/ui/codicon'
 import { useI18n } from '@/i18n'
 import { mcpTargets, toolLabels } from '@/lib/connector-tools'
 import { generatedImageFromResult } from '@/lib/generated-images'
@@ -229,6 +235,87 @@ const TimelineMarkdownText: FC<TimelineTextPartProps> = ({ completedAt, timestam
   )
 }
 
+function persistedThoughtDuration(timestamp: number | undefined, completedAt: number | undefined): null | number {
+  return timestamp !== undefined && completedAt !== undefined && completedAt > timestamp
+    ? completedAt - timestamp
+    : null
+}
+
+function thinkingActivityLabel(
+  pending: boolean,
+  thoughtFor: null | number,
+  copy: ReturnType<typeof useI18n>['t']['assistant']['thread']
+): string {
+  if (pending) {
+    return copy.thinking
+  }
+
+  if (thoughtFor === null) {
+    return copy.thought
+  }
+
+  if (thoughtFor < 1) {
+    return copy.thoughtBriefly
+  }
+
+  return copy.thoughtFor(formatElapsed(Math.round(thoughtFor)))
+}
+
+function useThinkingPreviewScroll(
+  isPreview: boolean,
+  open: boolean,
+  scrollRef: { current: HTMLDivElement | null },
+  contentRef: { current: HTMLDivElement | null }
+) {
+  // Follow new tokens until the user scrolls up to read earlier reasoning.
+  useEffect(() => {
+    if (!isPreview) {
+      return
+    }
+
+    const el = scrollRef.current
+    const content = contentRef.current
+
+    if (!el || !content) {
+      return
+    }
+
+    // Height-gated: the observer also fires when the container's WIDTH changes
+    // (sidebar sash drag resizes every message), and pinning there forces a
+    // scrollHeight read+write per preview per frame. Only actual content
+    // growth needs the pin; the height rides the RO entry, reflow-free.
+    let lastHeight = -1
+    let following = true
+
+    const trackScroll = () => {
+      following = el.scrollHeight - el.scrollTop - el.clientHeight < PREVIEW_RELOCK_THRESHOLD_PX
+    }
+
+    const pin = (entries: readonly ResizeObserverEntry[]) => {
+      const height = entries[entries.length - 1]?.borderBoxSize?.[0]?.blockSize ?? -1
+      const grew = height < 0 || height > lastHeight
+      lastHeight = height
+
+      if (grew && following) {
+        el.scrollTop = el.scrollHeight
+      }
+    }
+
+    // No sync pin(): the observer's guaranteed initial delivery runs it with
+    // layout already clean (still before paint), avoiding a forced reflow.
+    const observer = new ResizeObserver(pin)
+    observer.observe(content)
+    el.addEventListener('scroll', trackScroll, { passive: true })
+
+    return () => {
+      observer.disconnect()
+      el.removeEventListener('scroll', trackScroll)
+    }
+    // Re-run when the disclosure toggles so the observer attaches to the new
+    // DOM after expand/collapse (refs are conditionally rendered on `open`).
+  }, [isPreview, open, scrollRef, contentRef])
+}
+
 const ThinkingDisclosure: FC<{
   children: ReactNode
   completedAt?: number
@@ -285,70 +372,14 @@ const ThinkingDisclosure: FC<{
     setUserOpenState(value)
   }
 
-  // Three ways a finished block can report itself. With a measured duration it
-  // says so, unless the timer's whole seconds round it to "0s" — accurate and
-  // useless — in which case it just says it was quick. With no duration at all
-  // it still has to read as finished; a turn that ended must not go on saying
-  // "Thinking".
-  let thoughtLabel = t.assistant.thread.thinking
+  // Reloaded history carries persisted timestamps even when no live measurement was taken.
+  const thoughtLabel = thinkingActivityLabel(
+    pending,
+    thoughtFor ?? persistedThoughtDuration(timestamp, completedAt),
+    t.assistant.thread
+  )
 
-  if (!pending) {
-    if (thoughtFor === null) {
-      thoughtLabel = t.assistant.thread.thought
-    } else if (thoughtFor < 1) {
-      thoughtLabel = t.assistant.thread.thoughtBriefly
-    } else {
-      thoughtLabel = t.assistant.thread.thoughtFor(formatElapsed(thoughtFor))
-    }
-  }
-
-  // Follow new tokens until the user scrolls up to read earlier reasoning.
-  useEffect(() => {
-    if (!isPreview) {
-      return
-    }
-
-    const el = scrollRef.current
-    const content = contentRef.current
-
-    if (!el || !content) {
-      return
-    }
-
-    // Height-gated: the observer also fires when the container's WIDTH changes
-    // (sidebar sash drag resizes every message), and pinning there forces a
-    // scrollHeight read+write per preview per frame. Only actual content
-    // growth needs the pin; the height rides the RO entry, reflow-free.
-    let lastHeight = -1
-    let following = true
-
-    const trackScroll = () => {
-      following = el.scrollHeight - el.scrollTop - el.clientHeight < PREVIEW_RELOCK_THRESHOLD_PX
-    }
-
-    const pin = (entries: readonly ResizeObserverEntry[]) => {
-      const height = entries[entries.length - 1]?.borderBoxSize?.[0]?.blockSize ?? -1
-      const grew = height < 0 || height > lastHeight
-      lastHeight = height
-
-      if (grew && following) {
-        el.scrollTop = el.scrollHeight
-      }
-    }
-
-    // No sync pin(): the observer's guaranteed initial delivery runs it with
-    // layout already clean (still before paint), avoiding a forced reflow.
-    const observer = new ResizeObserver(pin)
-    observer.observe(content)
-    el.addEventListener('scroll', trackScroll, { passive: true })
-
-    return () => {
-      observer.disconnect()
-      el.removeEventListener('scroll', trackScroll)
-    }
-    // Re-run when the disclosure toggles so the observer attaches to the new
-    // DOM after expand/collapse (refs are conditionally rendered on `open`).
-  }, [isPreview, open])
+  useThinkingPreviewScroll(isPreview, open, scrollRef, contentRef)
 
   return (
     <div
@@ -367,7 +398,15 @@ const ThinkingDisclosure: FC<{
           </span>
         }
       >
-        <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')}>{thoughtLabel}</span>
+        <span
+          aria-hidden
+          className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-(--ui-text-tertiary)"
+        >
+          <Codicon name="sparkle" size="0.8125rem" />
+        </span>
+        <span className={cn(SCAFFOLD_LABEL_CLASS, 'shrink-0', pending && 'shimmer')} data-slot="aui_thinking-label">
+          {thoughtLabel}
+        </span>
         {snippet && !open && (
           <span className={cn(SCAFFOLD_LABEL_CLASS, 'min-w-0 truncate')} data-slot="aui_thinking-snippet">
             {snippet}
@@ -377,7 +416,7 @@ const ThinkingDisclosure: FC<{
       {open && (
         <div
           className={cn(
-            // Body sits flush with the "Thinking" header — no left indent —
+            // Body sits flush with the "Thinking" header
             // and inherits the disclosure-level opacity fade defined in
             // styles.css (~0.67 at rest, 1 on hover/focus). overflow-auto so
             // the max-h-40 preview is a real scroller, not a clip.
@@ -386,6 +425,7 @@ const ThinkingDisclosure: FC<{
             isPreview && 'max-h-40'
           )}
           data-slot="aui_thinking-body"
+          data-thinking-preview={isPreview ? '' : undefined}
           ref={scrollRef}
         >
           <div ref={contentRef}>{children}</div>
@@ -450,17 +490,25 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
     }, undefined)
   )
 
-  // Live, the newest line of the thought; settled, its opening line.
-  const snippet = useAuiState(s => {
-    const text = s.message.parts
+  const reasoningText = useAuiState(s =>
+    s.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
       .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? part.text : ''))
       .join('\n')
-
-    return reasoningSnippet(text, pending)
-  })
+  )
+  // Live, the newest line of the thought; settled, its opening line.
+  const snippet = reasoningSnippet(reasoningText, pending)
 
   const folded = useWorkFolded(messageId, startIndex)
+  const activityControl = use(ActivityControlContext)
+
+  if (activityControl.filter && activityControl.filter !== 'thinking') {
+    return null
+  }
+
+  if (activityControl.query.trim() && !matchesActivityQuery(activityControl.query, [reasoningText])) {
+    return null
+  }
 
   if (!hasContent || !showReasoning || folded) {
     return null
@@ -490,8 +538,10 @@ const SNIPPET_MAX_CHARS = 160
 export function reasoningSnippet(text: string, live: boolean): string {
   const lines = text
     .split('\n')
+    .filter(line => !/^\s*(?:```|~~~)/.test(line) && !/^\s*(?:[-*_]\s*){3,}$/.test(line))
     .map(line =>
       line
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
         .replace(/^[\s#>*\-•]+/, '')
         .replace(/[*_`]+/g, '')
         .trim()

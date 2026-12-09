@@ -1129,15 +1129,13 @@
   [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open] {
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-surface);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 
-/* An opened step spans the step list like its closed siblings (no 12px inset),
-   so its header takes the closed row's 6px/16px padding minus the box's 1px
-   hairline: the icon lands at the same x as every closed row and the header
-   stays 28px tall. The body keeps the same horizontal inset so its text
-   lines up under the header. */
+/* An opened step stays flush with its closed siblings (no outer card box),
+   so its header keeps the exact same 6px/16px padding and zero layout jump. */
 :root[data-shell='portal']
   [data-slot='aui_thread-content']
   [data-tool-group][data-tool-summarized]:not([data-tool-count='1'])
@@ -1145,7 +1143,7 @@
   > [data-tool-row][data-tool-open]
   > div:first-child {
   --conversation-line-height: var(--portal-conversation-meta-line);
-  padding: calc(0.375rem - 1px) calc(1rem - 1px);
+  padding: 0.375rem 1rem;
 }
 
 /* Live run line under a collapsed multi-step summary. `.tool-ticker` is a
@@ -1186,7 +1184,7 @@
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-tool-steps]
   > [data-tool-row][data-tool-open]
   > [data-slot='tool-drawer-body'] > [data-slot='tool-drawer-inner'] > [data-slot='tool-entry-body'] {
-  padding: 0.375rem calc(1rem - 1px);
+  padding: 0.375rem 1rem;
 }
 
 :root[data-shell='portal']
@@ -1420,9 +1418,9 @@
   [data-slot='aui_thread-content']
   :is([data-tool-group]:not([data-tool-summarized]), [data-tool-group][data-tool-summarized][data-tool-count='1'])
   [data-tool-row][data-tool-open] {
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-tile);
-  background: var(--portal-surface-card);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
 }
 /* ── Cards in the transcript (routine card 491:42439) ──────────────────── */
 

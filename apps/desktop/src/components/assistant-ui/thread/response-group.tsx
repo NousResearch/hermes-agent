@@ -1,14 +1,36 @@
-import { ThreadPrimitive, useAuiState } from '@assistant-ui/react'
+import { ThreadPrimitive, useAuiState, useThreadRuntime } from '@assistant-ui/react'
 import { useStore } from '@nanostores/react'
-import { type ComponentProps, createContext, memo, type ReactNode, use, useMemo } from 'react'
+import {
+  type ComponentProps,
+  createContext,
+  memo,
+  type ReactNode,
+  use,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
+import {
+  type ActivityFilter,
+  type ActivityTraceStep,
+  buildActivityTraceMarkdown,
+  buildActivityTraceStep,
+  mergeTurnActivityOverviews
+} from '@/components/assistant-ui/tool/activity-stages'
+import type { ToolPart } from '@/components/assistant-ui/tool/fallback-model'
+import { writeClipboardText } from '@/lib/clipboard'
+import { isSilentTool } from '@/lib/tool-render-class'
 import { $showToolActivity } from '@/store/tool-activity'
 import { $toolDisclosureOpen, setToolDisclosureOpen } from '@/store/tool-view'
 
 import { contentHasVisibleText, messageContentText, PROCESS_NOTIFICATION_RE } from './content'
 import { receiptRows, renderedRowIds, responseKeys, TranscriptRowKeysContext } from './row-keys'
 import {
+  ActivityControlContext,
   finiteSeconds,
   type TurnWorkFold,
   turnWorkFold,
@@ -218,10 +240,13 @@ export function responseTurnWorkFoldSignature(
   }
 
   const durations = folds.flatMap(fold => (fold.durationS === undefined ? [] : [fold.durationS]))
+  const overviews = folds.flatMap(fold => (fold.overview ? [fold.overview] : []))
+  const mergedOverview = mergeTurnActivityOverviews(overviews)
 
   const fold: TurnWorkFold = {
     cutoffs: Object.assign({}, ...folds.map(f => f.cutoffs)),
     lateAfter: Object.assign({}, ...folds.map(f => f.lateAfter)),
+    ...(mergedOverview ? { overview: mergedOverview } : {}),
     userDevice: folds.some(f => f.userDevice),
     ...(durations.length ? { durationS: durations.reduce((sum, s) => sum + s, 0) } : {})
   }
@@ -281,26 +306,116 @@ function TurnWorkSection({
     rows
   )}`
   const open = useStore($toolDisclosureOpen(disclosureId)) ?? false
+  const [activeFilter, setActiveFilter] = useState<ActivityFilter | null>(null)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [searchMatchCount, setSearchMatchCount] = useState<number | undefined>(undefined)
+  const [stagesCommand, setStagesCommand] = useState<{ open: boolean; seq: number } | null>(null)
+  const allStagesCollapsed = Boolean(stagesCommand && !stagesCommand.open)
+  const groupRef = useRef<HTMLDivElement>(null)
+  const effectiveFilter = fold && open ? activeFilter : null
+  const effectiveQuery = fold && open ? searchQuery : ''
   const folded = Boolean(fold) && !open
+
+  useEffect(() => {
+    if (!effectiveQuery.trim()) {
+      setSearchMatchCount(undefined)
+
+      return
+    }
+
+    const container = groupRef.current
+
+    if (!container) {
+      return
+    }
+
+    setSearchMatchCount(container.querySelectorAll('[data-tool-row], [data-slot="aui_thinking-disclosure"]').length)
+  }, [effectiveQuery, effectiveFilter, open])
 
   const context = useMemo(
     () => (fold ? { cutoffs: fold.cutoffs, folded, lateAfter: fold.lateAfter } : null),
     [fold, folded]
   )
 
+  const activityControl = useMemo(
+    () => ({ filter: effectiveFilter, query: effectiveQuery, stagesCommand }),
+    [effectiveFilter, effectiveQuery, stagesCommand]
+  )
+
+  const handleToggleAllStages = useCallback(() => {
+    setStagesCommand(cmd => ({ open: cmd ? !cmd.open : false, seq: (cmd?.seq ?? 0) + 1 }))
+  }, [])
+
+  const handleToggleSummary = useCallback(() => {
+    if (open) {
+      setActiveFilter(null)
+      setSearchQuery('')
+    }
+
+    setToolDisclosureOpen(disclosureId, !open)
+  }, [disclosureId, open])
+
+  const threadRuntime = useThreadRuntime()
+  const handleCopyTrace = useCallback(async () => {
+    const messages = threadRuntime.getState().messages
+    const steps: ActivityTraceStep[] = []
+
+    for (const id of ids) {
+      const message = messageById(messages, id)
+
+      if (!message || message.role !== 'assistant' || !Array.isArray(message.content)) {
+        continue
+      }
+
+      for (const part of message.content) {
+        if (part?.type === 'tool-call' && !isSilentTool(part.toolName ?? '')) {
+          steps.push(buildActivityTraceStep(part as ToolPart))
+        }
+      }
+    }
+
+    const markdown = buildActivityTraceMarkdown(fold?.durationS, fold?.overview, steps)
+
+    await writeClipboardText(markdown)
+  }, [fold?.durationS, fold?.overview, ids, threadRuntime])
+
   return (
     <TurnWorkFoldContext.Provider value={context}>
-      <div className="flex min-w-0 flex-col gap-(--scaffold-block-gap)" data-slot="aui_response-group">
-        {fold && (
-          <TurnWorkSummary
-            durationS={fold.durationS}
-            onToggle={() => setToolDisclosureOpen(disclosureId, !open)}
-            open={open}
-            userDevice={fold.userDevice}
-          />
-        )}
-        {children}
-      </div>
+      <ActivityControlContext.Provider value={activityControl}>
+        <div
+          className="flex min-w-0 flex-col gap-(--scaffold-block-gap)"
+          data-activity-expanded={fold && open ? '' : undefined}
+          data-slot="aui_response-group"
+          ref={groupRef}
+        >
+          {fold && (
+            <TurnWorkSummary
+              activeFilter={effectiveFilter}
+              allStagesCollapsed={allStagesCollapsed}
+              durationS={fold.durationS}
+              onCopyTrace={handleCopyTrace}
+              onFilterChange={setActiveFilter}
+              onSearchChange={setSearchQuery}
+              onToggle={handleToggleSummary}
+              onToggleAllStages={fold.overview?.hasSubgroups ? handleToggleAllStages : undefined}
+              open={open}
+              overview={fold.overview}
+              searchMatchCount={searchMatchCount}
+              searchQuery={effectiveQuery}
+              userDevice={fold.userDevice}
+            />
+          )}
+          {Boolean(effectiveQuery.trim()) && searchMatchCount === 0 && (
+            <div className="activity-log-empty-search" data-slot="activity-empty-search">
+              <span>No steps match &ldquo;{effectiveQuery.trim()}&rdquo;</span>
+              <button className="activity-log-filter-clear" onClick={() => setSearchQuery('')} type="button">
+                Clear
+              </button>
+            </div>
+          )}
+          {children}
+        </div>
+      </ActivityControlContext.Provider>
     </TurnWorkFoldContext.Provider>
   )
 }

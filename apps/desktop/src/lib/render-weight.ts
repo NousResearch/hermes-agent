@@ -171,9 +171,17 @@ function partPaintWeight(part: unknown, measure: (parts: readonly unknown[]) => 
     return COLLAPSED_ROW_WEIGHT
   }
 
-  // A diff is the one card that scales: `FileDiffPanel` mounts a row per line,
-  // and a big patch really is the expensive thing in the turn.
-  return isFileEditTool(toolName) ? measure([part]) : CARD_WEIGHT
+  // File edits stay collapsed behind the turn fold (and behind a 1-line row in
+  // Simple mode); only an inline diff mounts rows, so price only the diff
+  // payload (bounded) instead of unrendered file contents in `args.content`.
+  if (isFileEditTool(toolName)) {
+    const result = isRecord(part.result) ? part.result : null
+    const inlineDiff = result && typeof result.inline_diff === 'string' ? result.inline_diff : null
+
+    return inlineDiff ? Math.min(measure([inlineDiff]), 16) : COLLAPSED_ROW_WEIGHT
+  }
+
+  return CARD_WEIGHT
 }
 
 /**

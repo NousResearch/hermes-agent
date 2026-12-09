@@ -331,7 +331,9 @@ export function buildGroups(signature: string): MessageGroup[] {
   for (let i = 0; i < messages.length; i++) {
     const message = messages[i]
 
-    if (message.role !== 'user') {
+    const isLeadingResponse = message.role === 'assistant' || message.role === 'background'
+
+    if (message.role !== 'user' && !isLeadingResponse) {
       groups.push({ id: message.id, index: message.index, kind: 'standalone', weight: message.weight })
 
       continue
@@ -341,13 +343,22 @@ export function buildGroups(signature: string): MessageGroup[] {
     const ids = [message.id]
     let weight = message.weight
 
-    while (i + 1 < messages.length && messages[i + 1].role !== 'user') {
+    while (
+      i + 1 < messages.length &&
+      (isLeadingResponse
+        ? messages[i + 1].role === 'assistant' || messages[i + 1].role === 'background'
+        : messages[i + 1].role !== 'user')
+    ) {
       weight += messages[++i].weight
       indices.push(messages[i].index)
       ids.push(messages[i].id)
     }
 
-    groups.push({ id: message.id, ids, indices, kind: 'turn', weight })
+    groups.push(
+      isLeadingResponse && ids.length === 1
+        ? { id: message.id, index: message.index, kind: 'standalone', weight }
+        : { id: message.id, ids, indices, kind: 'turn', weight }
+    )
   }
 
   return groups
@@ -456,6 +467,7 @@ function groupRowKey(group: MessageGroup, rowKeys: readonly string[]): string {
 
 interface TurnRowProps {
   components: ThreadMessageComponents
+  foldStandalone: boolean
   group: MessageGroup
   resetKey: string
   virtualized: boolean
@@ -488,7 +500,7 @@ interface TurnRowProps {
 // The live tail (newest turns) is exempt: virtualizing a turn whose final
 // size hasn't been remembered yet snaps it to a stale height when it scrolls
 // off, drifting stick-to-bottom up over old turns. See liveTailStart.
-const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized }: TurnRowProps) {
+const TurnRow = memo(function TurnRow({ components, foldStandalone, group, resetKey, virtualized }: TurnRowProps) {
   return (
     <div
       className={cn(
@@ -499,12 +511,11 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
     >
       <MessageRenderBoundary resetKey={resetKey}>
         {group.kind === 'turn' ? (
-          <div
-            className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)"
-            data-slot="aui_turn-pair"
-          >
+          <div className="composer-human-ai-pair-container relative flex min-w-0 flex-col gap-(--conversation-turn-gap)" data-slot="aui_turn-pair">
             <ResponseMessages components={components} ids={group.ids} />
           </div>
+        ) : foldStandalone ? (
+          <ResponseMessages components={components} ids={[group.id]} />
         ) : (
           <ThreadPrimitive.Unstable_MessageById components={components} messageId={group.id} />
         )}
@@ -1893,7 +1904,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
   // bails out on element identity and a scroll flip re-renders nothing below.
   const rows = useMemo(() => {
     const keys: string[] = []
-
+    const foldStandalone = hiddenCount > 0 || olderAvailable || weightedGroups.length > 1
     const rendered = visibleGroups.map((group, indexInVisible) => {
       const key = groupRowKey(group, rowKeys)
       keys.push(key)
@@ -1902,6 +1913,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
       return (
         <TurnRow
           components={components}
+          foldStandalone={foldStandalone}
           group={group}
           key={key}
           resetKey={structuralSignature}
@@ -1913,7 +1925,7 @@ const ThreadMessageListInner: FC<ThreadMessageListProps> = ({
     visibleRowKeysRef.current = keys
 
     return spliceBranchForkMarker(rendered, branch.fork, branch.visibleIndex)
-  }, [branch.fork, branch.visibleIndex, components, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef])
+  }, [branch.fork, branch.visibleIndex, components, hiddenCount, olderAvailable, prependBaselineKeys, rowKeys, structuralSignature, tailStart, visibleGroups, visibleRowKeysRef, weightedGroups.length])
   const followingBottom = isAtBottom && !isHistorical
   const promptEdgeRef = useRef<HTMLDivElement>(null)
   const wheelShieldRef = useRef<HTMLDivElement>(null)

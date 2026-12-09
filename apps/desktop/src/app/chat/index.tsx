@@ -350,6 +350,14 @@ export function ChatRuntimeBoundary({
         return grew
       }
 
+      // Not windowed and no backfill available (tail slice is pass-through):
+      // paging a window that was never cut cannot grow it. Report not-applied
+      // without capturing a prepend, so list paging does not latch a commit
+      // marker for a page that cannot land (deadlocks Show earlier at rest).
+      if (!windowStateRef.current.get(runtimeIdRef.current ?? '')?.state.window.windowed) {
+        return false
+      }
+
       beforePrepend?.()
       setWindowPages(pages => pages + 1)
 

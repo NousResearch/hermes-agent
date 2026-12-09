@@ -336,6 +336,12 @@ _MATRIX_MEDIA_FILENAME_EXTS = frozenset({
 _MATRIX_MODEL_PICKER_REACTIONS = tuple(f"{d}\ufe0f\u20e3" for d in "123456789") + ("\U0001f51f",)
 _MATRIX_CHOICE_PICKER_REACTIONS = _MATRIX_MODEL_PICKER_REACTIONS + ("\U0001f170\ufe0f", "\U0001f171\ufe0f")
 
+
+def _strip_reaction(key: str) -> str:
+    """A reaction key without U+FE0F, which some clients (e.g. Beeper) add to emoji and others omit."""
+    return key.replace("\ufe0f", "")
+
+
 def _looks_like_matrix_image_filename(text: str) -> bool:
     """True when an m.image body is just the uploaded filename (no caption) — not user text."""
     return _looks_like_transport_filename(text, "image/", _MATRIX_IMAGE_FILENAME_EXTS)
@@ -2379,9 +2385,8 @@ class MatrixAdapter(BasePlatformAdapter):
             return True, prompt, None
         if not await self._validate_matrix_prompt_reactor(room_id, reacts_to, sender, prompt, label):
             return True, prompt, None
-        # Support emoji reactions suffixed with U+FE0F sent by some clients (e.g. Beeper)
-        bare = {k.replace("\ufe0f", ""): v for k, v in (prompt.choices if choices is None else choices).items()}
-        selection = bare.get(key.replace("\ufe0f", ""))
+        bare = {_strip_reaction(k): v for k, v in (prompt.choices if choices is None else choices).items()}
+        selection = bare.get(_strip_reaction(key))
         if selection is None:
             await self._send_invalid_reaction_feedback(room_id, reacts_to, invalid_text)
         return True, prompt, selection

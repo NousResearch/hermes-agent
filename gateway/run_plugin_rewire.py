@@ -159,10 +159,12 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
 _NATIVE_TABLE_SPECS: tuple[tuple[str, Optional[str]], ...] = (
     ("handlers", "remove_handler"),       # PTB Application: dict[int, list[BaseHandler]]
     ("extra_events", "remove_listener"),  # discord.py Bot/Client: dict[str, list[Callable]]
+    ("event_handlers", None),             # mautrix Client: dict[EventType, dict[EventHandler, props]]
+    ("event_middlewares", None),          # mautrix Client: dict[EventType, list[EventMiddleware]]
 )
 _NATIVE_LIST_ATTRS: tuple[str, ...] = (
-    "_async_listeners",  # slack_bolt AsyncApp: list[AsyncListener]
-    "event_callbacks",   # matrix-nio AsyncClient: list[EventCallback]
+    "_async_listeners",       # slack_bolt AsyncApp: list[AsyncListener]
+    "global_event_handlers",  # mautrix Client: dict[EventHandler, props] (EventType.ALL)
 )
 
 
@@ -171,14 +173,14 @@ def _snapshot_native_handlers(native: Any) -> Optional[tuple[dict[str, dict[Any,
     if native is None:
         return None
     tables = {
-        attr: {g: {id(h) for h in hs} for g, hs in table.items() if isinstance(hs, list)}
+        attr: {g: {id(h) for h in hs} for g, hs in table.items() if isinstance(hs, (list, dict))}
         for attr, _ in _NATIVE_TABLE_SPECS
         if isinstance(table := getattr(native, attr, None), dict)
     }
     lists = {
         attr: {id(h) for h in items}
         for attr in _NATIVE_LIST_ATTRS
-        if isinstance(items := getattr(native, attr, None), list)
+        if isinstance(items := getattr(native, attr, None), (list, dict))
     }
     return (tables, lists) if (tables or lists) else None
 
@@ -194,11 +196,11 @@ def _build_native_handler_cleanup(native: Any, before: Any) -> Optional[Callable
             continue
         prev_groups = before_tables[attr]
         for group, hs in table.items():
-            if isinstance(hs, list) and (added := [h for h in hs if id(h) not in prev_groups.get(group, ())]):
+            if isinstance(hs, (list, dict)) and (added := [h for h in hs if id(h) not in prev_groups.get(group, ())]):
                 added_tables.append((attr, remover_name, group, added))
     added_lists: list[tuple[str, list[Any]]] = []
     for attr in _NATIVE_LIST_ATTRS:
-        if attr not in before_lists or not isinstance(items := getattr(native, attr, None), list):
+        if attr not in before_lists or not isinstance(items := getattr(native, attr, None), (list, dict)):
             continue
         if added := [h for h in items if id(h) not in before_lists[attr]]:
             added_lists.append((attr, added))
@@ -218,16 +220,24 @@ def _build_native_handler_cleanup(native: Any, before: Any) -> Optional[Callable
                     except (KeyError, ValueError, TypeError) as exc:
                         logger.debug("native %s(%r, %r) fell back to table removal: %s",
                                      remover_name, h, group, exc)
-                if not removed and isinstance(table, dict) and isinstance(hs := table.get(group), list):
-                    hs[:] = [x for x in hs if x is not h]
+                if not removed and isinstance(table, dict) and isinstance(hs := table.get(group), (list, dict)):
+                    _drop_native_entries(hs, {id(h)})
                     if not hs:
                         table.pop(group, None)
         for attr, handlers in added_lists:
-            if isinstance(items := getattr(native, attr, None), list):
-                drop_ids = {id(h) for h in handlers}
-                items[:] = [x for x in items if id(x) not in drop_ids]
+            if isinstance(items := getattr(native, attr, None), (list, dict)):
+                _drop_native_entries(items, {id(h) for h in handlers})
 
     return _cleanup
+
+
+def _drop_native_entries(container: Any, drop_ids: set[int]) -> None:
+    """Remove entries by identity from a handler list or a handler-keyed dict (mautrix) in place."""
+    if isinstance(container, dict):
+        for k in [k for k in container if id(k) in drop_ids]:
+            container.pop(k, None)
+    else:
+        container[:] = [x for x in container if id(x) not in drop_ids]
 
 
 def _retire_native_handlers(cleanup: Optional[Callable[[], None]], adapter: Any, plugin_name: str) -> None:
@@ -240,20 +250,27 @@ def _retire_native_handlers(cleanup: Optional[Callable[[], None]], adapter: Any,
                        adapter.name, plugin_name, exc_info=True)
 
 
-def wire_platform_handlers(adapter: Any, native: Any, manager: Any, factories: list[tuple]) -> None:
+def snapshot_platform_factories(manager: Any, platform: str) -> list[tuple]:
+    """``(factory, plugin_name, owner_module)`` read under the discovery lock, so a sweep finishing
+    between the registry read and the owner lookup cannot pair an old factory with the new module."""
+    with getattr(manager, "_discovery_lock", None) or contextlib.nullcontext():
+        return [(factory, name, factory_owner_module(factory, manager, name))
+                for factory, name in manager.get_platform_handler_factories(platform)]
+
+
+def wire_platform_handlers(adapter: Any, native: Any, factories: list[tuple]) -> None:
     """Wire *factories* onto *native* for *adapter*, retiring any previous generation's native
     handlers before re-wiring a reloaded directory plugin or dropping a removed factory (#166360)."""
     wired = adapter._plugin_handlers_wired
     active_keys = {
         (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-        for factory, plugin_name in factories
+        for factory, plugin_name, _mod in factories
     }
     for stale_key in [k for k in wired if k not in active_keys]:
         _prev_mod, prev_cleanup = wired.pop(stale_key)
         _retire_native_handlers(prev_cleanup, adapter, stale_key[0])
-    for factory, plugin_name in factories:
+    for factory, plugin_name, mod in factories:
         key = (plugin_name, getattr(factory, "__qualname__", None) or repr(factory))
-        mod = factory_owner_module(factory, manager, plugin_name)
         if key in wired:
             prev_mod, prev_cleanup = wired[key]
             if mod is None or (prev_mod is not None and prev_mod() is mod):

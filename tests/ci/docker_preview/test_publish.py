@@ -1,0 +1,379 @@
+"""The publish step: refuse, recheck, read the registry, then copy write-once and verify.
+
+skopeo, the registry and the GitHub API are fakes that fail the test on any request they do not
+expect; nothing reaches a registry or GitHub, and no container tool runs.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from scripts.ci.docker_preview import github, publish, registry
+from tests.ci.docker_preview.fakes import read_outputs
+
+HEAD = "1a2b3c4" + "d" * 33
+HOST = "hermesagentpreviews.azurecr.io"
+ORIGIN = f"https://{HOST}"
+TOKEN_URL = f"{ORIGIN}/oauth2/token?service={HOST}&scope=repository:hermes-agent:pull"
+SLIM = "v0.23.3-pr1234-1a2b3c4"
+TAGS = {"slim": SLIM, "desktop": f"{SLIM}-desktop"}
+PASSWORD = "acr-secret-password"
+PULL = "/repos/NousResearch/hermes-agent/pulls/1234"
+OCI_MANIFEST = "application/vnd.oci.image.manifest.v1+json"
+
+
+def sha(data: bytes) -> str:
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+LOCAL = {variant: sha(f"local manifest {variant}".encode()) for variant in TAGS}
+
+
+def remote_image(which, **changes):
+    """Manifest bytes, config bytes of an image already in the registry under ``which``'s tag."""
+    labels = {"org.opencontainers.image.revision": HEAD,
+              "org.opencontainers.image.source": "https://github.com/NousResearch/hermes-agent",
+              "com.nousresearch.hermes-agent.preview.pr": "1234",
+              "com.nousresearch.hermes-agent.preview.variant": which}
+    config = {"os": "linux", "architecture": "amd64", "config": {"Labels": labels}}
+    for key, value in changes.items():
+        if key.startswith("label:"):
+            labels[key[6:]] = value
+        elif value is None:
+            config.pop(key, None)
+        else:
+            config[key] = value
+    config_bytes = json.dumps(config).encode()
+    manifest = {"schemaVersion": 2, "mediaType": changes.get("media_type", OCI_MANIFEST),
+                "config": {"mediaType": "application/vnd.oci.image.config.v1+json", "digest": sha(config_bytes),
+                           "size": len(config_bytes)}, "layers": []}
+    config.pop("media_type", None)
+    return json.dumps(manifest).encode(), config_bytes
+
+
+class Registry:
+    """The preview registry: ``tags[tag]`` is None (absent), ``(manifest, config)`` (present) or an
+    exception; ``served[tag]`` overrides the digest a HEAD reports after a copy."""
+
+    def __init__(self):
+        self.tags: dict = {tag: None for tag in TAGS.values()}
+        self.header_digest: dict = {}
+        self.calls: list = []
+
+    def __call__(self, method, url, headers, max_bytes):
+        self.calls.append((method, url))
+        assert url.startswith(ORIGIN + "/"), url
+        if url == TOKEN_URL:
+            assert "Authorization" not in headers
+            return registry.Response(200, {}, b'{"access_token": "anon"}')
+        assert headers.get("Authorization") == "Bearer anon"
+        kind, _, ref = url.removeprefix(f"{ORIGIN}/v2/hermes-agent/").partition("/")
+        if kind == "manifests":
+            state = self.tags[ref]
+            if isinstance(state, BaseException):
+                raise state
+            if state is None:
+                return registry.Response(404, {}, b"")
+            if isinstance(state, str):
+                return registry.Response(200, {"docker-content-digest": state}, b"")
+            manifest = state[0]
+            digest = self.header_digest.get(ref, sha(manifest))
+            return registry.Response(200, {"docker-content-digest": digest, "content-type": OCI_MANIFEST},
+                                     manifest if method == "GET" else b"")
+        if kind == "blobs":
+            for state in self.tags.values():
+                if isinstance(state, tuple) and sha(state[1]) == ref:
+                    return registry.Response(200, {}, state[1])
+        raise AssertionError(f"unexpected registry request {method} {url}")
+
+
+class Skopeo:
+    """Records ``(argv, stdin, env)``; ``fail`` names subcommands that exit 1; a copy writes
+    ``digestfile`` (default the validated digest) and makes the registry serve ``serves``."""
+
+    def __init__(self, world):
+        self.world = world
+        self.calls: list = []
+        self.fail: set = set()
+        self.digestfile: dict = {}
+        self.serves: dict = {}
+
+    def __call__(self, argv, stdin, env):
+        self.calls.append((list(argv), stdin, dict(env)))
+        command = argv[1]
+        if command in self.fail:
+            return 1, f"skopeo {command} failed"
+        if command == "copy":
+            tag = argv[-1].rsplit(":", 1)[1]
+            variant = "desktop" if tag.endswith("-desktop") else "slim"
+            Path(argv[argv.index("--digestfile") + 1]).write_text(self.digestfile.get(variant, LOCAL[variant]))
+            self.world["registry"].tags[tag] = self.serves.get(variant, LOCAL[variant])
+        if command == "login":
+            Path(argv[argv.index("--authfile") + 1]).write_text("{}")
+        return 0, "ok"
+
+
+class Pulls:
+    """GET of the PR: answers in order (the last one repeats)."""
+
+    def __init__(self, *answers):
+        self.answers = list(answers)
+        self.calls: list = []
+
+    def __call__(self, method, path, body):
+        self.calls.append((method, path))
+        assert (method, path) == ("GET", PULL)
+        answer = self.answers[0] if len(self.answers) == 1 else self.answers.pop(0)
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+
+def pull(state="open", sha=HEAD):
+    return 200, {"number": 1234, "state": state, "head": {"sha": sha}}
+
+
+@pytest.fixture
+def world(tmp_path):
+    temp = tmp_path / "runner-temp"
+    validated = {}
+    for variant in TAGS:
+        path = temp / "in" / f"preview-image-{variant}" / f"{variant}.oci.tar"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(b"archive " + variant.encode())
+        validated[variant] = {"path": str(path), "manifestDigest": LOCAL[variant], "size": 100}
+    (temp / "validated.json").write_text(json.dumps(validated))
+    env = {"ACR_USERNAME": "acr-user", "ACR_PASSWORD": PASSWORD, "GH_TOKEN": "gh-token", "PR": "1234",
+           "HEAD_SHA": HEAD, "BASE": "0.23.3", "VERSION": "0.23.3+12.g1a2b3c4", "VARIANTS": '["slim","desktop"]',
+           "RUNNER_TEMP": str(temp), "GITHUB_RUN_ATTEMPT": "1", "GITHUB_REPOSITORY": "NousResearch/hermes-agent",
+           "GITHUB_OUTPUT": str(tmp_path / "out"), "PATH": "/usr/bin:/bin"}
+    state = {"temp": temp, "env": env, "registry": Registry(), "pulls": Pulls(pull()), "free": 10 * 1024**3,
+             "out": tmp_path / "out"}
+    state["skopeo"] = Skopeo(state)
+    return state
+
+
+def run(world, **env):
+    return publish.main({**world["env"], **env}, run=world["skopeo"], transport=world["registry"],
+                        fetch=world["pulls"], free_bytes=lambda path: world["free"])
+
+
+def outcomes(world):
+    outputs = read_outputs(world["out"])
+    return {variant: outputs.get(f"{variant}-outcome") for variant in TAGS}
+
+
+def commands(world):
+    return [call[0][1] for call in world["skopeo"].calls]
+
+
+def nothing_happened(world):
+    return world["skopeo"].calls == [] and world["registry"].calls == [] and world["pulls"].calls == []
+
+
+@pytest.mark.parametrize("env", [{"GITHUB_RUN_ATTEMPT": "2"}, {"GITHUB_RUN_ATTEMPT": ""},
+                                 {"GITHUB_REPOSITORY": "someone/hermes-agent"}],
+                         ids=["attempt-2", "attempt-empty", "repository"])
+def test_a_rerun_or_another_repository_refuses_before_any_call(world, env):
+    assert run(world, **env) == 1
+    assert nothing_happened(world)
+    assert read_outputs(world["out"]) == {}
+
+
+@pytest.mark.parametrize("env", [{"PR": "0"}, {"HEAD_SHA": HEAD[:39]}, {"BASE": "0.23"}, {"VARIANTS": '["arm64"]'},
+                                 {"VARIANTS": '["slim"]'}, {"RUNNER_TEMP": ""}],
+                         ids=["pr", "sha", "base", "variants-unknown", "variants-not-validated", "runner-temp"])
+def test_invalid_inputs_refuse_before_any_call(world, env):
+    assert run(world, **env) == 1
+    assert nothing_happened(world)
+
+
+@pytest.mark.parametrize("change", ["missing", "outside", "digest"])
+def test_a_validated_json_that_is_not_the_validate_step_s_refuses(world, change):
+    path = world["temp"] / "validated.json"
+    data = json.loads(path.read_text())
+    if change == "missing":
+        path.unlink()
+    elif change == "outside":
+        data["slim"]["path"] = "/etc/passwd"
+        path.write_text(json.dumps(data))
+    else:
+        data["slim"]["manifestDigest"] = "sha256:abc"
+        path.write_text(json.dumps(data))
+
+    assert run(world) == 1
+    assert nothing_happened(world)
+
+
+@pytest.mark.parametrize("missing", ["ACR_USERNAME", "ACR_PASSWORD"])
+def test_missing_credentials_make_every_variant_an_error(world, missing, capsys):
+    assert run(world, **{missing: ""}) == 0
+    assert outcomes(world) == {"slim": "error", "desktop": "error"}
+    assert world["skopeo"].calls == []
+    assert "::error title=Registry credentials missing::" in capsys.readouterr().out
+
+
+def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
+    assert run(world) == 0
+
+    temp = world["temp"]
+    auth = str(temp / "auth" / "auth.json")
+    outputs = read_outputs(world["out"])
+    assert outputs == {"slim-outcome": "published", "slim-digest": LOCAL["slim"], "slim-detail": "",
+                       "desktop-outcome": "published", "desktop-digest": LOCAL["desktop"], "desktop-detail": ""}
+    argvs = [call[0] for call in world["skopeo"].calls]
+    assert argvs[:4] == [
+        ["skopeo", "--version"],
+        ["skopeo", "login", "--authfile", auth, "--username", "acr-user", "--password-stdin", HOST],
+        ["skopeo", "copy", "--authfile", auth, "--preserve-digests", "--digestfile", str(temp / "digest-slim"),
+         f"oci-archive:{temp / 'in' / 'preview-image-slim' / 'slim.oci.tar'}", f"docker://{HOST}/hermes-agent:{SLIM}"],
+        ["skopeo", "logout", "--authfile", auth, HOST],
+    ]
+    assert argvs[6][-1] == f"docker://{HOST}/hermes-agent:{SLIM}-desktop"
+    assert [call[1] for call in world["skopeo"].calls if call[0][1] == "login"] == [PASSWORD.encode()] * 2
+    copy_env = [call[2] for call in world["skopeo"].calls if call[0][1] == "copy"][0]
+    assert copy_env["TMPDIR"] == str(temp / "skopeo-tmp")
+    for argv, _, env in world["skopeo"].calls:
+        assert PASSWORD not in " ".join(argv)
+        assert PASSWORD not in json.dumps(env) and "ACR_PASSWORD" not in env and "GH_TOKEN" not in env
+    assert PASSWORD not in capsys.readouterr().out
+    assert not (temp / "auth" / "auth.json").exists()
+    assert world["pulls"].calls == [("GET", PULL)] * 2
+
+
+def fail_after(world, command):
+    world["skopeo"].fail.add(command)
+
+
+@pytest.mark.parametrize(("case", "setup", "detail"), [
+    ("digestfile-mismatch", lambda w: w["skopeo"].digestfile.update(slim="sha256:" + "0" * 64), "digest"),
+    ("registry-serves-other", lambda w: w["skopeo"].serves.update(slim="sha256:" + "9" * 64),
+     "copied, but the registry serves sha256:" + "9" * 64),
+    ("copy-fails", lambda w: fail_after(w, "copy"), "copy"),
+    ("login-fails", lambda w: fail_after(w, "login"), "login"),
+], ids=lambda value: value if isinstance(value, str) else "")
+def test_a_copy_that_cannot_be_confirmed_is_an_error_and_logs_out(world, case, setup, detail):
+    setup(world)
+    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+
+    assert run(world) == 0
+
+    outputs = read_outputs(world["out"])
+    assert outputs.get("slim-outcome") == "error"
+    assert detail in outputs.get("slim-detail", "")
+    assert commands(world).count("logout") == commands(world).count("login") == 1
+    assert not (world["temp"] / "auth" / "auth.json").exists()
+    if case == "login-fails":
+        assert "copy" not in commands(world)
+
+
+@pytest.mark.parametrize("failing", ["--version", "disk"])
+def test_no_skopeo_or_no_disk_space_is_an_error_before_login(world, failing):
+    if failing == "disk":
+        world["free"] = 2 * 100 + 1024**3 - 1
+    else:
+        world["skopeo"].fail.add("--version")
+    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+
+    assert run(world) == 0
+    assert outcomes(world)["slim"] == "error"
+    assert "login" not in commands(world)
+
+
+def test_exactly_enough_disk_space_is_enough(world):
+    world["free"] = 2 * 100 + 1024**3
+
+    assert run(world) == 0
+    assert outcomes(world) == {"slim": "published", "desktop": "published"}
+
+
+def test_an_existing_identical_image_is_recorded_never_copied(world):
+    for variant, tag in TAGS.items():
+        world["registry"].tags[tag] = remote_image(variant)
+
+    assert run(world) == 0
+
+    outputs = read_outputs(world["out"])
+    assert outcomes(world) == {"slim": "existing", "desktop": "existing"}
+    assert outputs["slim-digest"] == sha(remote_image("slim")[0])
+    assert world["skopeo"].calls == []
+
+
+CONFLICTS = {
+    "revision": {"label:org.opencontainers.image.revision": "1a2b3c4" + "e" * 33},
+    "pr": {"label:com.nousresearch.hermes-agent.preview.pr": "1235"},
+    "variant-label": {"label:com.nousresearch.hermes-agent.preview.variant": "desktop"},
+    "source": {"label:org.opencontainers.image.source": "https://github.com/someone/hermes-agent"},
+    "os": {"os": "windows"},
+    "architecture": {"architecture": "arm64"},
+    "arch-variant": {"variant": "v8"},
+    "media-type": {"media_type": "application/vnd.docker.distribution.manifest.v2+json"},
+}
+
+
+@pytest.mark.parametrize("case", sorted(CONFLICTS) + ["body-hash"])
+def test_an_existing_different_image_is_a_conflict_never_overwritten(world, case):
+    world["registry"].tags[TAGS["slim"]] = remote_image("slim", **CONFLICTS.get(case, {}))
+    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+    if case == "body-hash":
+        world["registry"].header_digest[TAGS["slim"]] = "sha256:" + "7" * 64
+
+    assert run(world) == 0
+    assert outcomes(world) == {"slim": "conflict", "desktop": "existing"}
+    assert world["skopeo"].calls == []
+
+
+@pytest.mark.parametrize("error", [registry.RegistryError("HTTP 500"), registry.RegistryError("HTTP 401")])
+def test_a_registry_error_is_an_error_and_nothing_is_copied(world, error):
+    world["registry"].tags[TAGS["slim"]] = error
+    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+
+    assert run(world) == 0
+    assert outcomes(world) == {"slim": "error", "desktop": "existing"}
+    assert "copy" not in commands(world)
+
+
+def test_an_absent_variant_this_run_did_not_build_is_missing(world):
+    validated = world["temp"] / "validated.json"
+    data = json.loads(validated.read_text())
+    del data["desktop"]
+    validated.write_text(json.dumps(data))
+
+    assert run(world, VARIANTS='["slim"]') == 0
+    assert outcomes(world)["slim"] == "published"
+    outputs = read_outputs(world["out"])
+    assert outputs.get("desktop-outcome") == "missing"
+    assert "comment /preview again" in outputs.get("desktop-detail", "")
+
+
+@pytest.mark.parametrize(("answer", "expected"), [(pull(sha="f" * 40), "stale-head"), (pull(state="closed"), "closed"),
+                                                  ((500, None), "error"), (github.FetchError("timeout"), "error")])
+def test_a_changed_pr_stops_every_write(world, answer, expected):
+    world["pulls"] = Pulls(answer)
+
+    assert run(world) == 0
+    assert outcomes(world) == {"slim": expected, "desktop": expected}
+    assert world["skopeo"].calls == []
+    assert world["registry"].calls == []
+
+
+def test_a_head_pushed_between_variants_stops_the_second(world):
+    world["pulls"] = Pulls(pull(), pull(sha="f" * 40))
+
+    assert run(world) == 0
+    assert outcomes(world) == {"slim": "published", "desktop": "stale-head"}
+    assert commands(world).count("copy") == 1
+
+
+def test_slim_outputs_survive_a_crash_on_desktop(world, capsys):
+    world["registry"].tags[TAGS["desktop"]] = RuntimeError("unexpected")
+
+    assert run(world) == 1
+    outputs = read_outputs(world["out"])
+    assert outputs.get("slim-outcome") == "published"
+    assert "desktop-outcome" not in outputs
+    assert "::error " in capsys.readouterr().out
+    assert not (world["temp"] / "auth" / "auth.json").exists()

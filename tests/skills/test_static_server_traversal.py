@@ -1,13 +1,15 @@
 """The optional-skill static file servers must refuse path traversal.
 
-`gitnexus-explorer/scripts/proxy.mjs` joined the raw request path onto the dist
-dir with `path.join` (which collapses `..`) and had no confinement check;
+`gitnexus-explorer/scripts/proxy.mjs` (and the copy of it the skill's SKILL.md
+tells the agent to write out) joined the raw request path onto the dist dir with
+`path.join` (which collapses `..`) and had no confinement check;
 `scrollcraft/scripts/serve.mjs` compared with a bare `startsWith(ROOT)`, so a
 sibling directory sharing the root's name prefix passed. Both are exercised here
 over a raw socket (the Node HTTP client would normalise `..` away).
 """
 from __future__ import annotations
 
+import re
 import shutil
 import socket
 import subprocess
@@ -17,7 +19,8 @@ from pathlib import Path
 import pytest
 
 REPO = Path(__file__).resolve().parents[2]
-PROXY = REPO / "optional-skills/research/gitnexus-explorer/scripts/proxy.mjs"
+GITNEXUS = REPO / "optional-skills/research/gitnexus-explorer"
+PROXY = GITNEXUS / "scripts/proxy.mjs"
 SERVE = REPO / "optional-skills/web-development/scrollcraft/scripts/serve.mjs"
 
 # The servers are Node scripts; on a runner without node the Popen below raises
@@ -63,29 +66,62 @@ def _raw_get(port: int, target: str) -> str:
     return data.decode("utf-8", "replace")
 
 
-def test_gitnexus_proxy_refuses_path_traversal(tmp_path):
+def _status(response: str) -> int:
+    return int(response.split(" ", 2)[1])
+
+
+def _shipped_proxy(tmp_path: Path) -> Path:
+    return PROXY
+
+
+def _skill_md_proxy(tmp_path: Path) -> Path:
+    """Write out the proxy exactly as SKILL.md step 4 tells the agent to."""
+    text = (GITNEXUS / "SKILL.md").read_text(encoding="utf-8")
+    section = text.split("### 4. Create the Proxy Script", 1)[1]
+    block = re.search(r"```javascript\n(.*?)```", section, re.DOTALL)
+    assert block, "SKILL.md step 4 no longer has a javascript block"
+    script = tmp_path / "proxy.mjs"
+    script.write_text(block.group(1), encoding="utf-8")
+    return script
+
+
+@pytest.mark.parametrize("proxy", [_shipped_proxy, _skill_md_proxy], ids=["scripts-proxy.mjs", "SKILL.md-proxy"])
+def test_gitnexus_proxy_serves_only_files_inside_dist(tmp_path, proxy):
     root = tmp_path / "dist"
     root.mkdir()
     (root / "index.html").write_text("INDEX", encoding="utf-8")
     (root / "style.css").write_text("body{}", encoding="utf-8")
+    (root / "a b.css").write_text("SPACED", encoding="utf-8")
     (tmp_path / "secret.txt").write_text("TOPSECRET", encoding="utf-8")
 
     port = _free_port()
-    proc = _start([str(PROXY), str(root), str(port)], tmp_path)
+    proc = _start([str(proxy(tmp_path)), str(root), str(port)], tmp_path)
     try:
-        traversal = _raw_get(port, "/../secret.txt")
+        escapes = {
+            target: _raw_get(port, target)
+            for target in ("/../secret.txt", "/%2e%2e/secret.txt", "/..%2fsecret.txt", "/a/../../secret.txt")
+        }
+        malformed = _raw_get(port, "/%E0%A4%A")
+        nul = _raw_get(port, "/index.html%00.css")
         root_index = _raw_get(port, "/")
-        style = _raw_get(port, "/style.css")
+        style = _raw_get(port, "/style.css?v=1")
+        spaced = _raw_get(port, "/a%20b.css")
+        spa_route = _raw_get(port, "/repos/graph")
     finally:
         proc.terminate()
         proc.wait(timeout=10)
 
-    assert "TOPSECRET" not in traversal, traversal
-    assert "403" in traversal, traversal
-    # Pin what the guard preserved: a blanket 403 would satisfy the traversal
-    # assertions above while serving nothing.
-    assert "200" in root_index and "INDEX" in root_index, root_index
-    assert "200" in style and "body{}" in style, style
+    for target, response in escapes.items():
+        assert "TOPSECRET" not in response, (target, response)
+        assert _status(response) == 403, (target, response)
+    assert _status(malformed) == 400, malformed
+    assert _status(nul) == 400, nul
+    # Pin what the guard preserved: a blanket 403 would satisfy the assertions
+    # above while serving nothing.
+    assert _status(root_index) == 200 and "INDEX" in root_index, root_index
+    assert _status(style) == 200 and "body{}" in style, style
+    assert _status(spaced) == 200 and "SPACED" in spaced, spaced
+    assert _status(spa_route) == 200 and "INDEX" in spa_route, spa_route
 
 
 def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
@@ -101,6 +137,7 @@ def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
     proc = _start([str(SERVE), "--root", str(root), "--port", str(port)], tmp_path)
     try:
         traversal = _raw_get(port, "/../app-secret/secret.txt")
+        malformed = _raw_get(port, "/%E0%A4%A")
         root_index = _raw_get(port, "/")
         style = _raw_get(port, "/style.css")
     finally:
@@ -108,6 +145,8 @@ def test_scrollcraft_serve_refuses_sibling_prefix_escape(tmp_path):
         proc.wait(timeout=10)
 
     assert "TOPSECRET" not in traversal, traversal
-    assert "403" in traversal, traversal
-    assert "200" in root_index and "INDEX" in root_index, root_index
-    assert "200" in style and "body{}" in style, style
+    assert _status(traversal) == 403, traversal
+    # A malformed escape is answered, and the server is still up for the next request.
+    assert _status(malformed) == 400, malformed
+    assert _status(root_index) == 200 and "INDEX" in root_index, root_index
+    assert _status(style) == 200 and "body{}" in style, style

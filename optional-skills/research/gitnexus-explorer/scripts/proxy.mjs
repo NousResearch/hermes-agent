@@ -51,8 +51,24 @@ function proxyToApi(req, res) {
   req.pipe(proxy, { end: true });
 }
 
+// Decoded so `%2e%2e%2f` and `%5c` (a separator on Windows) reach the containment
+// check in serveStatic; null for a malformed escape or a NUL byte.
+function requestPath(url) {
+  try {
+    const decoded = decodeURIComponent(url.split('?')[0]);
+    return decoded.includes('\0') ? null : decoded;
+  } catch {
+    return null;
+  }
+}
+
 function serveStatic(req, res) {
-  const urlPath = req.url.split('?')[0];
+  const urlPath = requestPath(req.url);
+  if (urlPath === null) {
+    res.writeHead(400, { 'Content-Type': 'text/plain' });
+    res.end('Bad request');
+    return;
+  }
   const base = path.resolve(DIST_DIR);
   let filePath = path.resolve(base, urlPath === '/' ? 'index.html' : '.' + urlPath);
 

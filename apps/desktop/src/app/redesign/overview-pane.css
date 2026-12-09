@@ -1,0 +1,752 @@
+/* Overview (Figma M0/M1/M5/M6): one centred, scrollable column. Every colour, size, weight and
+   radius reads a token; the two durations are named here because the language tokens the UI's own
+   motion (120–240ms), while M6 specifies these status rhythms. Rows are 36px, labels hang from the
+   same x as the row content, and only card fills extend wider: a card bleeds by the pane's inline
+   inset and pads its content back to the pane's text edge. */
+.portal-overview {
+  --overview-pulse-duration: 1.2s;
+  --overview-shimmer-duration: 1.6s;
+  --overview-section-size: 0.8125rem;
+  /* 36px; Compact spacing trims it (tokens/space.css). */
+  --overview-row-height: calc(2.25rem - 2 * var(--portal-row-trim, 0px));
+  --overview-outer: 0.75rem;
+  --overview-inset: 0.75rem;
+
+  display: flex;
+  position: relative;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  flex-direction: column;
+  overflow-x: clip;
+  overflow-y: auto;
+  padding: 1.75rem calc(var(--overview-outer) + var(--overview-inset)) 1rem;
+  scrollbar-width: thin;
+}
+
+/* Simple mode's overview-only side panel has no zone header, so the top of the pane is the window's
+   top band. Scope this to a top-edge, headerless zone on the desktop canvas: sheets, splits below the
+   window edge, and panes under a tab strip keep their own drag handling (an unclipped scroll-container
+   drag rect would otherwise steal clicks from the strip). */
+@media (min-width: 640px) {
+  :root[data-shell='portal']:not([data-portal-sheet])
+    [data-tree-group][data-window-top]:not([data-zone-header])
+    .portal-overview[data-top-drag]::before {
+    content: '';
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 auto;
+    block-size: var(--portal-workspace-inset-top);
+    -webkit-app-region: drag;
+  }
+}
+
+/* Simple mode's headerless overview-only panel keeps its "+" (the strip that carries it is hidden):
+   the pane's top-end corner, at the chat column's floating toggle inset, above the drag band and
+   clear of caption buttons. */
+:root[data-shell='portal'] .portal-panel-floating-tools {
+  position: absolute;
+  z-index: var(--portal-layer-stage-overlay);
+  /* Shares the simple toggle wrap's 0.5rem top inset, so the "+" sits on the chat bar's line. */
+  inset-block-start: 0.5rem;
+  inset-inline-end: 0.75rem;
+  display: flex;
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] [data-tree-group][data-window-top][data-window-end] > .portal-panel-floating-tools {
+  inset-inline-end: max(0.75rem, calc(var(--window-controls-right, 0px) + 0.5rem));
+}
+
+.portal-overview-inner {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-shrink: 0;
+  flex-direction: column;
+  gap: 1.5rem;
+  margin-block: auto;
+}
+
+/* ── Agent header, stacked and centred ─────────────────────────────────────────────────────── */
+
+.portal-overview-agent {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1rem;
+  text-align: center;
+}
+
+.portal-overview-orb {
+  position: relative;
+  display: inline-flex;
+  width: 5.5rem;
+  height: 5.5rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: var(--portal-radius-round);
+  box-shadow: var(--portal-shadow-floating);
+}
+
+.portal-overview-orb::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: var(--portal-radius-round);
+  background: radial-gradient(circle at 30% 24%, color-mix(in srgb, var(--portal-raw-pure-white) 24%, transparent), transparent 58%);
+  pointer-events: none;
+}
+
+.portal-overview-orb-tile {
+  clip-path: circle(50%);
+}
+
+/* Group chat avatar stack (Figma 3175:11109): up to 4 overlapping 88px orbs + optional +N pill. */
+.portal-overview-orb-stack {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+}
+
+.portal-overview-orb-group {
+  display: inline-flex;
+  flex-direction: row-reverse;
+  align-items: center;
+}
+
+.portal-overview-orb-group .portal-overview-orb {
+  border: 3px solid var(--portal-sidebar-panel-background);
+}
+
+.portal-overview-orb-group .portal-overview-orb:not(:last-child) {
+  margin-inline-start: -1.75rem;
+}
+
+.portal-overview-orb-more {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  min-width: 2.25rem;
+  height: 2.25rem;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  margin-inline-start: -0.75rem;
+  padding-inline: 0.5rem;
+  border: 3px solid var(--portal-sidebar-panel-background);
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-elevated);
+  box-shadow: var(--portal-shadow-floating);
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+}
+.portal-overview-name {
+  margin: 0;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-display);
+  font-size: var(--portal-type-display-xl-size);
+  font-weight: var(--portal-weight-display);
+  letter-spacing: var(--portal-tracking-overview);
+  line-height: 1.05;
+  overflow-wrap: anywhere;
+}
+
+.portal-overview-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: -0.5rem 0 0;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--overview-section-size);
+  line-height: 1.3;
+}
+
+.portal-overview-status-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex-shrink: 0;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-raw-ink-40);
+}
+
+.portal-overview-status-dot[data-status='ready'] {
+  background: var(--portal-raw-green);
+}
+
+.portal-overview-status-dot[data-status='thinking'] {
+  background: var(--portal-raw-ink-40);
+  animation: portal-overview-dot-fade var(--overview-shimmer-duration) ease-in-out infinite;
+}
+
+.portal-overview-status-dot[data-status='working'] {
+  background: var(--portal-surface-brand);
+  animation: portal-overview-dot-pulse var(--overview-pulse-duration) ease-in-out infinite;
+}
+
+.portal-overview-status-dot[data-status='needs-you'] {
+  background: var(--portal-status-attention);
+}
+
+.portal-overview-status-dot[data-status='still-working'] {
+  border: 1px solid var(--portal-surface-brand);
+  background: transparent;
+}
+
+.portal-overview-status-dot[data-status='background'] {
+  border: 1px solid var(--portal-raw-ink-40);
+  background: transparent;
+}
+
+.portal-overview-status-dot[data-status='offline'] {
+  background: color-mix(in srgb, var(--portal-text-primary) 25%, transparent);
+}
+
+.portal-overview-status-word[data-status='thinking'] {
+  color: transparent;
+  background-image: linear-gradient(
+    90deg,
+    var(--portal-text-secondary) 0%,
+    var(--portal-text-primary) 50%,
+    var(--portal-text-secondary) 100%
+  );
+  background-clip: text;
+  background-size: 200% 100%;
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: portal-overview-shimmer var(--overview-shimmer-duration) linear infinite;
+}
+
+/* ── Sections: labels and links share the row content's x axis ─────────────────────────────── */
+
+.portal-overview-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.portal-overview-section-label {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0.25rem 0;
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--overview-section-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.25;
+}
+
+.portal-overview-section-title {
+  color: var(--portal-text-quaternary);
+}
+
+.portal-overview-heading-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font: inherit;
+  text-align: start;
+}
+
+.portal-overview-heading-link:hover,
+.portal-overview-heading-link:focus-visible {
+  text-decoration: underline;
+}
+
+.portal-overview-heading-link:focus-visible,
+.portal-overview-row:focus-visible,
+.portal-overview-row-main:focus-visible,
+.portal-overview-review:focus-visible,
+.portal-overview-add:focus-visible,
+.portal-overview-new-routine:focus-visible,
+.portal-overview-screen-preview:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
+}
+
+/* Controls inside a clipped card paint their ring inside their own box. */
+.portal-overview-row:focus-visible,
+.portal-overview-row-main:focus-visible,
+.portal-overview-review:focus-visible,
+.portal-overview-new-routine:focus-visible,
+.portal-overview-screen-preview:focus-visible {
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+/* The section's own label and its one action share a line; the action sits on the card's edge. */
+.portal-overview-routines-label {
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.portal-overview-add {
+  display: inline-flex;
+  width: 1.5rem;
+  height: 1.5rem;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: none;
+  color: var(--portal-text-quaternary);
+  cursor: pointer;
+}
+
+.portal-overview-add:hover {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+.portal-overview-add > svg,
+.portal-overview-new-routine > svg {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex: 0 0 auto;
+}
+
+.portal-overview-chevron {
+  line-height: 1;
+}
+
+
+.portal-overview-section-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+.portal-overview-count {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.0625rem 0.375rem;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-brand-card);
+  color: var(--portal-text-brand);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
+  line-height: 1.25;
+}
+
+/* The one card surface: the fill bleeds to the panel edge while every row's content stays on the
+   pane's text edge. */
+.portal-overview-card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  margin-inline: calc(-1 * var(--overview-inset));
+  padding: var(--portal-card-pad-block) var(--overview-inset);
+  overflow: clip;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.portal-overview-screen {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 0.375rem;
+  margin-inline: calc(-1 * var(--overview-inset));
+  padding: var(--portal-card-pad-block) var(--overview-inset);
+  overflow: clip;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+/* A still of the bot's desktop: the frame the pane last saw. It is the control, so a press
+   anywhere on the picture opens (or fronts) the Screen tab beside Overview. */
+.portal-overview-screen-preview {
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  overflow: hidden;
+  padding: 0;
+  border: 1px solid var(--portal-stroke-control);
+  border-radius: var(--portal-radius-surface);
+  background: var(--portal-surface-field);
+  cursor: pointer;
+}
+
+.portal-overview-screen-preview:hover {
+  border-color: var(--portal-stroke-strong);
+}
+
+.portal-overview-screen-preview img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+/* The screen stopped after this frame: keep the last seen picture, clearly not live. */
+.portal-overview-screen-preview img[data-seen='last'] {
+  opacity: 0.55;
+  filter: grayscale(1);
+}
+
+.portal-overview-screen-placeholder {
+  display: grid;
+  width: 100%;
+  height: 100%;
+  place-items: center;
+  color: var(--portal-text-quaternary);
+}
+
+.portal-overview-screen-caption {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  margin: 0;
+  padding: 0;
+  color: var(--portal-text-secondary);
+  font-size: var(--portal-type-caption-size);
+  line-height: 1.35;
+}
+
+.portal-overview-screen-dot {
+  width: 0.375rem;
+  height: 0.375rem;
+  flex: 0 0 auto;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-text-quaternary);
+}
+
+.portal-overview-screen-dot[data-status='live'] {
+  background: var(--portal-raw-green);
+}
+
+.portal-overview-screen-dot[data-status='human'],
+.portal-overview-screen-dot[data-status='other'] {
+  background: var(--portal-status-attention);
+}
+
+.portal-overview-item-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding-inline: 0;
+}
+
+.portal-overview-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.125rem 0.5rem;
+  border: 1px solid transparent;
+  border-radius: var(--portal-radius-round);
+  background: var(--portal-surface-control);
+  color: var(--portal-text-secondary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.35;
+}
+
+.portal-overview-filter-chip:hover {
+  background: var(--portal-surface-row-hover);
+  color: var(--portal-text-primary);
+}
+
+.portal-overview-filter-chip[aria-pressed='true'] {
+  background: var(--portal-surface-brand-selected);
+  color: var(--portal-text-brand);
+}
+
+.portal-overview-filter-chip > span {
+  font-family: var(--portal-font-signal);
+  opacity: 0.75;
+}
+.portal-overview-empty {
+  display: flex;
+  min-height: var(--overview-row-height);
+  align-items: center;
+  margin: 0;
+  padding-inline: 0;
+  color: var(--portal-text-quaternary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.35;
+}
+
+/* An empty Routines card still offers the one thing it is for: making a routine for this agent. */
+.portal-overview-routines-empty {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.25rem;
+  padding-inline: 0;
+}
+
+.portal-overview-routines-empty > .portal-overview-empty {
+  min-width: 0;
+  flex: 1;
+}
+
+.portal-overview-new-routine {
+  display: inline-flex;
+  height: 2rem;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.375rem;
+  padding-inline: 0.5rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: none;
+  color: var(--portal-text-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+}
+
+.portal-overview-new-routine:hover {
+  background: var(--portal-surface-row-hover);
+}
+
+/* ── Needs you: a neutral card, hidden entirely when nothing waits; the amber stays in the row's
+   warning mark, never in the surface ──────────────────────────────────────────────────────── */
+
+.portal-overview-needs {
+  display: flex;
+  flex-direction: column;
+  margin-inline: calc(-1 * var(--overview-inset));
+  padding: var(--portal-card-pad-block) var(--overview-inset);
+  overflow: clip;
+  border-radius: var(--portal-radius-settings-card);
+  background: var(--portal-surface-card);
+}
+
+.portal-overview-need {
+  display: flex;
+  min-height: var(--overview-row-height);
+  align-items: center;
+  gap: 0.625rem;
+  padding-inline: 0;
+}
+.portal-overview-need-icon {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--portal-badge-warn-ink);
+}
+
+.portal-overview-need-label {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-overview-review {
+  height: 2rem;
+  flex-shrink: 0;
+  padding-inline: 0.75rem;
+  border: 0;
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-brand);
+  color: var(--portal-text-on-brand);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1;
+}
+
+.portal-overview-review:hover {
+  background: var(--portal-surface-brand-hover);
+}
+
+/* ── Rows: 36px, a 16px glyph, 14px label and right-aligned metadata; the hover band bleeds to the
+   card's edges while the content stays on the pane's text edge ──────────────────────────────── */
+
+.portal-overview-row {
+  display: flex;
+  width: calc(100% + 2 * var(--overview-inset));
+  min-height: var(--overview-row-height);
+  align-items: center;
+  gap: 0.625rem;
+  margin-inline: calc(-1 * var(--overview-inset));
+  padding-block: 0;
+  padding-inline: var(--overview-inset);
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--portal-text-primary);
+  cursor: pointer;
+  font-family: var(--portal-font-body);
+  text-align: start;
+}
+
+.portal-overview-row:hover,
+.portal-overview-row:focus-within {
+  background: var(--portal-surface-row-hover);
+}
+
+.portal-overview-row-icon {
+  width: 1rem;
+  height: 1rem;
+  flex-shrink: 0;
+  color: var(--portal-text-tertiary);
+}
+
+.portal-overview-row-title,
+.portal-overview-row-main {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--portal-text-primary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-medium);
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.portal-overview-row-main {
+  flex: 1;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  text-align: start;
+}
+
+.portal-overview-switch[data-state='checked'] {
+  border-color: transparent;
+  background-color: var(--portal-surface-brand);
+}
+
+.portal-overview-switch[data-state='checked'] [data-slot='switch-thumb'] {
+  background-color: var(--portal-text-on-brand);
+}
+
+.portal-overview-row-title {
+  flex: 1;
+}
+
+.portal-overview-row-meta {
+  margin-inline-start: auto;
+  color: var(--portal-text-tertiary);
+  font-family: var(--portal-font-signal);
+  font-size: var(--portal-type-meta-size);
+  font-weight: var(--portal-weight-display);
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.portal-overview-member-row {
+  cursor: default;
+}
+
+.portal-overview-member-row:hover,
+.portal-overview-member-row:focus-within {
+  background: none;
+}
+
+.portal-overview-member-orb {
+  width: 1.25rem;
+  height: 1.25rem;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: var(--portal-radius-round);
+}
+
+.portal-overview-row-meta[data-status-tone='working'] {
+  color: var(--portal-text-brand);
+}
+
+.portal-overview-row-meta[data-status-tone='attention'] {
+  color: var(--portal-badge-warn-ink);
+}
+
+.portal-overview-row-meta[data-status-tone='error'] {
+  color: var(--portal-status-error-ink);
+}
+
+.portal-overview-purpose-card {
+  padding: 1rem var(--overview-inset);
+}
+
+.portal-overview-purpose-text {
+  margin: 0;
+  color: var(--portal-text-secondary);
+  font-family: var(--portal-font-body);
+  font-size: var(--portal-type-body-size);
+  font-weight: var(--portal-weight-regular);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+/* ── Status motion: M6's rhythms, and nothing under reduced motion ─────────────────────────── */
+
+@keyframes portal-overview-dot-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.4;
+  }
+}
+
+@keyframes portal-overview-dot-fade {
+  0%,
+  100% {
+    opacity: 0.4;
+  }
+
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes portal-overview-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+
+  to {
+    background-position: -100% 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .portal-overview-status-dot[data-status='working'],
+  .portal-overview-status-dot[data-status='thinking'],
+  .portal-overview-status-word[data-status='thinking'] {
+    animation: none;
+  }
+
+  .portal-overview-status-word[data-status='thinking'] {
+    background: none;
+    color: var(--portal-text-secondary);
+    -webkit-text-fill-color: currentColor;
+  }
+}

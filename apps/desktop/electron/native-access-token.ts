@@ -1,0 +1,175 @@
+import type { NativeTokenSet } from './native-oauth'
+
+export interface NativeAccessTokenOptions {
+  forceRefresh?: boolean
+  /** A late 401 must reuse a concurrent rotation rather than rotate its winner again. */
+  rejectedAccessToken?: string
+}
+
+export interface NativeAccessTokenCoordinatorDeps {
+  /**
+   * Whether a stored set can be renewed at all. Defaults to "has a refresh
+   * token"; Hermes Cloud agent bearers carry none but renew by re-exchange.
+   */
+  canRefresh?: (tokens: NativeTokenSet, baseUrl: string) => boolean
+  /**
+   * Mint a token set for a host with nothing stored (Hermes Cloud: a
+   * discovered agent re-exchanges from the live portal session). Resolving
+   * null — or an auth rejection — means "not signed in". Shares the host's
+   * single refresh flight and epoch fence.
+   */
+  bootstrapTokens?: (baseUrl: string) => Promise<NativeTokenSet | null>
+  clearTokens: (baseUrl: string) => void
+  isRefreshAuthRejection: (error: unknown) => boolean
+  /** An auth rejection the caller must see as itself rather than as "not signed in" (a Cloud
+   *  machine's refused Nous login names its reason): cleared like any other, then thrown. */
+  isSurfacedRejection?: (error: unknown) => boolean
+  loadTokens: (baseUrl: string) => NativeTokenSet | null
+  normalizeBaseUrl: (baseUrl: string) => string
+  nowSeconds?: () => number
+  /**
+   * `forced` is true when the caller reported the stored access token as
+   * rejected (a 401), so handing the same token back cannot help.
+   */
+  refreshTokens: (baseUrl: string, tokens: NativeTokenSet, context: { forced: boolean }) => Promise<NativeTokenSet>
+  storeTokens: (baseUrl: string, tokens: NativeTokenSet) => void
+  tokenNeedsRefresh: (tokens: NativeTokenSet, nowSeconds: number) => boolean
+}
+
+export class NativeAuthChangedError extends Error {
+  constructor() {
+    super('Authentication changed while the request was in progress. Try again.')
+  }
+}
+
+/**
+ * One owner for refresh flights and explicit native-token mutations. Per-host
+ * token epochs fence refreshes; login epochs order pending browser flows without
+ * discarding a valid rotation if a login is abandoned. Other hosts are independent.
+ */
+export function createNativeAccessTokenCoordinator(deps: NativeAccessTokenCoordinatorDeps) {
+  const refreshFlights = new Map<string, Promise<string | null>>()
+  const authEpochs = new Map<string, number>()
+  const loginEpochs = new Map<string, number>()
+  const epochFor = (baseUrl: string) => authEpochs.get(baseUrl) ?? 0
+
+  function beginLogin(rawBaseUrl: string): () => boolean {
+    const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
+    const epoch = (loginEpochs.get(baseUrl) ?? 0) + 1
+    loginEpochs.set(baseUrl, epoch)
+
+    return () => loginEpochs.get(baseUrl) === epoch
+  }
+
+  function beginExplicitAuthChange(baseUrl: string): void {
+    beginLogin(baseUrl)
+    authEpochs.set(baseUrl, epochFor(baseUrl) + 1)
+    refreshFlights.delete(baseUrl)
+  }
+
+  async function ensure(rawBaseUrl: string, options: NativeAccessTokenOptions = {}): Promise<string | null> {
+    const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
+    const existingFlight = refreshFlights.get(baseUrl)
+
+    if (existingFlight) {
+      return existingFlight
+    }
+
+    const tokens = deps.loadTokens(baseUrl)
+
+    if (!tokens) {
+      return deps.bootstrapTokens ? runFlight(baseUrl, () => deps.bootstrapTokens!(baseUrl), false) : null
+    }
+
+    const nowSeconds = deps.nowSeconds?.() ?? Math.floor(Date.now() / 1_000)
+    const rejectedCurrentToken = !options.rejectedAccessToken || options.rejectedAccessToken === tokens.accessToken
+    const forced = Boolean(options.forceRefresh && rejectedCurrentToken)
+
+    if (!forced && !deps.tokenNeedsRefresh(tokens, nowSeconds)) {
+      return tokens.accessToken
+    }
+
+    if (!(deps.canRefresh ? deps.canRefresh(tokens, baseUrl) : Boolean(tokens.refreshToken))) {
+      deps.clearTokens(baseUrl)
+
+      return null
+    }
+
+    return runFlight(baseUrl, () => deps.refreshTokens(baseUrl, tokens, { forced }), true)
+  }
+
+  // One flight per host: a refresh of the stored set, or a bootstrap when
+  // nothing is stored. An auth rejection clears (refresh) / reports signed
+  // out (bootstrap); anything else propagates and keeps the stored set.
+  async function runFlight(
+    baseUrl: string,
+    mint: () => Promise<NativeTokenSet | null>,
+    clearOnRejection: boolean
+  ): Promise<string | null> {
+    const flightEpoch = epochFor(baseUrl)
+
+    const assertCurrent = () => {
+      if (epochFor(baseUrl) !== flightEpoch) {
+        throw new NativeAuthChangedError()
+      }
+    }
+
+    const refreshFlight = (async (): Promise<string | null> => {
+      let rotated: NativeTokenSet | null
+
+      try {
+        rotated = await mint()
+      } catch (error) {
+        assertCurrent()
+
+        if (deps.isRefreshAuthRejection(error)) {
+          if (clearOnRejection) {
+            deps.clearTokens(baseUrl)
+          }
+
+          if (deps.isSurfacedRejection?.(error)) {
+            throw error
+          }
+
+          return null
+        }
+
+        throw error
+      }
+
+      if (!rotated) {
+        return null
+      }
+
+      assertCurrent()
+      deps.storeTokens(baseUrl, rotated)
+
+      return rotated.accessToken
+    })()
+
+    refreshFlights.set(baseUrl, refreshFlight)
+
+    try {
+      return await refreshFlight
+    } finally {
+      if (refreshFlights.get(baseUrl) === refreshFlight) {
+        refreshFlights.delete(baseUrl)
+      }
+    }
+  }
+
+  return {
+    ensure,
+    beginLogin,
+    storeTokens: (rawBaseUrl: string, tokens: NativeTokenSet) => {
+      const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
+      beginExplicitAuthChange(baseUrl)
+      deps.storeTokens(baseUrl, tokens)
+    },
+    clearTokens: (rawBaseUrl: string) => {
+      const baseUrl = deps.normalizeBaseUrl(rawBaseUrl)
+      beginExplicitAuthChange(baseUrl)
+      deps.clearTokens(baseUrl)
+    }
+  }
+}

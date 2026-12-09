@@ -260,3 +260,35 @@ def test_publish_refuses_dangling_symlink_without_writing_journal_or_target(tmp_
     assert link.is_symlink()
     assert not target.exists()
     assert not (install_state_dir(repo) / "publication.json").exists()
+
+
+@pytest.mark.platforms("posix")
+def test_publish_refuses_dangling_home_symlink_without_writing_journal(tmp_path, monkeypatch):
+    """The resolved home hides a home that is itself a dangling symlink;
+    fresh publication must refuse before writing journal or target."""
+    from hermes_cli.runtime_state import runtime_lock
+    from pm import paths
+    from pm.environments import install_state_dir
+    from pm.publication import PluginSelection
+
+    home = tmp_path / "home"
+    home.mkdir()
+    link_home = home / "linked-home"
+    link_home.symlink_to(home / "missing-home")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setattr(paths, "repo_root", lambda: repo)
+
+    with runtime_lock(repo):
+        change = PluginSelection({
+            "home": str(link_home),
+            "enabled": ["google"],
+            "disabled": [],
+            "created_config": {"_config_version": _latest_version()},
+        })
+        with pytest.raises(ValueError, match="dangling home symlink"):
+            change.publish(repo)
+
+    assert not (home / "missing-home").exists()
+    assert not (install_state_dir(repo) / "publication.json").exists()

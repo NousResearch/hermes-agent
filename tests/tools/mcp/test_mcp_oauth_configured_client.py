@@ -636,28 +636,49 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
 def test_configured_client_binding_is_never_replaced_by_evidence_from_a_concurrent_build(hermes_home, monkeypatch) -> None:
     """A provider build records a pre-binding sign-in's evidence while another process finishes a sign-in
     and binds the client. Whatever the interleaving, the binding survives: evidence from metadata that
-    names only the shared host would otherwise let a later sign-in at a sibling server take the secret."""
+    names only the shared host would otherwise let a later sign-in at a sibling server take the secret.
+
+    The evidence write is held back until the peer has either bound or is waiting on the binding lock,
+    so the peer's write always lands between the evidence capture's read and its write when nothing
+    serializes them."""
     import threading
+
+    import hermes_cli.auth as auth_mod
+    from tests.waiting import wait_until
 
     tenant_a, tenant_b = "https://as1.example.com/tenant-a", "https://as1.example.com/tenant-b"
     srv = _MovingAuthServer(hermes_home, monkeypatch, name="evidence_race")
     srv.current, srv.issued_by_origin = tenant_a, True
     srv.connect()
     srv.forget_binding_as_before_the_fix()  # signed in before bindings existed: evidence comes from .meta.json
-    load = HermesTokenStorage.load_oauth_metadata
+    load, kernel_lock = HermesTokenStorage.load_oauth_metadata, auth_mod._kernel_lock
     peer: list[threading.Thread] = []
+    peer_settled = threading.Event()  # the peer has bound, or is blocked on the lock the capture holds
+
+    def peer_binds() -> None:
+        HermesTokenStorage(srv.name).bind_configured_client("configured", tenant_a)
+        peer_settled.set()
+
+    def kernel_lock_noting_contention(lock_file, acquire):
+        try:
+            return kernel_lock(lock_file, acquire)
+        except OSError:
+            if peer and threading.current_thread() is peer[0]:
+                peer_settled.set()
+            raise
 
     def load_while_a_peer_binds(storage):  # the evidence capture's read of the saved metadata
         if not peer:  # another process completes its sign-in at tenant-a now
-            peer.append(threading.Thread(target=HermesTokenStorage(srv.name).bind_configured_client,
-                                         args=("configured", tenant_a)))
+            peer.append(threading.Thread(target=peer_binds))
             peer[0].start()
-            peer[0].join(timeout=0.5)
+            wait_until(peer_settled.is_set, what="the peer to bind or block on the binding lock")
         return load(storage)
 
+    monkeypatch.setattr(auth_mod, "_kernel_lock", kernel_lock_noting_contention)
     monkeypatch.setattr(HermesTokenStorage, "load_oauth_metadata", load_while_a_peer_binds)
     srv.provider()
     peer[0].join(timeout=10)
+    assert not peer[0].is_alive()
     monkeypatch.setattr(HermesTokenStorage, "load_oauth_metadata", load)
     assert HermesTokenStorage(srv.name).configured_client_issuer("configured") == tenant_a
     srv.current = tenant_b

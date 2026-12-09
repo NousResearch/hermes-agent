@@ -2,7 +2,7 @@
 """Fail when a ``.env`` file is parsed by anything outside ``hermes_cli/dotenv_parser.py``.
 
 Every ``.env`` reader in Hermes must go through ``hermes_cli.dotenv_parser`` (directly or via
-``hermes_cli.env_loader.resolve_profile_dotenv`` / ``resolve_home_dotenv`` / ``agent.secret_scope``)
+``hermes_cli.env_loader.resolve_home_dotenv`` / ``agent.secret_scope``)
 so launch and routed profiles agree on tokenization, UTF-8 BOM/latin-1 decoding,
 ``home_runs_elsewhere`` gating, and profile-isolated ``${VAR}`` expansion.
 
@@ -67,12 +67,12 @@ def _check_call(
     if dyn is not None:
         return (
             f"{rel}:{node.lineno}: dynamic `{dyn}` — route .env reads "
-            "through hermes_cli.dotenv_parser (or env_loader.resolve_profile_dotenv)"
+            "through hermes_cli.dotenv_parser (or env_loader.resolve_home_dotenv)"
         )
     if isinstance(node.func, ast.Name) and (node.func.id in BARE_BANNED_CALLS or node.func.id in dotenv_symbols):
         return (
             f"{rel}:{node.lineno}: direct `{node.func.id}(...)` call — route .env reads "
-            "through hermes_cli.dotenv_parser (or env_loader.resolve_profile_dotenv)"
+            "through hermes_cli.dotenv_parser (or env_loader.resolve_home_dotenv)"
         )
     if (
         isinstance(node.func, ast.Attribute)
@@ -82,7 +82,7 @@ def _check_call(
     ):
         return (
             f"{rel}:{node.lineno}: direct `{node.func.value.id}.{node.func.attr}(...)` call — "
-            "route .env reads through hermes_cli.dotenv_parser (or env_loader.resolve_profile_dotenv)"
+            "route .env reads through hermes_cli.dotenv_parser (or env_loader.resolve_home_dotenv)"
         )
     return None
 
@@ -122,7 +122,7 @@ def scan_file(path: Path) -> list[str]:
                     if not suppressed(node.lineno):
                         findings.append(
                             f"{rel}:{node.lineno}: direct `import {alias.name}` — route .env reads "
-                            "through hermes_cli.dotenv_parser (or env_loader.resolve_profile_dotenv)"
+                            "through hermes_cli.dotenv_parser (or env_loader.resolve_home_dotenv)"
                         )
         elif isinstance(node, ast.ImportFrom) and _is_dotenv_mod(node.module or ""):
             for alias in node.names:
@@ -131,7 +131,7 @@ def scan_file(path: Path) -> list[str]:
                 names = ", ".join(a.name for a in node.names)
                 findings.append(
                     f"{rel}:{node.lineno}: direct `from {node.module} import {names}` — route .env reads "
-                    "through hermes_cli.dotenv_parser (or env_loader.resolve_profile_dotenv)"
+                    "through hermes_cli.dotenv_parser (or env_loader.resolve_home_dotenv)"
                 )
         elif isinstance(node, ast.Call) and not suppressed(node.lineno):
             hit = _check_call(node, rel, dotenv_modules, dotenv_symbols)
@@ -188,7 +188,7 @@ def main(argv: list[str]) -> int:
             print(line, file=sys.stderr)
         print(
             f"\ncheck_dotenv_readers: {len(findings)} violation(s). "
-            "Use hermes_cli.dotenv_parser / env_loader.resolve_profile_dotenv, or tag a "
+            "Use hermes_cli.dotenv_parser / env_loader.resolve_home_dotenv, or tag a "
             "justified non-parser sentinel with `# dotenv-reader: ok — <reason>`.",
             file=sys.stderr,
         )

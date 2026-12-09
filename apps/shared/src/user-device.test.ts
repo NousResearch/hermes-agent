@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { userDeviceDeclaration, type UserDeviceState } from './user-device'
+import { agentUserDeviceMode, userDeviceAgentKey, userDeviceDeclaration, type UserDeviceState } from './user-device'
 
 const descriptor: UserDeviceState['descriptor'] = {
   arch: 'arm64',
@@ -16,15 +16,28 @@ const descriptor: UserDeviceState['descriptor'] = {
   username: 'tek'
 }
 
-describe('userDeviceDeclaration', () => {
-  it('sends nothing about the computer while the setting is Off', () => {
-    const off = userDeviceDeclaration({ descriptor, mode: 'off' })
+const reviews = { connectionId: 'cloud-reviews', profile: 'default' }
+const spark = { connectionId: 'spark', profile: 'coder' }
 
-    expect(off).toEqual({ device_id: 'dev-0001', mode: 'off' })
-    expect(JSON.stringify(off)).not.toMatch(/teks-mbp|\/Users\/tek|macOS/)
+describe('per-agent execution on this computer', () => {
+  it('is on (ask every time) for an agent nobody set', () => {
+    expect(agentUserDeviceMode({ agents: {} }, spark)).toBe('ask')
   })
 
-  it('sends the full descriptor with the setting while it is on', () => {
-    expect(userDeviceDeclaration({ descriptor, mode: 'ask' })).toEqual({ ...descriptor, mode: 'ask' })
+  it('keys one agent across the spellings of the local machine and default profile', () => {
+    expect(userDeviceAgentKey({ connectionId: null, profile: '' })).toBe(
+      userDeviceAgentKey({ connectionId: 'local', profile: 'default' })
+    )
+    expect(userDeviceAgentKey(reviews)).not.toBe(userDeviceAgentKey({ ...reviews, connectionId: 'spark' }))
+  })
+
+  it("names only that connection's Off agents in its declaration", () => {
+    const state: UserDeviceState = {
+      agents: { [userDeviceAgentKey(reviews)]: 'off', [userDeviceAgentKey(spark)]: 'always' },
+      descriptor
+    }
+
+    expect(userDeviceDeclaration(state, 'cloud-reviews')).toEqual({ ...descriptor, mode: 'ask', off_profiles: ['default'] })
+    expect(userDeviceDeclaration(state, 'spark')).toEqual({ ...descriptor, mode: 'ask', off_profiles: [] })
   })
 })

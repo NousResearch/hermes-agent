@@ -225,21 +225,34 @@ async def config_set(connection, ref, params):
 
 
 async def _broadcast_skin(connection):
-    """Main repainted every surface of the profile: ``skin.changed`` on each attached session."""
+    """Main repainted every surface of the profile: ``skin.changed`` on each attached session
+    plus session-less transports watching this profile."""
+    home = Path(connection.authority.profile_id)
+
     def resolve():
         import sys
         from gateway.run import _profile_runtime_scope
         from hermes_cli.config import load_config
+        from hermes_constants import profile_name_for_home
         from tui_gateway.change_watcher import skin_payload
-        with _profile_runtime_scope(Path(connection.authority.profile_id)):
+        with _profile_runtime_scope(home):
             payload = skin_payload(load_config())
-        if (server := sys.modules.get('tui_gateway.server')) is not None:
-            server._note_skin_broadcast()  # as main: the config watcher must not repaint it again
-        return payload
-    payload = await asyncio.to_thread(resolve)
+            server = sys.modules.get('tui_gateway.server')
+            if server is not None:
+                server._note_skin_broadcast()  # inside profile scope: record THIS profile's baseline
+                profile_name = server._profile_name_for_watched_home(home, server._launch_home())
+            else:
+                profile_name = profile_name_for_home(home) or 'default'
+        return payload, profile_name
+
+    payload, profile_name = await asyncio.to_thread(resolve)
+    tagged = {**payload, 'profile': profile_name} if isinstance(payload, dict) and payload else payload
     for session_id, live in list(connection.authority.sessions.items()):
         if live.subscribers:
-            live.event_stream.publish(session_id, payload, event_type='skin.changed')
+            live.event_stream.publish(session_id, tagged, event_type='skin.changed')
+    import sys
+    if (server := sys.modules.get('tui_gateway.server')) is not None:
+        server._broadcast_profile_skin(home, payload)
 
 
 def current_tier(connection, ref, policy):

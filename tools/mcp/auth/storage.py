@@ -41,6 +41,9 @@ _SDK_CLASSES: dict[str, Any] = {}
 _REFRESH_FENCE_TIMEOUT_SECONDS = 60.0
 _FENCE_CONTENTION_ERRNOS = frozenset({errno.EWOULDBLOCK, errno.EAGAIN, errno.EACCES, errno.EDEADLK})
 _TOKEN_DIR_NAME = "mcp-tokens"
+# Marks a client record Hermes wrote from ``oauth.client_id``. A registration response cannot carry it:
+# the SDK validates it into its model, which drops unknown keys, and ``set_client_info`` writes that.
+_CONFIGURED_CLIENT_MARK = "hermes_configured"
 
 class RefreshFenceTimeout(RuntimeError):
     """The refresh fence could not be acquired within its bound.
@@ -242,12 +245,16 @@ def _model_json(model: Any) -> dict:
 
 class HermesTokenStorage:
     """Persist OAuth state as ``HERMES_HOME/mcp-tokens/<server_name>`` + ``.json`` (tokens),
-    ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused)."""
+    ``.client.json`` (client info), ``.meta.json`` (server metadata), ``.cimd-off`` (CIMD refused),
+    ``.client-binding.json`` (the authorization server a configured ``oauth.client_id`` is bound to)."""
 
     def __init__(self, server_name: str, *, hermes_home: str | Path | None = None):
         self._server_name = _safe_filename(server_name)
         self._hermes_home = Path(hermes_home) if hermes_home is not None else None
         self.loaded_issuer: str | None = None
+        # Whether the client record ``get_client_info`` last returned is the configured client
+        # (``write_configured_client_info``), read in the same load: never a registration of its own.
+        self.loaded_client_configured = False
         self._bound_issuer: str | None = None
 
     def _path(self, suffix: str) -> Path:
@@ -257,6 +264,7 @@ class HermesTokenStorage:
     _client_info_path = partialmethod(_path, ".client.json")
     _meta_path = partialmethod(_path, ".meta.json")
     _cimd_rejected_path = partialmethod(_path, ".cimd-off")
+    _client_binding_path = partialmethod(_path, ".client-binding.json")
 
     def _state_paths(self) -> tuple[Path, Path, Path]:
         return self._tokens_path(), self._client_info_path(), self._meta_path()
@@ -372,12 +380,24 @@ class HermesTokenStorage:
 
     async def get_client_info(self) -> OAuthClientInformationFull | None:
         coerced: list[bool] = []
-        info = self._load_model(
-            self._client_info_path(), "OAuthClientInformationFull", "client info",
-            lambda data: coerced.append(self._coerce_secret_auth_method(data)))
+        configured: list[bool] = []
+
+        def fixup(data: dict) -> None:
+            configured.append(data.pop(_CONFIGURED_CLIENT_MARK, None) is True)
+            coerced.append(self._coerce_secret_auth_method(data))
+        info = self._load_model(self._client_info_path(), "OAuthClientInformationFull", "client info", fixup)
+        self.loaded_client_configured = info is not None and configured[0]
         if info is not None and coerced[0]:
-            _write_json(self._client_info_path(), _model_json(info))
+            if self.loaded_client_configured:
+                self.write_configured_client_info(info)
+            else:
+                _write_json(self._client_info_path(), _model_json(info))
         return info
+
+    def write_configured_client_info(self, client_info: OAuthClientInformationFull) -> None:
+        """Store the client record built from ``oauth.client_id``, marked as such: only that record may
+        bind the configured client to a server (``coordinator.bind_configured_client``)."""
+        _write_json(self._client_info_path(), {**_model_json(client_info), _CONFIGURED_CLIENT_MARK: True})
 
     async def set_client_info(self, client_info: OAuthClientInformationFull) -> None:
         data = _model_json(client_info)
@@ -412,6 +432,52 @@ class HermesTokenStorage:
         except OSError as exc:
             logger.debug("Could not record CIMD rejection at %s: %s", path, exc)
 
+    def configured_client_issuer(self, client_id: str) -> str | None:
+        """The authorization server a configured ``oauth.client_id`` first signed in with, or None.
+        Kept by ``remove()``: a re-login must not hand the configured secret to a server it moved to."""
+        return self._configured_client_field(client_id, "issuer")
+
+    def configured_client_evidence(self, client_id: str) -> str | None:
+        """For an unbound configured client signed in before bindings existed: the issuer its tokens
+        recorded, kept by ``remove()`` until the next discovery settles the binding from it."""
+        return None if self.configured_client_issuer(client_id) else self._configured_client_field(client_id, "evidence")
+
+    def _configured_client_field(self, client_id: str, key: str) -> str | None:
+        data = _read_json(self._client_binding_path())
+        value = data.get(key) if isinstance(data, dict) and data.get("client_id") == client_id else None
+        return value if isinstance(value, str) and value else None
+
+    def bind_configured_client(self, client_id: str, issuer: str) -> None:
+        """Record *issuer* for the configured client unless one is already recorded for it."""
+        if self.configured_client_issuer(client_id) is None:
+            _write_json(self._client_binding_path(), {"client_id": client_id, "issuer": issuer})
+
+    def record_configured_client_evidence(self) -> None:
+        """A client signed in by a Hermes from before bindings existed has no binding, but its sign-in left a
+        record of the server: its tokens' ``hermes_issuer``, else the metadata saved with them (a device
+        sign-in from back then stamped no ``hermes_issuer``). That holds whether or not the client record
+        still carries the ``issuer`` a device login stamped on it. Keep that as evidence
+        (``configured_client_evidence``) before a wipe or a rewrite loses it. Never touches an existing
+        binding file."""
+        if self._client_binding_path().exists():
+            return
+        client, tokens = _read_json(self._client_info_path()), _read_json(self._tokens_path())
+        if not (isinstance(client, dict) and isinstance(tokens, dict)):
+            return
+        client_id = client.get("client_id")
+        if not (isinstance(client_id, str) and client_id):
+            return
+        recorded = tokens.get("hermes_issuer")
+        if not recorded:
+            meta = self.load_oauth_metadata()  # an unreadable cache reads as absent
+            recorded = str(meta.issuer) if meta is not None else None
+        if isinstance(recorded, str) and recorded:
+            _write_json(self._client_binding_path(), {"client_id": client_id, "evidence": recorded})
+
+    def forget_configured_client(self) -> None:
+        """Drop the configured-client binding (the server entry itself was removed)."""
+        self._client_binding_path().unlink(missing_ok=True)
+
     def cimd_rejected(self) -> bool:
         """True when this server has refused our metadata document before."""
         return self._cimd_rejected_path().exists()
@@ -422,6 +488,7 @@ class HermesTokenStorage:
         server's metadata document cannot be re-fetched (#115329)."""
         # The ``.refresh.lock`` sidecar is deliberately kept: flock is inode-bound, so unlinking it
         # while a peer holds the fence would let the next acquirer lock a fresh inode (two holders).
+        self.record_configured_client_evidence()
         for p in (self._tokens_path(), self._client_info_path(), self._cimd_rejected_path(),
                   *(() if keep_metadata else (self._meta_path(),))):
             p.unlink(missing_ok=True)

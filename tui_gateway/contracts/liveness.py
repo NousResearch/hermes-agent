@@ -74,6 +74,10 @@ class UserDeviceDescriptor(Params):
     #: cua-driver is installed on this computer, so ``computer_use`` can drive its apps.
     computer_use: bool = False
     app_version: Annotated[str, Field(max_length=64)] = ""
+    #: The agents (profile names) on this backend whose setting the user turned Off in their agent
+    #: settings: their sessions take this declaration as Off (never offered the device, withdrawn if they
+    #: had it). Sent only to a backend whose answer said ``device_bridge_profiles``.
+    off_profiles: Annotated[list[Annotated[str, Field(max_length=128)]], Field(max_length=512)] = []
 
 
 class UserDeviceOff(Params):
@@ -137,6 +141,9 @@ class ClientCapabilitiesResult(Result):
     project_sessions_paging: bool = False
     #: This backend accepts ``device`` (the user's computer) and sends the ``device.*`` requests.
     device_bridge: bool = False
+    #: This backend reads a device declaration's ``off_profiles``: the setting is per agent. An older one
+    #: refuses the unknown key, so a client sends it only when this is true.
+    device_bridge_profiles: bool = False
 
 
 method("client.capabilities", params=ClientCapabilitiesParams, result=ClientCapabilitiesResult,

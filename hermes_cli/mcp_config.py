@@ -1070,6 +1070,9 @@ def cmd_mcp_remove(args):
         _success("Cleaned up OAuth tokens")
     except Exception:
         pass
+    # Only a removal that also wiped the sign-in may drop its server tie: a re-added entry starts unbound.
+    from tools.mcp.auth import HermesTokenStorage
+    HermesTokenStorage(name).forget_configured_client()
 
 
 def cmd_mcp_list(args=None):

@@ -24,6 +24,7 @@ import { invalidateConnectors } from './data/keys'
 import { useRenameAccount, type WriteOutcome } from './data/mutations'
 import { seedLocalServers, startConnectorPersistence, storeLocalServers } from './data/persist'
 import { prefetchConnectorTools, usePrefetchConnectedTools } from './data/prefetch'
+import { startProviderAppSignIn, useProviderApps } from './data/provider-apps'
 import { useHostedConnectors, usePluginServers } from './data/queries'
 import { asConnectorError } from './data/rpc'
 import {
@@ -72,7 +73,10 @@ export function ConnectorsTab({
   const copy = t.connectorsPage
   const agentCopy = useAgentCapabilityCopy()
 
+  const redesigned = redesignLayout && !agentLayout
   const hosted = useHostedConnectors(profile)
+  // Model providers (ChatGPT) list as apps on the redesigned Connections page only.
+  const providerApps = useProviderApps(profile, redesigned)
   const pluginServers = usePluginServers(profile)
   const mcp = useMcpServers({ gateway, pluginServers, profile })
   const abandoned = useStore($abandonedConnects)
@@ -119,13 +123,15 @@ export function ConnectorsTab({
   }, [local, mcp.configLoading, profile])
 
   const cards = useMemo(
-    () =>
-      deriveCards({
+    () => [
+      ...deriveCards({
         hosted: forgetAbandoned(hosted.rows, new Set(abandoned)),
         local: servers,
         titles: hosted.titles
       }),
-    [abandoned, hosted.rows, hosted.titles, servers]
+      ...providerApps.cards
+    ],
+    [abandoned, hosted.rows, hosted.titles, providerApps.cards, servers]
   )
 
   useEffect(startConnectorPersistence, [])
@@ -144,6 +150,16 @@ export function ConnectorsTab({
   useOpenFromRoute(cards, profile, setOpenKey, setPendingRename)
 
   const runVerb = (card: ConnectorCardModel) => {
+    if (card.provider !== undefined) {
+      if (card.verb === 'connect') {
+        startProviderAppSignIn(card, profile)
+      } else {
+        setOpenKey(cardKey(card))
+      }
+
+      return
+    }
+
     if (!agentControls && card.verb === 'turnBackOn') {
       setOpenKey(cardKey(card))
 
@@ -176,8 +192,6 @@ export function ConnectorsTab({
         }
       }
     : undefined
-
-  const redesigned = redesignLayout && !agentLayout
 
   // The app-level disconnect speaks for every active account the summary names, one after another.
   const disconnectApp = async (card: ConnectorCardModel): Promise<WriteOutcome> => {
@@ -296,6 +310,7 @@ export function ConnectorsTab({
           openCard={openCard}
           pendingRename={pendingRename}
           profile={profile}
+          providers={providerApps.providers}
           togglePendingKey={switcher.pending}
         />
       ) : (

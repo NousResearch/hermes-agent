@@ -191,6 +191,8 @@ describe('connections filter', () => {
       'data-analytics': 0,
       'design-content': 1,
       engineering: 0,
+      google: 0,
+      'model-providers': 0,
       money: 1,
       other: 1,
       reference: 0,

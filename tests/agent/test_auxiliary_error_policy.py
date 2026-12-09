@@ -261,7 +261,7 @@ def test_pool_recovery_reuses_the_failed_requests_verdict(monkeypatch, route_tag
 def test_opencode_go_upstream_throttle_keeps_the_key_on_an_unnamed_route(monkeypatch, route, is_async):
     """A ``custom`` or untagged auto route at the main runtime's OpenCode Go host: the one classification per request
     is made on opencode-go, so Go's per-model upstream 429 rotates no key and the call falls back."""
-    import model_tools  # registers the bundled provider profiles
+    import tools.schemas  # registers the bundled provider profiles
     from agent import auxiliary_client as aux
 
     seen, real_pool_provider = [], aux._recoverable_pool_provider
@@ -295,7 +295,7 @@ def test_a_custom_zen_endpoint_is_not_classified_as_the_main_runtimes_go(is_asyn
     """OpenCode Zen and Go share opencode.ai: a custom Zen endpoint with its own key, while the main runtime is Go,
     is judged as custom, so its upstream 429 gets the same-key retry and the second request answers. So is
     an endpoint on Go's path at another origin."""
-    import model_tools  # registers the bundled provider profiles
+    import tools.schemas  # registers the bundled provider profiles
 
     sent, statuses = [], iter([429, 200])
 
@@ -379,6 +379,15 @@ def test_streamed_certificate_failure_is_not_resent_non_streaming(is_async):
     assert (outcome.attempts, outcome.fell_back) == (1, True)  # one doomed connection, then the next provider
 
 
+@pytest.mark.parametrize("is_async", [False, True], ids=["sync", "async"])
+def test_streamed_provider_refusal_is_not_resent_non_streaming(is_async):
+    """A Nous 403 refuses the request itself; a non-streaming resend gets the same 403."""
+    refused = sdk(403, "You tried to access something that you don't have permissions for.")
+    with patch("agent.auxiliary_client._aux_progress_active", return_value=True):
+        outcome = run_ladder([refused, refused], provider="nous", is_async=is_async)
+    assert (outcome.attempts, outcome.fell_back) == (1, True)
+
+
 @pytest.mark.parametrize("hook,expected", [
     ({"reason": FailoverReason.model_not_found, "should_fallback": False}, (1, False)),
     ({"reason": FailoverReason.rate_limit, "retryable": False, "should_rotate_credential": True}, (1, True)),
@@ -404,7 +413,7 @@ def test_opencode_go_candidate_classifies_on_its_concrete_provider(monkeypatch, 
     """A sync candidate tagged opencode-go (converted to async by ``async_call_llm``) classifies on Go's
     profile: the upstream throttle quarantines the candidate without rotating its key. A discovered candidate keeps
     the route label ``api-key`` as its effective provider and names Go in its backend tag."""
-    import model_tools  # registers the bundled provider profiles
+    import tools.schemas  # registers the bundled provider profiles
     from agent import auxiliary_error_policy as aux_errors
 
     seen, real = [], aux_errors.classify_api_error
@@ -441,7 +450,7 @@ def test_opencode_go_candidate_classifies_on_its_concrete_provider(monkeypatch, 
 def test_discovered_api_key_client_classifies_on_its_concrete_provider(monkeypatch, is_async):
     """Auto discovery's API-key step builds the OpenCode Go client itself (no hand-set tag): its upstream
     throttle is judged on Go's profile, not under the route label "api-key", so the key is not rotated."""
-    import model_tools  # registers the bundled provider profiles
+    import tools.schemas  # registers the bundled provider profiles
     from agent import auxiliary_client as aux, auxiliary_error_policy as aux_errors
 
     seen, real = [], aux_errors.classify_api_error

@@ -16,9 +16,11 @@ from agent.image_gen_provider import DEFAULT_ASPECT_RATIO, resolve_aspect_ratio,
 from plugins.image_gen._common import (
     StaticImageGenProvider, catalog_rows, collect_source_images, error_factory,
     load_image_gen_config, materialize_image, post_json)
-from tools.xai_http import (
-    build_xai_storage_options, hermes_xai_user_agent, maybe_mark_xai_storage_notice_seen,
-    read_xai_imagine_storage_config, resolve_xai_http_credentials, xai_storage_notice_text)
+from hermes_cli.auth_xai import resolve_xai_http_credentials
+from hermes_cli.version_info import hermes_user_agent
+from .storage import (
+    build_xai_storage_options, maybe_mark_xai_storage_notice_seen, read_xai_imagine_storage_config,
+    xai_storage_notice_text)
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +78,7 @@ def _fetch_live_models(creds: Optional[dict[str, Any]] = None) -> dict[str, dict
         raise RuntimeError("no xAI credentials")
     response = requests.get(
         f"{_base_url(creds)}/image-generation-models",
-        headers={"Authorization": f"Bearer {api_key}", "User-Agent": hermes_xai_user_agent()},
+        headers={"Authorization": f"Bearer {api_key}", "User-Agent": hermes_user_agent("Hermes-Agent")},
         timeout=_LIVE_TIMEOUT)
     response.raise_for_status()
     payload = response.json()
@@ -269,7 +271,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
 
         headers = {
             "Authorization": f"Bearer {api_key}", "Content-Type": "application/json",
-            "User-Agent": hermes_xai_user_agent(),
+            "User-Agent": hermes_user_agent("Hermes-Agent"),
         }
         base_url = _base_url(creds)
         storage_options = build_xai_storage_options(
@@ -290,7 +292,7 @@ class XAIImageGenProvider(StaticImageGenProvider):
                 payload["images"] = image_fields
             endpoint_url = f"{base_url}/images/edits"
         else:
-            payload = {
+            payload: dict[str, Any] = {
                 "model": model_id, "prompt": prompt, "aspect_ratio": _XAI_ASPECT_RATIOS.get(aspect, "1:1"),
                 "resolution": xai_res,
             }
@@ -333,8 +335,9 @@ class XAIImageGenProvider(StaticImageGenProvider):
         if public_url:
             extra["public_url"] = public_url
         extra.update({key: file_output[key] for key in _FILE_OUTPUT_EXTRA_KEYS if key in file_output})
-        if result.get("usage"):
-            extra["usage"] = result["usage"]
+        usage = result.get("usage") if isinstance(result, dict) else None
+        if usage:
+            extra["usage"] = usage
         return success_response(
             image=image_ref, model=model_id, prompt=prompt, aspect_ratio=aspect, provider="xai",
             modality="image" if is_edit else "text", extra=extra)

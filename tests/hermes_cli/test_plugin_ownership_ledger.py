@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor, TimeoutError
 from pathlib import Path
 from threading import Event
 from time import monotonic, sleep
-from types import MethodType
+from types import FunctionType, MethodType
 
 import hermes_yaml as yaml
 
@@ -465,7 +465,7 @@ def test_shared_entrypoint_module_uses_the_active_profile_scope(tmp_path):
     policy_b = registry.register_plugin_override_policy(
         module_name, False, scope=home_b
     )
-    handler = eval("lambda args, **kwargs: 'shared'", {"__name__": module_name})
+    handler = FunctionType((lambda args, **kwargs: "shared").__code__, {"__name__": module_name})
 
     def register_in(home, name):
         token = set_hermes_home_override(home)
@@ -561,8 +561,8 @@ def test_entrypoint_policy_uses_the_most_specific_module_prefix(tmp_path):
     registry.register_plugin_override_policy(
         "vendor.plugin", False, scope=narrow_scope
     )
-    handler = eval(
-        "lambda args, **kwargs: 'narrow'",
+    handler = FunctionType(
+        (lambda args, **kwargs: "narrow").__code__,
         {"__name__": "vendor.plugin.handlers"},
     )
     token = set_hermes_home_override(narrow_scope)
@@ -1122,8 +1122,8 @@ def test_direct_plugin_platform_registration_infers_immutable_scope(tmp_path):
     policy = tool_registry.register_plugin_override_policy(
         module_name, False, scope=home_a
     )
-    factory = eval(
-        "lambda config: 'direct-a'",
+    factory = FunctionType(
+        (lambda config: "direct-a").__code__,
         {"__name__": f"{module_name}.handlers"},
     )
     name = "ledger_direct_platform"

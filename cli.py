@@ -31,6 +31,7 @@ logger = logging.getLogger(__name__)
 os.environ["HERMES_QUIET"] = "1"  # suppress our modules' startup chatter
 
 
+from agent.turn_lineage import launched_by_hermes_turn
 from hermes_cli.cli_agent_setup_mixin import CLIAgentSetupMixin
 from hermes_cli.cli_commands_mixin import CLICommandsMixin
 from hermes_cli.cli_billing_mixin import CLIBillingMixin
@@ -145,10 +146,8 @@ from hermes_cli.cli_config_load import (
     _AUXILIARY_TASK_ENV,
     _CWD_PLACEHOLDERS,
     _TERMINAL_ENV_MAPPINGS,
-    _cli_config_defaults,
     _init_logging_and_display_from_config,
     _load_prefill_messages,
-    _merge_file_config,
     _mirror_config_to_env,
     _parse_reasoning_config,
     _parse_service_tier_config,
@@ -395,20 +394,20 @@ except Exception:
 # Agent/tool systems load lazily: bare startup only needs the prompt.
 def get_tool_definitions(*args, **kwargs):
     from hermes_cli.mcp_startup import wait_for_mcp_discovery
-    from model_tools import get_tool_definitions as _get_tool_definitions
+    from tools.schemas import get_tool_definitions as _get_tool_definitions
 
     wait_for_mcp_discovery()
     return _get_tool_definitions(*args, **kwargs)
 
 
-validate_toolset = _lazy_shim("toolsets", "validate_toolset")
+validate_toolset = _lazy_shim("tools.toolsets", "validate_toolset")
 
 
 _cleanup_all_terminals = _lazy_shim("tools.terminal_tool", "cleanup_all_environments", "_cleanup_all_terminals")
 set_sudo_password_callback = _lazy_shim("tools.terminal_tool", "set_sudo_password_callback")
 set_approval_callback = _lazy_shim("tools.terminal_tool", "set_approval_callback")
 set_secret_capture_callback = _lazy_shim("tools.skills_tool", "set_secret_capture_callback")
-_cleanup_all_browsers = _lazy_shim("tools.browser_session_lifecycle", "emergency_cleanup_all_sessions", "_cleanup_all_browsers")
+_cleanup_all_browsers = _lazy_shim("browser.session_lifecycle", "emergency_cleanup_all_sessions", "_cleanup_all_browsers")
 
 _cleanup_done = False  # _run_cleanup runs exactly once
 _cleanup_in_progress = False
@@ -778,16 +777,19 @@ def save_config_value(key_path: str, value: any) -> bool:
     """
     config_path = get_hermes_home() / 'config.yaml'
 
+    from hermes_cli.config_backend import ConfigIgnoredError, write_config_key
     try:
         from hermes_constants import mkdir_under_hermes_home
         mkdir_under_hermes_home(config_path.parent)
-        from hermes_cli.config_backend import write_config_key
         write_config_key(config_path, key_path, value)
         try:  # owner-only: config files contain API keys
             os.chmod(config_path, 0o600)
         except (OSError, NotImplementedError):
             pass
         return True
+    except ConfigIgnoredError as e:
+        print(f"  {e}")
+        return False
     except Exception as e:
         logger.error("Failed to save config: %s", e)
         return False
@@ -845,9 +847,17 @@ class _SeededQueryMessage:
         return self.text
 
 
+class _LeftoverSteerMessage(_SeededQueryMessage):
+    """A /steer the turn finished before absorbing, sent as the next turn as LITERAL text: a leading
+    ``/`` or ``!`` is still the user's words, never a command, and a bare number never picks a /resume entry."""
+
+    __slots__ = ()
+
+
 def _should_seed_interactive(query, image, quiet: bool, oneshot: bool) -> bool:
-    """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits)."""
-    if not (query or image) or oneshot or quiet:
+    """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits).
+    A ``-q`` a Hermes turn ran stays single-query even under a pty: its turn is that turn's request."""
+    if not (query or image) or oneshot or quiet or launched_by_hermes_turn():
         return False
     try:
         return bool(sys.stdin.isatty() and sys.stdout.isatty())
@@ -1019,12 +1029,12 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             # Runs on a daemon thread on the snapshot fast path: keep the imports to modules the
             # registry walk already loaded plus the pure notices module (a heavy import here races
             # importlib's module locks against the main thread).
-            from model_tools import check_tool_availability
+            from tools.schemas import check_tool_availability
             from hermes_cli.tool_availability_notices import (
                 current_terminal_backend, filter_to_enabled_toolsets, tool_availability_warning_lines,
             )
             from tools.terminal_tool import terminal_backend_unavailable_reason
-            from toolsets import resolve_toolset
+            from tools.toolsets import resolve_toolset
 
             _, unavailable = check_tool_availability()
             # Only toolsets this CLI session actually has. The selection is usually a composite bundle
@@ -1132,7 +1142,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
-        "plugins": ("_cmd_plugins", True), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
+        "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
         "agents": ("_handle_agents_command", False), "bg": ("_handle_background_command", True),
         "queue": ("_cmd_queue", True), "steer": ("_cmd_steer", True), "moa": ("_cmd_moa", True),
     }
@@ -1140,6 +1150,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_mcp(self) -> None:
+        from hermes_cli.mcp_picker import run_mcp_picker
+        run_mcp_picker(on_reload=self._reload_mcp)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:
@@ -1264,9 +1278,9 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         try:
             # shell=True is intentional (user-authored config snippets, never LLM controlled);
             # the env is sanitized because this process holds every API key.
-            from tools.environments.local import build_subprocess_env
+            from terminal_backends.local import build_subprocess_env
             from hermes_cli._subprocess_compat import windows_hide_flags
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
                 exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=30, env=build_subprocess_env(),
                 creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
@@ -1609,7 +1623,7 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
                     cli._auto_load_skills_result = build_auto_load_prompt(task_id=cli.session_id, user_config=CLI_CONFIG)
                 if parsed_skills:
                     cli._preload_skills_result = build_preloaded_skills_prompt(
-                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]))
+                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]) if cli._auto_load_skills_result else set())
             except Exception as exc:  # surfaced by finalize
                 cli._preload_skills_error = exc
 
@@ -1626,9 +1640,17 @@ def _run_legacy_gateway():
     with suppress(Exception):
         from hermes_startup_watchdog import arm_startup_watchdog
         arm_startup_watchdog()
-    from gateway.run import start_gateway
+    from gateway.run import _exit_after_graceful_shutdown, start_gateway
+    from gateway.run_exit_backstop import exit_after_teardown
     print(_t("cli.gateway.starting"))
-    asyncio.run(start_gateway())
+    try:
+        success = asyncio.run(exit_after_teardown(start_gateway))
+        exit_code = 0 if success else 1
+    except SystemExit as exc:
+        exit_code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
+    except KeyboardInterrupt:
+        exit_code = 0
+    _exit_after_graceful_shutdown(exit_code)
 
 
 def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
@@ -1643,8 +1665,8 @@ def _start_worktree_setup(list_tools, list_toolsets, worktree, w):
     # cache (~0.4s). Only on the -w path: plain `hermes` has no I/O wait to hide.
     def _prewarm_tools() -> None:
         try:
-            import model_tools as _mt
-            _mt.get_tool_definitions(quiet_mode=True)
+            from tools import schemas as tool_schemas
+            tool_schemas.get_tool_definitions(quiet_mode=True)
         except Exception:
             logger.debug("tool prewarm failed", exc_info=True)
 

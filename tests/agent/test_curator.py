@@ -1037,7 +1037,7 @@ def test_review_fork_toolset_surface_excludes_execution_tools():
     the user's own install decision, not the attack class this guard defends
     against.
     """
-    from toolsets import resolve_toolset
+    from tools.toolsets import resolve_toolset
 
     surface = set(resolve_toolset("skills", include_registry=False))
 

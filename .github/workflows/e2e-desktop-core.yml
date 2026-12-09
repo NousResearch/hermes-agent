@@ -29,9 +29,14 @@ concurrency:
 
 jobs:
   core:
-    name: Desktop core E2E (Linux)
+    name: Desktop core E2E (Linux, ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 30
+    # Each shard stops after 5 failures (maxFailures); this bound is for a hang.
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -89,7 +94,8 @@ jobs:
         working-directory: apps/desktop
         run: |
           xvfb-run -a --server-args="-screen 0 1280x1024x24" \
-            pnpm exec playwright test -c e2e/core/playwright.config.ts
+            pnpm exec playwright test -c e2e/core/playwright.config.ts \
+              --shard=${{ matrix.shard }}/${{ strategy.job-total }}
         env:
           CI: 'true'
           HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
@@ -104,7 +110,7 @@ jobs:
         if: failure() || cancelled()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: desktop-core-e2e-${{ inputs.commit || github.sha }}
+          name: desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}
           path: |
             apps/desktop/test-results/core
             apps/desktop/playwright-report/core

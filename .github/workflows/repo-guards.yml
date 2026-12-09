@@ -102,9 +102,16 @@ jobs:
 
       # A text blob stored with CRLF (web upload, API commit) reads as modified in every fresh
       # checkout and fails clean-tree steps on every later PR. Local: `python scripts/check --only line-endings`.
+      # On pull requests, scope to paths changed relative to HEAD^1 so pre-existing main drift never
+      # blocks unrelated PRs; pushes, dispatches, and .gitattributes/guard edits still scan the full index.
       - name: Reject text files stored with CRLF line endings
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/check_line_endings.py
+        run: |
+          if [ "${{ inputs.event_name }}" = "pull_request" ]; then
+            python3 scripts/ci/check_line_endings.py --base HEAD^1
+          else
+            python3 scripts/ci/check_line_endings.py
+          fi
 
       # `curl URL | tar` makes whatever the server returns part of the image, unverified (#126942).
       # Fetch to a file and sha256sum -c it first. Local: `python scripts/check --only dockerfile-downloads`.
@@ -121,9 +128,16 @@ jobs:
       # through the scratch-dir helper; skills, docs and prompts must not teach the model a
       # literal /tmp either. `no-tmp: ok — <why>` marks a deliberate line; _BASELINE in the
       # script is the burn-down list of pre-existing hits. Local: `python scripts/check --only no-tmp`.
+      # On pull requests, scope to paths changed relative to HEAD^1 so pre-existing main drift never
+      # blocks unrelated PRs; pushes, dispatches, and edits to the guard still scan the whole repo.
       - name: Forbid literal /tmp paths outside the baseline
         if: ${{ !cancelled() }}
-        run: python3 scripts/check_no_tmp_literals.py
+        run: |
+          if [ "${{ inputs.event_name }}" = "pull_request" ]; then
+            python3 scripts/check_no_tmp_literals.py --base HEAD^1
+          else
+            python3 scripts/check_no_tmp_literals.py
+          fi
 
       # Nix and other non-FHS hosts need not provide Bash at a fixed bin path.
       # Local: `python scripts/check --only shebangs`.
@@ -159,6 +173,15 @@ jobs:
       - name: Check the retired updater shim manifest
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/check_retired_shims_manifest.py
+
+      # The CodeQL queries under .github/codeql trust a few validators and masking helpers by
+      # name. A renamed one makes the scan noisy; a weakened one makes it silently blind. The
+      # pin file (.github/codeql/trusted-functions.json, CODEOWNERS-reviewed) records a hash of
+      # each, so a change fails here until someone confirms the function still does what the
+      # queries assume. Re-pin: `python scripts/ci/check_codeql_trusted_functions.py --update`.
+      - name: Check the functions CodeQL trusts against their pinned hashes
+        if: ${{ !cancelled() }}
+        run: python3 scripts/ci/check_codeql_trusted_functions.py
 
       # ── Pull requests: unrelated histories ────────────────────────────────────────────────
 

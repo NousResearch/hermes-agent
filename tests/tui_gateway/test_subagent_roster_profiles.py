@@ -1,8 +1,13 @@
-"""``subagent.roster`` across two profiles served by one process: a background process lights only the
-conversation of the profile that owns it, even when the other profile's store holds an identical route."""
+"""``subagent.roster`` across two profiles served by one process: a background process or live child
+lights only the conversation of the profile that owns it, even when the other profile's store holds an
+identical route or colliding session id."""
 
+import asyncio
+import json
 import threading
+import types
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -12,10 +17,10 @@ ROUTE = "agent:main:telegram:dm:42"  # unmultiplexed / legacy route: identical i
 @pytest.fixture()
 def two_profiles(tmp_path, monkeypatch):
     from agent import secret_scope
+    from agent.subagents import registry as reg
     from persistence_assembly import open_persistence, profile_scope
+    from terminal_backends.process_registry import process_registry
     from tests.fixtures.storage_seed import seed_session
-    from tools import delegate_tool_registry as reg
-    from tools.process_registry import process_registry
     from tui_gateway import launch_profile_policy, server
 
     launch = tmp_path / "launch-home"
@@ -43,7 +48,7 @@ def two_profiles(tmp_path, monkeypatch):
     monkeypatch.setattr(process_registry, "get", procs.get)
 
     def spawn(pid, *, parent="", key=ROUTE):
-        from tools.process_registry import ProcessSession
+        from terminal_backends.process_registry import ProcessSession
         procs[pid] = ProcessSession(id=pid, command="sleep 90", session_key=key, parent_session_id=parent)
 
     def roster(profile=None):
@@ -75,3 +80,124 @@ def test_route_fallback_is_fenced_to_the_profile_namespace(two_profiles):
 
     assert roster("bot2") == {"bot2-conv": 1}
     assert roster() == {"default-conv": 1}
+
+
+def test_child_task_labels_never_cross_profiles_even_with_colliding_session_ids(two_profiles):
+    """Two on-disk homes in one process with a colliding session id: real ``_register_child`` children
+    stay fenced to their own profile (across real Persistence, db_path wrappers, explicit profile
+    overrides, and unbound fail-closed children) over direct RPC, ``ws_legacy_fallback``, and the
+    canonical ``AuthorityConnection`` -> fallback selection gate."""
+    from agent.subagents import registry as reg
+    from agent.subagents.child_run import _register_child
+    from gateway.runtime_bootstrap import _PURPOSE_CAPABILITIES
+    from gateway.session_controls import AuthorityConnection
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from persistence_assembly import open_persistence, profile_scope, store_home_key
+    from tests.fixtures.storage_seed import seed_session
+    from tui_gateway import server
+    from tui_gateway.ws import _is_unknown_method
+    from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
+
+    _spawn, _roster = two_profiles
+    launch = server._hermes_home
+    bot2 = launch / "profiles" / "bot2"
+
+    # Seed an identical colliding session id in BOTH profiles' state.db files.
+    launch_db = server._get_db()
+    seed_session(launch_db, "shared-sid", "tui")
+    with open_persistence(profile_scope(home=bot2)) as bot2_db:
+        seed_session(bot2_db, "shared-sid", "tui")
+
+    with server._profile_db({}) as db_launch:
+        launch_key = store_home_key(db_launch)
+    with server._profile_db({"profile": "bot2"}) as db_bot2:
+        bot2_key = store_home_key(db_bot2)
+    assert launch_key and bot2_key and launch_key != bot2_key
+
+    # 1. Launch child backed by real Persistence handle.
+    c_launch = SimpleNamespace(
+        _subagent_id="c-launch", _delegate_depth=1, _parent_session_id="shared-sid", _session_db=launch_db,
+    )
+    _register_child(c_launch, None, "LAUNCH_SECRET_TASK", owner_session_id=None, owner_transport=None,
+                    owner_session_record=None)
+    reg._active_subagents["c-launch"]["started_at"] = 10.0
+
+    # 2. Secondary child backed by a db_path-bearing store wrapper (non-Persistence path of store_home_key).
+    c_bot2 = SimpleNamespace(
+        _subagent_id="c-bot2", _delegate_depth=1, _parent_session_id="shared-sid",
+        _session_db=SimpleNamespace(db_path=bot2 / "state.db"),
+    )
+    _register_child(c_bot2, None, "BOT2_SECRET_TASK", owner_session_id=None, owner_transport=None,
+                    owner_session_record=None)
+    reg._active_subagents["c-bot2"]["started_at"] = 20.0
+
+    # 3. Secondary child with no store, bound only via explicit context-local override.
+    token = set_hermes_home_override(str(bot2))
+    try:
+        c_bot2_override = SimpleNamespace(
+            _subagent_id="c-bot2-ov", _delegate_depth=1, _parent_session_id="bot2-conv", _session_db=None,
+        )
+        _register_child(c_bot2_override, None, "BOT2_OVERRIDE_TASK", owner_session_id=None, owner_transport=None,
+                        owner_session_record=None)
+        reg._active_subagents["c-bot2-ov"]["started_at"] = 30.0
+    finally:
+        reset_hermes_home_override(token)
+
+    # 4. Unbound child on the colliding id with no store and no override: omitted by BOTH profiles.
+    c_unbound = SimpleNamespace(
+        _subagent_id="c-unbound", _delegate_depth=1, _parent_session_id="shared-sid", _session_db=None,
+    )
+    _register_child(c_unbound, None, "UNBOUND_SECRET_TASK", owner_session_id=None, owner_transport=None,
+                    owner_session_record=None)
+    assert reg._active_subagents["c-unbound"]["owner_profile_home"] is None
+
+    def direct(profile=None):
+        params = {"profile": profile} if profile else {}
+        return server.handle_request({"jsonrpc": "2.0", "id": 1, "method": "subagent.roster", "params": params})
+
+    def via_socket_fallback(profile_home):
+        req = {"jsonrpc": "2.0", "id": 1, "method": "subagent.roster", "params": {}}
+        auth_conn = AuthorityConnection(
+            SimpleNamespace(profile_id=str(profile_home), instance_id="inst-1", sessions={}, events={}, runner=None),
+            SimpleNamespace(write=lambda _frame: True),
+            {"user_id": "owner", "provider": "local", "profile_id": str(profile_home), "instance_id": "inst-1",
+             "capabilities": list(_PURPOSE_CAPABILITIES["interactive"])},
+        )
+        canon_resp = asyncio.run(auth_conn.dispatch(req))
+        assert _is_unknown_method(canon_resp)
+        assert "subagent.roster" in server._methods
+        assert legacy_fallback_allowed(auth_conn.actor, "subagent.roster")
+
+        written, done = [], threading.Event()
+        transport = types.SimpleNamespace(write=lambda frame: written.append(frame) or done.set() or True)
+        reply = dispatch_legacy(server, req, transport, auth_conn.actor)
+        if reply is not None:
+            return reply
+        assert done.wait(10), "subagent.roster timed out on legacy fallback"
+        return written[0]
+
+    for label, resp in (("direct-launch", direct()), ("fallback-launch", via_socket_fallback(launch))):
+        wire = json.dumps(resp)
+        assert "BOT2_SECRET_TASK" not in wire and "BOT2_OVERRIDE_TASK" not in wire, label
+        assert "UNBOUND_SECRET_TASK" not in wire and "c-unbound" not in wire, label
+        assert "c-bot2" not in wire and "bot2-conv" not in wire, label
+        sessions = {e["session_id"]: e for e in resp["result"]["sessions"]}
+        assert list(sessions) == ["shared-sid"], label
+        assert sessions["shared-sid"]["subagents"] == 1, label
+        assert sessions["shared-sid"]["tasks"] == [
+            {"subagent_id": "c-launch", "goal": "LAUNCH_SECRET_TASK", "status": "running", "started_at": 10.0},
+        ], label
+
+    for label, resp in (("direct-bot2", direct("bot2")), ("fallback-bot2", via_socket_fallback(bot2))):
+        wire = json.dumps(resp)
+        assert "LAUNCH_SECRET_TASK" not in wire and "c-launch" not in wire and "default-conv" not in wire, label
+        assert "UNBOUND_SECRET_TASK" not in wire and "c-unbound" not in wire, label
+        sessions = {e["session_id"]: e for e in resp["result"]["sessions"]}
+        assert set(sessions) == {"shared-sid", "bot2-conv"}, label
+        assert sessions["shared-sid"]["subagents"] == 1, label
+        assert sessions["shared-sid"]["tasks"] == [
+            {"subagent_id": "c-bot2", "goal": "BOT2_SECRET_TASK", "status": "running", "started_at": 20.0},
+        ], label
+        assert sessions["bot2-conv"]["tasks"] == [
+            {"subagent_id": "c-bot2-ov", "goal": "BOT2_OVERRIDE_TASK", "status": "running", "started_at": 30.0},
+        ], label

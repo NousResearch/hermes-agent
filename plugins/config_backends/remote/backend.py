@@ -101,15 +101,13 @@ _UNKNOWN = object()
 class _Private:
     """An in-memory migration's working copy of one profile's document (D12).
 
-    The migration steps read and persist through ``hermes_cli.config`` like any reader and writer;
-    while one runs, THAT thread sees this copy instead of the published one (``_PRIVATE``), and
-    everyone else keeps seeing the published doc with its matching diff base. The migrated doc and
-    its base are published together, in one step, when the migration ends: a concurrent writer
-    never diffs a half-migrated document against the unmigrated base, or the reverse."""
+    While migration runs, its thread's config reads see this copy instead of the published one
+    (``_PRIVATE``), and everyone else keeps seeing the published doc with its matching diff base.
+    The migrated doc and its base are published together, so a concurrent writer never diffs a
+    half-migrated document against the unmigrated base, or the reverse."""
     st: _ProfileState
     doc: dict[str, Any]
     serial: int
-    gen: int = 0
 
 
 _PRIVATE: contextvars.ContextVar[Optional[_Private]] = contextvars.ContextVar("remote_config_private", default=None)
@@ -424,12 +422,12 @@ class RemoteBackend:
         home_token = set_hermes_home_override(st.home)
         try:
             # config_only: a read (or a refused write's check) must change no local file (D12).
-            run_migrations(current, {"env_added": [], "config_added": [], "warnings": []}, True, config_only=True,
-                           stop_at_failure=False)
+            migrated = run_migrations(current, {"env_added": [], "config_added": [], "warnings": []}, True,
+                                      config_only=True, stop_at_failure=False, config=m.doc, effects=[])
         finally:
             reset_hermes_home_override(home_token)
             _PRIVATE.reset(private_token)
-        return m.doc
+        return migrated
 
     def _migrate_in_memory(self, st: _ProfileState, started: int, current: int, doc: dict[str, Any]) -> None:
         """Migrate doc generation *started* (*doc*, schema version *current*) in memory (D12).
@@ -518,7 +516,7 @@ class RemoteBackend:
         # START with the published version either: config caches match a signature as a prefix.
         m = _private_for(st)
         if m is not None:
-            return (-m.serial, m.gen, st.changed_ns, st.etag, st.gen)
+            return (-m.serial, st.changed_ns, st.etag, st.gen)
         return (st.changed_ns, st.etag, st.gen)
 
     def version(self, home: Path) -> tuple[Any, ...]:
@@ -806,12 +804,7 @@ class RemoteBackend:
 
     def apply_in_memory(self, home: Path, doc: dict) -> None:
         st = self._state(home)
-        m = _private_for(st)
-        if m is not None:  # a migration step: lands in that migration's private copy only
-            m.doc = copy.deepcopy(doc)
-            m.gen += 1
-            return
-        with st.lock:  # outside a migration: the doc and the base writes diff against move together
+        with st.lock:  # the doc and the base writes diff against move together
             doc = copy.deepcopy(doc)
             base = copy.deepcopy(doc)
             base.pop("_config_version", None)

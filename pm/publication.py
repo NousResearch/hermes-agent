@@ -266,7 +266,8 @@ class StagedPlugin:
         self.target_digest = tree_digest(self.target) if self.target.exists() else None
         if self.target_digest != plugin["target_digest"]:
             raise ValueError("Plugin files changed while preparing the update; retry.")
-        sources = member_sources(enabled_plugin_dirs(installing=self.target))
+        # Judged on the post-update tree, like the update's consent gate (staged_plugin_active).
+        sources = member_sources(enabled_plugin_dirs(installing=self.target, staged=self.staged))
         self.active = self.target.resolve() in sources or is_active_model_provider_dir(self.staged, self.target)
         self.members = {}
         if self.active:

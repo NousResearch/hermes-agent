@@ -88,6 +88,44 @@ def test_exact_key_beats_nested_manifest_name_and_duplicate_names_fail(plugin_wo
     out = capsys.readouterr().out
     assert "REPO1/plugin" in out and "REPO2/plugin" in out
     assert (world.home / "config.yaml").read_bytes() == before
+    from hermes_cli import plugins_cmd_listing
+    with pytest.raises(SystemExit):
+        plugins_cmd_listing.cmd_show("dup-provider")
+    out = capsys.readouterr().out
+    assert "Ambiguous" in out and "REPO1/plugin" in out and "REPO2/plugin" in out
+
+
+@pytest.mark.parametrize("old_kind, new_kind, active_after", [
+    ("standalone", "model-provider", True),
+    ("model-provider", "standalone", False),
+])
+def test_update_changing_kind_gates_and_publishes_on_post_update_state(plugin_world, old_kind, new_kind, active_after):
+    """Regression for #166417: an update that adds or drops ``kind: model-provider`` is judged on the
+    staged tree by both the unattended consent gate and staged publication, so they agree."""
+    from hermes_cli import plugins_cmd
+    from hermes_cli.plugins_transaction import _refresh_declared_dependencies
+    from pm.publication import StagedPlugin
+    from pm.store import tree_digest
+
+    world = plugin_world
+    (world.home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": [], "disabled": []}}),
+                                            encoding="utf-8")
+    target = world.home / "plugins" / "switcher"
+    staged = world.root / "stage" / "switcher"
+    for tree, kind, deps in ((target, old_kind, ""), (staged, new_kind, "python_dependencies: [kind-switch-dep==1]\n")):
+        tree.mkdir(parents=True)
+        (tree / "plugin.yaml").write_text(f"name: switcher\nkind: {kind}\n{deps}", encoding="utf-8")
+        (tree / "__init__.py").write_text("", encoding="utf-8")
+
+    if active_after:
+        with pytest.raises(plugins_cmd.PluginOperationError, match="new Python dependencies"):
+            _refresh_declared_dependencies(target, staged, {"name": "switcher"}, interactive=False)
+    else:
+        _refresh_declared_dependencies(target, staged, {"name": "switcher"}, interactive=False)
+    publication = StagedPlugin({"staged": str(staged), "target": str(target), "old_metadata": {},
+                                "new_metadata": {"switcher": {}}, "target_digest": tree_digest(target)})
+    assert publication.active is active_after
+    assert (target in publication.members) is active_after
 
 
 def test_default_on_model_provider_install_prepares_python_dependencies_without_enable(plugin_world):

@@ -119,8 +119,7 @@ def cmd_show(name: str) -> None:
     console = _pc()._console()
     match = _pc()._find_plugin_entry(name)
     if match is None:
-        console.print(f"[red]Plugin '{name}' not found.[/red]")
-        _pc()._fail(console, "[dim]List installed plugins:[/dim] hermes plugins list")
+        _pc()._fail(console, _pc()._unknown_plugin_message(name))
 
     pname, version, description, source, dir_path, key = match
     manifest = _pc()._read_manifest(Path(dir_path)) if dir_path else {}

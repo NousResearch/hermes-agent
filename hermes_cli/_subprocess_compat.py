@@ -41,6 +41,7 @@ __all__ = [
     "windows_detach_flags_without_breakaway",
     "windows_detach_popen_kwargs",
     "windows_hide_flags",
+    "workspace_git_requirement",
     "worktree_add_git_env",
 ]
 
@@ -647,6 +648,22 @@ _PARTIAL_CLONE_KEY = re.compile(r"^(?:extensions\.partialclone|remote\..*\.promi
 def _honours_no_lazy_fetch(version: tuple[int, int, int]) -> bool:
     major, minor, patch = version
     return version >= _NO_LAZY_FETCH_SINCE or (major == 2 and patch >= _NO_LAZY_FETCH_BACKPORTS.get(minor, 1 << 30))
+
+
+def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, str] | None = None) -> str | None:
+    """The git upgrade :func:`noninteractive_repo_git_env` needs for *cwd*, as user-facing text, or
+    None when the git version is not why it refuses."""
+    env = _workspace_base_env(base)
+    version = _workspace_git_version(env)
+    if version is None or version < _MIN_WORKSPACE_GIT:
+        return "git 2.31 or newer"
+    if _honours_no_lazy_fetch(version):
+        return None
+    probe = _discovery_probe(["git", "-C", str(cwd), "config", "--get-regexp",
+                              r"^(extensions\.partialclone|remote\..*\.promisor)$"], env)
+    if probe is not None and probe.returncode == 1:
+        return None
+    return "git 2.45.1 or newer (or 2.39.4, 2.40.2, 2.41.1, 2.42.2, 2.43.4, 2.44.1) for a partial clone"
 
 
 def _discovery_probe(argv: Sequence[str], env: Mapping[str, str], timeout: float = 2):

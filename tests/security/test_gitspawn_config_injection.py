@@ -780,6 +780,28 @@ def test_partial_clones_are_refused_on_git_without_no_lazy_fetch(tmp_path, versi
     assert (noninteractive_repo_git_env(repo, base) is not None) is partial_allowed
 
 
+@pytest.mark.platforms("posix")  # the stand-in git is a shebang script
+@pytest.mark.parametrize("version, partial, needed", [
+    ("2.30.9", False, "git 2.31 or newer is required"),
+    ("2.45.0", True, "git 2.45.1 or newer"),
+])
+def test_worktree_add_names_the_git_upgrade_it_needs(tmp_path, monkeypatch, version, partial, needed):
+    """``hermes -w`` on git that cannot carry the pins says which git it needs, not a config error."""
+    from hermes_cli import worktree_ops
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                    "--allow-empty", "-m", "x"], check=True, env=_CLEAN_GIT_ENV)
+    if partial:
+        subprocess.run(["git", "-C", str(repo), "config", "remote.origin.promisor", "true"], check=True,
+                       env=_CLEAN_GIT_ENV)
+    monkeypatch.setenv("PATH", _git_reporting(tmp_path, version))
+    printed: list[str] = []
+    monkeypatch.setattr(worktree_ops, "_cprint", printed.append)
+    assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/old", "HEAD", "HEAD") is None
+    assert needed in "".join(printed) and "filter config" not in "".join(printed)
+
+
 @pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
 def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     """A relative PATH entry resolves against each call's own cwd, so the repository's own ``git``

@@ -323,6 +323,7 @@ from hermes_cli.subcommands.journey import build_journey_parser
 from hermes_cli.subcommands.computer_use import build_computer_use_parser
 from hermes_cli.subcommands.sessions import build_sessions_parser, cmd_sessions_lazy
 from hermes_cli.subcommands.completion import build_completion_parser
+from hermes_cli.subcommands.coordinator_dispatch import build_coordinator_dispatch_parser
 
 
 def _require_tty(command_name: str) -> None:
@@ -3063,6 +3064,7 @@ def _build_cli_parser():
     build_status_parser(subparsers, cmd_status=cmd_status)
     build_pause_parser(subparsers)
     build_cron_parser(subparsers, cmd_cron=cmd_cron)
+    build_coordinator_dispatch_parser(subparsers)
     build_webhook_parser(subparsers, cmd_webhook=cmd_webhook)
 
     from hermes_cli.subcommands.peer import build_peer_parser

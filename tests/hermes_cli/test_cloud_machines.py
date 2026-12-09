@@ -205,6 +205,14 @@ def test_incomplete_listing_keeps_saved_machine(gateway, portal):
     assert not _rows(home)
 
 
+def test_replacement_at_departed_machine_url_is_saved_in_one_refresh(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    for mid in ("old", "new"):
+        server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine(mid, "https://one.example.test")]})
+        _refresh(http)
+        assert {r["cloudMachineId"] for r in _rows(home).values()} == {mid}
+
+
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
     (http, home), (server, _url) = gateway, portal
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [

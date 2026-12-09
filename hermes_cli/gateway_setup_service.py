@@ -22,10 +22,15 @@ _NO_SERVICE_NOTE = ("Hermes won't run in the background: open Hermes after you l
 
 
 def record_service_choice(choice: str, config: dict | None = None) -> None:
+    from hermes_cli import gateway_service_owner
     from hermes_cli.config import load_config, save_config
 
     if choice not in {"install", "decline"}:
         raise ValueError("service_install_choice must be install or decline")
+    if user := gateway_service_owner.adopted_foreign_service_account():
+        # The active home is another account's system unit home: saving would rewrite its config.
+        print(f"Gateway service choice not saved: this home belongs to {user}.")
+        return
     current = load_config()
     current.setdefault("gateway", {})["service_install_choice"] = choice
     save_config(current)
@@ -279,14 +284,10 @@ def ensure_gateway_service(context: str = "setup", *, interactive: bool = False,
 
 def record_installed_choice(backend: str | None, args) -> None:
     """Record ``install`` after ``gateway install`` once a service is installed; with
-    ``--start-on-login`` only when login start is actually on (an install left disabled records nothing).
-    Nothing is recorded for a system unit run by another account: its home is the one adopted by now."""
+    ``--start-on-login`` only when login start is actually on (an install left disabled records nothing)."""
     from hermes_cli import gateway as gw
 
     if backend is None or not gw._is_service_installed():
-        return
-    if backend == "systemd" and gw.gateway_service_owner.system_unit_account_if_not_mine(
-            bool(getattr(args, "system", False))):
         return
     if getattr(args, "start_on_login", None) is True:
         system = bool(getattr(args, "system", False)) if backend == "systemd" else None

@@ -1130,8 +1130,12 @@ def _sync_hermes_home_from_systemd_unit(system: bool) -> None:
     if not unit_home:
         env_line = _systemctl_show(("Environment",), system=True).get("Environment", "")
         unit_home = _parse_kv_pairs(env_line.split()).get("HERMES_HOME", "").strip()
-    if unit_home and os.environ.get("HERMES_HOME", "").strip() != unit_home:
+    if not unit_home:
+        return
+    prior_home = os.environ.get("HERMES_HOME", "").strip()
+    if prior_home != unit_home:
         os.environ["HERMES_HOME"] = unit_home
+    gateway_service_owner.note_adopted_system_home(unit_home, prior_home)
 
 
 def _read_systemd_unit_properties(
@@ -1540,11 +1544,11 @@ def _print_other_profiles_gateway_status() -> None:
         pass
 
 
-def _print_duplicate_credential_warnings(system: bool) -> None:
+def _print_duplicate_credential_warnings() -> None:
     """The migrate preflight's duplicate-credential findings, so ``gateway status`` explains a parked
     or racing bot (and why the fleet will not fold) with the same words as ``migrate --dry-run``.
-    Skipped for another account's system unit: the check loads config in that account's home."""
-    if user := gateway_service_owner.system_unit_account_if_not_mine(system):
+    Skipped in a system unit's home adopted from another account: the check loads config there."""
+    if user := gateway_service_owner.adopted_foreign_service_account():
         print(f"\nDuplicate-credential check skipped: run `hermes gateway status` as {user} for it.")
         return
     with contextlib.suppress(Exception):
@@ -5479,7 +5483,7 @@ def _cmd_status(args):
             print("  hermes gateway run      # Run in foreground")
             _print_lines(*_STATUS_STOPPED_HINTS[_status_host_kind()])
 
-    _print_duplicate_credential_warnings(system)
+    _print_duplicate_credential_warnings()
     _print_other_profiles_gateway_status()
     print_standalone_by_config()
 

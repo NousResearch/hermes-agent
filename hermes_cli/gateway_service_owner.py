@@ -132,23 +132,60 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
     return unit_home
 
 
-def system_unit_account_if_not_mine(system: bool) -> str | None:
-    """The system unit's ``User=`` when it is another account than this process's, else None.
+# Resolved homes this process adopted from a system unit run by another account -> that account.
+# Keyed by home so only that home is affected; filled by ``note_adopted_system_home``.
+_foreign_adopted_homes: dict[Path, str] = {}
 
-    A system verb adopts that unit's ``HERMES_HOME`` (``_sync_hermes_home_from_systemd_unit``) so
-    status/PID reads find the right gateway. A full ``load_config``/``save_config`` there would then
-    have this account (root under ``sudo``) back up the service account's config and build its home
-    skeleton, so callers skip steps that load or save config when this returns an account.
-    """
-    if not system:
-        return None
+
+def _system_unit_account() -> tuple[str, int | None] | None:
+    """``(User=, uid)`` of the system unit: the manager's value (drop-ins included), else the unit
+    file's. None when neither names an account; uid None when the name does not resolve here."""
     import pwd  # windows-footgun: ok — system units are Linux systemd only
     from hermes_cli import gateway as gw
-    user = (gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
-            or gw._systemctl_show(("User",), system=True).get("User", "")).strip()
-    if not user or user == pwd.getpwuid(os.geteuid()).pw_name:  # windows-footgun: ok — see above
+    user = (gw._systemctl_show(("User",), system=True).get("User", "")
+            or gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True)) or "").strip()
+    if not user:
         return None
-    return user
+    if user.isdigit():
+        return user, int(user)
+    try:
+        return user, pwd.getpwnam(user).pw_uid
+    except KeyError:
+        return user, None
+
+
+def note_adopted_system_home(unit_home: str, prior_home: str) -> None:
+    """Record whether *unit_home*, the system unit's ``HERMES_HOME`` this process now runs with
+    (``_sync_hermes_home_from_systemd_unit``), belongs to another account.
+
+    A system verb adopts that home so status/PID reads find the right gateway. A ``load_config`` /
+    ``save_config`` there would then have this account (root under ``sudo``) back up the service
+    account's config and build its home skeleton. The unit's account is compared by uid (a name
+    that resolves to no account here is another account); when the unit names none, the home counts
+    as another account's unless it is the one this process already had (*prior_home*) or this
+    account's own default home.
+    """
+    from hermes_constants import account_default_hermes_home
+    home = Path(unit_home).expanduser().resolve()
+    account = _system_unit_account()
+    if account is not None:
+        owner = None if account[1] == os.geteuid() else account[0]  # windows-footgun: ok — systemd only
+    else:
+        own = {account_default_hermes_home().resolve()}
+        if prior_home:
+            own.add(Path(prior_home).expanduser().resolve())
+        owner = None if home in own else "the service's account"
+    if owner:
+        _foreign_adopted_homes[home] = owner
+    else:
+        _foreign_adopted_homes.pop(home, None)
+
+
+def adopted_foreign_service_account() -> str | None:
+    """The account whose system unit's home this process adopted, when that home is the active one
+    and the account is not this process's; else None. Steps that load or save config skip then."""
+    from hermes_constants import get_hermes_home
+    return _foreign_adopted_homes.get(get_hermes_home().resolve())
 
 
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:

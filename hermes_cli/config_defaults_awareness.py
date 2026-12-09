@@ -16,7 +16,9 @@ MAX_TRIAGE_CALLS_PER_TICK = 2
 MAX_TRIAGE_CALLS_PER_DAY = 48
 # Local time of the once-a-day digest (HH:MM).
 DIGEST_AT = "08:00"
-# needs_now items arriving in these hours wait until the hours end (start > end wraps midnight).
+# needs_now items arriving in quiet hours wait until the hours end (start > end wraps midnight). Not
+# in AWARENESS_DEFAULTS: unset, they are learned from when the user is active (awareness.rhythm), and
+# this window is only the fallback; an explicit ``awareness.quiet_hours: {start, end}`` wins.
 QUIET_START, QUIET_END = "22:00", "07:00"
 
 AWARENESS_DEFAULTS = {
@@ -25,8 +27,6 @@ AWARENESS_DEFAULTS = {
     "max_triage_calls_per_tick": MAX_TRIAGE_CALLS_PER_TICK,
     "max_triage_calls_per_day": MAX_TRIAGE_CALLS_PER_DAY,
     "digest_at": DIGEST_AT,
-    "quiet_hours": {"start": QUIET_START, "end": QUIET_END},
-    # Senders whose needs_now items skip quiet hours: exact email addresses (only on mail that passed
-    # DMARC for that domain) or Slack user ids, case-insensitive. Display names never match.
-    "important_senders": [],
+    # ``important_senders`` (a list of exact addresses / Slack user ids) is read but not defaulted: the
+    # people who may break quiet hours are derived (awareness.people); the list is an override.
 }

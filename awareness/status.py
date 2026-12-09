@@ -1,4 +1,5 @@
-"""``hermes awareness status``: what watching cost in the last 24 hours, per watched account.
+"""``hermes awareness status``: what watching cost in the last 24 hours, per watched account, plus
+the people Hermes treats as important (and why) and the quiet hours in force (and where they came from).
 
 Counts come from ``awareness_events`` (one row per tick, triage batch, wake, cap hold and digest, per
 account) and the queue; cost is the usage each model call recorded for itself: triage and digest aux
@@ -14,6 +15,8 @@ from datetime import datetime, timedelta
 from typing import Optional
 
 from awareness import queue
+from awareness.people import PersonStatus, people_status
+from awareness.settings import awareness_settings
 
 __all__ = ["AccountStatus", "StatusReport", "status_report"]
 
@@ -45,6 +48,12 @@ class StatusReport:
     waiting: int
     in_digest: int
     triage_model: str = ""  # the model the last triage call ran on; "" before the first
+    # Read-only, for "Hermes treats these people as important" and "Quiet hours: 11pm-7am (...)".
+    people: tuple[PersonStatus, ...] = ()
+    quiet_hours: str = ""  # the label, e.g. "11pm-7am (from when you're usually active)"
+    quiet_start: str = ""  # HH:MM
+    quiet_end: str = ""
+    quiet_source: str = ""  # config | activity | default
 
 
 def _tick(row: AccountStatus, event: dict) -> None:
@@ -110,6 +119,7 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
     day = local_day_start(now).isoformat()
     wakes_today = len({e["ref"] for e in queue.events_since(day) if e["kind"] == "wake"})
     accounts = tuple(sorted(rows.values(), key=lambda r: r.account))
+    settings = awareness_settings()
     calls = set().union(*(r.triage_calls for r in accounts))
     wakes = set().union(*(r.wakes for r in accounts))
     return StatusReport(
@@ -118,4 +128,6 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
-        triage_model=(queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0])
+        triage_model=(queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0],
+        people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
+        quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value)

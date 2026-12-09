@@ -26,7 +26,9 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterator, Optional, Sequence
 
-from awareness import queue
+from awareness import people, queue
+from awareness.choices import footer
+from awareness.people_signals import refresh as refresh_people
 from awareness.queue import ChangeState, Held, QueuedChange, StateChange, Verdict
 from awareness.session import Target
 from cron.builtin_jobs import builtin_script, check_run
@@ -169,7 +171,9 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     from awareness.wake import run_wake, wake_header
 
     plan = plan_wake(queue.list_in_states(ChangeState.wake), now=now, settings=awareness_settings(),
-                     wakes_today=_wakes_today(now))
+                     wakes_today=_wakes_today(now), people=people.view())
+    if plan.muted:
+        queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest, held=Held.muted) for i in plan.muted])
     if plan.held_by_cap:
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digest, held=Held.cap)
                           for i in plan.held_by_cap])
@@ -191,7 +195,15 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     _record_split("wake_cost", plan.wake, result.cost_usd, wake_id)
     for proposal in result.proposals:
         queue.record_event("proposal", ref=proposal[:300])
-    return None if result.silent else f"{wake_header(len(plan.wake))}\n\n{result.reply}"
+    if result.silent:
+        return None
+    # Who it was about: their reaction (or silence) is learned; the reply offers the two choices.
+    about = people.wake_people(plan.wake)
+    people.record_wake(wake_id, about, now)
+    choices = footer(about)
+    if choices:
+        _save_notes(store, [choices])  # under the reply in the Awareness session (the Inbox shows it)
+    return "\n\n".join(part for part in (wake_header(len(plan.wake)), result.reply, choices) if part)
 
 
 def _save_notes(store: Any, notes: Sequence[str]) -> None:
@@ -225,6 +237,7 @@ def run_awareness_tick(*, now: Optional[datetime] = None, job: Optional[dict] = 
     try:
         session_id = ensure_session(store)
         broken = due_watcher_notices()
+        refresh_people(store, now)
         _triage_all(store, session_id, now)
         reply = _ration_and_wake(store, session_id, now)
         notes = [notice_text(broken)] if broken else []

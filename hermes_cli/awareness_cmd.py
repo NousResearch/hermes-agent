@@ -55,8 +55,11 @@ def _status(args) -> int:
     settings = awareness_settings()
     print(f"Last 24 hours. Wakes today: {report.wakes_today} of {settings.max_wakes_per_day}; "
           f"triage calls per tick/day {settings.max_triage_calls_per_tick}/{settings.max_triage_calls_per_day}; "
-          f"window {settings.window_minutes} min; quiet hours {settings.quiet_start:%H:%M}-{settings.quiet_end:%H:%M}; "
+          f"window {settings.window_minutes} min; quiet hours {report.quiet_hours}; "
           f"digest at {settings.digest_at:%H:%M}.")
+    if report.people:
+        print("Hermes treats these people as important: "
+              + "; ".join(f"{p.name} ({p.reason})" if p.reason else p.name for p in report.people) + ".")
     if not report.accounts:
         print("No accounts are watched (hermes connectors watch <account> on).")
         return 0

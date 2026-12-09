@@ -13,10 +13,11 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any, Mapping, Optional
+from typing import Any, Callable, Mapping, Optional
 
 from awareness.consent import WatchAccount
 from awareness.filters import FILTERS, TickContext
+from awareness.people_signals import sent_from_watcher
 from awareness.queue import (Change, commit_tick, delete_state, known_item_ids, prune, read_cursor, read_state,
                              record_event, resume_key, write_state)
 from awareness.watchers import DEFINITIONS, Call, CursorFrom, WatcherDefinition, path_get, path_values
@@ -25,7 +26,7 @@ from hermes_time import now as _hermes_now
 from tools.connectors.read_request import ConnectorReadError, Failure, ReadRequest
 from tools.connectors.reads import connector_read
 
-__all__ = ["TickResult", "WatcherBroken", "run_watch_tick"]
+__all__ = ["TickResult", "WatcherBroken", "account_reader", "run_watch_tick"]
 
 logger = logging.getLogger(__name__)
 
@@ -65,6 +66,14 @@ class _Reader:
             return connector_read(request, connect_mcp=True).get("response")
         except ConnectorReadError as exc:
             raise WatcherBroken(exc.failure, str(exc)) from exc
+
+
+def account_reader(account: WatchAccount) -> tuple[str, Callable[[str, Mapping[str, Any]], Any]]:
+    """The account's app and a read of one of its tools through the watcher's own read path (the
+    read-only gate, an MCP server connected under the job's profile), for ``awareness.people_signals``."""
+    definition = _definition_for(account)
+    reader = _Reader(account=account, app=definition.app)
+    return definition.app, lambda tool, arguments: reader.read(Call(tool, dict(arguments)), {})
 
 
 def _fill(args: Mapping[str, Any], values: Mapping[str, Optional[str]]) -> dict[str, Any]:
@@ -376,6 +385,8 @@ def run_watch_tick(account: WatchAccount, *, now: Optional[datetime] = None) -> 
         listing = _fetch(reader, definition.feed, definition.items, definition, query_values, scoped=True,
                          page=first_page)
     items, handled = _with_details(reader, definition, account.key, listing.items, values)
+    if definition.app == "gmail":
+        sent_from_watcher(items, started)  # the user's own mail is never queued, but says who matters
     complete = listing.complete and handled == len(listing.items)
     rule = FILTERS[definition.app]
     ctx = TickContext(now=started, window_days=definition.window_days, cursor=cursor)

@@ -19,7 +19,6 @@ from collections import Counter
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
-from agent.session_source import session_source_for
 from agent.tool_dispatch_helpers import wrap_untrusted
 from awareness import queue
 from awareness.queue import ChangeState
@@ -27,11 +26,9 @@ from awareness.consent import account_labels, watched_accounts
 from awareness.digest import DigestInput, render_plain
 from awareness.notices import open_watcher_incidents
 from awareness.pipeline import compose_comeback
-from awareness.session import AWARENESS_SESSION_ID
 from awareness.settings import AwarenessSettings, awareness_settings
-from gateway.config import Platform
+from awareness.turns import in_awareness_session, own_turn
 from hermes_time import now as _hermes_now
-from persistence.authority.vocabulary import NOT_CLIENT_LABELS
 
 __all__ = ["AWAY_AFTER", "away_note", "was_away"]
 
@@ -39,10 +36,6 @@ logger = logging.getLogger(__name__)
 
 AWAY_AFTER = timedelta(hours=8)
 _MAX_CHARS = 1500
-# The owner's own local surfaces (agent.session_source): CLI, TUI (and the Web app, which embeds it),
-# Desktop. A finite ``hermes chat -q`` run is a script as often as a person: excluded.
-_OWN_SURFACES = frozenset({"cli", "tui", "desktop", "gui"})
-
 # Built in code: only counts and the user's own account labels are prose; every subject, sender and
 # model-written line is inside the untrusted block (agent.tool_dispatch_helpers.wrap_untrusted).
 _NOTE = """[Hermes: awareness digest for the user, written by Hermes itself] The user has been away. Summarise
@@ -68,29 +61,9 @@ def was_away(previous: datetime, now: datetime, settings: AwarenessSettings) -> 
     return quiet_end is not None and previous < quiet_end and not settings.in_quiet_hours(now)
 
 
-def _messaging_labels() -> frozenset[str]:
-    """Every messaging platform Hermes ships (as gateway.session_persistence counts them), minus the
-    labels that never name a person's chat app (api_server, webhook, a2a, kanban...)."""
-    bundled, aliases = Platform._scan_bundled_plugin_platforms()
-    return frozenset({platform.value for platform in Platform} | set(bundled) | set(aliases)) - NOT_CLIENT_LABELS
-
-
 def _person_turn(agent: Any) -> bool:
-    """An ALLOWLIST of the user's own conversations, judged by the turn's session source (what the
-    session is, not only which transport carries it): the CLI, the TUI and Web app, the Desktop app,
-    and a direct message on a messaging platform. Everything else is someone or something other than
-    the user: an A2A peer, a Kanban worker, the API server, cron, a subagent, a group chat (the whole
-    group would read the summary), the awareness session itself."""
-    if (getattr(agent, "_delegate_depth", 0) or getattr(agent, "_turn_origin", None)
-            or str(getattr(agent, "session_id", "") or "").startswith(AWARENESS_SESSION_ID)):
-        return False
-    platform = getattr(agent, "platform", None)
-    if not platform:
-        return False  # a library caller: no person on the other end
-    source = session_source_for(platform)
-    if source in _OWN_SURFACES:
-        return True
-    return source in _messaging_labels() and (getattr(agent, "_chat_type", None) or "dm") == "dm"
+    """The user's own turn (``awareness.turns.own_turn``) outside the awareness session itself."""
+    return not in_awareness_session(agent) and own_turn(agent)
 
 
 _DIGEST_COUNTS = "Today's daily digest, composed while they were away."

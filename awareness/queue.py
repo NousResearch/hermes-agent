@@ -21,13 +21,11 @@ from typing import Iterator, Mapping, Optional, Sequence
 from hermes_constants import get_hermes_home
 from hermes_time import now as _hermes_now
 
-__all__ = [
-    "Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
-    "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since", "has_rows_in_flight", "hold_untriaged",
-    "known_item_ids", "list_changes", "list_in_states", "prune", "read_cursor", "read_state", "record_event",
-    "rekey_account", "resume_key",
-    "retire_account", "set_states", "take_for_triage", "write_state",
-]
+__all__ = ["Change", "ChangeSource", "ChangeState", "Held", "QueuedChange", "StateChange", "Verdict",
+    "commit_tick", "count_changes_since", "delete_state", "drain_changes", "events_since",
+    "has_rows_in_flight", "hold_untriaged", "known_item_ids", "latest_of_app", "list_changes",
+    "list_in_states", "prune", "read_cursor", "read_state", "record_event", "rekey_account", "resume_key",
+    "retire_account", "set_states", "take_for_triage", "transaction", "write_state"]
 
 _lock = threading.RLock()
 
@@ -63,6 +61,7 @@ class Held(str, Enum):
     cap = "cap"
     triage_unavailable = "triage_unavailable"
     triage_limit = "triage_limit"  # past awareness.max_triage_calls_per_tick / _per_day: never sorted
+    muted = "muted"  # the user said "Don't interrupt me for <name>"
 
 
 @dataclass(frozen=True)
@@ -171,6 +170,29 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              cursor     TEXT NOT NULL,
              updated_at TEXT NOT NULL
            )""")
+    # People who matter (awareness.people): one row per person, keyed by the identity sender_ids
+    # matches (a lowercase mail address or a Slack user id). ``score`` is recomputed from ``signals``;
+    # ``feedback`` (learned from reactions to wakes) and ``choice`` (the user's own word) survive rebuilds.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_people (
+             person_id  TEXT PRIMARY KEY,
+             name       TEXT NOT NULL DEFAULT '',
+             signals    TEXT NOT NULL DEFAULT '{}',
+             score      REAL NOT NULL DEFAULT 0,
+             feedback   REAL NOT NULL DEFAULT 0,
+             choice     TEXT NOT NULL DEFAULT '',
+             updated_at TEXT NOT NULL
+           )""")
+    # Who each wake was about, and how the user reacted (NULL outcome: not known yet).
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS awareness_wake_people (
+             wake_id   TEXT NOT NULL,
+             person_id TEXT NOT NULL,
+             name      TEXT NOT NULL DEFAULT '',
+             at        TEXT NOT NULL,
+             outcome   TEXT,
+             PRIMARY KEY (wake_id, person_id)
+           )""")
     # Small profile-wide values: when the user last spoke to Hermes, the last digest's text.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS awareness_state (
@@ -178,6 +200,13 @@ def _initialize_schema(conn: sqlite3.Connection) -> None:
              value      TEXT NOT NULL,
              updated_at TEXT NOT NULL
            )""")
+
+
+@contextmanager
+def transaction() -> Iterator[sqlite3.Connection]:
+    """One immediate transaction on the profile's awareness tables (for awareness.people)."""
+    with _transaction() as conn:
+        yield conn
 
 
 @contextmanager
@@ -196,6 +225,10 @@ def _transaction() -> Iterator[sqlite3.Connection]:
 STATE_LAST_SEEN = "user_last_seen"  # when the user last sent Hermes a message (the come-back note)
 STATE_LAST_DIGEST = "last_digest_text"  # the last daily digest, reused by the come-back note
 STATE_TRIAGE_MODEL = "triage_model"  # the model the last triage call ran on (`hermes awareness status`)
+STATE_PEOPLE_BUILT = "people_built_at"  # the last full people rebuild (at most daily)
+STATE_PEOPLE_TRIED = "people_tried_at"  # the last rebuild attempt (a failed one retries after an hour)
+STATE_ACTIVITY = "activity_hours"  # when the user is active: counts per local hour (awareness.rhythm)
+STATE_AGENDA = "agenda"  # today's and tomorrow's calendar events as the last rebuild read them
 
 
 def read_state(key: str) -> Optional[tuple[str, str]]:
@@ -265,6 +298,14 @@ def list_changes(state: Optional[ChangeState] = ChangeState.new, *, limit: int =
         rows = conn.execute(
             "SELECT * FROM awareness_changes" + where + " ORDER BY received_at, rowid LIMIT ?",
             (*params, int(limit))).fetchall()
+    return [QueuedChange.from_row(row) for row in rows]
+
+
+def latest_of_app(app: str, *, limit: int = 200) -> list[QueuedChange]:
+    """The newest ``limit`` rows of one app, any state (the triage's calendar context)."""
+    with _transaction() as conn:
+        rows = conn.execute("SELECT * FROM awareness_changes WHERE app=? ORDER BY received_at DESC, rowid DESC LIMIT ?",
+                            (app, int(limit))).fetchall()
     return [QueuedChange.from_row(row) for row in rows]
 
 

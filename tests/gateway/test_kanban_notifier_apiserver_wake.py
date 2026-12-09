@@ -185,6 +185,57 @@ def test_apiserver_subscriptions_have_independent_wake_destinations(
     assert _unseen_terminal_events(tid, "api_server", "origin-b") == []
 
 
+def test_apiserver_review_requested_wake_names_the_role(tmp_path, monkeypatch):
+    """A review handoff wake must say WHO the woken session is.
+
+    The review itself runs in a separate dispatcher-spawned reviewer run
+    (sdlc-review skill). Without the role note the woken origin chat can
+    mistake itself for the reviewer and duplicate or pre-empt that run.
+    """
+    monkeypatch.setenv("HERMES_KANBAN_DB", str(tmp_path / "review-role.db"))
+    kb.init_db()
+    conn = kbc.connect()
+    try:
+        tid = kb.create_task(
+            conn, title="ready for review", assignee="worker",
+            session_id="worker-session",
+        )
+        kbn.add_notify_sub(
+            conn, task_id=tid, platform="api_server", chat_id="origin-session",
+        )
+        kb.claim_task(conn, tid)
+        run_id = kb.get_task(conn, tid).current_run_id
+        assert kb.request_review(
+            conn, tid, summary="branch is ready", expected_run_id=run_id,
+        ) is True
+    finally:
+        conn.close()
+
+    posts = []
+
+    async def fake_self_post(adapter, *, text, session_id):
+        posts.append({"text": text, "session_id": session_id})
+
+    import gateway.wake as wake_mod
+
+    monkeypatch.setattr(wake_mod, "_self_post_chat_completion", fake_self_post)
+    adapter = ApiServerLikeAdapter()
+    runner = _make_runner({Platform.API_SERVER: adapter})
+    asyncio.run(_run_one_notifier_tick(monkeypatch, runner))
+
+    assert len(posts) == 1
+    assert posts[0]["session_id"] == "origin-session"
+    wake_text = posts[0]["text"]
+    # (a) the role line is present in the origin-chat wake text
+    assert "NOT the reviewer" in wake_text
+    assert "sdlc-review" in wake_text
+    # (b) the worker handoff still rides along
+    assert "branch is ready" in wake_text
+    # (c) the guidance line still present
+    assert "not a request to decompose" in wake_text.lower()
+    assert "do not recreate" in wake_text.lower()
+
+
 def test_apiserver_wake_failure_rewinds_then_retries_destination(
     tmp_path, monkeypatch,
 ):

@@ -541,7 +541,8 @@ def mirror_launch_credentials(path: Path, mirrored: dict[str, Any], *, share_aut
     source signs in with. ``share_auth`` skips the copy when that is the root, so a new profile without
     its own auth.json (a ``--clone-all`` copies the source's, if it has one) reads the root's; a named source's own
     auth.json is copied instead, so its keys stay paired with its logins.
-    Returns the providers whose single-use logins were left out of a copy (read from the root instead)."""
+    Returns the providers whose single-use logins were left out of a copy (read from the root unless the
+    copy kept a pool row for them)."""
     from hermes_constants import get_hermes_home
     launch_home = get_hermes_home()
     auth_home = auth_home or launch_home

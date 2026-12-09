@@ -583,17 +583,15 @@ def ensure_basic_auth_plugin_enabled_in_config(cfg: dict) -> bool:
     return True
 
 
-def _entry_spellings(entry: tuple) -> set[str]:
+def _entry_spellings(entry: tuple, keys=frozenset()) -> set[str]:
     """Collect the config spellings claimed by a discovered plugin."""
     from hermes_cli.left_core_migration import legacy_plugin_alias
-    from hermes_cli.plugin_identity import plugin_identity
+    from hermes_cli.plugin_identity import keyed_identity, plugin_identity
 
     key = entry[5]
-    spellings = {key, key.rsplit("/", 1)[-1], *plugin_identity(key, entry[0])}
+    spellings = {key, key.rsplit("/", 1)[-1], *keyed_identity(key, entry[0], keys)}
     if catalog_name := legacy_plugin_alias(key):
         spellings.update(plugin_identity(catalog_name))
-    if entry[0]:
-        spellings.add(entry[0])
     directory = entry[4]
     if entry[3] != "entrypoint" and isinstance(directory, Path) and directory.name:
         spellings.add(directory.name)
@@ -605,14 +603,15 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     """Collect the plugin's identity and any unshared bare leaf or directory name.
     Pass *entries* to reuse one :func:`_discover_all_plugins` scan across several keys."""
     from hermes_cli.left_core_migration import legacy_plugin_alias
-    from hermes_cli.plugin_identity import plugin_identity
+    from hermes_cli.plugin_identity import keyed_identity, plugin_identity
 
     all_entries = _discover_all_plugins() if entries is None else entries
+    all_keys = {entry[5] for entry in all_entries if entry[5]}
     other_owned = {
         spelling
         for entry in all_entries
         if entry[5] != key
-        for spelling in _entry_spellings(entry)
+        for spelling in _entry_spellings(entry, all_keys)
     }
     names = set(plugin_identity(key))
     if catalog_name := legacy_plugin_alias(key):
@@ -623,8 +622,7 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
     for entry in all_entries:
         if entry[5] != key:
             continue
-        if entry[0]:
-            names.add(entry[0])
+        names.update(keyed_identity(key, entry[0], all_keys))
         directory = entry[4]
         if (
             entry[3] != "entrypoint"
@@ -633,6 +631,7 @@ def _plugin_aliases(key: str, entries: Optional[list] = None) -> set:
             and directory.name not in other_owned
         ):
             names.add(directory.name)
+    names.discard("")
     return names
 
 
@@ -648,7 +647,7 @@ def _activate_key(key: str, *, enable: bool, console=None) -> bool:
     # A plugin an update disabled is retried by later updates; disabling it yourself stops that.
     if key in target and not (aliases & other) and not (not enable and _disabled_by_update(key, aliases)):
         return False
-    _set_plugin_enabled(key, enable=enable, aliases=aliases, console=console)
+    _set_plugin_enabled(key, enable=enable, console=console)
     return True
 
 

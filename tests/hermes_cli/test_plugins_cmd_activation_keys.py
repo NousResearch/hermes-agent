@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from hermes_cli import plugins_admission, plugins_cmd
+from hermes_cli import default_plugins, plugins_admission, plugins_cmd
 from hermes_cli.config import load_config, save_config
 from hermes_cli.plugins_discovery import collect_directory_manifests, gate_manifest
 from plugins.plugin_loader import read_plugin_choice
@@ -92,6 +92,44 @@ def test_alias_gap_entrypoint_target_is_not_an_alias():
 
 
 @pytest.fixture
+def exact_key_collision_plugins(home):
+    _write_plugin(home / "plugins", "my-provider", "my-provider")
+    _write_plugin(home / "plugins", "REPO/plugin", "my-provider")
+
+
+def test_alias_gap_nested_enable_preserves_exact_key_collision(exact_key_collision_plugins, monkeypatch):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": [], "disabled": ["my-provider"]}
+    save_config(cfg)
+    settled = set()
+    admit = plugins_admission.admit_plugin_set_change
+
+    def capture_admission(enabled, disabled, **kwargs):
+        settled.update(kwargs["settled"])
+        return admit(enabled, disabled, **kwargs)
+
+    monkeypatch.setattr(plugins_admission, "admit_plugin_set_change", capture_admission)
+    plugins_cmd.cmd_enable("REPO/plugin")
+
+    enabled, disabled = _lists()
+    assert (enabled, disabled, settled & {"my-provider"}) == ({"REPO/plugin"}, {"my-provider"}, set())
+    keys = {"my-provider", "REPO/plugin"}
+    manifests = {manifest.key: manifest for manifest in collect_directory_manifests()}
+    assert gate_manifest(manifests["REPO/plugin"], disabled, enabled, keys=keys).action == "load"
+    assert gate_manifest(manifests["my-provider"], disabled, enabled, keys=keys).error == "disabled via config"
+
+
+def test_alias_gap_nested_disable_preserves_exact_key_collision(exact_key_collision_plugins):
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["my-provider", "REPO/plugin"], "disabled": []}
+    save_config(cfg)
+
+    plugins_cmd.cmd_disable("REPO/plugin")
+
+    assert _lists() == ({"my-provider"}, {"REPO/plugin"})
+
+
+@pytest.fixture
 def colliding_alias_plugins(home):
     _write_plugin(home / "plugins", "foo", "bar")
     _write_plugin(home / "plugins", "other-foo", "foo")
@@ -119,6 +157,25 @@ def test_alias_gap_cli_disable_preserves_other_plugin_key(colliding_alias_plugin
     cfg["plugins"] = {"enabled": ["bar", "foo"], "disabled": []}
     save_config(cfg)
 
+    plugins_cmd.cmd_disable("bar")
+
+    assert _lists() == ({"foo"}, {"bar"})
+
+
+def test_alias_gap_cli_disable_recomputes_aliases_after_wait(home, monkeypatch):
+    _write_plugin(home / "plugins", "foo", "bar")
+    cfg = load_config()
+    cfg["plugins"] = {"enabled": ["bar"], "disabled": []}
+    save_config(cfg)
+
+    def finish_install(_wait, *, on_wait):
+        _write_plugin(home / "plugins", "other-foo", "foo")
+        updated = load_config()
+        updated["plugins"] = {"enabled": ["bar", "foo"], "disabled": []}
+        save_config(updated)
+        return True
+
+    monkeypatch.setattr(default_plugins, "wait_out_other_pass", finish_install)
     plugins_cmd.cmd_disable("bar")
 
     assert _lists() == ({"foo"}, {"bar"})

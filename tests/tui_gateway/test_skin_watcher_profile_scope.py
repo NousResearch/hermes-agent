@@ -589,3 +589,32 @@ def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(ho
         pushed = [(p["profile"], p["name"]) for p in _skin_events(tab)]
         assert switched, race_point
         assert (raced_ready["skin"]["name"], pushed) in [("mono", [("work", "slate")]), ("slate", [])], race_point
+
+
+def test_resolve_served_profile_skins_seeds_sibling_baseline_from_same_snapshot(homes, monkeypatch):
+    """A sibling profile switching skins while a default-scoped tab resolves ``profile_skins`` must
+    not seed the old signature while returning the new skin (causing the next tick to repeat it)."""
+    server, default, work = homes
+    _write_skin(work, "mono")
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
+    server._note_skin_broadcast()
+
+    real_resolve = server.resolve_skin
+    switched = []
+
+    def switch_before_read():
+        if not switched and str(server._watcher_home()) == str(work):
+            switched.append(True)
+            _write_skin(work, "slate")
+        return real_resolve()
+
+    with monkeypatch.context() as race:
+        race.setattr(server, "resolve_skin", switch_before_read)
+        served = server.resolve_served_profile_skins()
+
+    tab = _Peer(host_scoped=True)
+    server.register_live_transport(tab)
+    server._broadcast_skin_if_changed()
+    pushed = [(p["profile"], p["name"]) for p in _skin_events(tab)]
+    assert switched
+    assert (served["work"]["name"], pushed) in [("mono", [("work", "slate")]), ("slate", [])]

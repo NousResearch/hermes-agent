@@ -48,11 +48,13 @@ _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] 
 # move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
 _skill_commands_sig_by_key: dict[tuple, Optional[tuple]] = {}
 # Parsed profile-global skill commands keyed by (platform, home):
-#   (profile_sig, {skill_md_path_str: (cmd_key, info_dict) | None})
+#   (profile_sig, {skill_md_path_str: (frontmatter, name, description) | None})
+# Entries are unfiltered parses: platform/environment/app gates, the disabled set and collisions are
+# applied live per workspace, so an app installed later is not hidden by an earlier verdict.
 # Reused across workspaces under the same profile so switching repos only scans
 # project-local skills while preserving project > local > external precedence.
 _profile_skill_commands_by_key: dict[
-    tuple[Optional[str], str], tuple[tuple, dict[str, Optional[tuple[str, dict[str, Any]]]]]
+    tuple[Optional[str], str], tuple[tuple, dict[str, Optional[tuple[dict, str, str]]]]
 ] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
@@ -386,22 +388,38 @@ def skill_command_collision_note(name: str) -> Optional[str]:
     return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
 
 
-def _scan_skill_md(skill_md: Path, disabled: set, seen_names: set, commands: dict[str, dict[str, Any]]) -> None:
-    """Register one SKILL.md in *commands* (no-op when filtered or colliding)."""
-    from tools.skills_tool import _parse_frontmatter, skill_matches_apps, skill_matches_platform, skill_matches_environment
+def _scan_skill_md(
+    skill_md: Path, disabled: set, seen_names: set, commands: dict[str, dict[str, Any]],
+) -> Optional[tuple[dict, str, str]]:
+    """Register one SKILL.md in *commands* (no-op when filtered or colliding). Returns its unfiltered
+    parse ``(frontmatter, name, description)`` (None for a skipped path) so callers may cache it."""
+    from tools.skills_tool import _parse_frontmatter
     if any(part in _SCAN_SKIP_PARTS for part in skill_md.parts):
-        return
+        return None
     frontmatter, body = _parse_frontmatter(skill_md.read_text(encoding='utf-8-sig'))
-    # OS gate is hard; environment gate (kanban/docker/s6) is offer-time only.
-    if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
-        return
-    name = frontmatter.get('name', skill_md.parent.name)
-    if name in seen_names or name in disabled:
-        return
     description = frontmatter.get('description', '') or next(
         (line.strip()[:80] for line in body.strip().split('\n') if line.strip() and not line.strip().startswith('#')),
         '',
     )
+    parsed = (frontmatter, frontmatter.get('name', skill_md.parent.name), description)
+    _register_skill_command(skill_md, parsed, disabled, seen_names, commands)
+    return parsed
+
+
+def _register_skill_command(
+    skill_md: Path, parsed: Optional[tuple[dict, str, str]], disabled: set, seen_names: set,
+    commands: dict[str, dict[str, Any]],
+) -> None:
+    """Apply the live offer-time filters to one parsed SKILL.md and register its command."""
+    from tools.skills_tool import skill_matches_apps, skill_matches_platform, skill_matches_environment
+    if parsed is None:
+        return
+    frontmatter, name, description = parsed
+    # OS gate is hard; environment gate (kanban/docker/s6) is offer-time only.
+    if not skill_matches_platform(frontmatter) or not skill_matches_environment(frontmatter) or not skill_matches_apps(frontmatter):
+        return
+    if name in seen_names or name in disabled:
+        return
     seen_names.add(name)
     cmd_name = slugify_skill_name(name)
     if not cmd_name:
@@ -439,27 +457,6 @@ def _profile_signature_from(signature: Optional[tuple]) -> Optional[tuple]:
     return (global_roots, signature[1], signature[2])
 
 
-def _register_parsed_skill_command(
-    cmd_key: str,
-    info: dict[str, Any],
-    disabled: set,
-    seen_names: set,
-    commands: dict[str, dict[str, Any]],
-) -> None:
-    """Register one parsed profile-global skill entry with workspace-level dedup and collision logging."""
-    name = info["name"]
-    if name in seen_names or name in disabled:
-        return
-    seen_names.add(name)
-    if cmd_key in commands:
-        logger.warning(
-            "Skill %r maps to slash command %s already claimed by %r; keeping the first and skipping this one.",
-            name, cmd_key, commands[cmd_key]["name"],
-        )
-        return
-    commands[cmd_key] = dict(info)
-
-
 def scan_skill_commands() -> dict[str, dict[str, Any]]:
     """Scan skill dirs and return {"/skill-name": {name, description, skill_md_path, skill_dir}}.
     Builds a local map and publishes once at the end: writing straight into the
@@ -475,7 +472,7 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
     signature = _skill_dirs_signature()
     profile_key = (platform, home)
     profile_sig = _profile_signature_from(signature)
-    cached_profile: dict[str, Optional[tuple[str, dict[str, Any]]]] | None = None
+    cached_profile: dict[str, Optional[tuple[dict, str, str]]] | None = None
     if profile_sig is not None:
         with _publish_lock:
             # A direct scan_skill_commands() call on an already-fresh scope is an explicit rescan.
@@ -487,7 +484,7 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
                     _profile_skill_commands_by_key.pop(profile_key, None)
                     _profile_skill_commands_by_key[profile_key] = slot
     commands: dict[str, dict[str, Any]] = {}
-    new_profile_entries: dict[str, Optional[tuple[str, dict[str, Any]]]] = {}
+    new_profile_entries: dict[str, Optional[tuple[dict, str, str]]] = {}
     scan_ok = False
     try:
         from agent.skill_utils import TIER_PROJECT
@@ -500,29 +497,17 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
         for entry in _skill_catalog():
             if entry["status"] != "unique":
                 continue
-            path = Path(entry["path"])
-            if profile_sig is None or entry.get("tier") == TIER_PROJECT:
-                try:
-                    _scan_skill_md(path, disabled, seen_names, commands)
-                except Exception:
-                    logger.debug("Skipping skill %s during command scan", path, exc_info=True)
-                    continue
-                continue
-            path_str = str(path)
-            if cached_profile is not None and path_str in cached_profile:
-                parsed = cached_profile[path_str]
-            else:
-                entry_seen: set = set()
-                entry_cmds: dict[str, dict[str, Any]] = {}
-                try:
-                    _scan_skill_md(path, disabled, entry_seen, entry_cmds)
-                except Exception:
-                    logger.debug("Skipping skill %s during command scan", path, exc_info=True)
-                    continue
-                parsed = next(iter(entry_cmds.items()), None)
-                new_profile_entries[path_str] = parsed
-            if parsed is not None:
-                _register_parsed_skill_command(parsed[0], parsed[1], disabled, seen_names, commands)
+            path, path_str = Path(entry["path"]), str(entry["path"])
+            cacheable = profile_sig is not None and entry.get("tier") != TIER_PROJECT
+            try:
+                if cacheable and cached_profile is not None and path_str in cached_profile:
+                    _register_skill_command(path, cached_profile[path_str], disabled, seen_names, commands)
+                else:
+                    parsed = _scan_skill_md(path, disabled, seen_names, commands)
+                    if cacheable:
+                        new_profile_entries[path_str] = parsed
+            except Exception:
+                logger.debug("Skipping skill %s during command scan", path, exc_info=True)
         scan_ok = True
     except Exception:
         logger.debug("Skill command scan failed", exc_info=True)

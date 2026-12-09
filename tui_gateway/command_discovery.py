@@ -232,6 +232,7 @@ _CATALOG_CACHE: dict[tuple, "_CatalogCacheEntry"] = {}
 _CATALOG_INFLIGHT: set[tuple] = set()
 _skills_changed_epoch = 0
 _catalog_cache_gen = 0
+_catalog_build_seq = 0  # orders every build (sync or background) so an older one never overwrites a newer
 
 
 @dataclass(frozen=True)
@@ -244,6 +245,7 @@ class _CatalogCacheEntry:
     skills_epoch: int
     built_at: float
     degraded: bool = False
+    build_seq: int = 0
 
 
 @dataclass(frozen=True)
@@ -372,11 +374,22 @@ def _lookup_catalog_entry(scope_key: tuple) -> _CatalogCacheEntry | None:
         return entry
 
 
-def _store_catalog_entry_locked(scope_key: tuple, entry: _CatalogCacheEntry) -> None:
+def _next_build_seq() -> int:
+    global _catalog_build_seq
+    with _CATALOG_LOCK:
+        _catalog_build_seq += 1
+        return _catalog_build_seq
+
+
+def _store_catalog_entry_locked(scope_key: tuple, entry: _CatalogCacheEntry) -> bool:
+    current = _CATALOG_CACHE.get(scope_key)
+    if current is not None and current.build_seq > entry.build_seq:
+        return False  # a build that started later already published: never roll it back
     _CATALOG_CACHE.pop(scope_key, None)
     _CATALOG_CACHE[scope_key] = entry
     while len(_CATALOG_CACHE) > _MAX_CATALOG_SCOPES:
         _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
+    return True
 
 
 def _store_catalog_entry(scope_key: tuple, entry: _CatalogCacheEntry) -> None:
@@ -425,13 +438,28 @@ def _build_command_catalog(load_cfg, module_loader) -> tuple[dict, bool]:
 
 
 def _make_catalog_entry(
-    payload: dict, before: _CatalogScopeState, after: _CatalogScopeState, *, degraded: bool = False,
+    payload: dict, before: _CatalogScopeState, after: _CatalogScopeState, build_seq: int, *, degraded: bool = False,
 ) -> _CatalogCacheEntry:
+    # Label with the registrations the build actually read: ``after`` only when nothing moved, or when
+    # this build's own first discovery moved them; a reload racing the build keeps ``before``, so the
+    # next lookup misses and rebuilds instead of serving the older plugin section under the new tag.
+    tag = before.plugin_tag
+    if tag is None or tag == after.plugin_tag or not tag[0]:
+        tag = after.plugin_tag
     return _CatalogCacheEntry(
-        payload=payload, plugin_tag=after.plugin_tag, config_stamp=before.config_stamp,
+        payload=payload, plugin_tag=tag, config_stamp=before.config_stamp,
         skill_sig=after.skill_sig, reload_gen=before.reload_gen,
-        skills_epoch=before.skills_epoch, built_at=time.monotonic(), degraded=degraded,
+        skills_epoch=before.skills_epoch, built_at=time.monotonic(), degraded=degraded, build_seq=build_seq,
     )
+
+
+def _disk_skill_sig_moved(entry: _CatalogCacheEntry) -> bool:
+    """True when the live skill-dir signature differs from the one *entry* was built against."""
+    from agent.skill_commands import _skill_dirs_signature
+    try:
+        return _skill_dirs_signature() != entry.skill_sig
+    except Exception:  # health: allow BLE001 -- an unreadable signature must rebuild, not serve stale
+        return True
 
 
 def _schedule_catalog_refresh(scope_key: tuple, stale_payload: dict, load_cfg, module_loader, on_refresh) -> None:
@@ -445,20 +473,30 @@ def _schedule_catalog_refresh(scope_key: tuple, stale_payload: dict, load_cfg, m
 
     def _refresh() -> None:
         notify = False
+        baseline = stale_payload  # the palette clients hold once this flight retires
+        with _CATALOG_LOCK:
+            flight_epoch = _skills_changed_epoch
         try:
+            build_seq = _next_build_seq()
             before = _catalog_scope_state(load_cfg, module_loader)
             payload, loader_failed = _build_command_catalog(load_cfg, module_loader)
             after = _catalog_scope_state(load_cfg, module_loader)
-            entry = _make_catalog_entry(payload, before, after, degraded=loader_failed)
+            entry = _make_catalog_entry(payload, before, after, build_seq, degraded=loader_failed)
             with _CATALOG_LOCK:
-                if cache_gen == _catalog_cache_gen:
-                    _store_catalog_entry_locked(scope_key, entry)
+                if cache_gen == _catalog_cache_gen and _store_catalog_entry_locked(scope_key, entry):
                     notify = payload != stale_payload
+                    baseline = payload if notify else stale_payload
         except Exception:  # health: allow BLE001 -- background refresh must never crash the daemon or clobber cached data
             logger.debug("background command_catalog refresh failed", exc_info=True)
         finally:
             with _CATALOG_LOCK:
                 _CATALOG_INFLIGHT.discard(scope_key)
+                # A watcher event during the flight may have been answered from this older scan
+                # (the refetch joined it): rescan once more so that change still reaches clients.
+                follow_up = cache_gen == _catalog_cache_gen and flight_epoch != _skills_changed_epoch
+        if follow_up:
+            with contextlib.suppress(Exception):
+                _schedule_catalog_refresh(scope_key, baseline, load_cfg, module_loader, on_refresh)
         if notify and on_refresh is not None:
             try:
                 on_refresh()
@@ -504,16 +542,19 @@ def command_catalog(load_cfg=None, module_loader=import_module, scope=None, on_r
                 or entry.config_stamp != state.config_stamp
                 or entry.skills_epoch != state.skills_epoch
                 or entry.skill_sig != state.skill_sig
+                # No callback to correct a stale answer later: check the disk itself.
+                or (on_refresh is None and _disk_skill_sig_moved(entry))
             )
             if not stale:
                 return _copy_catalog(entry.payload)
             if on_refresh is not None and state.scope_key is not None:
                 _schedule_catalog_refresh(state.scope_key, entry.payload, load_cfg, module_loader, on_refresh)
                 return _copy_catalog(entry.payload)
+        build_seq = _next_build_seq()
         payload, loader_failed = _build_command_catalog(load_cfg, module_loader)
         if state.scope_key is not None:
             _store_catalog_entry(state.scope_key, _make_catalog_entry(
-                payload, state, _catalog_scope_state(load_cfg, module_loader), degraded=loader_failed))
+                payload, state, _catalog_scope_state(load_cfg, module_loader), build_seq, degraded=loader_failed))
         return _copy_catalog(payload)
 
 

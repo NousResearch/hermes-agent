@@ -25,6 +25,7 @@ from gateway.platforms.helpers import MessageDeduplicator
 from gateway.platforms.helpers import cancel_task
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.session import neutralize_untrusted_inline_text
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
@@ -34,6 +35,14 @@ from gateway.platforms._shared import (
 logger = logging.getLogger(__name__)
 
 _Metadata = Optional[dict[str, Any]]
+
+
+def _trim_oldest(mapping: dict, max_size: int) -> None:
+    """Evict oldest-inserted entries down to half the cap once over *max_size*."""
+    if len(mapping) <= max_size:
+        return
+    for key in list(mapping)[: len(mapping) - max_size // 2]:
+        del mapping[key]
 
 # Falsy tokens that disable a boolean-ish knob. YAML 1.1 parses bare ``off``,
 # ``no``, ``false`` as a Python bool, so by the time a value reaches us it may
@@ -62,6 +71,10 @@ MAX_POST_LENGTH = 4000
 # the total cap bounds the whole injected context regardless of post count.
 MAX_THREAD_CONTEXT_POST_CHARS = 500
 MAX_THREAD_CONTEXT_TOTAL_CHARS = 4000
+# Bounds on the per-thread / per-user caches so a channel member cannot grow
+# gateway memory by mentioning the bot across many distinct threads.
+_THREAD_CONTEXT_CACHE_MAX = 500
+_THREAD_USER_NAME_CACHE_MAX = 2000
 
 # Channel type codes returned by the Mattermost API.
 _CHANNEL_TYPE_MAP = {
@@ -246,6 +259,7 @@ class MattermostAdapter(BasePlatformAdapter):
             else ""
         ) or user_id
         self._thread_user_name_cache[user_id] = name
+        _trim_oldest(self._thread_user_name_cache, _THREAD_USER_NAME_CACHE_MAX)
         return name
 
     def _has_active_session_for_thread(
@@ -363,9 +377,13 @@ class MattermostAdapter(BasePlatformAdapter):
                 if post.get("user_id") == self._bot_user_id or post.get("type"):
                     continue
 
-                text = str(post.get("message") or "").strip()
-                if not text or text.startswith("/"):
+                raw_text = str(post.get("message") or "").strip()
+                if not raw_text or raw_text.startswith("/"):
                     continue
+                # Collapse to one inert line: an embedded newline could forge a
+                # closing frame line or a fake ``[admin]: ...`` entry that the
+                # ``[unverified]`` tag (first line only) would not cover.
+                text = neutralize_untrusted_inline_text(raw_text, max_chars=0)
 
                 # Per-post cap: truncate an over-long post so a single wall of
                 # text cannot dominate (or blow out) the seeded block.
@@ -395,6 +413,7 @@ class MattermostAdapter(BasePlatformAdapter):
                     if is_authorized is False:
                         trust_tag = "[unverified] "
 
+                name = neutralize_untrusted_inline_text(name, max_chars=80)
                 entry = f"{trust_tag}[{name}]: {text}"
                 context_parts.append(entry)
 
@@ -437,6 +456,7 @@ class MattermostAdapter(BasePlatformAdapter):
                 )
 
             self._thread_context_cache[root_id] = (now, content)
+            _trim_oldest(self._thread_context_cache, _THREAD_CONTEXT_CACHE_MAX)
             return content
         except Exception as exc:
             logger.warning("Mattermost: failed to fetch thread context: %s", exc)

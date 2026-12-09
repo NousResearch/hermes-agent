@@ -738,7 +738,8 @@ def loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int |
 
     Both ends of a loopback connection are listed with their socket owner; the client's is
     the row whose local address is *client* and remote address is *server*. None when absent
-    (another network namespace, a closed connection) or unreadable.
+    (another network namespace, a closed connection, a record no process owns any more) or
+    unreadable.
     """
     def _normal(host: str | bytes, port: int):
         address = ipaddress.ip_address(host)
@@ -765,7 +766,9 @@ def loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int |
         for row in rows:
             fields = row.split()
             try:
-                if (_row_address(fields[1]), _row_address(fields[2])) == wanted:
+                # Inode 0 is a record no process owns (TIME_WAIT, an orphaned FIN_WAIT2): the kernel
+                # prints uid 0 for it, which must not read as a root-owned socket.
+                if (_row_address(fields[1]), _row_address(fields[2])) == wanted and int(fields[9]) != 0:
                     return int(fields[7])
             except (IndexError, ValueError):
                 continue

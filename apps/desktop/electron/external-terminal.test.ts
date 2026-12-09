@@ -4,6 +4,7 @@ import { test } from 'vitest'
 
 import {
   buildTerminalScript,
+  isOpenInTerminalRequest,
   posixQuote,
   resolveTerminalLaunch,
   terminalScriptEnv,
@@ -125,6 +126,19 @@ test('buildTerminalScript refuses control characters so no value can add a launc
   for (const build of unsafeBuilders) {
     assert.throws(build, /contains control characters/)
   }
+})
+
+test('isOpenInTerminalRequest refuses control characters in the session id, profile and cwd', () => {
+  const withLineBreak = 'safe-value\r\n@echo extra-line'
+
+  assert.equal(isOpenInTerminalRequest('20260814_101010_abc123', { cwd: 'C:\\Users\\b', profile: 'work' }), true)
+  assert.equal(isOpenInTerminalRequest('agent:main:legacy/session id_2026'), true)
+  assert.equal(isOpenInTerminalRequest('   '), false)
+  assert.equal(isOpenInTerminalRequest(42), false)
+  assert.equal(isOpenInTerminalRequest(withLineBreak), false)
+  assert.equal(isOpenInTerminalRequest('sess\u0085'), false)
+  assert.equal(isOpenInTerminalRequest('sess', { profile: withLineBreak }), false)
+  assert.equal(isOpenInTerminalRequest('sess', { cwd: withLineBreak }), false)
 })
 
 test('terminalScriptExtension matches what the platform binds to a terminal', () => {

@@ -36,6 +36,22 @@ function assertNoControlCharacters(value: string, field: string): void {
   }
 }
 
+/**
+ * Whether renderer-supplied Open-in-Terminal values may reach a launcher
+ * script: a non-blank session id, and no control characters in it or in the
+ * profile / cwd options.
+ */
+export function isOpenInTerminalRequest(
+  sessionId: unknown,
+  opts?: { cwd?: unknown; profile?: unknown }
+): sessionId is string {
+  if (typeof sessionId !== 'string' || !sessionId.trim() || CONTROL_CHARACTERS.test(sessionId)) {
+    return false
+  }
+
+  return ![opts?.profile, opts?.cwd].some(value => typeof value === 'string' && CONTROL_CHARACTERS.test(value))
+}
+
 /** Argv for resuming a session in the TUI, profile-pinned when we know it. */
 export function tuiResumeArgs(sessionId: string, profile?: string): string[] {
   // A non-slug profile value must never cross into spawn argv (#88842).

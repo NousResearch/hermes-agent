@@ -74,21 +74,25 @@ const PLATFORM_INTRO: Record<string, string> = {
 
 export const introCopy = (platform: MessagingPlatformInfo, m: Translations['messaging'], locale: string) =>
   m.platformIntro[platform.id] ||
-  messagingMetadata(locale)?.intros?.[platform.id] ||
+  messagingMetadata(locale)?.intros[platform.id] ||
   PLATFORM_INTRO[platform.id] ||
   platform.description
 
 export function localizePlatforms(platforms: MessagingPlatformInfo[] | null, locale: string) {
   const metadata = messagingMetadata(locale)
-  if (!metadata || !platforms) {return platforms}
+  if (!metadata || !platforms) {
+    return platforms
+  }
   return platforms.map(platform => {
-    if (!Object.hasOwn(metadata.descriptions, platform.id)) {return platform}
+    if (!Object.hasOwn(metadata.descriptions, platform.id)) {
+      return platform
+    }
     return {
       ...platform,
-      name: metadata.names?.[platform.id] ?? platform.name,
+      name: metadata.names[platform.id] ?? platform.name,
       description: metadata.descriptions[platform.id] ?? platform.description,
       env_vars: platform.env_vars.map(field => {
-        const copy = metadata.fields?.[field.key]
+        const copy = metadata.fields[field.key]
         return copy ? { ...field, prompt: copy.label ?? field.prompt, description: copy.help } : field
       })
     }
@@ -97,9 +101,13 @@ export function localizePlatforms(platforms: MessagingPlatformInfo[] | null, loc
 
 export function localizeCatalog(catalog: MessagingCatalogPlatform[], locale: string) {
   const metadata = messagingMetadata(locale)
-  if (!metadata) {return catalog}
+  if (!metadata) {
+    return catalog
+  }
   return catalog.map(row => {
-    if (row.badge !== 'official' || !Object.hasOwn(metadata.descriptions, row.name)) {return row}
-    return { ...row, title: metadata.names?.[row.name] ?? row.title, summary: metadata.descriptions[row.name] }
+    if (row.badge !== 'official' || !Object.hasOwn(metadata.descriptions, row.name)) {
+      return row
+    }
+    return { ...row, title: metadata.names[row.name] ?? row.title, summary: metadata.descriptions[row.name] }
   })
 }

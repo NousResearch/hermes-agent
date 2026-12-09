@@ -654,7 +654,7 @@ jobs:
   acceptance:
     name: All release acceptance checks pass
     if: always()
-    needs: [admit, archive-inputs, ci, docker, nix, pm-bundle, termux-checks, windows-live, install-e2e,
+    needs: [admit, ci, docker, nix, pm-bundle, termux-checks, windows-live, install-e2e,
             candidates-darwin-arm64, candidates-win32-arm64,
             candidates-win32-x64, candidates-win32-bundle, candidates-termux,
             smoke-darwin-arm64, smoke-win32-arm64, smoke-win32-x64,
@@ -675,7 +675,7 @@ jobs:
           cache-python: false
       # A stable claim's gate also reads the waivers recorded on the claim for this run
       # (`release.py waive`, scripts/releases/waiver.py): a waived red test job reads as passed.
-      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit archive-inputs ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
+      - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           LANES: ${{ needs.admit.outputs.lanes }}

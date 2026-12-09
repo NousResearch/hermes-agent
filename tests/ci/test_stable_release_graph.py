@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from ruamel.yaml import YAML
 
-from scripts.releases import lanes as lane_set
+from scripts.releases import lanes as lane_set, stable
 
 from tests.ci.desktop_release_roles import evaluate, gate
 from tests.ci.workflow_steps import is_checkout
@@ -35,6 +35,37 @@ def ancestors(jobs, name):
                 seen.add(item)
                 pending.append(item)
     return seen
+
+
+def test_diagnostic_archive_cannot_hold_a_docker_release_while_bundle_claims_still_require_it():
+    jobs = workflow("stable-release.yml")["jobs"]
+    gate_cmd = next(step["run"] for step in jobs["acceptance"]["steps"] if "stable gate " in step.get("run", ""))
+    required = gate_cmd.split("stable gate ")[1].split()
+
+    # 1. Docker + diagnostic Linux: archive-inputs serves only diagnostic Linux, so its failure
+    #    must not block Docker acceptance or appear as a direct acceptance dependency.
+    docker_linux = lane_set.select(only=["docker", "linux"])
+    needs_docker = {name: {"result": result} for name, result in stable.gate_expectations(required, docker_linux).items()}
+    needs_docker["archive-inputs"] = {"result": "failure"}
+    stable.require_gate(needs_docker, required, lanes=docker_linux)
+    assert "archive-inputs" not in direct_needs(jobs, "acceptance")
+
+    # 2. A claim with a required bundle (macos-arm64): an archive-inputs failure skips the
+    #    candidate build, which still blocks acceptance cleanly through the candidate's own result.
+    macos_lanes = lane_set.select(only=["macos-arm64", "smoke"])
+    candidate_runs = gate(
+        jobs["candidates-darwin-arm64"]["if"],
+        {},
+        {
+            "admit": {"result": "success", "outputs": {"jobs": json.dumps(lane_set.jobs_to_run(macos_lanes))}},
+            "archive-inputs": {"result": "failure"},
+        },
+    )
+    assert not candidate_runs
+    needs_macos = {name: {"result": result} for name, result in stable.gate_expectations(required, macos_lanes).items()}
+    needs_macos["candidates-darwin-arm64"] = {"result": "skipped"}
+    with pytest.raises(ValueError, match="candidates-darwin-arm64=skipped"):
+        stable.require_gate(needs_macos, required, lanes=macos_lanes)
 
 
 def test_admit_can_read_the_claim_draft():

@@ -26,9 +26,10 @@ def _revert_credential_rotation(agent) -> None:
         if not any(getattr(e, "id", None) == revert_id for e in pool.entries()):
             agent._credential_pool_revert_id = None  # removed meanwhile: there is nothing to go back to
         return  # still cooling down; check again next turn
-    if agent._swap_credential(entry) is not False:
-        logger.info(
-            "Credential %s (%s) available again — reverted pool rotation",
-            getattr(entry, "id", "?"), getattr(entry, "label", "?"),
-        )
+    if agent._swap_credential(entry) is False:
+        return  # preparation may recover next turn; do not disarm the preferred entry
+    logger.info(
+        "Credential %s (%s) available again — reverted pool rotation",
+        getattr(entry, "id", "?"), getattr(entry, "label", "?"),
+    )
     agent._credential_pool_revert_id = None

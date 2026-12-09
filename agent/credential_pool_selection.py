@@ -12,6 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional, TYPE_CHECKING, TypeVar
 
+from agent.credential_pool_plugin import replace_runtime_entry
 from hermes_constants import get_hermes_home
 
 
@@ -459,8 +460,8 @@ class CredentialPoolSelectionMixin:
         rotate = self._strategy == STRATEGY_ROUND_ROBIN and len(available) > 1
         if rotate:
             rotated = [candidate for candidate in self._entries if candidate.id != entry.id]
-            rotated.append(replace(entry, priority=len(self._entries) - 1))
-            self._entries = [replace(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
+            rotated.append(replace_runtime_entry(entry, priority=len(self._entries) - 1))
+            self._entries = [replace_runtime_entry(candidate, priority=idx) for idx, candidate in enumerate(rotated)]
         if rotate or (count and self._store_seen is not None):
             self._persist()
             entry = self._find(lambda candidate: candidate.id == entry.id) or entry
@@ -584,4 +585,4 @@ def _reconciled(entry: PooledCredential, row: dict[str, Any], counters: bool, *,
         updates["request_count"] = int(row["request_count"])
     if counters:
         updates["priority"] = int(row.get("priority", entry.priority) or 0)
-    return replace(entry, **updates) if updates else entry
+    return replace_runtime_entry(entry, **updates) if updates else entry  # bookkeeping keeps a live override

@@ -168,6 +168,26 @@ def test_host_scoped_peer_receives_served_secondary_profile_skin_tagged_with_pro
     assert _skins(work_peer) == ["synthwave-84"]
 
 
+def test_host_scoped_tab_bound_to_a_secondary_still_follows_every_profile(homes, monkeypatch):
+    """A Webapp tab whose ticket names ``work`` is host-scoped AND carries ``skin_home=work``
+    (``chat_ws`` grants host scope, ``ws.handle_ws`` sets the skin home): it must get the tagged
+    copy of every profile's change, not only work's untagged one."""
+    server, default, work = homes
+    monkeypatch.setattr(server, "_served_profile_homes", {work})
+    server._reset_change_notice_state()
+    tab = _Peer(skin_home=str(work), host_scoped=True)
+    server.register_live_transport(tab)
+    server._note_skin_broadcast()
+    server._broadcast_skin_if_changed()
+
+    _write_skin(work, "mono")
+    server._broadcast_skin_if_changed()
+    _write_skin(default, "slate")
+    server._broadcast_skin_if_changed()
+
+    assert [(p.get("profile"), p["name"]) for p in _skin_events(tab)] == [("work", "mono"), ("default", "slate")]
+
+
 def test_resolve_served_profile_skins_returns_non_default_skins_and_seeds_watcher_baseline(homes, monkeypatch):
     """Connect-time resolution returns non-default served sibling skins and seeds watcher baselines
     so a switch right after connect is never swallowed as a first-sight seed."""

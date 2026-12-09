@@ -192,17 +192,18 @@ def _skin_payload_for_profile(payload: dict, profile: str) -> dict:
 
 
 def _skin_transports() -> tuple[dict[str, list], list]:
-    """Live transports for skin fan-out: profile-bound peers by ``transport.skin_home``, and the
-    host-scoped shared-primary Desktop/Webapp peers. Every other peer follows the launch home."""
+    """Live transports for skin fan-out: the host-scoped Desktop/Webapp peers, and profile-bound peers
+    by ``transport.skin_home``. Every other peer follows the launch home. Host scope wins: a Webapp
+    tab whose ticket names a secondary has both, and it follows every profile."""
     with _live_transports_lock:
         targets = list(_live_transports)
     by_home: dict[str, list] = {}
     host_scoped: list = []
     for transport in targets:
-        if home := getattr(transport, "skin_home", None):
-            by_home.setdefault(str(home), []).append(transport)
-        elif getattr(transport, "host_scoped", False):
+        if getattr(transport, "host_scoped", False):
             host_scoped.append(transport)
+        elif home := getattr(transport, "skin_home", None):
+            by_home.setdefault(str(home), []).append(transport)
     return by_home, host_scoped
 
 

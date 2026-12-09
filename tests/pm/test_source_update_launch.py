@@ -271,6 +271,22 @@ def test_launch_without_marker_publishes_then_skips_and_rebuilds_on_lock_change(
 
 
 @pytest.mark.platforms("posix")
+def test_current_launch_answers_without_a_worker_and_startup_reuses_its_verdict(source_launch, monkeypatch):
+    """Every launch asked a PM worker whether dependencies were current (0.6-1.8 s), then
+    ``check_runtime`` recomputed the same stamp in-process: the launch answers it once, here."""
+    root, store_python, _ = source_launch
+    assert venv_sync.prepare_launch(root, []) == store_python  # the first launch syncs
+    client = importlib.import_module("pm.client")
+    engine = importlib.import_module("pm.install")
+    monkeypatch.setattr(venv_sync, "_LAUNCH_CURRENCY", {})
+    monkeypatch.setattr(client, "_request", lambda *a, **k: pytest.fail("a current launch started a PM worker"))
+
+    assert venv_sync.prepare_launch(root, []) == store_python
+    monkeypatch.setattr(engine, "venv_is_current", lambda **k: pytest.fail("startup recomputed the launch's verdict"))
+    assert venv_sync.check_runtime(root) is None
+
+
+@pytest.mark.platforms("posix")
 def test_process_spawned_by_the_update_commits_dependencies_but_not_the_tail(source_launch, tmp_path):
     """A process an update spawns before its dependencies are current (its restarted gateway)
     must not boot on a tree built for another interpreter; it syncs, but leaves the tail alone."""

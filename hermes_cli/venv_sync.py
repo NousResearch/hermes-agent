@@ -58,7 +58,7 @@ def check_runtime(project_root: Path) -> str | None:
     if (Path(project_root) / ".git").exists() and read_install_stamp(project_root).get("updateMechanism") != "self":
         return None  # A developer's checkout does not owe managed products.
 
-    problems = pm.activate()
+    problems = pm.activate(venv_current=_LAUNCH_CURRENCY.get(Path(project_root).resolve()))
     if not problems:
         return None
     steward = sealed_steward(Path(project_root))
@@ -526,6 +526,56 @@ def _relaunch_target(root: Path, python: Path, *, same: bool) -> Path | None:
     return python
 
 
+# install root -> the currency verdict this launch computed before activation. check_runtime reads
+# it instead of recomputing the same stamp a second later in the same process.
+_LAUNCH_CURRENCY: dict[Path, bool] = {}
+
+
+def _launch_venv_is_current(root: Path) -> bool:
+    """PM's currency verdict for *root*, answered in this process when it can be, else by a worker.
+
+    The checker needs ``packaging`` and ``ruamel.yaml``, which only the committed generation
+    carries before activation. A worker answers the same read-only question from PM's runtime,
+    at the cost of a validation child, an interpreter and its imports (0.6-1.8 s a launch).
+    Here the checker imports them from the committed generation itself, which this process
+    leases first, so it cannot be collected under modules already loaded from it. Those modules
+    stay loaded: they are what activation selects a moment later, and evicting a C extension
+    such as ``_ruamel_yaml`` breaks its re-import (every C parse then fails and re-reads pure).
+    A stale verdict relaunches into a fresh process; a generation built for another Python, or
+    one that cannot import the checker, asks the worker exactly as before. Only a current
+    verdict is kept, for :func:`check_runtime`.
+    """
+    import sys
+
+    import pm
+    from hermes_cli.runtime_state import lease_generation
+    from pm.environments import committed_venv, site_packages, venv_python_version
+
+    try:
+        environment = committed_venv(root)
+        if environment is None or venv_python_version(environment) != sys.version_info[:2]:
+            return pm.venv_is_current(project_root=root)
+        borrowed = site_packages(environment)
+        if not borrowed.is_dir():
+            return pm.venv_is_current(project_root=root)
+        lease_generation(environment)
+    except (OSError, RuntimeError, ValueError):
+        return pm.venv_is_current(project_root=root)
+    path = list(sys.path)
+    sys.path.append(str(borrowed))
+    try:
+        from pm.install import venv_is_current
+
+        current = venv_is_current(project_root=root)
+    except ImportError:
+        return pm.venv_is_current(project_root=root)
+    finally:
+        sys.path[:] = path  # activation puts it back in its own place
+    if current:
+        _LAUNCH_CURRENCY[root] = True
+    return current
+
+
 def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     """Finish a self-managed source update before importing app dependencies.
 
@@ -578,7 +628,7 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
     from hermes_cli._launchers import resolve_store_python
     from hermes_cli.update_lock import UpdateLock, read_live_update
 
-    current = pm.venv_is_current(project_root=root)
+    current = _launch_venv_is_current(root)
     from pm.environments import owning_home_root
 
     owner = owning_home_root(root)

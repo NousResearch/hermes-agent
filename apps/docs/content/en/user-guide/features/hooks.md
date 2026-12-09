@@ -473,7 +473,7 @@ Payload fields below are the exact event-specific fields supplied by each call s
 | `on_interim_message` | Observer | Dispatched when a mid-loop assistant message is surfaced before the final answer (streaming or non-streaming); return ignored. | `text`, `already_streamed`, `turn_id`, `iteration`, `session_id`, `model`, `provider`, `surface` | Full interim assistant text. |
 | `transform_api_error_classification` | Transform | On each failed provider attempt, at the top of the built-in classifier; all callbacks run, then the first dict with a valid `reason` wins (run-all-then-pick-first), and skipped valid results log a runtime warning. Python plugins only. | `provider`, `model`, `status_code`, `error_type`, `error_code`, `error_message`, `error_body`, `error`, `approx_tokens`, `context_length`, `num_messages` | `error_message` and `error_body` may contain raw provider/user data. |
 | `on_session_start` | Observer | First turn of a new session; return ignored. | `session_id`, `model`, `platform` | Identifiers and routing metadata only. |
-| `on_session_open` | Observer | Once each time a client creates or opens a local session (CLI, TUI, Desktop, ACP, kanban/A2A workers), in the gateway under the session's agent, before its first turn; never for messaging chats. Timeout-bounded; return ignored. | `session_id`, `platform`, `reason` (`create` or `resume`) | Session identifiers only. |
+| `on_session_open` | Observer | Once each time a client creates or opens a local session (CLI, TUI, Desktop, ACP, kanban/A2A workers), in the gateway under the session's agent, before its first turn; never for messaging chats. Timeout-bounded; return ignored. | `session_id`, `platform`, `reason` (`create` or `resume`), `cwd` | Session identifiers and the session's working directory. |
 | `on_session_end` | Observer | Canonically at each turn finalization; CLI/TUI exits have additional reduced legacy shapes. Return ignored. | Canonical: `session_id`, `task_id`, `turn_id`, `completed`, `failed`, `interrupted`, `turn_exit_reason`, `model`, `platform`; exit paths may add `reason`/`api_request_id` and omit fields. | IDs, model/platform, and outcome; canonical payload has no message body. |
 | `on_session_finalize` | Observer | CLI/TUI/gateway teardown through `finalize_session`; gateway shutdown may finalize without a reset. Return ignored. | Surface-dependent `session_id`, `platform`, optionally `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
 | `on_session_reset` | Observer | CLI/TUI session boundary and gateway after the replacement session exists; return ignored. | CLI: `session_id`, `platform`, `reason`; TUI: `session_id`, `platform`; gateway: those plus `reason`, `old_session_id`, `new_session_id` | Session and routing identifiers. |
@@ -1008,7 +1008,7 @@ Fires when a client **creates or opens** a local session: a new chat in `hermes`
 **Callback signature:**
 
 ```python
-def my_callback(session_id: str, platform: str, reason: str, **kwargs):
+def my_callback(session_id: str, platform: str, reason: str, cwd: str | None = None, **kwargs):
 ```
 
 | Parameter | Type | Description |
@@ -1016,6 +1016,7 @@ def my_callback(session_id: str, platform: str, reason: str, **kwargs):
 | `session_id` | `str` | The session that opened |
 | `platform` | `str` | The surface that created it: `cli`, `tui`, `desktop`, `acp`, ... |
 | `reason` | `str` | `create` while the session has no messages yet (a new chat), `resume` once it has a conversation (a stored chat being reopened) |
+| `cwd` | `str` | The absolute working directory the session's turns run in (the folder it was created in, or moved to since). Omitted when the session has none, so give it a default. Informational: the callback itself still runs in the gateway's own directory. Shell hooks receive it as `extra.cwd`; their top-level `cwd` is the gateway process's |
 
 **Fires:** In the gateway (`gateway/session_open.py`), when a client connection attaches to a local session it was not already attached to. Once per open: a client re-reading a session it already has open, or reconnecting after a dropped socket, does not fire it again. Two clients opening the same session fire it twice. It runs in the agent that owns the session, so on a gateway serving several agents each agent's plugins see only their own sessions. The callback runs on its own thread: opening the session never waits for it, but the session's next turn does, for up to 5 s or `plugins.hook_callback_timeout` if that is longer; past that the turn proceeds and the callback keeps running. While a callback for a session is still running, further opens of that session wait behind it as a single call: they fire once when it ends, with the latest open's details. `--safe-mode` / `--ignore-user-config` sessions fire nothing. Messaging chats (Telegram, Discord, ...) do not fire it: their first message starts the session, so use `on_session_start` there.
 
@@ -1024,8 +1025,8 @@ def my_callback(session_id: str, platform: str, reason: str, **kwargs):
 **Example — pre-load memory before the first turn:**
 
 ```python
-def warm(session_id, platform, reason, **kwargs):
-    _cache[session_id] = load_recent_notes(limit=20)
+def warm(session_id, platform, reason, cwd=None, **kwargs):
+    _cache[session_id] = load_recent_notes(project=cwd, limit=20)
 
 def register(ctx):
     ctx.register_hook("on_session_open", warm)

@@ -85,8 +85,11 @@ class _Open:
             with _profile_runtime_scope(Path(self.ref.profile_id)), scoped_session_key(route):
                 if has_hook('on_session_open'):  # plugins not loaded until now: none of them consumes it
                     self.callback_timeout = _resolve_hook_callback_timeout()
+                    # The policy's cwd is the one its turns bind (``policy_scope``); the row's ``cwd`` is
+                    # display metadata a client may leave blank. Named only, never bound here.
+                    where = {'cwd': policy.cwd} if policy.cwd else {}
                     invoke_hook('on_session_open', session_id=sid, platform=SURFACES.get(policy.source, policy.source),
-                                reason=_reason(self.store, sid))
+                                reason=_reason(self.store, sid), **where)
         except Exception:  # health: allow BLE001 -- fail-open observer: an open never fails on a plugin
             logger.warning('on_session_open delivery failed for %s', sid, exc_info=True)
 

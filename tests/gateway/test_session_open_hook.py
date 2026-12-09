@@ -43,7 +43,7 @@ def register(ctx):
 
 def _done(log):
     lines = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
-    return [(r['session_id'], r['platform'], r['reason'], r['home']) for r in lines if r['phase'] == 'done']
+    return [(r['session_id'], r['platform'], r['reason'], r['home'], r.get('cwd')) for r in lines if r['phase'] == 'done']
 
 
 def _message_count(home, sid):
@@ -101,9 +101,10 @@ def test_each_open_fires_once_in_the_owning_profile(tmp_path, monkeypatch):
             root_fired = _wait_done(root_log, 5)
         finally:
             beta.close()
-    assert root_fired == [(root_sid, 'cli', 'create', str(home.resolve()))] + [
-        (root_sid, 'cli', 'resume', str(home.resolve()))] * 4, root_fired
-    assert _done(beta_log) == [(beta_sid, 'tui', 'create', str(beta_home))]
+    # Each open names the working directory the session's turns run in (the one it was created with).
+    assert root_fired == [(root_sid, 'cli', 'create', str(home.resolve()), str(work))] + [
+        (root_sid, 'cli', 'resume', str(home.resolve()), str(work))] * 4, root_fired
+    assert _done(beta_log) == [(beta_sid, 'tui', 'create', str(beta_home), str(work))]
 
 
 class _OrderModel(Model):
@@ -138,7 +139,7 @@ def test_the_reply_never_waits_on_the_hook_and_the_first_turn_does(tmp_path, mon
             wait_until(lambda: peer.seen_at_turn, timeout=30, what='the first turn')
         finally:
             wire.close()
-    assert peer.seen_at_turn[0] == [(sid, 'desktop', 'create', str(Path(home).resolve()))], peer.seen_at_turn
+    assert peer.seen_at_turn[0] == [(sid, 'desktop', 'create', str(Path(home).resolve()), str(work))], peer.seen_at_turn
 
 
 async def _hung_open(monkeypatch, sid, release):
@@ -305,6 +306,34 @@ async def test_a_profile_with_no_consumer_starts_no_delivery_thread(monkeypatch,
     finally:
         done.set()
         t.join(5)
+
+
+@pytest.mark.parametrize('cwd', ['/srv/checkout', ''])
+def test_the_open_names_the_session_cwd_only_when_the_policy_has_one(tmp_path, cwd):
+    """The callback receives the policy's ``cwd`` (where the session's turns run); a policy without
+    one (a stored receipt holding none) delivers no ``cwd`` keyword rather than an empty path."""
+    from types import SimpleNamespace
+    from gateway import session_open
+    from gateway.session_contract import SessionRef
+    from hermes_cli import plugins
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+    from tests.gateway.fixtures.storage_handles import storage_handle
+    seen = []
+    token = set_hermes_home_override(str(tmp_path))
+    try:
+        manager = plugins.get_plugin_manager()
+    finally:
+        reset_hermes_home_override(token)
+    manager._discovered = True
+    manager._hooks['on_session_open'] = [lambda **kw: seen.append(kw)]
+    store = storage_handle(tmp_path)
+    try:
+        opening = SimpleNamespace(ref=SessionRef(str(tmp_path), 's-cwd'), store=store, callback_timeout=0.0)
+        session_open._Open._deliver(opening, SimpleNamespace(source='cli', cwd=cwd), 'route')
+    finally:
+        store.close()
+    assert [kw.get('cwd', 'absent') for kw in seen] == [cwd or 'absent'], seen
+    assert seen[0]['session_id'] == 's-cwd' and seen[0]['platform'] == 'cli'
 
 
 def test_the_open_reason_reads_the_session_through_the_store(tmp_path):

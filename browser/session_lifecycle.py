@@ -11,6 +11,7 @@ real profile → shared per profile home, terminated at exit / on that profile's
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import threading
 import time
@@ -18,9 +19,22 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
 
+from agent.proxy_bypass import loopback_connect_kwargs
+from browser import session_cdp as _session_cdp
+from browser.supervisor import SUPERVISOR_REGISTRY
 from hermes_constants import get_hermes_home, reset_hermes_home_override, set_hermes_home_override
+from tools import browser_harness_dirs
 
 logger = logging.getLogger(__name__)
+
+# Backstop limits for page targets on a shared browser (sandbox, persistent user_data_dir, real profile).
+MAX_SHARED_BROWSER_TABS = 20
+SHARED_TAB_IDLE_TIMEOUT_S = 1800.0
+_TAB_CDP_TIMEOUT_S = 3.0
+
+_tab_state_lock = threading.Lock()
+_shared_tab_activity: dict[str, dict[str, float]] = {}  # launcher_key -> {target_id: last_active_monotonic}
+_session_targets: dict[str, set[str]] = {}  # cache_key -> page target_ids attributed to this session
 
 
 def _bs():
@@ -126,6 +140,265 @@ def _close_cloud_session(session_info: dict[str, Any]) -> None:
         logger.warning("Could not close cloud browser session: %s", e)
 
 
+def _named_daemon_name(cache_key: str) -> Optional[str]:
+    """``BU_NAME`` of a named ``browser_exec`` session key (``bu-named-<name>[@<home>][::local]``), else None."""
+    bs = _bs()
+    sidecar = bs.is_local_sidecar_key(cache_key)
+    base = cache_key[:-len(bs.LOCAL_SUFFIX)] if sidecar else cache_key
+    stem = base.rsplit("@", 1)[0] if "@" in base else base
+    if not stem.startswith("bu-named-"):
+        return None
+    raw = stem[len("bu-named-"):]
+    return f"_local_{raw}"[:64] if sidecar else raw
+
+
+def _bu_cli():
+    from tools import browser_use_cli as bu_cli  # health: allow PLC0415 -- top-level import registers tools on global registry
+    return bu_cli
+
+
+def _daemons_for_session(cache_key: str, session_info: dict[str, Any]) -> list[tuple[str, ...]]:
+    """Harness daemons exclusively owned by named session ``cache_key`` (empty for unnamed sessions)."""
+    name = _named_daemon_name(cache_key)
+    if not name:
+        return []
+    home_key = session_info.get("home_key")
+    bu_cli = _bu_cli()
+    with bu_cli._driven_daemons_lock:
+        return [d for d, home in bu_cli._driven_daemons.items()
+                if d and d[-1] == name and (not home_key or home == home_key)]
+
+
+def _daemon_current_targets(daemons: list[tuple[str, ...]]) -> set[str]:
+    if not daemons:
+        return set()
+    targets: set[str] = set()
+    for daemon in daemons:
+        tid = browser_harness_dirs.harness_current_target(browser_harness_dirs.daemon_env({}, daemon), timeout=1.0)
+        if tid:
+            targets.add(tid)
+    return targets
+
+
+def _stop_session_daemons(daemons: list[tuple[str, ...]]) -> None:
+    if not daemons:
+        return
+    bu_cli = _bu_cli()
+    with bu_cli._driven_daemons_lock:
+        for daemon in daemons:
+            bu_cli._driven_daemons.pop(daemon, None)
+    _best_effort("Harness daemon stop", lambda: bu_cli._reload_daemons(daemons))
+
+
+def _supervisor_driven_target(cache_key: str, session_info: dict[str, Any], *,
+                              allow_owner_lookup: bool = True) -> Optional[str]:
+    sup = SUPERVISOR_REGISTRY.get(cache_key)
+    if sup is None and allow_owner_lookup:
+        owner = session_info.get("owner_task_id") or _bs().owner_task_id(cache_key)
+        if owner and owner != cache_key:
+            sup = SUPERVISOR_REGISTRY.get(owner)
+    target = getattr(sup, "_driven_target_id", None) if sup is not None else None
+    return target if isinstance(target, str) and target else None
+
+
+def _remember_supervisor_target(cache_key: str, session_info: dict[str, Any]) -> None:
+    """Capture ``cache_key``'s supervisor-driven target before ``stop_cdp_supervisor`` tears it down."""
+    if not session_info.get("launcher_key"):
+        return
+    bs = _bs()
+    owner = session_info.get("owner_task_id") or bs.owner_task_id(cache_key)
+    with bs._cleanup_lock:
+        owner_shared = any(
+            k != cache_key and (info.get("owner_task_id") or bs.owner_task_id(k)) == owner
+            for k, info in bs._active_sessions.items()
+        )
+    tid = _supervisor_driven_target(cache_key, session_info, allow_owner_lookup=not owner_shared)
+    if tid:
+        with _tab_state_lock:
+            _session_targets.setdefault(cache_key, set()).add(tid)
+
+
+def _live_session_targets(cache_key: str, session_info: dict[str, Any]) -> set[str]:
+    targets = _daemon_current_targets(_daemons_for_session(cache_key, session_info))
+    if tid := _supervisor_driven_target(cache_key, session_info):
+        targets.add(tid)
+    return targets
+
+
+def _cdp_rpc(ws, msg_id: int, method: str, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    ws.send(json.dumps({"id": msg_id, "method": method, "params": params or {}}))
+    deadline = time.monotonic() + _TAB_CDP_TIMEOUT_S
+    while (remaining := deadline - time.monotonic()) > 0:
+        msg = json.loads(ws.recv(timeout=remaining))
+        if msg.get("id") == msg_id:
+            if "error" in msg:
+                raise RuntimeError(f"{method} failed: {msg['error']}")
+            return msg.get("result") or {}
+    raise TimeoutError(f"{method} timed out")
+
+
+def _sync_shared_tab_activity(launcher_key: str, pages: list[str],
+                              protected: set[str], now: float) -> dict[str, float]:
+    page_set = set(pages)
+    with _tab_state_lock:
+        activity = _shared_tab_activity.setdefault(launcher_key, {})
+        for tid in list(activity):
+            if tid not in page_set:
+                activity.pop(tid, None)
+        for tid in pages:
+            if tid in protected:
+                activity[tid] = now
+            else:
+                activity.setdefault(tid, now)
+        return dict(activity)
+
+
+def _select_tabs_to_close(pages: list[str], ages: dict[str, float], now: float, *,
+                          close_ids: set[str], protected_ids: set[str],
+                          max_tabs: int, idle_timeout_s: float) -> list[str]:
+    """Pick page targets to close on a shared browser: ended session's tabs, idle tabs, and excess
+    above ``max_tabs`` (oldest first), always preserving ``protected_ids`` and at least one page."""
+    if len(pages) <= 1:
+        return []
+    remaining = list(pages)
+    to_close: list[str] = []
+
+    def _mark(tid: str) -> bool:
+        if len(remaining) <= 1 or tid in protected_ids:
+            return False
+        to_close.append(tid)
+        remaining.remove(tid)
+        return True
+
+    for tid in list(remaining):
+        if tid in close_ids:
+            _mark(tid)
+    if idle_timeout_s > 0:
+        for tid in list(remaining):
+            if now - ages.get(tid, now) >= idle_timeout_s:
+                _mark(tid)
+    if max_tabs > 0 and len(remaining) > max_tabs:
+        evictable = sorted((tid for tid in remaining if tid not in protected_ids),
+                           key=lambda tid: ages.get(tid, now))
+        for tid in evictable:
+            if len(remaining) <= max_tabs or not _mark(tid):
+                break
+    return to_close
+
+
+def _close_targets(ws, launcher_key: str, target_ids: list[str]) -> int:
+    closed = 0
+    for msg_id, tid in enumerate(target_ids, start=2):
+        try:
+            _cdp_rpc(ws, msg_id, "Target.closeTarget", {"targetId": tid})
+            closed += 1
+            with _tab_state_lock:
+                (_shared_tab_activity.get(launcher_key) or {}).pop(tid, None)
+        except Exception as exc:  # health: allow BLE001 -- one failed tab close must not skip the rest
+            logger.debug("Could not close shared browser tab %s: %s", tid, exc)
+    return closed
+
+
+def _prune_shared_browser_tabs(launcher_key: str, cdp_url: str, *,
+                               close_ids: Optional[set[str]] = None,
+                               protected_ids: Optional[set[str]] = None) -> int:
+    """List page targets on a shared browser over one CDP socket and close owned/idle/excess tabs."""
+    if not cdp_url or not cdp_url.startswith(("ws://", "wss://")):
+        return 0
+    from websockets.exceptions import WebSocketException  # health: allow PLC0415 -- ~22ms startup cost; only used on shared-browser tab cleanup
+    from websockets.sync.client import connect  # health: allow PLC0415 -- ~22ms startup cost; only used on shared-browser tab cleanup
+
+    protected = protected_ids or set()
+    try:
+        with connect(cdp_url, open_timeout=2.0, close_timeout=1.0, max_size=None,
+                     **loopback_connect_kwargs(cdp_url)) as ws:
+            infos = _cdp_rpc(ws, 1, "Target.getTargets").get("targetInfos") or []
+            pages = [t["targetId"] for t in infos if t.get("type") == "page" and t.get("targetId")]
+            now = time.monotonic()
+            ages = _sync_shared_tab_activity(launcher_key, pages, protected, now)
+            to_close = _select_tabs_to_close(
+                pages, ages, now, close_ids=close_ids or set(), protected_ids=protected,
+                max_tabs=MAX_SHARED_BROWSER_TABS, idle_timeout_s=SHARED_TAB_IDLE_TIMEOUT_S,
+            )
+            return _close_targets(ws, launcher_key, to_close)
+    except (OSError, TimeoutError, ValueError, RuntimeError, WebSocketException) as exc:
+        logger.debug("Shared browser tab cleanup skipped for %s: %s", launcher_key, exc)
+        return 0
+
+
+def _forget_shared_browser_tabs(cache_key: str, launcher_key: str) -> None:
+    with _tab_state_lock:
+        _session_targets.pop(cache_key, None)
+        _shared_tab_activity.pop(launcher_key, None)
+
+
+def _session_explicit_targets(session_info: dict[str, Any]) -> set[str]:
+    return {tid for tid in (session_info.get("target_ids") or ()) if isinstance(tid, str) and tid}
+
+
+def _release_shared_session_tabs(cache_key: str, session_info: dict[str, Any]) -> None:
+    """Close tabs attributed to ``cache_key`` (and enforce shared-browser tab limits) when the shared
+    browser stays alive after this session tears down."""
+    bs = _bs()
+    launcher_key = str(session_info.get("launcher_key") or "")
+    with bs._cleanup_lock:
+        if cache_key in bs._active_sessions:
+            return  # unpublished race loser; the live winner still owns cache_key
+        siblings = [(k, info) for k, info in bs._active_sessions.items()
+                    if info is not session_info and info.get("launcher_key") == launcher_key]
+    with _tab_state_lock:
+        close_ids = set(_session_targets.pop(cache_key, set()))
+        other_owned = {tid for k, _ in siblings for tid in _session_targets.get(k, ())}
+    close_ids.update(_session_explicit_targets(session_info))
+    if sup_tid := _supervisor_driven_target(cache_key, session_info, allow_owner_lookup=not siblings):
+        close_ids.add(sup_tid)
+    for _, info in siblings:
+        other_owned.update(_session_explicit_targets(info))
+    if bs.human_holds_shared_browser(session_info):
+        return
+    daemons = _daemons_for_session(cache_key, session_info)
+    close_ids.update(_daemon_current_targets(daemons))
+    _stop_session_daemons(daemons)
+    protected = {tid for k, info in siblings for tid in _live_session_targets(k, info)}
+    other_owned.update(protected)
+    closed = _prune_shared_browser_tabs(
+        launcher_key, str(session_info.get("cdp_url") or ""),
+        close_ids=close_ids - other_owned, protected_ids=protected,
+    )
+    if closed:
+        logger.info("Closed %d tab(s) on shared browser %s for ended session %s", closed, launcher_key, cache_key)
+
+
+def _human_holds_in_scope(cache_key: str, session_info: dict[str, Any]) -> bool:
+    with _session_owner_scope(cache_key):
+        return _bs().human_holds_shared_browser(session_info)
+
+
+def _sweep_shared_browser_tabs() -> None:
+    """Observe active shared browsers: attribute driven tabs to their sessions and prune idle/excess tabs."""
+    bs = _bs()
+    with bs._cleanup_lock:
+        by_launcher: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        for key, info in bs._active_sessions.items():
+            if lk := info.get("launcher_key"):
+                by_launcher.setdefault(lk, []).append((key, info))
+    for launcher_key, entries in by_launcher.items():
+        if len(entries) == 1 and not (entries[0][1].get("shared_profile")
+                                      or (entries[0][1].get("features") or {}).get("real_profile")):
+            continue
+        cdp_url = str(entries[0][1].get("cdp_url") or "")
+        if not cdp_url or any(_human_holds_in_scope(k, info) for k, info in entries):
+            continue
+        protected: set[str] = set()
+        for key, info in entries:
+            driven = _live_session_targets(key, info)
+            if driven:
+                with _tab_state_lock:
+                    _session_targets.setdefault(key, set()).update(driven)
+                protected.update(driven)
+        _prune_shared_browser_tabs(launcher_key, cdp_url, protected_ids=protected)
+
+
 def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> None:
     """Release ``session_info``'s browser BY OBJECT (an unpublished session releases through this alone)."""
     _close_cloud_session(session_info)
@@ -134,21 +407,28 @@ def release_session_backend(cache_key: str, session_info: dict[str, Any]) -> Non
         from browser.lightpanda import stop_lightpanda
         stop_lightpanda(session_info.get("session_name", ""))
     launcher_key = session_info.get("launcher_key")
-    if not launcher_key or _launcher_key_in_use(launcher_key, session_info):
-        return  # nothing launched for it, or a shared browser another live session still uses
+    if not launcher_key:
+        return
+    if _launcher_key_in_use(launcher_key, session_info) or features.get("real_profile"):
+        _release_shared_session_tabs(cache_key, session_info)
+        return  # shared browser stays up: close this session's tabs and enforce tab cap
+    _forget_shared_browser_tabs(cache_key, launcher_key)
     if features.get("sandbox"):
         from browser.session_sandbox import stop_sandbox_browser
         stop_sandbox_browser(session_info)
-    elif not features.get("real_profile"):  # outlives its sessions: stopped at exit / on consent-off
+    else:
         from browser.launcher import stop_browser
         stop_browser(launcher_key)
 
 
 def cleanup_single_session(cache_key: str) -> None:
     """Tear down one session by its exact key."""
-    from browser.session_cdp import stop_cdp_supervisor
-    stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
     bs = _bs()
+    with bs._cleanup_lock:
+        existing = bs._active_sessions.get(cache_key)
+    if existing:
+        _remember_supervisor_target(cache_key, existing)
+    _session_cdp.stop_cdp_supervisor(cache_key)  # close our WebSocket BEFORE the backend tears the endpoint down
     with bs._cleanup_lock:
         session_info = bs._active_sessions.pop(cache_key, None)
     _forget_session_tracking(cache_key)
@@ -249,6 +529,9 @@ def emergency_cleanup_all_sessions() -> None:
         bs._session_last_activity.clear()
         bs._session_owner_homes.clear()
         bs._cleanup_failures.clear()
+    with _tab_state_lock:
+        _shared_tab_activity.clear()
+        _session_targets.clear()
     _best_effort("Orphan reap on exit", reap_orphaned_browser_sessions)
 
 
@@ -283,11 +566,12 @@ def _human_holds_shared_browser(cache_key: str) -> bool:
 
 def _force_reap(cache_key: str) -> None:
     """Janitor last resort after repeated failures (#100738): drop the record, release the backend."""
-    from browser.session_cdp import stop_cdp_supervisor
-    stop_cdp_supervisor(cache_key)
     bs = _bs()
     with bs._cleanup_lock:
         session_info = bs._active_sessions.get(cache_key)
+    if session_info:
+        _remember_supervisor_target(cache_key, session_info)
+    _session_cdp.stop_cdp_supervisor(cache_key)
     _forget_session_tracking(cache_key, session=True)  # untracked even if the release below fails
     if session_info:
         release_session_backend(cache_key, session_info)
@@ -329,6 +613,7 @@ def cleanup_inactive_sessions() -> None:
                 update_session_activity(key)
                 continue
         _cleanup_one_inactive(key, elapsed)
+    _best_effort("Shared browser tab sweep", _sweep_shared_browser_tabs)
 
 
 def _janitor() -> None:

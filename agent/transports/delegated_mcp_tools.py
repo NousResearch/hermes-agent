@@ -43,7 +43,7 @@ SESSION_TOOL_NAMES = (
     "tool_call",
 )
 
-SESSION_CONTEXT_PARAMETERS = {
+SESSION_CONTEXT_PARAMETERS: dict[str, Any] = {
     "type": "object",
     "properties": {
         "sections": {
@@ -1327,6 +1327,13 @@ def _cron_parameters() -> dict[str, Any]:
     return parameters
 
 
+def _schema_spec(
+    name: str, schema: dict[str, Any], parameters: dict[str, Any] | None = None,
+) -> tuple[str, str, dict[str, Any]]:
+    """One registration tuple from a tool schema constant, optionally with filtered parameters."""
+    return name, schema["description"], schema["parameters"] if parameters is None else parameters
+
+
 def _tool_specs() -> list[tuple[str, str, dict[str, Any]]]:
     from tools.cronjob_tools import CRONJOB_SCHEMA
     from tools.delegate_task_tool import DELEGATE_TASK_SCHEMA
@@ -1335,16 +1342,16 @@ def _tool_specs() -> list[tuple[str, str, dict[str, Any]]]:
     from tools.todo_tool import TODO_SCHEMA
 
     return [
-        ("memory", MEMORY_SCHEMA["description"], MEMORY_SCHEMA["parameters"]),
+        _schema_spec("memory", MEMORY_SCHEMA),
         (
             "session_context",
             "Read session context for this turn. Sections are identity, soul, memory, user, and workspace. No path argument.",
             SESSION_CONTEXT_PARAMETERS,
         ),
-        ("session_search", SESSION_SEARCH_SCHEMA["description"], SESSION_SEARCH_SCHEMA["parameters"]),
-        ("delegate_task", DELEGATE_TASK_SCHEMA["description"], DELEGATE_TASK_SCHEMA["parameters"]),
-        ("cronjob_manage", CRONJOB_SCHEMA["description"], _cron_parameters()),
-        ("todo_list", TODO_SCHEMA["description"], TODO_SCHEMA["parameters"]),
+        _schema_spec("session_search", SESSION_SEARCH_SCHEMA),
+        _schema_spec("delegate_task", DELEGATE_TASK_SCHEMA),
+        _schema_spec("cronjob_manage", CRONJOB_SCHEMA, _cron_parameters()),
+        _schema_spec("todo_list", TODO_SCHEMA),
         ("tool_search", _TOOL_SEARCH_DESCRIPTION, _TOOL_SEARCH_PARAMETERS),
         ("tool_describe", _TOOL_DESCRIBE_DESCRIPTION, _TOOL_DESCRIBE_PARAMETERS),
         ("tool_call", _TOOL_CALL_DESCRIPTION, _TOOL_CALL_PARAMETERS),

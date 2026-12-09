@@ -699,7 +699,7 @@ def _codex_mcp_client_factory(agent):
     The Codex process environment, the harness shell, and the prompt stay clear
     of the socket path, the bootstrap secret, and the turn lease.
     """
-    state = {"done": False, "socket": None, "bootstrap": None}
+    state: dict[str, Any] = {"done": False, "socket": None, "bootstrap": None}
 
     def factory(*args, **kwargs):
         codex_bin = kwargs.get("codex_bin", args[0] if args else "codex")

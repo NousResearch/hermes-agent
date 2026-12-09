@@ -169,16 +169,11 @@ class CodexAppServerClient:
         # See #56747.
         from hermes_cli._subprocess_compat import windows_hide_flags
 
-        popen_kwargs: dict[str, Any] = {
-            "stdin": subprocess.PIPE,
-            "stdout": subprocess.PIPE,
-            "stderr": subprocess.PIPE,
-            "bufsize": 0,
-            "env": spawn_env,
-            "creationflags": windows_hide_flags(),
-        }
         try:
-            self._proc = subprocess.Popen(cmd, **popen_kwargs)
+            self._proc = subprocess.Popen(
+                cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                bufsize=0, env=spawn_env, creationflags=windows_hide_flags(),
+            )
         except BaseException:
             self._cleanup_bootstrap_file()
             raise

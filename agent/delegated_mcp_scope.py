@@ -19,7 +19,7 @@ import time
 import weakref
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, NoReturn
 
 from hermes_constants import hermes_home_key
 
@@ -85,7 +85,7 @@ def _reject(
     host_id: str | None,
     session_id: str | None,
     tool_name: str | None,
-) -> None:
+) -> NoReturn:
     logger.info(
         "delegated_mcp_lease outcome=%s correlation=%s host_id=%s session_id=%s tool=%s",
         outcome,

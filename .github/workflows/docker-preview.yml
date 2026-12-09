@@ -1,5 +1,5 @@
 # Builds a preview image of a pull request when an active member of the all-of-nous team
-# comments exactly `/preview` on it, and publishes it to Docker Hub as
+# comments exactly `/preview <full SHA of the PR head>` on it, and publishes it to Docker Hub as
 # nousresearch/hermes-agent:v<base>-pr<N>-<sha7> (slim) and the same tag with -desktop.
 #
 # issue_comment runs this file and every tool from the default branch (github.workflow_sha),
@@ -22,14 +22,16 @@ permissions: {}
 cache-mode: none
 
 jobs:
-  # Who asked, for which PR head. The prefilter starts no runner unless the whole comment is
-  # `/preview`, so a link or sentence that mentions it starts nothing. Expression `==` compares
-  # strings case-insensitively, so `/Preview` still starts `auth`; `gate` is case-sensitive and
-  # refuses it. `gate` decides the exact rule, and a re-run reaches it so it is refused loudly.
+  # Who asked, for which commit. The prefilter starts no runner unless the comment starts with
+  # `/preview ` (or is `/preview` alone, so a member who left out the commit is told the form), so
+  # a link or sentence that mentions it starts nothing. Actions compares strings ignoring case,
+  # in `==` and `startsWith` alike, so `/Preview ...` still starts `auth`; `gate` is
+  # case-sensitive and refuses it. `gate` decides the exact rule (`/preview <40 lowercase hex>`),
+  # and a re-run reaches it so it is refused loudly.
   auth:
     if: >-
       github.repository == 'NousResearch/hermes-agent' && github.event.issue.pull_request &&
-      github.event.comment.body == '/preview'
+      (startsWith(github.event.comment.body, '/preview ') || github.event.comment.body == '/preview')
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     environment: trusted-automation
@@ -43,6 +45,8 @@ jobs:
       requester-id: ${{ steps.gate.outputs.requester-id }}
       head-sha: ${{ steps.resolve.outputs.head-sha }}
       head-repo: ${{ steps.resolve.outputs.head-repo }}
+      refusal: ${{ steps.resolve.outputs.refusal }}
+      current-head: ${{ steps.resolve.outputs.current-head }}
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,11 +79,14 @@ jobs:
           MEMBERS_TOKEN: ${{ steps.members-token.outputs.token }}
         run: python3 -m scripts.ci.docker_preview membership
 
-      # The one moment the head is fixed; publish refuses if it moves afterwards.
+      # The one moment the head is fixed: only the commit the member named, and only while it is
+      # the PR's head; publish refuses if it moves afterwards. Otherwise this writes `refusal`
+      # and `current-head` (for notify's reply) and fails. It runs only after membership passed.
       - id: resolve
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.gate.outputs.pr }}
+          COMMIT: ${{ steps.gate.outputs.commit }}
         run: python3 -m scripts.ci.docker_preview resolve-pr
 
   # One active preview per PR. The group serializes the decisions of one PR; this job's own
@@ -157,11 +164,15 @@ jobs:
           REQUESTER_LOGIN: ${{ needs.auth.outputs.requester-login }}
         run: python3 -m scripts.ci.docker_preview ack
 
-  # A member's request that was not admitted gets one short comment: ignored (another run is
-  # active) or could not start. always(): it must also run when admit was cancelled.
+  # A member's request that did not start gets one short comment: ignored (another run is
+  # active), could not start, or (auth failed with a refusal resolve-pr wrote after membership
+  # passed) the PR's current head and the command for it. always(): it must also run when admit
+  # was cancelled, and when auth failed.
   notify:
     needs: [auth, admit]
-    if: always() && needs.auth.result == 'success' && (needs.admit.result == 'failure' || needs.admit.result == 'cancelled')
+    if: >-
+      always() && ((needs.auth.result == 'success' && (needs.admit.result == 'failure' || needs.admit.result == 'cancelled')) ||
+      (needs.auth.result == 'failure' && (needs.auth.outputs.refusal == 'malformed' || needs.auth.outputs.refusal == 'not-head')))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -187,6 +198,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.auth.outputs.pr }}
           REQUESTER_LOGIN: ${{ needs.auth.outputs.requester-login }}
+          HEAD_SHA: ${{ needs.auth.outputs.head-sha }}
+          AUTH_RESULT: ${{ needs.auth.result }}
+          REFUSAL: ${{ needs.auth.outputs.refusal }}
+          CURRENT_HEAD: ${{ needs.auth.outputs.current-head }}
           ADMIT_RESULT: ${{ needs.admit.result }}
           DECISION: ${{ needs.admit.outputs.decision }}
           ACTIVE_RUN_ID: ${{ needs.admit.outputs.active-run-id }}
@@ -452,6 +467,7 @@ jobs:
           COMMENT_ID: ${{ needs.auth.outputs.comment-id }}
           REQUESTER_LOGIN: ${{ needs.auth.outputs.requester-login }}
           REQUESTER_ID: ${{ needs.auth.outputs.requester-id }}
+          REFUSAL: ${{ needs.auth.outputs.refusal }}
           DECISION: ${{ needs.admit.outputs.decision }}
           ACTIVE_RUN_ID: ${{ needs.admit.outputs.active-run-id }}
           ACK_COMMENT_ID: ${{ needs.ack.outputs.comment-id }}

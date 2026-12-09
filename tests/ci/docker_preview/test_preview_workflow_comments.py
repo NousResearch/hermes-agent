@@ -367,8 +367,8 @@ ALLOWED_EXPRESSIONS = re.compile(
     r"github\.token|github\.workflow_sha|runner\.temp"
     r"|steps\.(?:admit|ack)\.outputs\.(?:decision|active-run-id|comment-id)"
     r"|needs\.(?:auth|admit|ack|plan|publish)\.outputs\.(?:pr|head-sha|requester-login|decision|active-run-id"
-    r"|comment-id|slim-tag|desktop-tag|slim-outcome|slim-digest|desktop-outcome|desktop-digest)"
-    r"|needs\.(?:admit|plan|build|publish|report)\.result")
+    r"|comment-id|slim-tag|desktop-tag|slim-outcome|slim-digest|desktop-outcome|desktop-digest|refusal|current-head)"
+    r"|needs\.(?:auth|admit|plan|build|publish|report)\.result")
 PR_CONTROLLED = ("github.event.comment", "github.event.issue.title", "github.event.issue.body", "github.head_ref",
                  "github.actor", "github.event.pull_request")
 

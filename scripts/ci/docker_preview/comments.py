@@ -1,10 +1,11 @@
 """PR comments of a preview run: the acknowledgement, its final edit, and the one-off reply to a
-request that was ignored or could not start.
+request that was ignored, could not start, or named no commit that is the PR's head.
 
-Bodies interpolate only validated values: the requester login (GitHub login grammar), the short
-head commit (from a 40-hex SHA), run URLs built from constants and a numeric run id, and preview
-image refs whose tag and digest are re-checked here against the PR and commit. Nothing
-PR-authored (title, body, branch names, comment text) and no API response text is ever used.
+Bodies interpolate only validated values: the requester login (GitHub login grammar), the head
+commit (a 40-hex SHA, in full in the command to retry with), run URLs built from constants and a
+numeric run id, and preview image refs whose tag and digest are re-checked here against the PR
+and commit. Nothing PR-authored (title, body, branch names, comment text) and no API response
+text is ever used.
 
 ``main_ack``, ``main_notify`` and ``main_finish`` make at most one request each through the
 injected ``Fetch``, never retried. A refusal (a re-run, or an input that fails validation) makes
@@ -34,7 +35,7 @@ _HEAD_SHA = re.compile(r"[0-9a-f]{40}")
 _DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 _DESKTOP_SUFFIX = "-desktop"
 
-RERUN_MESSAGE = "re-runs post nothing; comment /preview again"
+RERUN_MESSAGE = "re-runs post nothing; comment /preview with the full head SHA again"
 # Outcomes ``publish`` reports per variant; anything else reads as "unknown".
 OUTCOMES = frozenset({"published", "existing", "conflict", "stale-head", "closed", "missing", "error"})
 AVAILABLE = frozenset({"published", "existing"})
@@ -46,6 +47,12 @@ REASONS = {
     "error": "the registry or GitHub returned an error",
 }
 DEFAULT_REASON = "the run stopped before publishing it"
+# resolve-pr's refusals of a member's command: why it bound no commit.
+REFUSALS = {
+    "malformed": "the comment must be `/preview`, one space and the full 40-character SHA of this pull request's "
+                 "head commit, with nothing else",
+    "not-head": "the commit in the comment is not this pull request's current head",
+}
 # "existing" may be a metadata match (publish's detail says which): never claim the same bytes.
 EXISTING_NOTE = " (already published earlier; its platform and labels match this commit)"
 RESULT_JOBS = ("plan", "build", "publish", "report")
@@ -89,7 +96,11 @@ class _Request:
     pr: int
     login: str
     run_id: int
-    sha7: str
+    head: str
+
+    @property
+    def sha7(self) -> str:
+        return self.head[:7]
 
 
 def valid_login(value: object) -> bool:
@@ -161,13 +172,17 @@ def _available_line(variant: Variant) -> str:
     return f"- {variant.name}: `{variant.ref}`{note}"
 
 
-def render_final(state: State, *, slim: Variant, desktop: Variant, sha7: str, login: str, run_url: str) -> str:
-    who = f"for commit `{sha7}`, requested by `{login}`."
+def _command(head: str) -> str:
+    return f"`/preview {head}`"
+
+
+def render_final(state: State, *, slim: Variant, desktop: Variant, head: str, login: str, run_url: str) -> str:
+    who = f"for commit `{head[:7]}`, requested by `{login}`."
     if state is State.SUCCESS:
         return (f"**Preview images published** {who}\n\n"
                 f"{_available_line(slim)}\n{_available_line(desktop)}\n\n"
                 f"[Workflow run]({run_url})")
-    retry = f"Comment `/preview` to try again. [Workflow run]({run_url})"
+    retry = f"Comment {_command(head)} to try again. [Workflow run]({run_url})"
     if state is State.HALF:
         ok, missing = (slim, desktop) if slim.available else (desktop, slim)
         reason = REASONS.get(missing.outcome, DEFAULT_REASON)
@@ -179,14 +194,21 @@ def render_final(state: State, *, slim: Variant, desktop: Variant, sha7: str, lo
     return f"**{title}** {who} No preview images are available from this run.\n\n{retry}"
 
 
-def render_busy(*, login: str, active_run_url: str) -> str:
+def render_busy(*, login: str, head: str, active_run_url: str) -> str:
     return (f"Preview request from `{login}` ignored: another preview run for this pull request is in progress "
-            f"([run]({active_run_url})). Comment `/preview` again after it finishes.")
+            f"([run]({active_run_url})). Comment {_command(head)} again after it finishes.")
 
 
-def render_not_started(*, login: str, run_url: str) -> str:
+def render_not_started(*, login: str, head: str, run_url: str) -> str:
     return (f"Preview request from `{login}` could not start: the check for other preview runs of this pull "
-            "request did not complete. Nothing was built. Comment `/preview` to try again. "
+            f"request did not complete. Nothing was built. Comment {_command(head)} to try again. "
+            f"([run]({run_url}))")
+
+
+def render_refused(refusal: str, *, login: str, head: str, run_url: str) -> str:
+    """The reply to a member whose command bound no commit: why, and the command for the head now."""
+    return (f"Preview request from `{login}` not started: {REFUSALS[refusal]}. Nothing was built. "
+            f"The head is now `{head}`; once you have reviewed it, comment {_command(head)} to build it. "
             f"([run]({run_url}))")
 
 
@@ -221,14 +243,14 @@ def _request(env: Mapping[str, str]) -> _Request:
     run_id = parse_id(env.get("GITHUB_RUN_ID"))
     if run_id is None:
         raise _Refused("GITHUB_RUN_ID is not a run id")
-    return _Request(pr=pr, login=str(login), run_id=run_id, sha7="")
+    return _Request(pr=pr, login=str(login), run_id=run_id, head="")
 
 
-def _with_head(env: Mapping[str, str], request: _Request) -> _Request:
-    head = env.get("HEAD_SHA")
+def _with_head(env: Mapping[str, str], request: _Request, name: str = "HEAD_SHA") -> _Request:
+    head = env.get(name)
     if not isinstance(head, str) or _HEAD_SHA.fullmatch(head) is None:
-        raise _Refused("HEAD_SHA is not a 40-hex commit SHA")
-    return _Request(pr=request.pr, login=request.login, run_id=request.run_id, sha7=head[:7])
+        raise _Refused(f"{name} is not a 40-hex commit SHA")
+    return _Request(pr=request.pr, login=request.login, run_id=request.run_id, head=head)
 
 
 def _send(fetch: Fetch, method: str, path: str, body: str) -> tuple[int | None, object, str]:
@@ -267,22 +289,39 @@ def main_ack(env: Mapping[str, str], fetch: Fetch) -> int:
     return 0
 
 
-def main_notify(env: Mapping[str, str], fetch: Fetch) -> int:
-    """Reply once to a request whose ``admit`` failed or was cancelled: the active run's link
-    when ``admit`` decided "busy" with a valid id, otherwise "could not start"."""
-    if env.get("GITHUB_RUN_ATTEMPT") != "1":
-        return refuse(RERUN_MESSAGE)
+def _notify_body(env: Mapping[str, str]) -> tuple[_Request, str]:
+    """The reply ``notify`` posts, from validated inputs only; ``_Refused`` when they break the
+    contract: ``auth`` succeeded and ``admit`` failed or was cancelled, or ``auth`` failed with a
+    refusal ``resolve-pr`` wrote (after membership passed) and the head it read."""
+    auth = env.get("AUTH_RESULT")
+    if auth == "failure":
+        refusal = env.get("REFUSAL")
+        if refusal not in REFUSALS:
+            raise _Refused("REFUSAL is not a refusal resolve-pr writes")
+        request = _with_head(env, _request(env), "CURRENT_HEAD")
+        return request, render_refused(str(refusal), login=request.login, head=request.head,
+                                       run_url=run_url(request.run_id))
+    if auth != "success":
+        raise _Refused("notify runs only after auth succeeded or refused the command")
     if env.get("ADMIT_RESULT") not in ("failure", "cancelled"):
-        return refuse("notify runs only after admit failed or was cancelled")
-    try:
-        request = _request(env)
-    except _Refused as error:
-        return refuse(str(error))
+        raise _Refused("notify runs only after admit failed or was cancelled")
+    request = _with_head(env, _request(env))
     active = parse_id(env.get("ACTIVE_RUN_ID"))
     if env.get("DECISION") == "busy" and active is not None:
-        body = render_busy(login=request.login, active_run_url=run_url(active))
-    else:
-        body = render_not_started(login=request.login, run_url=run_url(request.run_id))
+        return request, render_busy(login=request.login, head=request.head, active_run_url=run_url(active))
+    return request, render_not_started(login=request.login, head=request.head, run_url=run_url(request.run_id))
+
+
+def main_notify(env: Mapping[str, str], fetch: Fetch) -> int:
+    """Reply once to a member's request that did not start: the active run's link when ``admit``
+    decided "busy" with a valid id, "could not start" when it failed otherwise, and the PR's head
+    with the command for it when the comment named no commit that is that head."""
+    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+        return refuse(RERUN_MESSAGE)
+    try:
+        request, body = _notify_body(env)
+    except _Refused as error:
+        return refuse(str(error))
     status, _, cause = _send(fetch, "POST", f"/repos/{REPOSITORY}/issues/{request.pr}/comments", body)
     if status != 201:
         _warn(env, f"the preview reply could not be posted ({cause})")
@@ -306,7 +345,7 @@ def main_finish(env: Mapping[str, str], fetch: Fetch) -> int:
         pr=request.pr, sha7=request.sha7)
     results = {job: env.get(f"{job.upper()}_RESULT", "") for job in RESULT_JOBS}
     state = final_state(slim, desktop, results)
-    body = render_final(state, slim=slim, desktop=desktop, sha7=request.sha7, login=request.login,
+    body = render_final(state, slim=slim, desktop=desktop, head=request.head, login=request.login,
                         run_url=run_url(request.run_id))
     status, _, cause = _send(fetch, "PATCH", f"/repos/{REPOSITORY}/issues/comments/{comment_id}", body)
     if status != 200:

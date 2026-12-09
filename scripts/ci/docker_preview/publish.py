@@ -85,7 +85,7 @@ class Inputs:
 
 def _inputs(env: Mapping[str, str]) -> Inputs:
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
-        raise Refused("re-runs are refused; comment /preview again")
+        raise Refused("re-runs are refused; comment /preview with the full head SHA again")
     if env.get("GITHUB_REPOSITORY") != gate.REPOSITORY:
         raise Refused(f"publishing runs only in {gate.REPOSITORY}")
     number, head_sha, temp = env.get("PR", ""), env.get("HEAD_SHA", ""), env.get("RUNNER_TEMP", "")
@@ -287,7 +287,7 @@ def decide(ctx: Context, variant: str) -> Outcome:
         if present is not None:
             return identity(ctx.transport, tag, variant, ctx.inputs)
         if variant not in ctx.inputs.validated:
-            return Outcome("missing", "", "deleted since planning; comment /preview again")
+            return Outcome("missing", "", "deleted since planning; comment /preview with the full head SHA again")
         return copy(ctx, variant, tag)
     except registry.RegistryError as error:
         return Outcome("error", "", str(error))

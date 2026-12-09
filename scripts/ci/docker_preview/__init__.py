@@ -1,12 +1,12 @@
 """Preview images of pull requests, built on request and published to Docker Hub.
 
-A member of the ``all-of-nous`` team comments ``/preview`` on a pull request; the workflow
-``.github/workflows/docker-preview.yml`` runs the subcommands of ``__main__`` from the
+A member of the ``all-of-nous`` team comments ``/preview <full head SHA>`` on a pull request; the
+workflow ``.github/workflows/docker-preview.yml`` runs the subcommands of ``__main__`` from the
 default-branch commit of the event. Modules, in the order the workflow uses them:
 
-- ``gate`` — is the event an exact ``/preview`` request by a person, on attempt 1;
+- ``gate`` — is the event a ``/preview`` request by a person, on attempt 1, and which commit it names;
 - ``membership`` — is the commenter an active team member (members token);
-- ``pr`` — the PR's open head, resolved once and rechecked before each publish;
+- ``pr`` — the PR's open head, bound once to the named commit and rechecked before each publish;
 - ``base`` — the base release from the merge-base with main and the stamped version;
 - ``tags`` — the preview tag contract: render, parse, the publish guard;
 - ``plan`` — base, version, tags and the variants still to build, from git metadata;

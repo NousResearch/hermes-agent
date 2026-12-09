@@ -70,8 +70,16 @@ def _request(env: Mapping[str, str]) -> tuple[dict, int | None]:
     return request, number if number is not None and number <= gate.MAX_PR else None
 
 
+# resolve-pr's refusal of a member's command (auth's ``refusal`` output): why no commit was bound.
+REFUSALS = {
+    "malformed": "the comment did not name the PR's head commit as /preview and its full SHA",
+    "not-head": "the commit in the comment is not the PR's current head",
+}
+
+
 def _refusal(env: Mapping[str, str]) -> tuple[str, str]:
-    """Why ``auth`` did not succeed: the gate's own verdict on the event, else not authorized."""
+    """Why ``auth`` did not succeed: the gate's own verdict on the event, then resolve-pr's refusal
+    of the command, else not authorized."""
     try:
         gate.check(event_name=env.get("GITHUB_EVENT_NAME", "issue_comment"), event=gate.read_event(env),
                    repository=env.get("GITHUB_REPOSITORY", ""), run_attempt=env.get("GITHUB_RUN_ATTEMPT", ""))
@@ -79,6 +87,9 @@ def _refusal(env: Mapping[str, str]) -> tuple[str, str]:
         return refused.kind, refused.message
     if env.get("AUTH_RESULT") == "cancelled":
         return "failed", "auth was cancelled"
+    refusal = env.get("REFUSAL")
+    if refusal in REFUSALS:
+        return "denied", REFUSALS[str(refusal)]
     return "denied", "the request was not authorized, or its PR could not be resolved"
 
 

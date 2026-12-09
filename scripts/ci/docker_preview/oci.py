@@ -242,7 +242,7 @@ def _expected(env: Mapping[str, str]) -> dict[str, Expected] | None:
 
 def main(env: Mapping[str, str]) -> int:
     if env.get("GITHUB_RUN_ATTEMPT") != "1":
-        actions.annotate("error", "Preview validation refused", "re-runs are refused; comment /preview again")
+        actions.annotate("error", "Preview validation refused", "re-runs are refused; comment /preview with the full head SHA again")
         return 1
     variants = parse_variants(env.get("VARIANTS", ""))
     expected = _expected(env)

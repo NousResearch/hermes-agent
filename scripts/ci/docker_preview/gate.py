@@ -1,10 +1,18 @@
-"""The ``auth/gate`` step: is this event a ``/preview`` request the workflow may act on?
+"""The ``auth/gate`` step: is this event a ``/preview`` request the workflow may act on, and which
+commit does it name?
 
 Reads only GitHub's event payload and run variables; makes no network request. Every condition
 refuses on its own. A refusal of something that is not a request at all (another event or
-action, another repository, an issue, any comment other than exactly ``/preview`` with nothing
-around it) is ``ignored``; a request this run must not act on (a re-run, a bot, a malformed
-author) is ``denied``.
+action, another repository, an issue, a comment that does not start with ``/preview``) is
+``ignored``; a request this run must not act on (a re-run, a bot, a malformed author) is
+``denied``.
+
+Only the whole body ``/preview <40 lowercase hex>`` binds a commit (``commit``): the commit the
+member reviewed, which ``resolve-pr`` requires to be the PR's head. Uppercase hex is not
+normalized: GitHub's copy button gives lowercase, and one canonical form keeps the comparison a
+plain string equality. Any other body that is ``/preview`` or starts with ``/preview `` is still a
+request, with no commit; ``resolve-pr`` refuses it after the membership check, so only a member
+is told the accepted form. The comment text is never echoed.
 """
 from __future__ import annotations
 
@@ -18,6 +26,10 @@ from scripts.ci.docker_preview import actions
 
 REPOSITORY = "NousResearch/hermes-agent"
 COMMAND = "/preview"
+# The one form that binds a commit, matched against the whole body: no flags, so no case folding,
+# and [0-9a-f] is ASCII only (\d would admit other scripts' digits).
+BOUND_COMMAND = re.compile(r"/preview ([0-9a-f]{40})")
+RETRY = "comment /preview with the full head SHA again"
 # GitHub's login grammar: ASCII letters and digits, single inner hyphens, at most 39 characters.
 LOGIN_PATTERN = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}$")
 MAX_PR = 9_999_999
@@ -29,6 +41,8 @@ class Request:
     comment_id: int
     login: str
     user_id: int
+    # The commit named in the exact form, else None.
+    commit: str | None
 
 
 class Refused(Exception):
@@ -67,11 +81,12 @@ def check(*, event_name: str, event: object, repository: str, run_attempt: str) 
         raise Refused("ignored", "the pull request number is not valid")
     comment = as_object(event.get("comment"))
     body = comment.get("body")
-    # The whole body, case-sensitive, nothing trimmed: a space or line break around it refuses.
-    if body != COMMAND:
-        raise Refused("ignored", f"the comment is not exactly {COMMAND}")
+    # Case-sensitive and nothing trimmed: a space or line break before the command refuses.
+    if not isinstance(body, str) or not (body == COMMAND or body.startswith(f"{COMMAND} ")):
+        raise Refused("ignored", f"the comment does not start with {COMMAND}")
+    bound = BOUND_COMMAND.fullmatch(body)
     if run_attempt != "1":
-        raise Refused("denied", "re-runs are refused; comment /preview again")
+        raise Refused("denied", f"re-runs are refused; {RETRY}")
     user = as_object(comment.get("user"))
     if user.get("type") != "User":
         raise Refused("denied", "only a person's comment can request a preview")
@@ -82,7 +97,8 @@ def check(*, event_name: str, event: object, repository: str, run_attempt: str) 
         raise Refused("denied", "the comment author's login is not valid")
     if not positive_int(comment.get("id")):
         raise Refused("denied", "the comment id is not valid")
-    return Request(pr=issue["number"], comment_id=comment["id"], login=login, user_id=user["id"])
+    return Request(pr=issue["number"], comment_id=comment["id"], login=login, user_id=user["id"],
+                   commit=bound.group(1) if bound else None)
 
 
 def read_event(env: Mapping[str, str]) -> object:
@@ -103,6 +119,8 @@ def main(env: Mapping[str, str]) -> int:
         actions.annotate("error", title, refused.message)
         return 1
     actions.write_outputs(env, {"pr": str(request.pr), "comment-id": str(request.comment_id),
-                                "requester-login": request.login, "requester-id": str(request.user_id)})
-    print(f"/preview request by {request.login} (id {request.user_id}) on PR #{request.pr}")
+                                "requester-login": request.login, "requester-id": str(request.user_id),
+                                "commit": request.commit or ""})
+    named = f"commit {request.commit}" if request.commit else "no commit in the accepted form"
+    print(f"/preview request by {request.login} (id {request.user_id}) on PR #{request.pr}, naming {named}")
     return 0

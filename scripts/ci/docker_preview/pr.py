@@ -1,8 +1,15 @@
 """The PR a request names: resolved once in ``auth``, rechecked before every publish decision.
 
-``resolve_pr`` is the single moment the head is fixed: the PR must be open, its base the
-upstream repository and its head an exact 40-hex SHA in a named repository (a fork or
-upstream). The PR title, body and branch names are never read into outputs or logs.
+``resolve_pr`` reads the PR: it must be open, its base the upstream repository and its head an
+exact 40-hex SHA in a named repository (a fork or upstream). ``bind`` then fixes the head: only
+the commit the member named in the comment, and only while it is that head, so a push between
+the member's review and this read builds nothing. The PR title, body and branch names are never
+read into outputs or logs.
+
+A member whose comment named no commit in the accepted form (``malformed``) or a commit that is
+not the head (``not-head``) gets ``refusal`` and ``current-head`` as outputs, and the step fails,
+so nothing is built; ``notify`` replies with the head. This step runs only after membership
+passed, so a non-member's comment never gets those outputs.
 """
 from __future__ import annotations
 
@@ -23,6 +30,16 @@ REPO_NAME_PATTERN = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,3
 
 class PrRefused(Exception):
     """The PR cannot be built: not found, not open, not upstream, or malformed."""
+
+
+class Unbound(Exception):
+    """The comment named no commit (``malformed``) or not the PR's head (``not-head``); ``head``
+    is the PR's head now."""
+
+    def __init__(self, kind: str, head: str):
+        super().__init__(kind)
+        self.kind = kind
+        self.head = head
 
 
 @dataclass(frozen=True)
@@ -66,6 +83,15 @@ def resolve_pr(fetch: Fetch, pr: int) -> Resolved:
     return Resolved(head_sha=head_sha, head_repo=head_repo)
 
 
+def bind(resolved: Resolved, commit: str) -> Resolved:
+    """``resolved`` when ``commit``, the one the member named, is exactly its head; else ``Unbound``."""
+    if SHA_PATTERN.fullmatch(commit) is None:
+        raise Unbound("malformed", resolved.head_sha)
+    if commit != resolved.head_sha:
+        raise Unbound("not-head", resolved.head_sha)
+    return resolved
+
+
 def recheck_pr(fetch: Fetch, pr: int, head_sha: str) -> str:
     """``ok`` while PR ``pr`` is open at ``head_sha``; else ``closed``, ``stale-head`` or ``error``."""
     try:
@@ -85,10 +111,21 @@ def main(env: Mapping[str, str]) -> int:
         actions.annotate("error", "Preview PR not resolved", "the PR number is not valid")
         return 1
     number = int(value)
+    # gate outputs a full SHA or nothing; anything else is a broken contract, not a member's typo.
+    commit = env.get("COMMIT", "")
+    if commit and SHA_PATTERN.fullmatch(commit) is None:
+        actions.annotate("error", "Preview PR not resolved", "the requested commit is not a full commit SHA")
+        return 1
     try:
-        resolved = resolve_pr(github.http_fetch(API, env.get("GH_TOKEN")), number)
+        resolved = bind(resolve_pr(github.http_fetch(API, env.get("GH_TOKEN")), number), commit)
     except PrRefused as refused:
         actions.annotate("error", "Preview PR not resolved", str(refused))
+        return 1
+    except Unbound as unbound:
+        actions.write_outputs(env, {"refusal": unbound.kind, "current-head": unbound.head})
+        reason = ("the comment did not name a commit as /preview and its full SHA" if unbound.kind == "malformed"
+                  else "the commit in the comment is not the PR's current head")
+        actions.annotate("error", "Preview request refused", f"{reason}; PR #{number} head is {unbound.head}")
         return 1
     actions.write_outputs(env, {"head-sha": resolved.head_sha, "head-repo": resolved.head_repo})
     print(f"PR #{number} head {resolved.head_sha} in {resolved.head_repo}")

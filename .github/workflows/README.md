@@ -361,7 +361,7 @@ branch protection.
 | `plugin-catalog-trusted-tier.yml`, **Plugin catalog trusted tier** | `workflow_run` of the relay | Posts the required `Plugin catalog trusted-tier approval` commit status on every PR head: failure while the PR adds an entry at `official`/`verified`, moves one onto those tiers or newly sets `default: true` without an approval from teknium1 or unsupportedpastels, success otherwise. Not `pull_request_target`: that event ends in `startup_failure` in this organisation. Runs the default branch's script and reads the PR only through the API, so a PR cannot edit the gate judging it. |
 | `plugin-catalog-review-relay.yml`, **Plugin catalog review relay** | `pull_request` (opened, synchronize, reopened, edited); `pull_request_review` (submitted, edited, dismissed) | No logic, no permissions: its completion wakes the trusted-tier gate so every push and review re-evaluates the status. Its run title `Relay PR <n>` tells the gate which PR to read, since `workflow_run` carries no PR for a fork. |
 | `label-rerun.yml`, **Label rerun** | `pull_request: labeled` | Only for the `run-e2e` label. Cancels the head commit's `ci.yaml`, `docker.yml` and `nix.yml` runs if they are still going, then reruns them. Their `detect` reads the live labels, so Docker and Nix build. Exits if the PR head moved. The E2E suites stay off. |
-| `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview` builds the PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
+| `docker-preview.yml`, **Docker preview image** | `issue_comment` (`created`) | An `all-of-nous` member's exact `/preview <full head SHA>` builds that PR head and publishes it to Docker Hub (`nousresearch/hermes-agent`, `-pr<N>-` tags), with a "started" comment edited at the end. See [Preview images](#preview-images-preview). |
 
 ---
 
@@ -376,29 +376,35 @@ tags stay until someone deletes them; no job here deletes anything.
 
 ### Using it
 
-To request a preview, comment exactly `/preview` on an open PR (forks included). The comment must
-be exactly `/preview`, with nothing else: no other text or link, no space or line break before or
-after it, and in lowercase. If you are an active `all-of-nous` member, the workflow replies once: "Preview build started …" with the commit
-and run link, and edits that same comment when the run ends (both image refs, a partial result,
-or failed/cancelled). Only one preview runs per PR at a time: a `/preview` while one is running is
-ignored with a short reply linking the running one; comment again after it finishes. Comments
-from others get no reply and start nothing. Re-running a run is refused and posts nothing; comment
-again. The run summary and the `preview-result` artifact carry the same refs and digests.
+To request a preview, review the PR's head commit, then comment `/preview <sha>` on the open PR
+(forks included), where `<sha>` is that commit's full 40-character SHA in lowercase, as GitHub's
+copy button gives it. The comment must be exactly `/preview`, one space and the SHA, with nothing
+else: no other text or link, no space or line break before or after it. The commit must be the
+PR's head when `auth` reads it: an older commit of the PR, or any commit that is not the PR's,
+builds nothing. If you are an active `all-of-nous` member, the workflow replies once: "Preview
+build started …" with the commit and run link, and edits that same comment when the run ends
+(both image refs, a partial result, or failed/cancelled). A member's comment that starts with
+`/preview` in any other form (a short SHA, uppercase, extra text or lines, or `/preview` alone),
+or that names a commit that is not the PR's head, builds nothing and gets one short reply naming
+the PR's current head SHA and the command for it. Only one preview runs per PR at a time: a
+`/preview` while one is running is ignored with a short reply linking the running one; comment
+again after it finishes. Comments from others get no reply and start nothing. Re-running a run is
+refused and posts nothing; comment again. The run summary and the `preview-result` artifact carry
+the same refs and digests.
 
-The run builds the head it read when it started (the commit in the reply); a push or a close
-after that stops the publish if seen at the final check before tagging (see L11), and a
-new head gets new tags. This workflow never overwrites a tag it finds
-(see L11 for the remaining race). A
-run that waits long (for example for a runner) keeps the PR busy until it ends: cancel a stuck run
-to free the PR.
+The run builds only the commit named in the comment: if the head moved after the member reviewed
+it, `auth` refuses the request before anything is built. A push or a close after `auth` stops the
+publish if seen at the final check before tagging (see L11), and a new head gets new tags. This
+workflow never overwrites a tag it finds (see L11 for the remaining race). A run that waits long
+(for example for a runner) keeps the PR busy until it ends: cancel a stuck run to free the PR.
 
 ### How it works
 
 | Job | Holds | Does |
 |---|---|---|
-| `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks the exact `/preview` of a newly created comment by a user (not a bot) on attempt 1, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and reads the PR's head SHA. |
+| `auth` | environment `trusted-automation` (the repository's GitHub App, token limited to `members: read`), `contents: read`, `pull-requests: read` | Checks that a newly created comment by a user (not a bot) on attempt 1 is `/preview` and the full SHA, the commenter's `active` membership of `NousResearch/all-of-nous` with an App token limited to `members: read`, and that the named commit is the PR's head SHA (else no build, and the head for `notify`'s reply). |
 | `admit` | `actions: read` | Decides whether another admitted run of the PR is still unfinished (ignored) or whether it cannot tell (could not start). One decision per PR at a time (group `docker-preview-admit-pr-<N>`, never cancelled); its own success is what the next decision looks for. |
-| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored" or "could not start" reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
+| `ack`, `notify`, `finish` | `issues: write` | Post the "started" comment, post the "ignored", "could not start" or "not started" (with the PR's current head) reply, and edit the "started" comment (by the id `ack` returned) when the run ends. |
 | `plan` | `contents: read` | Base, version and tags from git data of the head; which variants the registry does not hold yet. |
 | `build` | nothing | Runs the release pipeline's profile-export check (`scripts/ci/check_profile_archive_boundary.py` of the trusted checkout) on the PR tree, then builds each missing variant with BuildKit on `blacksmith-8vcpu-ubuntu-2404` into an OCI archive (a run artifact kept 1 day). Skipped on a re-run. |
 | `publish` | environment `container-publish` (the release Docker Hub credentials), `contents: read`, `pull-requests: read` | Validates the archives offline, then per variant checks the PR is open at the same head, pushes the image by digest with no tag (`skopeo copy --preserve-digests`, digest verified), checks again that the PR is open at the same head and that the tag is absent, and only then writes this run's preview tag on that manifest (digest verified). A tag that already exists is never overwritten: it is `existing` when it holds the manifest digest this run built, or, for a variant this run did not build, when its platform and its six build metadata values (revision, source, version, PR, variant and base) are this head's (a metadata match, not a byte comparison); anything else is `conflict`. |
@@ -425,7 +431,7 @@ Security notes:
   permits only this run's preview tag and the validated manifest digest in the preview repository.
   It does not guard against flaws in the archive parsers (`validate`, `skopeo`), which read the
   build's untrusted output in the job that holds the credential.
-- Any active `all-of-nous` member's `/preview` can start a job holding that credential, by
+- Any active `all-of-nous` member's `/preview <sha>` can start a job holding that credential, by
   design.
 - The App key in `trusted-automation` (`APP_PRIVATE_KEY`) carries every permission the App has,
   whatever the token request asks for. `auth` runs no PR code and passes the key only to the
@@ -451,10 +457,11 @@ Security notes:
    and nothing is built. Adding the permission also gives every other workflow's token from that
    App members read.
 
-2. **Fork previews**: a member's `/preview` on a fork PR publishes that fork's code under the
-   official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it. The
-   member's comment is the only gate, so members read the diff before commenting. This is a
-   deliberate choice: the enterprise team works from forks.
+2. **Fork previews**: a member's `/preview <sha>` on a fork PR publishes that fork's commit under
+   the official name, `nousresearch/hermes-agent:v<base>-pr<N>-<sha7>`, and anyone can pull it.
+   The member's comment is the only gate: it names the commit the member reviewed, and only that
+   commit is built. A push to the fork after the review makes the request build nothing. This is
+   a deliberate choice: the enterprise team works from forks.
 
 Nothing else to configure: `trusted-automation` and `container-publish`, with `APP_CLIENT_ID`,
 `APP_PRIVATE_KEY`, `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN`, already exist, and so does team
@@ -465,28 +472,33 @@ Nothing else to configure: `trusted-automation` and `container-publish`, with `A
 `issue_comment` runs only the default branch's workflow file, so none of this can run before the
 merge:
 
-- The first `/preview` starts (no `startup_failure`), `auth` gets `trusted-automation` and
+- The first `/preview <sha>` starts (no `startup_failure`), `auth` gets `trusted-automation` and
   `publish` gets `container-publish`, neither waits, and the "started" comment appears and is
   edited at the end.
-- `/preview` by a member on a small PR and on a fork PR: both tags published, and the
+- `/preview <sha>` by a member on a small PR and on a fork PR: both tags published, and the
   `preview-result.json` digests equal an anonymous manifest HEAD on `registry-1.docker.io`.
-- A non-member's `/preview`, `/Preview`, `/preview please`, an edited comment: no reply, no build.
-- A comment with a link containing `/preview`, or `/preview please`: no run of this workflow
+- A member's `/preview`, `/preview <sha7>`, `/preview <SHA>` in uppercase, or `/preview <sha>` of a
+  commit that is not the head (an older commit of the PR, or one pushed over): one reply naming
+  the current head, no build.
+- A non-member's `/preview <sha>`, `/Preview <sha>`, `/preview please`, an edited comment: no
+  reply, no build.
+- A comment with a link containing `/preview`, or text before `/preview`: no run of this workflow
   starts.
 - "Re-run all jobs", "Re-run failed jobs" and re-running one job: refused, nothing posted or
   edited.
 - Two members within seconds on one PR: one "started" comment and one build; the other gets one
   "ignored" reply linking the first run.
-- A second `/preview` on the same head: already published, a metadata match. Cancelling a run
+- A second `/preview <sha>` on the same head: already published, a metadata match. Cancelling a run
   during `build`: its comment is edited to "cancelled".
 
 ### Limitations
 
 - L1: Every comment creates a run. `issue_comment` has no body filter
   ([events](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#issue_comment)), so every new comment on an issue or PR creates a run whose jobs are skipped.
-- L2: `notify` reads `admit`'s outputs after `admit` failed. GitHub does not state that a failed
-  job keeps its outputs ([outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs)); if they are empty, the reply is the generic
-  "could not start".
+- L2: `notify` reads `admit`'s outputs after `admit` failed, and `auth`'s `refusal` and
+  `current-head` after `auth` failed. GitHub does not state that a failed job keeps its outputs
+  ([outputs](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idoutputs)); if they are empty, the reply is the generic "could not start", or, for a
+  command that named no head, there is no reply (nothing is built either way).
 - L3: GitHub does not document how current the filtered run list is ([runs](https://docs.github.com/en/rest/actions/workflow-runs?apiVersion=2022-11-28#list-workflow-runs-for-a-workflow)). `admit`
   fails closed while the list does not show its own run; the `publish` group and the write-once
   check cover the rest.
@@ -497,8 +509,8 @@ merge:
 - L6: No exactly-once POST. If the "started" or reply POST times out after GitHub created the
   comment, it is not retried and never searched for, so that comment keeps its first text. A
   cancel during the ack POST can leave a "started" comment unedited.
-- L7: Ignored and not-started requests end red (`admit` fails), and GitHub may email the
-  commenter about the failed run.
+- L7: Ignored, refused and not-started requests end red (`auth` or `admit` fails), and GitHub may
+  email the commenter about the failed run.
 - L8: GitHub does not document that the jobs API shows the first `admit`'s result before the next
   `admit` of the same PR reads it. A view that still shows that job running fails closed ('could
   not start'); only a view that does not list it at all could let two runs build, and then
@@ -524,7 +536,7 @@ merge:
   A run stopped before the tag leaves its staged manifest in the repository with no tag, reachable
   only by its digest; no job deletes it.
 - L12: Checking an already-published tag reads its manifest and config anonymously; those reads
-  count toward Docker Hub's anonymous pull limit per runner IP, so a second `/preview` of a
+  count toward Docker Hub's anonymous pull limit per runner IP, so a second `/preview <sha>` of a
   published head can end `error` instead of `existing`. It never overwrites.
 
 ---

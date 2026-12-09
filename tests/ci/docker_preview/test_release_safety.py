@@ -16,12 +16,16 @@ from hermes_cli.update_channel import (
     STABLE_TAG_RE,
     is_canary_tag,
     is_commit_tag,
+    published_canary_timestamp,
+    published_release_version,
     release_version,
+    tag_core,
     tag_kind,
 )
 from scripts.ci.docker_preview import tags
 from scripts.releases.docker import (
     DockerReleaseError,
+    is_canary_image_tag,
     require_release_image_tag,
     require_stable_tag,
 )
@@ -37,6 +41,11 @@ DOCS = ROOT / "apps/docs/content"
 REAL_TAGS_PATH = ROOT / "tests/fixtures/docker_hub_tags.2026-12-09.json"
 REAL_TAGS_SHA256 = "5aa2a6489f0496b963df6256f369f5d53b6ae6073e8386956b7569cfc7433362"
 REAL_TAGS = json.loads(REAL_TAGS_PATH.read_text(encoding="utf-8"))["names"]
+CONTRACT_PATH = ROOT / "tests/fixtures/preview_image_tags.contract.json"
+CONTRACT_PREVIEWS = [
+    example["tag"]
+    for example in json.loads(CONTRACT_PATH.read_text(encoding="utf-8"))["previews"]
+]
 
 
 def test_the_real_tag_list_is_the_one_read_on_2026_12_09():
@@ -73,11 +82,24 @@ def test_no_rendered_preview_passes_a_release_check_or_names_a_real_tag(name):
     assert not is_commit_tag(name)
     assert tag_kind(name) is None
     assert release_version(name) is None
+    assert published_release_version(name) is None
+    assert published_canary_timestamp(name) is None
+    assert tag_core(name) is None
+    assert not is_canary_image_tag(name)
     with pytest.raises(DockerReleaseError):
         require_release_image_tag(name)
     with pytest.raises(DockerReleaseError):
         require_stable_tag(name)
     assert name not in REAL_TAGS
+
+
+@pytest.mark.parametrize("name", CONTRACT_PREVIEWS)
+def test_no_contract_preview_passes_a_published_record_or_image_check(name):
+    # test_tags.py runs the other release checks over the same names.
+    assert published_release_version(name) is None
+    assert published_canary_timestamp(name) is None
+    assert tag_core(name) is None
+    assert not is_canary_image_tag(name)
 
 
 def test_every_preview_tag_holds_pr_and_a_nonzero_digit():

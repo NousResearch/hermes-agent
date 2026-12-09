@@ -84,13 +84,12 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     pending.append(task)
         return task in done
 
-    async def _safe_adapter_disconnect(self, adapter, platform, *, timeout: Optional[float] = None) -> None:
-        """Suppress ordinary close errors after partial initialization. A secondary passes timeout=0:
-        its claim outlives actual disconnect, while the reconcile caller bounds its own wait."""
-        timeout = self._adapter_disconnect_timeout_secs() if timeout is None else timeout
+    async def _safe_adapter_disconnect(self, adapter, platform, *, reconnect_cleanup: bool = False) -> None:
+        """Suppress partial-init close errors; only reconnect cleanup retains the live credential."""
+        timeout = self._adapter_disconnect_timeout_secs()
         label = platform.value if platform is not None else "adapter"
         with _log_suppressed(logging.DEBUG, "Defensive %s disconnect after failed connect raised: %s", label):
-            if not await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout):
+            if not await self._await_adapter_cleanup_with_timeout(adapter.disconnect(), timeout, reconnect_cleanup=reconnect_cleanup):
                 logger.warning(
                     "Timed out after %.1fs while disconnecting %s adapter; continuing shutdown",
                     timeout, label,
@@ -131,18 +130,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                         "✗ %s disconnect timed out after %.1fs - forcing continue%s",
                         platform.value, timeout, suffix,
                     )
-
-    @staticmethod
-    def _env_timeout_override(name: str) -> Optional[float]:
-        """Non-negative float from env var ``name``; None when unset or unparseable (warned)."""
-        raw = os.getenv(name, "").strip()
-        if not raw:
-            return None
-        try:
-            return max(0.0, float(raw))
-        except ValueError:
-            logger.warning("Ignoring invalid %s=%r", name, raw)
-            return None
 
     @staticmethod
     def _adapter_disconnect_timeout_secs() -> float:

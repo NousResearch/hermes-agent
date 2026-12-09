@@ -383,3 +383,187 @@ def test_strict_legacy_reader_preserves_typed_defaults(tmp_path, monkeypatch, ex
     stock = load_gateway_config().platforms[P]
     assert stock.enabled and stock.token == "99999:synthetic" and stock.reply_to_mode == "off"
     assert load_platform_config_strict().platforms[P] == stock
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_slow_cooperative_disconnect_closes_before_claim_release(monkeypatch, raises):
+    import socket
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr("gateway.run._ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT", 0.05)
+    monkeypatch.setattr(runner, "_adapter_disconnect_timeout_secs", lambda: 0.05)
+    transport, peer = socket.socketpair()
+    started, finish, settled = (asyncio.Event() for _ in range(3))
+    observations, detached = [], []
+    real_detach = runner._detach_secondary_cleanup
+
+    def detach(task):
+        detached.append(task)
+        real_detach(task)
+
+    monkeypatch.setattr(runner, "_detach_secondary_cleanup", detach)
+
+    def reconcile(*args):
+        observations.append((transport.fileno(), bool(runner._held_claim_owners())))
+        settled.set()
+
+    class Cooperative:
+        async def disconnect(self):
+            started.set()
+            await finish.wait()
+            transport.close()
+            if raises:
+                raise RuntimeError("close failed after transport closure")
+
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", reconcile)
+
+    async def recover():
+        runner._hold_secondary_claims("worker", P, asyncio.current_task(), (("credential", "unit"), None))
+        await runner._safe_adapter_disconnect(Cooperative(), P, reconnect_cleanup=True)
+
+    caller = asyncio.create_task(recover())
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        done, _ = await asyncio.wait({caller}, timeout=2)
+        assert done and caller.cancelled(), "only the reconnect caller ends at its deadline"
+        finish.set()
+        await asyncio.wait_for(settled.wait(), 2)
+        assert observations == [(-1, False)], "claim release/reconcile must follow actual transport close"
+        assert not detached[0]._log_traceback, "the disconnect coroutine's exception was not consumed"
+        assert isinstance(detached[0].exception(), RuntimeError) if raises else detached[0].result() is None
+    finally:
+        finish.set()
+        await asyncio.gather(caller, return_exceptions=True)
+        await async_wait_until(lambda: not runner._held_claim_owners())
+        transport.close()
+        peer.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raises", [False, True])
+async def test_deadline_completion_consumes_result_before_next_loop_turn(monkeypatch, raises):
+    from agent.async_utils import consume_detached_task_result
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr("gateway.run._ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT", 0.05)
+    monkeypatch.setattr(runner, "_adapter_disconnect_timeout_secs", lambda: 0.05)
+    loop = asyncio.get_running_loop()
+    cleanup = loop.create_future()
+    consumed, settled = [], []
+    real_detach = runner._detach_secondary_cleanup
+
+    def detach(task):
+        real_detach(task)  # real claim release and reconcile callbacks, at the exact deadline seam
+        complete = task.set_exception if raises else task.set_result
+        loop.call_soon(complete, RuntimeError("close failed") if raises else None)
+
+    def consume(task):
+        consume_detached_task_result(task)
+        consumed.append(task)
+
+    monkeypatch.setattr(runner, "_detach_secondary_cleanup", detach)
+    monkeypatch.setattr(runner, "_schedule_platform_reconcile", lambda *a: settled.append(a))
+    monkeypatch.setattr("gateway.run_adapters_recovery.consume_detached_task_result", consume)
+    monkeypatch.setattr("gateway.run_adapters.consume_detached_task_result", consume)
+
+    async def recover():
+        runner._hold_secondary_claims("worker", P, asyncio.current_task(), (("credential", "unit"), None))
+        await runner._await_adapter_cleanup_with_timeout(cleanup, 0, reconnect_cleanup=True)
+
+    try:
+        await asyncio.gather(asyncio.create_task(recover()), return_exceptions=True)
+        await async_wait_until(lambda: settled)
+        assert consumed == [cleanup], "the deadline result must never escape its registered consumer"
+        assert not cleanup._log_traceback, "cleanup exception was left unretrieved"
+        assert not runner._held_claim_owners()
+    finally:
+        if not cleanup.done():
+            cleanup.cancel()
+        consume_detached_task_result(cleanup)
+
+
+@pytest.mark.asyncio
+async def test_configured_zero_shutdown_finishes_next_adapter_and_clears_maps(monkeypatch):
+    from unittest.mock import AsyncMock
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr("gateway.run._ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT", 0.05)
+    monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", "0")
+    started, finish = asyncio.Event(), asyncio.Event()
+    closed = []
+
+    class Slow:
+        async def cancel_background_tasks(self):
+            pass
+
+        async def disconnect(self):
+            started.set()
+            await finish.wait()
+            closed.append("slow")
+
+    class Next(Slow):
+        async def disconnect(self):
+            closed.append("next")
+
+    secondary = {P: Slow(), Platform.DISCORD: Next()}
+    runner.adapters, runner._profile_adapters = {}, {"worker": secondary}
+    runner._restart_requested = False
+    monkeypatch.setattr(runner, "_finalize_shutdown_agents", AsyncMock())
+    monkeypatch.setattr(runner, "_cancel_process_completion_batch_tasks", AsyncMock())
+    ctx = runner._StopContext(deferred_count=lambda: 0)
+    operation = asyncio.create_task(runner._stop_finalize_agents_and_adapters(ctx))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        await asyncio.wait({operation}, timeout=2)  # zero on main joins actual completion, not a reconnect deadline
+        finish.set()
+        result = await asyncio.gather(operation, return_exceptions=True)
+        assert result == [None], "ordinary shutdown must not synthesize caller cancellation"
+        assert closed == ["slow", "next"]
+        assert not secondary and not runner._profile_adapters
+    finally:
+        finish.set()
+        await asyncio.gather(operation, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [0, 0.05])
+async def test_ordinary_disconnect_propagates_real_caller_cancellation(monkeypatch, timeout):
+    from gateway.run import GatewayRunner
+
+    runner = object.__new__(GatewayRunner)
+    monkeypatch.setattr("gateway.run._ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT", 0.05)
+    monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", str(timeout))
+    started, finish, ended = (asyncio.Event() for _ in range(3))
+
+    class Cooperative:
+        async def disconnect(self):
+            started.set()
+            try:
+                await finish.wait()
+            finally:
+                ended.set()
+
+    caller = asyncio.create_task(runner._safe_adapter_disconnect(Cooperative(), P))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        caller.cancel()
+        done, _ = await asyncio.wait({caller}, timeout=2)
+        assert done and caller.cancelled()
+    finally:
+        finish.set()
+        await asyncio.gather(caller, return_exceptions=True)
+        await asyncio.wait_for(ended.wait(), 2)
+
+
+@pytest.mark.parametrize("raw", ["inf", "-inf", "nan", "1e9999"])
+def test_nonfinite_disconnect_timeout_uses_finite_default(monkeypatch, raw):
+    from gateway.run import GatewayRunner, _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
+
+    monkeypatch.setenv("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT", raw)
+    runner = object.__new__(GatewayRunner)
+    assert runner._env_timeout_override("HERMES_GATEWAY_ADAPTER_DISCONNECT_TIMEOUT") is None
+    assert runner._adapter_disconnect_timeout_secs() == _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT

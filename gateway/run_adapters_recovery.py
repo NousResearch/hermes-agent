@@ -15,6 +15,8 @@ import asyncio
 from dataclasses import dataclass, field
 import functools
 import logging
+import math
+import os
 from pathlib import Path
 import time
 from typing import Any, Awaitable, Callable, Iterable, Optional
@@ -167,21 +169,39 @@ class GatewaySecondaryReconnectMixin:
     """Queue, rebuild and reconnect a secondary profile's platform, plus the capped plugin-load re-arm
     that both reconnect lanes (launch profile and secondaries) share."""
 
+    @staticmethod
+    def _env_timeout_override(name: str) -> Optional[float]:
+        """Finite non-negative env timeout; invalid values warn and use the caller's default."""
+        raw = os.getenv(name, "").strip()
+        if not raw:
+            return None
+        try:
+            value = float(raw)
+            if not math.isfinite(value):
+                raise ValueError("non-finite timeout")
+            return max(0.0, value)
+        except ValueError:
+            logger.warning("Ignoring invalid %s=%r", name, raw)
+            return None
+
     async def _await_adapter_cleanup_with_timeout(
         self, awaitable: Awaitable[Any], timeout: float, *, pending: Optional[list[asyncio.Future]] = None,
+        reconnect_cleanup: bool = False,
     ) -> bool:
-        """Bound the caller; a secondary joins cleanup through cancellation, but never forever."""
+        """Ordinary zero waits directly; reconnect cleanup alone has a non-cancelling finite join."""
+        if not reconnect_cleanup and timeout <= 0:
+            await awaitable
+            return True
         task = asyncio.ensure_future(awaitable)
-        if timeout <= 0:
+        if reconnect_cleanup:
             from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
-            deadline = asyncio.get_running_loop().time() + max(
-                _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT, self._adapter_disconnect_timeout_secs())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            deadline = asyncio.get_running_loop().time() + max(_ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT, timeout)
             cancelled = False
             while not task.done():
                 remaining = deadline - asyncio.get_running_loop().time()
                 if remaining <= 0:
                     self._detach_secondary_cleanup(task)
-                    await self._wait_or_detach(task, 0, pending=pending)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    task.add_done_callback(consume_detached_task_result)
                     # No retry may start against the still-closing credential.
                     raise asyncio.CancelledError
                 try:
@@ -603,7 +623,7 @@ class GatewaySecondaryReconnectMixin:
                     await asyncio.gather(*connecting, return_exceptions=True)
                 finally:
                     try:
-                        await self._safe_adapter_disconnect(adapter, platform, timeout=0)
+                        await self._safe_adapter_disconnect(adapter, platform, reconnect_cleanup=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     finally:
                         hand_over_held_inbound(adapter, predecessor)
                 raise
@@ -674,7 +694,7 @@ class GatewaySecondaryReconnectMixin:
                         # release partial resources and return its held inbound; stop only for a non-retryable fatal.
                         closing, adapter = adapter, None  # cleanup cancellation must not close it a second time
                         try:
-                            await self._safe_adapter_disconnect(closing, platform, timeout=0)
+                            await self._safe_adapter_disconnect(closing, platform, reconnect_cleanup=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                         finally:
                             hand_over_held_inbound(closing, predecessor)
                         if self._end_secondary_reconnect(profile_name, platform, predecessor, closing, success):
@@ -682,7 +702,7 @@ class GatewaySecondaryReconnectMixin:
                 except BaseException as exc:
                     if adapter is not None:
                         try:
-                            await self._safe_adapter_disconnect(adapter, platform, timeout=0)
+                            await self._safe_adapter_disconnect(adapter, platform, reconnect_cleanup=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                         finally:
                             if self._profile_adapters.get(profile_name, {}).get(platform) is not adapter:
                                 hand_over_held_inbound(adapter, predecessor)  # an installed adapter owns its queue

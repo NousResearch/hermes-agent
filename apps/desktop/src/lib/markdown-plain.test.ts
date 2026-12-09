@@ -12,6 +12,16 @@ describe('markdownPreviewText', () => {
     expect(markdownPreviewText(markdown)).toBe(plain)
   })
 
+  it('keeps a fenced result in a preview stored on one line', () => {
+    expect(markdownPreviewText('Ran it: ```json {"ok": true} ``` and ```Done``` after')).toBe(
+      'Ran it: {"ok": true} and Done after'
+    )
+  })
+
+  it('leaves code literal', () => {
+    expect(markdownPreviewText('Edit `__init__` and `*args*` in **setup**')).toBe('Edit __init__ and *args* in setup')
+  })
+
   it('keeps stars and underscores that are not emphasis', () => {
     expect(markdownPreviewText('2 * 3 = 6, file_name_here, a*b')).toBe('2 * 3 = 6, file_name_here, a*b')
   })

@@ -42,6 +42,7 @@ _DEFAULT_DESCRIPTION = "Hermes Agent — a general-purpose agent reachable over 
 
 _ok = protocol.jsonrpc_result
 _err = protocol.jsonrpc_error
+_UNSAFE_CONTEXT_ID = "contextId may only contain ASCII letters, digits, '-' and '_'. Omit contextId to start a new conversation."
 
 # (adapter handler, v1.0 PascalCase method per §5.3/§9.4, *legacy slash aliases still accepted)
 _METHOD_TABLE = (
@@ -617,14 +618,14 @@ class A2AAdapter(BasePlatformAdapter):
             # A retry of a first send repeats the messageId and omits the contextId it never received.
             scope = "\0".join((*self._scope_for_agent(agent), peer))
             context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
-        elif not protocol.is_file_safe_context_id(context_id):
-            rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
-            return self._end_task(rec, protocol.STATE_REJECTED, "contextId may only contain ASCII letters, digits, "
-                                  "'-' and '_'. Omit contextId to start a new conversation.")
-        # A named peer's context is its own conversation: another client naming that contextId
-        # would otherwise be dispatched into the same gateway session and read its history.
-        # Without named peers every caller is one owner, so there is nothing to claim.
-        if self._security_context.peer_tokens and (refusal := self._claim_context(context_id, owner)):
+        # Stateless checks come first, so a message refused by them reserves nothing. A named peer's
+        # context is its own conversation: another client naming that contextId would otherwise be
+        # dispatched into the same gateway session and read its history. Without named peers every
+        # caller is one owner, so there is nothing to claim.
+        refusal = ("Empty task — nothing to do." if not text
+                   else _UNSAFE_CONTEXT_ID if not protocol.is_file_safe_context_id(context_id)
+                   else self._claim_context(context_id, owner) if self._security_context.peer_tokens else None)
+        if refusal:
             rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
             return self._end_task(rec, protocol.STATE_REJECTED, refusal)
         # A retry after a timeout must find its accepted work, not queue a second turn.
@@ -640,15 +641,13 @@ class A2AAdapter(BasePlatformAdapter):
         max_turns = protocol.max_pingpong_turns()
         rec = self.tasks.create(task_id, context_id, peer, *self._scope_for_agent(agent),
                                 input_id=(input_id or task_id) if forwarded else "", owner=owner)
-        if not retry and (turn > max_turns or not text):
+        if not retry and turn > max_turns:
             self._forget_forwarded_input(input_id)
         if turn > max_turns:
             protocol.metrics.anti_loop_triggers += 1
             logger.warning("A2A: anti-loop triggered for context %s (turn %d > %d)", context_id, turn, max_turns)
             return self._end_task(rec, protocol.STATE_REJECTED, f"Anti-loop protection: context {context_id} exceeded "
                                   f"{max_turns} turns. Start a new context or increase A2A_MAX_PINGPONG_TURNS.")
-        if not text:
-            return self._end_task(rec, protocol.STATE_REJECTED, "Empty task — nothing to do.")
         framed = security.wrap_inbound(peer, text)
         security.audit("inbound", peer, task_id, text)
         if not retry:

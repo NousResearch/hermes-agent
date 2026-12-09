@@ -491,9 +491,23 @@ def stamp_owner(context_id: str, owner: str) -> None:
 def context_owner(context_id: str) -> Optional[str]:
     """Owner key stamped on ``context_id`` (``stamp_owner``), or None when it has no stamp (new
     context, outbound-only log, or one written before stamping).
-    Raises OSError / ValueError when an existing log cannot be read, so callers can refuse."""
-    return next((e["owner"] for e in _log_entries(context_id)
-                 if isinstance(e.get("owner"), str) and e.get("context_id") == context_id), None)
+    Raises OSError / ValueError when an existing log cannot be read, so callers can refuse. Stops at
+    the first stamp (a new context's first line) and parses only lines that can hold one."""
+    try:
+        fh = _conv_path(context_id).open(encoding="utf-8-sig")
+    except FileNotFoundError:
+        return None
+    with fh:
+        for line in fh:
+            if '"owner"' not in line:
+                continue
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(entry, dict) and isinstance(entry.get("owner"), str) and entry.get("context_id") == context_id:
+                return entry["owner"]
+    return None
 
 
 def logged_input(context_id: str, input_id: str) -> bool:

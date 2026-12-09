@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import threading
 
 from hermes_constants import get_hermes_home
@@ -222,6 +223,36 @@ def test_a_claim_outlives_the_in_memory_cache(monkeypatch):
 
     assert _serve(adapter, scenario) == (protocol.STATE_COMPLETED, protocol.STATE_COMPLETED, protocol.STATE_REJECTED)
     assert dispatched == ["alice", "alice"]
+
+
+def test_an_empty_message_reserves_no_context(monkeypatch):
+    """A send rejected as empty admits no turn, so it claims nothing: the context stays free."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+
+    def scenario():
+        return [_rpc(base, headers, "SendMessage", _send_body(text, ctx="fresh-ctx")["params"])["result"]["task"]["status"]["state"]
+                for headers, text in ((_BOB, ""), (_ALICE, "hello"))]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_COMPLETED]
+
+
+def test_owner_is_read_from_the_head_of_the_log(monkeypatch):
+    """The owner line opens a new context's log; damage further down (an undecodable tail) does
+    not hide it, so the owner keeps the context and others stay refused."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    logs = get_hermes_home() / "a2a_conversations"
+    logs.mkdir(parents=True, exist_ok=True)
+    filler = "".join(json.dumps({"ts": 0, "role": "user", "text": "x" * 100, "task_id": "t"}) + "\n" for _ in range(1000))
+    (logs / "long-ctx.jsonl").write_bytes(
+        (json.dumps({"ts": 0, "owner": "alice", "context_id": "long-ctx"}) + "\n" + filler).encode() + b"\xff\xfe\n")
+
+    def scenario():
+        return [_rpc(base, headers, "SendMessage", _send_body("hi", ctx="long-ctx")["params"])["result"]["task"]["status"]["state"]
+                for headers in (_BOB, _ALICE)]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_REJECTED, protocol.STATE_COMPLETED]
 
 
 def test_context_with_an_unreadable_log_is_refused(monkeypatch):

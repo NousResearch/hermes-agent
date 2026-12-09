@@ -902,7 +902,11 @@ class GatewaySessionCommandsMixin:
             if result.status != "compressed":
                 return "\n".join(render_compress_result(result))
             compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
-            await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
+            from agent.session_activity import compaction_persists_session_activity
+            await self._persist_manual_compression(
+                tmp_agent, session_entry, source, result.after_messages,
+                touch_activity=compaction_persists_session_activity(tmp_agent, trigger),
+            )
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
@@ -965,7 +969,8 @@ class GatewaySessionCommandsMixin:
         tmp_agent._end_session_on_close = False
         return tmp_agent
 
-    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed) -> None:
+    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *,
+                                          touch_activity: bool = True) -> None:
         """Commit a manual /compress result to the session store.  Rotation (new continuation id)
         makes the NEW session durable (already published, else rewritten) so the original stays searchable;
         persist BEFORE repointing so a failed write is fatal and old history stays reachable.
@@ -993,6 +998,7 @@ class GatewaySessionCommandsMixin:
                 "Manual /compress: session rotation did not occur (session_id unchanged) and in-place "
                 "mode is off — preserving original transcript instead of overwriting it (#44794).")
         await sessions.update_session(session_entry.session_key, last_prompt_tokens=0,
+                                      touch_activity=touch_activity,
                                       expected_session_id=session_entry.session_id)
 
     # ------------------------------------------------------------------------ /topic

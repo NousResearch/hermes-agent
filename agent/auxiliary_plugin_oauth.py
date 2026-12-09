@@ -45,8 +45,12 @@ def resolve_plugin_oauth_client(req: Any) -> tuple[Any, Any]:
         profile = get_provider_profile(provider)
         if profile is not None and not bool(getattr(profile, "strict_client", False)):
             headers = aux._endpoint_default_headers(base_url, provider, is_vision=req.is_vision, xai=True)
+            # A key_cmd/Entra credential stays a callable on purpose: the SDK parks it in
+            # `_api_key_provider` and invokes it per request (agent/auxiliary_async_rebuild.py), so
+            # materializing it here would pin one short-lived token for the client's whole lifetime.
             client = aux._create_openai_client(
-                api_key=api_key, base_url=base_url, **({"default_headers": headers} if headers else {}))
+                api_key=api_key,  # ty: ignore[invalid-argument-type] -- the annotation is narrower than the SDK contract
+                base_url=base_url, **({"default_headers": headers} if headers else {}))
     if client is None:
         aux._log_once_debug(aux._LOGGED_UNSUPPORTED_OAUTH_KEYS, provider,
                             "resolve_provider_client: OAuth provider %s has no signed-in credential or "

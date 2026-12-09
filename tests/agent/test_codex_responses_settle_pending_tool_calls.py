@@ -224,6 +224,22 @@ def test_no_terminal_frame_does_not_execute_a_done_function_call():
         _consume_codex_event_stream(events, model="gpt-test")
 
 
+def test_no_terminal_frame_does_not_execute_a_done_custom_tool_call():
+    """``custom_tool_call`` items are tool calls too (the normalizer dispatches
+    them): one cut off before any terminal frame must also fail as truncated
+    (#165823)."""
+    done_call = SimpleNamespace(
+        type="custom_tool_call", id="ctc_1", call_id="call_1", name="apply_patch",
+        input="*** Begin Patch\n*** End Patch", status="completed",
+    )
+    events = [
+        SimpleNamespace(type="response.output_item.added", output_index=0, item=done_call),
+        SimpleNamespace(type="response.output_item.done", output_index=0, item=done_call),
+    ]
+    with pytest.raises(RuntimeError, match="did not emit a terminal response"):
+        _consume_codex_event_stream(events, model="gpt-test")
+
+
 def test_zero_argument_call_settles_with_canonical_empty_object():
     """A call announced with zero argument deltas settles with ``{}`` instead
     of ``""`` — the argument parser rejects ``json.loads("")``, which would

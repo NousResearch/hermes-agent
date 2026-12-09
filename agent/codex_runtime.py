@@ -1173,10 +1173,11 @@ class _CodexResponseAssembler:
             first_call = next((i for i, item in enumerate(output)
                                if "function_call" in str(_event_field(item, "type", ""))), len(output))
             output.insert(first_call, message)
-        # No terminal frame AND no usable content = truncated / rejected stream. A function call is never
-        # usable without a terminal frame: executing it would run a tool the response never confirmed (#165823).
+        # No terminal frame AND no usable content = truncated / rejected stream. A tool call (function or custom)
+        # is never usable without a terminal frame: executing it would run a tool the response never confirmed
+        # (#165823).
         if not self.saw_terminal and (not output or any(
-                "function_call" in str(_event_field(item, "type", "")) for item in output)):
+                _event_field(item, "type", "") in ("function_call", "custom_tool_call") for item in output)):
             raise RuntimeError("Codex Responses stream did not emit a terminal response")
         return SimpleNamespace(
             output=output, output_text="".join(self.text_deltas), usage=self.terminal_usage, status=self.terminal_status,
@@ -1190,7 +1191,8 @@ def _consume_codex_event_stream(
 ) -> SimpleNamespace:
     """Consume a Codex Responses SSE stream into a Response-shaped ``SimpleNamespace`` (see
     :class:`_CodexResponseAssembler`; ``status`` is ``completed`` when the stream ended with content but no
-    terminal frame; ``model`` comes from kwargs).
+    terminal frame and no tool call; a stream that ends without a terminal frame while carrying a tool call
+    raises as truncated; ``model`` comes from kwargs).
 
     Callbacks: ``on_text_delta`` per output_text delta, suppressed once a function_call is seen;
     ``on_reasoning_delta`` for reasoning and ``phase=analysis`` deltas (also commentary without a commentary

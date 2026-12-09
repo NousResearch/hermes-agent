@@ -49,7 +49,7 @@ class TestDotenvParserCore:
         with pytest.raises(TypeError):
             dotenv_parser.load_dotenv_dict(env_file)  # type: ignore[call-arg]  # ty: ignore[missing-argument]
 
-    def test_bom_latin1_multiline_and_cache_freshness(self, tmp_path):
+    def test_bom_latin1_multiline_and_same_size_rewrite(self, tmp_path):
         env_file = tmp_path / ".env"
         env_file.write_bytes(
             codecs.BOM_UTF8 + b'BASE=hello\nREF=${BASE}\nPEM="line1\nline2"\n',
@@ -57,7 +57,6 @@ class TestDotenvParserCore:
         first = dotenv_parser.load_dotenv_dict(env_file, lookup_env={})
         assert first == {"BASE": "hello", "REF": "hello", "PEM": "line1\nline2"}
 
-        # Same-size in-place rewrite must never return stale cached tokens.
         env_file.write_bytes(
             codecs.BOM_UTF8 + b'BASE=world\nREF=${BASE}\nPEM="line1\nline2"\n',
         )

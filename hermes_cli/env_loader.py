@@ -271,10 +271,10 @@ def _hydrate_profile_secret_sources(home: Path) -> dict[str, str]:
         return {}
 
     try:
-        from agent.secret_scope import _is_global_env, load_env_file
+        from agent.secret_scope import is_global_env, load_env_file
         from agent.secret_sources.registry import apply_all
 
-        local_env = {name: value for name, value in os.environ.items() if _is_global_env(name)}
+        local_env = {name: value for name, value in os.environ.items() if is_global_env(name)}
         local_env.update(load_env_file(home / ".env"))
         # Mirror load_hermes_dotenv()'s .op.env bootstrap (1Password token lives in gitignored .op.env)
         # or cold profiles fail 1Password hydration. .env wins.
@@ -565,9 +565,9 @@ def resolve_home_dotenv(home: Path, *, lookup_env: dict[str, str] | None = None,
 def profile_dotenv_lookup(home: Path) -> dict[str, str]:
     """Isolated ``${VAR}`` fallback mapping for *home* (peeled launch env vs process-global-only)."""
     home_path = Path(home)
-    from agent.secret_scope import _is_process_home, global_env_snapshot
+    from agent.secret_scope import global_env_snapshot, is_process_home
 
-    if _is_process_home(home_path):
+    if is_process_home(home_path):
         with _DOTENV_LOCK:
             return _dotenv_lookup_env(None)
     return global_env_snapshot(home_path)
@@ -581,7 +581,7 @@ def resolve_profile_dotenv(home: Path, *, include_managed: bool = True) -> dict[
       ``_bootstrap_env`` and ``build_profile_secret_scope``).
     * For this process's launch home, ``${VAR}`` falls back to the peeled launch environment.
     * For any other (routed/satellite) home, ``${VAR}`` falls back only to process-global vars
-      (``_is_global_env``) plus ``HERMES_HOME=str(home)``, never the launch profile's secrets.
+      (``is_global_env``) plus ``HERMES_HOME=str(home)``, never the launch profile's secrets.
     * Set *include_managed=False* for single-file checks (e.g. per-profile channel credential
       collision detection) where an admin-managed ``.env`` overlay should not be attributed to
       the profile's own file.

@@ -239,3 +239,49 @@ def test_xai_oauth_rotation_keeps_grok_proxy_route_and_recomputes_headers(monkey
         assert AIAgent._swap_credential(agent2, legacy_row) is True
         assert agent2.base_url == "https://api.x.ai/v1"
         assert "X-XAI-Token-Auth" not in (agent2._client_kwargs.get("default_headers") or {})
+
+
+def test_xai_oauth_rotation_reapplies_client_version_without_duplicates_or_leaks(monkeypatch):
+    """Mixed-case model.default_headers overrides x-grok-client-version without duplicates on
+    same-origin rotation and survives rotate-away -> rotate-back without leaking unrelated headers."""
+    import httpx
+    from agent.credential_pool import PooledCredential
+
+    cfg = {"model": {"default_headers": {"X-Grok-Client-Version": "1.0.99", "X-Other-Route": "no-leak"}}}
+    agent = SimpleNamespace(
+        api_mode="codex_responses",
+        provider="xai-oauth",
+        model="grok-4.7",
+        api_key="tok-1",
+        base_url="https://cli-chat-proxy.grok.com/v1",
+        _client_kwargs={"api_key": "tok-1", "base_url": "https://cli-chat-proxy.grok.com/v1"},
+        _replace_primary_openai_client=MagicMock(),
+    )
+    agent._apply_client_headers_for_base_url = MethodType(AIAgent._apply_client_headers_for_base_url, agent)
+    agent._apply_user_default_headers = MethodType(AIAgent._apply_user_default_headers, agent)
+    agent._reapply_route_client_config = MethodType(AIAgent._reapply_route_client_config, agent)
+    row = PooledCredential(
+        provider="xai-oauth", id="r1", label="r1", auth_type="oauth",
+        priority=0, source="manual:xai_pkce", access_token="tok-2", base_url="https://api.x.ai/v1",
+    )
+    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+    monkeypatch.delenv("XAI_BASE_URL", raising=False)
+
+    with patch("hermes_cli.config.load_config_readonly", return_value=cfg), \
+         patch("hermes_cli.config.load_config", return_value=cfg):
+        assert AIAgent._swap_credential(agent, row) is True
+        assert httpx.Headers(agent._client_kwargs["default_headers"]).get_list("x-grok-client-version") == ["1.0.99"]
+
+        monkeypatch.setenv("XAI_BASE_URL", "https://api.x.ai/v1")
+        assert AIAgent._swap_credential(agent, row) is True
+        away_headers = httpx.Headers(agent._client_kwargs.get("default_headers") or {})
+        assert away_headers.get_list("x-grok-client-version") == []
+        assert "x-xai-token-auth" not in away_headers
+        assert "x-other-route" not in away_headers
+
+        monkeypatch.delenv("XAI_BASE_URL", raising=False)
+        assert AIAgent._swap_credential(agent, row) is True
+        back_headers = httpx.Headers(agent._client_kwargs["default_headers"])
+        assert back_headers.get_list("x-grok-client-version") == ["1.0.99"]
+        assert back_headers["x-xai-token-auth"] == "xai-grok-cli"
+        assert "x-other-route" not in back_headers

@@ -6,9 +6,10 @@ one ``::error`` line and exits 1.
 
 ``admit``, ``ack``, ``notify`` and ``finish`` run the admission and PR-comment steps: each gets
 the process environment and a GitHub transport bound to ``https://api.github.com`` and
-``GH_TOKEN``, and the process exits with exactly what that step returns (``admit``'s exit code
-is the admission marker other runs read, so it is never rewritten here; an exception ends the
-process non-zero). The modules are imported when the subcommand runs.
+``GH_TOKEN``, and the process exits with exactly the int that step returns (``admit``'s exit
+code is the admission marker other runs read, so it is never rewritten here; an exception ends
+the process non-zero). Any answer that is not an int exits 1, so a missing ``return`` can never
+read as success. The modules are imported when the subcommand runs.
 """
 from __future__ import annotations
 
@@ -71,7 +72,8 @@ def main(argv: list[str] | None = None) -> int:
     if len(args) != 1 or args[0] not in COMMANDS:
         print(f"usage: python3 -m scripts.ci.docker_preview {{{','.join(sorted(COMMANDS))}}}", file=sys.stderr)
         return 2
-    return COMMANDS[args[0]](os.environ)
+    result = COMMANDS[args[0]](os.environ)
+    return result if type(result) is int else 1
 
 
 if __name__ == "__main__":

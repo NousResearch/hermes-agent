@@ -2,7 +2,7 @@
 
 ``admission`` and ``comments`` are stood in for by stub modules: the subcommands import them
 when they run, pass the process environment and a GitHub transport bound to the API host and
-``GH_TOKEN``, and exit with exactly what they return.
+``GH_TOKEN``, and exit with exactly the int they return; any other answer exits 1.
 """
 from __future__ import annotations
 
@@ -65,6 +65,17 @@ def test_each_step_exits_with_exactly_what_its_delegate_returns(stubs, command, 
     assert cli.main([command]) == result
     owner, attr = DELEGATES[command]
     assert [name for name, _ in stubs["calls"]] == [f"{owner}.{attr}"]
+
+
+@pytest.mark.parametrize("command", sorted(DELEGATES))
+@pytest.mark.parametrize("result", [None, False, "0", 0.0], ids=["none", "false", "string", "float"])
+def test_a_delegate_answer_that_is_not_an_int_exits_1(stubs, command, result):
+    stubs["result"] = result
+
+    code = cli.main([command])
+
+    assert (type(code), code) == (int, 1)
+    assert len(stubs["calls"]) == 1
 
 
 @pytest.mark.parametrize("command", sorted(DELEGATES))

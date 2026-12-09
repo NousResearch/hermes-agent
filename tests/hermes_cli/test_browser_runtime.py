@@ -110,8 +110,11 @@ def test_windows_ignores_a_baked_path_file(homes):
     browser_runtime.BAKED_EXECUTABLE_FILE.parent.mkdir()
     browser_runtime.BAKED_EXECUTABLE_FILE.write_text(f"{baked_binary}\n", encoding="utf-8")
     assert browser_runtime.chromium_executable() is None
+    assert browser_runtime.baked_marker_present() is False
+    assert browser_runtime.chromium_missing_hint() == "Chromium is not installed: run `hermes pm install chromium`."
 
 
+@pytest.mark.platforms("posix")
 def test_baked_path_to_a_missing_binary_is_ignored_and_hinted(homes):
     browser_runtime.BAKED_EXECUTABLE_FILE.parent.mkdir()
     browser_runtime.BAKED_EXECUTABLE_FILE.write_text(str(homes / "gone"), encoding="utf-8")

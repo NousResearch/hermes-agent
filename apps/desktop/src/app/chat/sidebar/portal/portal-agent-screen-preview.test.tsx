@@ -16,7 +16,9 @@ const plugin = vi.hoisted(() => ({
   tone: 'live'
 }))
 
-vi.mock('@/plugins/hermes-bots/i18n', async original => (await import('@/test/bots-screen-mocks')).botsI18nMock(original))
+vi.mock('@/plugins/hermes-bots/i18n', async original =>
+  (await import('@/test/bots-screen-mocks')).botsI18nMock(original)
+)
 vi.mock('@/plugins/hermes-bots/screen-portal', async original =>
   (await import('@/test/bots-screen-mocks')).screenPortalMock(original, plugin)
 )
@@ -30,7 +32,9 @@ const OPS: SimplifiedAgent = { connectionId: 'lab', gateway: 'Lab box', id: 'lab
 
 // The preview's tile is a second control named for the Screen: the row is the one in the list.
 const row = () =>
-  screen.getAllByRole('button', { name: new RegExp(`^${botsText().screen.portalTitle}`) }).find(button => button.closest('.portal-session-row'))!
+  screen
+    .getAllByRole('button', { name: new RegExp(`^${botsText().screen.portalTitle}`) })
+    .find(button => button.closest('.portal-session-row'))!
 
 const preview = () => document.querySelector('.portal-screen-preview')
 const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms))
@@ -55,7 +59,9 @@ beforeEach(() => {
   plugin.open.mockReset()
   vi.spyOn(host, 'profileRoutes').mockResolvedValue([])
   vi.spyOn(Element.prototype, 'matches').mockImplementation(function (this: Element, selector: string) {
-    return selector === ':focus-visible' ? focusKind.keyboard && this === document.activeElement : matches.call(this, selector)
+    return selector === ':focus-visible'
+      ? focusKind.keyboard && this === document.activeElement
+      : matches.call(this, selector)
   })
 })
 

@@ -229,6 +229,70 @@ describe('detectBundleSkew', () => {
       outOfSync: true
     })
   })
+
+  // #166398: a bundled/light/externally-updated app runs its own packaged
+  // payload (or no local runtime), never the coexisting git checkout at
+  // ~/.hermes/hermes-agent. Comparing its stamp against that checkout produces
+  // a false "App build out of date" banner that reinstalling cannot clear.
+  it.each([
+    [
+      'bundled DMG / AppImage (electron-updater)',
+      { ...STAMP, payload: 'bundled' as const, updateMechanism: 'electron-updater' as const }
+    ],
+    [
+      'bundled MSIX (app-installer)',
+      { ...STAMP, payload: 'bundled' as const, updateMechanism: 'app-installer' as const }
+    ],
+    [
+      'bundled Store build (microsoft-store)',
+      { ...STAMP, payload: 'bundled' as const, updateMechanism: 'microsoft-store' as const }
+    ],
+    ['bundled external build', { ...STAMP, payload: 'bundled' as const, updateMechanism: 'external' as const }],
+    ['bundled payload without updateMechanism', { ...STAMP, payload: 'bundled' as const }],
+    ['light remote-only build', { ...STAMP, payload: 'light' as const, updateMechanism: 'electron-updater' as const }],
+    [
+      'externally managed bootstrap build',
+      { ...STAMP, payload: 'bootstrap' as const, updateMechanism: 'external' as const }
+    ]
+  ])('is quiet without invoking git for %s', async (_label, stamp) => {
+    const { calls, git } = gitAnswering({
+      'merge-base': { code: 0 },
+      'rev-list': { stdout: '4\n' }
+    })
+
+    expect(await detectBundleSkew(stamp, git, REPO)).toEqual({
+      desktopCommitsBehind: null,
+      outOfSync: false
+    })
+    expect(calls).toHaveLength(0)
+  })
+
+  it('still detects skew for a self-managed bootstrap checkout stamp', async () => {
+    const stamp = { ...STAMP, payload: 'bootstrap' as const, updateMechanism: 'self' as const }
+
+    expect(await detectBundleSkew(stamp, gitCounting('3\n'), REPO)).toEqual({
+      desktopCommitsBehind: 3,
+      outOfSync: true
+    })
+  })
+})
+
+it('createBundleSkewChecker skips git and update-marker probes for bundled builds', async () => {
+  let updateChecks = 0
+  const { calls, git } = gitAnswering({
+    'merge-base': { code: 0 },
+    'rev-list': { stdout: '4\n' }
+  })
+  const check = createBundleSkewChecker({ ...STAMP, payload: 'bundled', updateMechanism: 'electron-updater' }, git, {
+    isUpdating: () => {
+      updateChecks += 1
+      return false
+    }
+  })
+
+  expect(await check(REPO)).toEqual({ desktopCommitsBehind: null, outOfSync: false })
+  expect(calls).toHaveLength(0)
+  expect(updateChecks).toBe(0)
 })
 
 // Real-git integration: proves the pathspec discriminates docs/e2e-only
@@ -457,5 +521,35 @@ describe('detectBundleSkew against a real git repo', () => {
 
     expect(packs()).toEqual(before)
     expect(result).toEqual(expected)
+  })
+
+  // #166398 against a real git checkout: a source checkout ahead of the v1.0.0
+  // stamp triggers skew for a self-managed bootstrap build, while a bundled
+  // build stamped at the exact same commit stays quiet.
+  it('stays quiet for a bundled stamp even when a coexisting git checkout is ahead', async () => {
+    const { base, repoRoot } = makeScratchRepo()
+    const git = scratchGit(repoRoot)
+
+    writeFiles(repoRoot, ['apps/desktop/src/app/post-release.tsx'])
+    git('add', '.')
+    git('commit', '-q', '-m', 'post-release desktop commit')
+
+    const runGit = realGitRun(repoRoot)
+
+    expect(
+      await detectBundleSkew(
+        { commit: base, source: 'ci', payload: 'bootstrap', updateMechanism: 'self' },
+        runGit,
+        repoRoot
+      )
+    ).toEqual({ desktopCommitsBehind: 1, outOfSync: true })
+
+    expect(
+      await detectBundleSkew(
+        { commit: base, source: 'ci', payload: 'bundled', updateMechanism: 'electron-updater' },
+        runGit,
+        repoRoot
+      )
+    ).toEqual({ desktopCommitsBehind: null, outOfSync: false })
   })
 })

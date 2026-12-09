@@ -4,6 +4,7 @@ All functions are stateless; AIAgent._build_system_prompt() combines the pieces
 with memory and ephemeral prompts.
 """
 
+import contextlib
 import contextvars
 import json
 import logging
@@ -1077,6 +1078,18 @@ def drain_truncation_warnings() -> list:
     drained = list(warnings)
     warnings.clear()
     return drained
+
+
+@contextlib.contextmanager
+def collect_truncation_warnings():
+    """Queue this block's truncation warnings on a fresh list (yielded) instead of the context's. A prompt built for
+    ANOTHER agent (a delegate child) must not wait on the builder's list: a ``copy_context()`` shares that list
+    object, so whichever agent drains first shows every queued warning as its own."""
+    token = _truncation_warnings.set(collected := [])
+    try:
+        yield collected
+    finally:
+        _truncation_warnings.reset(token)
 
 
 # Skills index (two-layer cache: in-process LRU, then disk snapshot).

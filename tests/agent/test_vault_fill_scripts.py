@@ -9,6 +9,7 @@ as an awaiting transport would. No browser, no network.
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 
@@ -520,3 +521,40 @@ class TestForgedVerdicts:
         setup = ((f'stamp(add(document, "input", {{ type: "{control}" }}), 1).focus();' if control
                   else 'add(document, "input", { type: "password" }).focus();') + _LYING_PAGES[page])
         assert _run(setup, build_focus_js(fills, nonce=NONCE, expected_origin=ORIGIN)) == {"refused": refused}
+
+
+class TestTemplatePlaceholderIsolation:
+    @staticmethod
+    def _fills_payload(js: str) -> list:
+        match = re.search(r"^  const fills = (.*);$", js, re.MULTILINE)
+        assert match is not None
+        return json.loads(match.group(1))
+
+    def test_fill_values_are_never_rescanned_as_template_placeholders(self):
+        """A saved secret may contain text that looks like a template token; substitution must
+        never rescan it as part of a later replacement pass (#139369)."""
+        value = "pa__NONCE__ss __FILLS__ __OPTION_MATCH__ __UNSTAMP__ __REFOCUS__"
+        fills = [{"index": 0, "token": "current-password", "value": value}]
+        scripts = [
+            build_fill_js(fills, expected_origin=ORIGIN, nonce=NONCE),
+            build_fill_verify_js(fills, nonce=NONCE, expected_origin=ORIGIN),
+        ]
+        for js in scripts:
+            assert self._fills_payload(js)[0]["value"] == value
+            assert json.dumps(NONCE) in js
+            _run("", js)  # parses and executes; the empty page need not contain the control
+
+    @pytest.mark.parametrize("script", ["fill", "read-back", "focus", "clear"])
+    def test_expected_origin_is_never_rescanned_as_template_placeholders(self, script):
+        origin = "https://example.com/__NONCE__/__UNSTAMP__/__REFOCUS__"
+        fills = [{"index": 0, "token": "current-password", "value": "x"}]
+        builders = {
+            "fill": lambda: build_fill_js(fills, expected_origin=origin, nonce=NONCE),
+            "read-back": lambda: build_fill_verify_js(fills, nonce=NONCE, expected_origin=origin),
+            "focus": lambda: build_focus_js(fills, nonce=NONCE, expected_origin=origin),
+            "clear": lambda: build_clear_js(fills, nonce=NONCE, expected_origin=origin),
+        }
+        js = builders[script]()
+        assert json.dumps(origin) in js
+        assert json.dumps(NONCE) in js
+        assert _run("", js).get("refused") == "origin_changed"

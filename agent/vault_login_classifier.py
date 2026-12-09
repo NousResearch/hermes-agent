@@ -321,19 +321,11 @@ def build_fill_js(fills: list[dict[str, Any]], expected_origin: str, nonce: str 
     payload = json.dumps(
         [{"index": f["index"], "token": f.get("token", "current-password"), "value": f["value"]} for f in fills]
     )
-    # Placeholder substitution must be a single pass over the template: a chained str.replace
-    # rescans what an earlier replace already inserted, so a secret literally containing
-    # "__NONCE__" would be rewritten into broken JS with its tail outside the string literal.
-    substitutions = {
-        "__ORIGIN_GUARD__": _ORIGIN_GUARD_JS.replace("__EXPECTED_ORIGIN__", json.dumps(expected_origin)),
+    return _render_guarded_script(_FILL_JS_TEMPLATE, expected_origin, {
         "__OPTION_MATCH__": _OPTION_MATCH_JS,
         "__FILLS__": payload,
         "__NONCE__": json.dumps(nonce),
-    }
-    return _FILL_PLACEHOLDER.sub(lambda m: substitutions[m.group(0)], _FILL_JS_TEMPLATE)
-
-
-_FILL_PLACEHOLDER = re.compile(r"__(ORIGIN_GUARD|OPTION_MATCH|FILLS|NONCE)__")
+    })
 
 
 # The opening of every script that carries a vault value or decides where one is typed. Strict mode
@@ -356,9 +348,20 @@ _ORIGIN_GUARD_JS = """  "use strict";
   }"""
 
 
-def _guarded(template: str, expected_origin: str) -> str:
-    return template.replace("__ORIGIN_GUARD__", _ORIGIN_GUARD_JS.replace(
-        "__EXPECTED_ORIGIN__", json.dumps(expected_origin)))
+def _substitute_once(template: str, replacements: dict[str, str]) -> str:
+    """Substitute every token in one pass, so replacement text is never rescanned."""
+    if not replacements:
+        return template
+    pattern = re.compile("|".join(re.escape(token) for token in sorted(replacements, key=len, reverse=True)))
+    return pattern.sub(lambda match: replacements[match.group(0)], template)
+
+
+def _render_guarded_script(template: str, expected_origin: str, replacements: dict[str, str]) -> str:
+    return _substitute_once(template, {
+        "__ORIGIN_GUARD__": _substitute_once(
+            _ORIGIN_GUARD_JS, {"__EXPECTED_ORIGIN__": json.dumps(expected_origin)}),
+        **replacements,
+    })
 
 
 # How a requested value names a <select> option: by value or visible text, trimmed and
@@ -441,9 +444,12 @@ def build_fill_verify_js(fills: list[dict[str, Any]], nonce: str = "", *, expect
     payload = json.dumps(
         [{"index": f["index"], "token": f.get("token", "current-password"), "value": f["value"]} for f in fills]
     )
-    return (_guarded(_VERIFY_JS_TEMPLATE, expected_origin).replace("__OPTION_MATCH__", _OPTION_MATCH_JS)
-            .replace("__FILLS__", payload).replace("__NONCE__", json.dumps(nonce))
-            .replace("__UNSTAMP__", "true" if unstamp else "false"))
+    return _render_guarded_script(_VERIFY_JS_TEMPLATE, expected_origin, {
+        "__OPTION_MATCH__": _OPTION_MATCH_JS,
+        "__FILLS__": payload,
+        "__NONCE__": json.dumps(nonce),
+        "__UNSTAMP__": "true" if unstamp else "false",
+    })
 
 
 def build_focus_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_origin: str,
@@ -472,8 +478,11 @@ def build_focus_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_ori
     payload = json.dumps(
         [{"index": f["index"], "token": f.get("token", "current-password")} for f in fills]
     )
-    return (_guarded(_FOCUS_JS_TEMPLATE, expected_origin).replace("__FILLS__", payload).replace("__NONCE__", json.dumps(nonce))
-            .replace("__REFOCUS__", "true" if refocus else "false"))
+    return _render_guarded_script(_FOCUS_JS_TEMPLATE, expected_origin, {
+        "__FILLS__": payload,
+        "__NONCE__": json.dumps(nonce),
+        "__REFOCUS__": "true" if refocus else "false",
+    })
 
 
 _FOCUS_JS_TEMPLATE = """(() => {
@@ -569,8 +578,10 @@ def build_clear_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_ori
     script of a fill it acts only on ``expected_origin``.
     """
     payload = json.dumps([{"index": f["index"]} for f in fills])
-    return (_guarded(_CLEAR_JS_TEMPLATE, expected_origin).replace("__FILLS__", payload)
-            .replace("__NONCE__", json.dumps(nonce)))
+    return _render_guarded_script(_CLEAR_JS_TEMPLATE, expected_origin, {
+        "__FILLS__": payload,
+        "__NONCE__": json.dumps(nonce),
+    })
 
 
 _VERIFY_JS_TEMPLATE = r"""(() => {

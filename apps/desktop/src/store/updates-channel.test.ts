@@ -132,6 +132,13 @@ describe('packagedUpdateChannel', () => {
       )
     ).toBeNull()
     expect(packagedUpdateChannel({ supported: true, behind: 0 }, version({ platform: 'browser' }))).toBeNull()
+    // Both guards must hold on their own: a handoff checkout or a browser status that still carries a channel.
+    expect(
+      packagedUpdateChannel(status({ mechanism: 'posix-handoff', channel: 'stable' }), version({ channel: 'stable' }))
+    ).toBeNull()
+    expect(
+      packagedUpdateChannel({ supported: true, behind: 0, channel: 'stable' }, version({ platform: 'browser' }))
+    ).toBeNull()
     expect(
       packagedUpdateChannel(
         { supported: true, mechanism: 'app-installer' },

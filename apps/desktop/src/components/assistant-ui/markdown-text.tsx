@@ -7,7 +7,6 @@ import {
   type SyntaxHighlighterProps,
   tailBoundedRemend
 } from '@assistant-ui/react-streamdown'
-import { useStore } from '@nanostores/react'
 import type { code as streamdownCode } from '@streamdown/code'
 import {
   Children,
@@ -24,31 +23,31 @@ import {
 } from 'react'
 import { defaultRemarkPlugins } from 'streamdown'
 
-import { useSessionView } from '@/app/chat/session-view'
 import { ExpandableBlock } from '@/components/chat/expandable-block'
+import {
+  MediaPlaybackAttachment,
+  OpenMediaAttachmentLink,
+  OpenMediaFailedNote,
+  useOpenMediaFile
+} from '@/components/chat/media-attachment'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
 import { chunkByLines, SyntaxHighlighter } from '@/components/chat/shiki-highlighter'
-import { TranscriptVideo } from '@/components/chat/transcript-video'
 import { ZoomableImage } from '@/components/chat/zoomable-image'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { useContributions } from '@/contrib'
 import { useMediaImage } from '@/hooks/use-media-image'
-import { useMediaPlaybackSrc } from '@/hooks/use-media-playback-src'
 import { detectArtifact } from '@/lib/artifact-detect'
 import { renderMediaTags } from '@/lib/chat-messages/parts'
-import { ExternalLink, normalizeExternalUrl, openExternalLink, PrettyLink } from '@/lib/external-link'
+import { ExternalLink, normalizeExternalUrl, PrettyLink } from '@/lib/external-link'
 import { parseGithubPrUrl } from '@/lib/github-pr-links'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
 import { parseLinearIssueUrl } from '@/lib/linear-issue-links'
 import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
-  downloadGatewayMediaFile,
   isBlockedRemoteFileMediaPath,
   isFileMediaPath,
   isMarkdownDocumentPath,
-  isRemoteGateway,
-  mediaExternalUrl,
   mediaImagePathFromMarkdownHref,
   mediaKind,
   mediaName,
@@ -140,75 +139,6 @@ function preprocessWithTailRepair(text: string): string {
   }
 }
 
-function useOpenMediaFile(path: string) {
-  const view = useSessionView()
-  const storedId = useStore(view.$storedId)
-  const runtimeId = useStore(view.$runtimeId)
-  const sessionId = storedId || runtimeId || ''
-  const [openFailed, setOpenFailed] = useState(false)
-
-  const open = () => {
-    if (window.hermesDesktop && isRemoteGateway()) {
-      setOpenFailed(false)
-      void downloadGatewayMediaFile(path, sessionId ? { sessionId } : undefined).catch(() =>
-        setOpenFailed(true)
-      )
-    } else {
-      // Bare UNC paths (`\\server\share\...`) must reach Electron's local-path
-      // opener verbatim; prepending `file://` produces an invalid empty-host URL.
-      openExternalLink(path.startsWith('\\\\') ? path : mediaExternalUrl(path))
-    }
-  }
-
-  return { open, openFailed }
-}
-
-function OpenMediaFailedNote({ name }: { name: string }) {
-  return (
-    <span className="mt-1 block text-xs text-muted-foreground">
-      Couldn&apos;t fetch {name} from the gateway (missing, unreadable, or too large).
-    </span>
-  )
-}
-
-function OpenMediaButton({ kind, path }: { kind: 'audio' | 'video'; path: string }) {
-  const { open, openFailed } = useOpenMediaFile(path)
-
-  return (
-    <span className="block">
-      <button
-        className="mt-2 ref text-xs font-medium text-muted-foreground hover:text-foreground"
-        onClick={open}
-        type="button"
-      >
-        Open {kind} file
-      </button>
-      {openFailed && <OpenMediaFailedNote name={mediaName(path)} />}
-    </span>
-  )
-}
-
-function OpenMediaAttachmentLink({ path }: { path: string }) {
-  const { open, openFailed } = useOpenMediaFile(path)
-  const name = mediaName(path)
-
-  return (
-    <span className="wrap-anywhere">
-      <a
-        className="ref wrap-anywhere"
-        href="#"
-        onClick={event => {
-          event.preventDefault()
-          open()
-        }}
-      >
-        Open {name}
-      </a>
-      {openFailed && <OpenMediaFailedNote name={name} />}
-    </span>
-  )
-}
-
 function MediaAttachment({ path }: { path: string }) {
   // Never auto-read UNC or remote-host file:// media on render (triggers
   // silent Windows SMB/NTLM auth); keep an explicit click-to-open action.
@@ -220,61 +150,6 @@ function MediaAttachment({ path }: { path: string }) {
     <MarkdownImage alt={mediaName(path)} src={path} />
   ) : (
     <MediaPlaybackAttachment path={path} />
-  )
-}
-
-function MediaPlaybackAttachment({ path }: { path: string }) {
-  const { failed, kind, onError, onLoadedMetadata, src } = useMediaPlaybackSrc(path)
-  const { open, openFailed } = useOpenMediaFile(path)
-  const name = mediaName(path)
-
-  if (kind === 'audio' && src) {
-    return (
-      <span className="my-3 block max-w-md rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
-        <span className="mb-2 block truncate text-xs font-medium text-muted-foreground">{name}</span>
-        <audio
-          className="block w-full"
-          controls
-          onError={onError}
-          onLoadedMetadata={onLoadedMetadata}
-          preload="metadata"
-          src={src}
-        />
-        {failed && <OpenMediaButton kind="audio" path={path} />}
-      </span>
-    )
-  }
-
-  if (kind === 'video' && src) {
-    return (
-      <span className="my-3 block max-w-2xl rounded-xl border border-(--ui-stroke-tertiary) bg-muted/35 p-3">
-        <span className="mb-2 block truncate text-xs font-medium text-muted-foreground">{name}</span>
-        <TranscriptVideo
-          className="block max-h-112 w-full rounded-lg bg-black"
-          controls
-          onError={onError}
-          onLoadedMetadata={onLoadedMetadata}
-          src={src}
-        />
-        {failed && <OpenMediaButton kind="video" path={path} />}
-      </span>
-    )
-  }
-
-  return (
-    <span className="wrap-anywhere">
-      <a
-        className="ref wrap-anywhere"
-        href="#"
-        onClick={event => {
-          event.preventDefault()
-          open()
-        }}
-      >
-        {failed ? `Open ${name}` : `Loading ${name}...`}
-      </a>
-      {openFailed && <OpenMediaFailedNote name={name} />}
-    </span>
   )
 }
 

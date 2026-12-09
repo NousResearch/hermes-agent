@@ -222,6 +222,11 @@ test('Engineer mode keeps right-panel toggle anchored near the right edge in ope
       expect(closed.windowEnd).toBe('true')
       expect(closed.controlsEnd).toBe(true)
       expectClearOfCluster(closed, `advanced root=${rootFontSize}px`, closed.toolsRight)
+      // Concentric seat: the chat bar's zone starts on the frame stroke's inner edge, so the
+      // cluster's top-right corner lands exactly on the zone's (6px inset + 1px stroke), with
+      // its 14px radius wrapping inside the card's 15px one.
+      expect(closed.cluster!.top).toBe(closed.workspaceTop)
+      expect(closed.cluster!.right).toBe(closed.workspaceRight)
 
       // 3 × 2.875rem buttons; 3rem chat bar in portal desktop. Rem scales with the root font.
       expectNear(closed.cluster!.width, 8.625 * rootFontSize)
@@ -361,7 +366,7 @@ test('Medium (900px), Compact (500px) and Ultrawide (2560px) layouts and Classic
     const ultrawide = await measure(page, 'advanced')
 
     expectNear(ultrawide.cluster!.width, 138)
-    expect(ultrawide.cluster!.right).toBe(ultrawide.viewportWidth - 6)
+    expect(ultrawide.cluster!.right).toBe(ultrawide.viewportWidth - 7)
   } finally {
     await page.close()
   }
@@ -474,7 +479,7 @@ test('RTL keeps the cluster on the physical right and clear of the sheet close',
     await setState(page, { mode: 'advanced', modal: 'sheet', panelOpen: false, wcoWidth: 144 })
     const geometry = await measure(page, 'advanced')
 
-    expect(geometry.cluster!.right).toBe(geometry.viewportWidth - 6)
+    expect(geometry.cluster!.right).toBe(geometry.viewportWidth - 7)
     expect(geometry.cluster!.left).toBeGreaterThan(0)
     expect(geometry.sheetClose).not.toBeNull()
 
@@ -501,9 +506,9 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
   try {
     await page.goto(url)
 
-    for (const [rootFontSize, expected] of [
-      [16, 12],
-      [20, 15]
+    for (const [rootFontSize, expected, expectedSquare] of [
+      [16, 12, 10],
+      [20, 15, 12.5]
     ] as const) {
       await setState(page, { mode: 'advanced', panelOpen: false, rootFontSize, wcoWidth: 144 })
       const sizes = await page.evaluate(() =>
@@ -512,7 +517,7 @@ test('caption glyphs are rem-sized and follow the root font size', async () => {
         )
       )
 
-      expect(sizes).toEqual([`${expected}px`, `${expected}px`, `${expected}px`])
+      expect(sizes).toEqual([`${expected}px`, `${expectedSquare}px`, `${expected}px`])
     }
   } finally {
     await page.close()

@@ -717,6 +717,7 @@ describe('loadArtifactsForSessions', () => {
     ]
 
     const callOrder: string[] = []
+    const published: string[][] = []
     let activeLoads = 0
     let maxActiveLoads = 0
 
@@ -757,9 +758,11 @@ describe('loadArtifactsForSessions', () => {
           activeLoads -= 1
         }
       },
-      { maxPageJsonChars: 200 }
+      { maxPageJsonChars: 200, onProgress: rows => published.push(rows.map(row => row.sessionId)) }
     )
 
+    // No partial rows from session-2, no repeat publish when it adds nothing, and no publish for the last session.
+    expect(published).toEqual([['session-1']])
     expect(maxActiveLoads).toBe(1)
     expect(callOrder).toEqual([
       'start:session-1:0',

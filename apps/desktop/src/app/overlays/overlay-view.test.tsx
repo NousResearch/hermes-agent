@@ -138,7 +138,7 @@ it('reserves the renderer-drawn cluster in rem so a page scales with the app fon
   const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
 
   // Same 144 CSS px at the default 16px root, but the string scales with the DOM cluster.
-  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('calc(3 * 2.875rem + 0.375rem)')
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('calc(3 * 2.875rem + 0.375rem + 1px)')
 
   // Fullscreen hides the cluster; a page takes the whole width again.
   $connection.set({

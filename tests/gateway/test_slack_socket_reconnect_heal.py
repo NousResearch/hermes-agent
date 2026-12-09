@@ -311,13 +311,20 @@ class TestSocketModeTeardown:
             replacements.append((handler, _attach(adapter, handler)))
 
         adapter._start_socket_mode_handler = _start
+        # The rebuild path requires stored bot tokens (see #85574); without
+        # them the restart skips instead of entering the gated close below.
+        adapter._bot_tokens = ["xoxb-fake"]
+        adapter._team_tokens = {"T1": "xoxb-fake"}
+        adapter._register_bolt_handlers = MagicMock()
         _attach(adapter, _SlowCloseHandler())
-        restart = asyncio.create_task(adapter._restart_socket_mode("socket task exited"))
-        await asyncio.wait_for(closing.wait(), timeout=5)  # inside the old socket's close, lock held
-        stop = asyncio.create_task(adapter.stop_inbound())
-        await asyncio.sleep(0)
-        release.set()
-        await asyncio.wait_for(asyncio.gather(restart, stop), timeout=5)
+        with patch.object(_slack_mod, "AsyncApp", return_value=MagicMock()):
+            with patch.object(_slack_mod, "AsyncWebClient", return_value=MagicMock()):
+                restart = asyncio.create_task(adapter._restart_socket_mode("socket task exited"))
+                await asyncio.wait_for(closing.wait(), timeout=5)  # inside the old socket's close, lock held
+                stop = asyncio.create_task(adapter.stop_inbound())
+                await asyncio.sleep(0)
+                release.set()
+                await asyncio.wait_for(asyncio.gather(restart, stop), timeout=5)
 
         assert adapter._handler is None and adapter._socket_mode_task is None
         assert all(task.done() and handler.client.closed for handler, task in replacements)

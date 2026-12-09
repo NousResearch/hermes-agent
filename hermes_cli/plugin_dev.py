@@ -17,6 +17,8 @@ from types import SimpleNamespace
 from typing import Any, Literal
 from unittest.mock import patch
 
+from hermes_cli.config import atomic_config_write, load_config_readonly
+from hermes_cli.plugin_isolation import isolation_mode
 from hermes_constants import get_hermes_home
 
 
@@ -56,6 +58,18 @@ def _stage_copy(source: Path, staged: Path) -> None:
     shutil.copytree(source, staged, ignore=_ignore)
 
 
+def _carry_isolation(staging_home: Path) -> None:
+    """Give the staging home the caller's ``plugins.isolation`` (and ``plugins.host``): a fresh home
+    reads the in-process default, which would import a plugin the caller's profile keeps out of
+    this process."""
+    caller = load_config_readonly() or {}
+    carried: dict[str, Any] = {"isolation": isolation_mode(caller)}
+    section = caller.get("plugins")
+    if isinstance(section, dict) and "host" in section:
+        carried["host"] = section["host"]
+    atomic_config_write(staging_home / "config.yaml", {"plugins": carried}, create_only=True)
+
+
 @contextmanager
 def _doctor_runtime(plugin_path: Path):
     """Load one plugin through the real runtime and restore global state afterwards.
@@ -86,6 +100,7 @@ def _doctor_runtime(plugin_path: Path):
                     f"{plugin_path} holds {len(members)} plugins ({names}); point Doctor at one of them")
             staged = staging_root / members[0].name
             _stage_copy(members[0], staged)
+        _carry_isolation(home)
         stack.enter_context(patch.dict(os.environ, {
             "HERMES_HOME": str(home),
             "HERMES_BUNDLED_PLUGINS": str(bundled),

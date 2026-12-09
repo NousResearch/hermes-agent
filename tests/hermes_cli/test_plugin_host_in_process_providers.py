@@ -244,7 +244,57 @@ def test_an_update_serves_the_hosted_sibling_new_version_and_keeps_refusing_the_
     assert _pids(marker) and str(os.getpid()) not in _pids(marker)
 
 
+@pytest.mark.platforms("any")
+def test_plugins_doctor_checks_a_provider_plugin_in_the_plugin_host(home, capsys):
+    """`hermes plugins doctor` stages the plugin under a temporary home: the profile's isolation goes with it."""
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    checkout = home.parent / "checkout"  # a plugin under development, outside the home
+    marker = _plugin(checkout, "plainprov", _PLAIN)
+    _config(home, isolation="host")
+    cmd_plugin_doctor(str(checkout / "plugins" / "model-providers" / "plainprov"))
+    assert "provider(s): plainprov" in capsys.readouterr().out
+    assert _pids(marker), "Doctor should have run the plugin in a child"
+    assert str(os.getpid()) not in _pids(marker), "the plugin's module ran in the calling process"
+
+
+@pytest.mark.platforms("any")
+def test_plugins_doctor_checks_a_tool_plugin_in_the_plugin_host(home, capsys):
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    checkout = home.parent / "checkout" / "gentool"
+    checkout.mkdir(parents=True)
+    marker = home.parent / "ran-gentool"
+    (checkout / "plugin.yaml").write_text("name: gentool\nprovides_tools: [gen_tool]\n", encoding="utf-8")
+    (checkout / "__init__.py").write_text(textwrap.dedent("""
+        import os
+        with open(MARKER, "a", encoding="utf-8") as _f:
+            _f.write(str(os.getpid()) + "\\n")
+
+        def register(ctx):
+            ctx.register_tool(name="gen_tool", toolset="gentool", handler=lambda args, **kw: "ok",
+                              schema={"name": "gen_tool", "description": "d",
+                                      "parameters": {"type": "object", "properties": {}}})
+    """).replace("MARKER", repr(str(marker))), encoding="utf-8")
+    _config(home, isolation="host")
+    cmd_plugin_doctor(str(checkout))
+    assert "1 tool(s)" in capsys.readouterr().out
+    assert _pids(marker), "Doctor should have run the plugin in a child"
+    assert str(os.getpid()) not in _pids(marker), "the plugin's module ran in the calling process"
+
+
 # ── Controls: the same on the base and with this change ──────────────────────
+
+
+def test_plugins_doctor_checks_a_provider_plugin_in_process_by_default(home, capsys):
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    checkout = home.parent / "checkout"
+    marker = _plugin(checkout, "plainprov", _PLAIN)
+    cmd_plugin_doctor(str(checkout / "plugins" / "model-providers" / "plainprov"))
+    assert "provider(s): plainprov" in capsys.readouterr().out
+    assert set(_pids(marker)) == {str(os.getpid())}
+
 
 
 def test_default_isolation_loads_the_plugin_in_process(home):

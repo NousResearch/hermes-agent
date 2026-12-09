@@ -73,6 +73,17 @@ def test_nudge_when_no_terminal_tool(clear_kanban_env):
     assert "t_46be8aa5" in nudge
 
 
+def test_nudge_says_to_continue_open_work_not_wrap_up(clear_kanban_env):
+    """A text-only end of turn is often a mid-task progress note on current Claude models; the
+    nudge must point the worker back at unfinished work, not push it to close the card early."""
+    clear_kanban_env.setenv("HERMES_KANBAN_TASK", "t_abc")
+    nudge = build_kanban_stop_nudge(messages=[{"role": "assistant", "content": "Step 1 done; next I'll run the suite."}])
+    assert nudge is not None
+    assert "carry on" in nudge
+    for pressure in ("immediately", "do not narrate", "write the required file(s) now", "manual intervention"):
+        assert pressure not in nudge
+
+
 def test_no_nudge_after_kanban_complete(clear_kanban_env):
     clear_kanban_env.setenv("HERMES_KANBAN_TASK", "t_abc")
     messages = [

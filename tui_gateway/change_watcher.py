@@ -260,20 +260,22 @@ def resolve_served_profile_skins() -> dict[str, dict]:
     """Off-stock skins of every served home but the caller's own (the home this socket's
     ``gateway.ready.skin`` already carries: the launch home, or a Webapp tab's ticket profile).
 
-    Seeds ``_skin_sig_by_home`` for each of them (stock ones included) so a change landing right
-    after ``gateway.ready`` is never swallowed as a first-sight seed.
+    Seeds ``_skin_sig_by_home`` for every secondary home, stock ones and the caller's own included,
+    so the next tick neither swallows a change landing right after ``gateway.ready`` as a first-sight
+    seed nor repeats a skin this ready already carried.
     """
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
     served: dict[str, dict] = {}
     for root in _served_skin_roots():
-        if (resolved := _resolve_path_cached(root)) == own:
-            continue
+        resolved = _resolve_path_cached(root)
         home_str = str(root)
         with contextlib.suppress(Exception):
             if resolved != launch_resolved:  # the launch home's baseline is _last_skin_sig
                 _skin_sig_by_home.setdefault(home_str, _under_home(home_str, _skin_sig))
+            if resolved == own:
+                continue  # the ready's own ``skin``
             payload, _etag = _under_home(home_str, resolve_skin_with_etag)
             if _off_stock(payload):
                 profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)

@@ -874,6 +874,11 @@ def _raw_config_has_enabled_moa_preset() -> bool:
 def _apply_picker_hints(rows: list[dict]) -> None:
     """Add ``authenticated``/``auth_type``/``key_env``/``warning`` per row."""
     for row in rows:
+        auth_type, key_env = _provider_auth_hint(row["slug"])
+        if auth_type == "external_process":
+            row["authenticated"] = _external_process_signed_in(row["slug"])
+            row["auth_type"] = auth_type
+            continue
         if "authenticated" in row:
             continue
         # Skeleton rows (_append_unconfigured_rows) have empty `models` AND source="canonical".
@@ -881,7 +886,6 @@ def _apply_picker_hints(rows: list[dict]) -> None:
         row["authenticated"] = not is_skeleton
         if not is_skeleton or row.get("is_user_defined"):
             continue
-        auth_type, key_env = _provider_auth_hint(row["slug"])
         row["auth_type"] = auth_type
         row["key_env"] = key_env
         row["warning"] = (f"paste {key_env} to activate" if auth_type == "api_key" and key_env

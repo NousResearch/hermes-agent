@@ -50,13 +50,14 @@ from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_r
 from hermes_cli.config_credential_values import (
     _check_non_ascii_credential, normalize_env_value_for_write, refuse_redacted_config_credentials)
 from hermes_cli.config_backend import (
-    ConfigWriteError, config_cache_version, config_destination, config_exists, config_version,
+    ConfigWriteError, config_cache_version, config_destination, config_exists,
     get_config_backend, probe_config_readable, read_config_doc, refuse_ignored_write,
     supports_file_tooling, user_config_ignored, write_config_document)
 from hermes_cli.config_read_errors import (
-    _CONFIG_PARSE_FAILURES, _FIX_PERMS, _FIX_YAML, EmptyConfigRead, FailedConfigRead, _backups_dir_display,
+    _CONFIG_PARSE_FAILURES, EmptyConfigRead, FailedConfigRead,
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
+from hermes_cli.config_strict_read import require_readable_strict_config
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
@@ -1729,15 +1730,13 @@ def require_writable_config(config_path: Path) -> dict[str, Any]:
 
 def require_readable_config_before_write(config_path: Optional[Path] = None) -> dict[str, Any]:
     """Refuse to replace an existing config.yaml that cannot be read or parsed; return the mapping.
-    Guards two collapse-to-empty failure modes that would let a read-then-write caller silently
-    wipe user overrides: an unreadable file (permissions / broken mount) and an unparseable or
-    non-mapping root — bare-``except`` loaders treat both as ``{}``, so a subsequent write would
-    replace the recoverable file with only the caller's partial dict. Fails closed.
-
-    The strict parse is cached on the file's backend cache version while the file is unchanged
-    (failures are never cached), so tool-hook calls on an idle config cost one signature probe
-    instead of a full YAML parse (#141856). Behaviour lives in ``hermes_cli/config_strict_read.py``."""
-    from hermes_cli.config_strict_read import require_readable_strict_config
+    Fails closed; the parse is cached while the file is unchanged (``config_strict_read``, #141856)."""
+    if config_path is None:
+        snapshot = _worker_config_snapshot()
+        if snapshot is not None:
+            # A bypass worker's config IS its frozen snapshot; it never reads the profile file.
+            return copy.deepcopy(snapshot)
+        config_path = get_config_path()
     return require_readable_strict_config(config_path)
 
 

@@ -1,14 +1,15 @@
 name: source-first
 title: Source First
 repo: https://github.com/RomainNicault/hermes-source-first
-sha: 735f7099af30496d2152c9e167581162a23cbef4
-version: "0.5.1"
+sha: 8cf927e2ded3da71b819c42192495330b2e57d3f
+version: "0.6.0"
 description: >-
-  Your model learned the web platform, Cloudflare and Python tooling a year ago. Source First makes
-  your agent check the official guidance before it writes: web platform (Chrome, Edge, Firefox, MDN),
-  library docs (Context7), Cloudflare, Python (Trail of Bits), Linux, GitHub CI, Docker, SQLite and UX
-  (NN/g, LukeW), without installing third-party skills. One prompt line, a write reminder, /refs, a
-  bundled consult skill, a pin drift check and a local usage journal.
+  Give your agent the expert sources it should draw on first, domain by domain: in every session, and
+  whenever it writes a skill. A platform with a starter catalog of vendor, standards and expert sources
+  (web platform guidance from Chrome/Edge/Firefox/MDN, Context7, Cloudflare, Trail of Bits modern-python,
+  Linux, GitHub CI, Docker, SQLite, NN/g and LukeW) that you extend with your own YAML and that
+  contributors grow in the repository. One prompt line, a write reminder, /refs, a bundled consult skill,
+  a pin drift check and a local usage journal; no third-party skill installed.
   Disclosure — hooks read tool names, arguments and the user message in memory to detect covered writes,
   topics and consultations; nothing is sent. Default reminder mode warn appends a consult note to the
   first covered write result per domain and session; opt-in block refuses that write once (the retry
@@ -25,11 +26,11 @@ tier: community
 category: tools
 requires_hermes: ">=1.0.0"
 docs_url: https://github.com/RomainNicault/hermes-source-first#readme
-image: https://raw.githubusercontent.com/RomainNicault/hermes-source-first/735f7099af30496d2152c9e167581162a23cbef4/assets/banner.png
+image: https://raw.githubusercontent.com/RomainNicault/hermes-source-first/8cf927e2ded3da71b819c42192495330b2e57d3f/assets/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/RomainNicault/hermes-source-first/735f7099af30496d2152c9e167581162a23cbef4/assets/shot-1-reminder.png
-  - https://raw.githubusercontent.com/RomainNicault/hermes-source-first/735f7099af30496d2152c9e167581162a23cbef4/assets/shot-2-refs.png
-  - https://raw.githubusercontent.com/RomainNicault/hermes-source-first/735f7099af30496d2152c9e167581162a23cbef4/assets/shot-3-drift.png
+  - https://raw.githubusercontent.com/RomainNicault/hermes-source-first/8cf927e2ded3da71b819c42192495330b2e57d3f/assets/shot-1-reminder.png
+  - https://raw.githubusercontent.com/RomainNicault/hermes-source-first/8cf927e2ded3da71b819c42192495330b2e57d3f/assets/shot-2-refs.png
+  - https://raw.githubusercontent.com/RomainNicault/hermes-source-first/8cf927e2ded3da71b819c42192495330b2e57d3f/assets/shot-3-drift.png
 capabilities:
   provides_tools: []
   provides_hooks:

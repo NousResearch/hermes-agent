@@ -40,6 +40,8 @@ No admin rights required. The installer goes to `%LOCALAPPDATA%\hermes\` and add
 | `-InstallDir PATH` | Select the source checkout directory. |
 | `-NonInteractive` | Skip setup and gateway stages that need input. |
 | `-IncludeDesktop` | Build the desktop app and create shortcuts. |
+| `-SkipBrowser` | Skip Chromium. Hermes remembers the choice on later installs and updates. Run `hermes pm install chromium` to opt back in. |
+| `-SkipComputerUse` | Skip the computer-use driver. Hermes remembers the choice on later installs and updates. Run `hermes pm install cua-driver` to opt back in. |
 | `-ShowResolvedPaths` | Print resolved paths as JSON without installing. |
 | `-Verbose` | Stream every child command's output instead of one status line per step. |
 | `-Manifest` / `-ProtocolVersion` | Inspect the stage protocol used by the bootstrap GUI. |

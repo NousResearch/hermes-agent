@@ -297,7 +297,6 @@ def test_a_restart_keeps_the_upgrade_of_a_session_on_a_route_clamped_to_5m():
     assert tier.maybe_upgrade_cache_tier(restored, now=time.time() + 10) and restored._cache_ttl == "1h"
 
 
-
 def test_an_unobserved_reply_keeps_the_session_tier_for_the_restart():
     from agent.prompt_cache_clock import record_unobserved_cache_response
     from agent.usage_pricing import CanonicalUsage
@@ -306,3 +305,16 @@ def test_an_unobserved_reply_keeps_the_session_tier_for_the_restart():
     event = record_unobserved_cache_response(agent, CanonicalUsage(input_tokens=3, cache_read_tokens=6013),
                                              reason="app-server")
     assert event is not None and event.session_tier == "1h"
+
+
+# ── 5. An automatic cache's miss is priced as input ────────────────────────────────────────────────
+
+
+def test_an_unmarked_miss_is_priced_at_the_input_rate():
+    """An automatic cache's miss re-reads the prefix as plain input: no write surcharge to save."""
+    rates = SimpleNamespace(input_cost_per_million=1.9, output_cost_per_million=16,
+                            cache_read_cost_per_million=0.19, cache_write_cost_per_million=2.4)
+    marked = pcl.evaluate_economics(rates, 100_000, spent_usd=0.19)
+    unmarked = pcl.evaluate_economics(rates, 100_000, spent_usd=0.19, marked=False)
+    assert round(marked.miss_cost, 4) == 0.221 and marked.action == "warm"
+    assert round(unmarked.miss_cost, 4) == 0.171 and unmarked.action == "stop"

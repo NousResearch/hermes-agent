@@ -151,12 +151,19 @@ function recordBackendProfileSkin(profileKey: string, name: string): void {
 }
 
 /** Forget the backend skin of every profile outside *reported*: a host-scoped `gateway.ready`
- *  lists each served profile that is off the stock skin, so the rest went back to it. */
+ *  lists each served profile that is off the stock skin, so the rest went back to it. Their apply
+ *  baselines go too, so switching back to the skin they had repaints. */
 export function retainBackendProfileSkins(reported: ReadonlySet<string>): void {
   const current = Object.entries($backendProfileSkins.get())
   const kept = current.filter(([profile]) => reported.has(profile))
 
   if (kept.length !== current.length) {
+    for (const [profile] of current) {
+      if (!reported.has(profile)) {
+        lastSyncedByProfile.delete(profile)
+      }
+    }
+
     $backendProfileSkins.set(Object.fromEntries(kept))
   }
 }

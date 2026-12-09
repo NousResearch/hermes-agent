@@ -240,8 +240,7 @@ async def _broadcast_skin(connection):
             server = sys.modules.get('tui_gateway.server')
             if server is not None:
                 server._note_skin_broadcast()  # inside profile scope: record THIS profile's baseline
-                launch = server._watcher_home()
-                profile_name = server._profile_name_for_watched_home(home, launch)
+                profile_name = server._profile_name_for_watched_home(home, server._launch_home())
             else:
                 profile_name = profile_name_for_home(home) or 'default'
         return payload, profile_name

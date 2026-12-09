@@ -581,6 +581,30 @@ def test_discovery_refuses_include_paths_it_cannot_resolve(tmp_path):
     assert noninteractive_repo_git_env(repo) is None
 
 
+def test_home_relative_includes_resolve_against_the_git_childs_home(tmp_path):
+    """git expands ``~/`` in an include path from its own environment's HOME, which a caller's base
+    env can set differently from Hermes' process HOME; discovery reads the same file git will."""
+    repo, _marker = _hook_repo(tmp_path)
+    child_home = tmp_path / "child-home"
+    child_home.mkdir()
+    (child_home / "local.inc").write_text('[hook "child-home"]\n\tevent = post-checkout\n')
+    subprocess.run(["git", "-C", str(repo), "config", "includeIf.onbranch:later/.path", "~/local.inc"],
+                   check=True, env=_CLEAN_GIT_ENV)
+    env = noninteractive_repo_git_env(repo, {**os.environ, "HOME": str(child_home)})
+    assert env is not None
+    pins = {env[k]: env[f"GIT_CONFIG_VALUE_{k.rsplit('_', 1)[1]}"] for k in env if k.startswith("GIT_CONFIG_KEY_")}
+    assert pins.get("hook.child-home.enabled") == "false"
+    assert noninteractive_repo_git_env(repo, {k: v for k, v in os.environ.items() if k != "HOME"}) is None
+    # A copied config.worktree's ``~/`` include is relative for a child with a relative HOME.
+    subprocess.run(["git", "-C", str(repo), "config", "--unset", "includeIf.onbranch:later/.path"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "config", "extensions.worktreeConfig", "true"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    (repo / ".git" / "config.worktree").write_text("[include]\n\tpath = ~/local.inc\n")
+    assert workspace_git(repo, {**os.environ, "HOME": str(child_home)}, worktree_add=True) is not None
+    assert workspace_git(repo, {**os.environ, "HOME": "child-home"}, worktree_add=True) is None
+
+
 def test_worktree_add_refuses_a_copied_config_with_relative_includes(tmp_path):
     """``worktree add`` copies ``config.worktree`` into the new tree's git dir, where a relative
     include names another file than the one discovery read. Automatic ``hermes -w`` refuses it."""

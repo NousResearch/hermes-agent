@@ -684,6 +684,15 @@ def _round_trips(text: str) -> bool:
         return False
 
 
+def _child_expanduser(value: str, env: Mapping[str, str]) -> str | None:
+    """*value* with a leading ``~/`` expanded as the git child does: from *env*'s HOME, not this
+    process's (None when the child has no HOME)."""
+    if value != "~" and not value.startswith("~/"):
+        return os.path.expanduser(value)  # ``~user/``: git reads the same passwd entry
+    home = env.get("HOME")
+    return home + value[1:] if home else None
+
+
 def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, str]) -> list[str] | None:
     """Filter-command and include keys git would load for the repository at *cwd*, or None when
     discovery cannot be trusted (see :func:`noninteractive_repo_git_env`)."""
@@ -720,7 +729,10 @@ def _repo_filter_names(git: str, cwd: str | os.PathLike[str], env: Mapping[str, 
                 toplevel = Path(top.stdout.removesuffix("\n"))  # a checkout path may end in a space
             origin_path = toplevel / origin_path
         # A relative include path resolves against the directory of the config file naming it.
-        target = (origin_path.parent / os.path.expanduser(value)).resolve()
+        expanded = _child_expanduser(value, env)
+        if expanded is None:
+            return None
+        target = (origin_path.parent / expanded).resolve()
         if target in targets or not target.exists():
             continue  # already read, or missing (git skips a missing include file)
         if not target.is_file() or len(targets) >= _MAX_INCLUDE_TARGETS:
@@ -948,7 +960,8 @@ def workspace_git(
         return None
     for entry in filter(None, proc.stdout.split("\0")):
         value = entry.partition("\n")[2]
-        if value.startswith("%(prefix)/") or not os.path.isabs(os.path.expanduser(value)):
+        expanded = _child_expanduser(value, env)
+        if value.startswith("%(prefix)/") or expanded is None or not os.path.isabs(expanded):
             return None
     return git, env
 

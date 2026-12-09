@@ -1,3 +1,4 @@
+import logging
 import re
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -160,3 +161,52 @@ def test_cmd_setup_enter_keeps_the_active_provider(tmp_path, monkeypatch):
 
 def test_cmd_setup_enter_on_fresh_install_stays_builtin(tmp_path, monkeypatch):
     assert _setup_pressing_enter(tmp_path, monkeypatch, {})["provider"] == ""
+
+
+def _status_output_with_loader(capsys, monkeypatch, loader) -> str:
+    """Run ``cmd_status`` for a configured provider that discovery lists but *loader* cannot deliver."""
+    monkeypatch.setattr("hermes_cli.config.load_config", lambda: {"memory": {"provider": "broken"}})
+    monkeypatch.setattr(
+        "hermes_cli.config.load_config_readonly",
+        lambda: {"memory": {"provider": "broken"}},
+        raising=False,
+    )
+    monkeypatch.setattr("hermes_cli.tools_config._get_platform_tools", lambda *args, **kwargs: {"memory"})
+    monkeypatch.setattr("tools.memory_tool.check_memory_requirements", lambda: True)
+    monkeypatch.setattr("plugins.memory.discover_memory_providers", lambda: [("broken", "local", False)])
+    monkeypatch.setattr("plugins.memory.load_memory_provider", loader)
+
+    memory_setup.cmd_status(SimpleNamespace())
+    return capsys.readouterr().out
+
+
+def test_cmd_status_distinguishes_installed_provider_load_failure(capsys, monkeypatch):
+    output = _status_output_with_loader(capsys, monkeypatch, lambda name: None)
+
+    assert "Plugin:    installed — LOAD FAILED" in output
+    assert "Load error: provider returned no instance" in output
+    assert "Install the 'broken' memory plugin" not in output
+
+
+def test_cmd_status_keeps_actionable_loader_diagnostic(capsys, monkeypatch):
+    logger = logging.getLogger("plugins.memory")
+
+    def load_broken(name):
+        logger.debug("Failed to exec_module %s: Python 3.14 is unsupported", name)
+        logger.warning("Memory provider '%s' loaded but no provider instance found", name)
+
+    output = _status_output_with_loader(capsys, monkeypatch, load_broken)
+
+    assert "Load error: Failed to exec_module broken: Python 3.14 is unsupported" in output
+    assert "loaded but no provider instance found" not in output
+
+
+def test_cmd_status_names_a_raised_loader_exception(capsys, monkeypatch):
+    def raise_broken(name):
+        raise ImportError("No module named 'broken_dep'")
+
+    output = _status_output_with_loader(capsys, monkeypatch, raise_broken)
+
+    assert "Plugin:    installed — LOAD FAILED" in output
+    assert "Load error: ImportError: No module named 'broken_dep'" in output
+    assert "Install the 'broken' memory plugin" not in output

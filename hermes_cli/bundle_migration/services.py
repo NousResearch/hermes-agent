@@ -167,6 +167,70 @@ def discover_source_services(
     return owned
 
 
+_PENDING_REREGISTER_FILENAME = ".bundle-migration-pending-services.json"
+
+
+def pending_reregister_path(hermes_home: Path) -> Path:
+    return hermes_home / _PENDING_REREGISTER_FILENAME
+
+
+def load_pending_reregister_services(hermes_home: Path) -> list[SourceServiceRef]:
+    """Return gateway service profiles whose bundled re-registration previously failed and must be retried."""
+    path = pending_reregister_path(hermes_home)
+    if not path.is_file():
+        return []
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    if not isinstance(raw, list):
+        return []
+    refs: list[SourceServiceRef] = []
+    seen: set[tuple[str, bool]] = set()
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        profile = str(entry.get("profile") or "default").strip() or "default"
+        is_system = bool(entry.get("is_system", False))
+        key = (profile, is_system)
+        if key in seen:
+            continue
+        seen.add(key)
+        suffix = ":system" if is_system else ""
+        refs.append(
+            SourceServiceRef(
+                kind="pending_reregister",
+                profile=profile,
+                identifier=f"pending-gateway:{profile}{suffix}",
+                path=str(path),
+                hermes_home=str(hermes_home),
+            )
+        )
+    return refs
+
+
+def save_pending_reregister_services(hermes_home: Path, pending: list[tuple[str, bool]]) -> None:
+    """Persist failed bundled gateway re-registrations for retry, or clear the marker once complete."""
+    path = pending_reregister_path(hermes_home)
+    deduped = list(dict.fromkeys((str(p or "default"), bool(is_sys)) for p, is_sys in pending))
+    if not deduped:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return
+    payload = [{"profile": prof, "is_system": is_sys} for prof, is_sys in deduped]
+    tmp = path.with_suffix(f".tmp.{os.getpid()}")
+    try:
+        tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def discover_dangling_source_services(
     hermes_home: Path,
     *,

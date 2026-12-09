@@ -93,6 +93,7 @@ export interface SourceMigrationExecutionResult {
     | 'cleaned_dangling_shims'
     | 'live_work_blocked'
     | 'refused'
+    | 'failed'
     | 'nothing_to_migrate'
   source_root: string | null
   deleted_checkout: boolean

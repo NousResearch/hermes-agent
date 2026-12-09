@@ -318,11 +318,13 @@ jobs:
   # tag absent (copy, then verify the digest) or already holding this exact image (existing),
   # never overwritten. Tags and destination are re-rendered from auth/plan outputs, never read
   # from an artifact. !cancelled(): build is skipped when both variants already exist.
-  # The group is a backstop: admission already keeps two runs of a PR apart.
+  # Attempt 1 only: a re-run must not even enter the publish group, where it could replace
+  # the pending publish of the PR's active run. The group is a backstop: admission already
+  # keeps two runs of a PR apart.
   publish:
     needs: [auth, admit, plan, build]
     if: >-
-      !cancelled() && needs.auth.result == 'success' && needs.admit.result == 'success' &&
+      !cancelled() && github.run_attempt == 1 && needs.auth.result == 'success' && needs.admit.result == 'success' &&
       needs.plan.result == 'success' && (needs.build.result == 'success' || needs.build.result == 'skipped')
     runs-on: ubuntu-24.04
     timeout-minutes: 45

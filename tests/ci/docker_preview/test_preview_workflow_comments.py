@@ -286,6 +286,13 @@ def test_publish_never_runs_without_admission(admit):
     assert runs(spec_of("publish"), {**results, "admit": "success"}) is True
 
 
+@pytest.mark.parametrize("build", ["success", "skipped"])
+def test_a_rerun_never_starts_publish_so_it_cannot_enter_the_publish_group(build):
+    results = {"auth": "success", "admit": "success", "plan": "success", "build": build}
+    assert runs(spec_of("publish"), results, ctx={"github": github(run_attempt="2")}) is False
+    assert runs(spec_of("publish"), results, ctx={"github": github(run_attempt="1")}) is True
+
+
 # --- the four comment and admission jobs ------------------------------------------------------
 
 @pytest.mark.parametrize("name", COMMENT_JOBS)

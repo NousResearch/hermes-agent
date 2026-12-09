@@ -471,14 +471,18 @@ def other_generations_for_path(
 
 def wal_active(db_path: Path) -> bool:
     """Whether the live shared holder for *db_path* writes in WAL mode, read from its open state without a
-    connection; False when no holder for that file is open."""
+    connection; False when no holder for that file is open, or when the file now at *db_path* is not the one the
+    holder opened (replaced out of band, or its identity unreadable)."""
     try:
         path = Path(db_path).resolve()
     except OSError:
         path = Path(db_path)
     with _lock:
         generation = _generations.get(path)
-        return generation is not None and not generation.retired and generation.db._wal_active
+        if generation is None or generation.retired or not generation.db._wal_active:
+            return False
+        identity = generation.identity
+    return identity is not None and _stat_db_file_identity(path) == identity
 
 
 def live_shared_session_dbs() -> list[StoreHolder]:

@@ -16,9 +16,8 @@ from __future__ import annotations
 import inspect
 import logging
 import re
-import sqlite3
 import threading
-from contextlib import ExitStack, contextmanager
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterator, Mapping, Optional
 
@@ -90,11 +89,15 @@ class Persistence:
             raise AttributeError(name)
         return getattr(self._bound_store(), name)
 
+    def require_open(self) -> None:
+        """Raise ``RuntimeError`` once ``close`` has run, as every read through this handle does."""
+        if self._release is None:
+            raise RuntimeError("persistence handle used after close")
+
     def _bound_store(self) -> Any:
         """The bound store, bound now if this is the first use; raises after ``close``."""
         with self._lock:
-            if self._release is None:
-                raise RuntimeError("persistence handle used after close")
+            self.require_open()
             if self._store is None:
                 self._store = self._bind()
             return self._store
@@ -287,32 +290,21 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     """A handle for one long read of ``db``'s store that leaves the store's writer free: a side read-only handle on
     the store's file, or ``db`` itself when one is not safe or cannot open.
 
-    ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet, the store's open holder
-    does not write in WAL mode (a rollback-journal reader's shared lock would block the writer's commits; a store no
-    holder has open yet counts as not WAL), the file's side-reader slots are taken or the process lacks a spare
-    descriptor (``readpool.long_read_slot``), or the side reader fails to open. A failed open is logged at debug and is
-    never recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
+    ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet or is not a SQLite store, or
+    ``persistence.sqlite.long_read.side_reader`` yields no reader (not WAL, no free side-reader slot or descriptors,
+    or the open failed). A closed ``db`` raises ``RuntimeError`` as its own reads do. A failed open is logged at debug
+    and is never recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
     ``open_persistence_reader``). The side reader closes when the block exits."""
-    from persistence.core.errors import PersistenceError
-    from persistence.sqlite import _registry
-    from persistence.sqlite._state.readpool import long_read_slot
-
     path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
-    if path is None or not path.is_file() or not _registry.wal_active(path):
+    if path is not None:
+        db.require_open()
+    if path is None or not path.is_file() or _provider_for_home(db.scope.profile_dir) != "sqlite":
         yield db
         return
-    with long_read_slot(path) as granted, ExitStack() as handles:
-        reader = None
-        if granted:
-            try:
-                reader = handles.enter_context(
-                    open_persistence_reader(path, patience_s=patience_s, record_init_error=False))
-                reader.ready()
-            except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
-                logging.getLogger(__name__).debug("long-read handle for %s unavailable, reading the shared store: %s",
-                                                  path, exc)
-                handles.close()
-                reader = None
+    from persistence.sqlite.long_read import side_reader
+
+    with side_reader(path, lambda: open_persistence_reader(path, patience_s=patience_s,
+                                                           record_init_error=False)) as reader:
         yield db if reader is None else reader
 
 

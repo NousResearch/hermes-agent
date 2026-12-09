@@ -1,6 +1,7 @@
 import { fileUrlToNativePath } from '../../shared/src/file-url'
 
 import { httpStatusError, readStatusCode } from './api-transport'
+import { type GatewayEndpoint, nativeGatewayHttpHeaders } from './local-gateway'
 import { requestWithOauthFallback } from './oauth-rest-request'
 
 const STREAMABLE_MEDIA_EXTENSIONS = [
@@ -36,8 +37,9 @@ export interface MediaRemoteScope {
 }
 
 export interface MediaRemoteConnection {
-  authMode?: 'oauth' | 'token'
+  authMode?: 'native' | 'oauth' | 'token'
   baseUrl: string
+  gatewayEndpoint?: GatewayEndpoint
   headers?: Record<string, string>
   mode?: 'local' | 'remote'
   token?: null | string
@@ -249,6 +251,22 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
             return response
           }
         })
+      }
+
+      if (connection.gatewayEndpoint) {
+        // Attached host gateways mint a single-use grant per Range/HEAD request.
+        const nativeHeaders = await nativeGatewayHttpHeaders(
+          { baseUrl: connection.baseUrl, gatewayEndpoint: connection.gatewayEndpoint },
+          endpoint,
+          undefined,
+          method
+        )
+
+        for (const [name, value] of Object.entries(nativeHeaders)) {
+          headers.set(name, value)
+        }
+
+        return await dependencies.fetchRemote(endpoint, headers, method)
       }
 
       if (!connection.token) {

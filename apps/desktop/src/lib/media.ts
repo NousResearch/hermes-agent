@@ -370,12 +370,13 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
   }
 
   if (window.hermesDesktop && ['audio', 'video'].includes(mediaKind(path))) {
+    // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
+    // the profile that owns it; with no known owner the clip names no session.
+    const session = sessionId ? sessionFileOwnerScope(sessionId) : null
+    const via = session ?? owner
+
     if (window.hermesDesktop.getGatewayFileStreamUrl) {
       const conn = $connection.get()
-      // A Docker agent's /workspace is its session's own sandbox. The session id goes only with
-      // the profile that owns it; with no known owner the clip names no session.
-      const session = sessionId ? sessionFileOwnerScope(sessionId) : null
-      const via = session ?? owner
 
       // A tile keeps its owner's profile for every ticket, renewals included, as its image reads do.
       return window.hermesDesktop.getGatewayFileStreamUrl({
@@ -387,7 +388,10 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
       })
     }
 
-    return isRemoteGateway() ? mediaGatewayStreamUrl(path) : mediaStreamUrl(path)
+    const ownerConnectionId = via?.connectionId?.trim() || undefined
+    const remoteOwner = ownerConnectionId ? ownerConnectionId !== LOCAL_CONNECTION_ID : isRemoteGateway()
+
+    return remoteOwner ? mediaGatewayStreamUrl(path, via) : mediaStreamUrl(path)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -422,15 +426,20 @@ export function mediaExternalUrl(path: string): string {
 // connections intentionally expose no static token to the renderer, so a bare
 // HTTPS source cannot authenticate reliably. The custom protocol keeps secrets
 // out of renderer URLs while forwarding Range requests to /api/files/stream.
-export function mediaGatewayStreamUrl(path: string): string {
+export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope): string {
   const conn = $connection.get()
+  const ownerConnectionId = owner?.connectionId?.trim() || undefined
+  const ownerProfile = owner?.profile?.trim() || undefined
+  const explicitRemote = Boolean(ownerConnectionId && ownerConnectionId !== LOCAL_CONNECTION_ID)
 
-  if (isRemoteGateway()) {
+  if (explicitRemote || (ownerConnectionId !== LOCAL_CONNECTION_ID && isRemoteGateway())) {
     const file = encodeURIComponent(path)
+    const connectionId = explicitRemote ? ownerConnectionId : conn?.connectionId
+    const profile = explicitRemote ? ownerProfile : ownerProfile || conn?.profile
 
     const scope = [
-      conn?.connectionId ? `connectionId=${encodeURIComponent(conn.connectionId)}` : '',
-      conn?.profile ? `profile=${encodeURIComponent(conn.profile)}` : ''
+      connectionId ? `connectionId=${encodeURIComponent(connectionId)}` : '',
+      profile ? `profile=${encodeURIComponent(profile)}` : ''
     ]
       .filter(Boolean)
       .join('&')

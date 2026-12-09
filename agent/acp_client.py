@@ -22,6 +22,7 @@ import os
 import queue
 import re
 import shlex
+import signal
 import subprocess
 import tempfile
 import threading
@@ -348,12 +349,21 @@ class ACPClient:
 
     @staticmethod
     def _terminate_process(proc: subprocess.Popen[str]) -> None:
-        try:
-            proc.terminate()
-            proc.wait(timeout=2)
-        except Exception:
-            with contextlib.suppress(Exception):
-                proc.kill()
+        """Stop the session's whole process tree, not just the launcher. npm ACP launchers spawn
+        a platform-native executable as their child; a launcher-only TERM orphaned it (#124835:
+        16 leaked processes, ~2.6 GiB RSS). ``_spawn`` uses ``spawn_owned``, so on POSIX the
+        launcher leads its own group and that group dies with this process too."""
+        from hermes_cli._subprocess_compat import kill_process_tree
+        from hermes_cli.process_identity import release_process_group_once_empty
+
+        if proc.poll() is None:
+            kill_process_tree(proc, grace=2.0)  # TERM the tree, KILL what outlives the grace window
+        elif os.name == "posix":
+            # The launcher already exited (crash path). Its group outlives it while any member is
+            # alive, so the pid it led is still the pgid of the orphaned native worker.
+            with contextlib.suppress(OSError):
+                os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok — POSIX-only branch
+        release_process_group_once_empty(proc.pid, proc=proc)
 
     def _release_process(self, proc: subprocess.Popen[str]) -> None:
         """Reap one session's own child. ``is_closed`` flips only when the last live
@@ -402,13 +412,15 @@ class ACPClient:
             )
         try:
             from hermes_cli._subprocess_compat import windows_hide_flags  # hide the Windows console flash (#56747); pipes intact for the ACP wire
+            from hermes_cli.process_identity import spawn_owned
 
             # Hide the console the CLI child would otherwise flash on Windows (#56747). Hide-only — stdio
-            # pipes stay intact for the ACP wire.
-            proc = subprocess.Popen(
-                [self._acp_command] + self._acp_args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding='utf-8', errors='replace', bufsize=1, cwd=self._acp_cwd, env=_build_subprocess_env(),
-                creationflags=windows_hide_flags(),
+            # pipes stay intact for the ACP wire. spawn_owned: on POSIX the launcher leads its own group, so
+            # teardown reaches its native descendants and they die with this process (#124835).
+            proc = spawn_owned(
+                [self._acp_command] + self._acp_args, purpose="acp-client", stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8', errors='replace', bufsize=1,
+                cwd=self._acp_cwd, env=_build_subprocess_env(), creationflags=windows_hide_flags(),
             )
         except FileNotFoundError as exc:
             raise RuntimeError(

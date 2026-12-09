@@ -19,7 +19,7 @@ from hermes_cli.bundle_migration.launchers import (
     find_stale_install_keys,
     is_valid_source_checkout,
 )
-from hermes_cli.bundle_migration.models import SourceInstallInspection
+from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection
 from hermes_cli.bundle_migration.services import (
     discover_dangling_source_services,
     discover_source_services_with_foreign,
@@ -112,7 +112,9 @@ def inspect_source_install(
     if source_root is None:
         if explicit_source_root is None:
             raw_dangling = discover_dangling_source_services(home, platform=plat)
-            covered_dangling = {(s.profile, s.kind == "systemd_system") for s in raw_dangling}
+            covered_dangling = {
+                (s.profile, s.kind == "systemd_system") for s in raw_dangling if s.kind in GATEWAY_SERVICE_KINDS
+            }
             dangling_services = tuple(
                 [
                     *raw_dangling,
@@ -163,7 +165,9 @@ def inspect_source_install(
     )
     owned_services, has_foreign_services = discover_source_services_with_foreign(source_root, home, platform=plat)
     pending_services = load_pending_reregister_services(home)
-    covered_keys = {(s.profile, s.kind == "systemd_system") for s in owned_services}
+    covered_keys = {
+        (s.profile, s.kind == "systemd_system") for s in owned_services if s.kind in GATEWAY_SERVICE_KINDS
+    }
     merged_services = [
         *owned_services,
         *[

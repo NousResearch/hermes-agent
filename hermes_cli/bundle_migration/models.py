@@ -59,6 +59,10 @@ ServiceKind = Literal[
     "pending_reregister",
 ]
 
+GATEWAY_SERVICE_KINDS: frozenset[str] = frozenset(
+    {"systemd_user", "systemd_system", "launchd_gateway", "windows_task", "windows_startup"}
+)
+
 
 @dataclass(frozen=True)
 class SourceServiceRef:

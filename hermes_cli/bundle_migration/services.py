@@ -213,26 +213,55 @@ def load_pending_reregister_services(hermes_home: Path) -> list[SourceServiceRef
     return refs
 
 
-def save_pending_reregister_services(hermes_home: Path, pending: list[tuple[str, bool]]) -> None:
-    """Persist failed bundled gateway re-registrations for retry, or clear the marker once complete."""
+def save_pending_reregister_services(hermes_home: Path, pending: list[tuple[str, bool]]) -> bool:
+    """Persist failed/in-flight bundled gateway re-registrations atomically, or clear when empty."""
     path = pending_reregister_path(hermes_home)
     deduped = list(dict.fromkeys((str(p or "default"), bool(is_sys)) for p, is_sys in pending))
     if not deduped:
         try:
             path.unlink(missing_ok=True)
+            return True
         except OSError:
-            pass
-        return
+            return False
     payload = [{"profile": prof, "is_system": is_sys} for prof, is_sys in deduped]
     tmp = path.with_suffix(f".tmp.{os.getpid()}")
     try:
         tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, path)
+        return True
     except OSError:
         try:
             tmp.unlink(missing_ok=True)
         except OSError:
             pass
+        return False
+
+
+def _pending_pairs(hermes_home: Path) -> list[tuple[str, bool]]:
+    return [
+        (ref.profile, ref.identifier.endswith(":system"))
+        for ref in load_pending_reregister_services(hermes_home)
+    ]
+
+
+def record_pending_reregister_service(hermes_home: Path, entry: tuple[str, bool]) -> tuple[bool, bool]:
+    """Durably record one gateway re-registration obligation before deleting its old unit.
+
+    Returns ``(persisted_ok, already_present)``.
+    """
+    existing = _pending_pairs(hermes_home)
+    if entry in existing:
+        return True, True
+    return save_pending_reregister_services(hermes_home, [*existing, entry]), False
+
+
+def clear_pending_reregister_service(hermes_home: Path, entry: tuple[str, bool]) -> bool:
+    """Remove one completed (or rolled-back) obligation from the pending retry marker."""
+    existing = _pending_pairs(hermes_home)
+    remaining = [item for item in existing if item != entry]
+    if len(remaining) == len(existing):
+        return True
+    return save_pending_reregister_services(hermes_home, remaining)
 
 
 def discover_dangling_source_services(
@@ -335,6 +364,43 @@ def _extract_embedded_shell_from_script(script: str) -> str | None:
     return None
 
 
+_RAW_SHELL_TOKEN_RE = re.compile(r"'([^']*)'|\"([^\"]*)\"|(\S+)")
+
+
+def _expand_shell_c_command(cmd_str: str, pos_args: list[str]) -> list[str]:
+    """Parse ``sh -c <cmd> <$0> <$1> ...`` preserving quote semantics before unquoting.
+
+    Only exact double-quoted forwarding forms (``"$@"`` and ``"$1"``, ``"$2"``, ...) expand
+    into positional arguments; single-quoted literals (``'$1'``) stay literal and ``"$*"``
+    joins into a single string per POSIX rather than splitting into separate argv elements.
+    """
+    if not pos_args:
+        return _split_shell_command_argv(cmd_str)
+    argv: list[str] = []
+    for match in _RAW_SHELL_TOKEN_RE.finditer(cmd_str):
+        single, double, bare = match.groups()
+        if bare is not None:
+            if not argv and bare == "exec":
+                continue
+            if bare in _SHELL_REDIRECT_TOKENS or bare.startswith((">", "1>", "2>", "&>")):
+                break
+            argv.append(bare)
+        elif single is not None:
+            argv.append(single)
+        elif double is not None:
+            if double == "$@":
+                argv.extend(pos_args)
+            elif double == "$*":
+                argv.append(" ".join(pos_args))
+            elif re.fullmatch(r"\$[1-9]\d*", double):
+                pos_idx = int(double[1:]) - 1
+                if 0 <= pos_idx < len(pos_args):
+                    argv.append(pos_args[pos_idx])
+            else:
+                argv.append(double)
+    return argv
+
+
 def _extract_launchd_command(raw_args: list[str]) -> tuple[list[str], str]:
     """Unwrap macOS launchd ``ProgramArguments`` (including ``osascript`` JXA and ``sh -c`` wrappers).
 
@@ -355,7 +421,10 @@ def _extract_launchd_command(raw_args: list[str]) -> tuple[list[str], str]:
         for idx, arg in enumerate(args[:-1]):
             if arg == "-c" and args[idx + 1].strip():
                 cmd_str = args[idx + 1]
-                return _split_shell_command_argv(cmd_str), cmd_str
+                # POSIX `sh -c <cmd> <$0> <$1> ...`: positional args start after $0.
+                pos_args = args[idx + 3 :]
+                expanded = _expand_shell_c_command(cmd_str, pos_args)
+                return expanded, (shlex.join(expanded) if pos_args else cmd_str)
     return args, shlex.join(args)
 
 

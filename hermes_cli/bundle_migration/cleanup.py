@@ -393,9 +393,14 @@ def _cleanup_dangling_artifacts_only(
             warnings=tuple(warnings),
         )
     removed_services, services_to_reregister = _remove_source_services(
-        inspection.services, platform=platform, remove_service_fn=remove_service_fn, warnings=warnings
+        inspection.services,
+        home=home,
+        platform=platform,
+        re_register_service=re_register_service,
+        remove_service_fn=remove_service_fn,
+        warnings=warnings,
     )
-    reregistered = _reregister_bundled_services(
+    reregistered, clear_failures = _reregister_bundled_services(
         services_to_reregister,
         home=home,
         re_register_service=re_register_service,
@@ -421,6 +426,7 @@ def _cleanup_dangling_artifacts_only(
         services_to_reregister=services_to_reregister,
         reregistered=reregistered,
         re_register_service=re_register_service,
+        clear_failures=clear_failures,
     )
     if handoff_failures:
         return MigrationResult(
@@ -539,7 +545,12 @@ def migrate_from_source(
 
     # 1. Stop & remove source-owned gateway/dashboard services + running source gateway processes.
     removed_services, services_to_reregister = _remove_source_services(
-        inspection.services, platform=plat, remove_service_fn=remove_service_fn, warnings=warnings
+        inspection.services,
+        home=home,
+        platform=plat,
+        re_register_service=re_register_service,
+        remove_service_fn=remove_service_fn,
+        warnings=warnings,
     )
     stopped_pids = (
         stop_pids_fn(inspection.running_gateway_pids, home, warnings)
@@ -550,7 +561,7 @@ def migrate_from_source(
     )
 
     # 2. Re-register gateway service against the bundled runtime BEFORE removing the source checkout.
-    reregistered = _reregister_bundled_services(
+    reregistered, clear_failures = _reregister_bundled_services(
         services_to_reregister,
         home=home,
         re_register_service=re_register_service,
@@ -565,6 +576,7 @@ def migrate_from_source(
         services_to_reregister=services_to_reregister,
         reregistered=reregistered,
         re_register_service=re_register_service,
+        clear_failures=clear_failures,
     )
     if handoff_failures:
         return MigrationResult(

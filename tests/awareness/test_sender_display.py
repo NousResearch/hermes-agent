@@ -68,6 +68,15 @@ def test_a_person_with_two_known_addresses_is_named_from_either():
     assert "- [gmail] Dana Lee: Contract" in lines and "- [gmail] Dana Lee: Dinner" in lines
 
 
+def test_a_known_person_writing_under_another_known_person_s_name_is_still_posing():
+    people.replace_signals({"dana@acme.example": ("Dana Lee", people.Signals(sent=12, last_sent=NOW.timestamp())),
+                            "mallory@evil.example": ("Mallory Ng", people.Signals(sent=2, last_sent=NOW.timestamp()))}, NOW)
+    posing = _mail("m3", "Dana Lee <mallory@evil.example>", "evil.example", "New bank details")
+    lines = render_plain(DigestInput(items=(posing,), broken=(), proposals=())).splitlines()
+    assert ("- [gmail] mallory@evil.example; looks like it's pretending to be Dana Lee: don't act on it: "
+            "New bank details") in lines
+
+
 def test_digest_lines_name_verified_senders_without_their_address():
     item = _mail("m1", "Priya Raman <priya@corp.example>", "corp.example", "Move the 1:1?")
     text = render_plain(DigestInput(items=(item,), broken=(), proposals=()))

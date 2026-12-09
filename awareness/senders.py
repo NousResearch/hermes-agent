@@ -53,8 +53,10 @@ def _named_as_another(display: str, address: str, known: Iterable[Person]) -> st
     vouches for the address's domain, never the display name: ``Dana Lee <mallory@evil.example>``."""
     name = clean_name(display).casefold()
     known = list(known)
-    # An address that is itself one of theirs is that person, whichever of their names it uses.
-    if not name or any(person.person_id.lower() == address for person in known):
+    # A person's own address under their own saved name is them (Dana from work or from home); a
+    # saved address under someone else's name is still posing (Mallory writing as "Dana Lee").
+    if not name or any(person.person_id.lower() == address and clean_name(person.name).casefold() == name
+                       for person in known):
         return ""
     for person in known:
         pid = person.person_id.lower()

@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import secrets
 import sys
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from hermes_cli.proxy.adapters import ADAPTERS, get_adapter
@@ -14,7 +17,6 @@ from hermes_cli.proxy.server import (
     AIOHTTP_AVAILABLE, DEFAULT_HOST, DEFAULT_PORT, PROXY_TOKEN_ENV, run_server
 )
 from hermes_constants import display_hermes_home, get_hermes_home
-from utils.files import atomic_write_text
 
 logger = logging.getLogger(__name__)
 
@@ -24,6 +26,23 @@ PROXY_TOKEN_FILE = "proxy_token"
 
 def _err(msg: str) -> None:
     print(msg, file=sys.stderr)
+
+
+def _write_token_file(path: Path, token: str) -> None:
+    """Publish ``token`` at ``path`` owner-only without following whatever is already there.
+
+    ``mkstemp`` creates the temp file 0600 with O_EXCL beside ``path``; ``os.replace`` then swaps
+    the directory entry itself, so a symlink planted at ``path`` is replaced, never written through.
+    """
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(token + "\n")
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def cmd_proxy_start(args: Any) -> int:
@@ -50,7 +69,7 @@ def cmd_proxy_start(args: Any) -> int:
     proxy_token = os.environ.get(PROXY_TOKEN_ENV) or secrets.token_urlsafe(32)
 
     def publish() -> None:  # only once bound: a failed start must not replace a running proxy's token
-        atomic_write_text(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token + "\n", mode=0o600)
+        _write_token_file(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token)
         _err(
             f"Hermes proxy for {adapter.display_name}\n"
             f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"

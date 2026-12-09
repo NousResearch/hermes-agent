@@ -147,6 +147,21 @@ def test_start_mints_a_fresh_token_and_publishes_it_owner_only(tmp_path, monkeyp
     assert published.read_text().strip() == second
 
 
+@pytest.mark.platforms("posix")
+def test_start_replaces_a_link_at_the_token_path_instead_of_writing_through_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    marker = tmp_path.parent / f"{tmp_path.name}-marker.txt"
+    marker.write_text("marker\n")
+    published = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    published.symlink_to(marker)
+    token = _start(monkeypatch)
+    assert marker.read_text() == "marker\n"
+    assert not published.is_symlink()
+    assert published.read_text().strip() == token
+    assert stat.S_IMODE(published.stat().st_mode) == 0o600
+
+
 def test_start_uses_the_pinned_token(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setenv("HERMES_PROXY_TOKEN", "pinned-token")

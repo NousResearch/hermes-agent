@@ -184,7 +184,7 @@ PROFILE_CREDENTIAL_PATHS = frozenset({
     "workspace/meetings/node_token.json",  # google-meet catalog plugin: node RPC secret
     "weixin/accounts",              # WeChat bot tokens + per-peer context tokens
     ".copilot_jwt.json",            # exchanged Copilot API token
-    "proxy",                        # iron-proxy CA key + proxy tokens
+    "proxy", "proxy_token",         # iron-proxy CA key + proxy tokens; `hermes proxy` caller token
     "chrome-debug",                 # /browser connect Chrome profile (cookies, logins)
     "home",                         # subprocess HOME: gh, git, ssh, npm and skill-CLI credentials
     "backups", "state-snapshots", "backend_migration", "backend_migration.json",  # update/migration store copies

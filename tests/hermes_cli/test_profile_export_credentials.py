@@ -43,9 +43,10 @@ _EXTRA_STORES = {
     # A backend migration's .env copy, the old launcher's raw argv/environment, and the record naming them
     "backend_migration/env.bak", "backend_migration/launcher-env.json", "backend_migration/launcher-argv.json",
     "backend_migration.json",
+    "proxy_token",  # hermes proxy start's caller token (hermes_cli.proxy.cli.PROXY_TOKEN_FILE)
 }
 # Single-file stores whose name has no dot; every other dotless store is a token directory.
-_DOTLESS_FILES = {"npmrc", "webapp/session-token"}
+_DOTLESS_FILES = {"npmrc", "webapp/session-token", "proxy_token"}
 # Dot-named stores that are directories: the OS credential dirs shared with file_safety.
 _DOT_DIRS = set(HOME_CREDENTIAL_DIRS)
 

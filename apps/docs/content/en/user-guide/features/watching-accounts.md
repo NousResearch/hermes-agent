@@ -146,15 +146,15 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    from when you are usually active: the times of your own Hermes conversations, the mail you send
    and your Slack messages, in your profile's timezone. The longest stretch of the day you are
    (nearly) never active becomes quiet hours, 5 to 12 hours long and ending when your day starts.
-   Until Hermes has seen enough of your activity they are 22:00 to 07:00. Setting
-   `awareness.quiet_hours` yourself always wins. `hermes awareness status` shows the window in
-   force and where it came from ("Quiet hours: 11pm-7am (from when you're usually active)").
+   Until Hermes has seen enough of your activity they are 22:00 to 07:00. There is nothing to set:
+   `hermes awareness status` and the Desktop Awareness panel show the window in force and where it
+   came from ("Quiet hours: 11pm-7am (from when you're usually active)").
    Only a sender the provider vouches for counts: a mail address only when the receiving server's
    `Authentication-Results` records `dmarc=pass` for that address's domain (a forged `From:` never
    skips quiet hours), a Slack user id always (Slack assigns it), never a display name and never a
    calendar organizer (an invite's organizer is the sender's claim).
-4. **A daily cap.** At most `awareness.max_wakes_per_day` wakes (default 12) per local day. Past it,
-   due items go to the digest, which says how many the cap held back.
+4. **A daily cap.** Hermes interrupts you up to 12 times a day (your local day). Past that, due
+   items go to the digest, which says how many the cap held back. The cap is fixed, and status shows it.
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
    session, resumed every time, so its own history is its memory of what it already told you and what
    you declined. It runs your main model with read-only tools (`session_search`; `connector_read`,
@@ -187,20 +187,24 @@ status` lists the people Hermes treats as important and why ("Dana Lee (you repl
 Where it speaks, checked in this order each time a message goes out:
 
 1. **A Bot Mode bot's Bot Chat.** When the watched profile has a canonical Bot Chat, every wake,
-   digest and broken-watcher notice goes there through the same `bot-chat` delivery a cron job
-   uses: the bot gets it as a scheduled-job turn and says it in its own chat. While the bot's
-   gateway is down or starting, the message is held and handed over on a later tick.
+   digest and broken-watcher notice is posted there as the bot's own message. Posting it starts no
+   turn: the text was written from mail someone else sent, so the bot never runs tools over it. Your
+   reply there is an ordinary Bot Chat turn, in your own words. If the bot's gateway does not run in
+   the process that runs the tick, the message goes to the bot's Inbox instead.
 2. **Your Inbox** (Desktop and the Web app; the Awareness session is filed there as one unread
    item) when the profile has used an Inbox client.
 3. **The first platform with a home channel.**
 4. Otherwise **the Inbox**, for whenever you open it.
 
 Because the destination is chosen per message, a home channel you set up later receives the next
-wake, notice or digest.
+wake, notice or digest. Wherever it speaks, the Awareness session itself is a working thread, so it
+never appears among your chats. You reach it from the Inbox, and opening or replying to it there keeps
+it out of the chat list and keeps it read-only.
 
 ## The daily digest
 
-At `awareness.digest_at` (default 08:00) the Awareness digest job writes one message with one
+Shortly after your day usually starts (30 minutes after the hour your quiet hours end, learned like
+them; 08:00 until Hermes has seen enough of your activity) the Awareness digest job writes one message with one
 auxiliary-model call: **Needs you** (items the daily cap held back), **Can wait**, and **Could not
 check** (broken watchers, and items triage could not sort), plus suggested jobs. If the auxiliary
 model fails, the same facts are listed without it. Nothing to report means no message.
@@ -214,19 +218,19 @@ own conversations only: the CLI, the TUI and Web app, the Desktop app, and direc
 messaging platform. Group chats, scheduled jobs, subagents, Kanban workers, A2A peers and the API
 server never get it. Those items still appear in the next digest.
 
-Changing `digest_at` moves the existing digest job on the next awareness tick (within 5 minutes);
-it never adds a second one.
+When the learned time moves, the next awareness tick (within 5 minutes) moves the existing digest
+job. It never adds a second one.
 
 ## Configuration
+
+Nothing needs setting. Quiet hours and the digest time are learned, the people who matter are
+derived, and the daily wake cap is fixed. The remaining keys only bound spend:
 
 ```yaml
 awareness:
   window_minutes: 10          # how long needs_now items (and triage) wait, so a burst is one wake
-  max_wakes_per_day: 12       # wakes per local day; past it, items go to the digest
   max_triage_calls_per_tick: 2   # triage calls (50 changes each) per 5-minute tick
   max_triage_calls_per_day: 48   # per local day; the rest goes to the digest unsorted
-  digest_at: "08:00"          # local time of the daily digest
-  quiet_hours: {start: "22:00", end: "07:00"}   # unset: learned from your activity; equal = none
 auxiliary:
   awareness:                  # the triage + digest model (provider "auto" = your main model)
     provider: auto

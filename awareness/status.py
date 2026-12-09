@@ -54,6 +54,8 @@ class StatusReport:
     quiet_start: str = ""  # HH:MM
     quiet_end: str = ""
     quiet_source: str = ""  # config | activity | default
+    digest_at: str = ""  # the label, e.g. "7:30am (shortly after your day usually starts)"
+    wake_cap: str = ""  # "up to 12 times a day"
 
 
 def _tick(row: AccountStatus, event: dict) -> None:
@@ -130,4 +132,5 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
         triage_model=(queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0],
         people=tuple(people_status()), quiet_hours=settings.quiet_label, quiet_start=f"{settings.quiet_start:%H:%M}",
-        quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value)
+        quiet_end=f"{settings.quiet_end:%H:%M}", quiet_source=settings.quiet_source.value,
+        digest_at=settings.digest_label, wake_cap=settings.wake_cap_label)

@@ -74,3 +74,26 @@ def test_activity_adds_up_between_rebuilds():
     stored = rhythm.read_activity()
     assert stored.samples == 160 and dict(stored.sources) == {"mail": 160}
     assert rhythm.inferred_quiet_hours() is not None
+
+
+def test_the_digest_comes_shortly_after_the_users_day_starts_and_moves_the_job():
+    """No setting: the digest job follows the learned start of the day (08:00 until there is a rhythm),
+    the same job rescheduled; the wake cap is fixed and reads as a sentence."""
+    from awareness import pipeline
+    from awareness.rhythm import add_activity
+    from awareness.settings import QuietSource
+    from cron.jobs import list_jobs
+
+    pipeline.ensure_pipeline_jobs()
+    settings = awareness_settings()
+    assert (settings.digest_at.hour, settings.digest_at.minute, settings.digest_source) == (8, 0, QuietSource.default)
+    assert settings.wake_cap_label == "up to 12 times a day"
+
+    add_activity(_active(range(6, 22)))  # up at 6
+    settings = awareness_settings()
+    assert (settings.digest_at.hour, settings.digest_at.minute, settings.digest_source) == (6, 30, QuietSource.activity)
+    assert settings.digest_label == "6:30am (shortly after your day usually starts)"
+    pipeline.sync_digest_schedule()
+    digest = [j for j in list_jobs(include_disabled=True) if j["name"] == "Awareness digest"]
+    assert [j["schedule"]["expr"] for j in digest] == ["30 6 * * *"]
+

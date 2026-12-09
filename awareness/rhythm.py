@@ -3,23 +3,25 @@
 Activity is counted per local hour (the profile's timezone) from what Hermes already sees: the times
 of the user's own Hermes sessions (state.db), the mail they send and their Slack messages. Quiet hours
 are the longest run of hours they are (nearly) never active, kept between 5 and 12 hours long and
-ending when their day starts. Too little activity, or no clear rest, falls back to the default
-22:00-07:00. An explicit ``awareness.quiet_hours`` in config always wins (``awareness.settings``).
+ending when their day starts. The daily digest comes ``DIGEST_AFTER_DAY_START`` after that start.
+Too little activity, or no clear rest, falls back to the default 22:00-07:00 and an 08:00 digest.
 """
 
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass
-from datetime import datetime, time
+from datetime import datetime, time, timedelta
 from typing import Iterable, Optional, Sequence
 
 from awareness import queue
 
-__all__ = ["Activity", "add_activity", "infer_quiet", "inferred_quiet_hours", "read_activity",
-    "replace_activity"]
+__all__ = ["Activity", "add_activity", "infer_quiet", "inferred_digest_at", "inferred_quiet_hours",
+    "learned_digest_at", "read_activity", "replace_activity"]
 
 MIN_SAMPLES = 20  # fewer active moments than this say nothing about a rhythm
+# The digest lands this long after the hour the user's day usually starts: there when they first look.
+DIGEST_AFTER_DAY_START = timedelta(minutes=30)
 MIN_QUIET_HOURS, MAX_QUIET_HOURS = 5, 12
 _RARE = 0.02  # an hour holding at most this share of the activity counts as resting
 
@@ -106,3 +108,18 @@ def inferred_quiet_hours() -> Optional[tuple[time, time]]:
     """Quiet hours from the stored activity, or None (too little of it, or no clear rest)."""
     found = infer_quiet(read_activity().hours)
     return (time(found[0]), time(found[1])) if found else None
+
+
+def learned_digest_at(hours: Sequence[int]) -> Optional[time]:
+    """``DIGEST_AFTER_DAY_START`` after the hour the user's day usually starts (where their quiet hours
+    end), or None when the activity shows no rhythm."""
+    found = infer_quiet(hours)
+    if found is None:
+        return None
+    minutes = (found[1] * 60 + int(DIGEST_AFTER_DAY_START.total_seconds() // 60)) % (24 * 60)
+    return time(minutes // 60, minutes % 60)
+
+
+def inferred_digest_at() -> Optional[time]:
+    """The learned digest time from the stored activity, or None."""
+    return learned_digest_at(read_activity().hours)

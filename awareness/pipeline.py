@@ -7,7 +7,7 @@ code below asks for one), created when the first account is watched and removed 
   batches (one aux call per batch, once a batch is full or its oldest change waited the wake window), then let ``rationing.plan_wake`` decide whether the awareness
   session wakes. No change ever starts a turn by itself: only a needs_now verdict, past its window,
   inside the daily cap and outside quiet hours does.
-- ``Awareness digest`` (daily at ``awareness.digest_at``): one aux-composed message from everything
+- ``Awareness digest`` (daily, shortly after the user's day usually starts): one aux-composed message from everything
   that waited.
 
 What they say goes to the awareness session's Inbox item, or the job's output for a home channel
@@ -385,7 +385,8 @@ def run_tick_job(job: dict, _argument: str) -> tuple[bool, str]:
 
 
 def sync_digest_schedule() -> Optional[dict]:
-    """Move the digest job to ``awareness.digest_at`` when the setting changed: the same job is
+    """Move the digest job to the digest time in force (learned from when the user's day starts, or an
+    ``awareness.digest_at`` override) when it changed: the same job is
     rescheduled (keeping its pause state and history), never a second one created. Returns the
     updated job, or None when nothing changed."""
     from awareness.settings import awareness_settings

@@ -1,7 +1,7 @@
 """Inbound Slack routing of bot mentions and legacy attachments.
 
-Covers which attachments reach the agent (automatic unfurls are filtered, forwarded
-shares stay visible but cannot summon the bot) and how bot-mention routing resolves
+Covers which attachments reach the agent (link previews and forwarded shares stay
+visible but cannot summon the bot) and how bot-mention routing resolves
 the per-workspace bot user id.
 """
 
@@ -74,8 +74,10 @@ class TestSlackAttachmentUnfurls:
         return event
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("flag", ["is_app_unfurl", "is_msg_unfurl"])
-    async def test_explicit_unfurl_is_not_added_to_current_event(self, adapter, flag):
+    @pytest.mark.parametrize(
+        ("flag", "visible"), [("is_app_unfurl", True), ("is_msg_unfurl", False)]
+    )
+    async def test_link_preview_is_visible_but_message_echo_is_skipped(self, adapter, flag, visible):
         event = self._event(
             "review https://example.com/report",
             [
@@ -91,20 +93,26 @@ class TestSlackAttachmentUnfurls:
         await adapter._handle_slack_message(event)
 
         delivered = adapter.handle_message.await_args.args[0]
-        assert delivered.text == "review https://example.com/report"
+        assert ("Preview title" in delivered.text) is visible
+        assert ("Preview body" in delivered.text) is visible
+        assert ("Preview footer" in delivered.text) is visible
 
     @pytest.mark.asyncio
-    async def test_matching_authored_url_preview_is_not_added_to_current_event(
-        self, adapter
+    @pytest.mark.parametrize("unfurl_flags", [{}, {"is_app_unfurl": True}])
+    @pytest.mark.parametrize("mention_prefix", ["", "<@U_BOT> "])
+    async def test_preview_is_visible_with_inert_references_but_cannot_supply_mention(
+        self, adapter, unfurl_flags, mention_prefix
     ):
+        from agent.context_references import parse_context_references
         event = self._event(
-            "review <https://example.com/report|the report>",
+            f"{mention_prefix}review @file:mine.txt <https://example.com/report|the report>",
             [
                 {
+                    **unfurl_flags,
                     "original_url": "https://EXAMPLE.com/report/",
-                    "title": "Preview title",
-                    "text": "Preview body",
-                    "footer": "Preview footer",
+                    "title": "Preview @file:notes.txt",
+                    "text": "Preview <@U_BOT> @diff @di<@U_BOT>ff",
+                    "footer": "Preview @url:https://example.com/footer",
                 }
             ],
         )
@@ -112,10 +120,16 @@ class TestSlackAttachmentUnfurls:
         await adapter._handle_slack_message(event)
 
         delivered = adapter.handle_message.await_args.args[0]
-        assert delivered.text == "review <https://example.com/report|the report>"
+        assert "notes.txt" in delivered.text
+        assert "example.com/footer" in delivered.text
+        assert [ref.raw for ref in parse_context_references(delivered.text)] == ["@file:mine.txt"]
+        assert adapter._slack_event_mentions_bot(event, "U_BOT") is bool(mention_prefix)
+        rendered = adapter._render_message_text(event)
+        assert "notes.txt" in rendered
+        assert "@diff" in rendered
 
     @pytest.mark.asyncio
-    async def test_mixed_current_event_keeps_only_genuine_attachment(self, adapter):
+    async def test_mixed_current_event_keeps_preview_and_genuine_attachment(self, adapter):
         event = self._event(
             "review https://example.com/report",
             [
@@ -135,13 +149,13 @@ class TestSlackAttachmentUnfurls:
         await adapter._handle_slack_message(event)
 
         delivered = adapter.handle_message.await_args.args[0]
-        assert "Preview title" not in delivered.text
-        assert "Preview body" not in delivered.text
+        assert "Preview title" in delivered.text
+        assert "Preview body" in delivered.text
         assert "📎 Production alert" in delivered.text
         assert "Disk usage is 91%" in delivered.text
         assert "Alertmanager" in delivered.text
 
-    def test_render_message_text_filters_preview_and_keeps_genuine_attachment(
+    def test_render_message_text_keeps_preview_and_genuine_attachment(
         self, adapter
     ):
         msg = self._event(
@@ -168,8 +182,8 @@ class TestSlackAttachmentUnfurls:
 
         rendered = adapter._render_message_text(msg)
 
-        assert "Preview title" not in rendered
-        assert "Preview body" not in rendered
+        assert "Preview title" in rendered
+        assert "Preview body" in rendered
         assert "Production alert" in rendered
         assert "Disk usage is 91%" in rendered
 
@@ -263,6 +277,17 @@ class TestSlackAttachmentUnfurls:
         delivered = adapter.handle_message.await_args.args[0]
         assert "Disk at 91%" in delivered.text
         assert "Disk at 91%" in adapter._render_message_text(event)
+
+    @pytest.mark.asyncio
+    async def test_attachment_only_bot_mention_is_stripped_before_delivery(self, adapter):
+        event = self._event("", [{"text": "<@U_BOT> Disk usage is 91%"}])
+
+        await adapter._handle_slack_message(event)
+
+        delivered = adapter.handle_message.await_args.args[0]
+        assert "Disk usage is 91%" in delivered.text
+        assert "@" not in delivered.text
+        assert adapter._slack_event_mentions_bot(event, "U_BOT") is True
 
     def test_render_message_text_preserves_attachment_only_alert(self, adapter):
         rendered = adapter._render_message_text(

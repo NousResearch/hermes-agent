@@ -96,13 +96,11 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 try:
     from .adapter_mentions import (
-        SlackMentionGateMixin, _classify_slack_attachment, _collect_slack_authored_urls,
-        _strip_slack_user_mention,
+        SlackMentionGateMixin, _strip_slack_user_mention,
     )
 except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_mentions import (  # type: ignore
-        SlackMentionGateMixin, _classify_slack_attachment, _collect_slack_authored_urls,
-        _strip_slack_user_mention,
+        SlackMentionGateMixin, _strip_slack_user_mention,
     )
 
 
@@ -595,8 +593,7 @@ def _render_slack_table_block(
 
 
 def _extract_text_from_slack_attachments(attachments: list, own_ids: Collection[str] = (),
-                                         seen_text: str = "",
-                                         authored_urls: Optional[set[str]] = None) -> str:
+                                         seen_text: str = "") -> str:
     """Extract readable text from legacy ``attachments`` (alert/CI bots post empty ``text``).
     Prefers structured fields; uses ``fallback`` only when nothing else exists. Forwards and
     linked messages render first, under the same budget and dedupe as the live inbound path."""
@@ -604,9 +601,8 @@ def _extract_text_from_slack_attachments(attachments: list, own_ids: Collection[
         return ""
     lines = shared_message_sections(attachments, _extract_text_from_slack_blocks, own_ids, seen_text)
     for att in attachments:
-        # Forwards render via shared_message_sections; automatic unfurls echo content already read.
-        if (not isinstance(att, dict) or is_forward(att)
-                or _classify_slack_attachment(att, authored_urls or set()) == "unfurl"):
+        # Forwards render via shared_message_sections; message unfurls echo linked messages.
+        if not isinstance(att, dict) or att.get("is_msg_unfurl") is True or is_forward(att):
             continue
         got: list[str] = [str(att[key]) for key in ("pretext", "title", "text") if att.get(key)]
         for entry in att.get("fields", []) or []:
@@ -4257,24 +4253,21 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
         return normalized_event
 
     @staticmethod
-    def _append_link_unfurls(
-            text: str, slack_attachments: list, authored_urls: Optional[set[str]] = None) -> str:
-        """Append link-unfurl previews (``attachments``) to ``text``; automatic unfurls echo content
-        the agent already reads and are skipped. Dedup matches the rendered section, not the bare URL
-        (which is usually already in the user's text while the preview body is not)."""
+    def _append_link_unfurls(text: str, slack_attachments: list, bot_uid: str = "") -> str:
+        """Append link previews with inert references; message unfurls echo linked messages and are skipped.
+        Dedup matches the rendered section, not the bare URL (which is usually already in the user's
+        text while the preview body is not)."""
         att_parts: list[str] = []
         blocks_budget = _SLACK_UNFURL_BLOCKS_MAX_CHARS
         for att in slack_attachments:
             if not isinstance(att, dict):
-                continue
-            if _classify_slack_attachment(att, authored_urls or set()) == "unfurl":
                 continue
             att_title = att.get("title", "")
             att_url = att.get("title_link", "") or att.get("from_url", "")
             att_text = att.get("text", "")
             att_footer = att.get("footer", "")
             att_fallback = att.get("fallback", "")
-            if is_forward(att):  # forwards: append_forwards
+            if att.get("is_msg_unfurl") is True or is_forward(att):  # forwards: append_forwards
                 continue
             if att_title and att_url:
                 header = f"📎 [{att_title}]({att_url})"
@@ -4306,6 +4299,7 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
                 continue
             if att_footer:
                 section = f"{section}\n   _{att_footer}_"
+            section = _strip_slack_user_mention(section, bot_uid)
             att_parts.append(unfurl_part(att, section, header, att_text, att_fallback, att_footer))
         if att_parts:
             text = (text.strip() + "\n\n" + "\n\n".join(att_parts)).strip()
@@ -4638,8 +4632,6 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
         # Forwards (``is_share``) carry the content the user is pointing at; unfurls are previews.
         text = append_forwards(text, event.get("attachments"), _extract_text_from_slack_blocks,
                                own_bot_ids(self._bot_user_id, self._team_bot_user_ids))
-        text = self._append_link_unfurls(
-            text, event.get("attachments") or [], _collect_slack_authored_urls(event))
         ts = event.get("ts", "")
         outer_team_id = dedup_team_id
         assistant_meta = self._lookup_assistant_thread_metadata(
@@ -4711,6 +4703,9 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
             text, original_text, command_probe_text, is_command_text = self._apply_bot_mention(
                 text, original_text, command_probe_text, is_command_text, bot_uid, thread_ts,
                 team_id)
+        # Stripping a bot mention inside a preview could join fragments into a live reference.
+        text = self._append_link_unfurls(
+            text, event.get("attachments") or [], bot_uid=(bot_uid or "") if is_mentioned else "")
         # Thread history stays out of ``text``: prepending would push a command off char zero.
         (
             channel_context, thread_root_media_urls, thread_root_media_types,
@@ -5843,8 +5838,7 @@ class SlackAdapter(SlackMentionGateMixin, SlackSocketLifecycleMixin, SlackVaultC
         # the real content in attachment fields or nested blocks.
         attachments = msg.get("attachments") or []
         attachments_text = _extract_text_from_slack_attachments(
-            attachments, own_ids or ({bot_uid} - {""}), msg_text,
-            authored_urls=_collect_slack_authored_urls(msg)).strip()
+            attachments, own_ids or ({bot_uid} - {""}), msg_text)
         if attachments_text and _unseen(attachments_text, msg_text):
             extras.append(attachments_text)
         if blocks:

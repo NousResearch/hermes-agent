@@ -66,7 +66,8 @@ def unfurl_part(att: dict, section: str, *shown: Any) -> str:
     references stay literal. A table the sender pasted (an attachment of table blocks and nothing
     else: none of the ``shown`` header/text/fallback/footer fields, no unfurled URL) stays theirs,
     like a top-level one."""
-    preview = any(shown) or att.get("original_url") or att.get("app_unfurl_url")
+    preview = (att.get("is_app_unfurl") is True or any(shown)
+               or att.get("original_url") or att.get("app_unfurl_url"))
     blocks = att.get("blocks") or []
     pasted_table = not preview and all(isinstance(b, dict) and b.get("type") == "table" for b in blocks)
     return section if pasted_table else inert_references(section)

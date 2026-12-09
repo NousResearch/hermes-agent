@@ -147,6 +147,24 @@ You are probably on a regional endpoint. Set `region: global` in the `vertex:` s
 
 The service account (or your ADC identity) needs the `roles/aiplatform.user` role on the project, and the Vertex AI API must be enabled for that project.
 
+### 429 `RESOURCE_EXHAUSTED` on every model
+
+Not every 429 is a rate limit. A per-minute quota arrives with a `quotaMetric` and usually a `retryDelay` in the error body, names the dimension you exhausted, and clears when you wait — backoff and fallbacks handle it. A 429 that carries **neither** field, and that fails on every model in the generation including ones you have never called, is different: Vertex is declining to serve that Gemini generation to this project at all. The ceiling is on the project, not the request, so no retry, fallback, or reasoning-effort change moves it.
+
+Confirm it in one call — run the same model from a second project:
+
+```bash
+hermes -z -m google/gemini-4-neon "reply OK"   # with vertex.project_id = <other project>
+```
+
+If that returns `OK`, your Hermes configuration is correct and the restriction is on the project. Resolve billing and model access for `vertex.project_id`, or point Hermes at a project that already serves the generation:
+
+```bash
+hermes config set vertex.project_id <project-that-serves-the-generation>
+```
+
+The entitlement is per project *and* per generation, so a project that serves Gemini 3.8 Flash is not guaranteed to serve Gemini 4 — test the exact model you intend to run.
+
 ## Related
 
 - [Hermes Agent with Gemini](./google-gemini.md) — Google AI Ultra plan or Gemini API key without GCP

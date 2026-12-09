@@ -821,6 +821,22 @@ def test_inherited_git_config_does_not_hide_repository_config_from_discovery(tmp
     assert noninteractive_repo_git_env(repo, {**os.environ, "PATH": _git_reporting(tmp_path, "2.44.0")}) is None
 
 
+@pytest.mark.platforms("posix")  # the stand-in git is a shebang script
+def test_session_snapshot_reports_status_unavailable_when_workspace_git_is_refused(tmp_path, monkeypatch):
+    """When the workspace guard refuses (here: git older than 2.31), the session-start snapshot
+    neither claims a clean tree nor runs its commit log outside the guard."""
+    from agent.coding_context import build_coding_workspace_block
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "-c", "user.email=a@b", "-c", "user.name=a", "commit", "-q",
+                    "--allow-empty", "-m", "visible subject"], check=True, env=_CLEAN_GIT_ENV)
+    assert "- Status: clean" in build_coding_workspace_block(repo)
+    monkeypatch.setenv("PATH", _git_reporting(tmp_path, "2.30.9"))
+    block = build_coding_workspace_block(repo)
+    assert "- Status: unavailable" in block
+    assert "visible subject" not in block
+
+
 @pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
 def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     """A relative PATH entry resolves against each call's own cwd, so the repository's own ``git``

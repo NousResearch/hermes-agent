@@ -578,9 +578,12 @@ def build_coding_workspace_block(cwd: Optional[str | Path] = None) -> str:
                 " PR if appropriate.")
 
         dirty = [f"{n} {label}" for label, n in counts.items() if n]
-        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}")
+        # No porcelain output at all (refused, failed or timed out) is not a clean tree.
+        lines.append(f"- Status: {', '.join(dirty) if dirty else 'clean'}" if status else "- Status: unavailable")
 
-        recent = _git(root, "log", "--no-show-signature", "-3", "--pretty=%h %s")
+        recent = "" if guarded is None else bounded_git_probe(
+            [guarded[0], "-C", str(root), "log", "--no-show-signature", "-3", "--pretty=%h %s"], timeout=_GIT_TIMEOUT,
+            env=guarded[1])
         if recent:
             lines.extend(["- Recent commits:", *(f"    {c}" for c in recent.splitlines())])
 

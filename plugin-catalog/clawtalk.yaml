@@ -1,0 +1,37 @@
+name: clawtalk
+repo: https://github.com/team-telnyx/clawtalk-plugin-hermes
+sha: cb3f5fef680c492c8ca3c570052ed1ecc92ff846
+description: ClawTalk gateway platform for Hermes. Voice calls, SMS/MMS and push approvals over one outbound WebSocket, with 21 agent tools and a `hermes clawtalk` CLI.
+maintainer: team-telnyx
+tier: community
+category: platform
+docs_url: https://github.com/team-telnyx/clawtalk-plugin-hermes#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools:
+  - clawtalk_bot_config
+  - clawtalk_call
+  - clawtalk_call_status
+  - clawtalk_sms
+  - clawtalk_sms_list
+  - clawtalk_sms_conversations
+  - clawtalk_approve
+  - clawtalk_status
+  - clawtalk_mission_init
+  - clawtalk_mission_setup_agent
+  - clawtalk_mission_schedule
+  - clawtalk_mission_event_status
+  - clawtalk_mission_complete
+  - clawtalk_mission_update_step
+  - clawtalk_mission_log_event
+  - clawtalk_mission_memory
+  - clawtalk_mission_list
+  - clawtalk_mission_get_plan
+  - clawtalk_mission_cancel_event
+  - clawtalk_assistants
+  - clawtalk_insights
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - CLAWTALK_API_KEY

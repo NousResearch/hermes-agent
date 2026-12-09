@@ -558,6 +558,12 @@ def test_nothing_is_cached_between_runs():
     assert not [path for path, text in strings(workflow()) if "cache-from" in text or "cache-to" in text]
 
 
+def test_no_job_token_can_restore_or_save_an_actions_cache():
+    # The build runner runs PR code inside BuildKit: its runtime token gets no cache access.
+    assert workflow().get("cache-mode") == "none"
+    assert jobs() and not [name for name, spec in jobs().items() if "cache-mode" in spec]
+
+
 def test_every_action_is_one_of_the_pinned_commits():
     uses = {str(s.get("uses")) for name in jobs() for s in steps(name) if "uses" in s}
     assert uses == {CHECKOUT, SETUP_PYTHON, UPLOAD, DOWNLOAD, BUILDX, APP_TOKEN}

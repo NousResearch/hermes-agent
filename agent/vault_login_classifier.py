@@ -358,9 +358,9 @@ def _substitute_once(template: str, replacements: dict[str, str]) -> str:
 
 def _render_guarded_script(template: str, expected_origin: str, replacements: dict[str, str]) -> str:
     return _substitute_once(template, {
+        **replacements,
         "__ORIGIN_GUARD__": _substitute_once(
             _ORIGIN_GUARD_JS, {"__EXPECTED_ORIGIN__": json.dumps(expected_origin)}),
-        **replacements,
     })
 
 

@@ -544,6 +544,10 @@ class TestTemplatePlaceholderIsolation:
             assert json.dumps(NONCE) in js
             _run("", js)  # parses and executes; the empty page need not contain the control
 
+        setup = f'stamp(add(document, "input", {{ type: "password", value: {json.dumps(value)} }}), 0);'
+        verify = build_fill_verify_js(fills, nonce=NONCE, expected_origin=ORIGIN)
+        assert _run(setup, verify)["landed"] == 1
+
     @pytest.mark.parametrize("script", ["fill", "read-back", "focus", "clear"])
     def test_expected_origin_is_never_rescanned_as_template_placeholders(self, script):
         origin = "https://example.com/__NONCE__/__UNSTAMP__/__REFOCUS__"

@@ -572,6 +572,7 @@ _EMBEDDED_METADATA_FORMS = [
     pytest.param("2002:a9fe:a9fe::1", id="6to4"),
     pytest.param("::a9fe:a9fe", id="ipv4-compatible"),
     pytest.param("2001:0:4136:e378:8000:63bf:5601:5601", id="teredo-client"),
+    pytest.param("2001:0:a9fe:a9fe:0:0:f7f7:f7f7", id="teredo-server"),
 ]
 
 
@@ -605,6 +606,7 @@ class TestEmbeddedIPv4MetadataFloor:
         "2002:a00:1::1",         # 6to4 of 10.0.0.1
         "2002:808:808::1",       # 6to4 of 8.8.8.8
         "::a00:1",               # IPv4-compatible 10.0.0.1
+        "2001:0:808:808:0:0:f7f7:f7f7",  # Teredo, server and client 8.8.8.8
     ])
     def test_toggle_still_allows_non_metadata_embeddings(self, ip_str):
         assert is_safe_url(f"http://[{ip_str}]/") is True

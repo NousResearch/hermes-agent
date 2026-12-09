@@ -373,14 +373,14 @@ def _rfc6052_ipv4(ip: ipaddress.IPv6Address, prefix_len: int) -> ipaddress.IPv4A
 
 def _floor_ipv4_readings(ip: _IPAddress) -> list[_IPAddress]:
     """*ip* (unwrapped by ``_embedded_ipv4``) plus every IPv4 address it carries as a 6to4,
-    Teredo (client), IPv4-compatible or local-use NAT64 address, for the metadata floor."""
+    Teredo (server and client), IPv4-compatible or local-use NAT64 address, for the metadata floor."""
     ip = _embedded_ipv4(ip)
     readings = [ip]
     if isinstance(ip, ipaddress.IPv6Address):
         if ip.sixtofour is not None:
             readings.append(ip.sixtofour)
         if ip.teredo is not None:
-            readings.append(ip.teredo[1])
+            readings.extend(ip.teredo)
         if ip in _IPV4_COMPATIBLE_NETWORK:
             readings.append(_rfc6052_ipv4(ip, 96))
         if ip in _NAT64_LOCAL_USE_NETWORK:

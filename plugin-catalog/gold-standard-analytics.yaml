@@ -1,0 +1,18 @@
+name: gold-standard-analytics
+title: Gold Standard Analytics
+repo: https://github.com/goldstandardanalytics/Lab-Testing-MCP-Lab-Ordering-for-Agents
+sha: 458e9356cf80cc6a03ea7833e21d5a5384f8db0b
+version: "2.0.2"
+description: "Gold Standard Analytics, an analytical testing laboratory in Houston, through its official remote MCP server (Streamable HTTP at https://www.goldstandardanalytics.com/api/mcp, OAuth 2.1 with PKCE, or an API key): test catalog and list prices, server-priced quotes, orders placed only after the user approves the exact total, order tracking, published certificates of analysis and certificate verification by accession number. Bundles five workflow skills: choose a test, order testing, track an order, read a COA and verify a certificate. Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to www.goldstandardanalytics.com and requires the user's own account. The tool set is served by the remote server at runtime and is not covered by the pinned sha: 120 tools, 78 read-only and 42 that change something (6 destructive); every change needs explicit confirmation and an idempotency key. A saved-card invoice charge exists but is opt-in per connection (the payments:charge permission), capped, and needs the typed confirmation PAY <reference>; the server never accepts card numbers. No medical or dosing advice; no turnaround promises."
+maintainer: Gold Standard Analytics
+tier: community
+category: tools
+docs_url: https://www.goldstandardanalytics.com/developers/docs/use-with-ai
+requires_hermes: ">=0.21.5"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

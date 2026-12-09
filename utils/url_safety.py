@@ -700,8 +700,8 @@ def create_ssrf_safe_aiohttp_session(request_kwargs: Optional[dict] = None, *, t
     ``trusted_hosts`` names a configured server the session also talks to (a LAN chat server).
     Inspired by Perplexity's write-up of an autonomous attacker's rebinding probes (Dec 2026):
     their outbound validator holds because it checks at connection time."""
-    import aiohttp
-    from aiohttp.abc import AbstractResolver
+    import aiohttp  # health: allow PLC0415 -- optional messaging extra; url_safety loads without it
+    from aiohttp.abc import AbstractResolver  # health: allow PLC0415 -- same optional extra
 
     if session_kwargs.get("connector") is not None:
         return aiohttp.ClientSession(**session_kwargs)

@@ -14,11 +14,13 @@ import os
 import time
 from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
+from urllib.parse import urljoin, urlparse
 
 from agent.delegation_context import owned_kanban_task
 from agent.redact import redact_sensitive_text
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
+from utils.url_safety import create_ssrf_safe_client, is_safe_url
 from hermes_cli.config import cfg_get, load_config
 from hermes_cli.kanban_db_project_link import same_dir_workspace
 from tools.kanban_tools_schemas import (
@@ -1041,8 +1043,6 @@ def _download_url_with_cap(url: str, max_bytes: int) -> tuple[bytes, Optional[st
     SSRF-safe client re-validates at TCP connect, so a name that resolved public at the check
     and rebinds to an internal address on the dial is refused. ``ValueError`` for bad scheme,
     blocked target, too many redirects, or a body over the cap (checked while streaming)."""
-    from urllib.parse import urljoin, urlparse
-    from utils.url_safety import create_ssrf_safe_client, is_safe_url
     current_url = url
     with create_ssrf_safe_client(headers={"User-Agent": "hermes-kanban/attach"}, timeout=30,
                                  follow_redirects=False) as client:

@@ -163,6 +163,26 @@ class TestFalRouting:
         assert args["image_urls"] == ["https://in/a.png", "https://in/b.png"]
         assert (args["num_images"], args["resolution"], args["thinking_level"]) == (2, "1K", "medium")
 
+    def test_nano_banana_3_provider_generate_keeps_cost_knobs_pinned(self, cfg_home, monkeypatch):
+        """The plugin entry point with hostile kwargs: the outgoing FAL payload still carries
+        1K / medium / limit_generations=True."""
+        import tools.image_generation_tool as image_tool
+        from plugins.image_gen.fal import FalImageGenProvider
+
+        _write_cfg(cfg_home, {"image_gen": {"model": "google/nano-banana-3"}})
+        capture: dict = {}
+        self._patch_submit(monkeypatch, image_tool, capture)
+
+        out = FalImageGenProvider().generate(
+            "a lighthouse", "landscape", resolution="8K", thinking_level="high",
+            limit_generations=False, num_images=3, upscale=False,
+        )
+        assert out["success"] is True
+        assert capture["endpoint"] == "google/nano-banana-3"
+        args = capture["arguments"]
+        assert (args["resolution"], args["thinking_level"], args["limit_generations"]) == ("1K", "medium", True)
+        assert args["num_images"] == 3
+
 
     def test_edit_skips_upscaler(self, cfg_home, monkeypatch):
         import tools.image_generation_tool as image_tool

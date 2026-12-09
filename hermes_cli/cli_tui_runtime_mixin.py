@@ -16,10 +16,15 @@ import time
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from agent import terminal_image
+from collections.abc import Callable
 from contextlib import suppress
+from typing import TYPE_CHECKING
 from hermes_constants import get_hermes_home
 from prompt_toolkit.application import Application
 from rich.markup import escape as _escape
+
+if TYPE_CHECKING:
+    from hermes_cli.gateway_chat_chrome import TerminalChrome
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cli")
@@ -27,6 +32,8 @@ logger = logging.getLogger("cli")
 
 class CLITuiRuntimeMixin:
     """Classic-TUI run loop phases: input processing, after-turn bookkeeping, startup banner/prewarm/maintenance, prompt_toolkit application build, signal handlers and shutdown."""
+
+    _terminal_chrome: Callable[[], TerminalChrome]  # provided by CLIStatusBarMixin
 
     def _tui_process_loop(self):
         """REPL worker thread: drain ``_pending_input``, run idle housekeeping, dispatch each input."""

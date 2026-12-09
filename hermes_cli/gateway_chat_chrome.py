@@ -30,8 +30,12 @@ import re
 import threading
 import time
 from contextlib import suppress
+from typing import TYPE_CHECKING
 
 from utils.text import strip_ansi
+
+if TYPE_CHECKING:
+    from prompt_toolkit.output import Output
 
 logger = logging.getLogger(__name__)
 
@@ -95,10 +99,10 @@ class TerminalChrome:
         self._clock = clock
         self._lock = threading.Lock()
         self._entries: dict[str, dict] = {}  # insertion order = update order; the newest owns the title
-        self._loop = None
-        self._changed = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._changed: asyncio.Event | None = None
         self._task = None
-        self._output = None
+        self._output: Output | None = None
         self._app = None
         self._title_set = False
         self._original_title = None
@@ -166,8 +170,8 @@ class TerminalChrome:
         self._output, self._app = output, app
         self._original_title = _console_title()
         self._loop = asyncio.get_running_loop()
-        self._changed = asyncio.Event()
-        self._task = asyncio.ensure_future(self._run())
+        self._changed = changed = asyncio.Event()
+        self._task = asyncio.ensure_future(self._run(changed))
 
     async def stop(self) -> None:
         """Stop animating and restore the title (from the loop that started it)."""
@@ -187,12 +191,15 @@ class TerminalChrome:
             self._title_set = False
 
     def _write_title(self, title: str | None) -> None:
+        output = self._output
+        if output is None:  # never started: chrome never drew a title, so none to write or restore
+            return
         try:
             if title is None:
-                self._output.clear_title()
+                output.clear_title()
             else:
-                self._output.set_title(title)
-            self._output.flush()
+                output.set_title(title)
+            output.flush()
         except Exception:  # health: allow BLE001 -- a terminal that refuses a title must never break the chat
             logger.debug("terminal title write failed", exc_info=True)
 
@@ -215,10 +222,10 @@ class TerminalChrome:
         self._invalidate()
         return title
 
-    async def _run(self) -> None:
+    async def _run(self, changed: asyncio.Event) -> None:
         last = None
         while True:
-            self._changed.clear()  # before reading state: an update from here on wakes the next pass
+            changed.clear()  # before reading state: an update from here on wakes the next pass
             last = self._paint(last)
             with suppress(asyncio.TimeoutError):
-                await asyncio.wait_for(self._changed.wait(), self.next_change())
+                await asyncio.wait_for(changed.wait(), self.next_change())

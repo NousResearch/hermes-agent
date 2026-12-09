@@ -312,6 +312,7 @@ def _kill(pid: int) -> None:
     "if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent",
     "printf 'no trailing newline'",
     "echo out; echo err >&2; exit 3",
+    "x=1; [ ! -z \"$x\" ] && echo 'hi!' \"${x}!1\"",
 ])
 def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(shell, script):
     """A login shell that prints while starting (an ``echo`` in config.fish/.zshenv/.tcshrc) must

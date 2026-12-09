@@ -9,6 +9,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Iterable
@@ -19,8 +20,9 @@ from terminal_backends.environment_output import _popen_bash
 from terminal_backends.file_sync import (
     FileSyncManager, iter_sync_files, quoted_mkdir_command, quoted_rm_command, unique_parent_dirs)
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
-    record_exec_group, resolve_passthrough_env, run_capture, wait_remote_kills)
+    client_env_with, copy_after_begin_marker, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars,
+    posix_exec_command, prepend_unset, record_exec_group, resolve_passthrough_env, run_capture, unframe_exec_output,
+    wait_remote_kills)
 from utils.spill_safety import ensure_owned_private_dir
 
 logger = logging.getLogger(__name__)
@@ -29,6 +31,36 @@ logger = logging.getLogger(__name__)
 # fail the connection outright ('getsockname failed: Not a socket'). Skip multiplexing there.
 # Skip multiplexing there; each command pays a fresh connection but the backend works. See #73927.
 _SSH_MULTIPLEX = os.name != "nt"
+
+
+def _drop_login_shell_preamble(proc: subprocess.Popen) -> None:
+    """Point ``proc.stdout`` at a pipe fed from ssh's stdout minus everything before the script's
+    begin line: the remote login shell's startup output and ssh's own notices (merged stderr).
+    A real pipe fd, so the select()-based drains and the process registry read it unchanged."""
+    source = proc.stdout
+    try:
+        source_fd = source.fileno()  # ty: ignore[missing-union-attribute]
+    except (AttributeError, OSError, ValueError):
+        return  # an in-memory stream (no OS pipe) has no login shell in front of it
+    read_fd, write_fd = os.pipe()
+    proc.stdout = open(read_fd, encoding="utf-8", errors="replace")  # windows-footgun: ok — a pipe like _popen_bash's own, not a file
+
+    def _write(data: bytes) -> None:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(write_fd, view):]
+
+    def _pump() -> None:
+        try:
+            copy_after_begin_marker(lambda: os.read(source_fd, 65536), _write)
+        except (OSError, ValueError):
+            pass  # the reader closed its end, or ssh's pipe was closed under us
+        finally:
+            os.close(write_fd)
+            with contextlib.suppress(OSError):
+                source.close()  # ty: ignore[missing-union-attribute]
+
+    threading.Thread(target=_pump, name="ssh-stdout-preamble", daemon=True).start()
 
 
 def _ensure_ssh_available() -> None:
@@ -194,8 +226,11 @@ class SSHEnvironment(BaseEnvironment):
         return cmd
 
     def _run_ssh(self, remote_cmd: str, timeout: float) -> subprocess.CompletedProcess:
-        """Run one remote shell command over the multiplexed connection, capturing output."""
-        return run_capture(self._build_ssh_command() + [remote_cmd], timeout=timeout)
+        """Run one remote shell command over the multiplexed connection, capturing only its own
+        stdout (``posix_exec_command``: whatever the login shell prints while starting is cut)."""
+        result = run_capture(self._build_ssh_command() + [posix_exec_command(remote_cmd)], timeout=timeout)
+        result.stdout = unframe_exec_output(result.stdout or "")
+        return result
 
     def _run_ssh_checked(self, remote_cmd: str, timeout: float, reason: str, subject: str) -> None:
         result = self._run_ssh(remote_cmd, timeout=timeout)
@@ -276,7 +311,8 @@ class SSHEnvironment(BaseEnvironment):
 
             # --no-overwrite-dir keeps tar from stamping the staging dir's mode onto
             # existing dirs (e.g. /home/<user>); a umask-002 0775 home breaks sshd StrictModes.
-            ssh_cmd = self._build_ssh_command() + [f"tar xf - --no-overwrite-dir -C {shlex.quote(base)}"]
+            ssh_cmd = self._build_ssh_command() + [
+                posix_exec_command(f"tar xf - --no-overwrite-dir -C {shlex.quote(base)}", frame="none")]
             tar_proc = subprocess.Popen(["tar", "-chf", "-", "-C", staging, "."], stdin=subprocess.DEVNULL,
                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
             try:
@@ -319,17 +355,33 @@ class SSHEnvironment(BaseEnvironment):
         # Live sockets inside .hermes (gateway.sock and friends) cannot be archived: tar prints
         # "socket ignored" and some builds exit 2, which failed every sync-back and left a
         # multi-GB temp tar behind on each retry. Exclude them up front.
-        ssh_cmd = self._build_ssh_command() + [
-            f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}"]
-        with open(dest, "wb") as f:
-            result = subprocess.run(ssh_cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.PIPE, timeout=120, check=False)
-        if result.returncode != 0:
-            stderr = result.stderr.decode(errors="replace").strip()
+        # frame="begin": the archive starts after the begin line, so login-shell output never lands in it.
+        ssh_cmd = self._build_ssh_command() + [posix_exec_command(
+            f"tar cf - --exclude='*.sock' -C / {shlex.quote(rel_base)}", frame="begin")]
+        with open(dest, "wb") as f, tempfile.TemporaryFile() as err:
+            proc = subprocess.Popen(ssh_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=err)
+            stdout = proc.stdout
+            assert stdout is not None  # spawned with stdout=PIPE
+            timed_out = threading.Event()
+            watchdog = threading.Timer(120, lambda: (timed_out.set(), proc.kill()))
+            watchdog.start()
+            try:
+                copy_after_begin_marker(lambda: stdout.read(65536), f.write)
+                returncode = proc.wait(timeout=10)  # stdout hit EOF: ssh is exiting (the watchdog bounds the copy)
+            finally:
+                watchdog.cancel()
+                stdout.close()
+            if timed_out.is_set():
+                raise subprocess.TimeoutExpired(ssh_cmd, 120)
+            err.seek(0)
+            stderr_raw = err.read()
+        if returncode != 0:
+            stderr = stderr_raw.decode(errors="replace").strip()
             # A socket not named *.sock is the only rc=2 we knowingly accept, and only when
             # nothing else was reported — anchored to the diagnostic suffix so a filename merely
             # containing "socket ignored" cannot sneak through. Every other status still fails.
             diagnostic_lines = [line for line in stderr.splitlines() if line.strip()]
-            tolerated = result.returncode == 2 and bool(diagnostic_lines) and all(
+            tolerated = returncode == 2 and bool(diagnostic_lines) and all(
                 line.endswith(": socket ignored") for line in diagnostic_lines)
             if not tolerated:
                 raise _sync_error(f"SSH bulk download failed: {stderr}",
@@ -356,9 +408,16 @@ class SSHEnvironment(BaseEnvironment):
         )
         pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
         script = record_exec_group(prepend_unset(cmd_string, unset_names), pidfile)
-        cmd = self._build_ssh_command(send_env=values) + bash_argv(shlex.quote(script), login)
+        # One line for any login shell; on a POSIX host the output also starts after the begin line
+        # (the Windows drain polls the ssh pipe handle itself, so there it stays as ssh wrote it).
+        preamble = os.name != "nt"
+        runner = "bash -l -c" if login else "bash -c"
+        cmd = self._build_ssh_command(send_env=values) + [
+            posix_exec_command(script, runner=runner, frame="begin" if preamble else "none")]
         client_env = client_env_with(values)
         proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        if preamble:
+            _drop_login_shell_preamble(proc)
         proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
         return proc
 
@@ -369,7 +428,8 @@ class SSHEnvironment(BaseEnvironment):
         trip (``launch_remote_kill``); the base ``_force_kill_process`` (hard exit) lands here too."""
         pidfile = getattr(proc, "_hermes_exec_pidfile", None)
         if pidfile:
-            argv = self._build_ssh_command() + [shlex.join(bash_argv(exec_group_kill_script(pidfile)))]
+            argv = self._build_ssh_command() + [posix_exec_command(exec_group_kill_script(pidfile), runner="bash -c",
+                                                                   frame="none")]
             killer = launch_remote_kill(argv, label="ssh-remote-kill")
             if killer is not None:
                 self._pending_remote_kills = [*(p for p in self._pending_remote_kills if p.poll() is None), killer]

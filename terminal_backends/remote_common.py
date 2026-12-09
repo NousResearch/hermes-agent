@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 import os
+import re
 import shlex
 import subprocess
 import threading
@@ -96,6 +97,74 @@ def run_capture(cmd: list[str], *, timeout: float, check: bool = False, env: dic
     return subprocess.run(
         cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
         timeout=timeout, check=check, stdin=subprocess.DEVNULL, env=env)
+
+
+# --- Commands for an SSH remote's LOGIN shell ---
+# sshd hands every command string to the user's login shell, which reads its rc files first: an
+# ``echo`` there (config.fish, .zshenv, .tcshrc) prints ahead of the command's own output, and fish
+# and tcsh/csh do not parse POSIX quoting the same way (fish treats ``\\`` inside ``'…'``, tcsh
+# refuses a newline inside quotes). So every POSIX script travels as one line that any login shell
+# hands to ``sh``/``bash`` unchanged, with its stdout bracketed by marker lines.
+EXEC_OUT_BEGIN = "__HERMES_SSH_OUT_BEGIN__"
+EXEC_OUT_END = "__HERMES_SSH_OUT_END__"
+
+
+def login_shell_quote(value: str) -> str:
+    """Quote for the login shell sshd invokes. fish treats ``\\`` inside ``'…'``; POSIX does not, so
+    close the quote and escape outside it so both decode identically."""
+    return "'" + re.sub(r"['\\]", lambda m: "'\\''" if m.group(0) == "'" else "'\\\\'", str(value)) + "'"
+
+
+def posix_exec_command(script: str, *, runner: str = "sh -c", frame: str = "both") -> str:
+    """The one line sshd hands the login shell to run POSIX ``script`` under ``runner``.
+
+    The script travels with ``\\`` and newline escaped and ``printf %b`` restores it byte for byte.
+    ``frame="both"`` runs it in a subshell between ``EXEC_OUT_BEGIN``/``EXEC_OUT_END`` lines (read
+    back with ``unframe_exec_output``) and exits with its status; ``"begin"`` only prints the begin
+    line first, for a streamed reader that drops what precedes it; ``"none"`` adds nothing."""
+    body = {
+        "both": (f"printf '%s\\n' {EXEC_OUT_BEGIN}\n(\n{script}\n)\n__hrc=$?\n"
+                 f"printf '\\n%s\\n' {EXEC_OUT_END}\nexit $__hrc"),
+        "begin": f"printf '%s\\n' {EXEC_OUT_BEGIN}\n{script}",
+        "none": script,
+    }[frame]
+    # ``!`` becomes octal too: tcsh/csh run history substitution even inside single quotes.
+    encoded = body.replace("\\", "\\\\").replace("\n", "\\n").replace("!", "\\0041")
+    return f"{runner} " + login_shell_quote('eval "$(printf %b ' + shlex.quote(encoded) + ')"')
+
+
+def unframe_exec_output(stdout: str) -> str:
+    """The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is."""
+    start = stdout.find(f"{EXEC_OUT_BEGIN}\n")
+    body = start + len(EXEC_OUT_BEGIN) + 1
+    end = stdout.rfind(f"\n{EXEC_OUT_END}\n")
+    if start < 0 or end < body:
+        return stdout
+    return stdout[body:end]
+
+
+_BEGIN_LINE = f"{EXEC_OUT_BEGIN}\n".encode()
+_MARKER_SCAN_LIMIT = 256 * 1024
+
+
+def copy_after_begin_marker(read_chunk: Callable[[], bytes], write: Callable[[bytes], object]) -> None:
+    """Copy a ``frame="begin"`` stream, dropping everything up to and including its begin line
+    (the login shell's startup output, ssh's own notices). A stream that never shows the line
+    within ``_MARKER_SCAN_LIMIT`` bytes (the script never started) is copied whole, so whatever
+    the remote said still reaches the reader."""
+    pending = b""
+    started = False
+    while chunk := read_chunk():
+        if not started:
+            pending += chunk
+            at = pending.find(_BEGIN_LINE)
+            if at < 0 and len(pending) <= _MARKER_SCAN_LIMIT:
+                continue
+            chunk = pending[at + len(_BEGIN_LINE):] if at >= 0 else pending
+            pending, started = b"", True
+        write(chunk)
+    if pending:
+        write(pending)
 
 
 def bash_argv(cmd_string: str, login: bool = False) -> list[str]:

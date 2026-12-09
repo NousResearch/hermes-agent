@@ -1480,7 +1480,8 @@ test('exec returns only the payload stdout, byte for byte, whatever the login sh
     `printf '<%s>' 'a\\n\\\\b%z' \\\n  "$(echo q)" '$HOME' "it's"`,
     'if [ ! -e /nonexistent ]; then exit 0; fi; cat /nonexistent',
     "printf 'no trailing newline'",
-    'echo out; echo err >&2; exit 3'
+    'echo out; echo err >&2; exit 3',
+    `x=1; [ ! -z "$x" ] && echo 'hi!' "\${x}!1"`
   ]
 
   for (const script of scripts) {

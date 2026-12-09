@@ -10,6 +10,8 @@ import shutil
 import tempfile
 from pathlib import Path
 
+from tools.skill_manager_guards import _is_path_redirect
+
 logger = logging.getLogger("tools.skill_manager_tool")
 
 _BATCH_OP_ACTIONS = {"create", "patch", "write_file", "remove_file"}
@@ -181,6 +183,11 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
     if not post_exists:
         shutil.copytree(snap, pre_dir)
         return
+    # A symlinked/junctioned skill dir must be restored at its target so rollback repairs the
+    # shared skill in place instead of renaming the link aside and replacing it with a copy.
+    if _is_path_redirect(post_dir):
+        post_dir = post_dir.resolve()
+        pre_dir = pre_dir.resolve()
     # Move the broken state aside and delete it only after the snapshot is
     # back, so a failed copytree (disk full, locked file) can't mean total loss.
     aside = post_dir.with_name(post_dir.name + ".rollback-broken")

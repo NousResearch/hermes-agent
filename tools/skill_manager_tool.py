@@ -25,7 +25,9 @@ from hermes_cli.config import cfg_get
 from agent.skill_utils import (
     extract_skill_description,
     get_skill_desc_limit,
+    is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
+    iter_skill_index_files,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
 from tools.skill_manager_guards import (
@@ -220,8 +222,8 @@ def _resolve_skill_dir(name: str, category: str | None = None) -> Path:
 
 
 def _iter_skill_dirs(root: Path):
-    from agent.skill_utils import is_excluded_skill_path
-    for skill_md in root.rglob("SKILL.md"):
+    """Skill dirs under *root* using the index's own walk so symlinked skills stay editable."""
+    for skill_md in iter_skill_index_files(root, "SKILL.md"):
         if not is_excluded_skill_path(skill_md):
             yield skill_md.parent
 
@@ -279,14 +281,21 @@ def _find_skill(name: str) -> Optional[dict[str, Any]]:
     for skills_dir in get_all_skills_dirs():
         if not skills_dir.exists():
             continue
+        is_local = False
+        if local_root is not None:
+            try:
+                is_local = skills_dir.resolve() == local_root
+            except OSError:
+                is_local = skills_dir == local_root
         for skill_dir in _iter_skill_dirs(skills_dir):
             if skill_dir.name == name:
                 return {"path": skill_dir}
-            if local_root is not None:
-                resolved = skill_dir.resolve()
-                if (resolved.is_relative_to(local_root)
-                        and resolved.relative_to(local_root).as_posix() == name):  # POSIX form
-                    return {"path": skill_dir}
+            if local_root is not None and (
+                (is_local and skill_dir.relative_to(skills_dir).as_posix() == name)
+                or ((resolved := skill_dir.resolve()).is_relative_to(local_root)
+                    and resolved.relative_to(local_root).as_posix() == name)  # POSIX form
+            ):
+                return {"path": skill_dir}
             if _read_frontmatter_name(skill_dir / "SKILL.md") == name:
                 key = skill_dir / "SKILL.md"
                 with suppress(Exception):

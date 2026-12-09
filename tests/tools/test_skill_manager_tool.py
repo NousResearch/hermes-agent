@@ -1574,3 +1574,52 @@ def test_index_desc_limit_sets_the_skill_manage_description_budget(tmp_path, mon
     created = json.loads(skill_manage(action="create", name="market-data", content=content))
     assert created["success"] is True, created
     assert "max 160 chars" in schema_desc()
+
+
+@pytest.mark.require_symlinks
+def test_symlinked_skill_dir_found_patched_rolled_back_and_delete_refused(tmp_path):
+    """Regression for #166357: skill_manage discovers and patches symlinked skill dirs
+    (bare and categorized), rolls back failed batches in place without breaking the link,
+    and still refuses to delete a symlinked skill directory."""
+    shared = tmp_path / "shared" / "jc-context"
+    shared.mkdir(parents=True)
+    (shared / "SKILL.md").write_text(VALID_SKILL_CONTENT, encoding="utf-8")
+    shared_cat = tmp_path / "shared" / "cat-linked"
+    shared_cat.mkdir(parents=True)
+    (shared_cat / "SKILL.md").write_text(
+        VALID_SKILL_CONTENT.replace("test-skill", "cat-linked"), encoding="utf-8")
+
+    skills = tmp_path / "skills"
+    (skills / "devops").mkdir(parents=True)
+    link = skills / "jc-context"
+    link.symlink_to(shared, target_is_directory=True)
+    cat_link = skills / "devops" / "cat-linked"
+    cat_link.symlink_to(shared_cat, target_is_directory=True)
+
+    with _skill_dir(skills):
+        assert _find_skill("jc-context") == {"path": link}
+        assert _find_skill("devops/cat-linked") == {"path": cat_link}
+
+        patched = json.loads(skill_manage(action="", name="", operations=[{
+            "name": "jc-context", "action": "patch",
+            "old_string": "Step 1: Do the thing.", "new_string": "Step 1: Updated via link.",
+        }]))
+        assert patched["success"] is True, patched
+        assert link.is_symlink()
+        assert "Updated via link." in (shared / "SKILL.md").read_text(encoding="utf-8")
+
+        failed_batch = json.loads(skill_manage(action="", name="", operations=[
+            {"name": "jc-context", "action": "patch",
+             "old_string": "Updated via link.", "new_string": "Should roll back."},
+            {"name": "jc-context", "action": "write_file",
+             "file_path": "bad/nope.md", "file_content": "x"},
+        ]))
+        assert failed_batch["success"] is False
+        assert link.is_symlink()
+        assert "Updated via link." in (shared / "SKILL.md").read_text(encoding="utf-8")
+        assert not any(p.name.endswith(".rollback-broken") for p in skills.iterdir())
+
+        deleted = json.loads(skill_manage(action="delete", name="jc-context"))
+        assert deleted["success"] is False
+        assert "symlink" in deleted["error"].lower()
+        assert (shared / "SKILL.md").exists()

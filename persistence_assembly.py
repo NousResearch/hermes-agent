@@ -298,7 +298,15 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
     path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
     if path is not None:
         db.require_open()
-    if path is None or not path.is_file() or _provider_for_home(db.scope.profile_dir) != "sqlite":
+    if path is None or not path.is_file():
+        yield db
+        return
+    try:
+        provider = _provider_for_home(db.scope.profile_dir)
+    except (OSError, ValueError):
+        yield db
+        return
+    if provider != "sqlite":
         yield db
         return
     from persistence.sqlite.long_read import side_reader

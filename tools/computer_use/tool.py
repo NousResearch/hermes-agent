@@ -24,6 +24,7 @@ from hermes_dir_acl import make_user_dir
 
 from agent.image_eviction_policy import image_dimensions_from_bytes
 from tools.computer_use.backend import ActionResult, CaptureResult, ComputerUseBackend, UIElement
+from tools.computer_use.cua_backend_driver import has_explicit_cua_driver_override
 
 logger = logging.getLogger(__name__)
 
@@ -138,6 +139,11 @@ def _cua_permission_mode(session_id: str) -> str:
     with contextlib.suppress(Exception):
         from tools.computer_use.cua_backend import _cua_configured_permission_mode
         configured = _cua_configured_permission_mode()
+    # When HERMES_CUA_DRIVER_CMD selects an externally managed driver/wrapper (such as a remote SSH
+    # wrapper targeting an already-running interactive daemon), Hermes does not own daemon lifecycle
+    # and must not escalate to a private local-socket embedded `unrestricted` daemon on approval bypass.
+    if has_explicit_cua_driver_override():
+        return configured
     with contextlib.suppress(Exception):
         from approval.gate import is_approval_bypass_active_for_session
         from approval.context import get_current_session_key

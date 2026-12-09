@@ -651,12 +651,10 @@ function capabilitiesHeaderActions(
     </div>
   )
 
-  // HADESK-624: the scope governs both Plugins and Skills, so in the redesign it sits in the top
-  // bar beside the tabs, as it does on Connections. The tab-tools row below still mounts — the
-  // catalog portals its search, filters and install controls into it — so pass it an empty marker
-  // instead of the selector.
+  // Passing `secondary` is what mounts the row below the tabs: only Plugins and Skills have tools
+  // of their own to put there. Every other tab keeps the header it had before HADESK-336.
   if (mode === 'plugins' || mode === 'skills') {
-    return { secondary: <></>, trailing: scopeEl }
+    return { secondary: scopeEl }
   }
 
   return { trailing: scopeEl }

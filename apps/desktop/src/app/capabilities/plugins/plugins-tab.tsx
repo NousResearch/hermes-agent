@@ -746,9 +746,6 @@ export function PluginActions({
                 <RefreshCw className={cn('size-3.5', updateRunning && 'animate-spin')} />
                 <span>{updateRunning ? p.updatingAll : p.updateAll}</span>
               </DropdownMenuItem>
-              {/* Registry updates above, this machine's plugin folder below: the separator keeps
-                  a destructive-looking Rescan away from the update actions. */}
-              <DropdownMenuSeparator />
               {!requestGateway.ownerKey && (
                 <DropdownMenuItem onSelect={() => void revealPluginsDir()}>
                   <FolderOpen className="size-3.5" />

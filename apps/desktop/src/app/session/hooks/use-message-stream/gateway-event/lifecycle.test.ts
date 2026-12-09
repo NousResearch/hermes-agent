@@ -269,6 +269,24 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect($backendProfileSkins.get()['hermes-contributor']).toBeUndefined()
   })
 
+  it('repaints a skin a reconnect reported back on stock when that profile switches to it again', () => {
+    const ready = (profileSkins: Record<string, unknown>) =>
+      skinEventCtx(
+        'gateway.ready',
+        { skin: { name: 'default' }, skin_profile: 'default', profile_skins: profileSkins },
+        { eventProfile: 'hermes-contributor' }
+      )
+
+    handleLifecycleEvent(skinEventCtx('skin.changed', synthwave, { eventProfile: 'hermes-contributor' }))
+    expect($pendingSkinApply.get()).toBe('synthwave-84')
+    $pendingSkinApply.set(null) // the provider consumed it
+
+    // Back on stock while disconnected, then switched to synthwave again after the reconnect.
+    handleLifecycleEvent(ready({}))
+    handleLifecycleEvent(skinEventCtx('skin.changed', synthwave, { eventProfile: 'hermes-contributor' }))
+    expect($pendingSkinApply.get()).toBe('synthwave-84')
+  })
+
   it("drops the outgoing profile's built-in skin CSS when the incoming one never reported that skin", () => {
     $activeGatewayProfile.set('default')
 

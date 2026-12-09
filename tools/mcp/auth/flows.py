@@ -1176,7 +1176,7 @@ async def login_device(name, server_url, oauth_config):
         if provider.context.client_info is not None:
             await storage.set_client_info(provider.context.client_info)
         if provider.context.oauth_metadata is not None:
-            storage.save_oauth_metadata(provider.context.oauth_metadata)
+            storage.save_oauth_metadata(provider.context.oauth_metadata, server=provider.context.auth_server_url)
         bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
         if not provider._hermes_configured_client_refused:

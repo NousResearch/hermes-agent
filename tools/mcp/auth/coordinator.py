@@ -349,15 +349,18 @@ def _issuer_names_server(issuer: str, advertised: str) -> bool:
     return host_root or _metadata_names_server(SimpleNamespace(issuer=issuer), advertised)
 
 
-def configured_secret_belongs_at(storage: HermesTokenStorage, client_id: str, issuer: str) -> bool:
+def configured_secret_belongs_at(storage: HermesTokenStorage, client_id: str, issuer: str, *,
+                                 server: str | None = None) -> bool:
     """Whether the configured client may authenticate at the authorization server whose metadata names
-    *issuer*: the server it is bound to, else the one its pre-binding evidence names, else any (nothing
-    ties it to a server yet). Every token request carrying the configured secret is checked against this,
-    whatever client record or tokens it was built from."""
+    *issuer*, fetched for the PRM-advertised *server* when known: the server it is bound to, else the one
+    its pre-binding evidence names, else any (nothing ties it to a server yet). Every token request
+    carrying the configured secret is checked against this, whatever client record or tokens it was built
+    from. A known *server* must be the bound one itself: path-scoped servers on one host may all name that
+    host as their issuer, so the issuer alone cannot tell them apart."""
     from mcp.client.auth.utils import issuers_match  # health: allow PLC0415 -- the MCP SDK is imported lazily across this module
     bound = storage.configured_client_issuer(client_id)
     if bound:
-        return _issuer_names_server(issuer, bound)
+        return issuers_match(server, bound) if server else _issuer_names_server(issuer, bound)
     evidence = storage.configured_client_evidence(client_id)
     return not evidence or issuers_match(evidence, issuer) or _issuer_names_server(evidence, issuer)
 
@@ -498,6 +501,8 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         # A refresh token set aside because no metadata could say where it would go; reloaded from disk,
         # and discovery retried, once a token request is due (``async_auth_flow``).
         self._hermes_grant_set_aside = False
+        # The metadata ``_initialize`` loaded from the cache, and the server recorded with it.
+        self._hermes_cached_metadata: tuple[Any, str | None] = (None, None)
 
     def _hermes_storage(self):
         return self.context.storage if isinstance(self.context.storage, HermesTokenStorage) else None
@@ -516,6 +521,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             meta = storage.load_oauth_metadata()
             if meta is not None:
                 self.context.oauth_metadata = meta
+                self._hermes_cached_metadata = (meta, storage.loaded_metadata_server)
         enforce_refresh_token_issuer(self.context)
         tokens = self.context.current_tokens
         if tokens is not None and tokens.expires_in is not None:
@@ -545,11 +551,23 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         meta = self.context.oauth_metadata
         return str(meta.issuer) if meta is not None else self.context.get_authorization_base_url(self.context.server_url)
 
+    def _hermes_metadata_server(self) -> str | None:
+        """The PRM-advertised server the live metadata was fetched for: recorded with it when it came from
+        the cache, else the server the discovery that installed it advertised. None without PRM, or for a
+        cache an older Hermes saved."""
+        meta, (cached, server) = self.context.oauth_metadata, self._hermes_cached_metadata
+        if meta is None:
+            return None
+        if meta is cached:
+            return server
+        return str(self.context.auth_server_url) if self.context.auth_server_url else None
+
     def _hermes_presents_configured_secret_elsewhere(self) -> bool:
         target = self._hermes_configured_secret_target()
         storage = self._hermes_storage()
         return bool(target and storage is not None
-                    and not configured_secret_belongs_at(storage, self._hermes_configured_client_id, target))
+                    and not configured_secret_belongs_at(storage, self._hermes_configured_client_id, target,
+                                                         server=self._hermes_metadata_server()))
 
     def _hermes_drop_refresh_elsewhere(self) -> None:
         """Drop a loaded refresh token the configured client would redeem at a server it does not belong
@@ -1154,7 +1172,7 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
                 self.context.oauth_metadata = asm
                 storage = self._hermes_storage()
                 if storage is not None:
-                    storage.save_oauth_metadata(asm)
+                    storage.save_oauth_metadata(asm, server=self.context.auth_server_url)
                 logger.debug(
                     "MCP OAuth '%s': pre-flight ASM discovered token_endpoint=%s",
                     self._hermes_server_name,
@@ -1182,9 +1200,10 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
         storage = self._hermes_storage()
         if meta is None or storage is None:
             return
-        existing = storage.load_oauth_metadata()
-        if existing is None or str(existing.token_endpoint) != str(meta.token_endpoint):
-            storage.save_oauth_metadata(meta)
+        existing, server = storage.load_oauth_metadata(), self._hermes_metadata_server()
+        if (existing is None or str(existing.token_endpoint) != str(meta.token_endpoint)
+                or storage.loaded_metadata_server != server):
+            storage.save_oauth_metadata(meta, server=server)
 
     async def _is_invalid_client_at_token_endpoint(self, response: Any) -> bool:
         token_endpoint = getattr(getattr(self.context, "oauth_metadata", None), "token_endpoint", None)

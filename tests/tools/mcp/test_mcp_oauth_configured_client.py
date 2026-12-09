@@ -485,6 +485,38 @@ def test_configured_client_refresh_presents_the_secret_only_to_its_own_server(he
         srv.connect()  # a later build: the login's own probe, a restart
         assert srv.secret_posts_outside(as1) == [], name
 
+    # The same race between path-scoped sibling servers on one host whose metadata both name that host as
+    # issuer: the issuer cannot tell them apart, the server the metadata was fetched for can (Greptile).
+    # Its metadata either arrives with the tokens (saved after the sign-in) or is fetched again before
+    # the refresh.
+    tenant_a, tenant_b = f"{as1}/tenant-a", f"{as1}/tenant-b"
+    for with_metadata in (False, True):
+        srv = _MovingAuthServer(hermes_home, monkeypatch, name=f"race_origin_issued_siblings_{with_metadata}")
+        srv.refresh_tokens, srv.current, srv.issued_by_origin = True, tenant_a, True
+        srv.connect()
+        srv.current, srv.registered_client_id = tenant_b, "configured"
+        srv.login_wipe()
+        srv.connect()
+        storage = HermesTokenStorage(srv.name)
+        late = [storage._tokens_path(), *([storage._meta_path()] if with_metadata else [])]
+        written = {path: path.read_text() for path in late}
+        held = srv.provider()
+        for path, text in written.items():
+            path.write_text(text)
+        srv.expire_tokens()
+        srv.connect(held)
+        srv.expire_tokens()
+        srv.connect()
+        assert srv.secret_posts_outside(tenant_a) == [], with_metadata
+    # Back at its own server, the configured client still refreshes there.
+    srv.current, srv.registered_client_id = tenant_a, None
+    srv.login_wipe()
+    srv.connect()
+    srv.expire_tokens()
+    srv.connect()
+    assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (tenant_a, "configured", True))
+    assert srv.secret_posts_outside(tenant_a) == []
+
     # (name, PRM-advertised server or None, metadata issuer suffix, metadata issued by the origin, flow).
     # A path-scoped issuer on a server without PRM is a device-flow shape: the browser flow refuses it.
     # Each signs in bound, or as before bindings existed: evidence from the tokens' recorded issuer

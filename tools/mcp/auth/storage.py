@@ -46,6 +46,9 @@ _TOKEN_DIR_NAME = "mcp-tokens"
 # Marks a client record Hermes wrote from ``oauth.client_id``. A registration response cannot carry it:
 # the SDK validates it into its model, which drops unknown keys, and ``set_client_info`` writes that.
 _CONFIGURED_CLIENT_MARK = "hermes_configured"
+# The authorization server a saved metadata document was fetched for (the PRM-advertised server). Its
+# ``issuer`` cannot stand in: path-scoped servers on one host may all name that host as their issuer.
+_METADATA_SERVER_KEY = "hermes_server"
 _BINDING_LOCK_TIMEOUT_SECONDS = 30.0
 _binding_lock_holders: dict[str, threading.local] = {}
 _binding_lock_holders_guard = threading.Lock()
@@ -260,6 +263,8 @@ class HermesTokenStorage:
         # Whether the client record ``get_client_info`` last returned is the configured client
         # (``write_configured_client_info``), read in the same load: never a registration of its own.
         self.loaded_client_configured = False
+        # The server ``load_oauth_metadata`` last read recorded for its document (``save_oauth_metadata``).
+        self.loaded_metadata_server: str | None = None
         self._bound_issuer: str | None = None
 
     def _path(self, suffix: str) -> Path:
@@ -425,17 +430,25 @@ class HermesTokenStorage:
         _write_json(self._client_info_path(), data)
         logger.debug("OAuth client info saved for %s", self._server_name)
 
-    def save_oauth_metadata(self, metadata: OAuthMetadata) -> None:
+    def save_oauth_metadata(self, metadata: OAuthMetadata, *, server: str | None) -> None:
         """Persist server metadata so a restarted process can refresh without re-discovery;
-        otherwise the SDK guesses ``{server_url}/token`` (404) and forces re-auth."""
-        _write_json(self._meta_path(), _model_json(metadata))
+        otherwise the SDK guesses ``{server_url}/token`` (404) and forces re-auth. *server* is the
+        PRM-advertised server the document was fetched for (None without PRM)."""
+        _write_json(self._meta_path(), {**_model_json(metadata), **({_METADATA_SERVER_KEY: str(server)} if server else {})})
         logger.debug("OAuth metadata saved for %s", self._server_name)
 
     def load_oauth_metadata(self) -> OAuthMetadata | None:
         """Cached discovery, or None. Unlike the token and client files, an unreadable cache reads as
         absent: it is replaceable by re-discovery, so it must not block a valid stored grant."""
+        servers: list[str | None] = []
+
+        def fixup(data: dict) -> None:
+            server = data.pop(_METADATA_SERVER_KEY, None)
+            servers.append(server if isinstance(server, str) and server else None)
         try:
-            return self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata")
+            meta = self._load_model(self._meta_path(), "OAuthMetadata", "OAuth metadata", fixup)
+            self.loaded_metadata_server = servers[0] if meta is not None and servers else None
+            return meta
         except OSError as exc:
             logger.warning("Unreadable OAuth metadata cache for %s (re-discovering): %s", self._server_name, exc)
             return None

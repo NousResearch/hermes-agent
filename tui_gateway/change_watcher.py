@@ -319,9 +319,15 @@ def _broadcast_skin_if_changed() -> None:
             sig = _under_home(home_str, _skin_sig)
             seen = _skin_sig_by_home.get(home_str)
             _skin_sig_by_home[home_str] = sig
-            if seen is None or sig == seen:
+            if sig == seen or (seen is None and not host_scoped):
                 continue  # first sight seeds: the attach's ready/describe already carried this skin
-            _deliver_skin(Path(home_str), _under_home(home_str, resolve_skin), transports, launch)
+            payload = _under_home(home_str, resolve_skin)
+            if seen is not None:
+                _deliver_skin(Path(home_str), payload, transports, launch)
+            elif _off_stock(payload):
+                # First sight of a home no host tab's ready listed (served after it connected): only
+                # the profile-bound peers got this skin on attach.
+                _deliver_skin(Path(home_str), payload, ({}, host_scoped), launch)
 
     # Snapshots: connect and config.set workers seed baselines (and profiles come and go) while
     # this thread prunes, and a live walk raises on a concurrent insert.

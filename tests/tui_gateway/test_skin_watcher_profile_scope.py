@@ -145,7 +145,8 @@ def test_host_scoped_peer_receives_served_secondary_profile_skin_tagged_with_pro
         server.register_live_transport(peer)
 
     server._note_skin_broadcast()
-    server._broadcast_skin_if_changed()  # seeds secondary baselines silently
+    server.resolve_served_profile_skins()  # the host tab's gateway.ready seeds every served home
+    server._broadcast_skin_if_changed()
 
     _write_custom_skin(work, "synthwave-84")
     _write_skin(work, "synthwave-84")
@@ -185,12 +186,33 @@ def test_a_cold_multiplexed_gateway_watches_every_served_profile_for_host_tabs(h
     host_peer = _Peer(host_scoped=True)
     server.register_live_transport(host_peer)
     server._note_skin_broadcast()
+    server.resolve_served_profile_skins()  # the host tab's gateway.ready seeds every served home
     server._broadcast_skin_if_changed()
 
     _write_skin(work, "mono")
     server._broadcast_skin_if_changed()
 
     assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "mono")]
+
+
+def test_a_profile_served_after_a_host_tab_connected_reaches_it(homes, monkeypatch):
+    """A profile first served after a tab's ``gateway.ready`` (created or cloned with its own skin) was
+    never in that tab's list: the watcher's first sight of it pushes its off-stock skin to host tabs,
+    and stays silent for profile-bound peers, which got it on attach."""
+    server, default, work = homes
+    _cold_multiplexed_gateway(server, monkeypatch, default)
+    host_peer, work_peer = _Peer(host_scoped=True), _Peer(skin_home=str(work))
+    server.register_live_transport(host_peer)
+    server.register_live_transport(work_peer)
+    server._note_skin_broadcast()
+
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)  # the runner starts serving work
+    server._broadcast_skin_if_changed()
+
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "synthwave-84")]
+    assert _skins(work_peer) == []
 
 
 def test_host_scoped_tab_bound_to_a_secondary_still_follows_every_profile(homes, monkeypatch):
@@ -203,6 +225,7 @@ def test_host_scoped_tab_bound_to_a_secondary_still_follows_every_profile(homes,
     tab = _Peer(skin_home=str(work), host_scoped=True)
     server.register_live_transport(tab)
     server._note_skin_broadcast()
+    server.resolve_served_profile_skins()  # the host tab's gateway.ready seeds every served home
     server._broadcast_skin_if_changed()
 
     _write_skin(work, "mono")
@@ -260,7 +283,8 @@ def test_owner_skin_rpc_broadcast_updates_secondary_baseline_and_reaches_host_sc
     server.register_live_transport(host_peer)
     server.register_live_transport(default_peer)
     server._note_skin_broadcast()
-    server._broadcast_skin_if_changed()  # seed work baseline
+    server.resolve_served_profile_skins()  # the host tab's gateway.ready seeds every served home
+    server._broadcast_skin_if_changed()
 
     _write_skin(default, "slate")  # unbroadcast change on default
     _write_custom_skin(work, "synthwave-84")
@@ -299,6 +323,7 @@ def test_owner_skin_rpc_in_the_owner_scope_repaints_that_profiles_peers_only(hom
     for peer in (host_peer, work_peer, default_peer):
         server.register_live_transport(peer)
     server._note_skin_broadcast()
+    server.resolve_served_profile_skins()  # the host tab's gateway.ready seeds every served home
     server._broadcast_skin_if_changed()
 
     _write_custom_skin(work, "synthwave-84")

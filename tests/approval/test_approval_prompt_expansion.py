@@ -47,8 +47,11 @@ PROMPT_EXPANSIONS = [
     pytest.param("export PS4='\\140touch marker\\140'; set -x; :", id="ps4-export"),
     pytest.param("export P\"S4\"='\\140touch marker\\140'; set -x; :", id="ps4-quoted-name"),
     pytest.param("printf -v PS4 %s x; set -x; :", id="ps4-printf-v"),
+    pytest.param("printf -vPS4 %s '\\140touch marker\\140'; set -x; :", id="ps4-option-cluster"),
     pytest.param("declare -n r=PS4; r=x; set -x; :", id="ps4-nameref"),
     pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env"),
+    # PS4 is matched without a name boundary, so a longer name containing it prompts too.
+    pytest.param("MYPS4=x; echo $PS40", id="ps4-inside-other-names"),
 ]
 
 NOT_RUN = [
@@ -56,7 +59,7 @@ NOT_RUN = [
 ] + [
     pytest.param("echo ${a}", id="plain"),
     pytest.param("echo ${a@p}", id="lowercase-p"),
-    pytest.param("MYPS4=x; echo $PS40; set -x; :", id="other-names"),
+    pytest.param("PS=x; echo $PS3 $ps4", id="other-names"),
 ]
 
 
@@ -102,7 +105,8 @@ def test_prompt_expansion_is_a_finding_only_a_human_may_approve_once(command, ga
     pytest.param("echo ${a[ 0 ]@P}", id="subscript-with-spaces"),
     pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body"),
     pytest.param("PS4='\\140touch marker\\140'; set -x; :", id="ps4-xtrace"),
-    pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env")])
+    pytest.param("env PS4='\\140touch marker\\140' bash -xc :", id="ps4-env"),
+    pytest.param("printf -vPS4 %s '\\140touch marker\\140'; set -x; :", id="ps4-option-cluster")])
 def test_yolo_and_off_refuse_a_prompt_expansion(bypass, command, gate, monkeypatch):
     if bypass == "yolo":
         monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", True)

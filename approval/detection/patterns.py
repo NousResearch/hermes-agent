@@ -427,7 +427,6 @@ def hardline_scan_incomplete(command: str) -> bool:
 # a value that reads as data (`a='\140touch marker\140'`) executes when expanded. The other
 # @-transforms (Q K k A a E u U L) do not prompt-expand: they produce a word that is not re-parsed —
 # no more hidden than a plain `$name`.
-_PS4_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])PS4(?![A-Za-z0-9_])")
 _QUOTE_CHARS = str.maketrans("", "", "'\"\\")
 
 
@@ -437,11 +436,12 @@ def _may_expand_prompt_string(command: str) -> bool:
     Bash only accepts the operator as a literal ``@P}`` (modulo backslash-newline), so the text test
     is exact for what runs, but where it runs is not judged: heredoc bodies, ANSI-C quoting, quotes
     inside ``$(…)`` and carriers such as ``xargs bash -c`` or ``trap`` make a quote or comment walk
-    disagree with bash. A quoted or commented mention is flagged too. PS4 is matched with quotes and
-    backslashes removed (``export P"S4"=…`` assigns it) and in any role: assignment, ``export``,
-    ``declare``, ``printf -v``, ``env``, a nameref target. Both checks are linear in the length."""
+    disagree with bash. A quoted or commented mention is flagged too. PS4 is matched as a substring
+    with quotes and backslashes removed (``export P"S4"=…`` assigns it), with no name boundary: an
+    option cluster can carry the name (``printf -vPS4``), so ``GPS4`` or ``$PS40`` prompt too. Both
+    checks are linear in the length."""
     text = command.replace("\\\n", "")  # bash joins backslash-newline before it reads `${`
-    return "@P}" in text or _PS4_NAME_RE.search(text.translate(_QUOTE_CHARS)) is not None
+    return "@P}" in text or "PS4" in text.translate(_QUOTE_CHARS)
 
 
 def _detect_hardline_command(command: str) -> tuple:

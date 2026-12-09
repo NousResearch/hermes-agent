@@ -173,6 +173,13 @@ def _untracked_insertions(cwd: str, rel: str) -> int:
         return 0
 
 
+def _revision_arg(ref: str) -> str:
+    """A caller-supplied revision; one starting with ``-`` would be read as a git option."""
+    if ref.startswith("-"):
+        raise RuntimeError(f"Invalid revision: {ref}")
+    return ref
+
+
 def _branch_base(cwd: str) -> str | None:
     """Merge-base with the remote default branch for "all branch changes"."""
     head = _origin_head_abbrev(cwd)
@@ -291,10 +298,10 @@ def review_list(cwd: str, scope: str, base_ref: str | None) -> dict:
         base = _branch_base(cwd) if scope == "branch" else base_ref
         if not base:
             return {"files": [], "base": None}
-        rng = f"{base}...HEAD" if scope == "branch" else base
+        rng = f"{base}...HEAD" if scope == "branch" else _revision_arg(base)
         files = [
             {"path": path, "added": a, "removed": r, "status": "M", "staged": False}
-            for path, (a, r) in _numstat(cwd, [rng]).items()
+            for path, (a, r) in _numstat(cwd, ["--end-of-options", rng]).items()
         ]
         if scope == "lastTurn":
             seen = {f["path"] for f in files}
@@ -329,14 +336,14 @@ def _all_add_diff(cwd: str, file_path: str) -> str:
 def _single_file_diff(cwd: str, args: list[str], file_path: str) -> str:
     """Literal Git pathspecs still expand directories, including deleted ones."""
     literal = f":(literal){file_path}"
-    names = _git_out(cwd, ["diff", *args, "--no-renames", "--name-only", "-z", "--", literal])
+    names = _git_out(cwd, ["diff", "--no-renames", "--name-only", "-z", *args, "--", literal])
     if not names:
         return ""
     root = Path(_git_line(cwd, ["rev-parse", "--show-toplevel"]))
     target = (Path(cwd) / file_path).resolve()
     if any((root / name).resolve() != target for name in names.split("\0") if name):
         raise RuntimeError("Expected a single file, not a directory")
-    return _git_out(cwd, ["diff", *args, "--no-renames", "--", literal])
+    return _git_out(cwd, ["diff", "--no-renames", *args, "--", literal])
 
 
 def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, staged: bool) -> str:
@@ -344,9 +351,9 @@ def review_diff(cwd: str, file_path: str, scope: str, base_ref: str | None, stag
         return ""
     if scope == "branch":
         base = _branch_base(cwd)
-        return _single_file_diff(cwd, [f"{base}...HEAD"], file_path) if base else ""
+        return _single_file_diff(cwd, ["--end-of-options", f"{base}...HEAD"], file_path) if base else ""
     if scope == "lastTurn":
-        return _single_file_diff(cwd, [base_ref], file_path) if base_ref else ""
+        return _single_file_diff(cwd, ["--end-of-options", _revision_arg(base_ref)], file_path) if base_ref else ""
     if staged:
         return _single_file_diff(cwd, ["--cached"], file_path)
     worktree = _single_file_diff(cwd, [], file_path)
@@ -394,7 +401,7 @@ def repo_root(cwd: str) -> str | None:
 
 
 def review_rev_parse(cwd: str, ref: str | None) -> str | None:
-    return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
+    return _git_line(cwd, ["rev-parse", "--verify", "--end-of-options", _revision_arg(ref or "HEAD")]) or None
 
 
 def _has_staged(raw: str) -> bool:
@@ -785,7 +792,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
     target = _unique_dir(os.path.join(root, ".worktrees", slug))
     args = ["worktree", "add", "-b", branch, target]
     if options.get("base"):
-        base = str(options["base"])
+        base = _revision_arg(str(options["base"]))
         # Fetch just that branch so a stale remote-tracking ref is fresh; fetch failures
         # (offline / no remote) are ignored — git uses the local ref or raises a clear error
         # below if it is entirely missing.
@@ -798,7 +805,7 @@ def worktree_add(cwd: str, options: dict) -> dict:
             # Branching off a remote-tracking ref auto-wires upstream tracking; the user wants
             # a standalone local branch (Electron-op parity).
             args.append("--no-track")
-        args.append(base)
+        args += ["--end-of-options", base]
     code, _, err = _git_write(root, args)
     if code != 0:
         if "already exists" not in (err or "").lower():

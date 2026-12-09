@@ -1038,11 +1038,17 @@ class SessionPersistenceMixin:
                     scope = self._routing_scope()
                     store.routing.upsert_routing_entry(session_key, entry_json, routing_scope=scope)
                     fast_persisted[session_key] = (revision, entry_json)
-                    fence = fences.get(session_key)
-                    if fence is not None and fence[0] > revision:
-                        # A route was published while this upsert ran: write it back over ours.
+                    written_rev = revision
+                    repaired = False
+                    while True:
+                        fence = fences.get(session_key)
+                        if fence is None or fence[0] <= written_rev:
+                            break
                         store.routing.upsert_routing_entry(session_key, fence[1], routing_scope=scope)
                         fast_persisted[session_key] = fence
+                        written_rev = fence[0]
+                        repaired = True
+                    if repaired:
                         return False
                 return True
             except Exception as exc:

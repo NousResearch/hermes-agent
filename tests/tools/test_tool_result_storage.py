@@ -197,6 +197,29 @@ class TestSafeResultFilename:
 
 # ── _build_persisted_message ──────────────────────────────────────────
 
+    def test_execute_exception_logs_warning(self, caplog):
+        """A transport error must not vanish: the caller only sees False, so the log
+        line is the only place the reason survives."""
+        env = MagicMock()
+        env.execute.side_effect = RuntimeError("connection lost")
+        with caplog.at_level("WARNING", logger="tools.results"):
+            result = _write_to_sandbox("content", "/tmp/hermes-results/abc.txt", env)
+
+        assert result is False
+        assert "env.execute() raised RuntimeError: connection lost" in caplog.text
+        assert "/tmp/hermes-results/abc.txt" in caplog.text
+
+    def test_nonzero_return_logs_exit_and_output(self, caplog):
+        env = MagicMock()
+        env.execute.return_value = {"output": "disk full", "returncode": 28}
+        with caplog.at_level("WARNING", logger="tools.results"):
+            result = _write_to_sandbox("content", "/tmp/hermes-results/abc.txt", env)
+
+        assert result is False
+        assert "exit code 28" in caplog.text
+        assert "disk full" in caplog.text
+
+
 class TestBuildPersistedMessage:
     def test_structure(self):
         msg = _build_persisted_message(
@@ -221,6 +244,20 @@ class TestBuildPersistedMessage:
             file_path="/tmp/hermes-results/test123.txt")
         assert "re-run the original tool" not in msg
         assert "inspect the current state before retrying" in msg
+
+    def test_sub_kb_size_shows_bytes(self):
+        msg = _build_persisted_message(
+            preview="x", has_more=False, original_size=16,
+            file_path="/tmp/hermes-results/tiny.txt")
+        assert "16 characters, 16 bytes" in msg
+        assert "0.0 KB" not in msg
+
+    def test_kb_boundary_shows_kb(self):
+        msg = _build_persisted_message(
+            preview="x", has_more=False, original_size=1024,
+            file_path="/tmp/hermes-results/one-kb.txt")
+        assert "1,024 characters, 1.0 KB" in msg
+
 
 # ── maybe_persist_tool_result ─────────────────────────────────────────
 

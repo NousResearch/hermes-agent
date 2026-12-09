@@ -190,6 +190,33 @@ def test_installer_wait_is_bounded(tmp_path, monkeypatch, foreign_pid):
     assert not (root / "install-stamp.json").exists()
 
 
+@pytest.mark.parametrize(("flags", "phase"), [([], "install"), (["--finish-update"], "post-update")],
+                         ids=["install", "finish-update"])
+def test_completion_entry_announces_the_phase_of_its_own_flow(tmp_path, monkeypatch, flags, phase):
+    """One entry point finishes an install or an interrupted update (#126855).
+
+    The maintenance tail must be announced with the wording of the flow the operator is in:
+    update wording on a fresh install, or install wording while an update is still finishing,
+    both misreport what the remaining work belongs to.
+    """
+    root = _repo(tmp_path)
+    (root / "hermes_cli").mkdir()
+    (root / "hermes_cli" / "source_completion.py").touch()
+    _sandboxed_marker(tmp_path, monkeypatch)
+    phases: list = []
+
+    def maintenance(**kwargs):
+        phases.append(kwargs["maintenance_phase"])
+        return True
+
+    _completion_dependencies(monkeypatch, maintenance)
+    monkeypatch.setattr("pm.environments.activate_dependencies", lambda root: None)
+
+    assert main(["--source", str(root), "--prepared", *flags]) == 0
+    assert phases == [phase]
+    assert (root / "install-stamp.json").is_file()
+
+
 def test_completion_runs_under_a_parents_claim_without_releasing_it(tmp_path):
     """A tail spawned by an orchestrator that holds the lock (venv_sync's
     interrupted-update finish, the updater's own completion child) runs under

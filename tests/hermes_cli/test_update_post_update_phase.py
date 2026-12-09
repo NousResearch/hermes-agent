@@ -26,7 +26,7 @@ def tail(monkeypatch):
     """Run the REAL tail loop with every step stubbed; ``run()`` returns the step log."""
     import hermes_cli._install_repair as repair
     import hermes_cli._launchers as launchers
-    import hermes_cli.update_cmd as update_cmd
+    from hermes_cli import update_cmd
 
     class _MainRef:
         PROJECT_ROOT = "/unused"
@@ -84,3 +84,12 @@ def test_tail_accepts_install_phase(tail, capsys):
     out = capsys.readouterr().out
     assert "→ Finishing install maintenance" in out
     assert "✓ Install maintenance finished." in out
+
+
+def test_tail_defaults_to_the_post_update_phase(tail, capsys):
+    """The updater calls the tail bare, so its default wording is the post-update one."""
+    maint._print_post_update_notices_and_self_heals()
+    out = capsys.readouterr().out
+    assert HEADER in out
+    assert MARKER in out
+    assert "install" not in out

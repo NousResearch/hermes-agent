@@ -70,7 +70,7 @@ it.each([
   },
   {
     connection: { connectionId: 'vps', mode: 'remote', profile: 'default' },
-    expected: 'hermes-media://stream/%2Ftmp%2Fclip.mp4',
+    expected: 'hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=default',
     name: 'local tile while foreground is remote',
     path: '/tmp/clip.mp4',
     scope: { ...MAIN_COMPOSER_SCOPE, connectionId: LOCAL_CONNECTION_ID, profile: 'default', target: 'tile:local' as const }
@@ -96,7 +96,7 @@ it.each([
   expect(result.current.src).toBe(expected)
 })
 
-it('keeps Electron local tile playback local on an untagged remote primary with a known local session', async () => {
+it('routes an Electron local tile through its owner backend on an untagged remote primary with a known local session', async () => {
   Object.assign(win, { hermesDesktop: {} })
   $connection.set({ authMode: 'oauth', mode: 'remote', profile: 'default' } as never)
   setSessionOwnerResolver(id => (id === 'sess-local' ? { connectionId: LOCAL_CONNECTION_ID, profile: 'laptop' } : null))
@@ -118,5 +118,5 @@ it('keeps Electron local tile playback local on an untagged remote primary with 
   const { result } = renderHook(() => useMediaPlaybackSrc('/tmp/clip.mp4'), { wrapper })
 
   await waitFor(() => expect(result.current.src).not.toBe(''))
-  expect(result.current.src).toBe('hermes-media://stream/%2Ftmp%2Fclip.mp4')
+  expect(result.current.src).toBe('hermes-media://remote/%2Ftmp%2Fclip.mp4?connectionId=local&profile=laptop')
 })

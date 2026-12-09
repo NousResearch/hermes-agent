@@ -403,10 +403,9 @@ export async function resolveMediaPlaybackSrc(path: string, owner?: OwnerScope, 
       })
     }
 
-    const ownerConnectionId = via?.connectionId?.trim() || undefined
-    const remoteOwner = ownerConnectionId ? ownerConnectionId !== LOCAL_CONNECTION_ID : isRemoteGateway()
-
-    return remoteOwner ? mediaGatewayStreamUrl(path, via) : mediaStreamUrl(path)
+    // A pinned owner, `local` included, may follow a profile SSH/URL override, so main resolves
+    // that owner's backend before reading the clip from this disk or its gateway.
+    return via?.connectionId?.trim() || isRemoteGateway() ? mediaGatewayStreamUrl(path, via) : mediaStreamUrl(path)
   }
 
   return resolveMediaDisplaySrc(path, owner, sessionId)
@@ -445,12 +444,11 @@ export function mediaGatewayStreamUrl(path: string, owner?: OwnerScope): string 
   const conn = $connection.get()
   const ownerConnectionId = owner?.connectionId?.trim() || undefined
   const ownerProfile = owner?.profile?.trim() || undefined
-  const explicitRemote = Boolean(ownerConnectionId && ownerConnectionId !== LOCAL_CONNECTION_ID)
 
-  if (explicitRemote || (ownerConnectionId !== LOCAL_CONNECTION_ID && isRemoteGateway())) {
+  if (ownerConnectionId || isRemoteGateway()) {
     const file = encodeURIComponent(path)
-    const connectionId = explicitRemote ? ownerConnectionId : conn?.connectionId
-    const profile = explicitRemote ? ownerProfile : ownerProfile || conn?.profile
+    const connectionId = ownerConnectionId ?? conn?.connectionId
+    const profile = ownerConnectionId ? ownerProfile : ownerProfile || conn?.profile
 
     const scope = [
       connectionId ? `connectionId=${encodeURIComponent(connectionId)}` : '',

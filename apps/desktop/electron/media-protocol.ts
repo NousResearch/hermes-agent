@@ -43,6 +43,7 @@ export interface MediaRemoteConnection {
   headers?: Record<string, string>
   mode?: 'local' | 'remote'
   token?: null | string
+  sharedPrimary?: boolean
   sharedRemote?: boolean
 }
 
@@ -192,7 +193,7 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
 
     const headers = mediaRequestHeaders(request.headers)
 
-    if (target.mode === 'stream') {
+    const streamLocal = async (): Promise<Response> => {
       try {
         const resolvedPath = await dependencies.resolveLocalFile(target.filePath)
 
@@ -206,20 +207,27 @@ export function createMediaProtocolHandler(dependencies: MediaProtocolDependenci
       }
     }
 
+    if (target.mode === 'stream') {
+      return streamLocal()
+    }
+
     try {
       const connection = await dependencies.resolveRemoteConnection({
         connectionId: target.connectionId,
         profile: target.profile
       })
 
+      // A `local` owner can still resolve to an SSH/URL profile override; only a backend that
+      // resolves to this machine reads the clip from local disk.
       if (connection.mode !== 'remote') {
-        return new Response('Remote media backend unavailable', { status: 404 })
+        return await streamLocal()
       }
 
+      // Shared backends serve every profile, so the clip names its owner's profile per request.
       const endpoint = remoteMediaEndpoint(
         connection.baseUrl,
         target.filePath,
-        connection.sharedRemote ? target.profile : undefined
+        connection.sharedRemote || connection.sharedPrimary ? target.profile : undefined
       )
 
       // The gateway's configured extra headers (access-proxy gates) travel on

@@ -28,10 +28,22 @@ import { confirm } from '@/store/confirm'
 import { notify, notifyError } from '@/store/notifications'
 import type { ActionStatusResponse } from '@/types/hermes'
 
+import { useHostSupport } from '../hooks/use-host-support'
 import { MemoryLayersSummary } from '../settings/memory/memory-layers'
 
 const ACTION_POLL_MS = 1200
 const ACTION_POLL_LIMIT = 240 // ~5 minutes of polling before giving up.
+
+type CuratorStateKey = 'active' | 'disabled' | 'paused'
+
+const CURATOR_BADGE: Record<CuratorStateKey, { className: string; variant: 'muted' | 'success' | 'warn' }> = {
+  active: { className: 'bg-ds-success/15 text-ds-success', variant: 'success' },
+  disabled: { className: 'bg-(--ui-bg-quinary) text-(--ui-text-tertiary)', variant: 'muted' },
+  paused: { className: 'bg-ds-warning/15 text-ds-warning', variant: 'warn' }
+}
+
+const curatorStateKey = (curator: CuratorStatusResponse): CuratorStateKey =>
+  !curator.enabled ? 'disabled' : curator.paused ? 'paused' : 'active'
 
 function formatBytes(size: number): string {
   if (size <= 0) {
@@ -53,9 +65,18 @@ function formatBytes(size: number): string {
  *  `backup` / `debug share` / `curator` / `memory` (the dashboard System page's
  *  ops section). Spawn-based actions tail their logs inline via the shared
  *  /api/actions status endpoint. */
+/** Backup copies config.yaml; a cloud agent on remote configuration has none (as in Settings), and
+ *  nothing runs before the machine has said which it is. */
+function useBackupGate() {
+  const support = useHostSupport()
+
+  return { blocked: support.pending || !support.configFile, unavailable: !support.configFile }
+}
+
 export function MaintenancePanel() {
   const { t } = useI18n()
   const mm = t.commandCenter.maintenance
+  const backup = useBackupGate()
 
   // A fresh object per launch: the backend reuses one fixed name per op, so a bare name
   // would leave the tail effect's deps unchanged when the same op runs again.
@@ -240,8 +261,8 @@ export function MaintenancePanel() {
           onRun={() => void shareDebug()}
         />
         <OpRow
-          description={mm.backupDesc}
-          disabled={actionStatus?.running === true}
+          description={backup.unavailable ? t.settings.backup.unavailableHere : mm.backupDesc}
+          disabled={actionStatus?.running === true || backup.blocked}
           label={mm.backup}
           onRun={() => void launch(mm.backup, runBackup)}
         />
@@ -296,14 +317,11 @@ export function MaintenancePanel() {
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-[length:var(--conversation-text-font-size)] font-medium">{mm.curator}</span>
+                {/* The variant carries the state into the redesign, which paints badges by variant; the
+                    classes keep classic's own tints (the dark: pins hold its dark ink as it was). */}
                 <Badge
-                  className={cn(
-                    !curator.enabled
-                      ? 'bg-(--ui-bg-quinary) text-(--ui-text-tertiary)'
-                      : curator.paused
-                        ? 'bg-amber-500/15 text-amber-400'
-                        : 'bg-emerald-500/15 text-emerald-400'
-                  )}
+                  className={cn(CURATOR_BADGE[curatorStateKey(curator)].className)}
+                  variant={CURATOR_BADGE[curatorStateKey(curator)].variant}
                 >
                   {!curator.enabled ? mm.curatorDisabled : curator.paused ? mm.curatorPaused : mm.curatorActive}
                 </Badge>

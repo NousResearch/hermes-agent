@@ -2,7 +2,6 @@ import type { ReadableAtom } from 'nanostores'
 
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
 
-import { PortalComposerSubrow } from './portal-subrow'
 import { PortalVoiceGlow } from './portal-voice-strip'
 
 /**
@@ -14,61 +13,37 @@ export function portalShellClass(portal: boolean) {
 }
 
 interface PortalComposerBelowCardProps {
-  busy: boolean
   conversation: {
     levelStore: ReadableAtom<number>
     muted: boolean
     status: ConversationStatus
   }
   conversationActive: boolean
-  cwd?: null | string
-  disabled: boolean
   guidedChat: boolean
-  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   portal: boolean
-  profile?: null | string
-  sessionId?: null | string
 }
 
 /**
- * The two things that sit OUTSIDE the card, in the shell: the voice-level glow flush along the
- * card's bottom edge, then the Engineer/Simple sub-row. Keeping them out here is what lets the card
- * stay a single 52–54px bar with `overflow: hidden` and crisp 12px corners.
+ * The one thing that sits OUTSIDE the card, in the shell: the voice-level glow flush along the
+ * card's bottom edge. Keeping it out here is what lets the card stay a single 52–54px bar with
+ * `overflow: hidden` and crisp 12px corners.
  */
 export function PortalComposerBelowCard({
-  busy,
   conversation,
   conversationActive,
-  cwd,
-  disabled,
   guidedChat,
-  onChangeCwd,
-  portal,
-  profile,
-  sessionId
+  portal
 }: PortalComposerBelowCardProps) {
-  if (!portal || guidedChat) {
+  if (!portal || guidedChat || !conversationActive) {
     return null
   }
 
   return (
-    <>
-      {conversationActive && (
-        <PortalVoiceGlow
-          active={conversationActive}
-          levelStore={conversation.levelStore}
-          muted={conversation.muted}
-          status={conversation.status}
-        />
-      )}
-      <PortalComposerSubrow
-        busy={busy}
-        cwd={cwd}
-        disabled={disabled}
-        onChangeCwd={onChangeCwd}
-        profile={profile}
-        sessionId={sessionId}
-      />
-    </>
+    <PortalVoiceGlow
+      active={conversationActive}
+      levelStore={conversation.levelStore}
+      muted={conversation.muted}
+      status={conversation.status}
+    />
   )
 }

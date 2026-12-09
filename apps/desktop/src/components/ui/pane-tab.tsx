@@ -3,7 +3,7 @@ import * as React from 'react'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip } from '@/components/ui/tooltip'
+import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { translateNow } from '@/i18n'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
@@ -197,7 +197,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
             vertical ? 'bottom-1.5 left-1/2 -translate-x-1/2' : 'right-1.5 top-1/2 -translate-y-1/2'
           )}
         >
-          <span className="size-2 rounded-full bg-amber-500 shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)] dark:bg-amber-400" />
+          <span className="size-2 rounded-full bg-ds-warning shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)]" />
         </span>
       )}
       {onClose && !vertical && (
@@ -252,17 +252,20 @@ export const PaneTabLabel = React.forwardRef<HTMLElement, PaneTabLabelProps>(fun
   return (
     <Comp
       className="flex h-full min-w-0 max-w-full items-center overflow-hidden px-2 text-left outline-none group-data-[vertical]/tab:h-auto group-data-[vertical]/tab:w-full group-data-[vertical]/tab:justify-center group-data-[vertical]/tab:py-2"
+      data-slot="pane-tab-label"
       ref={ref}
       {...props}
     >
-      <span
-        className={cn(
-          'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
-          className
-        )}
-      >
-        {children}
-      </span>
+      <OverflowTip hoverable={false} label={children} placement="toolbar">
+        <span
+          className={cn(
+            'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
+            className
+          )}
+        >
+          {children}
+        </span>
+      </OverflowTip>
     </Comp>
   )
 })
@@ -384,7 +387,6 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
 ) {
   const scrollerRef = React.useRef<HTMLDivElement | null>(null)
   const { overflow, scrollByDirection } = useTabStripOverflow(scrollerRef)
-  const overflows = overflow.left || overflow.right
 
   const bindList = React.useCallback(
     (node: HTMLDivElement | null) => {
@@ -424,10 +426,7 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
       ) : null}
       <div
         aria-orientation="horizontal"
-        className={cn(
-          'flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-          overflows && '[-webkit-app-region:no-drag]'
-        )}
+        className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
         data-overflow-left={overflow.left || undefined}
         data-overflow-right={overflow.right || undefined}
         ref={bindList}

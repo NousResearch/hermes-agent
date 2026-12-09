@@ -82,6 +82,35 @@ describe('send-diagnostics store', () => {
     }
   })
 
+  it('attaches captured browser client logs as browser-client.log on browser hosts', async () => {
+    const request = vi.fn().mockResolvedValue({
+      ok: true,
+      view_url: 'https://nas.example/view/b1',
+      upload_id: 'b1'
+    })
+
+    const restoreGateway = stubGateway(request)
+    const restoreDesktop = stubDesktopLogs(['2026-12-06 01:02:03,004 [browser error] ws failed'])
+    document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      requestSendDiagnostics('layer: gateway')
+      expect(request).not.toHaveBeenCalled()
+
+      await confirmSendDiagnostics()
+
+      expect(request).toHaveBeenCalledTimes(1)
+      const [method, params] = request.mock.calls[0]
+      expect(method).toBe('diagnostics.share_nous')
+      expect(params.extra_files['browser-client.log']).toContain('[browser error] ws failed')
+      expect(params.extra_files['desktop.log']).toBeUndefined()
+    } finally {
+      document.documentElement.removeAttribute('data-hermes-desktop-host')
+      restoreDesktop()
+      restoreGateway()
+    }
+  })
+
   it('omits extra_files when the desktop IPC is unavailable (browser dashboard)', async () => {
     const request = vi.fn().mockResolvedValue({ ok: true, view_url: 'https://nas.example/view/x2' })
     const restoreGateway = stubGateway(request)

@@ -121,13 +121,60 @@ def running_in_docker() -> bool:
         return False
 
 
+# The question Chromium itself asks before 'No usable sandbox!' (credentials.cc CanCreateProcessInNewUserNS):
+# may this user create a user namespace? Its PID/network layers are not part of that verdict, so the probe
+# does not ask for them. The child exits 0 when the kernel allows it, else 100 + errno.
+_USERNS_PROBE = ("import ctypes, sys; libc = ctypes.CDLL(None, use_errno=True); "
+                 "sys.exit(0 if libc.unshare(0x10000000) == 0 else 100 + ctypes.get_errno())")
+_EXIT_EPERM, _EXIT_ENOSPC = 100 + 1, 100 + 28
+_userns_blocked: Optional[bool] = None
+
+
+def userns_sandbox_blocked() -> bool:
+    """True when this host refuses the namespaces Chromium's sandbox needs, asked of the kernel in a child
+    (``unshare`` in this process would move it, and a threaded process is refused regardless).
+
+    Container markers cannot answer this: a seccomp-filtered runtime with no ``/.dockerenv`` (containerd,
+    gVisor, a hosted microVM) blocks ``unshare`` just like Docker, and Chromium then dies with 'No usable
+    sandbox!' on every launch, the dock's Browser icon included. Only a standing refusal counts and is cached:
+    EPERM (seccomp, a policy sysctl) or ENOSPC with ``user.max_user_namespaces=0``. A transient failure (the
+    per-user namespace quota momentarily exhausted, ENOMEM) keeps the sandbox and is asked again next launch."""
+    global _userns_blocked
+    if _userns_blocked is not None:
+        return _userns_blocked
+    if not os.path.exists("/proc/self/ns/user"):  # not Linux, or a kernel without user namespaces
+        _userns_blocked = False
+        return False
+    try:
+        rc = subprocess.run([sys.executable, "-I", "-S", "-c", _USERNS_PROBE], stdin=subprocess.DEVNULL,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10, check=False).returncode
+    except (OSError, subprocess.TimeoutExpired):
+        return False  # unprobeable: keep the sandbox, as before this check existed
+    if rc == 0 or rc == _EXIT_EPERM or (rc == _EXIT_ENOSPC and _max_user_namespaces() == "0"):
+        _userns_blocked = rc != 0
+        if _userns_blocked:
+            logger.info("browser: this host refuses the namespaces Chromium's sandbox needs (errno %d); "
+                        "launching Chromium with %s", rc - 100, " ".join(CHROMIUM_SANDBOX_BYPASS_ARGS))
+        return _userns_blocked
+    return False
+
+
+def _max_user_namespaces() -> str:
+    try:
+        with open("/proc/sys/user/max_user_namespaces", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def needs_chromium_sandbox_bypass() -> bool:
-    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns)."""
+    """True when Chromium needs --no-sandbox to start reliably (root, Docker, AppArmor userns, or a host
+    whose kernel refuses the sandbox's namespaces)."""
     if hasattr(os, "geteuid") and os.geteuid() == 0:
         return True
     if running_in_docker():
         return True
-    return apparmor_restricts_unprivileged_userns()
+    return apparmor_restricts_unprivileged_userns() or userns_sandbox_blocked()
 
 
 def _chromium_missing_hint() -> str:

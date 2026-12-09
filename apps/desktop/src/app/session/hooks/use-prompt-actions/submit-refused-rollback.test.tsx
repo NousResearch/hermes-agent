@@ -13,6 +13,10 @@ import { $shellChoice } from '@/store/shell-variant'
 import { useSubmitPrompt } from './submit'
 import type { GatewayRequest } from './utils'
 
+const noteSentMessage = vi.hoisted(() => vi.fn())
+
+vi.mock('@/store/ia-first-result', () => ({ noteSentMessage }))
+
 vi.mock('@/store/gateway', async original => ({
   ...(await original<Record<string, unknown>>()),
   retainGatewayForSessionTurn: vi.fn(async () => () => undefined)
@@ -27,6 +31,7 @@ beforeEach(() => {
   $connection.set(null)
   $activeGatewayProfile.set('default')
   clearNotifications()
+  noteSentMessage.mockClear()
 })
 
 afterEach(() => {
@@ -35,16 +40,13 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-function refusedSend() {
+function refusedSend(answer: (params: Record<string, unknown>) => unknown = refuse) {
   let state: ClientSessionState = createClientSessionState()
 
-  const requestGateway = vi.fn(async (method: string) => {
-    if (method === 'prompt.submit') {
-      throw new JsonRpcGatewayError('Invalid params', { code: 4000 })
-    }
-
-    return {} as never
-  })
+  const requestGateway = vi.fn(
+    async (method: string, params?: Record<string, unknown>) =>
+      (method === 'prompt.submit' ? answer(params ?? {}) : {}) as never
+  )
 
   const deps = {
     activeSessionIdRef: { current: 'runtime-a' as string | null },
@@ -69,6 +71,10 @@ function refusedSend() {
   const { result } = renderHook(() => useSubmitPrompt(deps as never))
 
   return { result, state: () => state }
+}
+
+function refuse(): never {
+  throw new JsonRpcGatewayError('Invalid params', { code: 4000 })
 }
 
 const failureToasts = () => $notifications.get().filter(item => item.title === en.desktop.promptFailed)
@@ -112,4 +118,23 @@ it('classic: a refused composer send keeps the bubble with its error card, as on
 
   expect(state().messages.filter(message => message.role === 'user')).toHaveLength(1)
   expect(state().messages.some(message => message.error)).toBe(true)
+})
+
+// A sent message (and a newcomer's first one) is one the backend took: a refused send spends nothing.
+it('counts a message only once prompt.submit acknowledges it', async () => {
+  const refused = refusedSend()
+
+  await act(async () => {
+    expect(await refused.result.current('reply with pong', { submission_id: 's-4' })).toBe(false)
+  })
+
+  expect(noteSentMessage).not.toHaveBeenCalled()
+
+  const accepted = refusedSend(params => ({ status: 'started', submission_id: params.submission_id }))
+
+  await act(async () => {
+    expect(await accepted.result.current('reply with pong', { submission_id: 's-5' })).toBe(true)
+  })
+
+  expect(noteSentMessage).toHaveBeenCalledExactlyOnceWith('sessions')
 })

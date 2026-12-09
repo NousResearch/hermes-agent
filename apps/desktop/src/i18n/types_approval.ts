@@ -34,4 +34,17 @@ export interface ApprovalCopy {
     alwaysTitle: string
     alwaysDescription: string
   }
+  /** The card a remote agent's `device.authorize` raises in Ask every time mode, and the tool row badge. */
+  device: DeviceConsentCopy
+}
+
+export interface DeviceConsentCopy {
+  title: string
+  allowOnce: string
+  allowSession: string
+  deny: string
+  /** On a tool row whose call ran on the user's computer (`device: "user"`). */
+  badge: string
+  badgeHint: string
+  sendFailed: string
 }

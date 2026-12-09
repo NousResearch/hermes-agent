@@ -105,9 +105,6 @@ export const $globalNavEffectiveWidth = computed(
   }
 )
 
-/** Shared open trigger for the sidebar's 240px Settings popover menu (HADESK-265 §5). */
-export const $globalSettingsMenuOpen = atom(false)
-
 export function setGlobalNavWidth(width: number): void {
   $globalNavWidth.set(clampGlobalNavWidth(width))
 }
@@ -118,8 +115,4 @@ export function setGlobalNavCollapsed(collapsed: boolean): void {
 
 export function toggleGlobalNavCollapsed(): void {
   $globalNavCollapsed.set(!$globalNavCollapsed.get())
-}
-
-export function openGlobalSettingsMenu(): void {
-  $globalSettingsMenuOpen.set(true)
 }

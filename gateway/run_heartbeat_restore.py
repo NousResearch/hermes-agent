@@ -4,6 +4,8 @@ from __future__ import annotations
 import logging
 from pathlib import Path
 
+from gateway.run_idle_gates import profile_active_heartbeat_ids
+
 logger = logging.getLogger("gateway.run")
 
 
@@ -27,7 +29,6 @@ async def restore_heartbeat_watches(runner) -> None:
     Run all storage work off-loop so a cold profile DB cannot block adapters.
     """
     from gateway.run import _profile_runtime_scope
-    from gateway.run_idle_gates import profile_active_heartbeat_ids
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_constants import get_hermes_home
 

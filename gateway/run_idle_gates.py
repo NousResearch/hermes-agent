@@ -12,6 +12,8 @@ import logging
 from pathlib import Path
 from typing import Any, Callable, Optional
 
+from hermes_cli.heartbeat import store_active_heartbeat_ids, store_has_active_heartbeat
+
 logger = logging.getLogger("gateway.run")
 
 
@@ -42,15 +44,11 @@ def _gate(profile_home: Path, store_has_work: Callable[[Any], bool]) -> bool:
 
 
 def profile_has_active_heartbeat(profile_home: Path) -> bool:
-    from hermes_cli.heartbeat import store_has_active_heartbeat
-
     return _gate(profile_home, store_has_active_heartbeat)
 
 
 def profile_active_heartbeat_ids(profile_home: Path) -> set[str] | None:
     """Active IDs for a restore scan, or None when the scan must fall back."""
-    from hermes_cli.heartbeat import store_active_heartbeat_ids
-
     db = _profile_session_db_probe(profile_home)
     if db is None:
         return None

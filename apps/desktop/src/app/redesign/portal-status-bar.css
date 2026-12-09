@@ -47,7 +47,8 @@
     content: '';
   }
 
-  :root[data-shell='portal'] [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open'])) {
+  :root[data-shell='portal']
+    [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open']), :has([aria-expanded='true'])) {
     opacity: 1;
   }
 }

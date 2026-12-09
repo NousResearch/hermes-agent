@@ -68,6 +68,7 @@ import { KeybindSettings } from './keybind-settings'
 import { KEYS_VIEWS, KeysSettings, type KeysView } from './keys-settings'
 import { movedSettingsTabRedirect } from './moved-tabs'
 import { NotificationsSettings } from './notifications-settings'
+import { SettingsPageHeaderActionsHost, SettingsPageHeaderSlot } from './page-header-slot'
 import {
   PAGE_SCOPED_PARAMS,
   PLUGINS_NAV_ICON,
@@ -842,19 +843,24 @@ export function SettingsView({ onClose, onConfigSaved, onMainModelChanged, statu
           <SettingsSurface home={showsHome}>
             <SettingsBreadcrumbContext.Provider value>
               <SystemStatusItemsContext.Provider value={statusItems}>
-                {headerGroup && (
-                  <SettingsSubpageHeader
-                    child={headerChild}
-                    description={pageDescription}
-                    group={headerGroup}
-                    groupNavigable={headerGroupNavigable}
-                  />
-                )}
-                {needsSubpageRedirect ? (
-                  <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
-                ) : (
-                  activeSettingsContent
-                )}
+                {/* The frame owns the H1; a page mounts its own actions into the header slot it
+                    renders here (HADESK-627). */}
+                <SettingsPageHeaderActionsHost>
+                  {headerGroup && (
+                    <SettingsSubpageHeader
+                      child={headerChild}
+                      description={pageDescription}
+                      group={headerGroup}
+                      groupNavigable={headerGroupNavigable}
+                      trailing={<SettingsPageHeaderSlot />}
+                    />
+                  )}
+                  {needsSubpageRedirect ? (
+                    <Navigate replace to={{ hash, pathname, search: `?${subpageSearch}` }} />
+                  ) : (
+                    activeSettingsContent
+                  )}
+                </SettingsPageHeaderActionsHost>
               </SystemStatusItemsContext.Provider>
             </SettingsBreadcrumbContext.Provider>
           </SettingsSurface>

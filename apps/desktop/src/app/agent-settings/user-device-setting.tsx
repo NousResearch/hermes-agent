@@ -12,6 +12,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster, agentBackendProfile, refreshFleetRoster } from '@/store/fleet-roster'
 import { notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 import { $userDevice, loadUserDevice, setUserDeviceMode, userDeviceBridge } from '@/store/user-device'
 
 import { CONTROL_TEXT } from '../settings/constants'
@@ -44,32 +45,50 @@ function shellName(state: UserDeviceState): string {
   return os === 'windows' ? 'Git Bash' : shell.split('/').pop() || shell
 }
 
-/** What this computer offers: OS + shell, the Git Bash fix when Windows has none, computer use. */
+/** What this computer offers: OS + shell, the Git Bash fix when Windows has none, computer use.
+ *  The redesign sets the environment line (OS, shell, computer use) in mono under the description,
+ *  on the card's own footer line; classic keeps its caption text. */
 function UserDeviceStatus({ state }: { state: UserDeviceState }) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
+  const redesign = usePortalShell()
   const { descriptor } = state
   const missingShell = !descriptor.shell_available
+  const shell = missingShell ? '—' : shellName(state)
+  const warning = missingShell && (
+    <p className="m-0 flex items-start gap-1.5 text-warning" data-slot="user-device-warning" role="alert">
+      <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
+      {copy.noGitBash}
+    </p>
+  )
+
+  if (redesign) {
+    return (
+      <div className="grid gap-1" data-slot="user-device-status">
+        <p className="m-0 font-mono text-[length:var(--portal-type-ui-size)] text-(--portal-text-tertiary)">
+          {copy.status(descriptor.os_version || OS_LABEL[descriptor.os], shell)}
+          {' · '}
+          {descriptor.computer_use ? copy.computerUseOn : copy.computerUseOff}
+        </p>
+        {warning}
+      </div>
+    )
+  }
 
   return (
     <div className="grid gap-1 text-[length:var(--conversation-caption-font-size)]" data-slot="user-device-status">
       <p className="m-0 text-(--ui-text-secondary)">
-        {copy.status(descriptor.os_version || OS_LABEL[descriptor.os], missingShell ? '—' : shellName(state))}
+        {copy.status(descriptor.os_version || OS_LABEL[descriptor.os], shell)}
         {' · '}
         {descriptor.computer_use ? copy.computerUseOn : copy.computerUseOff}
       </p>
-      {missingShell && (
-        <p className="m-0 flex items-start gap-1.5 text-warning" data-slot="user-device-warning" role="alert">
-          <AlertCircle className="mt-0.5 size-3.5 shrink-0" />
-          {copy.noGitBash}
-        </p>
-      )}
+      {warning}
     </div>
   )
 }
 
 /**
- * Agent settings ▸ Safety ▸ Your computer: whether THIS agent, running on another machine (remote, SSH,
+ * Agent settings ▸ Safety ▸ This computer: whether THIS agent, running on another machine (remote, SSH,
  * Hermes Cloud), may act on this computer. Each agent has its own setting; one nobody set is on (Ask
  * every time). Electron only, and only for an agent on another machine: one on this computer already
  * acts here, and the Webapp has no bridge.
@@ -77,6 +96,7 @@ function UserDeviceStatus({ state }: { state: UserDeviceState }) {
 export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
   const { t } = useI18n()
   const copy = t.settings.gateway.userDevice
+  const redesign = usePortalShell()
   const state = useStore($userDevice)
   const primary = useStore($connection)
   const roster = useStore($fleetRoster)
@@ -130,6 +150,7 @@ export function AgentUserDeviceSetting({ owner }: { owner: AgentRouteOwner }) {
           below={<UserDeviceStatus state={state} />}
           description={copy.description}
           title={copy.title}
+          wide={redesign}
         />
       </SettingsCard>
     </SettingsGroup>

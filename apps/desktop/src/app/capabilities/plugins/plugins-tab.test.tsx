@@ -1449,7 +1449,7 @@ describe('PluginsTab catalog UX', () => {
     const p = TRANSLATIONS.en.skills.plugins
     renderPlugins({ profile: 'workbot' })
 
-    fireEvent.pointerDown(screen.getByRole('button', { name: TRANSLATIONS.en.catalog.more }), {
+    fireEvent.pointerDown(screen.getByRole('button', { name: p.pluginOptions }), {
       button: 0,
       ctrlKey: false,
       pointerType: 'mouse'

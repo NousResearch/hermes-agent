@@ -126,11 +126,13 @@ class CLIInfoMixin:
 
     def _show_gateway_banner(self, build_welcome_banner, inventory, banner_kw):
         """Main's banner from the gateway session's snapshot (the TUI banner's data): the CLI
-        enumerates nothing. The canonical id shows as main's 8-character label (display only)."""
+        enumerates nothing, MCP servers included (the gateway connects them; a local probe would
+        run plugin discovery). The canonical id shows as main's 8-character label (display only)."""
         from hermes_cli.gateway_session_store import session_label
         build_welcome_banner(
             tools=inventory["tools"], get_toolset_for_tool=inventory["get_toolset_for_tool"],
             availability=inventory["availability"], skills_by_category=inventory["skills_by_category"],
+            mcp_status=inventory["mcp_status"],
             **{**banner_kw, "cwd": inventory["cwd"] or banner_kw["cwd"],
                "context_length": inventory["context_length"] or banner_kw["context_length"],
                "session_id": session_label(self.session_id)})

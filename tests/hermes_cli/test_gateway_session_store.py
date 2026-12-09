@@ -261,6 +261,47 @@ def test_cli_startup_notices_render_from_the_snapshot(store, monkeypatch):
     assert "[yellow]⚠ terminal off[/]" in printed and "LOCAL-WARN" not in printed
 
 
+def test_gateway_banner_shows_the_sessions_mcp_servers_without_local_plugin_discovery(store, monkeypatch):
+    """On a gateway session the banner's MCP section is the snapshot's ``mcp_servers`` (#134889 CLI-22):
+    the gateway connects those servers and this process never does. Probing them locally ran plugin
+    discovery on the main thread before the first prompt and could only show them as configured."""
+    from rich.console import Console
+
+    from hermes_cli import banner, plugins
+    from hermes_cli.cli_info_mixin import CLIInfoMixin
+    db, _ = store
+    db.open_session(cli("local-old", resumed=True))
+    db.current["info"]["mcp_servers"] = [{"name": "zeta", "transport": "stdio", "tools": 2, "connected": True,
+                                          "disabled": False, "status": "connected", "needs_auth": False}]
+    local = []
+
+    def refused(name):
+        def call(*_a, **_k):
+            local.append(name)
+            raise RuntimeError(f"{name} ran in the CLI process")
+        return call
+    monkeypatch.setattr(plugins, "discover_plugins", refused("discover_plugins"))
+    monkeypatch.setattr(plugins, "get_plugin_manager", refused("get_plugin_manager"))
+    monkeypatch.setattr("tools.mcp.manager.get_mcp_status", refused("get_mcp_status"))
+    monkeypatch.setattr(banner, "get_update_result", lambda timeout=0.5: 0)
+    monkeypatch.setattr(banner, "get_latest_release_tag", lambda: None)
+    monkeypatch.setattr("shutil.get_terminal_size", lambda *_a, **_kw: os.terminal_size((200, 50)))
+    console = Console(record=True, force_terminal=False, color_system=None, width=200)
+
+    class Host(CLIInfoMixin):
+        _console_print = staticmethod(console.print)
+    host = Host()
+    host.__dict__.update(_session_db=db, console=console, compact=False, model="fake-model", provider="custom",
+                         enabled_toolsets=["file"], session_id="local-old", agent=None)
+
+    host.show_banner()
+
+    assert local == []
+    text = console.export_text()
+    assert "zeta (stdio) — 2 tool(s)" in text, text
+    assert "1 MCP servers" in text, text
+
+
 def test_rename_refusal_prints_mains_title_in_use_text(store, tmp_path, monkeypatch):
     """The owner's ValueError text never crosses the wire (bounded reason codes); the rename copy
     main prints comes from the read-only reader."""
@@ -906,7 +947,9 @@ def test_clear_banner_shows_the_new_gateway_sessions_tools_and_short_label(store
     from cli import HermesCLI
     db, client = store
     canonical = "local-ab12cd34" + "e" * 56
-    info = {**INFO, "tools": {"file": ["read_file"], "mcp-zeta": ["mcp__zeta__ro_probe"]}}
+    zeta = {"name": "zeta", "transport": "stdio", "tools": 1, "connected": True, "disabled": False,
+            "status": "connected", "needs_auth": False}
+    info = {**INFO, "tools": {"file": ["read_file"], "mcp-zeta": ["mcp__zeta__ro_probe"]}, "mcp_servers": [zeta]}
     created = {**snapshot(canonical), "info": info}
 
     async def rpc(method, *, _timeout=None, **params):
@@ -934,3 +977,4 @@ def test_clear_banner_shows_the_new_gateway_sessions_tools_and_short_label(store
     assert banner["session_id"] == "ab12cd34"
     assert sorted(t["function"]["name"] for t in banner["tools"]) == ["mcp__zeta__ro_probe", "read_file"]
     assert banner["get_toolset_for_tool"]("mcp__zeta__ro_probe") == "mcp-zeta"
+    assert banner["mcp_status"] == [zeta]  # the new session's servers, not a local probe

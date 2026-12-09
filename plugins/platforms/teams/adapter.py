@@ -23,8 +23,11 @@ import uuid
 from collections import deque
 from contextlib import contextmanager, suppress
 from pathlib import Path
+from threading import Lock
+from time import monotonic
 from typing import Any, Callable, Coroutine, Dict, Iterator, Optional
 from urllib.parse import urlparse
+from weakref import WeakSet
 
 try:
     from aiohttp import web
@@ -132,6 +135,23 @@ def _validate_teams_service_url(raw: str) -> Optional[str]:
 
 
 _ENTRA_TENANT_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_WEBHOOK_MAX_PENDING = 4
+_JWKS_MISS_BURST = 3
+_JWKS_MISS_WINDOW = 10.0
+_jwks_misses: deque[float] = deque()
+_jwks_miss_lock = Lock()
+
+
+def _admit_key_lookup() -> bool:
+    # Share the refresh budget across tenants and Teams adapters in this process.
+    with _jwks_miss_lock:
+        now = monotonic()
+        while _jwks_misses and now - _jwks_misses[0] >= _JWKS_MISS_WINDOW:
+            _jwks_misses.popleft()
+        if len(_jwks_misses) >= _JWKS_MISS_BURST:
+            return False
+        _jwks_misses.append(now)
+        return True
 
 
 def _offload_webhook_validation(app: Any) -> None:
@@ -146,6 +166,32 @@ def _offload_webhook_validation(app: Any) -> None:
     allowed_audiences = (app.id, f"api://{app.id}", f"api://botid-{app.id}")
     bot_issuer, entra_login = app.cloud.token_issuer, app.cloud.login_endpoint
     lock = asyncio.Lock()
+
+    budgeted_clients: WeakSet = WeakSet()
+
+    # Wrap actual fetches, not token validation, so cached keys need no budget and
+    # both the initial lookup and PyJWT's refresh-on-miss are counted.
+    def guard_fetch(target: Any) -> Any:
+        client = target._jwks_client
+        if client not in budgeted_clients:
+            fetch = client.fetch_data
+
+            def fetch_with_budget() -> Any:
+                if not _admit_key_lookup():
+                    raise jwt.PyJWKClientError("Teams signing-key refresh budget exhausted")
+                return fetch()
+
+            client.fetch_data = fetch_with_budget
+            budgeted_clients.add(client)
+        return target
+
+    get_entra_validator = validator._get_entra_validator
+
+    def entra_validator(tenant: str) -> Any:
+        return guard_fetch(get_entra_validator(tenant))
+
+    guard_fetch(validator._service_validator)
+    validator._get_entra_validator = entra_validator
 
     def validate_in_worker(raw_token: str, service_url: Optional[str]) -> dict:
         return asyncio.run(validate(raw_token, service_url))
@@ -193,17 +239,29 @@ class _AiohttpBridgeAdapter:
 
     def __init__(self, aiohttp_app: web.Application):
         self._aiohttp_app = aiohttp_app
+        self._pending = 0
 
     def register_route(self, method: HttpMethod, path: str, handler: HttpRouteHandler) -> None:
-        async def _aiohttp_handler(request: web.Request) -> web.Response:
+        from aiohttp.web import Request, Response
+
+        async def respond(request: Request) -> Response:
             result: HttpResponse = await handler(HttpRequest(body=await request.json(), headers=dict(request.headers)))
             status = result.get("status", 200)
             resp_body = result.get("body")
             if resp_body is not None:
-                return web.Response(status=status, body=json.dumps(resp_body), content_type="application/json")
-            return web.Response(status=status)
+                return Response(status=status, body=json.dumps(resp_body), content_type="application/json")
+            return Response(status=status)
 
-        self._aiohttp_app.router.add_route(method, path, _aiohttp_handler)
+        async def admitted(request: Request) -> Response:
+            if self._pending >= _WEBHOOK_MAX_PENDING:
+                return Response(status=503, headers={"Retry-After": "1"})
+            self._pending += 1
+            try:
+                return await respond(request)
+            finally:
+                self._pending -= 1
+
+        self._aiohttp_app.router.add_route(method, path, admitted if path == _WEBHOOK_PATH else respond)
 
     def serve_static(self, path: str, directory: str) -> None:
         pass

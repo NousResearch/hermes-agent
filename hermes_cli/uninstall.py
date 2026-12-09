@@ -771,7 +771,11 @@ def dispatch_uninstall(args, *, require_tty) -> None:
         return
 
     if getattr(args, "inspect_source_migration", False) or getattr(args, "migrate_from_source", None):
-        if getattr(args, "migrate_from_source", None) and not getattr(args, "yes", False):
+        if (
+            getattr(args, "migrate_from_source", None)
+            and not getattr(args, "yes", False)
+            and not getattr(args, "dry_run", False)
+        ):
             require_tty("uninstall --migrate-from-source")
         from hermes_cli.bundle_migration import cleanup_source_install_cli
 

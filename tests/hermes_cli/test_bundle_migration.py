@@ -516,3 +516,139 @@ def test_cli_migrate_from_source_bypasses_bundled_steward_refusal(
     assert not source_root.exists()
     assert (hermes_home / "config.yaml").exists()
     assert (hermes_home / ".env").exists()
+
+
+def test_dry_run_preview_does_not_delete_checkout_even_with_yes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import io
+    from contextlib import redirect_stdout
+    from hermes_cli.main import main as hermes_main
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "hermes",
+            "uninstall",
+            "--migrate-from-source",
+            str(source_root),
+            "--yes",
+            "--dry-run",
+            "--json",
+        ],
+    )
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        hermes_main()
+    preview = json.loads(buf.getvalue())
+    assert preview["dry_run"] is True
+    assert preview["found"] is True
+    assert preview["would_delete_checkout"] is True
+    assert source_root.exists(), "--dry-run must never delete the checkout"
+
+
+def test_cli_migrate_without_yes_requires_confirmation_and_refuses_non_tty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import argparse
+    import io
+    from contextlib import redirect_stdout
+    from hermes_cli.bundle_migration import cleanup_source_install_cli
+
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+
+    args = argparse.Namespace(
+        command="migrate",
+        source_root=str(source_root),
+        migrate_from_source=None,
+        inspect_source_migration=False,
+        running_app_path=None,
+        bundle_version="0.25.0",
+        bundle_commit=None,
+        bundle_commit_date=None,
+        keep_checkout=False,
+        force_stop=False,
+        no_reregister_service=True,
+        yes=False,
+        dry_run=False,
+        json=True,
+    )
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        rc = cleanup_source_install_cli(args)
+    assert rc == 1
+    assert source_root.exists(), "non-interactive CLI without --yes must not delete checkout"
+    payload = json.loads(buf.getvalue())
+    assert payload["ok"] is False
+    assert payload["status"] == "refused"
+
+    # Interactive TTY declining confirmation must also leave the checkout intact.
+    args.json = False
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "no")
+    rc_declined = cleanup_source_install_cli(args)
+    assert rc_declined == 1
+    assert source_root.exists()
+
+
+def test_invalid_explicit_source_root_never_falls_back_to_default_checkout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    default_checkout = hermes_home / "hermes-agent"
+    _init_source_repo(default_checkout)
+    typo_path = tmp_path / "does-not-exist-hermes"
+
+    insp = inspect_source_install(
+        hermes_home,
+        explicit_source_root=typo_path,
+        running_bundle_root=bundle_root,
+        platform="linux",
+    )
+    assert insp.found is False
+    assert insp.source_root is None
+
+    res = migrate_from_source(
+        source_root=typo_path,
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        delete_checkout=True,
+        platform="linux",
+    )
+    assert res.ok is False
+    assert res.status == "refused"
+    assert default_checkout.exists(), "default checkout must never be deleted when explicit path is invalid"
+
+
+def test_gitignored_local_files_block_deletion_while_disposable_caches_allow_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    source_root = hermes_home / "hermes-agent"
+    _init_source_repo(source_root)
+    (source_root / ".gitignore").write_text("__pycache__/\n.env\nlocal-notes/\n", encoding="utf-8")
+    _git(source_root, "add", ".gitignore")
+    _git(source_root, "commit", "-m", "add gitignore")
+    sha = _git(source_root, "rev-parse", "HEAD")
+    _git(source_root, "update-ref", "refs/remotes/origin/main", sha)
+
+    # Disposable __pycache__ alone still counts as clean & safe to delete.
+    pycache = source_root / "hermes_cli" / "__pycache__"
+    pycache.mkdir(parents=True)
+    (pycache / "mod.cpython-314.pyc").write_bytes(b"pyc")
+    clean_state = inspect_git_state(source_root, hermes_home=hermes_home)
+    assert clean_state.safe_to_delete is True
+
+    # Adding a gitignored local file (.env) MUST block automatic deletion.
+    (source_root / ".env").write_text("SECRET=keep-me\n", encoding="utf-8")
+    dirty_ignored = inspect_git_state(source_root, hermes_home=hermes_home)
+    assert dirty_ignored.safe_to_delete is False
+    assert "ignored_local_files" in dirty_ignored.keep_reasons

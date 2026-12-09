@@ -570,6 +570,15 @@ def migrate_from_source(
     warnings: list[str] = list(inspection.warnings)
 
     if not inspection.found:
+        if source_root is not None:
+            return MigrationResult(
+                ok=False,
+                status="refused",
+                source_root=str(source_root),
+                deleted_checkout=False,
+                error=f"Refusing to migrate {source_root}: not a valid git source checkout.",
+                warnings=tuple(warnings),
+            )
         return _cleanup_dangling_shims_only(inspection, home=home, platform=plat, warnings=warnings)
 
     assert inspection.source_root is not None
@@ -672,6 +681,78 @@ def migrate_from_source(
     )
 
 
+def _print_dry_run_preview(inspection: SourceInstallInspection, *, keep_checkout: bool, as_json: bool) -> None:
+    import json
+
+    if as_json:
+        payload = {"dry_run": True, "would_delete_checkout": bool(inspection.can_delete_checkout and not keep_checkout)}
+        payload.update(inspection.to_dict())
+        print(json.dumps(payload))
+        return
+    if not inspection.found and not inspection.dangling_shims and not inspection.services:
+        print("[dry-run] No source install or dangling source artifacts found.")
+        return
+    print("[dry-run] Planned bundle-safe source migration (no files modified):")
+    if inspection.source_root:
+        action = "DELETE" if (inspection.can_delete_checkout and not keep_checkout) else "KEEP"
+        print(f"  Source checkout: {inspection.source_root} ({action})")
+    if inspection.services:
+        print(f"  Services to replace: {', '.join(s.identifier for s in inspection.services)}")
+    shims = (*inspection.cli_shims, *inspection.dangling_shims)
+    if shims:
+        print(f"  CLI shims to remove: {', '.join(shims)}")
+    if inspection.downgrade_risk.warning:
+        print(f"  Warning: {inspection.downgrade_risk.warning}")
+    print(f"  User data preserved: {inspection.hermes_home}")
+
+
+def _confirm_cli_migration(
+    inspection: SourceInstallInspection,
+    *,
+    keep_checkout: bool,
+    as_json: bool,
+) -> bool:
+    """Require explicit interactive ``yes`` confirmation unless ``--yes`` was supplied."""
+    import json
+
+    if as_json or not sys.stdin.isatty():
+        err = "Confirmation required: pass --yes to run source migration non-interactively."
+        if as_json:
+            print(
+                json.dumps(
+                    MigrationResult(
+                        ok=False,
+                        status="refused",
+                        source_root=inspection.source_root,
+                        deleted_checkout=False,
+                        error=err,
+                    ).to_dict()
+                )
+            )
+        else:
+            print(err, file=sys.stderr)
+        return False
+
+    if inspection.source_root:
+        will_delete = inspection.can_delete_checkout and not keep_checkout
+        verb = "DELETE" if will_delete else "keep"
+        print(f"Target source checkout: {inspection.source_root} (will {verb})")
+    if inspection.services:
+        print(f"Source services to replace: {', '.join(s.identifier for s in inspection.services)}")
+    if inspection.downgrade_risk.warning:
+        print(f"WARNING: {inspection.downgrade_risk.warning}")
+    print(f"User data ({inspection.hermes_home}) will NOT be touched.")
+    try:
+        reply = input("Type 'yes' to continue: ")
+    except (EOFError, KeyboardInterrupt):
+        print("\nCancelled.", file=sys.stderr)
+        return False
+    if reply.strip().lower() != "yes":
+        print("Cancelled.", file=sys.stderr)
+        return False
+    return True
+
+
 def cleanup_source_install_cli(args) -> int:
     """Handler shared by ``hermes uninstall --migrate-from-source`` and ``python -m hermes_cli.bundle_migration``."""
     import json
@@ -683,22 +764,39 @@ def cleanup_source_install_cli(args) -> int:
         explicit_src = Path(args.source_root)
     commit_date_raw = getattr(args, "bundle_commit_date", None)
     commit_date = int(commit_date_raw) if commit_date_raw is not None else None
+    keep_checkout = bool(getattr(args, "keep_checkout", False))
 
-    if getattr(args, "inspect_source_migration", False) or getattr(args, "command", None) == "inspect":
-        inspection = inspect_source_install(
+    bundle_version = getattr(args, "bundle_version", None)
+    bundle_commit = getattr(args, "bundle_commit", None)
+
+    def _run_inspect() -> SourceInstallInspection:
+        return inspect_source_install(
             explicit_source_root=explicit_src,
             running_app_path=running_app,
-            bundle_version=getattr(args, "bundle_version", None),
-            bundle_commit=getattr(args, "bundle_commit", None),
+            bundle_version=bundle_version,
+            bundle_commit=bundle_commit,
             bundle_commit_date=commit_date,
         )
-        if as_json:
-            print(json.dumps(inspection.to_dict()))
-        else:
-            print(json.dumps(inspection.to_dict(), indent=2))
+
+    if getattr(args, "inspect_source_migration", False) or getattr(args, "command", None) == "inspect":
+        inspection = _run_inspect()
+        print(json.dumps(inspection.to_dict()) if as_json else json.dumps(inspection.to_dict(), indent=2))
         return 0
 
-    keep_checkout = bool(getattr(args, "keep_checkout", False))
+    if getattr(args, "dry_run", False):
+        inspection = _run_inspect()
+        _print_dry_run_preview(inspection, keep_checkout=keep_checkout, as_json=as_json)
+        return 0
+
+    if not getattr(args, "yes", False):
+        inspection = _run_inspect()
+        if not inspection.found and explicit_src is None and not inspection.dangling_shims and not inspection.services:
+            res = MigrationResult(ok=True, status="nothing_to_migrate", source_root=None, deleted_checkout=False)
+            print(json.dumps(res.to_dict()) if as_json else "Nothing to migrate.")
+            return 0
+        if not _confirm_cli_migration(inspection, keep_checkout=keep_checkout, as_json=as_json):
+            return 1
+
     result = migrate_from_source(
         source_root=explicit_src,
         delete_checkout=not keep_checkout,

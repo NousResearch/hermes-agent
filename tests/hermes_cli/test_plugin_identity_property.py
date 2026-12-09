@@ -43,8 +43,9 @@ def _spellings(p: str) -> list[str]:
             f"team/{p}", f"my-{p}", f"{p}-team", "unrelated", f" {p}"]
 
 
-# (relative dir, manifest name) per tree; ``{p}`` is the plugin's catalog name. A ``None`` name is a tree
-# without a manifest; a trailing ``!`` marks a folder nobody can read.
+# (relative dir, manifest name) per tree; ``{p}`` is the plugin's catalog name, ``{old}`` its first core-era key
+# (``old-{p}`` for a plugin core never shipped). A ``None`` name is a tree without a manifest; a trailing ``!``
+# marks a folder nobody can read.
 _SHAPES = {
     "catalog": [("{p}", "{p}")],
     "fork-at-core-path": [("platforms/{p}", "my-{p}")],
@@ -57,13 +58,17 @@ _SHAPES = {
     "manifestless": [("{p}", None)],
     "catalog+unreadable": [("{p}", "{p}"), ("zz-broken!", "zz-broken")],
     "impostor": [("other-{p}", "{p}")],
+    # The home's own manifest-less dir at the core-era key beside the catalog copy: PM selects the own dir by its
+    # path, never in place of the catalog tree the loader loads under that key.
+    "catalog+own-dir-at-old-key": [("{p}", "{p}"), ("{old}", None)],
 }
 
 
 def _install(home: Path, shape: str, plugin: str) -> list[Path]:
     trees = []
+    old = (_old_names(plugin) or [f"old-{plugin}"])[0]
     for rel, name in _SHAPES[shape]:
-        tree = home / "plugins" / rel.format(p=plugin).rstrip("!")
+        tree = home / "plugins" / rel.format(p=plugin, old=old).rstrip("!")
         tree.mkdir(parents=True, exist_ok=True)
         if name is not None:
             (tree / "plugin.yaml").write_text(f"name: {name.format(p=plugin)}\n", encoding="utf-8")
@@ -80,10 +85,11 @@ def _loader_verdicts(home: Path, enabled: list, disabled: list) -> dict[Path, st
         IN_BOTH_LISTS, collect_directory_manifests, gate_manifest, resolve_manifest_winners,
     )
     verdicts = {}
-    for manifest in resolve_manifest_winners(collect_directory_manifests(home)).values():
+    winners = resolve_manifest_winners(collect_directory_manifests(home))
+    for manifest in winners.values():
         if manifest.source != "user":
             continue
-        gate = gate_manifest(manifest, set(disabled), set(enabled))
+        gate = gate_manifest(manifest, set(disabled), set(enabled), frozenset(winners))
         verdicts[Path(str(manifest.path))] = ("load" if gate.action == "load" else
                                          "disabled" if gate.error in ("disabled via config", IN_BOTH_LISTS) else "off")
     return verdicts
@@ -105,7 +111,8 @@ def _evicted(entries: list, tree: Path) -> tuple[list, list]:
 
 
 def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, trees: list) -> list:
-    from hermes_cli import default_plugins, left_core_migration as lcm, plugins_cmd
+    from hermes_cli import default_plugins, plugins_cmd
+    from hermes_cli.left_core_migration import homes as lcm_homes
     from hermes_cli.memory_provider_migration import _failure_stamp
     from hermes_cli.plugin_identity import installed_trees, registry_key
     from hermes_cli.plugins_discovery import scan_directory
@@ -142,26 +149,51 @@ def _check(home: Path, row, entry, plugin: str, enabled: list, disabled: list, t
     if catalog_tree in loader:
         # Left unfinished by an automatic installer: only the user's own choice settles it.
         chose = loader[catalog_tree] != "off"
-        stamp = _failure_stamp(home, default_plugins._attempt(entry))
+        stamp = _failure_stamp(home, default_plugins._attempt(entry.name))
         stamp.parent.mkdir(parents=True, exist_ok=True)
         stamp.write_text("")
         if default_plugins._settled(home, entry) != chose:
             failures.append(("_settled", not chose))
         if row is not None:
-            lcm._placed(home, plugin).parent.mkdir(parents=True, exist_ok=True)
-            lcm._placed(home, plugin).write_text("")
-            if lcm._installed_for_good(home, plugin) != chose:
+            lcm_homes._placed(home, plugin).parent.mkdir(parents=True, exist_ok=True)
+            lcm_homes._placed(home, plugin).write_text("")
+            if lcm_homes._installed_for_good(home, plugin) != chose:
                 failures.append(("_installed_for_good", not chose))
     return failures
 
 
+@pytest.fixture(scope="module")
+def _bundled_manifest_cache():
+    return {}
+
+
 @pytest.mark.platforms("posix")  # a mode-000 folder is unreadable only on POSIX
 @pytest.mark.parametrize("plugin", _plugins())
-def test_every_plugin_list_reader_gives_the_loaders_verdict(tmp_path, monkeypatch, plugin):
+def test_every_plugin_list_reader_gives_the_loaders_verdict(
+    tmp_path, monkeypatch, plugin, _bundled_manifest_cache,
+):
     import hermes_constants
     import hermes_yaml as yaml
+    from hermes_cli import plugins as plugins_mod
+    from hermes_cli import plugins_discovery
     from hermes_cli.left_core_migration import LEFT_CORE
     from hermes_cli.plugin_catalog import entry_from_mapping
+    from hermes_cli.plugin_identity import one_bundled_walk
+
+    bundled_root = plugins_mod.get_bundled_plugins_dir()
+    real_scan = plugins_discovery.scan_directory
+
+    def _cached_bundled_scan(directory, source, prefix="", depth=0, skip_names=None):
+        if source == "bundled" and depth == 0 and prefix == "" and directory == bundled_root:
+            key = (directory, frozenset(skip_names or ()))
+            cached = _bundled_manifest_cache.get(key)
+            if cached is None:
+                cached = real_scan(directory, source, prefix=prefix, depth=depth, skip_names=skip_names)
+                _bundled_manifest_cache[key] = cached
+            return list(cached)
+        return real_scan(directory, source, prefix=prefix, depth=depth, skip_names=skip_names)
+
+    monkeypatch.setattr(plugins_discovery, "scan_directory", _cached_bundled_scan)
 
     row = next((f for f in LEFT_CORE if f.plugin == plugin), None)
     entry = entry_from_mapping({"name": plugin, "repo": "https://github.com/NousResearch/hermes-official-plugins",
@@ -178,20 +210,23 @@ def test_every_plugin_list_reader_gives_the_loaders_verdict(tmp_path, monkeypatc
         ("catalog+unreadable", [p], []), ("catalog+unreadable", [], []),  # an unreadable unrelated folder
         ("impostor", [p], []),  # a flat folder claiming a bundled key from another directory name
         ("catalog+nested-same-name", [p], []),  # evicting one of two same-named trees keeps the other on
+        # the home's own dir at the core-era key never displaces the catalog plugin that key loads
+        ("catalog+own-dir-at-old-key", [old[0]], []), ("catalog+own-dir-at-old-key", [old[0]], [p]),
     ]
     failures = []
-    for i in range(_CASES):
-        shape, enabled, disabled = known[i] if i < len(known) else _case(rng, plugin)
-        home = tmp_path / f"case{i}"
-        trees = _install(home, shape, plugin)
-        (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled, "disabled": disabled}}))
-        monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda home=home: home)
-        monkeypatch.setenv("HERMES_HOME", str(home))
-        try:
-            failures += [(shape, enabled, disabled, *f) for f in _check(home, row, entry, plugin, enabled, disabled, trees)]
-        except Exception as exc:  # health: allow BLE001 -- a reader that raises is a counterexample, reported with its case
-            failures.append((shape, enabled, disabled, "raised", repr(exc)))
-        finally:
-            for tree in trees:
-                tree.chmod(stat.S_IRWXU)
+    with one_bundled_walk():
+        for i in range(_CASES):
+            shape, enabled, disabled = known[i] if i < len(known) else _case(rng, plugin)
+            home = tmp_path / f"case{i}"
+            trees = _install(home, shape, plugin)
+            (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": enabled, "disabled": disabled}}))
+            monkeypatch.setattr(hermes_constants, "get_default_hermes_root", lambda home=home: home)
+            monkeypatch.setenv("HERMES_HOME", str(home))
+            try:
+                failures += [(shape, enabled, disabled, *f) for f in _check(home, row, entry, plugin, enabled, disabled, trees)]
+            except Exception as exc:  # health: allow BLE001 -- a reader that raises is a counterexample, reported with its case
+                failures.append((shape, enabled, disabled, "raised", repr(exc)))
+            finally:
+                for tree in trees:
+                    tree.chmod(stat.S_IRWXU)
     assert not failures, (sorted({(f[0], f[3]) for f in failures}), failures[:3])

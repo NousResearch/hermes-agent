@@ -1,6 +1,10 @@
 """Tests for slash command prefix matching in HermesCLI.process_command."""
 from unittest.mock import MagicMock, patch
+
+import pytest
+
 from cli import HermesCLI
+from hermes_cli.commands import COMMAND_REGISTRY
 
 
 def _make_cli():
@@ -12,6 +16,23 @@ def _make_cli():
     cli_obj.session_id = None
     cli_obj._pending_input = MagicMock()
     return cli_obj
+
+
+_MESSAGING_ONLY = [f"/{name}" for cmd in COMMAND_REGISTRY if cmd.gateway_only for name in (cmd.name, *cmd.aliases)]
+
+
+@pytest.mark.parametrize("typed", _MESSAGING_ONLY)
+def test_messaging_only_command_says_where_it_runs(typed):
+    """A real command the CLI has no handler for is named as a messaging-chat command, not answered
+    with a near-miss for a different one (/pause -> "Did you mean /paste?", /restart -> /retry)."""
+    cli_obj = _make_cli()
+    printed = []
+    import cli as cli_mod
+    with patch.object(cli_mod, '_cprint', side_effect=printed.append):
+        assert cli_obj.process_command(typed) is True
+    text = " ".join(printed)
+    assert f"{typed} runs in messaging chats" in text, text
+    assert "Did you mean" not in text and "Unknown command" not in text, text
 
 
 class TestSlashCommandPrefixMatching:

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
-pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')  # symbolic profile_id: a relative home
+pytestmark = pytest.mark.usefixtures('authority_cwd_in_tmp')
 
 
 def _owner(home, monkeypatch, config):
@@ -29,7 +29,9 @@ def _owner(home, monkeypatch, config):
                              _evict_cached_agent=lambda route: None, _cached_agent_for=lambda route: None,
                              _handle_message=None, _peek_session_state=lambda key: None)
     runner._adapter_for_source = lambda source: runner.adapters.get(source.platform)
-    authority = SessionAuthority(runner, profile_id='owned', instance_id='owner', persistence=storage_handle(home),
+    # The absolute home, as production's _build_profile_authority passes: an on_session_open delivery
+    # thread can outlive the test, and a symbolic id would resolve against the checkout cwd by then.
+    authority = SessionAuthority(runner, profile_id=str(home), instance_id='owner', persistence=storage_handle(home),
                                  epoch=db.runtime.begin_epoch(instance_id='owner'))
     runner.session_authority = authority
     return store, runner, authority, AuthorityConnection(authority, object(), {'user_id': 'human'})
@@ -84,3 +86,51 @@ async def test_inherited_cwd_yields_to_a_named_profiles_workspace_and_a_pick_doe
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_missing_inherited_cwd_falls_back_while_explicit_or_relative_stays_strict(tmp_path, monkeypatch):
+    """Regression for #166419: Desktop-over-SSH sends its local inherited cwd with cwd_explicit=False."""
+    from agent.runtime_cwd import resolve_agent_cwd
+    from gateway.session_policy import build_policy
+    from persistence.core.errors import AuthorityRefusal
+
+    workspace, missing = tmp_path / 'profile-workspace', tmp_path / 'remote-client-only'
+    workspace.mkdir()
+    win_missing = r'C:\__hermes_remote_client__\workspace'
+
+    store, _runner, authority, owner = _owner(tmp_path / 'root' / 'profiles' / 'work', monkeypatch, {
+        'model': {'default': 'm'}, 'terminal': {'cwd': str(workspace)}})
+    try:
+        _, from_posix = await _create(owner, authority, 'miss-posix', missing, cwd_explicit=False)
+        _, from_win = await _create(owner, authority, 'miss-win', win_missing, cwd_explicit=False)
+        assert from_posix.cwd == str(workspace)
+        assert json.loads(from_posix.terminal_json)['TERMINAL_CWD'] == str(workspace)
+        assert from_win.cwd == str(workspace)
+        # Explicit picks, omitted cwd_explicit, and relative/non-string paths still refuse on cwd.
+        for bad_id, bad_cwd, extra in (
+            ('explicit', missing, {'cwd_explicit': True}),
+            ('omitted', missing, {}),
+            ('relative', 'relative/place', {'cwd_explicit': False}),
+        ):
+            assert await _create(owner, authority, bad_id, bad_cwd, **extra) == 'invalid_params'
+        with pytest.raises(AuthorityRefusal) as caught:
+            build_policy({'source': 'gui', 'cwd': str(missing), 'cwd_explicit': True}, {})
+        assert (caught.value.reason, caught.value.field) == ('invalid_params', 'cwd')
+        with pytest.raises(AuthorityRefusal) as caught:
+            build_policy({'source': 'gui', 'cwd': 123, 'cwd_explicit': False}, {})
+        assert (caught.value.reason, caught.value.field) == ('invalid_params', 'cwd')
+    finally:
+        await owner.close()
+        store.close_all_db_handles()
+
+    # Default profile (no _profile_workspace_cwd) falls back to resolve_agent_cwd() without coding posture.
+    store2, _runner2, authority2, owner2 = _owner(tmp_path / 'default-home', monkeypatch, {'model': {'default': 'm'}})
+    try:
+        _, fallback = await _create(owner2, authority2, 'default-miss', missing, cwd_explicit=False)
+        assert fallback.cwd == str(resolve_agent_cwd())
+        assert not fallback.coding_posture
+        assert await _create(owner2, authority2, 'default-explicit', missing, cwd_explicit=True) == 'invalid_params'
+    finally:
+        await owner2.close()
+        store2.close_all_db_handles()

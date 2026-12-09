@@ -2,6 +2,7 @@
 subprocess spawning, gateway restart plumbing, system platform display.
 """
 
+import importlib
 import logging
 import json
 import os
@@ -13,8 +14,23 @@ import time
 import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from hermes_cli._subprocess_compat import windows_detach_flags, windows_detach_flags_without_breakaway
+from hermes_cli._subprocess_compat import (
+    windows_detach_flags,
+    windows_detach_flags_without_breakaway,
+)
 from hermes_cli.config import get_hermes_home
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 # Same logger the code used before extraction (record parity).
 _log = logging.getLogger("hermes_cli.web_server")
@@ -70,7 +86,7 @@ def _probe_gateway_health() -> tuple[bool, dict | None]:
 # gateway published (``shared_ingress.bind_listener``). Display-only, not a bind source.
 _PORT_BINDING_PLATFORM_PORTS: dict[str, tuple[str, int]] = {
     "webhook": ("port", 8644), "api_server": ("port", 8642), "msgraph_webhook": ("port", 8646),
-    "feishu": ("webhook_port", 8765), "bluebubbles": ("webhook_port", 8645),
+    "bluebubbles": ("webhook_port", 8645),
     "sms": ("webhook_port", 8080), "whatsapp_cloud": ("webhook_port", 8090), "line": ("port", 8646),
     "teams": ("port", 3978),
 }
@@ -94,17 +110,20 @@ def _published_listener_port(state: dict) -> Optional[int]:
 def _profile_platform_ports(profile_home: Path, runtime: Optional[dict]) -> dict[str, int]:
     """Best-effort ``platform -> host TCP port`` for one profile's live gateway.
 
-    Ports come from the profile's own config.yaml (``gateway.platforms`` then top-level
-    ``platforms`` — later wins, matching load_gateway_config precedence), falling back to the
-    adapter default. Env-var overrides (e.g. WEBHOOK_PORT in that profile's .env) are not resolved.
-    A ``listener_base`` the gateway published after a real bind wins: it is the port actually open,
-    and it is the only source for a plugin platform, read without loading that profile's plugins.
+    A live adapter that stamped its real bind (``listener_base``, see ``shared_ingress.bind_listener``) reports
+    that port: it is the port actually open, and the only source for a plugin platform, read without loading
+    that profile's plugins; one that stamped None bound nothing and reports none. A record without the field
+    (an older gateway) takes ports from the profile's own config.yaml (``gateway.platforms`` then top-level
+    ``platforms`` — later wins, matching load_gateway_config precedence), falling back to the adapter default.
+    Env-var overrides (e.g. WEBHOOK_PORT in that profile's .env) are not resolved on that path.
     """
     platforms = (runtime or {}).get("platforms") or {}
     live = {name: state for name, state in platforms.items()
             if isinstance(state, dict) and state.get("state") not in _PLATFORM_DEAD_STATES}
     published = {name: port for name, state in live.items() if (port := _published_listener_port(state))}
-    active = [name for name in live if name in _PORT_BINDING_PLATFORM_PORTS and name not in published]
+    # A stamped None is "bound nothing"; only an older record without the field falls back to config.
+    active = [name for name, state in live.items()
+              if "listener_base" not in state and name in _PORT_BINDING_PLATFORM_PORTS]
     if not active:
         return published
 
@@ -208,7 +227,7 @@ def _collect_profile_gateway_topology() -> dict[str, Any]:
         served = [str(p) for p in ((runtime or {}).get("served_profiles") or [])]
         if name == "default" and len(served) > 1:
             multiplex = True
-        if (runtime or {}).get("multiplex_standalone_reason"):
+        if runtime and runtime.get("multiplex_standalone_reason"):
             standalone_reason = str(runtime["multiplex_standalone_reason"])
         plats = (runtime or {}).get("platforms")
         owned: dict = {}
@@ -399,12 +418,12 @@ def _profile_action_environment(
     """
     profile = _named_profile_from_action(subcommand)
     if _is_host_gateway_spawn(subcommand):
-        from tools.environments.local import host_gateway_child_env
+        from terminal_backends.local import host_gateway_child_env
         action_env = host_gateway_child_env()
     elif profile is None:
         action_env = dict(os.environ)
         if subcommand[:1] != ["update"]:  # update restarts gateways and keeps the deployment's stamps
-            from tools.environments.local import drop_deployment_stamps
+            from terminal_backends.local import drop_deployment_stamps
             drop_deployment_stamps(action_env)
     else:
         from hermes_cli.env_loader import (
@@ -412,7 +431,7 @@ def _profile_action_environment(
         )
         from hermes_cli.web_server_profiles import _resolve_profile_dir
         from hermes_constants import apply_subprocess_home_env, get_default_hermes_root, is_launch_only_env_key
-        from tools.environments.local import build_subprocess_env, strip_launch_profile_env
+        from terminal_backends.local import build_subprocess_env, strip_launch_profile_env
 
         target_home = _resolve_profile_dir(profile)
         action_env = build_subprocess_env(base=os.environ, scrub_secrets=True)
@@ -442,8 +461,9 @@ def _profile_action_environment(
         action_env["HERMES_HOME"] = str(target_home)
         apply_subprocess_home_env(action_env)
         if _is_gateway_action(subcommand):  # as host_gateway_child_env does: install can start one too
-            from tools.environments.local import keep_deployment_stamps
+            from terminal_backends.local import keep_deployment_stamps, keep_launch_login_name
             keep_deployment_stamps(action_env)
+            keep_launch_login_name(action_env, target_home)
 
     action_env["HERMES_NONINTERACTIVE"] = "1"
     # A config.yaml allow_all_users grant bridged into os.environ must not outlive the config that
@@ -588,6 +608,10 @@ def _spawn_hermes_action(
     _ACTION_RESULTS.pop(name, None)
     _ACTION_COMMANDS[name] = tuple(subcommand)
     _ACTION_PROCS[name] = proc
+    # The handle stays here until /api/actions/<name>/status polls it, so CPython never reaps it: a
+    # finished action nobody asked about would sit as a zombie under the dashboard. poll() still
+    # reports the exit code the reaper collected.
+    reap_in_background(proc)
     _ACTION_LOG_STARTS[name] = (proc.pid, section_start)
     if action_id:
         _ACTION_IDS[name] = action_id
@@ -779,7 +803,7 @@ def _split_text_for_speak_stream(text: str, cap: int) -> list:
     Deliberately NOT unified with gateway.platforms.helpers' split_text_fence_aware: this
     reflows whitespace (sentences re-joined with single spaces) and has no fence semantics.
     """
-    from tools.tts_streaming import SENTENCE_BOUNDARY_RE as _SENTENCE_BOUNDARY_RE
+    from speech.synthesis.streaming import SENTENCE_BOUNDARY_RE as _SENTENCE_BOUNDARY_RE
     cap = cap if cap and cap > 0 else 4000
     pieces, buf = [], ""
     for sentence in filter(str.strip, _SENTENCE_BOUNDARY_RE.split(text)):

@@ -388,10 +388,15 @@ class PromptCacheWarmer:
                 self._missed_route = None  # a model/provider switch: a different cache, warmed afresh
             return WARMING_DISABLED if self.warming_disabled else None
 
+    def _agent_client(self) -> Any:
+        """The agent's live client for its wire (rebuilt in place whenever its credential is renewed)."""
+        agent = self.agent
+        return getattr(agent, "_anthropic_client" if agent.api_mode == "anthropic_messages" else "client", None)
+
     def _replay_client(self, api_kwargs: dict[str, Any]) -> tuple[Any, Optional[str]]:
         agent = self.agent
         api_mode = agent.api_mode
-        client = getattr(agent, "_anthropic_client" if api_mode == "anthropic_messages" else "client", None)
+        client = self._agent_client()
         if client is None:
             return None, "no provider client"
         if not replay_cap_honoured(client, api_kwargs, getattr(agent, "model", ""), api_mode):
@@ -560,6 +565,21 @@ class PromptCacheWarmer:
         the run was armed on still generating), not the user turn's idle budget."""
         return run.awaiting_reply or self._tool_running()
 
+    def _may_send(self, run: _Run) -> bool:
+        """Whether ``run`` may put a request on the wire now: still the live run, not cancelled, still
+        replaying the live prefix, inside its refresh deadline, warming not disabled. A refusal other
+        than a cancel or a replacement stops the run. Caller holds ``self._lock``."""
+        if self._run is not run or run.cancelled:
+            return False
+        reason = self._stale_reason(run)
+        if reason is None and time.time() > run.refresh_deadline_at:
+            reason = "cache refresh deadline missed"
+        if reason is None and self.warming_disabled:
+            reason = WARMING_DISABLED
+        if reason is not None:
+            self._stop(reason)
+        return reason is None
+
     def _admit(self, run: _Run, decision: CacheWarmingDecision) -> Optional[float]:
         """The one send admission: ownership, cancellation, currency, deadline and the spend it draws on
         checked, the keep-alive reserved (count and estimated cost), and the run marked in flight, in one
@@ -568,16 +588,7 @@ class PromptCacheWarmer:
         user turn's idle budget (:data:`WARM_BUDGET`). Returns the reserved cost, ``None`` when refused.
         The network request itself runs outside the lock."""
         with self._lock:
-            if self._run is not run or run.cancelled:
-                return None
-            reason = self._stale_reason(run)
-            if reason is None and time.time() > run.refresh_deadline_at:
-                reason = "cache refresh deadline missed"
-            if reason is not None:
-                self._stop(reason)
-                return None
-            if self.warming_disabled:
-                self._stop(WARMING_DISABLED)
+            if not self._may_send(run):
                 return None
             budget = run.budget
             run.inflight_tool = self._booked_on_run(run)
@@ -634,6 +645,7 @@ class PromptCacheWarmer:
             run.refreshing = False
         miss = self._record(run, message, decision, sent_at, reserved)
         self._set_in_flight(None)  # the reply is folded: the clock is the touch again (a miss renewed nothing)
+        self._announce()
         if miss is not None and not miss.startswith("cache refresh missed"):
             self._stop_if_current(run, miss)
             return
@@ -677,6 +689,16 @@ class PromptCacheWarmer:
                 return
             run.deadline_at, run.ttl_s = window
             self._schedule(run)
+
+    def _announce(self) -> None:
+        """Tell the chat's owner a keep-alive moved the clock and the session totals (usually between turns, when
+        nothing else publishes), so its viewers' live/cold indicator follows the renewed window."""
+        callback = getattr(self.agent, "prompt_cache_callback", None)
+        if callable(callback):
+            try:
+                callback()
+            except Exception:  # health: allow BLE001 -- a viewer refresh must never stop warming; logged
+                logger.debug("%sprompt cache: owner refresh failed", self._prefix(), exc_info=True)
 
     def _miss_ends_warming(self, run: _Run, message: Any) -> bool:
         """Whether this keep-alive miss ends warming for the session. Not when the reply came from another
@@ -722,7 +744,82 @@ class PromptCacheWarmer:
         logger.info("%sprompt cache warming disabled for session: keep-alive missed", self._prefix())
 
     def _send(self, run: _Run) -> Any:
-        client = run.client
+        """One keep-alive on the credential a request sent now would carry. Credentials rotate while the
+        chat idles (Nous agent keys hourly, Anthropic OAuth tokens about every 8 h, pool rows renewed by a
+        sibling process), so the client is not the one armed with: first the turn loop's own pre-request
+        step (``_refresh_request_credentials``), then the agent's live client. A 401 that judged the key
+        gets the loop's renewal of the credential that sent it, then at most one resend, admitted again
+        like the first send. Only the client changes; the replayed request is the same bytes."""
+        refresh = getattr(self.agent, "_refresh_request_credentials", None)
+        if callable(refresh):
+            refresh()
+        client = self._follow_credential(run)
+        issued = self._credential_identity()
+        try:
+            return self._send_with(run, client)
+        except Exception as exc:
+            # A late 401 (the turn cancelled or replaced this run, or its deadline passed) is the turn's
+            # to answer: the keep-alive neither renews the credential nor resends.
+            if not (self._still_admitted(run) and self._renewed_after_401(exc, issued) and self._still_admitted(run)):
+                raise
+        return self._send_with(run, self._follow_credential(run))
+
+    def _still_admitted(self, run: _Run) -> bool:
+        with self._lock:
+            return self._may_send(run)
+
+    def _follow_credential(self, run: _Run) -> Any:
+        """The agent's live client, on the route the run was armed on: a renewal that moved the endpoint
+        left this prefix behind, so nothing is sent there."""
+        from agent.prompt_cache_clock import _route_key
+
+        agent, b = self.agent, run.billing
+        if _route_key(agent.provider, agent.base_url, b["model"]) != _route_key(b["provider"], b["base_url"], b["model"]):
+            raise RuntimeError("credential renewal moved the route off the cached prefix")
+        run.client = self._agent_client() or run.client
+        b["api_key"] = getattr(agent, "api_key", b["api_key"])
+        return run.client
+
+    def _credential_identity(self) -> tuple[Any, Any, Any]:
+        """The credential a request sent now carries: the key, the Messages wire's key, the pool row."""
+        agent = self.agent
+        return (getattr(agent, "api_key", None), getattr(agent, "_anthropic_api_key", None),
+                getattr(agent, "_credential_pool_entry_id", None))
+
+    def _renewed_after_401(self, exc: Exception, issued: tuple[Any, Any, Any]) -> bool:
+        """Whether a 401 left a newer credential to resend on. Classified by the turn loop's own
+        classifier (a relayed connect failure never judged the key) and acted on only for the
+        credential that sent it (``issued``): a late 401 for a key the turn rotated away meanwhile
+        resends on the current key without renewing it again. Otherwise the turn loop's renewals of
+        that credential: its pool row's forced refresh (no rotation, no bench, no backoff), then the
+        one-shot ``refresh_after_401``. Chat notices are dropped: nothing prints from this thread."""
+        from agent.client_lifecycle import credential_refresh_lock
+        from agent.credential_auth_recovery import key_was_judged, refresh_after_401
+        from agent.error_classifier import classify_api_error
+        from agent.turn_retry_state import TurnRetryState
+
+        agent = self.agent
+        if getattr(exc, "status_code", None) != 401 or not key_was_judged(classify_api_error(
+                exc, provider=getattr(agent, "provider", "") or "", model=getattr(agent, "model", "") or "",
+                base_url=str(getattr(agent, "base_url", "") or ""), api_key=getattr(agent, "api_key", None))):
+            return False
+        with credential_refresh_lock(agent):
+            rotated = self._credential_identity() != issued
+            renewed = rotated or self._renew_pool_row() or refresh_after_401(
+                agent, exc, TurnRetryState(), 401).refreshed
+        logger.info("%sprompt cache keep-alive got 401: %s", self._prefix(),
+                    "credential already renewed, resending once" if rotated
+                    else "credential renewed, resending once" if renewed else "credential not renewed")
+        return renewed
+
+    def _renew_pool_row(self) -> bool:
+        """A pool-bound Anthropic agent's 401: force-refresh the row that sent it, as the turn's pool
+        recovery does (a token revoked before its local expiry is otherwise never renewed), without
+        rotating to or benching another row."""
+        renew = getattr(self.agent, "_refresh_rejected_bound_anthropic_row", None)
+        return callable(renew) and renew()
+
+    def _send_with(self, run: _Run, client: Any) -> Any:
         with_options = getattr(client, "with_options", None)
         if callable(with_options):
             client = with_options(max_retries=0, timeout=WARM_REQUEST_TIMEOUT_S)

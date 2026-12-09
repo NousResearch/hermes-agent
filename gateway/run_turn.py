@@ -23,6 +23,7 @@ from contextlib import nullcontext, suppress
 from contextvars import copy_context
 from gateway.bot_peer_notices import automatic_notices_allowed
 from gateway.config import Platform
+from gateway.platform_registry import registered_trait
 from gateway.platforms.base import BasePlatformAdapter, ProcessingOutcome, describe_proxy_error, safe_proxy_url_for_log
 from gateway.platforms.event import MessageEvent
 from gateway.platforms.helpers import hash_for_log, typing_metadata_for_turn
@@ -79,31 +80,9 @@ def _tool_call_logger() -> logging.Logger:
 
 
 
-_CONTEXT_OVERFLOW_ERROR_PHRASES = (
-    "context length", "context size", "context window",
-    "maximum context", "token limit", "too many tokens",
-    "reduce the length", "exceeds the limit",
-    "request entity too large", "prompt is too long",
-    "payload too large", "input is too long",
-)
-
 def _unexpected_silence_reply() -> str:
     """Reply when the model returned only a silence marker for a message that needed an answer."""
     return t("gateway.errors.unexpected_silence")
-
-
-def is_context_overflow_failure_result(agent_result: dict, history_len: int) -> bool:
-    """One verdict for "this failed turn is a context overflow", shared by transcript persistence
-    (#1630 skip) and the user-facing reply so the two can never disagree.
-
-    Multi-word phrases (not bare "exceed"/"token") avoid matching "rate limit exceeded" or
-    "invalid authentication token"; a bare 400 only counts on a long session."""
-    if not agent_result.get("failed"):
-        return False
-    if agent_result.get("compression_exhausted"):
-        return True
-    err = str(agent_result.get("error") or "").lower()
-    return any(p in err for p in _CONTEXT_OVERFLOW_ERROR_PHRASES) or ("400" in err and history_len > 50)
 
 
 # Setup/prefix rows rather than conversation: the agent rebuilds its own system prompt, and a
@@ -409,7 +388,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         """Enabled toolsets for an agent run, honoring an adapter ``toolsets_for_source()`` override
         validated through the SAME ``_get_platform_tools`` path (unknown / platform-restricted
         toolsets dropped, not trusted)."""
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
         try:
             adapter = self._delivery_adapter_for(source)
             override = adapter.toolsets_for_source(source) if adapter is not None else None
@@ -429,12 +408,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         return enabled, disabled
 
 
-    def _mcp_reload_refresh_cached_agents(self, multiplex: bool, profile) -> None:
+    def _mcp_reload_refresh_cached_agents(self, multiplex: bool, profile, *, notice: str | None = None) -> None:
         """Refresh cached agents so existing sessions see new MCP tools on their next turn without
         a history-destroying ``/new``. Each agent keeps its build-time toolset selection EXACTLY: a
         session built with restricted enabled_toolsets (e.g. ["safe"]) must NOT silently gain tools."""
         try:
-            from tools.mcp_tool_agent import refresh_agent_mcp_tools
+            from agent.plugin_live_notes import queue_plugin_notice
+            from agent.tool_snapshot import refresh_agent_mcp_tools
             _cache = getattr(self, "_agent_cache", None)
             _cache_lock = getattr(self, "_agent_cache_lock", None)
             if _cache_lock is None or not _cache:
@@ -448,6 +428,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     _agent = _entry[0] if isinstance(_entry, tuple) else _entry
                     if _agent is not None:
                         refresh_agent_mcp_tools(_agent, quiet_mode=True)
+                        if notice:
+                            queue_plugin_notice(_agent, "mcp:reconcile", notice)
         except Exception as _exc:
             logger.debug("Failed to update cached agent tools after MCP reload: %s", _exc)
 
@@ -466,34 +448,28 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             with _profile_runtime_scope(Path(profile_home)):
                 return await self._execute_mcp_reload(event)
         try:
-            from tools.mcp_tool_lifecycle import shutdown_mcp_servers
-            from tools.mcp_tool_discovery import discover_mcp_tools
-            from tools.mcp_tool import _servers, _lock, _server_visible_in_scope
-            from tools.mcp_tool_agent import reprobe_tool_availability
-            from tools.mcp_tool_scope import _key_name
+            from tools.mcp.runtime import (
+                filter_mcp_tools_for_servers,
+                shutdown_mcp_servers,
+                visible_mcp_server_names,
+            )
+            from tools.mcp.manager import discover_mcp_tools, retry_mcp_connections_now
+            from agent.tool_snapshot import reprobe_tool_availability
             from tools.registry import registry
 
             reload_scope = registry.current_scope_key() if multiplex else None
 
-            def _scoped_server_names() -> set:
-                with _lock:
-                    return {_key_name(key) for key in _servers if _server_visible_in_scope(key, reload_scope)}
-
-            old_servers = _scoped_server_names()
+            old_servers = visible_mcp_server_names(reload_scope)
             await self._run_in_executor_with_context(lambda: shutdown_mcp_servers(scope=reload_scope))
-            # Explicit reload also re-probes tool availability (check_fn).
             reprobe_tool_availability()
-            # Reconnect by discovering tools (reads config.yaml fresh). A chat command cannot finish
-            # a browser OAuth flow either: an expired token parks with a `hermes mcp login` hint.
-            from tools.mcp_oauth import suppress_interactive_oauth
+            from tools.mcp.auth import suppress_interactive_oauth
             with suppress_interactive_oauth():
+                await self._run_in_executor_with_context(retry_mcp_connections_now)
                 new_tools = await self._run_in_executor_with_context(discover_mcp_tools)
 
-            connected_servers = _scoped_server_names()
+            connected_servers = visible_mcp_server_names(reload_scope)
             if reload_scope is not None:
-                from tools.mcp_tool import _mcp_tool_server_names
-                with _lock:
-                    new_tools = [n for n in new_tools if _mcp_tool_server_names.get(n) in connected_servers]
+                new_tools = filter_mcp_tools_for_servers(new_tools, connected_servers)
             # (label, i18n key, names); i18n lines list reconnected first, the injected note added first.
             changes = (
                 ("Reconnected", "gateway.reload_mcp.reconnected", connected_servers & old_servers),
@@ -503,29 +479,21 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             lines = [t("gateway.reload_mcp.header")] + [
                 t(key, names=", ".join(sorted(names))) for _label, key, names in changes if names
             ]
-            from tools.mcp_tool_discovery import mcp_servers_not_connected
+            from tools.mcp.manager import mcp_servers_not_connected
             failed = await self._run_in_executor_with_context(mcp_servers_not_connected)
             lines.append(t("gateway.reload_mcp.none_connected") if not connected_servers else t(
                 "gateway.reload_mcp.tools_available", tools=len(new_tools), servers=len(connected_servers)))
             if failed:  # a configured server that did not connect is named, never passed over as success
                 lines.append(t("gateway.reload_mcp.failed", error=f"did not connect: {', '.join(failed)}"))
 
-            self._mcp_reload_refresh_cached_agents(multiplex, event.source.profile)
-
-            # Append a note at the END of the history (preserves the prompt-cache prefix).
-            change_parts = [
-                f"{label} servers: {', '.join(sorted(names))}"
-                for label, _key, names in (changes[1], changes[2], changes[0]) if names
-            ]
-            tool_summary = f"{len(new_tools)} MCP tool(s) now available" if new_tools else "No MCP tools available"
-            change_detail = ". ".join(change_parts) + ". " if change_parts else ""
-            reload_msg = {
-                "role": "user",
-                "content": f"[IMPORTANT: MCP servers have been reloaded. {change_detail}{tool_summary}. The tool list for this conversation has been updated accordingly.]",
-            }
-            with suppress(Exception):  # Best-effort; don't fail the reload over a transcript write
-                session_entry = await self.async_session_store.get_or_create_session(event.source)
-                await self.async_session_store.append_to_transcript(session_entry.session_id, reload_msg)
+            from tools.mcp.schema import format_mcp_reconcile_notice
+            notice = format_mcp_reconcile_notice(
+                added=list(changes[1][2]),
+                removed=list(changes[2][2]),
+                restarted=list(changes[0][2]),
+                tool_count=len(new_tools),
+            )
+            self._mcp_reload_refresh_cached_agents(multiplex, event.source.profile, notice=notice)
 
             return "\n".join(lines)
 
@@ -584,14 +552,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             chat_type=getattr(source, "chat_type", "") or "",
         )
         return _consumer_cfg, _pause_typing_before_finalize
-
-    def _run_still_current_fn(self, session_key: Optional[str], run_generation: Optional[int]) -> Callable[[], bool]:
-        """Predicate: does this run's generation still own ``session_key``? (always True when untracked)."""
-        def _run_still_current() -> bool:
-            if run_generation is None or not session_key:
-                return True
-            return self._is_session_run_current(session_key, run_generation)
-        return _run_still_current
 
     @staticmethod
     def _proxy_error_result(text: str) -> dict[str, Any]:
@@ -672,7 +632,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # OpenAI chat format. The remote keeps continuity via X-Hermes-Session-Id; send the current
         # message plus a compact text-only history for a remote that has none yet.
-        api_messages: list[dict[str, str]] = [{"role": "system", "content": context_prompt}] if context_prompt else []
+        api_messages: list[dict[str, Any]] = [{"role": "system", "content": context_prompt}] if context_prompt else []
         api_messages += [
             {"role": msg.get("role"), "content": msg.get("content")}
             for msg in history if msg.get("role") in {"user", "assistant"} and msg.get("content")
@@ -1055,19 +1015,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if source.user_id:
                 _progress_metadata.setdefault("recipient_user_id", source.user_id)
         # Buzz has no native thread_id: thread via reply-to unless the user opted out.
+        _reply_anchored = registered_trait(source.platform, "thread_reply_anchor", False)
         _progress_reply_to = (
             event_message_id
-            if (source.platform in (Platform.FEISHU, Platform.MATTERMOST) and source.thread_id and event_message_id)
+            if ((_reply_anchored or source.platform == Platform.MATTERMOST) and source.thread_id and event_message_id)
             or (is_buzz and event_message_id and _progress_reply_in_thread)
             or _relay_prospective_thread_id
             else None
         )
-        if source.platform == Platform.FEISHU and source.thread_id and event_message_id:
-            _status_thread_metadata = {"thread_id": _progress_thread_id, "reply_to_message_id": event_message_id}
-        else:
-            _status_thread_metadata = self._thread_metadata_for_progress(
-                source, event_message_id, _progress_thread_id, _relay_prospective_thread_id,
-            )
+        _status_thread_metadata = (
+            {"thread_id": _progress_thread_id, "reply_to_message_id": event_message_id}
+            if _reply_anchored and source.thread_id and event_message_id else self._thread_metadata_for_progress(
+                source, event_message_id, _progress_thread_id, _relay_prospective_thread_id))
         return _progress_metadata, _progress_reply_to, _status_thread_metadata
 
     async def _run_agent_write_tool_log(self, log_queue: Any) -> None:
@@ -1283,7 +1242,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         not wall-clock. The daemon watchdog is independent of asyncio: cgroup memory reclaim can
         starve the loop that runs the normal timeout poll."""
         from gateway.run import _float_env, _watch_gateway_turn_inactivity
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
         agent_holder, session_key, run_generation = turn_ctx.agent_holder, turn_ctx.session_key, turn_ctx.run_generation
         _agent_timeout, _agent_warning = (
             v if v > 0 else None
@@ -1492,7 +1451,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 _mark_turn(turn_ctx.session_key, turn_ctx.run_generation)
 
     async def _run_agent_drain_pending(
-        self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str]
+        self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
+        *, run_generation: Optional[int] = None,
     ) -> tuple[Any, Optional[str]]:
         """Dequeue the adapter's pending / interrupt / leftover-steer follow-up as ``(pending_event, pending)``.
 
@@ -1501,10 +1461,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from gateway.session_ingress import executing_admission
         pending_event = None
         pending = None
+        owns_queue = self._run_still_current_fn(session_key, run_generation)  # a /stop or /new hands it on (#126167)
+        if not owns_queue():
+            return None, None
         if result and adapter and session_key:
             pending_event = _dequeue_pending_event(adapter, session_key)
-            if result.get("compression_exhausted") and pending_event is not None:
-                self._defer_past_exhaustion_reset(result, adapter, source, session_key, pending_event)
+            if self._defer_past_failed_settlement(result, adapter, source, session_key, pending_event):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 return None, None
             # /queue overflow: promote the next queued event into the consumed "next-up" slot so the
             # recursive drain sees it (keeps FIFO order; a mid-chain /queue can't jump the queue).
@@ -1532,23 +1494,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     pending = _pending_text or _build_media_placeholder(pending_event)
                 if pending:
                     logger.debug("Processing queued message after agent completion: '%s...'", pending[:40])
+            if not owns_queue():  # invalidated during STT: the event left with the stopped conversation
+                return None, None
 
         # Leftover /steer (arrived after the last tool batch): deliver as the next user turn.
         pending_event, pending = self._merge_leftover_steer(result, adapter, source, session_key, pending_event, pending)
 
-        # Safety net: a pending slash command is never passed to the agent as user input.
-        if pending and pending.strip().startswith("/"):
-            _pending_cmd_word = pending.strip().split(None, 1)[0][1:].lower()
-            if _pending_cmd_word:
-                with suppress(Exception):
-                    from hermes_cli.commands import resolve_command as _rc_pending
-                    if _rc_pending(_pending_cmd_word):
-                        logger.info(
-                            "Discarding command '/%s' from pending queue — "
-                            "commands must not be passed as agent input", _pending_cmd_word,
-                        )
-                        pending_event = None
-                        pending = None
+        pending_event, pending = self._discard_pending_command(result, pending_event, pending)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
         if self._draining and getattr(pending_event, "_admitted_before_drain", False) is not True:
             if pending_event or pending:
@@ -1651,7 +1603,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _interrupt_depth, history, _status_thread_metadata = (
             turn_ctx._interrupt_depth, turn_ctx.history, turn_ctx._status_thread_metadata,
         )
-        logger.debug("Processing pending message: '%s...'", pending[:40])
+        logger.debug("Processing pending message: '%s...'", (pending or "")[:40])
 
         # Clear the interrupt event so the recursive _run_agent isn't re-interrupted (infinite loop).
         _active = getattr(adapter, "_active_sessions", None) if adapter else None
@@ -1711,8 +1663,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             )
             if next_message is None:
                 return result
-            from gateway.run_inbound import strip_discord_triggering_note
-            next_persist_message = strip_discord_triggering_note(pending_event, next_message)
+            from gateway.run_inbound_media import durable_user_text
+            next_persist_message = durable_user_text(pending_event, next_message)
             next_message_id = self._reply_anchor_for_event(pending_event)
             next_inbound_id = str(pending_event.message_id) if getattr(pending_event, "message_id", None) else None
             next_channel_prompt, next_source = self._pinned_channel_inputs(
@@ -2133,7 +2085,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             result = turn_ctx.result_holder[0]
             adapter = self._delivery_adapter_for(source)
             await self._run_agent_finalize_streaming_tts(turn_ctx, adapter)
-            pending_event, pending = await self._run_agent_drain_pending(result, adapter, source, session_key)
+            pending_event, pending = await self._run_agent_drain_pending(
+                result, adapter, source, session_key, run_generation=turn_ctx.run_generation)
             if pending_event or pending:
                 await settle_turn_senders(progress_task, _notify_task)  # their bubble ids join this turn's cleanup
                 return await self._run_agent_queued_followup(

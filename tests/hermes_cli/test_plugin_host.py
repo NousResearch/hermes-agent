@@ -50,6 +50,8 @@ def test_plugin_runs_out_of_process_with_ctx_round_trips_and_survives_host_crash
         assert painter.generate("cat") == {"success": True, "image": f"cat@{host_pid}"}
         # Live-object ctx surfaces fail the plugin with the boundary's reason, not a crash.
         assert "register_platform" in str(manager._plugins["platformprobe"].error)
+        # ...and the error names the setting that loads it (gateway start logs it on every start).
+        assert "plugins.isolation: in_process" in str(manager._plugins["platformprobe"].error)
 
         # A plugin killing its host costs one tool error; Hermes keeps running and the host restarts.
         crashed = registry.dispatch("hostprobe_crash", {}, scope=manager.scope_key)
@@ -262,12 +264,132 @@ def test_hosted_memory_provider_stays_live_across_a_host_crash(tmp_path, monkeyp
         host.shutdown()
 
 
+NOTICE_PLUGIN = '''
+from agent.memory_provider import MemoryProvider
+from agent.credits_tracker import AgentNotice
+
+def _notice(text):
+    return AgentNotice(text=text, level="info", kind="sticky", key="probe", id="probe")
+
+class Probe(MemoryProvider):
+    @property
+    def name(self): return "noticetest"
+    def is_available(self): return True
+    def initialize(self, session_id, **kw):
+        self.stale = getattr(self, "fresh", None)
+        self.fresh = kw.get("notice_callback")
+        if callable(self.fresh):
+            self.fresh(_notice("init"))
+    def get_tool_schemas(self): return []
+    def emit(self, text):
+        self.fresh(_notice(text))
+    def emit_stale(self, text):
+        self.stale(_notice(text))
+
+def register(ctx):
+    ctx.register_memory_provider(Probe())
+'''
+
+
+@pytest.mark.platforms("any")
+def test_a_hosted_memory_provider_can_call_its_notice_callback(tmp_path, monkeypatch):
+    """With ``plugins.isolation: host`` the ``notice_callback`` kwarg crosses as a callable ref the
+    child can invoke (host_invoke), not an ``Opaque``: a provider that calls it — during
+    ``initialize`` or later, from its stored reference — reaches the host's sink as a real
+    ``AgentNotice``. A callback whose receiver is collected no-ops (released ref), like a
+    notice sink that is gone."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from agent.memory_manager import MemoryManager
+    from plugins.memory import load_memory_provider
+
+    home = _home_with_plugins(tmp_path, monkeypatch, {})
+    provider_dir = home / "plugins" / "noticetest"
+    provider_dir.mkdir(parents=True)
+    (provider_dir / "__init__.py").write_text(NOTICE_PLUGIN, encoding="utf-8")
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        provider = load_memory_provider("noticetest")
+        assert provider is not None
+        manager = MemoryManager()
+        manager.add_provider(provider)
+
+        class Sink:
+            def __init__(self):
+                self.seen: list[AgentNotice] = []
+
+            def notice(self, notice: AgentNotice) -> None:  # annotated: the wire Record is restored
+                self.seen.append(notice)
+
+        first = Sink()
+        sink2 = Sink()
+        manager.initialize_all("sess-notice", notice_callback=first.notice, hermes_home=str(home))
+        assert [n.text for n in first.seen] == ["init"]
+        assert isinstance(first.seen[0], AgentNotice)  # restored from the wire Record, not a plain dict
+
+        provider.emit("later")  # the stored reference still reaches the same sink
+        assert [n.text for n in first.seen] == ["init", "later"]
+
+        manager.initialize_all("sess-notice-2", notice_callback=sink2.notice, hermes_home=str(home))
+        assert [n.text for n in sink2.seen] == ["init"]  # the new callback, not the released one
+        provider.emit("third")
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+
+        del first  # the old callback's receiver is gone, like a superseded turn's agent
+        gc.collect()
+        provider.emit_stale("old")  # released ref → the child no-ops instead of raising
+        assert [n.text for n in sink2.seen] == ["init", "third"]
+    finally:
+        host.shutdown()
+
+
+@pytest.mark.platforms("any")
+def test_a_dead_receiver_releases_its_host_callable_and_an_async_one_still_fires(tmp_path, monkeypatch):
+    """A host-side callable is held weakly: once its receiver is collected the ref reads released
+    (the child no-ops that), and an async callback fires through the gateway-loop fallback."""
+    import gc
+
+    from agent.credits_tracker import AgentNotice
+    from hermes_cli import plugin_host as host_mod
+    from hermes_cli.plugin_host_wire import encode
+
+    _home_with_plugins(tmp_path, monkeypatch, {})
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+    try:
+        class Receiver:
+            def __init__(self):
+                self.seen: list[str] = []
+
+            async def notice(self, notice: AgentNotice) -> None:
+                self.seen.append(notice.text)
+
+        receiver = Receiver()
+        encoded = encode({"cb": receiver.notice}, host._callable_refs())
+        ref_id = encoded["cb"]["__callable__"]
+        notice = AgentNotice(text="async", level="info", kind="sticky", key="k", id="k")
+        host._serve_host_invoke({"ref": str(ref_id), "args": encode([notice]), "kwargs": {}})
+        assert receiver.seen == ["async"]
+
+        dead = Receiver()
+        dead_encoded = encode({"cb": dead.notice}, host._callable_refs())
+        dead_ref = dead_encoded["cb"]["__callable__"]
+        host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+        assert dead.seen == ["async"]
+        del dead
+        gc.collect()
+        with pytest.raises(host_mod.HostCallableReleased):
+            host._serve_host_invoke({"ref": str(dead_ref), "args": encode([notice]), "kwargs": {}})
+    finally:
+        host.shutdown()
+
+
 @pytest.mark.platforms("any")
 def test_host_plugin_can_launch_status_and_steer_subagent(tmp_path, monkeypatch):
     import threading
     from types import SimpleNamespace
     from agent.subagent_lifecycle import bind_subagent_parent, SubagentLifecycleService
-    from tools.delegate_tool_registry import _register_subagent, _unregister_subagent
+    from agent.subagents.registry import _register_subagent, _unregister_subagent
     from tools.registry import registry
 
     body = '''
@@ -298,8 +420,8 @@ def register(ctx):
         assert finish.wait(5)
         return {"status": "completed", "summary": "host child done"}
 
-    monkeypatch.setattr("tools.delegate_tool._build_child_agent", build)
-    monkeypatch.setattr("tools.delegate_tool._run_single_child", run)
+    monkeypatch.setattr("agent.subagents.spawn._build_child_agent", build)
+    monkeypatch.setattr("agent.subagents.spawn._run_single_child", run)
     _home_with_plugins(tmp_path, monkeypatch, {"hostlife": body})
     manager = PluginManager()
     manager.discover_and_load()
@@ -368,12 +490,16 @@ def register(ctx):
         manager._plugin_host().shutdown()
 
 
-@pytest.mark.platforms("any")
-@pytest.mark.parametrize("held_in", ["register", "host_start"])
+@pytest.mark.parametrize("held_in", [
+    # Held inside register() hung the Windows lane past its file timeout:
+    # https://github.com/NousResearch/hermes-agent/actions/runs/47593399012/job/145904822711
+    pytest.param("register", marks=pytest.mark.platforms("posix")),
+    pytest.param("host_start", marks=pytest.mark.platforms("any")),
+])
 def test_late_failure_of_an_abandoned_load_leaves_the_reloaded_plugin_alone(tmp_path, monkeypatch, held_in):
-    # A hosted load abandoned at its deadline (inside register(), or still waiting for the host to start)
-    # can fail after a reload of the same plugin succeeded. Host state is keyed by plugin, not by load,
-    # so that late failure must not unload the live load.
+    # A hosted load abandoned at its deadline (inside register(), or held in ensure_started()) can fail
+    # after a reload of the same plugin succeeded. Host state is keyed by plugin, not by load, so that
+    # late failure must not unload the live load.
     from hermes_cli import plugin_host, plugins_loader
     from tests.waiting import wait_until
     from tools.registry import registry

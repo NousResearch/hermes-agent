@@ -6,6 +6,10 @@ a PATTERN: its own dumps were left behind and another session's could be matched
 
 from __future__ import annotations
 
+import os
+import sys
+
+from persistence import SessionArtifacts
 from session_retention import remove_session_files
 
 
@@ -15,7 +19,7 @@ def test_remove_session_files_escapes_glob_metacharacters(tmp_path):
         (tmp_path / f"{session_id}.jsonl").write_text("{}\n", encoding="utf-8")
         (tmp_path / f"request_dump_{session_id}_0.json").write_text("{}", encoding="utf-8")
 
-    remove_session_files(tmp_path, tricky)
+    remove_session_files(tmp_path, [tricky])
 
     assert not (tmp_path / f"{tricky}.jsonl").exists()
     assert not (tmp_path / f"request_dump_{tricky}_0.json").exists(), "own dump was not matched"
@@ -30,6 +34,35 @@ def test_remove_session_files_removes_legacy_session_prefix_snapshot(tmp_path):
     sid = "abc123"
     (tmp_path / f"session_{sid}.json").write_text('{"messages": [{"content": "secret"}]}', encoding="utf-8")
 
-    remove_session_files(tmp_path, sid)
+    remove_session_files(tmp_path, [sid])
 
     assert not (tmp_path / f"session_{sid}.json").exists()
+
+
+def test_removing_many_sessions_lists_the_transcript_directory_once(tmp_path):
+    # A bulk prune of N sessions rescanned the whole transcript directory N times
+    # (one request_dump glob per id); on a large backlog that is N full listings.
+    sessions_dir = tmp_path / "sessions"  # the harness parks HERMES_HOME in tmp_path itself
+    sessions_dir.mkdir()
+    removed = [f"cron_job{i}_20261130_0800" for i in range(40)]
+    kept = [f"cron_job{i}_20261130_0900" for i in range(40)]
+    for sid in removed + kept:
+        (sessions_dir / f"{sid}.jsonl").write_text("{}\n", encoding="utf-8")
+        (sessions_dir / f"request_dump_{sid}_20261130_080001_000001.json").write_text("{}", encoding="utf-8")
+    scans = []
+    watching = [True]
+
+    def _audit(event, args):
+        if watching[0] and event in ("os.scandir", "os.listdir") and isinstance(args[0], (str, os.PathLike)) \
+                and os.path.normpath(args[0]) == os.fspath(sessions_dir):
+            scans.append(event)
+
+    sys.addaudithook(_audit)  # audit hooks cannot be removed; ``watching`` retires this one
+    try:
+        SessionArtifacts(sessions_dir).remove_for(removed)
+    finally:
+        watching[0] = False
+
+    assert len(scans) == 1
+    assert sorted(p.name for p in sessions_dir.iterdir()) == sorted(
+        [f"{sid}.jsonl" for sid in kept] + [f"request_dump_{sid}_20261130_080001_000001.json" for sid in kept])

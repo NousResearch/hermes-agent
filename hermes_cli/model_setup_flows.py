@@ -354,10 +354,6 @@ def _model_flow_nous(config, current_model="", args=None):
         return
     config = _nous_persist_selection(selected, creds)
     print(f"Default model set to: {selected} (via Nous Portal)")
-    if _usage is not None:
-        from hermes_cli.model_picker_usage import large_model_notice
-        if _notice := large_model_notice(selected, "nous"):
-            print(f"⚠ {_notice}")
     # Offer Tool Gateway enablement for paid subscribers
     prompt_enable_tool_gateway(config)
 
@@ -387,6 +383,11 @@ def _model_flow_openai_codex(config, current_model=""):
             from hermes_cli.auth import resolve_codex_runtime_credentials
             _creds = resolve_codex_runtime_credentials()
             _codex_token, _codex_base = _creds.get("api_key"), _creds.get("base_url")
+    if not _codex_token:
+        # Quota cooldown: listing still works with the cooling-down row's token.
+        with contextlib.suppress(Exception):
+            from hermes_cli.auth_codex import resolve_codex_catalog_credentials
+            _codex_token, _codex_base = resolve_codex_catalog_credentials()
 
     codex_models = get_codex_model_ids(access_token=_codex_token, base_url=_codex_base)
     selected = _prompt_model_selection(
@@ -427,12 +428,15 @@ def _model_flow_qwen_oauth(_config, current_model=""):
     from hermes_cli.main_provider_setup import _DEFAULT_QWEN_PORTAL_MODELS
     from hermes_cli.auth import (
         get_qwen_auth_status, resolve_qwen_runtime_credentials, _prompt_model_selection, DEFAULT_QWEN_BASE_URL)
+    from hermes_cli.auth_qwen import QWEN_OAUTH_DISCONTINUED
     from hermes_cli.models import fetch_api_models
     status = get_qwen_auth_status()
     if not status.get("logged_in"):
-        _say("Not logged into Qwen CLI OAuth.", "Run: qwen auth qwen-oauth",
+        error = status.get("error") or ""
+        _say("Qwen OAuth credentials unavailable.",
              *([f"Expected credentials file: {status.get('auth_file')}"] if status.get("auth_file") else []),
-             *([f"Error: {status.get('error')}"] if status.get("error") else []))
+             *([f"Error: {error}"] if error else []),
+             *([] if QWEN_OAUTH_DISCONTINUED in error else [QWEN_OAUTH_DISCONTINUED]))
         return
 
     # Try live model discovery, fall back to curated list.
@@ -479,7 +483,8 @@ def _model_flow_minimax_oauth(config, current_model="", args=None):
 def _model_flow_kimi(config, current_model=""):
     """Kimi / Moonshot model selection; the endpoint is chosen by key prefix (no URL prompt):
     ``sk-kimi-*`` → api.kimi.com/coding/v1 (Kimi Coding Plan), other keys → Moonshot."""
-    from hermes_cli.auth import PROVIDER_REGISTRY, KIMI_CODE_BASE_URL
+    from hermes_cli.auth import PROVIDER_REGISTRY
+    from hermes_cli.auth_declared_providers import resolve_provider_base_url
     from hermes_cli.config import get_env_value, save_env_value
     from hermes_cli.models import _PROVIDER_MODELS
     provider_id = "kimi-coding"
@@ -492,7 +497,7 @@ def _model_flow_kimi(config, current_model=""):
 
     is_coding_plan = existing_key.startswith("sk-kimi-")
     if is_coding_plan:
-        effective_base = KIMI_CODE_BASE_URL
+        effective_base = resolve_provider_base_url(provider_id, existing_key, pconfig.inference_base_url, "", bundled_only=True)
         print(f"  Detected Kimi Coding Plan key → {effective_base}")
     else:
         effective_base = pconfig.inference_base_url
@@ -951,15 +956,47 @@ def _plugin_flow_external_process(provider_id: str, profile) -> tuple[str, str] 
     return str(creds.get("base_url") or profile.base_url or ""), ""
 
 
+def _auth_add_args(provider_id: str):
+    """``hermes auth add <provider_id>`` parsed by the real CLI parser, so the plugin sees the same
+    defaults (``timeout``, ``no_browser``, ``force_consent`` ...) as a direct ``auth add``."""
+    import argparse
+
+    from hermes_cli.subcommands.auth import build_auth_parser
+
+    parser = argparse.ArgumentParser(prog="hermes")
+    build_auth_parser(parser.add_subparsers(dest="command"), cmd_auth=lambda _args: None)
+    return parser.parse_args(["auth", "add", provider_id])
+
+
 def _plugin_flow_oauth(provider_id: str, profile) -> tuple[str, str] | None:
     from hermes_cli.auth import get_auth_status
-    from hermes_cli.auth_plugin_providers import plugin_missing_auth_handler_error
+    from hermes_cli.auth_plugin_providers import (
+        dispatch_plugin_auth,
+        plugin_auth_handler,
+        plugin_missing_auth_handler_error,
+    )
     status = get_auth_status(provider_id)
     if not status.get("logged_in"):
         missing = plugin_missing_auth_handler_error(provider_id, "add")
-        _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
-             f"  {missing.code if missing else status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
-        return None
+        if missing is not None:
+            _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.", f"  {missing.code}")
+            return None
+        if plugin_auth_handler(provider_id) is not None:
+            _say(f"  Starting sign-in for {profile.display_name or provider_id}...")
+            try:
+                handled = dispatch_plugin_auth("add", _auth_add_args(provider_id), provider_id)
+            except SystemExit as exc:
+                if exc.code == 130:  # Ctrl+C during sign-in: let the cancel reach the caller
+                    raise
+                if msg := str(exc).strip():
+                    _say(f"  ✗ {msg}")
+                return None
+            if handled:
+                status = get_auth_status(provider_id)
+        if not status.get("logged_in"):
+            _say(f"  ⚠ Not signed in to {profile.display_name or provider_id}.",
+                 f"  {status.get('hint') or f'Run `hermes auth add {provider_id}` to sign in.'}")
+            return None
     from agent.credential_pool import load_pool
     entry = load_pool(provider_id).select()
     base_url = (entry.runtime_base_url if entry else "") or status.get("base_url") or profile.base_url or ""

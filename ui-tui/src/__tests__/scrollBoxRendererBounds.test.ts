@@ -5,7 +5,7 @@ import React, { useLayoutEffect, useRef } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 
 import SourceBox from '../../packages/hermes-ink/src/ink/components/Box.js'
-import SourceScrollBox from '../../packages/hermes-ink/src/ink/components/ScrollBox.js'
+import SourceScrollBox, { type ScrollBoxHandle as SourceScrollBoxHandle } from '../../packages/hermes-ink/src/ink/components/ScrollBox.js'
 import SourceText from '../../packages/hermes-ink/src/ink/components/Text.js'
 import type { DOMElement } from '../../packages/hermes-ink/src/ink/dom.js'
 import Output from '../../packages/hermes-ink/src/ink/output.js'
@@ -37,7 +37,11 @@ const makeStreams = () => {
   Object.assign(stderr, { isTTY: false })
   stdout.on('data', () => {})
 
-  return { stderr, stdin, stdout }
+  return {
+    stderr: stderr as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream
+  }
 }
 
 const itemHeightForColumns = (item: Item | undefined, columns: number) =>
@@ -117,7 +121,7 @@ function CorruptGeometryHarness({ expose, tick }: { expose: React.MutableRefObje
           height: 1,
           key: label,
           opaque: true,
-          ref: node => {
+          ref: (node: DOMElement | null) => {
             if (node) {
               nodes.current[index] = node
             }
@@ -131,7 +135,7 @@ function CorruptGeometryHarness({ expose, tick }: { expose: React.MutableRefObje
       Box,
       {
         height: 1,
-        ref: node => {
+        ref: (node: DOMElement | null) => {
           if (node) {
             nodes.current[5] = node
           }
@@ -148,7 +152,7 @@ interface FastPathRepairExpose {
   adjacent: DOMElement | null
   dirtyChild: DOMElement | null
   overlay: DOMElement | null
-  scroll: ScrollBoxHandle | null
+  scroll: SourceScrollBoxHandle | null
   scrollBox: DOMElement | null
 }
 
@@ -245,7 +249,7 @@ function guardFastPathRepairAllocations(maxWidth: number, maxHeight: number) {
     repairWhitespaceWrites: 0
   }
 
-  vi.spyOn(String.prototype, 'repeat').mockImplementation(function (count: number) {
+  vi.spyOn(String.prototype, 'repeat').mockImplementation(function (this: string, count: number) {
     observed.largestRepeat = Math.max(observed.largestRepeat, count)
 
     if (!Number.isSafeInteger(count) || count < 0 || count > maxWidth) {
@@ -268,19 +272,19 @@ function guardFastPathRepairAllocations(maxWidth: number, maxHeight: number) {
 
     return Reflect.apply(originalArrayFill, this, [value, start, end])
   } as typeof Array.prototype.fill)
-  vi.spyOn(Output.prototype, 'blit').mockImplementation(function (...args: Parameters<Output['blit']>) {
+  vi.spyOn(Output.prototype, 'blit').mockImplementation(function (this: Output, ...args: Parameters<Output['blit']>) {
     observed.largestBlitWidth = Math.max(observed.largestBlitWidth, args[3])
     observed.largestBlitHeight = Math.max(observed.largestBlitHeight, args[4])
 
     return originalBlit.apply(this, args)
   })
-  vi.spyOn(Output.prototype, 'clear').mockImplementation(function (...args: Parameters<Output['clear']>) {
+  vi.spyOn(Output.prototype, 'clear').mockImplementation(function (this: Output, ...args: Parameters<Output['clear']>) {
     observed.largestClearWidth = Math.max(observed.largestClearWidth, args[0].width)
     observed.largestClearHeight = Math.max(observed.largestClearHeight, args[0].height)
 
     return originalClear.apply(this, args)
   })
-  vi.spyOn(Output.prototype, 'write').mockImplementation(function (...args: Parameters<Output['write']>) {
+  vi.spyOn(Output.prototype, 'write').mockImplementation(function (this: Output, ...args: Parameters<Output['write']>) {
     observed.largestWrite = Math.max(observed.largestWrite, args[2].length)
 
     if (args[2].length > 0 && /^[ \n]+$/.test(args[2])) {
@@ -305,9 +309,9 @@ describe('ScrollBox renderer bounds', () => {
 
     const instance = renderSync(React.createElement(Harness, { expose, items }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -339,14 +343,14 @@ describe('ScrollBox renderer bounds', () => {
     let largestWrite = 0
     let output = ''
 
-    vi.spyOn(String.prototype, 'repeat').mockImplementation(function (count: number) {
+    vi.spyOn(String.prototype, 'repeat').mockImplementation(function (this: string, count: number) {
       if (!Number.isSafeInteger(count) || count < 0 || count > 10_000) {
         throw new Error(`unbounded string repeat: ${count}`)
       }
 
       return originalRepeat.call(this, count)
     })
-    vi.spyOn(Output.prototype, 'write').mockImplementation(function (...args: Parameters<Output['write']>) {
+    vi.spyOn(Output.prototype, 'write').mockImplementation(function (this: Output, ...args: Parameters<Output['write']>) {
       largestWriteInput = Math.max(largestWriteInput, args[2].length)
 
       if (args[2].length > 10_000) {
@@ -364,9 +368,9 @@ describe('ScrollBox renderer bounds', () => {
 
     const instance = renderSync(React.createElement(CorruptGeometryHarness, { expose, tick: 0 }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {
@@ -464,9 +468,9 @@ describe('ScrollBox renderer bounds', () => {
       React.createElement(FastPathRepairHarness, { expose, includeOverlay: false, tick: 0 }),
       {
         patchConsole: false,
-        stderr: streams.stderr as NodeJS.WriteStream,
-        stdin: streams.stdin as NodeJS.ReadStream,
-        stdout: streams.stdout as NodeJS.WriteStream
+        stderr: streams.stderr,
+        stdin: streams.stdin,
+        stdout: streams.stdout
       }
     )
 
@@ -555,9 +559,9 @@ describe('ScrollBox renderer bounds', () => {
 
     const instance = renderSourceSync(React.createElement(FastPathRepairHarness, { expose, tick: 0 }), {
       patchConsole: false,
-      stderr: streams.stderr as NodeJS.WriteStream,
-      stdin: streams.stdin as NodeJS.ReadStream,
-      stdout: streams.stdout as NodeJS.WriteStream
+      stderr: streams.stderr,
+      stdin: streams.stdin,
+      stdout: streams.stdout
     })
 
     try {

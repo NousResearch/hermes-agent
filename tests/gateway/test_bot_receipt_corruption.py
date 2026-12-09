@@ -10,7 +10,7 @@ from gateway.session_bot import _migrate, recover_bot_deliveries
 from gateway.session_results import retain_result
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
-from tools.bot_live_delivery import _locked, _read, _write
+from bots.live_delivery import _locked, _read, _write
 
 
 def _settled_admission(db, epoch, request_id, text, reply):

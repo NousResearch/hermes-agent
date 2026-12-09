@@ -40,7 +40,7 @@ describe('expanding a collapsed paste in the composer', () => {
     const a: ComposerToken = { kind: 'paste', label, text: lines('ALPHA') }
     const b: ComposerToken = { kind: 'paste', label, text: lines('BRAVO') }
     let value = `one ${label} two ${label}`
-    let tokens = [a, b]
+    let tokens: ComposerToken[] = [a, b]
 
     // Open the FIRST chip, edit it, fold it back; then the same for the second.
     for (const [first, from, to] of [[true, 'ALPHA', 'ALPHA-2'], [false, 'BRAVO', 'BRAVO-2']] as const) {

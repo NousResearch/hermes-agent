@@ -194,27 +194,30 @@ function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug 
     eventCursorByBoard.set(cursorKey(scope, slug), frame.cursor)
   }
 
-  const events = frame?.events
+  // Heartbeats only renew worker liveness. The existing polls refresh that
+  // metadata; refetching every board and drawer per worker defeats their cadence.
+  // Advance the socket cursor above even when there is nothing to invalidate.
+  const events = frame?.events?.filter(event => event.kind !== 'heartbeat')
 
-  if (!events?.length) {
-    return
-  }
+  if (events?.length) {
+    void queryClient.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    // Any event can change a board's card count — keep the switcher badge honest.
+    void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
 
-  void queryClient.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
-  // Any event can change a board's card count — keep the switcher badge honest.
-  void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+    for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
+      void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
 
-  for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
-    void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
-
-    if (selectedSlug !== slug) {
-      void queryClient.invalidateQueries({ queryKey: taskKey(scope, selectedSlug, taskId!) })
+      if (selectedSlug !== slug) {
+        void queryClient.invalidateQueries({ queryKey: taskKey(scope, selectedSlug, taskId!) })
+      }
     }
   }
 
-  // Completion notification (after invalidation so notify failure
-  // never interferes with cache invalidation).
-  void onKanbanEventsFrame(slug, events).catch(() => undefined)
+  // Completion notification (after invalidation so notify failure never
+  // interferes with cache invalidation). It gets the heartbeats too: the first
+  // frame seeds its baseline, and a baseline fetched only when the first
+  // terminal event lands already includes that event, so it would never notify.
+  void onKanbanEventsFrame(slug, frame?.events).catch(() => undefined)
 }
 
 // A persisted, subscribable atom (the structural slice we need — avoids

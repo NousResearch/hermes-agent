@@ -14,7 +14,21 @@ import logging
 from typing import Any, Optional, Sequence, cast
 
 from gateway.session import SessionEntry
+from gateway.session_lifecycle import chat_owned, is_delegate_child_row
 from persistence import STORE_FAILURES
+
+
+def _delegate_parent(config) -> str:
+    """The ``_delegate_from`` parent the provenance walk can climb to, or ``""`` (absent, blank or not a string)."""
+    parent = config.get("_delegate_from")
+    return parent if isinstance(parent, str) and parent.strip() else ""
+
+
+def _is_execution_transcript(source, created_source, config) -> bool:
+    """A markerless row is a subagent's execution transcript when it runs as one, or was created as one
+    and no chat has since owned it: the peer stamp rewrites ``source`` to the chat platform, while
+    ``/resume`` adoption and ``/new`` carry their own marker (``chat_owned``)."""
+    return source == "subagent" or (created_source == "subagent" and not chat_owned(config))
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -32,7 +46,7 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
     completion or async delegation (a gateway-side ``/review`` reports as one), and a liveness tick's
     one-line receipt. The claim's ``message.start`` carries it, and an idle classic CLI only opens a
     turn that has one. ``{}`` for a watch match."""
-    from tools.process_registry_notifications import (
+    from agent.completion_notices.rendering import (
         PROCESS_COMPLETE_DISPLAY_KIND, async_delegation_display_text, process_completion_display_text)
     evt_type = evt.get("type", "completion")
     if evt_type == "completion":
@@ -44,7 +58,7 @@ def _local_completion_card(evt: dict) -> dict[str, str]:
         # The wake stays machinery (no bubble, and a quiet tick may end in silence); the receipt lets an
         # idle CLI open the turn with one line and show the agent's reply.
         from gateway.response_filters import INTERNAL_NOTIFICATION_DISPLAY_KIND
-        from tools.process_registry_notifications import heartbeat_display_text
+        from agent.completion_notices.rendering import heartbeat_display_text
         return {"display_kind": INTERNAL_NOTIFICATION_DISPLAY_KIND, "display_text": heartbeat_display_text(evt)}
     return {}
 
@@ -110,14 +124,24 @@ class GatewayNotificationOwnershipMixin:
             return ""
         return target
 
-    async def _lookup_completion_owner(self, session_id: str, current_session_id: str = ""):
+    async def _lookup_completion_owner(self, session_id: str, current_session_id: str, session_key: str):
         """Nonmutating delegation proof shared by preflight and route resolution.
 
-        A current route is an explicit ownership boundary, not a route to repair.
+        A current route is an ownership boundary unless it names a subagent row no chat owns: the turn's
+        route heal moves off such a row, so the walk climbs a marked one's marker and drops the rest.
         Generic parent pointers also describe compression and branches; only
         ``_delegate_from`` authorizes walking out of an execution transcript.
         """
         from gateway.run import _USER_BOUNDARY_END_REASONS
+        # The stale worker row the route names, once the walk climbs past it. Admission checks the route as
+        # saved, before the turn heals it, so a deliverable completion names that row instead of the owner.
+        saved_route: Optional[tuple[str, Any]] = None
+        # The route row the turn's heal proves an owner from ("" = one it can prove none from).
+        proof_route = ""
+
+        def deliver(owner_id, owner_row):
+            return ("deliver", *saved_route) if saved_route else ("deliver", owner_id, owner_row)
+
         store = cast(Any, self).persistence
         if store is None:
             return "retry", session_id, None
@@ -136,27 +160,68 @@ class GatewayNotificationOwnershipMixin:
             # User closure is a boundary at EVERY hop, including execution rows.
             # Ordinary delegate completion may still follow provenance to its owner.
             if row.ended_at and row.end_reason in _USER_BOUNDARY_END_REASONS:
-                return "terminal", session_id, row
+                verdict = await self._taken_over_chat_verdict(session_key, proof_route, session_id, row)
+                return deliver(session_id, row) if verdict[0] == "deliver" else verdict
+            config = row.model_config
             if session_id == current_session_id:
-                return "deliver", session_id, row
+                if not is_delegate_child_row({"model_config": config, "created_source": row.created_source}):
+                    return deliver(session_id, row)
+                # A route still naming a subagent row no chat owns is a stale capture: the turn's route
+                # self-heal moves off it and walks its marker to the parent, so a markerless row is dropped
+                # and a marked one is deliverable only while that parent is, within the same hop budget.
+                parent = _delegate_parent(config)
+                if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
+                    return "terminal", session_id, row
+                saved_route, proof_route = (session_id, row), session_id
+                current_session_id, session_id = "", parent
+                continue
             # A hop compressed into the current route is its conversation (a resumed delegate run), as
-            # admission rules: climbing past it would reach the parent the run was spawned from.
+            # admission rules: climbing past it would reach the parent the run was spawned from. A tip no
+            # chat owns is a stale capture the turn heals off, so it is checked as the current route.
             if current_session_id and row.end_reason == "compression":
                 try:
                     if await store.aio.lineage.tip(session_id) == current_session_id:
-                        return "deliver", session_id, row
+                        tip = await store.aio.sessions.get(current_session_id)
+                        if tip is None or not is_delegate_child_row(
+                                {"model_config": tip.model_config, "created_source": tip.created_source}):
+                            return deliver(session_id, row)
+                        parent = _delegate_parent(config)
+                        if _delegate_parent(tip.model_config) or not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
+                            session_id = current_session_id
+                            continue
+                        # A tip that lost this row's marker proves no owner, so the turn heals off it to the chat
+                        # recovery picks, and resolves this row by its own marker: climb it, admitting this row.
+                        saved_route, current_session_id, session_id = (session_id, row), "", parent
+                        continue
                 except Exception:
                     logger.debug("Completion compression lookup failed for %s", session_id, exc_info=True)
                     return "retry", session_id, None
-            config = row.model_config
             if "_delegate_from" not in config:
-                verdict = "terminal" if row.source == "subagent" else "deliver"
-                return verdict, session_id, row
-            parent = config["_delegate_from"]
-            if not isinstance(parent, str) or not parent.strip() or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
+                if _is_execution_transcript(row.source, row.created_source, config):
+                    return "terminal", session_id, row
+                return deliver(session_id, row)
+            parent = _delegate_parent(config)
+            if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
                 return "terminal", session_id, None
             session_id = parent
         return "terminal", session_id, None
+
+    async def _taken_over_chat_verdict(self, session_key: str, proof_route: str, session_id: str, row):
+        """The completion walk's verdict on *row*, a chat closed at a user boundary. A chat a stale worker
+        route took over ended session_switch at the takeover; it is the owner (``"deliver"``) only when the
+        turn's route heal will hand the route back to it, proved from the route row *proof_route* names."""
+        session_store = cast(Any, self).session_store
+        route = session_store._entries.get(session_key) if session_key else None
+        # The turn resets a suspended route to a fresh session instead of handing it back.
+        if not (proof_route and row.end_reason == "session_switch") or (
+                route is not None and session_store._route_reset_reason(route)):
+            return "terminal", session_id, row
+        try:
+            restored = await cast(Any, self).async_session_store._poisoned_route_owner(session_key, proof_route)
+        except Exception:
+            logger.debug("Completion takeover proof failed for %s", proof_route, exc_info=True)
+            return "retry", session_id, None
+        return ("deliver" if restored == session_id else "terminal"), session_id, row
 
     async def _watch_pin_gone(self, evt: dict, refusal: str, *, log: bool = True) -> bool:
         """True (logged once with ``log``) when a refused notice is pinned to a permanently-gone session.
@@ -218,7 +283,7 @@ class GatewayNotificationOwnershipMixin:
         # Snapshot before ownership awaits: a concurrent /stop or /new wins.
         run_generation = self._current_session_run_generation(session_entry.session_key)
         verdict, pinned_session_id, pinned_row = await self._lookup_completion_owner(
-            pinned_session_id, session_entry.session_id,
+            pinned_session_id, session_entry.session_id, session_entry.session_key,
         )
         if verdict != "deliver" or pinned_row is None:
             return await self._requeue_uncertain_completion(verdict, completion_ids)
@@ -286,8 +351,8 @@ class GatewayNotificationOwnershipMixin:
         so the next delivery re-runs the pre-flight; boundary verdicts stay dropped."""
         if verdict != "retry" or not completion_ids:
             return
-        from tools.async_delegation import requeue_admitted_completion
-        from tools.process_registry import process_registry
+        from agent.subagents.background import requeue_admitted_completion
+        from terminal_backends.process_registry import process_registry
         runner = cast(Any, self)
         with runner._completion_delivery_lock:
             for delegation_id in completion_ids:

@@ -219,7 +219,7 @@ class TestMemoryManager:
         """Provider-ranked recall stays intact unless both spill switches permit it (#130974)."""
         from agent.turn_context import _collect_pre_llm_call_context
         from hermes_cli.config import atomic_config_write
-        from tools.hook_output_spill import DEFAULT_MAX_CHARS
+        from agent.hook_output_spill import DEFAULT_MAX_CHARS
 
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         atomic_config_write(tmp_path / "config.yaml", {

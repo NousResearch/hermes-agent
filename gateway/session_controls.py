@@ -1,5 +1,6 @@
 """Authenticated WS projection of the gateway authority; no TUI execution fallback."""
 import asyncio
+import contextlib
 import logging
 import re
 from dataclasses import asdict
@@ -9,7 +10,9 @@ import sqlite3
 import uuid
 
 from gateway.config import Platform
-from gateway.session_contract import CANONICAL_GATEWAY_PROTOCOL, SessionActor, SessionRef, Submission
+from gateway.session_contract import (
+    CANONICAL_GATEWAY_PROTOCOL, SUBSCRIPTION_REQUIRED, SessionActor, SessionRef, Submission,
+)
 from gateway.session_llm_oneshot import DeferredReply
 from gateway.session_persistence import authority_persistence
 from hermes_constants import profile_name_for_home
@@ -35,6 +38,9 @@ def _refusal_data(exc: AuthorityRefusal) -> dict:
         # Nothing of this request was admitted: bot_relay.deliver's sender may finalize with
         # ``bot_relay.settle``; groups.send's words may come back for editing.
         data['admitted'] = False
+    # Flat keys: the client keeps only scalar ``error.data`` values (``gateway_client._bounded_error_data``).
+    for key, value in (getattr(exc, 'holder', None) or {}).items():
+        data[f'holder_{key}'] = value
     return data
 
 
@@ -57,9 +63,11 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
     routine, and a retrying client must not be able to flood the gateway log, so those stay at debug
     where they were silent before. ``admission_conflict field=request_id`` is a client's explicit retry of
     a send already admitted (the dedupe working), so it is info: expected, never in errors.log. Any other
-    reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning. The shape follows the
-    gateway's own refusal log lines (``gateway/run_notifications.py``): what was refused, for which
-    profile, and why."""
+    reason tagged ``field=request_id`` (session.create's ``invalid_params``) is a real refusal: warning.
+    Repeated ``storage_unavailable`` or ``field=subscription`` refusals for the same ``(method, profile)``
+    warn once so operators see the failure without letting a retry loop rotate ``errors.log``. The shape
+    follows the gateway's own refusal log lines (``gateway/run_notifications.py``): what was refused, for
+    which profile, and why."""
     line = '%s refused for profile=%s: %s%s%s'
     args = (method, _profile_label(profile), exc.reason,
             f' field={exc.field}' if getattr(exc, 'field', None) else '',
@@ -69,9 +77,10 @@ def _log_refusal(profile, method, exc: AuthorityRefusal) -> None:
         logger.debug(line, *args)
     elif field == 'request_id' and exc.reason == 'admission_conflict':
         logger.info(line, *args)
-    elif exc.reason == 'storage_unavailable' and _seen_storage_refusal((method, *args[1:])):
-        # A stored receipt refuses the same way on every retry (Desktop reopens a chat dozens of
-        # times): the first line names the check, the repeats stay at debug.
+    elif (exc.reason == 'storage_unavailable' or field == 'subscription') and _seen_storage_refusal((method, *args[1:])):
+        # A stored receipt or an un-resumed client refuses the same way on every retry (Desktop
+        # reopens a chat dozens of times, or a reconnected client retries without session.resume):
+        # the first line names the check at warning, and repeats stay at debug.
         logger.debug(line, *args)
     else:
         logger.warning(line, *args)
@@ -114,7 +123,7 @@ _END_REASON = re.compile(r'[a-z][a-z_]{0,31}')
 # Verbs whose param sets are closed and never carried a ``profile`` key.
 _PROFILE_IMPLICIT = frozenset({'session.create', 'session.list', 'session.info', 'session.resume', 'session.detach',
                                'prompt.submit', 'prompt.receipt', 'prompt.cancel', 'prompt.resolve_unknown',
-                               'prompt.steer_queued', 'prompt.replace_queued',
+                               'prompt.steer_queued', 'prompt.replace_queued', 'prompt.resume_queue',
                                'session.interrupt', 'session.events.since', 'session.mutate', 'session.stats',
                                'session.account_usage',
                                'approval.respond', 'clarify.respond'})
@@ -154,6 +163,14 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
     return {'messages': [], 'messages_omitted': True, 'message_count': count, 'todo_state': todo_state}
 
 
+_TEARDOWNS: set = set()  # running connection teardowns; one whose caller was cancelled has no other owner
+
+
+def _log_abandoned_teardown(task):
+    if not task.cancelled() and task.exception() is not None:
+        logging.getLogger(__name__).error('connection teardown failed', exc_info=task.exception())
+
+
 class AuthorityConnection:
     def __init__(self, authority, transport, identity, *, operator=False):
         self.authority = authority
@@ -179,6 +196,11 @@ class AuthorityConnection:
         bind_native_transport(authority, self.actor, identity)
         self.native_owner = identity.get('native_bootstrap') is True
         self.subscriptions = {}
+        self._canonical_attachments = False
+        # session_id -> [{'path', 'mime'}, ...] staged via image.attach_bytes for non-canonical plain prompt.submit.
+        self.staged_images = {}
+        # (session_id, request_id) -> staged attachments admitted on this connection (idempotent same-connection retry).
+        self._admitted_staged = {}
         # session_id -> (epoch, sequence) the last reconnect replay answered; spent by the next resume.
         self.replay_cursors = {}
         # Sessions this connection asked to catch up on (``session.events.since``): a reconnect, so its
@@ -201,6 +223,16 @@ class AuthorityConnection:
         from gateway.session_client import client_problem
         value = getattr(self.transport, 'client_identity', None)
         return value if value is not None and client_problem(value) is None else None
+
+    def explicit_attachments_client(self) -> bool:
+        """True when this peer negotiates the canonical explicit-attachments contract (called
+        ``runtime.describe`` or announced ``desktop``/``webapp``/``tui`` via ``client.capabilities``).
+        Those clients manage composer attachments explicitly and skip ``image.detach`` on canonical
+        gateways, so auto-attaching staged uploads on a text-only submit would send deleted pastes."""
+        if getattr(self, '_canonical_attachments', False) or getattr(self.transport, 'canonical_attachments', False):
+            return True
+        client = self.client
+        return isinstance(client, dict) and client.get('kind') in {'desktop', 'webapp', 'tui'}
 
     def _sibling_for(self, profile):
         """Connection bound to the sibling authority a ``profile`` param names, or None for our own
@@ -284,6 +316,8 @@ class AuthorityConnection:
         handlers.update(tui_ops_handlers(self))
         from gateway.session_tui_side import handlers as side_handlers
         handlers.update(side_handlers(self))
+        from gateway.session_hello import handlers as hello_handlers
+        handlers.update(hello_handlers(self))
         from gateway.session_llm_oneshot import handlers as oneshot_handlers
         handlers.update(oneshot_handlers(self))
         from gateway.session_teammate_waits import handlers as teammate_wait_handlers
@@ -316,6 +350,10 @@ class AuthorityConnection:
         handlers.update(onboarding_handlers(self))
         from gateway.session_stored_reads import handlers as stored_read_handlers
         handlers.update(stored_read_handlers(self))
+        from gateway.session_inbox import handlers as inbox_handlers
+        handlers.update(inbox_handlers(self))
+        from gateway.session_worktrees import handlers as worktree_handlers
+        handlers.update(worktree_handlers(self))
         return handlers
 
     async def dispatch(self, request):
@@ -590,6 +628,9 @@ class AuthorityConnection:
 
     async def describe(self, ref, params):
         await self.ping(ref, params)
+        self._canonical_attachments = True
+        with contextlib.suppress(AttributeError, TypeError):
+            self.transport.canonical_attachments = True
         from gateway.session_policy import CREATE_FIELDS, SURFACES
         from gateway.session_skin import resolved_skin
         return {'instance_id': self.authority.instance_id, 'profile_id': self.authority.profile_id,
@@ -669,12 +710,22 @@ class AuthorityConnection:
         return {'sessions': await asyncio.to_thread(live_picker_page, self.authority, sessions, limit, workspace, picker),
                 'scope': 'live'}
 
-    async def resume(self, ref, params):
+    async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
+        if live.source is None or live.source.platform != Platform.LOCAL:
+            return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
+        from gateway.session_policy import policy_for_source, refresh_profile_hooks
+        policy = policy_for_source(self.authority.runner, live.source)
+        if not live_reconnect:
+            await asyncio.to_thread(refresh_profile_hooks, policy)
+        if opening is not None:
+            opening.fire(policy, live.route)
         from gateway.session_local_inventory import snapshot_info
-        replay_from = self.replay_cursors.pop(ref.session_id, None)
-        reconnect = ref.session_id in self.reconnects
-        self.reconnects.discard(ref.session_id)
+        return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect)
+
+    async def resume(self, ref, params):
         requested = ref.session_id
+        replay_from = self.replay_cursors.get(requested)
+        reconnect = requested in self.reconnects
         if 'latest' in params:
             # Bare `-c` / `--resume latest`: the most recent session of that surface family the
             # actor may read (workspace first), resolved by the owner like a title.
@@ -724,17 +775,20 @@ class AuthorityConnection:
         # never re-lights DB-derived liveness with no new activity.
         self.authority.authorize(self.actor, ref, 'session:read')
         mounted = self.authority.sessions[ref.session_id].source
+        replay_from = replay_from if ref.session_id == requested else None
+        live_reconnect = reconnect and replay_from is not None
         # Only a local route has a stored creation policy to refresh; a platform lane's turns read the profile.
         if 'session:control' in self.actor.capabilities and getattr(mounted, 'platform', None) == Platform.LOCAL:
             # A client attaching (main's `hermes -c` was a new process) re-reads the config-derived settings
-            # (CFG-2); a snapshot poll on this attachment does not. Any open still adopts a frozen Bot Chat
-            # whose earlier open found it busy (Desktop's warm `session.activate` resumes on one connection).
+            # (CFG-2); a snapshot poll on this attachment or a live same-epoch reconnect does not. Any open
+            # still adopts a frozen Bot Chat whose earlier open found it busy (Desktop's warm
+            # `session.activate` resumes on one connection).
             from gateway.session_policy_refresh import refresh_resumed_policy
-            await refresh_resumed_policy(self.authority, ref, attached=ref.session_id in self.subscriptions)
+            await refresh_resumed_policy(
+                self.authority, ref, attached=(ref.session_id in self.subscriptions or live_reconnect))
         # ``omit_messages``: the client pages the transcript itself (Desktop over REST), so the attach reads no
         # compression lineage (a whole-lineage read here made every open of a long chat cost seconds).
         omit = params.get('omit_messages') is True
-        replay_from = replay_from if ref.session_id == requested else None
         # A client opening the session (not a poll on its attachment, not a reconnect): the open is queued
         # before the attach yields, so no turn another viewer submits meanwhile runs ahead of it.
         opening = None
@@ -743,24 +797,22 @@ class AuthorityConnection:
             opening = open_local(self.authority, ref)
         try:
             snapshot = await self.authority.attach(self.actor, ref, history=not omit, replay_from=replay_from)
+            if self.replay_cursors.get(requested) == replay_from:
+                self.replay_cursors.pop(requested, None)
+            if reconnect:
+                self.reconnects.discard(requested)
             self.subscriptions[ref.session_id] = snapshot.subscription_id
             self.handed_back.discard(ref.session_id)
             self._spawn_notice(ref)
             # Only local routes have a frozen local launch policy to project; with it, main's banner and
             # status-bar inventory (tools, skills, MCP, version, branch) for that policy.
-            info = {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
             live = self.authority.sessions[snapshot.handle.ref.session_id]
-            if live.source is not None and live.source.platform == Platform.LOCAL:
-                from gateway.session_policy import policy_for_source, refresh_profile_hooks
-                policy = policy_for_source(self.authority.runner, live.source)
-                await asyncio.to_thread(refresh_profile_hooks, policy)
-                if opening is not None:
-                    opening.fire(policy, live.route)
-                info = await snapshot_info(self.authority, snapshot.handle.ref)
+            info = await self._resume_local_info(snapshot.handle.ref, live, opening, live_reconnect=live_reconnect)
         finally:
             if opening is not None:  # not fired (a refusal, a messaging lane, a history mount): nothing waits
                 opening.release()
         from gateway.session_connections import pending_connection
+        from gateway.session_queue_hold import queue_held
         from gateway.session_server_requests import open_requests
         history, display = list(snapshot.history), {}
         if params.get('display_projection'):
@@ -774,7 +826,8 @@ class AuthorityConnection:
                 'replay_epoch': snapshot.replay_epoch, 'last_sequence': snapshot.last_sequence,
                 'subscription_id': snapshot.subscription_id, 'revision': snapshot.handle.revision,
                 'execution_generation': snapshot.handle.execution_generation,
-                'pending': [asdict(r) for r in snapshot.pending],
+                'pending': (pending := [asdict(r) for r in snapshot.pending]),
+                'queue_held': queue_held(self.authority.sessions[snapshot.handle.ref.session_id], pending),
                 'prompts': list(snapshot.prompts), 'info': info,
                 'pending_connection': pending_connection(self.authority, ref.session_id),
                 # Still-waiting server→client requests: the event ring cannot say "still open".
@@ -810,6 +863,9 @@ class AuthorityConnection:
         await self.authority.detach(self.actor, subscription_id, end_reason=end_reason)
         if self.subscriptions.get(session_id) == subscription_id:
             del self.subscriptions[session_id]
+        self.staged_images.pop(session_id, None)
+        for key in [k for k in self._admitted_staged if k[0] == session_id]:
+            self._admitted_staged.pop(key, None)
         (self.handed_back.discard if end_reason else self.handed_back.add)(session_id)
         self.reconnects.discard(session_id)
         result['detached'] = True
@@ -838,9 +894,32 @@ class AuthorityConnection:
         if self._voice_stop_replay(ref, params) or await self._typed_voice_stop(ref, params):
             self._record_voice_stop(ref, params)
             return {'voice_stopped': True}
-        # The interactive WS is the one surface a restart's after-turn wait admits (#139041).
-        receipt = await self.authority.submit(self.actor, self.submission(ref, params),
-                                              queue_while_restarting=self._operator is True)
+        submission = self.submission(ref, params)  # an attached viewer's well-formed input only
+        explicit_attachments = 'attachments' in params
+        staged_key = (ref.session_id, submission.request_id)
+        # A plain send's first success records its attachment choice (even none), so its retry
+        # replays that choice instead of picking up images staged after it.
+        records_staged = (not explicit_attachments and not self.explicit_attachments_client()
+                          and staged_key not in self._admitted_staged)
+        consumed_staged = list(submission.payload.get('attachments') or ()) if records_staged else []
+        self.authority.authorize(self.actor, ref, 'session:submit')
+        from gateway.session_inbox import continue_if_inbox
+        await continue_if_inbox(self, ref)  # a finished inbox run becomes this client's chat, once
+        # The interactive WS is the one surface a restart's after-turn wait admits (#139041). The
+        # person's new input resumes the queue their Stop held (``session_queue_hold``).
+        receipt = await self.authority.submit(self.actor, submission, queue_while_restarting=self._operator is True,
+                                              resumes_hold=True)
+        if explicit_attachments:
+            self.staged_images.pop(ref.session_id, None)
+        elif records_staged:
+            current = self.staged_images.get(ref.session_id)
+            if consumed_staged and current:
+                del current[:len(consumed_staged)]
+                if not current:
+                    self.staged_images.pop(ref.session_id, None)
+            self._admitted_staged[staged_key] = consumed_staged
+            while len(self._admitted_staged) > 64:
+                self._admitted_staged.pop(next(iter(self._admitted_staged)))
         return asdict(receipt)
 
     def _voice_stop_key(self, ref, params):
@@ -894,12 +973,12 @@ class AuthorityConnection:
         from tui_gateway import server
         return await asyncio.to_thread(server._consume_typed_stop_phrase, text, ref.session_id, emit=False)
 
-    def submission(self, ref, params):
+    def submission(self, ref, params, *, use_staged_images=True):
         """The admission a ``prompt.submit``-shaped request asks for (``prompt.replace_queued`` too)."""
         if ref.session_id not in self.subscriptions:
-            raise AuthorityRefusal('permission_denied')
+            raise AuthorityRefusal('permission_denied', **SUBSCRIPTION_REQUIRED)
         forbidden = set(params) - {'session_id', 'text', 'submission_id', 'input_id', 'queued', 'attachments', 'finite', 'unattended',
-                                   'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
+                                   'hermes_launched', 'surface', 'voice_context', 'interrupted', 'voice_turn', 'display_kind', 'title_preview',
                                    'turn_author', 'api_text', 'model_override', 'clarify_batch'}
         if forbidden:
             raise AuthorityRefusal('invalid_params')
@@ -914,6 +993,12 @@ class AuthorityConnection:
                    **submit_display_fields(params), **submit_cli_turn_fields(params)}
         if 'attachments' in params:
             payload['attachments'] = params['attachments']
+        elif use_staged_images and not self.explicit_attachments_client():
+            if (ref.session_id, request_id) in self._admitted_staged:
+                if (replayed := self._admitted_staged[(ref.session_id, request_id)]):
+                    payload['attachments'] = list(replayed)
+            elif (staged := self.staged_images.get(ref.session_id)):
+                payload['attachments'] = list(staged)
         if self.client is not None:
             # The owner stamps the turn with the connection's announced label; the wire cannot.
             payload['client'] = self.client
@@ -950,7 +1035,14 @@ class AuthorityConnection:
             # a finite viewer reads its ledger (tokens, cost, model, exit reason) from here, the same
             # dict the in-process one-shot wrote from `run_conversation`.
             from gateway.session_results import admission_result
-            saved = admission_result(authority_persistence(self.authority), receipt.admission_id)
+            # A full disk ended it unsaved: the result settlement will store. Snapshot it BEFORE the
+            # storage read, since a settlement landing in between clears ``shown`` after the read missed.
+            live = self.authority.sessions.get(ref.session_id)
+            pending = None
+            if live is not None:
+                with live.event_stream.lock:
+                    pending = live.shown.get(receipt.admission_id, (None, None))[1]
+            saved = admission_result(authority_persistence(self.authority), receipt.admission_id) or pending
             if saved is not None:
                 out['result'] = saved['result']
                 out['usage'] = saved.get('usage') or {}
@@ -961,8 +1053,8 @@ class AuthorityConnection:
         receipt = await self.authority.receipt(self.actor, ref, admission_id)
         # A transferred steer also reads started (as its receiving claim): only its own claim is stopped here;
         # the transfer is refused below and settles with that claim.
-        if receipt.status == 'started' and authority_persistence(self.authority).admissions.get(
-                admission_id=admission_id).status == 'started':
+        if receipt.status == 'started' and (await asyncio.to_thread(
+                authority_persistence(self.authority).admissions.get, admission_id=admission_id)).status == 'started':
             # Stopped in this RPC: an editor that exits right after its cancel never sends a follow-up
             # interrupt. A stale generation means the turn already settled.
             try:
@@ -988,9 +1080,16 @@ class AuthorityConnection:
 
     async def interrupt(self, ref, params):
         from gateway.session_managed_worker import interrupt_managed
+        from gateway.session_queue_hold import hold
         if interrupt_managed(self.authority, self.actor, ref, params.get('execution_generation')):
-            return asdict(self.authority._handle(ref))
-        return asdict(await self.authority.interrupt(self.actor, ref, params.get('execution_generation')))
+            handle = self.authority._handle(ref)
+        else:
+            handle = await self.authority.interrupt(self.actor, ref, params.get('execution_generation'))
+        # ``hold_queue``: a person's Stop, not an interrupt that exists to reach the queue (send-now).
+        # Held in the same loop step the turn was stopped in: its drain cannot claim the next row first.
+        if params.get('hold_queue') is True:
+            hold(self.authority, ref, params.get('execution_generation'))
+        return asdict(handle)
 
     def _resolve_response(self, frame):
         from gateway.session_presence import seen
@@ -1007,7 +1106,8 @@ class AuthorityConnection:
             settler.append(connection)
             return connection is not None
         # A person's answer is their input on this connection, for the profile that asked.
-        if not resolve(frame, session_ok=entitled, answered=lambda session_id: seen(settler[-1], session_id)):
+        if not resolve(frame, session_ok=entitled, answered=lambda session_id: seen(settler[-1], session_id),
+                       transport=self.transport):
             import logging
             what = 'a server request this connection may not settle' if asked else 'unknown server request'
             logging.getLogger(__name__).debug('dropping response for %s id=%r', what, frame.get('id'))
@@ -1025,25 +1125,51 @@ class AuthorityConnection:
             params["prompt_id"], {"answer": params["answer"]}, kind="clarify")
 
     async def close(self):
-        for sibling in self._siblings.values():
-            await sibling.close()
-        self._siblings.clear()
         from gateway.session_llm_oneshot import forget
-        forget(self)  # nobody is left to read its one-shot replies
-        # Deletion may already have evicted a subscribed session; its membership died
-        # with it, and one retired ID must not leave the others (or the transport) attached.
-        # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
-        from gateway.session_authorities import owner_scope
-        with owner_scope(self.authority):
-            for session_id, subscription in list(self.subscriptions.items()):
-                live = self.authority.sessions.get(session_id)
-                if live is not None and subscription in live.subscribers:
-                    await self.authority.detach(self.actor, subscription, orphaned=True)
-            # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
-            from gateway.session_viewer_close import arm_detached_orphan_close
-            for session_id in self.handed_back:
-                await arm_detached_orphan_close(self.authority, session_id)
+        forget(self)  # nobody is left to read its one-shot replies: cancel them before any await
+        if not (self._siblings or self.subscriptions or self.handed_back):
+            self._release()  # nothing to detach: no await, so a cancel cannot land here
+            return
+        # Detach awaits a worker (owner-scope preparation); a caller cancelled there must not leave
+        # live sessions holding this subscriber, so the teardown keeps going as its own task.
+        teardown = asyncio.ensure_future(self._teardown())
+        _TEARDOWNS.add(teardown)
+        teardown.add_done_callback(_TEARDOWNS.discard)
+        try:
+            await asyncio.shield(teardown)
+        except asyncio.CancelledError:
+            teardown.add_done_callback(_log_abandoned_teardown)
+            raise
+
+    async def _teardown(self):
+        try:
+            for sibling in list(self._siblings.values()):
+                try:
+                    await sibling.close()
+                except Exception:  # one sibling must not keep the others (or this socket) attached
+                    logging.getLogger(__name__).warning('sibling connection teardown failed', exc_info=True)
+            self._siblings.clear()
+            # Deletion may already have evicted a subscribed session; its membership died
+            # with it, and one retired ID must not leave the others (or the transport) attached.
+            # A sibling's teardown runs under the primary socket's scope: detach as this owner, as dispatch does.
+            if self.subscriptions or self.handed_back:
+                from gateway.session_authorities import async_owner_scope
+                async with async_owner_scope(self.authority):
+                    for session_id, subscription in list(self.subscriptions.items()):
+                        live = self.authority.sessions.get(session_id)
+                        if live is not None and subscription in live.subscribers:
+                            await self.authority.detach(self.actor, subscription, orphaned=True)
+                    # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
+                    from gateway.session_viewer_close import arm_detached_orphan_close
+                    for session_id in self.handed_back:
+                        await arm_detached_orphan_close(self.authority, session_id)
+        finally:
+            self._release()
+
+    def _release(self):
         from gateway.session_local_migration import unbind_native_transport
         unbind_native_transport(self.authority, self.actor)
         self.subscriptions.clear()
+        getattr(self, 'staged_images', {}).clear()
+        getattr(self, '_admitted_staged', {}).clear()
         self.authority.events.pop(self.actor.transport_id, None)

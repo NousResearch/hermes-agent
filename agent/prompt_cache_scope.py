@@ -256,7 +256,7 @@ def is_slot_keyed_cache_route(provider: Any, model: Any, base_url: Any = "") -> 
     """
     if str(provider or "").strip().lower() in {"xai", "xai-oauth"}:
         return True
-    if base_url_hostname(str(base_url or "")) == "api.x.ai":
+    if base_url_hostname(str(base_url or "")) in {"api.x.ai", "cli-chat-proxy.grok.com"}:
         return True
     return str(model or "").strip().lower().startswith(GROK_AGGREGATOR_MODEL_PREFIXES)
 

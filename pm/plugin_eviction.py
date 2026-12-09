@@ -169,7 +169,7 @@ def recorded_evictions() -> dict[Entry, dict]:
     """Plugins an earlier update disabled that their home still has disabled, with their record.
     A provider-only record (never in plugins.enabled) is retried only while memory.provider still
     names it, so a rejoin never installs a provider the user has since switched away from."""
-    from pm.plugins_state import dependency_homes, plugin_spellings, read_home_selection
+    from pm.plugins_state import _model_provider_manifest_name, dependency_homes, plugin_spellings, read_home_selection
     from pm.workspace import selected_plugin_dir
 
     entries: dict[Entry, dict] = {}
@@ -181,7 +181,9 @@ def recorded_evictions() -> dict[Entry, dict]:
         plugins = selection.get("plugins") or {}
         provider = str((selection.get("memory") or {}).get("provider") or "").strip()
         record, disabled = plugins.get(RECORD), plugins.get("disabled") or []
-        for name in record if isinstance(record, dict) else ():
+        if not isinstance(record, dict):
+            continue
+        for name in record:
             if not isinstance(name, str) or name not in disabled:
                 continue
             try:
@@ -189,7 +191,11 @@ def recorded_evictions() -> dict[Entry, dict]:
             except InstallError:
                 continue  # a hand-edited key that names no plugin tree
             earlier = record[name] if isinstance(record[name], dict) else {}
-            if plugin_dir is not None and (earlier.get("enabled") or provider in plugin_spellings(plugin_dir, name)):
+            if plugin_dir is not None and (
+                earlier.get("enabled")
+                or provider in plugin_spellings(plugin_dir, name)
+                or _model_provider_manifest_name(plugin_dir, nested=plugin_dir.parent.name == "model-providers") is not None
+            ):
                 entries[(home / "plugins", name, plugin_dir)] = earlier
     return entries
 
@@ -325,7 +331,7 @@ class _EvictingUpdate:
                  entries: list[Entry], recorded: dict[Entry, dict], reasons: dict[Path, str],
                  waiting: dict[Path, str]):
         from pm.plugin_declarations import read_python_declaration
-        from pm.workspace import select_workspace_members
+        from pm.workspace import select_workspace_members, shared_member_key
 
         self.package, self.facts, self.fact, self.selection = package, facts, fact, selection
         self.explicit, self.configs, self.entries, self.reasons = explicit, configs, entries, reasons
@@ -357,11 +363,16 @@ class _EvictingUpdate:
             entry[2] for entry in self.joined if read_python_declaration(entry[2]).installs_packages
         ))
         baseline = list(dict.fromkeys([*self.kept, *self._static_joined_packages]))
+        # A metadata-only plugin another profile now builds as an enabled member is due whatever
+        # its fingerprint: the stamp counts the shared member once, so the copy enabled beside it
+        # gives the same fingerprint as the attempt that failed, yet that member now builds.
+        kept_shared = {key for plugin_dir in self.kept if (key := shared_member_key(plugin_dir)) is not None}
         # Those whose last failure was no verdict on the plugin (a download failure, a static
         # misfit since fixed) go first: they fitted beside the rest before.
         self.due = sorted((entry for entry, record in recorded.items()
                            if fits(entry[2]) and _needs_trial(entry[2])
-                           and record.get("tried") != self.fingerprint(entry[2], baseline)),
+                           and (record.get("tried") != self.fingerprint(entry[2], baseline)
+                                or shared_member_key(entry[2]) in kept_shared)),
                           key=lambda entry: "tried" in recorded[entry])
 
     def _effective_members(self, candidates: list[Path]) -> list[Path]:

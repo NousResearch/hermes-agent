@@ -11,6 +11,7 @@ import os
 import queue
 import threading
 from datetime import datetime
+from hermes_cli.cli_modal_mixin import ClarifyLine
 from hermes_cli.fallback_config import get_fallback_chain
 from pathlib import Path
 from rich.console import Console
@@ -41,9 +42,19 @@ def _adopt_gateway_toolsets(cli, store):
 def _gateway_launch(cli):
     """This run's explicit launch flags as gateway ``session.create`` policy (main handed them to AIAgent)."""
     explicit_model = getattr(cli, "_explicit_model_override", False)
-    provider = getattr(cli, "_explicit_provider", None)
-    return {"model": cli.model if explicit_model else None,
-            "provider": provider if explicit_model and provider not in {None, "", "auto"} else None,
+    # Without -m only a TYPED `--provider` is a pick (a config-default alias's provider is the gateway's to
+    # resolve), and only for a NEW session: on a resume the frozen route stands. Its model is never sent:
+    # the owner fills the entry default, which must not be alias-decoded like a typed -m.
+    provider = getattr(cli, "_explicit_provider" if explicit_model else "_typed_provider", None)
+    resumed = getattr(cli, "_resumed", False)
+    if provider in {"", "auto"} or (not explicit_model and resumed):
+        provider = None
+    model = cli.model if explicit_model else None
+    alias_route = None if explicit_model or resumed else getattr(cli, "_default_alias_route", None)
+    if alias_route:
+        model, provider = alias_route["model"], alias_route["provider"]
+    return {"model": model,
+            "provider": provider,
             "api_key": getattr(cli, "_explicit_api_key", None),
             "base_url": getattr(cli, "_explicit_base_url", None),
             # Only a typed -t; the gateway resolves the profile default and the coding posture (#138670).
@@ -125,8 +136,8 @@ class CLIInitMixin:
         # tool_progress: "off" | "new" | "all" | "verbose"; YAML 1.1 parses bare `off` as False.
         _raw_tp = display.get("tool_progress", "all")
         self.tool_progress_mode = "off" if _raw_tp is False else str(_raw_tp)
-        # focus_view (/focus) is display-only: snaps tool_progress to "off" (stashing the
-        # pre-focus mode for /focus off); never changes what is sent to the model.
+        # focus_view (/verbose focus) is display-only: snaps tool_progress to "off" (stashing the
+        # pre-focus mode for /verbose focus off); never changes what is sent to the model.
         self._focus_view_enabled = bool(display.get("focus_view", False))
         self._focus_saved_tool_progress = self._focus_last_counted_tool = None
         self._focus_hidden_lines = 0
@@ -251,6 +262,11 @@ class CLIInitMixin:
         self._explicit_api_key = api_key or _startup_api_key_override or None
         self._typed_api_key = api_key or None  # a startup resume it cannot bind is refused; an alias's falls back
         self._explicit_base_url = base_url or _startup_base_url_override or None
+        # A URL-bearing `model.default` alias already sends its endpoint (and key) as launch policy, so its
+        # model and provider go with them: the owner never decodes a model beside an explicit endpoint.
+        self._default_alias_route = (
+            {"model": self.model, "provider": _startup_provider_override or None}
+            if _startup_base_url_override and not (model or provider or base_url) else None)
 
         # Resolved lazily at use-time via _ensure_runtime_credentials().
         self.requested_provider = (
@@ -260,6 +276,7 @@ class CLIInitMixin:
         # Only a provider the command line chose is gateway launch policy: the config default is the
         # gateway's to resolve, and a resume compares launch policy against the session's frozen route.
         self._explicit_provider = _moa_provider_override or provider or _startup_provider_override or None
+        self._typed_provider = provider or None  # `--provider` itself: the only pick a launch without -m sends
         # `--provider <custom>` without `-m` uses that entry's default_model, else the global
         # default goes to the custom endpoint and the compressor gets the wrong context length.
         # Explicit `-m` still wins. See #86978.
@@ -469,8 +486,11 @@ class CLIInitMixin:
             # An owner draining for a restart refuses session.create: wait for its successor.
             sid = through_owner_restart(self, store, lambda: store.open_session(self, launch))
             self._gateway_session_open = True
-            from hermes_cli import gateway_plugin_commands, tools_config
-            tools_config._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
+            from hermes_cli import gateway_plugin_commands
+            from tools import toolsets
+            toolsets_mod: Any = toolsets
+            toolsets_mod._gateway_plugin_toolsets = lambda: gateway_plugin_commands.toolsets(self)
+            toolsets_mod._gateway_plugin_toolset_platforms = lambda: gateway_plugin_commands.toolset_default_platforms(self)
             _adopt_gateway_toolsets(self, store)
             from hermes_cli.gateway_tools import bind_session
             bind_session(self, store.connection)  # the session's processes, before _init_agent's chat proxy
@@ -496,7 +516,7 @@ class CLIInitMixin:
             # without the parent's toggle, so set it there too (/branch moves the CLI's own flag over).
             # Approvals run on the gateway, so this write is not toggle_session_yolo's best-effort persist:
             # a failure raises before the child shows YOLO locally.
-            from tools.approval import enable_session_yolo, is_session_yolo_enabled
+            from approval.gate import enable_session_yolo, is_session_yolo_enabled
             if is_session_yolo_enabled(branch_of):
                 store.set_session_yolo(child, True)
                 enable_session_yolo(child)
@@ -532,6 +552,7 @@ class CLIInitMixin:
         self._slash_confirm_state = self._model_picker_state = None
         self._clarify_deadline = self._sudo_deadline = self._approval_deadline = self._slash_confirm_deadline = 0
         self._approval_lock = threading.Lock()
+        self._clarify_line = ClarifyLine()  # a turn and a mid-turn plugin command take turns on the panel
         try:  # composer placeholder chosen once so it stays stable on screen
             from hermes_cli.tips import get_random_composer_placeholder
             self._composer_placeholder = get_random_composer_placeholder()

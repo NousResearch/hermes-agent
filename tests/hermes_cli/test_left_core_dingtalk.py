@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 import hermes_cli.left_core_migration as lcm
+from hermes_cli.left_core_migration import migrate as lcm_migrate
 
 _CREDS = "DINGTALK_CLIENT_ID=cid\nDINGTALK_CLIENT_SECRET=sec\n"
 _CORE_ERA = "_config_version: 54\n"  # a config.yaml from before v55: the proof a home ran core's DingTalk
@@ -19,7 +20,7 @@ _CORE_ERA = "_config_version: 54\n"  # a config.yaml from before v55: the proof 
 
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
-    monkeypatch.setattr(lcm, "_attempted", set())
+    monkeypatch.setattr(lcm_migrate, "_attempted", set())
     for name in ("DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET"):
         monkeypatch.delenv(name, raising=False)
     import hermes_cli.memory_provider_migration as mpm
@@ -144,7 +145,7 @@ def test_a_secondary_whose_credentials_come_from_its_secret_scope_uses_dingtalk(
 def test_child_processes_keep_the_dingtalk_strip_set_core_had():
     """While core shipped DingTalk its manifest kept these out of every child; the row keeps them out with the
     plugin absent (same set as main: CLIENT_SECRET a secret, the rest provider env)."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert {n for n in policy._HERMES_PROVIDER_ENV_BLOCKLIST if n.startswith("DINGTALK_")} == {
         "DINGTALK_ALLOWED_USERS", "DINGTALK_CLIENT_ID", "DINGTALK_CLIENT_SECRET", "DINGTALK_HOME_CHANNEL",
         "DINGTALK_HOME_CHANNEL_NAME", "DINGTALK_WEBHOOK_URL"}
@@ -164,7 +165,7 @@ def test_yuanbao_tools_stay_off_in_dingtalk_sessions():
 def test_a_restart_keeps_non_platform_left_core_secrets():
     """Only platform rows' secrets are adapter secrets (a supervised restart strips those); a service unit's
     CAMOFOX_API_KEY / HERMES_LANGFUSE_SECRET_KEY still reaches the restarted gateway."""
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     assert "DINGTALK_CLIENT_SECRET" in policy._ADAPTER_SECRET_ENV
     assert not {"CAMOFOX_API_KEY", "HERMES_LANGFUSE_SECRET_KEY"} & policy._ADAPTER_SECRET_ENV
 
@@ -232,7 +233,7 @@ def test_a_home_that_cannot_prove_it_ran_core_dingtalk_is_told_the_install_comma
     home = _home(tmp_path, env=_CREDS, config=config)
     for _ in range(2):
         said = []
-        lcm._attempted.clear()
+        lcm_migrate._attempted.clear()
         (home / "cache" / "left-core.failed-dingtalk").unlink(missing_ok=True)
         assert lcm.migrate_home(home, install=lambda name: pytest.fail("Labs code is installed only when asked"),
                                 say=said.append) == []

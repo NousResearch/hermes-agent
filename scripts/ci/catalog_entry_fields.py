@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Read the PR-controlled clone source of one catalog entry and print it as one JSON object.
 
-Prints ``{"REPO": ..., "SHA": ..., "SUBDIR": ..., "ATTESTED": ..., "BAD": ...}``, every value a
-string (``ATTESTED`` is newline-separated). These fields are
+Prints ``{"REPO": ..., "SHA": ..., "SUBDIR": ..., "ATTESTED": ..., "REQUIRES_HERMES": ..., "BAD": ...}``,
+every value a string (``ATTESTED`` is newline-separated). These fields are
 PR-controlled, so the entry is rejected here (non-empty ``BAD``) before anything uses them: the
 clone must be remote-only and the subdir a plain relative path, or the pinned sha ends up
 validating files outside the pinned commit. Run it with ``python3 -I``: cwd is the PR tree, and
@@ -71,6 +71,26 @@ def _attested(data: object) -> tuple[list[str], str]:
     return paths, ""
 
 
+# The comparator clauses the structural validator accepts (``>=0.19``, ``<0.23.6``, comma = AND).
+_REQUIRES_HERMES_RE = re.compile(r"(?:>=|<=|==|!=|>|<)\s*\d+(?:\.\d+)*")
+
+
+def _requires_hermes(data: object) -> tuple[str, str]:
+    """The entry's ``requires_hermes`` spec and the rejection for a malformed one.
+
+    The gate compares it with the core it validates against and echoes it into the log, so only
+    the structural validator's comparator clauses pass.
+    """
+    spec = data.get("requires_hermes", "") if isinstance(data, dict) else ""
+    if spec is None:
+        spec = ""
+    if not isinstance(spec, str):
+        return "", "requires_hermes must be a string"
+    if spec.strip() and not all(_REQUIRES_HERMES_RE.fullmatch(clause.strip()) for clause in spec.split(",")):
+        return "", "requires_hermes must be comparator clauses like '>=0.19'"
+    return spec.strip(), ""
+
+
 _KNOWN_PLATFORMS = frozenset({"linux", "macos", "windows"})
 
 
@@ -82,7 +102,7 @@ def _platforms(data: object) -> list[str]:
 
 
 def source_fields(data: object) -> dict[str, str]:
-    """REPO, SHA, SUBDIR, ATTESTED, DEFAULT, PLATFORMS and the BAD verdict for a parsed entry."""
+    """REPO, SHA, SUBDIR, ATTESTED, DEFAULT, PLATFORMS, REQUIRES_HERMES and the BAD verdict for a parsed entry."""
     mapping = data if isinstance(data, dict) else {}
     repo = str(mapping.get("repo", ""))
     sha = mapping.get("sha", "")
@@ -91,14 +111,18 @@ def source_fields(data: object) -> dict[str, str]:
         subdir_raw = ""  # `subdir:` with no value means the repo root
     subdir = subdir_raw if isinstance(subdir_raw, str) else ""
     attested, attested_bad = _attested(data)
-    bad = _rejection(data, repo, sha, subdir_raw, subdir) or attested_bad
+    requires_hermes, requires_bad = _requires_hermes(data)
+    bad = _rejection(data, repo, sha, subdir_raw, subdir) or attested_bad or requires_bad
     return {
         "REPO": repo,
         "SHA": str(sha),
         "SUBDIR": subdir,
         "ATTESTED": "\n".join(attested),
-        "DEFAULT": "true" if mapping.get("default") is True else "",
+        # A ``default: ">=X"`` spec is a default too (on Hermes X+), so it gets the same venv-rebuild lint.
+        "DEFAULT": "true" if mapping.get("default") is True or (
+            isinstance(mapping.get("default"), str) and mapping["default"].strip()) else "",
         "PLATFORMS": "\n".join(_platforms(data)),
+        "REQUIRES_HERMES": requires_hermes,
         "BAD": bad,
     }
 

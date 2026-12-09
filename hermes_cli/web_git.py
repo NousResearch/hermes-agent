@@ -19,10 +19,11 @@ from pathlib import Path
 
 from hermes_cli._subprocess_compat import (
     FILTER_DISCOVERY_FAILED,
+    UPLOAD_PACK_ARGS,
     _git_argv0_unusable,
     harden_git_argv,
     noninteractive_git_env,
-    noninteractive_repo_git_env,
+    workspace_git,
 )
 
 _GIT_TIMEOUT = 30
@@ -54,8 +55,8 @@ def _run(argv: list[str], cwd: str, timeout: int, env: dict) -> subprocess.Compl
         return None
 
 
-def _git_in(cwd: str, args: list[str], timeout: int, env: dict) -> tuple[int, str, str]:
-    proc = _run(["git", *harden_git_argv(args)], cwd, timeout, env)
+def _git_in(cwd: str, args: list[str], timeout: int, env: dict, git: str = "git") -> tuple[int, str, str]:
+    proc = _run([git, *harden_git_argv(args)], cwd, timeout, env)
     if proc is None:
         return 1, "", "git invocation failed"
     return proc.returncode, proc.stdout, proc.stderr
@@ -69,10 +70,10 @@ def _git(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int
     in ``.gitattributes`` on a stat-dirty file, and those commands are emptied. When the filters
     cannot be discovered git is not spawned and the result is ``(1, "", FILTER_DISCOVERY_FAILED)``.
     """
-    env = noninteractive_repo_git_env(cwd)
-    if env is None:
+    guarded = workspace_git(cwd)
+    if guarded is None:
         return 1, "", FILTER_DISCOVERY_FAILED
-    return _git_in(cwd, args, timeout, env)
+    return _git_in(cwd, args, timeout, guarded[1], guarded[0])
 
 
 def _git_write(cwd: str, args: list[str], *, timeout: int = _GIT_TIMEOUT) -> tuple[int, str, str]:
@@ -386,6 +387,13 @@ def review_revert(cwd: str, file_path: str | None) -> dict:
     return {"ok": True}
 
 
+def repo_root(cwd: str) -> str | None:
+    """Top of the work tree holding ``cwd`` (a linked worktree's own root), or None off a repo."""
+    if not _is_dir(cwd):
+        return None
+    return _git_line(cwd, ["rev-parse", "--show-toplevel"]) or None
+
+
 def review_rev_parse(cwd: str, ref: str | None) -> str | None:
     return _git_line(cwd, ["rev-parse", ref or "HEAD"]) or None
 
@@ -662,7 +670,13 @@ def _fetch_tracking_ref(root: str, remote: str, branch: str) -> bool:
     """
     from hermes_cli.update_cmd_check import tracking_refspec
 
-    return _git_write(root, ["fetch", remote, tracking_refspec(remote, branch)])[0] == 0
+    # Not the plain _git_write env: the ref update runs the repository's configured hooks, so this
+    # follow-on fetch takes the discovered pins and is skipped (best effort) when discovery fails.
+    guarded = workspace_git(root)
+    if guarded is None:
+        return False
+    args = ["fetch", *UPLOAD_PACK_ARGS, "--no-recurse-submodules", remote, tracking_refspec(remote, branch)]
+    return _git_in(root, args, _GIT_TIMEOUT, guarded[1], guarded[0])[0] == 0
 
 
 def _slugify(name: str) -> str:

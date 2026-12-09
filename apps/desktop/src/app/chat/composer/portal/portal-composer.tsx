@@ -11,7 +11,7 @@ import { AttachmentList } from '../attachments'
 import { COMPOSER_AREAS } from '../contrib'
 import { ModelPill } from '../model-pill'
 import { ReasoningPill } from '../reasoning-pill'
-import { type ComposerScope, useComposerScope } from '../scope'
+import { composerDisplayOwner, useComposerScope } from '../scope'
 
 import { PortalPrimaryActions } from './portal-actions'
 import { PortalAttachMenu } from './portal-attach-menu'
@@ -43,11 +43,6 @@ function composerView(state: {
     showPlaceholder: state.empty && !state.dictating && !state.composing,
     showQueued: state.queued && !state.dictating
   }
-}
-
-/** The chat's actual owner: a Bot chat's scope names it even while the active profile differs. */
-function composerOwner(scope: ComposerScope, profile?: null | string) {
-  return { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
 }
 
 /**
@@ -96,7 +91,7 @@ export function PortalComposer(props: PortalComposerProps) {
   const c = t.composer
   const advanced = useStore($interfaceMode) === 'advanced'
   const scope = useComposerScope()
-  const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerOwner(scope, profile)
+  const { connectionId: effectiveConnectionId, profile: effectiveProfile } = composerDisplayOwner(scope, profile)
   const text = useAuiState(selector => selector.composer.text)
   // A stray newline is not a draft: the editor's own scaffolding (and a Shift+Enter the person
   // then undid) must not keep the dictation card in its two-row shape.

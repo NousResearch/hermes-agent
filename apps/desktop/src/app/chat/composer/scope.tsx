@@ -34,6 +34,9 @@ export interface ComposerScope {
   /** Owner profile of this scope's session (a Bot tile runs on the Bot's own
    *  profile). Voice playback synthesizes with it; undefined → active profile. */
   profile?: null | string
+  /** Presentation-only identity when draft intent or a stored route names an
+   * agent differently from the backend profile used for routing. */
+  agentNameOwner?: { connectionId: string; profile: string }
   /** Focus-bus routing key (`'main'` | `'tile:<id>'`). */
   target: ComposerTarget
 }
@@ -50,6 +53,10 @@ const ComposerScopeContext = createContext<ComposerScope>(MAIN_COMPOSER_SCOPE)
 export const ComposerScopeProvider = ComposerScopeContext.Provider
 
 export const useComposerScope = (): ComposerScope => useContext(ComposerScopeContext)
+
+export function composerDisplayOwner(scope: ComposerScope, profile?: null | string) {
+  return scope.agentNameOwner ?? { connectionId: scope.connectionId ?? null, profile: scope.profile || profile }
+}
 
 /**
  * Unique identity for one mounted ChatView/composer pair. Session ids cannot

@@ -5,13 +5,21 @@ import { AgentOrb } from '@/components/ui/agent-orb'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
-import type { DesktopAgentRoster } from '@/global'
+import type { DesktopAgentRoster, DesktopConnectionsRegistry, DesktopRosterAgent } from '@/global'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $botMeta, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
-import { $activeConnectionId } from '@/store/connections'
+import { $connectionsRegistry, hasRegistryTopology } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
-import { $activeProfile, $profiles, defaultAgentDisplayName, profileLabel } from '@/store/profile'
+import {
+  $activeProfile,
+  $profiles,
+  $profilesByConnection,
+  defaultAgentDisplayName,
+  foregroundProfileSource,
+  isPromotedProfileList
+} from '@/store/profile'
+import { $connection } from '@/store/session'
 import type { ProfileInfo } from '@/types/hermes'
 
 import { GHOST_ICON_BTN } from '../control-classes'
@@ -32,57 +40,79 @@ function metaTitle(metaByName: BotMetaSnapshot, keys: Array<null | string>): str
   return ''
 }
 
-/** Another machine's agent: only its own roster row (and local rename record) can name it. */
-function remoteAgentName(
-  owner: string,
-  key: string,
-  metaByName: BotMetaSnapshot,
-  roster: DesktopAgentRoster | null
-): string {
-  const remote = roster?.agents.find(agent => agent.connectionId === owner && agent.profile === key)
-  const remoteTitle = (remote?.profileMetadata?.title ?? '').trim()
-  const remoteDisplay = (remote?.profileMetadata?.display_name ?? '').trim()
-
-  return metaTitle(metaByName, [`${owner}::${key}`]) || remoteTitle || remoteDisplay || defaultAgentDisplayName(key)
-}
-
-/** This machine's agent: its scoped rename record, then profile `bot_title`, then display name. */
-function localAgentName(
-  key: string,
-  owner: null | string,
-  activeConnectionId: null | string,
-  profiles: readonly ProfileInfo[],
+/** A bare Bot Mode rename is attributable only on a proven sole-local installation. */
+function legacyTitleOwner(
+  source: null | string,
+  registry: DesktopConnectionsRegistry | null,
+  roster: DesktopAgentRoster | null,
   metaByName: BotMetaSnapshot
-): string {
-  const local = profiles.find(candidate => candidate.name === key)
-  const legacyKey = activeConnectionId ? null : 'local'
-  const title = metaTitle(metaByName, [
-    owner ? `${owner}::${key}` : '',
-    activeConnectionId ? `${activeConnectionId}::${key}` : '',
-    legacyKey && (!owner || owner === legacyKey) ? `${legacyKey}::${key}` : '',
-    key
-  ])
-
-  return title || (local?.bot_title ?? '').trim() || (local ? profileLabel(local) : defaultAgentDisplayName(key))
+): null | string {
+  const sole = registry?.connections.length === 1 ? registry.connections[0] : undefined
+  if (sole?.kind === 'local') {
+    return sole.id
+  }
+  const legacyLocal =
+    !hasRegistryTopology() &&
+    source === 'local' &&
+    !roster?.sources.some(source => source.kind !== 'local') &&
+    !roster?.agents.some(agent => agent.connectionKind !== 'local') &&
+    !Object.keys(metaByName).some(metaKey => metaKey.includes('::') && !metaKey.startsWith('local::'))
+  return legacyLocal ? 'local' : null
 }
 
-/** The name a chat's agent shows: the scoped connection's own Bot Mode title,
- *  then the profile's `bot_title`, then its display name — the same precedence
- *  the Sessions sidebar reads. A remote connection has no local profile row, so
- *  it takes its title/display name from the fleet roster. */
+function resolveProfileTitle(
+  key: string,
+  ownProfile: ProfileInfo | undefined,
+  metadata: DesktopRosterAgent['profileMetadata'],
+  current: boolean
+): string {
+  const profileName = (ownProfile?.bot_title ?? '').trim() || (ownProfile?.display_name ?? '').trim()
+  // The directory-scan fallback can omit display_name. A partial response may
+  // supply a name, but it cannot clear one without both naming fields.
+  const hasBothNamingFields = typeof ownProfile?.bot_title === 'string' && typeof ownProfile.display_name === 'string'
+  if (current && (profileName || hasBothNamingFields)) {
+    return profileName || defaultAgentDisplayName(key)
+  }
+  return (
+    (metadata?.title ?? '').trim() ||
+    (metadata?.display_name ?? '').trim() ||
+    profileName ||
+    defaultAgentDisplayName(key)
+  )
+}
+
+/** Resolve scoped Bot Mode metadata, title and display name for the same owner
+ * whether or not its gateway is in the foreground. */
 export function useAgentName(profile?: null | string, connectionId?: null | string): string {
   const profiles = useStore($profiles)
+  const profilesByConnection = useStore($profilesByConnection)
   const activeProfile = useStore($activeProfile)
-  const activeConnectionId = useStore($activeConnectionId)
+  const connection = useStore($connection)
+  const registry = useStore($connectionsRegistry)
   const metaByName = useStore($botMeta)
   const roster = useStore($fleetRoster)
   const key = (profile || activeProfile || 'default').trim() || 'default'
-  const owner = (connectionId ?? '').trim() || null
-  const activeConnection = activeConnectionId ?? (owner === 'local' ? 'local' : null)
+  const source = foregroundProfileSource(connection)
+  const activeConnection = source?.includes(':') ? null : source
+  const owner = (connectionId ?? '').trim() || activeConnection
 
-  return owner && owner !== activeConnection
-    ? remoteAgentName(owner, key, metaByName, roster)
-    : localAgentName(key, owner, activeConnectionId, profiles, metaByName)
+  // The foreground source must prove the title was local even during reconnect.
+  const allowLegacyTitle =
+    owner !== null && source === owner && owner === legacyTitleOwner(source, registry, roster, metaByName)
+  const rename = metaTitle(metaByName, [owner ? `${owner}::${key}` : null, allowLegacyTitle ? key : null])
+  if (rename) {
+    return rename
+  }
+
+  // The foreground list stays with its last connection across a reconnect.
+  // Only the matching owner can use it; others need their own scoped cache.
+  const foreground = !owner || owner === activeConnection
+  const ownProfiles = foreground ? profiles : profilesByConnection.get(owner)
+  const ownProfile = ownProfiles?.find(candidate => candidate.name === key)
+  const metadata = owner
+    ? roster?.agents.find(agent => agent.connectionId === owner && agent.profile === key)?.profileMetadata
+    : undefined
+  return resolveProfileTitle(key, ownProfile, metadata, foreground && !isPromotedProfileList(profiles))
 }
 
 /**
@@ -136,11 +166,7 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
   const c = t.composer
   const agent = useAgentName(profile, connectionId)
   const speaking = conversation.status === 'speaking'
-  const label = conversation.muted
-    ? c.hermesMuted(agent)
-    : speaking
-      ? c.hermesTalking(agent)
-      : c.hermesListening(agent)
+  const label = conversation.muted ? c.hermesMuted(agent) : speaking ? c.hermesTalking(agent) : c.hermesListening(agent)
 
   return (
     <div
@@ -155,7 +181,12 @@ export function PortalVoiceStrip({ connectionId, conversation, disabled, profile
       <span className="portal-voice-status" data-slot="portal-voice-status">
         {label}
       </span>
-      <Tip delayDuration={PORTAL_TIP_DELAY} hoverable label={conversation.muted ? c.unmuteMic : c.muteMic} placement="control">
+      <Tip
+        delayDuration={PORTAL_TIP_DELAY}
+        hoverable
+        label={conversation.muted ? c.unmuteMic : c.muteMic}
+        placement="control"
+      >
         <Button
           aria-label={conversation.muted ? c.unmuteMic : c.muteMic}
           aria-pressed={conversation.muted}

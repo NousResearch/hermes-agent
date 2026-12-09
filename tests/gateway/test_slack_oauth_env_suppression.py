@@ -34,7 +34,7 @@ import pytest
 
 _REAL_SLACK = False
 try:
-    import slack_bolt  # noqa: F401
+    import slack_bolt
     if hasattr(slack_bolt, "__file__"):
         _REAL_SLACK = True
 except ImportError:
@@ -62,12 +62,12 @@ if not _REAL_SLACK:
         sys.modules.setdefault(name, mod)
     sys.modules.setdefault("aiohttp", MagicMock())
 
-import plugins.platforms.slack.adapter as _slack_mod  # noqa: E402
+import plugins.platforms.slack.adapter as _slack_mod
 
 _slack_mod.SLACK_AVAILABLE = True
 
-from gateway.config import PlatformConfig  # noqa: E402
-from plugins.platforms.slack.adapter import SlackAdapter  # noqa: E402
+from gateway.config import PlatformConfig
+from plugins.platforms.slack.adapter import SlackAdapter
 
 
 class _RecordingApp:

@@ -23,7 +23,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 
-from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
+from terminal_backends.remote_common import posix_exec_command, unframe_exec_output
 
 logger = logging.getLogger(__name__)
 
@@ -415,9 +415,10 @@ class SshConnection:
         except _SshTimeout:
             return  # transport failure: leave uncached, send this payload raw
         if probe.code != 255:
-            # The answer is the last line: anything the login shell printed while starting precedes it.
-            lines = probe.stdout.strip().splitlines()
-            self._posix_remote = probe.code == 0 and bool(lines) and lines[-1].strip() in ("Linux", "Darwin")
+            # The answer ends the output: anything the login shell printed while starting precedes it,
+            # with or without a newline of its own.
+            answer = probe.stdout.strip()
+            self._posix_remote = probe.code == 0 and answer.endswith(("Linux", "Darwin"))
 
     def exec(self, remote_command: str, *, timeout_s: float | None = None, stdin_data: str | None = None) -> str:
         """Run one remote command over the master; stdout, or a classified SshReachError.

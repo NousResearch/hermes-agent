@@ -331,12 +331,13 @@ const EXEC_OUT_END = '__HERMES_SSH_OUT_END__'
 
 // The one line sshd hands the login shell for a POSIX `script`. tcsh/csh refuse a newline inside
 // quotes, so the script travels with `\` and newline escaped and `printf %b` restores it byte for
-// byte inside `sh`. `framed` brackets its stdout with EXEC_OUT_BEGIN/END so whatever the login
+// byte inside `sh`. `framed` brackets its stdout with EXEC_OUT_BEGIN/END (the begin line after a
+// newline, so a banner without one cannot join it) so whatever the login
 // shell prints while starting (an `echo` in config.fish, .zshenv, .tcshrc) can be cut away.
 function posixExecCommand(script: string, { framed = true }: { framed?: boolean } = {}) {
   const body = framed
-    ? `printf '%s\\n' ${EXEC_OUT_BEGIN}\n(\n${script}\n)\n__hrc=$?\nprintf '\\n%s\\n' ${EXEC_OUT_END}\nexit $__hrc`
-    : `printf '%s\\n' ${EXEC_OUT_BEGIN}\n${script}`
+    ? `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n(\n${script}\n)\n__hrc=$?\nprintf '\\n%s\\n' ${EXEC_OUT_END}\nexit $__hrc`
+    : `printf '\\n%s\\n' ${EXEC_OUT_BEGIN}\n${script}`
 
   // `!` goes as octal too: tcsh/csh run history substitution even inside single quotes.
   const encoded = body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/!/g, '\\0041')
@@ -347,8 +348,8 @@ function posixExecCommand(script: string, { framed = true }: { framed?: boolean 
 
 // The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is.
 function unframeExecOutput(stdout: string) {
-  const start = stdout.indexOf(`${EXEC_OUT_BEGIN}\n`)
-  const body = start + EXEC_OUT_BEGIN.length + 1
+  const start = stdout.indexOf(`\n${EXEC_OUT_BEGIN}\n`)
+  const body = start + EXEC_OUT_BEGIN.length + 2
   const end = stdout.lastIndexOf(`\n${EXEC_OUT_END}\n`)
 
   return start < 0 || end < body ? stdout : stdout.slice(body, end)
@@ -1092,9 +1093,9 @@ class SshConnection {
         })
 
         if (probe.code !== 255) {
-          // The answer is the last line: anything the login shell printed while starting precedes it.
-          const answer = String(probe.stdout || '').trim().split('\n').pop()?.trim() || ''
-          this._posixRemote = probe.code === 0 && /^(Linux|Darwin)$/.test(answer)
+          // The answer ends the output: anything the login shell printed while starting precedes it,
+          // with or without a newline of its own.
+          this._posixRemote = probe.code === 0 && /(Linux|Darwin)$/.test(String(probe.stdout || '').trim())
         }
       } catch {
         // transport failure: leave uncached, send this payload raw

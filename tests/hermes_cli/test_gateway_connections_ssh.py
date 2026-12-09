@@ -44,15 +44,13 @@ from hermes_cli.gateway_connections_ssh_transport import (
     control_socket_path,
     default_control_dir,
     forward_spec,
-    login_shell_quote,
-    posix_exec_command,
     redact_secrets,
     short_control_dir,
-    unframe_exec_output,
     validate_key_path,
     validate_ssh_target,
     with_remote_timeout,
 )
+from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
 from tests.waiting import wait_until
 
 OID = "0123456789abcdef0123456789abcdef"
@@ -318,7 +316,8 @@ def test_exec_command_returns_only_the_payload_stdout_after_login_shell_noise(sh
     """A login shell that prints while starting (an ``echo`` in config.fish/.zshenv/.tcshrc) must
     not reach the caller, and the payload must run byte for byte with its own exit status."""
     direct = subprocess.run([shell, "-c", script], capture_output=True, text=True, timeout=30, check=False)
-    noisy = subprocess.run([shell, "-c", f"echo 'Welcome to the build box'; {posix_exec_command(script)}"],
+    # No trailing newline: a banner printed with printf must not join the begin line.
+    noisy = subprocess.run([shell, "-c", f"printf 'Welcome to the build box'; {posix_exec_command(script)}"],
                            capture_output=True, text=True, timeout=30, check=False)
     assert "\n" not in posix_exec_command(script)  # tcsh/csh refuse a newline inside quotes
     assert unframe_exec_output(noisy.stdout) == direct.stdout

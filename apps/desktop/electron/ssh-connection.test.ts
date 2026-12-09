@@ -1474,7 +1474,7 @@ test('exec wraps POSIX payloads in sh -c so a fish login shell never parses them
   assert.match(cmd, /help="\$\(true\)"/)
 })
 
-test('exec returns only the payload stdout, byte for byte, whatever the login shell prints first', async () => {
+test.runIf(process.platform !== 'win32')('exec returns only the payload stdout, byte for byte, whatever the login shell prints first', async () => {
   const scripts = [
     'uname -s; uname -m',
     `printf '<%s>' 'a\\n\\\\b%z' \\\n  "$(echo q)" '$HOME' "it's"`,
@@ -1487,7 +1487,8 @@ test('exec returns only the payload stdout, byte for byte, whatever the login sh
   for (const script of scripts) {
     const run = (command: string) => execFileAsync('sh', ['-c', command]).catch((error: any) => error)
     const direct: any = await run(script)
-    const noisy: any = await run(`echo 'Welcome to the build box'; ${posixExecCommand(script)}`)
+    // No trailing newline: a banner printed with printf must not join the begin line.
+    const noisy: any = await run(`printf 'Welcome to the build box'; ${posixExecCommand(script)}`)
 
     // tcsh/csh refuse a newline inside quotes, so the login shell gets one line.
     assert.doesNotMatch(posixExecCommand(script), /\n/)

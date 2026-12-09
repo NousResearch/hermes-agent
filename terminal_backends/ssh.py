@@ -368,6 +368,10 @@ class SSHEnvironment(BaseEnvironment):
             try:
                 copy_after_begin_marker(lambda: stdout.read(65536), f.write)
                 returncode = proc.wait(timeout=10)  # stdout hit EOF: ssh is exiting (the watchdog bounds the copy)
+            except BaseException:  # a failed write (disk full) or timeout: never leave ssh running behind us
+                proc.kill()
+                proc.wait(timeout=10)
+                raise
             finally:
                 watchdog.cancel()
                 stdout.close()

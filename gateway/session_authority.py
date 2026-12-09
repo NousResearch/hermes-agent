@@ -1519,33 +1519,50 @@ class SessionAuthority:
                 # a claim now would hand this row to its busy path and settle it unrun. The head
                 # waits queued, as main's pending slot did; /stop and /new still cancel it.
                 return 'classic_busy', first
-            self._require_admission_open()
-            from gateway.session_runtime_workers import tracked_write
-            live.rescan = False  # a _schedule from here on may not be visible to this claim's read
-            # The row these checks validated, never whichever is first when the write runs: a
-            # cancellation commits from a worker thread and can advance the FIFO at any point.
-            head = first['admission_id'] if first is not None else None
+            from gateway.session_native_proof import prepare_native_readiness, release_native_readiness
+            releases = ()
+            try:
+                envelope = first['payload'].get('native_text_v1') if first is not None else None
+                if envelope is not None and 'automation' not in envelope:
+                    ready, releases = await prepare_native_readiness(self, ref, first)
+                    if ready is False:
+                        return 'native_busy', first
+                    if ready is True:
+                        # Readiness callbacks can suspend; reauthorize this exact head before claiming.
+                        await check_native_route(self.runner, first['payload'], self.physical_target(ref), live.source,
+                                                 self.runner._adapter_for_source(live.source))
+                self._require_admission_open()
+                from gateway.session_runtime_workers import tracked_write
+                live.rescan = False  # a _schedule from here on may not be visible to this claim's read
+                # The row these checks validated, never whichever is first when the write runs: a
+                # cancellation commits from a worker thread and can advance the FIFO at any point.
+                head = first['admission_id'] if first is not None else None
 
-            async def stamp(claimed):
-                # A claim that commits after a drain or retirement began, or whose row a person's Stop
-                # held while this write ran (``session_queue_hold``), goes back to the queue unstarted.
-                if claimed:
-                    try:
-                        self._require_admission_open()
-                    except AuthorityRefusal:
-                        await self._return_claim(store, claimed)
-                        raise
-                    if claimed.request_id in live.held_requests:
-                        await self._return_claim(store, claimed)
-                        # The Stop's hold may have published this row as started: show it queued (held).
-                        self._publish_pending(ref)
-                        return 'held'
-                return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
-            row = await tracked_write(self, lambda: store.admissions.claim(
-                epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head), then=stamp)
-            # Input scheduled while this claim's transaction ran may postdate its read: re-read
-            # instead of letting the drain exit idle over a committed admission.
-            return (False if row is None and live.rescan else row), first
+                async def stamp(claimed):
+                    # A claim that commits after a drain or retirement began, or whose row a person's Stop
+                    # held while this write ran (``session_queue_hold``), goes back to the queue unstarted.
+                    if claimed:
+                        try:
+                            self._require_admission_open()
+                        except AuthorityRefusal:
+                            await self._return_claim(store, claimed)
+                            raise
+                        if claimed.request_id in live.held_requests:
+                            await self._return_claim(store, claimed)
+                            # The Stop's hold may have published this row as started: show it queued (held).
+                            self._publish_pending(ref)
+                            return 'held'
+                    return self._stamp_claim(ref, live, admission_row(claimed) if claimed else claimed)
+                row = await tracked_write(self, lambda: store.admissions.claim(
+                    epoch=self.epoch, session_id=ref.session_id, gate=self.gate_refusal(), head=head), then=stamp)
+                if isinstance(row, dict) and releases:
+                    row['_native_readiness_releases'] = releases
+                    releases = ()
+                # Input scheduled while this claim's transaction ran may postdate its read: re-read
+                # instead of letting the drain exit idle over a committed admission.
+                return (False if row is None and live.rescan else row), first
+            finally:
+                release_native_readiness(releases)
 
     async def _return_claim(self, store, claimed):
         """Undo a committed claim whose turn never started, retried every second for as long as the
@@ -1677,7 +1694,7 @@ class SessionAuthority:
                 if holds_head(live, None, first):
                     return None
                 continue
-            if row != 'classic_busy':
+            if row not in ('classic_busy', 'native_busy'):
                 return row, first
             if self._drain_stopping(ref, live):
                 return None
@@ -1774,6 +1791,9 @@ class SessionAuthority:
                 if isinstance(exc, ManagedExecutionUnknown):
                     return
                 raise
+            finally:
+                from gateway.session_native_proof import release_native_readiness
+                release_native_readiness(row.pop('_native_readiness_releases', ()))
             from gateway.session_runtime_workers import track_mutation
             from gateway.session_settlement_recovery import settle_and_deliver
             delivery = track_mutation(self, settle_and_deliver(self, live, ref, row, response, outcome))

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 from functools import cached_property
+from inspect import iscoroutinefunction
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
@@ -68,6 +69,36 @@ class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
             loaded.enabled and (key == plugin_id or loaded.manifest.name == plugin_id)
             for key, loaded in list(self._manager._plugins.items())
         )
+
+    def native_input(self, *, phase: str = 'admission') -> Optional[dict]:
+        """Read this caller's current host proof, never accept a caller-selected identity.
+
+        Readiness represents a preclaim reservation. Revoked and
+        unrelated calls return None. Each call consults the active host context.
+        A receipt identifies the FIFO admission. Check the saved transcript separately.
+        """
+        from dataclasses import asdict
+        from hermes_constants import get_hermes_home
+        from gateway.session_native_proof import current_native_admission, current_native_readiness
+
+        if self._manager.home_path.resolve() != get_hermes_home().resolve():
+            raise PermissionError('Native input belongs to another profile')
+        readers = {'admission': current_native_admission, 'readiness': current_native_readiness}
+        if not isinstance(phase, str) or phase not in readers:
+            raise ValueError('Native input phase must be admission or readiness')
+        proof = readers[phase]()
+        return {'version': 1, 'phase': phase, 'proof': asdict(proof)} if proof is not None else None
+
+    def native_readiness_release(self, callback: Callable[[], None]) -> bool:
+        """Register a synchronous reservation release in the current host readiness phase."""
+        from hermes_constants import get_hermes_home
+        from gateway.session_native_proof import register_native_readiness_release
+
+        if self._manager.home_path.resolve() != get_hermes_home().resolve():
+            raise PermissionError('Native readiness belongs to another profile')
+        if not callable(callback) or iscoroutinefunction(callback):
+            raise TypeError('Native readiness release must be a synchronous callable')
+        return register_native_readiness_release(callback)
 
     def _segments(self, key: str) -> tuple[str, ...]:
         """Validated plugin-relative settings path (warn + re-raise on rejection)."""

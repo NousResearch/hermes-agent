@@ -2815,6 +2815,13 @@ Lazy-discovered the first time anything calls `get_provider_profile()` or `list_
 
 ### Platform plugins — add a gateway channel
 
+Adapters that deduplicate or batch incoming text can use
+`gateway.platforms.helpers.plaintext_approval_words()` to recognize the gateway's bare approval
+replies. It returns normalized reply text mapped to `(command, arguments)`, including English,
+the active profile's language and locale overlays, and thumbs-up/down replies. Deliver these
+replies individually so `yes` followed by `no` does not become one `yes\nno` message. This only
+classifies delivery: the gateway still checks the pending request and the caller's authorization.
+
 Drop an adapter into `plugins/platforms/<name>/`:
 
 ```python

@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
+from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
 from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
@@ -1570,7 +1571,6 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
         client_kwargs, access_token=client_kwargs.get("api_key", ""),
         base_url=str(client_kwargs.get("base_url", "")),
     )
-    from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
     apply_xai_grok_proxy_headers(client_kwargs)
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap

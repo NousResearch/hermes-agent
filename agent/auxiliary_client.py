@@ -138,6 +138,7 @@ from tools.connectors.data_use import bind_session_data_use, session_data_use
 from hermes_cli.config import get_hermes_home
 from hermes_cli.auth import has_usable_secret
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers, xai_grok_proxy_headers_for
+from agent.header_merge import merge_headers_ci
 from hermes_cli.config_providers import _canonical_api_mode
 from agent.auxiliary_health import (
     _custom_health_base_url, _unhealthy_cache_key, fallback_candidate_quarantine_ttl,
@@ -892,7 +893,6 @@ def _apply_user_default_headers(headers: dict | None) -> dict | None:
         return headers
     if not (isinstance(user_headers, dict) and user_headers) and not (isinstance(alias_headers, dict) and alias_headers):
         return headers
-    from agent.auxiliary_async_rebuild import merge_headers_ci
     return merge_headers_ci(headers, user_headers, alias_headers) or headers
 
 
@@ -4479,7 +4479,7 @@ def _to_async_client(sync_client, model: str, is_vision: bool = False):
     # ``.api_key`` (which stays ""); rebuilding from the snapshot alone ships NO Authorization
     # header. Configured default_headers (a named entry's extra_headers) are likewise carried over,
     # merged last exactly as the SDK merges them on the sync client. See #109595.
-    from agent.auxiliary_async_rebuild import async_api_key, configured_default_headers, merge_headers_ci
+    from agent.auxiliary_async_rebuild import async_api_key, configured_default_headers
     async_kwargs = {"api_key": async_api_key(sync_client), "base_url": sync_base_url}
     if base_url_host_matches(sync_base_url, "openrouter.ai"):
         headers = _apply_user_default_headers(build_or_headers())

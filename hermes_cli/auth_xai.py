@@ -524,10 +524,14 @@ def _quarantine_xai_oauth_tokens(exc: AuthError) -> None:
 
 
 def _xai_oauth_inference_base_url() -> str:
-    return _xai_validate_inference_base_url(
-        os.getenv("HERMES_XAI_BASE_URL", "").strip().rstrip("/") or os.getenv("XAI_BASE_URL", "").strip().rstrip("/"),
-        fallback=DEFAULT_XAI_OAUTH_BASE_URL,
-    )
+    """Singleton/refresh inference URL, from the same profile-scoped, ``model.base_url``-aware source as
+    pool rows so a token refresh never moves an active route (staging.x.ai, scoped escape hatch)."""
+    from hermes_cli.runtime_provider import pool_row_route_override  # runtime_provider imports hermes_cli.auth
+    try:
+        return pool_row_route_override("xai-oauth", "") or DEFAULT_XAI_OAUTH_BASE_URL
+    except Exception:
+        logger.debug("xAI OAuth route override lookup failed; using the Grok proxy default", exc_info=True)
+        return DEFAULT_XAI_OAUTH_BASE_URL
 
 
 def resolve_xai_oauth_runtime_credentials(

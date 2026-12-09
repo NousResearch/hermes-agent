@@ -306,7 +306,7 @@ it('swaps a Desktop group chat’s member count for the row ellipsis in the same
 
   // The count rides the slot the sidebar fades out on hover, keyboard focus or an open menu; its hook,
   // not a bare text node, is what the swap rule can reach (portal-sidebar.css).
-  expect(meta?.textContent?.trim()).toBe(BotsI18n.BOTS_LOCALES.en.group.memberCount(2))
+  expect(meta?.textContent?.trim()).toBe(BotsI18n.botsText('en').group.memberCount(2))
   expect(action).toBeTruthy()
   // Same glyph as every other chat row's action, so the swap never reads as a different control.
   expect(action?.querySelector('svg')?.outerHTML).toBe(

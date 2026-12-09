@@ -1,0 +1,16 @@
+name: deepseek-web-tools
+repo: https://github.com/fedebyes/hermes-deepseek-web-tools
+sha: 7286e4406cc6a185b4f837ce425102282638c383
+description: "DeepSeek's own server-side surfaces as two tools. web_research answers a question from the live web with structured citations in one call: the model searches, opens pages and checks facts on DeepSeek's side; thinking is opt-in (the server default is on and bills up to ~20 searches) and page text never comes back - use web_extract when you need the content. It can also ask the question over local documents (PDF/Office/text/image, up to 3 per call): each file is uploaded to the DeepSeek Files API first and referenced by id, because the vendor refuses documents inside a chat request. ocr_document transcribes one local PDF, Word, PowerPoint or image through DeepSeek's OCR endpoint, page by page, with clean text or layout tokens carrying bounding boxes - no model on that path, so it is billed per page rather than per token, and it is the tool for a scan, a receipt or a book page in any language. Disclosure — every call sends to api.deepseek.com with your DEEPSEEK_API_KEY: the query, any URLs and image URL the model passes, and the bytes of any local file named in files or in ocr_document (any readable PDF, Office, text or image file the model picks, uploaded without a separate prompt). DeepSeek's servers search and open those pages, bill each search (up to ~20 per call when thinking is on) and each OCR page to your account, parse the uploads and keep them - there is no delete call. No other network host and no shell commands. The plugin writes under ~/.local/state/hermes, shared by every Hermes profile: a cache of upload ids, content hashes and timestamps (no path and no file name, mode 0600), and, only when an OCR result is too long to inline, its full text in ocr/ (one file per recognition)."
+maintainer: Fedebyes
+tier: community
+category: web
+requires_hermes: ">=0.22.2"
+version: "1.1.1"
+title: "DeepSeek Web Tools"
+readme: true
+capabilities:
+  provides_tools: [web_research, ocr_document]
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: [DEEPSEEK_API_KEY]

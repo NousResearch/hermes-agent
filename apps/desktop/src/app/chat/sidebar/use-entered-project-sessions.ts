@@ -1,0 +1,142 @@
+import { replaceEqualDeep } from '@tanstack/react-query'
+import { useCallback, useEffect, useState } from 'react'
+
+import { fetchProjectSessions } from '@/store/projects'
+
+import {
+  mergePagedProjectHead,
+  mergePagedProjectTreePage,
+  type SidebarProjectTree
+} from './projects/workspace-groups'
+
+export interface EnteredProjectPaging {
+  hasMore: boolean
+  loadingMore: boolean
+  loadOlder: () => void
+}
+
+const inFlightLoadOlder = new Map<string, Promise<SidebarProjectTree | null>>()
+
+// The mounted drill-in owns its outcome. A global error flag lets a departed
+// project's slow failure overwrite the next project's successful load.
+export function useEnteredProjectSessions(
+  projectId: string | undefined,
+  ready: boolean,
+  treeRevision: readonly SidebarProjectTree[],
+  scope: string
+) {
+  const [project, setProject] = useState<SidebarProjectTree | null>(null)
+  const [failed, setFailed] = useState(false)
+  const [loading, setLoading] = useState(false)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [retryToken, setRetryToken] = useState(0)
+
+  // Refetch when the entered project's own overview node changes, not on every
+  // tree refresh: each `projects.project_sessions` call hydrates the whole tree
+  // on the backend, which takes seconds over a remote gateway (#77591). The
+  // tree keeps unchanged nodes by reference, so this is stable across no-ops.
+  const enteredNode = projectId ? treeRevision.find(node => node.id === projectId) : undefined
+
+  useEffect(() => {
+    setProject(null)
+    setLoadingMore(false)
+  }, [projectId, scope])
+
+  useEffect(() => {
+    let cancelled = false
+    setFailed(false)
+
+    if (!projectId || !ready) {
+      setProject(null)
+      setLoading(false)
+      setLoadingMore(false)
+
+      return
+    }
+
+    setLoading(true)
+    void fetchProjectSessions(projectId)
+      .then(next => {
+        if (!cancelled) {
+          // An unchanged answer keeps its reference, so the lanes don't rebuild.
+          // If the user already paged past page 1, keep their loaded older rows
+          // and tail cursor while folding fresh page-1 updates on top.
+          setProject(current => {
+            if (current && next && current.id === next.id && typeof next.hasMore === 'boolean') {
+              return replaceEqualDeep(current, mergePagedProjectHead(current, next))
+            }
+
+            return replaceEqualDeep(current, next)
+          })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFailed(true)
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false)
+        }
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [projectId, ready, enteredNode, scope, retryToken])
+
+  const loadOlder = useCallback(() => {
+    const cursor = project?.nextCursor
+
+    if (!projectId || !ready || !project?.hasMore || !cursor) {
+      return
+    }
+
+    const requestKey = `${scope}::${projectId}::${cursor}`
+
+    if (inFlightLoadOlder.has(requestKey)) {
+      return
+    }
+
+    setLoadingMore(true)
+    const job = fetchProjectSessions(projectId, { cursor, supersedable: false })
+      .then(page => {
+        if (page) {
+          setProject(current =>
+            current && current.id === page.id && current.nextCursor === cursor
+              ? mergePagedProjectTreePage(current, page)
+              : current
+          )
+        }
+
+        return page
+      })
+      .catch(() => null)
+      .finally(() => {
+        inFlightLoadOlder.delete(requestKey)
+        setLoadingMore(false)
+      })
+
+    inFlightLoadOlder.set(requestKey, job)
+  }, [project, projectId, ready, scope])
+
+  const paging: EnteredProjectPaging = {
+    hasMore: Boolean(project?.hasMore),
+    loadingMore,
+    loadOlder
+  }
+
+  // A background refetch keeps painting the rows it has; only a drill-in with
+  // nothing loaded yet reports loading (the sidebar shows skeletons for it).
+  return {
+    failed,
+    hasMore: paging.hasMore,
+    loading: loading && !project,
+    loadingMore,
+    loadOlder,
+    paging,
+    project,
+    retry: () => setRetryToken(token => token + 1)
+  }
+}

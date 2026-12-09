@@ -1,0 +1,16 @@
+name: hermes-lang-no
+repo: https://github.com/gaupe75/hermes-lang-no
+sha: 2cc540c113fa78707d3b0965e4e1882d2a93f47b
+description: "Norwegian language packs for Hermes Agent: Nynorsk (nn) and Bokmål (nb). UI translation for core (CLI, gateway, approval prompts and tips), the TUI (hermes --tui) and Hermes Desktop. Coverage: core 3538/3538, TUI 1451/1451 and Desktop 5735/5735 for both nn and nb (missing keys fall back to English). Parser-safe: commands, flags, config keys, usage placeholders and accepted answer letters stay verbatim. Manifest-only plugin, no code execution, no network. Disclosure — text-only catalogs; registering the pack never changes display.language, the user opts in via config."
+maintainer: gaupe75
+tier: community
+category: general
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/gaupe75/hermes-lang-no#readme
+version: "0.3.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

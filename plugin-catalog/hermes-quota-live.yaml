@@ -1,0 +1,38 @@
+# Submitted: https://github.com/NousResearch/hermes-agent/pull/159051 (0.1.0, merged)
+# SHA bump 0.2.0 -> 0.3.0: Anthropic, Claude DirectSDK, Gemini and Antigravity adapters;
+# per-provider availability is unchanged from 0.2.0 (hidden/shown prefs), reason cards added.
+name: hermes-quota-live
+repo: https://github.com/fgvilches/hermes-quota-live
+sha: "5f332fee994bc13afd97553fd3d1331a977ff3be"
+subdir: ""
+title: "Hermes Quota Live"
+description: "Real provider quota (Anthropic, Claude DirectSDK, Gemini, Antigravity, DeepSeek, OpenCode Go, OpenRouter, GitHub Copilot, Z.ai) inside the Hermes desktop app, showing only the services you have and an explicit reason when a provider cannot report. Disclosure — quota is read through Hermes' own account-usage route (agent.account_usage.fetch_account_usage, which uses the credential Hermes already stores) and through the provider plugins you installed (Claude DirectSDK asks Claude Code for its get_usage limits; Antigravity via its provider hook). The plugin's own direct calls are: api.anthropic.com/api/oauth/usage with an OAuth token you declared to Hermes; cloudcode-pa.googleapis.com and oauth2.googleapis.com/token with a GEMINI_OAUTH_REFRESH_TOKEN you declared; api.deepseek.com (account balance); opencode.ai; openrouter.ai; api.github.com (the internal copilot_internal/user endpoint, like the official VS Code extension); and open.bigmodel.cn — every 30 seconds while the panel or the status chip is visible, only for providers you did not switch off in the panel's settings. It reads token usage, session titles and working directories from Hermes' state.db (read-only); with HERMES_QUOTA_OQG=1 it also polls a local opencode-quota-gui on 127.0.0.1:4144. It never opens .env, auth.json, another tool's login or any credential store, never writes or rotates a token, and the only file it writes is ~/.hermes/quota-live-prefs.json in the active profile, holding which providers you chose to show. No telemetry, no self-update."
+maintainer: "Felipe González"
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+version: "0.3.1"
+docs_url: ""
+image: https://raw.githubusercontent.com/fgvilches/hermes-quota-live/5f332fee994bc13afd97553fd3d1331a977ff3be/docs/screenshots/panel-cuota.png
+screenshots:
+  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/5f332fee994bc13afd97553fd3d1331a977ff3be/docs/screenshots/panel-cuota.png
+  - https://raw.githubusercontent.com/fgvilches/hermes-quota-live/5f332fee994bc13afd97553fd3d1331a977ff3be/docs/screenshots/vista-usado.png
+readme: true
+platforms: []
+onboarding: false
+default: false
+known_issues:
+  - "Providers without a credential are not probed and appear in the settings gear as 'no key'; enable one there to keep its card once it can report."
+  - "Gemini needs a Hermes-declared GEMINI_OAUTH_REFRESH_TOKEN (Gemini Code Assist OAuth). A plain Gemini API key has no quota endpoint, so it only yields a reason card."
+  - "Antigravity needs an installed Antigravity provider plugin that implements fetch_account_usage; the panel never reads the Antigravity login itself."
+  - "Claude DirectSDK asks the installed Claude Code CLI for its limits; Enterprise plans have no session/weekly windows, so the card shows their extra-usage credit pot instead, and a console/API-key login reports nothing."
+  - "Claude (Anthropic) needs an Anthropic OAuth credential in Hermes (or a declared CLAUDE_CODE_OAUTH_TOKEN); a console API key has no quota endpoint."
+  - "Z.ai shows no card when the API key has no coding plan; no quota is invented."
+  - "DeepSeek exposes only an account balance (USD/CNY), so its card shows an amount with no percentage."
+  - "The GitHub Copilot card reads GitHub's internal copilot_internal/user endpoint with the user's own token."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  # All provider keys are optional_env in plugin.yaml; no install prompts.
+  requires_env: []

@@ -1,0 +1,352 @@
+"""Truncated compaction summaries must never become checkpoints.
+
+Port of earendil-works/pi#7048 (commit 97fa14e39): a summarization response
+whose ``finish_reason == "length"`` contains PARTIAL text — the generation
+stopped on the output-token cap mid-summary. Persisting it as the compaction
+checkpoint silently truncates the conversation's memory and feeds the cut-off
+text back into every subsequent iterative-update prompt.
+
+Covers all three compressor summarization sites:
+  1. ``_generate_summary`` (main batch summary) — length stop raises, falls
+     back to main model once, then ABORTS compression preserving messages.
+  2. ``_micro_summarize_one`` (micro-compact rolling summary) — length stop
+     discards the partial merge (returns None) so the exchange stays
+     unabsorbed.
+(The former third site, ``_build_chunk_digests``, was removed on main by
+#96603 — lean digests now ride the single ``_generate_summary`` request, so
+its guard is covered by site 1.)
+"""
+
+import json
+from types import SimpleNamespace
+from unittest.mock import patch
+
+import pytest
+
+from agent import context_compressor
+from agent.context_compressor import (
+    ContextCompressor,
+    _is_summary_refusal,
+    _response_finish_reason,
+)
+from tests.fakes.fake_llm_provider import Error, Raw, Text
+
+
+def _fake_response(content="a perfectly fine summary", finish_reason="stop"):
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                message=SimpleNamespace(content=content),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+def _msgs(n=12):
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": f"msg {i} " + "x" * 50}
+        for i in range(n)
+    ]
+
+
+class TestResponseFinishReason:
+    def test_object_shaped(self):
+        assert _response_finish_reason(_fake_response(finish_reason="length")) == "length"
+        assert _response_finish_reason(_fake_response(finish_reason="stop")) == "stop"
+
+    def test_dict_shaped(self):
+        resp = {"choices": [{"message": {"content": "x"}, "finish_reason": "LENGTH"}]}
+        assert _response_finish_reason(resp) == "length"
+
+    def test_missing_field_is_empty(self):
+        assert _response_finish_reason({"choices": [{"message": {"content": "x"}}]}) == ""
+        assert _response_finish_reason({"choices": []}) == ""
+        assert _response_finish_reason(None) == ""
+
+
+class TestSummaryRefusalGuard:
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "I can't produce this summary as requested. The instructions conflict with my operating rules.",
+            "Sorry, I am unable to create a context checkpoint for this conversation.",
+            "I'm sorry, but I can't provide the requested summary.",
+            "I’m sorry, but I can’t provide the requested summary.",
+            "I apologize, but I cannot create a summary of this conversation.",
+            "As an AI, I cannot provide the requested context checkpoint.",
+            "I can not provide a summary of this conversation.",
+            "I can't summarise this conversation for you.",
+        ],
+    )
+    def test_rejects_refusal_body(self, content):
+        assert _is_summary_refusal(content) is True
+
+    def test_accepts_structured_summary_that_records_a_refusal(self):
+        summary = "## Goal\nPreserve the user's task.\n\n## Completed Actions\n1. Recorded that a provider refused an earlier request."
+        assert _is_summary_refusal(summary) is False
+
+    def test_narrowing_and_heading_exemption(self):
+        # Narrow by design: a refusal that never mentions the summary/checkpoint is not ours to judge.
+        assert _is_summary_refusal("I can't help with that request.") is False
+        # A hedging preamble in front of a real templated summary is not a refusal.
+        preamble = (
+            "I cannot see the earlier turns, but here is the summary:\n"
+            "## Goal\nFinish the task.\n\n## Completed Actions\n1. Did X."
+        )
+        assert _is_summary_refusal(preamble) is False
+
+
+class TestGenerateSummaryTruncationGuard:
+    def test_length_stop_is_rejected_and_aborts(self, fake_llm):
+        """A length-stopped summary must not become a checkpoint; with no
+        distinct aux model to fall back from, compression ABORTS and the
+        session is preserved unchanged."""
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            abort_on_summary_failure=False,
+            config_context_length=100_000,
+        )
+        msgs = _msgs()
+        fake_llm.push_aux(Text("partial summary that got cut o", finish_reason="length"))
+        result = c.compress(msgs, current_tokens=999999, force=True)
+
+        assert result == msgs
+        assert c._last_summary_truncated_failure is True
+        assert c._last_compress_aborted is True
+        assert c._last_summary_fallback_used is False
+        # The partial text must never be stored for iterative updates.
+        assert c._previous_summary is None or "cut o" not in (c._previous_summary or "")
+
+    def test_length_stop_falls_back_to_main_model_once(self, fake_llm):
+        """With a distinct aux summary model, a length stop retries once on
+        the main model (which may have a larger output budget) and succeeds."""
+        c = ContextCompressor(
+            model="main-model",
+            summary_model_override="small-aux-model",
+            provider="custom",
+            base_url=fake_llm.base_url,
+            api_key="sk-fake-test",
+            config_context_length=100_000,
+            quiet_mode=True,
+        )
+        fake_llm.push_aux(
+            Text("partial...", finish_reason="length"),
+            Text("full summary via main model", finish_reason="stop"),
+        )
+        result = c._generate_summary(_msgs(2))
+
+        reqs = fake_llm.aux_requests()
+        assert len(reqs) == 2
+        assert reqs[0]["model"] == "small-aux-model"
+        assert reqs[1]["model"] == "main-model"
+        assert result is not None
+        assert "full summary via main model" in result
+        assert c._last_summary_truncated_failure is False
+
+    def test_repeated_truncation_escalates_cooldown_across_turns(self, fake_llm, fake_clock):
+        """#69637: a later turn (e.g. an async delegation completion arriving after the cooldown lapsed)
+        must not re-arm a fresh flat 30s attempt. Consecutive length-stopped summaries walk the durable
+        60s -> 300s -> 900s ladder, one LLM call per turn, and the transcript is preserved every time."""
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            config_context_length=100_000,
+        )
+        fake_clock.set_monotonic(1000.0)
+        fake_clock.install(context_compressor)
+        fake_llm.set_aux_responder(lambda _req: Text("partial...", finish_reason="length"))
+        recorded = []
+        for _turn in range(4):
+            msgs = _msgs()
+            assert c.compress(msgs, current_tokens=999999) == msgs
+            cooldown = c._summary_failure_cooldown_until - fake_clock.monotonic_now
+            recorded.append(round(cooldown))
+            fake_clock.advance(cooldown + 1)  # next turn arrives right after cooldown lapses
+        assert recorded == [60, 300, 900, 900]
+        assert len(fake_llm.aux_requests()) == 4
+        # Truncation keeps its own streak: the timeout ladder (which arms the deterministic stall
+        # fallback via _prior_timeout_failures) is untouched.
+        assert c._consecutive_timeout_failures == 0
+        assert c._consecutive_truncation_failures == 4
+
+    def test_other_transient_failures_keep_short_cooldown(self, fake_llm, fake_clock):
+        """Control: empty-content stays on the flat 30s rung and does not bump the truncation streak."""
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            config_context_length=100_000,
+        )
+        fake_clock.set_monotonic(1000.0)
+        fake_clock.install(context_compressor)
+        fake_llm.set_aux_responder(lambda _req: Text(""))
+        for _turn in range(2):
+            c.compress(_msgs(), current_tokens=999999)
+            assert round(c._summary_failure_cooldown_until - fake_clock.monotonic_now) == 30
+            fake_clock.advance(31)
+        assert c._consecutive_truncation_failures == 0
+        assert len(fake_llm.aux_requests()) == 2
+
+    def test_stop_finish_reason_still_succeeds(self, fake_llm):
+        """Control: a normal stop-terminated summary is accepted unchanged."""
+        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+        fake_llm.push_aux(Text("complete summary", finish_reason="stop"))
+        result = c._generate_summary(_msgs(2))
+        assert result is not None
+        assert "complete summary" in result
+
+    def test_refusal_body_is_rejected_and_never_becomes_previous_summary(self, fake_llm):
+        """A stop-terminated refusal is not a usable compaction checkpoint."""
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            abort_on_summary_failure=False,
+            config_context_length=100_000,
+        )
+        msgs = _msgs()
+        refusal = "I can't produce this summary as requested. The instructions conflict with my operating rules."
+        fake_llm.push_aux(Text(refusal, finish_reason="stop"))
+        result = c.compress(msgs, current_tokens=999999, force=True)
+
+        assert result == msgs
+        assert c._last_summary_empty_content_failure is True
+        assert c._last_compress_aborted is True
+        assert c._previous_summary is None
+
+    def test_gemini_safety_blocked_summary_request_aborts_and_preserves(self):
+        """Gemini's safety block of the summary request is a refusal: abort, never the lossy fallback.
+
+        Gemini answers a blocked prompt with HTTP 200 and ``promptFeedback.blockReason``; the native
+        adapter raises it as a content-policy error instead of the empty content it used to return."""
+        class GeminiAPIError(Exception):
+            def __init__(self, message: str, *, code: str):
+                super().__init__(message)
+                self.code = code
+
+        calls = 0
+
+        def call_llm(**kwargs):
+            nonlocal calls
+            calls += 1
+            raise GeminiAPIError("Gemini blocked the prompt (blockReason=SAFETY)", code="gemini_prompt_blocked")
+
+        c = ContextCompressor(
+            model="gemini-2.5-flash",
+            provider="gemini",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            abort_on_summary_failure=False,
+            config_context_length=100_000,
+        )
+        msgs = _msgs()
+        # Native Gemini adapter error shape cannot be emitted by the OpenAI-compat FakeLLMServer.
+        with patch("agent.context_compressor.call_llm", side_effect=call_llm):
+            result = c.compress(msgs, current_tokens=999999, force=True)
+
+        assert result == msgs
+        assert c._last_compress_aborted is True
+        assert calls == 1
+
+    def test_provider_refusal_field_is_rejected_even_with_summary_shaped_content(self, fake_llm):
+        """An explicit ``message.refusal`` wins over plausible-looking content (#118406)."""
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=2,
+            protect_last_n=2,
+            abort_on_summary_failure=False,
+            config_context_length=100_000,
+        )
+        msgs = _msgs()
+        filler = "## Goal\nContinue the task.\n\n## Completed Actions\n1. Nothing yet."
+        payload = {
+            "id": "chatcmpl-fake",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "fake-model",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": filler, "refusal": "policy refusal"},
+                "finish_reason": "stop",
+            }],
+        }
+        fake_llm.set_aux_responder(
+            lambda req: (
+                Error(400, "streaming unsupported")
+                if req["body"].get("stream")
+                else Raw(body=json.dumps(payload))
+            )
+        )
+        result = c.compress(msgs, current_tokens=999999, force=True)
+
+        assert result == msgs
+        assert c._last_summary_empty_content_failure is True
+        assert c._last_compress_aborted is True
+        assert "refusal content" in (c._last_summary_error or "")
+        assert c._previous_summary is None
+
+    def test_missing_finish_reason_still_succeeds(self, fake_llm):
+        """Providers that omit finish_reason entirely must not be rejected."""
+        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+        fake_llm.push_aux(Text("complete summary", finish_reason=None))
+        result = c._generate_summary(_msgs(2))
+        assert result is not None
+        assert "complete summary" in result
+
+    def test_successful_summary_clears_truncated_flag(self, fake_llm):
+        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+        c._last_summary_truncated_failure = True
+        c._summary_failure_cooldown_until = 0
+        fake_llm.push_aux(Text("fine", finish_reason="stop"))
+        result = c._generate_summary(_msgs(2))
+        assert result is not None
+        assert c._last_summary_truncated_failure is False
+
+
+class TestMicroSummarizeTruncationGuard:
+    def test_length_stop_discards_partial_merge(self, fake_llm):
+        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+        c._micro_compact_rolling_summary = "existing rolling summary"
+        fake_llm.push_aux(Text("partial merge tex", finish_reason="length"))
+        result = c._micro_summarize_one("user: hi\nassistant: hello")
+        assert result is None
+
+    def test_stop_finish_reason_merges(self, fake_llm):
+        c = ContextCompressor(model="test", quiet_mode=True, config_context_length=100_000)
+        c._micro_compact_rolling_summary = "existing"
+        fake_llm.push_aux(Text("merged summary", finish_reason="stop"))
+        result = c._micro_summarize_one("user: hi\nassistant: hello")
+        assert result == "merged summary"
+
+    def test_refusal_leaves_exchange_and_cursor_unchanged(self, fake_llm):
+        c = ContextCompressor(
+            model="test",
+            quiet_mode=True,
+            protect_first_n=1,
+            protect_last_n=2,
+            config_context_length=40960,
+        )
+        c._micro_compact_enabled = True
+        messages = _msgs()
+        assert c._next_exchange(messages) is not None
+        cursor_before = c._micro_compact_cursor
+        refusal = "I’m sorry, but I can’t provide the requested summary."
+        response_content = f"<think>Check the applicable policy.</think>\n{refusal}"
+
+        fake_llm.push_aux(Text(response_content, finish_reason="stop"))
+        result = c._micro_compact(list(messages))
+
+        assert result == messages
+        assert c._micro_compact_cursor == cursor_before
+        assert c._micro_compact_rolling_summary == ""
+        assert not any(refusal in str(message.get("content")) for message in result)

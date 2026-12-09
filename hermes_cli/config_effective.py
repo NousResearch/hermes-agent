@@ -28,7 +28,7 @@ from agent.runtime_scope import bind_profile_scope
 from agent.safe_worker_policy import worker_config_snapshot
 from hermes_cli import config as _config
 from hermes_cli import managed_scope
-from hermes_cli.config_backend import config_cache_version, read_config_doc, user_config_ignored
+from hermes_cli.config_backend import config_cache_version_or_none, read_config_doc, user_config_ignored
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
 from hermes_cli.config_read_errors import FailedConfigRead, _warn_config_parse_failure, section_mapping
 from hermes_constants import get_default_hermes_root, get_hermes_home
@@ -196,13 +196,9 @@ def load_user_config_raw_last_good() -> dict[str, Any]:
         config_path = _config.get_config_path()
         path_key = str(config_path)
         cached = _RAW_RECOVERED.get(path_key)
-        if cached is not None:
-            try:
-                if cached[0] == config_cache_version(config_path):
-                    return cached[1]
-            except OSError:
-                pass
-            _RAW_RECOVERED.pop(path_key, None)
+        if cached is not None and cached[0] == config_cache_version_or_none(config_path):
+            return cached[1]
+        _RAW_RECOVERED.pop(path_key, None)
 
     raw = _config._read_raw_config_impl(want_deepcopy=False, warn=False)
     if not isinstance(raw, FailedConfigRead):
@@ -211,15 +207,13 @@ def load_user_config_raw_last_good() -> dict[str, Any]:
         return raw
     error = raw.read_error
     assert isinstance(error, Exception)
-    config_path = _config.get_config_path()
-    path_key = str(config_path)
-    recovered = _recover_user_raw(config_path, path_key, error, want_deepcopy=False)
-    if not isinstance(error, OSError):
-        try:
-            _RAW_RECOVERED[path_key] = (config_cache_version(config_path), recovered)
-        except OSError:
-            pass
-    return recovered
+    with _config._CONFIG_LOCK:
+        config_path = _config.get_config_path()
+        path_key = str(config_path)
+        recovered = _recover_user_raw(config_path, path_key, error, want_deepcopy=False)
+        if not isinstance(error, OSError) and raw.cache_key is not None:
+            _RAW_RECOVERED[path_key] = (raw.cache_key, recovered)
+        return recovered
 
 
 class RootConfigUnavailable(RuntimeError):

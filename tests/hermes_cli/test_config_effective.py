@@ -272,24 +272,71 @@ def test_a_managed_worker_reads_its_snapshot_as_root_only_when_the_session_runs_
     assert _worker_reads(profile) == "refused 0"
 
 
-def test_raw_last_good_prefers_newest_parse_after_effective_and_raw_edits(homes):
-    """Effective load at v1 -> edit to v2 -> raw read -> effective hit -> torn write must recover
-    v2, never the stale v1 from before the edit."""
+def test_raw_last_good_prefers_newest_raw_parse_over_older_effective_copy(homes):
+    """Effective load at v1 -> edit to v2 -> raw-only read -> torn write must recover v2 from the
+    raw cache even though ``_LAST_GOOD_USER_RAW`` still holds v1."""
     from hermes_cli.config_effective import load_user_config_raw_last_good
 
     home, _ = homes
     cfg_path = home / "config.yaml"
     cfg_path.write_text("skills:\n  disabled: [v1]\n", encoding="utf-8")
     assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v1"]
-    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v1"]
+
+    cfg_path.write_text("skills:\n  disabled: [v2, v2b]\n", encoding="utf-8")
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
+
+    cfg_path.write_text("skills:\n  disabled: [broken\n", encoding="utf-8")
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
+    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v2", "v2b"]
+
+
+def test_effective_raw_cache_hit_refreshes_last_good_after_raw_slot_eviction(homes):
+    """An effective hit on a newer raw-cache entry must overwrite ``_LAST_GOOD_USER_RAW`` so
+    recovery still returns v2 if ``save_config`` later pops ``_RAW_CONFIG_CACHE``."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    cfg_path.write_text("skills:\n  disabled: [v1]\n", encoding="utf-8")
+    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v1"]
 
     cfg_path.write_text("skills:\n  disabled: [v2, v2b]\n", encoding="utf-8")
     assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
     assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v2", "v2b"]
 
+    cfg._RAW_CONFIG_CACHE.pop(str(cfg_path), None)
     cfg_path.write_text("skills:\n  disabled: [broken\n", encoding="utf-8")
     assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
-    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v2", "v2b"]
+
+
+def test_raw_last_good_does_not_pin_stale_recovery_when_file_heals_mid_recovery(homes, monkeypatch):
+    """If the writer finishes fixing config.yaml between a failed parse and storing the recovery
+    cache slot, the recovery entry must stay keyed on the failed pre-read signature so the next
+    read sees the fixed file immediately."""
+    from hermes_cli import config_effective
+    from hermes_cli.config_effective import load_user_config_raw_last_good
+
+    home, _ = homes
+    cfg_path = home / "config.yaml"
+    cfg_path.write_text("skills:\n  disabled: [old]\n", encoding="utf-8")
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["old"]
+
+    cfg_path.write_text("skills:\n  disabled: [torn\n", encoding="utf-8")
+    real_recover = config_effective._recover_user_raw
+    healed = False
+
+    def recover_while_writer_finishes(*args, **kwargs):
+        nonlocal healed
+        out = real_recover(*args, **kwargs)
+        if not healed:
+            healed = True
+            cfg_path.write_text("skills:\n  disabled: [new, edited]\n", encoding="utf-8")
+        return out
+
+    monkeypatch.setattr(config_effective, "_recover_user_raw", recover_while_writer_finishes)
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["old"]
+    assert load_user_config_raw_last_good()["skills"]["disabled"] == ["new", "edited"]
 
 
 def test_raw_last_good_caches_parse_failure_recovery_until_file_changes(homes, monkeypatch):

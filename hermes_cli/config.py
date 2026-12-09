@@ -1682,10 +1682,10 @@ def _read_raw_config_impl(*, want_deepcopy: bool, warn: bool = True) -> dict[str
         except Exception as e:
             if warn:
                 _warn_config_parse_failure(config_path, e)
-            return FailedConfigRead(error=e)
+            return FailedConfigRead(error=e, cache_key=cache_key)
 
         if not isinstance(data, dict):
-            return FailedConfigRead(error=TypeError(f"top-level YAML must be a mapping, got {type(data).__name__}"))
+            return FailedConfigRead(error=TypeError(f"top-level YAML must be a mapping, got {type(data).__name__}"), cache_key=cache_key)
         _CONFIG_PARSE_FAILURES.pop(path_key, None)  # the file reads now (a transient error left the record)
         # The cache stores its own deepcopy. The readonly path returns THAT object (identity
         # invariant: later cache hits return the same dict); the mutable path returns the parse.

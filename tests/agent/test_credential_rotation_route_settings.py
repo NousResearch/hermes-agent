@@ -285,3 +285,35 @@ def test_xai_oauth_rotation_reapplies_client_version_without_duplicates_or_leaks
         assert back_headers.get_list("x-grok-client-version") == ["1.0.99"]
         assert back_headers["x-xai-token-auth"] == "xai-grok-cli"
         assert "x-other-route" not in back_headers
+
+
+def test_adopt_openai_credentials_recomputes_headers_when_route_moves():
+    """Singleton refresh adopting a new origin recomputes route headers (clears Grok proxy headers
+    when leaving cli-chat-proxy.grok.com, attaches them when moving onto it)."""
+    agent = SimpleNamespace(
+        api_mode="codex_responses",
+        provider="xai-oauth",
+        model="grok-4.7",
+        api_key="tok-1",
+        base_url="https://cli-chat-proxy.grok.com/v1",
+        _client_kwargs={
+            "api_key": "tok-1",
+            "base_url": "https://cli-chat-proxy.grok.com/v1",
+            "default_headers": {"X-XAI-Token-Auth": "xai-grok-cli"},
+        },
+        _replace_primary_openai_client=MagicMock(return_value=True),
+    )
+    agent._sync_client_kwargs_credentials = MethodType(AIAgent._sync_client_kwargs_credentials, agent)
+    agent._apply_client_headers_for_base_url = MethodType(AIAgent._apply_client_headers_for_base_url, agent)
+    agent._apply_user_default_headers = MethodType(AIAgent._apply_user_default_headers, agent)
+    agent._reapply_route_client_config = MethodType(AIAgent._reapply_route_client_config, agent)
+
+    with patch("hermes_cli.config.load_config_readonly", return_value={}), \
+         patch("hermes_cli.config.load_config", return_value={}):
+        assert AIAgent._adopt_openai_credentials(agent, "tok-2", "https://api.x.ai/v1", reason="refresh") is True
+        assert "X-XAI-Token-Auth" not in (agent._client_kwargs.get("default_headers") or {})
+
+        assert AIAgent._adopt_openai_credentials(
+            agent, "tok-3", "https://cli-chat-proxy.grok.com/v1", reason="refresh"
+        ) is True
+        assert agent._client_kwargs["default_headers"]["X-XAI-Token-Auth"] == "xai-grok-cli"

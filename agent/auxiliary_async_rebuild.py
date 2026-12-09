@@ -40,19 +40,3 @@ def configured_default_headers(sync_client: Any) -> dict[str, str]:
     """
     configured = getattr(sync_client, "_custom_headers", None) if isinstance(sync_client, OpenAI) else None
     return dict(configured) if isinstance(configured, Mapping) else {}
-
-
-def merge_headers_ci(*layers: Mapping[str, Any] | None) -> dict[str, str]:
-    """Merge header mappings case-insensitively so later overrides replace earlier keys without duplicates."""
-    merged: dict[str, str] = {}
-    for layer in layers:
-        if not isinstance(layer, Mapping):
-            continue
-        for key, value in layer.items():
-            if value is None:
-                continue
-            key_str = str(key)
-            key_lower = key_str.lower()
-            merged = {ek: ev for ek, ev in merged.items() if ek.lower() != key_lower}
-            merged[key_str] = str(value)
-    return merged

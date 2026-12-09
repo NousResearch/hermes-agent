@@ -263,7 +263,7 @@ function verifyAppImageDesktop(running: RunningDesktop, options: SmokeOptions): 
 }
 
 async function verifyRunningDesktop(app: ElectronApplication, options: SmokeOptions, launch: Launch, predictedHome?: string): Promise<RunningDesktop> {
-  const running = await app.evaluate(({ app: electronApp }): RunningDesktop => {
+  const running = await app.evaluate(({ app: electronApp }: { app: { getPath(name: 'home' | 'userData'): string } }): RunningDesktop => {
     // SAFETY: this callback runs in Electron main, whose process includes resourcesPath.
     const runtime = process as ElectronProcess
     return {

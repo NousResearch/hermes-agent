@@ -234,9 +234,96 @@ def enabled_selection(*, proposed_home=None, enabled=None, disabled=None, instal
             provider = _provider_from_config(home, config, installing=installing)
             if provider and provider not in {name for name, _tree in selected}:
                 selected.append((provider, None))
+            selected_trees = {t for _n, t in selected if t is not None}
+            for key, tree in _model_providers_from_home(home, config):
+                if tree not in selected_trees:
+                    selected.append((key, tree))
+                    selected_trees.add(tree)
             if selected:
                 out[home / "plugins"] = selected
     return out
+
+
+def _model_provider_manifest_name(plugin_dir: Path, *, nested: bool = False) -> Optional[str]:
+    """Manifest ``name:`` (default dir name) when *plugin_dir* declares ``kind: model-provider``, else None.
+
+    Matches ``providers._declares_model_provider_kind`` (exact ``model-provider`` for flat installs) and
+    ``plugins_cmd._default_on`` (case-insensitive under ``model-providers/``).
+    """
+    from pm.plugin_declarations import native_manifest_file, read_native_manifest
+
+    try:
+        manifest_file = native_manifest_file(plugin_dir)
+        if manifest_file is None:
+            return None
+        manifest = read_native_manifest(manifest_file)
+    except (OSError, ValueError):
+        return None
+    kind = str(manifest.get("kind") or "").strip()
+    if (kind.lower() if nested else kind) != "model-provider":
+        return None
+    return str(manifest.get("name") or plugin_dir.name)
+
+
+def _model_provider_disabled(plugin_dir: Path, key: str, manifest_name: str, config: dict[str, Any]) -> bool:
+    """Whether ``plugins.disabled`` names this model-provider plugin (union of ``plugin_identity`` and
+    ``providers._plugin_disabled`` spellings)."""
+    from hermes_cli.plugin_identity import plugin_identity, plugin_listed
+
+    disabled = (config.get("plugins") or {}).get("disabled") or []
+    if not disabled:
+        return False
+    names = plugin_identity(key, manifest_name) | {plugin_dir.name, f"model-providers/{plugin_dir.name}"}
+    return plugin_listed(names, disabled)
+
+
+def _model_providers_from_home(home: Path, config: dict[str, Any]) -> list[tuple[str, Path]]:
+    """Default-on user ``kind: model-provider`` plugins under *home*, matching ``providers._scan_home_layer``
+    and ``plugins_cmd._default_on``: ``plugins/model-providers/<name>/`` and flat ``plugins/<name>/`` dirs
+    that declare ``kind: model-provider`` and are not parked in ``plugins.disabled``."""
+    plugins_dir = home / "plugins"
+    found: list[tuple[str, Path]] = []
+    for scan_dir, nested in ((plugins_dir / "model-providers", True), (plugins_dir, False)):
+        try:
+            children = sorted(scan_dir.iterdir())
+        except OSError:
+            continue
+        for child in children:
+            if child.name.startswith(("_", ".")) or (not nested and child.name == "model-providers"):
+                continue
+            try:
+                if not _is_directory(child):
+                    continue
+            except ValueError:
+                continue
+            manifest_name = _model_provider_manifest_name(child, nested=nested)
+            if manifest_name is None:
+                continue
+            key = f"model-providers/{child.name}" if nested else manifest_name
+            if not _model_provider_disabled(child, key, manifest_name, config):
+                found.append((key, child))
+    return found
+
+
+def is_active_model_provider_dir(source_dir: Path, target_dir: Path) -> bool:
+    """Whether *source_dir* staged for *target_dir* will be active as a default-on model-provider plugin
+    upon publication (declares ``kind: model-provider`` in a user provider slot and is not disabled)."""
+    if target_dir.name.startswith(("_", ".")):
+        return False
+    parent = target_dir.parent
+    nested = parent.name == "model-providers" and parent.parent.name == "plugins"
+    if nested:
+        home = parent.parent.parent
+    elif parent.name == "plugins" and target_dir.name != "model-providers":
+        home = parent.parent
+    else:
+        return False
+    manifest_name = _model_provider_manifest_name(source_dir, nested=nested)
+    if manifest_name is None:
+        return False
+    config = read_home_selection(home) or {}
+    key = f"model-providers/{target_dir.name}" if nested else manifest_name
+    return not _model_provider_disabled(target_dir, key, manifest_name, config)
 
 
 def _provider_from_config(home: Path, config: dict[str, Any], *, installing: Path | None = None) -> Optional[str]:

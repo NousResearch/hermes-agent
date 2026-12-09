@@ -488,10 +488,19 @@ def _require_installed_plugin(name: str, plugins_dir: Path, console) -> Path:
 
 
 def _unknown_plugin_message(name: str, *, downloaded_only: bool = False) -> str:
-    """``No plugin named ...`` with the exact-name rule and the two commands that resolve it."""
+    """``No plugin named ...`` (or an ambiguity error naming every match) with the exact-name rule."""
+    entries = _discover_all_plugins()
+    from hermes_cli.left_core_migration import legacy_plugin_alias, moved_plugin_hint
+    target = legacy_plugin_alias(name) or name
+    ambiguous = [entry for entry in entries if target == entry[0]]
+    if len(ambiguous) <= 1:
+        ambiguous = [entry for entry in entries if name == entry[5].split("/")[-1]]
+    if len(ambiguous) > 1:
+        listing = ", ".join(f"{e[5]} ({e[4]})" for e in ambiguous)
+        return (f"[red]Ambiguous plugin name '{name}'.[/red] Matches multiple plugins: {listing}. "
+                f"Use the full key (e.g. `{ambiguous[0][5]}`).")
     scope = (" This command only works on downloaded plugins; bundled ones can only be enabled or disabled."
              if downloaded_only else " Bundled plugins can only be enabled or disabled.")
-    from hermes_cli.left_core_migration import moved_plugin_hint
     if moved := moved_plugin_hint(name):
         return f"[red]No plugin named '{name}'.[/red] {moved}"
     return (f"[red]No plugin named '{name}'.[/red] Run `hermes plugins list` to see the exact names "
@@ -747,15 +756,29 @@ def _catalog_installed_dir(name: str) -> Optional[Path]:
 def _find_plugin_entry(name: str) -> Optional[tuple]:
     """THE plugin name resolver for every verb (enable/disable/show/capabilities/remove/update, the
     dashboard and the Desktop hub): the discovered ``(name, version, description, source, dir_path, key)``
-    entry for a canonical key or manifest name; else a bare leaf (``exa`` ->
+    entry for an exact canonical key first; else a unique manifest name; else a bare leaf (``exa`` ->
     ``web/exa``) only when unique; else the catalog name the plugin was installed under.
     Never guesses between two candidates."""
     entries = _discover_all_plugins()
     from hermes_cli.left_core_migration import legacy_plugin_alias
     target = legacy_plugin_alias(name) or name  # ``observability/langfuse`` -> its catalog plugin
-    exact = next((entry for entry in entries if target in (entry[0], entry[5])), None)
-    if exact is not None:
-        return exact
+    name_matches = [entry for entry in entries if target == entry[0]]
+    key_match = next((entry for entry in entries if target == entry[5]), None)
+    if key_match is not None:
+        if len(name_matches) > 1:
+            logger.warning(
+                "Multiple plugins declare manifest name '%s' (%s); using exact key '%s'",
+                target, ", ".join(f"{e[5]} ({e[4]})" for e in name_matches), key_match[5],
+            )
+        return key_match
+    if name_matches:
+        if len(name_matches) > 1:
+            logger.warning(
+                "Ambiguous plugin name '%s' matches multiple directories: %s",
+                target, ", ".join(f"{e[5]} ({e[4]})" for e in name_matches),
+            )
+            return None
+        return name_matches[0]
     leaf_matches = [entry for entry in entries if name == entry[5].split("/")[-1]]
     if leaf_matches:
         return leaf_matches[0] if len(leaf_matches) == 1 else None

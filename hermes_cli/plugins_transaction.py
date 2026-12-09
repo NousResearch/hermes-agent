@@ -28,9 +28,10 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
 
     if require_consent and not assume_consent:
         from hermes_cli import plugins_cmd
+        from pm.plugins_state import is_active_model_provider_dir
         from pm.workspace import enabled_plugin_dirs
 
-        if target.resolve() in enabled_plugin_dirs(installing=target):
+        if target.resolve() in enabled_plugin_dirs(installing=target) or is_active_model_provider_dir(staged, target):
             consented, reason = plugins_cmd._install_plugin_python_deps(
                 plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console())
             if not consented:

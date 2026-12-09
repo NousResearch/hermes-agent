@@ -4,6 +4,7 @@ The fixture is shared byte-for-byte with Portal; both repositories assert the sa
 guarantees against their own copy.
 """
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
 
@@ -24,6 +25,14 @@ ADVERSARIAL = [
     "v0.23.3-pr1234-1a2b3c4-desktop\n",
     "v0.23.3-pr\u0661234-1a2b3c4",
 ]
+
+
+# Portal pins the same literal against its copy, so a change to either copy fails on both sides.
+FIXTURE_SHA256 = "48dd5e9915635b00ef93edeef70b9e5287f1563cb593de218aa0ccf1ac20c104"
+
+
+def test_the_fixture_bytes_are_the_shared_contract():
+    assert hashlib.sha256(FIXTURE.read_bytes()).hexdigest() == FIXTURE_SHA256
 
 
 def test_pattern_constant_equals_the_fixture():
@@ -85,37 +94,10 @@ def full_sha(commit):
 
 
 @pytest.mark.parametrize("example", SLIM, ids=lambda example: example["tag"])
-def test_render_round_trips_and_derives_variants(example):
+def test_render_round_trips(example):
     assert tags.render(example["base"], example["pr"], full_sha(example["commit"])) == example["tag"]
     assert tags.render(example["base"], example["pr"], example["commit"]) == example["tag"]
 
-    slim = example["tag"]
-    names = tags.family(slim)
-    assert names == (
-        slim,
-        f"{slim}-desktop",
-        f"{slim}-amd64",
-        f"{slim}-arm64",
-        f"{slim}-amd64-desktop",
-        f"{slim}-arm64-desktop",
-    )
-    listed = {other["tag"] for other in CONTRACT["previews"] if other["tag"].startswith(slim)}
-    assert listed <= set(names)
-    assert all(tags.family(name) == names for name in names)
-
-
-@pytest.mark.parametrize("example", CONTRACT["previews"], ids=lambda example: example["tag"])
-def test_every_contract_preview_belongs_to_the_family_of_its_slim_tag(example):
-    names = tags.family(example["tag"])
-
-    assert names[:1] == (tags.render(example["base"], example["pr"], example["commit"]),)
-    assert example["tag"] in names
-
-
-@pytest.mark.parametrize("name", CONTRACT["notPreviews"] + ADVERSARIAL)
-def test_family_refuses_a_name_that_is_not_a_preview(name):
-    with pytest.raises(tags.PreviewTagError):
-        tags.family(name)
 
 
 # A SHA whose first seven characters still make a valid tag: only the input check refuses it.
@@ -151,14 +133,14 @@ def test_render_names_an_invalid_pr_number(pr):
 
 @pytest.mark.parametrize("example", CONTRACT["previews"], ids=lambda example: example["tag"])
 def test_no_preview_name_passes_a_release_check(example):
-    for name in (example["tag"], *tags.family(example["tag"])):
-        assert STABLE_TAG_RE.fullmatch(name) is None
-        assert version_from_tag(name) is None
-        assert parse_attempt_ref(name) is None
-        assert parse_marker_ref(name) is None
-        assert not is_canary_tag(name)
-        assert not is_commit_tag(name)
-        assert tag_kind(name) is None
-        assert release_version(name) is None
-        with pytest.raises(DockerReleaseError):
-            require_release_image_tag(name)
+    name = example["tag"]
+    assert STABLE_TAG_RE.fullmatch(name) is None
+    assert version_from_tag(name) is None
+    assert parse_attempt_ref(name) is None
+    assert parse_marker_ref(name) is None
+    assert not is_canary_tag(name)
+    assert not is_commit_tag(name)
+    assert tag_kind(name) is None
+    assert release_version(name) is None
+    with pytest.raises(DockerReleaseError):
+        require_release_image_tag(name)

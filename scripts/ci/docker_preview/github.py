@@ -1,7 +1,10 @@
-"""GitHub API and Docker Hub reads for the trusted preview publish.
+"""GitHub API reads and writes for the preview workflow.
 
 ``Fetch`` is the one seam: ``(method, path, json body) -> (HTTP status, parsed JSON)``, so tests
-answer from canned data and never reach the network.
+answer from canned data and never reach the network. ``http_fetch`` is the real transport: it
+never follows a redirect (``urllib``'s default handler would re-send ``Authorization`` to the
+redirect target), never leaves the host of its base URL, waits at most 30 seconds and accepts
+only JSON bodies.
 """
 from __future__ import annotations
 
@@ -10,28 +13,68 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import urlsplit
 
 # (method, path under the base URL, json body) -> (http status, parsed json)
 Fetch = Callable[[str, str, dict | None], tuple[int, Any]]
 
+TIMEOUT_SECONDS = 30
+API_VERSION = "2022-11-28"
 
-def http_fetch(base: str, token: str | None = None) -> Fetch:
-    """``Fetch`` over HTTPS to ``base`` (the GitHub API, or Docker Hub without a token). An HTTP
-    error answers its status with no body; callers decide what a status means."""
+
+class FetchError(RuntimeError):
+    """The request got no usable answer: redirect, timeout, connection error or a body that is not JSON."""
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def no_redirect_opener() -> urllib.request.OpenerDirector:
+    """An opener on which every 3xx surfaces as ``HTTPError``; the ``Location`` is never requested."""
+    return urllib.request.build_opener(_NoRedirect)
+
+
+def http_fetch(base: str, token: str | None = None, *, opener: urllib.request.OpenerDirector | None = None) -> Fetch:
+    """``Fetch`` to ``base`` (the GitHub API). An HTTP 4xx/5xx answers its status with no body;
+    callers decide what a status means. A redirect, a path that would leave ``base``'s host, a
+    timeout or connection error and a body that is not JSON raise ``FetchError``."""
+    origin = urlsplit(base).netloc
+    transport = opener or no_redirect_opener()
+
     def fetch(method: str, path: str, body: dict | None) -> tuple[int, Any]:
-        headers = {"Accept": "application/vnd.github+json", "User-Agent": "hermes-docker-preview"}
+        url = f"{base}{path}"
+        if not path.startswith("/") or urlsplit(url).netloc != origin:
+            raise FetchError(f"{method} {path!r}: not a path under {base}")
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": API_VERSION,
+            "User-Agent": "hermes-docker-preview",
+        }
         if token:
             headers["Authorization"] = f"Bearer {token}"
         data = None
         if body is not None:
             data = json.dumps(body).encode("utf-8")
             headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(f"{base}{path}", method=method, data=data, headers=headers)
+        request = urllib.request.Request(url, method=method, data=data, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, json.load(response)
+            with transport.open(request, timeout=TIMEOUT_SECONDS) as response:
+                status, payload = response.status, response.read()
         except urllib.error.HTTPError as error:
+            if 300 <= error.code < 400:
+                raise FetchError(f"{method} {path}: HTTP {error.code} redirect refused") from None
             return error.code, None
+        except (urllib.error.URLError, OSError) as error:
+            raise FetchError(f"{method} {path}: {type(error).__name__}") from None
+        if not payload:
+            return status, None
+        try:
+            return status, json.loads(payload)
+        except ValueError:
+            raise FetchError(f"{method} {path}: HTTP {status} body is not JSON") from None
+
     return fetch
 
 

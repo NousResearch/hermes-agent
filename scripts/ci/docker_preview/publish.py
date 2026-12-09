@@ -1,482 +1,233 @@
-"""Trusted publish of a tested preview image: decide, verify the archive, push, manifest, comment.
+"""The ``publish/publish`` step: write-once copy of validated archives to the preview registry.
 
-Runs from main's checkout in a ``workflow_run`` workflow. Every value that names or checks an
-image (PR number, head commit, tag, base release, stamp version) comes from the GitHub API and
-main's git history, never from the build run's artifacts, which are PR code's output.
+Order, per variant (slim, then desktop), each ending in one outcome written to
+``$GITHUB_OUTPUT`` before the next variant starts:
+
+0. Before any network call: attempt 1 of a run of the upstream repository, valid plan outputs
+   and a ``validated.json`` naming only the validate step's own paths; no credentials makes
+   every variant ``error``.
+1. The tag and destination are rendered from the trusted ``PR``/``HEAD_SHA``/``BASE``; nothing
+   is read from an artifact but the validated local path and manifest digest.
+2. The PR is rechecked: closed (``closed``) or a new head (``stale-head``) stops this and every
+   later write; an unreadable answer is ``error``.
+3. The registry is read anonymously: an existing tag is never overwritten; its manifest and
+   config must be exactly this PR head's image of this variant (``existing``), anything else is
+   ``conflict``. A read error is ``error``. An absent tag this run did not build is ``missing``.
+4. An absent built variant is copied by skopeo with ``--preserve-digests``; the digest skopeo
+   wrote and the digest the registry then serves must both equal the validated one
+   (``published``), else ``error``. The password reaches skopeo only on stdin; skopeo's auth
+   file is removed and skopeo logged out whatever happens.
 """
 from __future__ import annotations
 
 import hashlib
 import json
-import re
-import stat
+import os
+import shutil
 import subprocess
-import tarfile
-import tempfile
-from collections.abc import Callable
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
 
-from scripts.ci.docker_preview.base import base_release
-from scripts.ci.docker_preview.github import Fetch, get, pages
-from scripts.ci.docker_preview.tags import PreviewTag, PreviewTagError, parse, render, require_preview
+from scripts.ci.docker_preview import actions, gate, github, oci, pr, registry, stamp, tags
 
-# The GitHub environment holding DOCKERHUB_USERNAME and DOCKERHUB_TOKEN. The workflow writes it
-# literally in each job that reads them; a test keeps the two equal.
-PUBLISH_ENVIRONMENT = "container-publish"
-
-# The build workflow whose finished runs are published. Its name alone is not enough: a PR can
-# add a workflow with the same name, and workflow_run then fires for that one too.
-BUILD_WORKFLOW = ".github/workflows/docker-preview.yml"
-LABEL = "preview-image"
+API = "https://api.github.com"
+DESTINATION = f"docker://{registry.REGISTRY_HOST}/{registry.REPOSITORY}"
 VARIANTS = ("slim", "desktop")
-ARCHES = ("amd64", "arm64")
-IMAGE = "nousresearch/hermes-agent"
-# Job and step names of docker.yml's release test phase inside the caller run ("image / …").
-TEST_STEP = "Run docker integration tests"
-PHASE_GATE = "image / Docker phase requirements met"
-# docker.yml's release test phase names each tested archive docker-test-image-<variant>-<arch>-<tag>.
-_ARCHIVE_RE = re.compile(r"docker-test-image-(?:slim|desktop)-(?:amd64|arm64)-(.+)")
-_SHA40 = re.compile(r"[0-9a-f]{40}")
-# An image Id or a registry digest.
-_DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
-# docker.yml saves the image it tested under this name, and nothing else.
-_TESTED_NAME = "nousresearch/hermes-agent:test"
-_STAMP_PATH = "/opt/hermes/install-stamp.json"
-# The preview comment: written by the workflow's token, found again by author and marker.
-MARKER = "<!-- hermes-preview-image -->"
-_BOT = "github-actions[bot]"
-_HISTORY = re.compile(r"<!-- hermes-preview-image-history (.*?) -->", re.DOTALL)
-# A local rev-list answers in well under a second; a hung git must not hold the job.
-_GIT_TIMEOUT_SECONDS = 60
+MAX_CONFIG_BYTES = 1024 * 1024
+DISK_MARGIN_BYTES = 1024**3
+_SECRETS = ("ACR_USERNAME", "ACR_PASSWORD", "GH_TOKEN")
 
-# Runs ``docker <args>`` and returns its stdout; raises when docker exits non-zero.
-Docker = Callable[[list[str]], str]
+# (argv, stdin bytes, child environment) -> (exit code, output)
+Commands = Callable[[list[str], bytes | None, Mapping[str, str]], tuple[int, str]]
 
 
-class PublishRefused(RuntimeError):
-    """The publish must not go on: the PR, the run or the archive is not what it must be."""
+def run_command(argv: list[str], stdin: bytes | None, env: Mapping[str, str]) -> tuple[int, str]:
+    done = subprocess.run(argv, input=stdin, env=dict(env), capture_output=True, timeout=3600, check=False)
+    return done.returncode, (done.stdout + done.stderr).decode("utf-8", "replace")
 
 
 @dataclass(frozen=True)
-class Decision:
-    publish: bool
-    comment: bool
-    reason: str
-    pr: int | None = None
-    head_sha: str | None = None
-    tag: str | None = None
-    base: str | None = None
-    version: str | None = None
-    notice: str | None = None
+class Outcome:
+    outcome: str
+    digest: str = ""
+    detail: str = ""
+
+
+class Refused(Exception):
+    """The step's inputs are not the trusted ones; nothing may be written."""
 
 
 @dataclass(frozen=True)
-class Trusted:
-    """What decide derived from the API and main's git: the only names the later jobs use."""
+class Inputs:
     pr: int
     head_sha: str
-    tag: str
-    base: str
-    version: str
+    tags: dict[str, str]
+    validated: dict[str, dict]
+    temp: Path
 
 
-def require_open_labelled_head(github: Fetch, repository: str, pr: int, head_sha: str) -> dict:
-    """The PR as the API shows it now, or PublishRefused unless it is open, its head is still
-    ``head_sha`` in this repository, and it carries the preview-image label.
-
-    decide, each push leg (before it logs in) and the manifest job (before it writes the tags)
-    call this, so a label removed, a PR closed or a commit pushed after decide stops the publish.
-    """
-    data = get(github, f"/repos/{repository}/pulls/{pr}")
-    if data.get("state") != "open":
-        raise PublishRefused(f"PR #{pr} is {data.get('state')}, not open")
-    head = data.get("head") or {}
-    head_repository = (head.get("repo") or {}).get("full_name")
-    if head_repository != repository:
-        raise PublishRefused(f"PR #{pr} comes from {head_repository}, not {repository}")
-    if head.get("sha") != head_sha:
-        raise PublishRefused(f"PR #{pr} moved on to {head.get('sha')}; this build is of {head_sha}")
-    if LABEL not in [label.get("name") for label in data.get("labels") or []]:
-        raise PublishRefused(f"PR #{pr} no longer carries the {LABEL} label")
-    return data
-
-
-def label_actor_allowed(events: list[dict], pr_author: str | None) -> bool:
-    """Whether whoever applied preview-image may start a publish, from the PR's issue events.
-
-    Answer A (in force): yes. Applying a label needs triage access, and a same-repository
-    author with write access may label their own PR. Answer B would require the newest
-    ``labeled`` event for preview-image to come from someone other than ``pr_author`` with
-    write access or higher, and from no bot actor such as ``github-actions[bot]``: the PR's own
-    workflow can apply the label with its token, so B would otherwise let the PR label itself.
-    """
-    return True
-
-
-def trusted_version(repo: Path, head: str, base: str) -> str:
-    """The version the image must have stamped: ``<base>+<distance>.g<short sha>``, counted from
-    the base release (exactly ``<base>`` when ``head`` is that release's commit).
-
-    The build stamps what ``scripts/releases/distance.py`` computes from the highest release
-    reachable from the head, so a release tag pushed onto a PR-only commit would make a preview
-    carry a release version; counting from the base, which comes from main, never does.
-    """
-    distance = _git(repo, "rev-list", "--count", f"v{base}..{head}")
-    if distance == "0":
-        return base
-    return f"{base}+{distance}.g{_git(repo, 'rev-parse', '--short=7', head)}"
-
-
-def _git(repo: Path, *args: str) -> str:
-    return subprocess.check_output(["git", *args], cwd=repo, text=True, encoding="utf-8",
-                                   timeout=_GIT_TIMEOUT_SECONDS).strip()
-
-
-def decide(run: dict, *, repository: str, github: Fetch, hub: Fetch, repo: Path,
-           main_ref: str = "origin/main") -> Decision:
-    """Whether the finished build ``run`` (the ``workflow_run`` payload) is published, and
-    under which trusted names. A skip is a decision; a malformed payload raises."""
-    if run.get("event") != "pull_request":
-        return _skip(f"the build ran for {run.get('event')!r}, not for pull_request")
-    if run.get("conclusion") != "success":
-        return _skip(f"the build concluded {run.get('conclusion')!r}, not success")
-    head_repository = (run.get("head_repository") or {}).get("full_name")
-    if head_repository != repository:
-        return _skip(f"the build ran for {head_repository!r}, not {repository}")
-    if run.get("path") != BUILD_WORKFLOW:
-        return _skip(f"the run is {run.get('path')!r}, not {BUILD_WORKFLOW}")
-    pulls = run.get("pull_requests") or []
-    if len(pulls) != 1:
-        return _skip(f"the run names {len(pulls)} pull requests; a preview needs exactly one pull request")
-    pr = _json_int(pulls[0].get("number"), "PR number")
-    head_sha = _head_sha(run.get("head_sha"))
-    run_id = _json_int(run.get("id"), "run id")
+def _inputs(env: Mapping[str, str]) -> Inputs:
+    if env.get("GITHUB_RUN_ATTEMPT") != "1":
+        raise Refused("re-runs are refused; comment /preview again")
+    if env.get("GITHUB_REPOSITORY") != gate.REPOSITORY:
+        raise Refused(f"publishing runs only in {gate.REPOSITORY}")
+    number, head_sha, temp = env.get("PR", ""), env.get("HEAD_SHA", ""), env.get("RUNNER_TEMP", "")
+    if pr.PR_PATTERN.fullmatch(number) is None or pr.SHA_PATTERN.fullmatch(head_sha) is None or not temp:
+        raise Refused("the PR, head or RUNNER_TEMP is not valid")
+    if stamp.VERSION_PATTERN.fullmatch(env.get("VERSION", "")) is None:
+        raise Refused("the version is not valid")
     try:
-        pull = require_open_labelled_head(github, repository, pr, head_sha)
-    except PublishRefused as refused:
-        return _skip(str(refused))
-    events = pages(github, f"/repos/{repository}/issues/{pr}/events")
-    if not label_actor_allowed(events, (pull.get("user") or {}).get("login")):
-        return _skip(f"the {LABEL} label on PR #{pr} was applied by someone who may not start a publish")
-    base = base_release(repo, head_sha, main_ref)
-    tag = render(base, pr, head_sha)
-    version = trusted_version(repo, head_sha, base)
-    publishing = Decision(publish=True, comment=True, reason="", pr=pr, head_sha=head_sha, tag=tag, base=base,
-                          version=version)
-    artifacts = pages(github, f"/repos/{repository}/actions/runs/{run_id}/artifacts", "artifacts")
-    missing = _missing_archives(artifacts, tag)
-    if missing:
-        built = _bases_built_instead(artifacts, tag)
-        if built:
-            notice = (f"the build named its archives for base {', '.join(sorted(built))}, but main's git "
-                      f"now gives base {base}; nothing is published for {tag}")
-            return replace(publishing, publish=False, comment=False, reason=notice, notice=notice)
-        return replace(publishing, publish=False, comment=False, reason=f"the run has no tested archive {missing[0]}")
-    _require_tested(pages(github, f"/repos/{repository}/actions/runs/{run_id}/jobs", "jobs"))
-    if all(hub_tag_exists(hub, f"{tag}{suffix}") for suffix in ("", "-desktop")):
-        return replace(publishing, publish=False, reason=f"{tag} and {tag}-desktop are already on Docker Hub")
-    return publishing
-
-
-def build_job_name(variant: str, arch: str) -> str:
-    return f"image / Build and test image ({variant}/{arch})"
-
-
-def _require_tested(jobs: list[dict]) -> None:
-    """PublishRefused unless the phase gate and all four build jobs passed and each ran the
-    docker integration tests (a skipped step means a caller passed skip-tests)."""
-    by_name = {job.get("name"): job for job in jobs}
-    if (by_name.get(PHASE_GATE) or {}).get("conclusion") != "success":
-        raise PublishRefused(f"the run's {PHASE_GATE!r} did not pass, so the image was not tested")
-    for variant in VARIANTS:
-        for arch in ARCHES:
-            job = by_name.get(build_job_name(variant, arch)) or {}
-            if job.get("conclusion") != "success":
-                raise PublishRefused(f"{build_job_name(variant, arch)!r} did not pass, so it was not tested")
-            steps = {step.get("name"): step.get("conclusion") for step in job.get("steps") or []}
-            if steps.get(TEST_STEP) != "success":
-                raise PublishRefused(f"{build_job_name(variant, arch)!r} did not run {TEST_STEP!r}: untested")
-
-
-def hub_tag_exists(hub: Fetch, tag: str) -> bool:
-    """Whether Docker Hub lists ``tag`` (anonymous read); anything but 200 or 404 raises."""
-    path = f"/v2/repositories/{IMAGE}/tags/{tag}"
-    status, _ = hub("GET", path, None)
-    if status not in (200, 404):
-        raise RuntimeError(f"GET {path}: HTTP {status}")
-    return status == 200
-
-
-def archive_name(variant: str, arch: str, tag: str) -> str:
-    return f"docker-test-image-{variant}-{arch}-{tag}"
-
-
-def _missing_archives(artifacts: list[dict], tag: str) -> list[str]:
-    present = {artifact.get("name") for artifact in artifacts if not artifact.get("expired")}
-    return [name for name in (archive_name(v, a, tag) for v in VARIANTS for a in ARCHES) if name not in present]
-
-
-def _bases_built_instead(artifacts: list[dict], tag: str) -> set[str]:
-    """Other bases this same PR and commit were built on: the build and main's git disagree."""
-    wanted = require_preview(tag)
-    bases = set()
-    for artifact in artifacts:
-        name = artifact.get("name")
-        # Artifact names are the PR run's output: anything, not always a string.
-        match = _ARCHIVE_RE.fullmatch(name) if isinstance(name, str) else None
-        built = parse(match.group(1)) if match else None
-        if built and (built.pr, built.commit) == (wanted.pr, wanted.commit) and built.base != wanted.base:
-            bases.add(built.base)
-    return bases
-
-
-def _skip(reason: str) -> Decision:
-    return Decision(publish=False, comment=False, reason=reason)
-
-
-def _json_int(value: Any, what: str) -> int:
-    # bool is an int to Python, never a number to GitHub.
-    if isinstance(value, bool) or not isinstance(value, int):
-        raise PublishRefused(f"malformed run object: {what} {value!r}")
-    return value
-
-
-def _head_sha(value: Any) -> str:
-    if not isinstance(value, str) or _SHA40.fullmatch(value) is None:
-        raise PublishRefused(f"malformed run object: head SHA {value!r}")
-    return value
-
-
-def verify_archive(directory: Path, trusted: Trusted, variant: str, arch: str, *, docker: Docker,
-                   github: Fetch, repository: str) -> str:
-    """Load the downloaded archive and return its image Id, or PublishRefused unless it is the
-    tested image of the trusted build: the tested bytes (sha256), ``identity.json`` naming the
-    trusted tag, commit, arch and variant, one image saved as ``:test``, the loaded image's Id,
-    architecture and OS, and its install stamp (commit, base, version from main's git). The PR
-    is read again last, right before the workflow logs in to Docker Hub.
-    """
-    archive = directory / f"image-{arch}.tar"
-    recorded = (directory / f"image-{arch}.tar.sha256").read_text(encoding="utf-8-sig").split()[0]
-    if hashlib.sha256(archive.read_bytes()).hexdigest() != recorded:
-        raise PublishRefused(f"{archive.name} differs from the tested archive (sha256)")
-    identity = json.loads((directory / "identity.json").read_text(encoding="utf-8-sig"))
-    expected = (trusted.tag, trusted.head_sha, arch, variant)
-    if (identity.get("tag"), identity.get("commit"), identity.get("arch"), identity.get("variant")) != expected:
-        raise PublishRefused(f"identity.json names {identity!r}, not tag, commit, arch, variant {expected!r}")
-    image_id = identity.get("imageId")
-    if _DIGEST.fullmatch(str(image_id)) is None:
-        raise PublishRefused(f"identity.json image Id {image_id!r} is not an image Id")
-    _require_one_tested_image(archive, image_id)
-    docker(["load", "--input", str(archive)])
-    loaded = json.loads(docker(["image", "inspect", image_id]))[0]
-    if (loaded.get("Id"), loaded.get("Architecture"), loaded.get("Os")) != (image_id, arch, "linux"):
-        raise PublishRefused(f"the loaded image is {loaded.get('Id')} {loaded.get('Os')}/{loaded.get('Architecture')}, "
-                             f"not the tested {image_id} linux/{arch}")
-    _require_stamp(docker, image_id, arch, trusted)
-    require_open_labelled_head(github, repository, trusted.pr, trusted.head_sha)
-    return image_id
-
-
-def _require_one_tested_image(archive: Path, image_id: str) -> None:
-    """``docker load`` tags whatever the archive names: it must hold exactly the one image the
-    build tested, saved as ``:test``, whose config is ``image_id`` (the push then tags that
-    image by its Id, never by name, and the loaded Id is checked against the same value)."""
-    with tarfile.open(archive) as tar:
-        try:
-            member = tar.extractfile("manifest.json")
-        except KeyError:
-            member = None
-        images = json.load(member) if member is not None else None
-    if not isinstance(images, list) or len(images) != 1 or images[0].get("RepoTags") != [_TESTED_NAME]:
-        raise PublishRefused(f"{archive.name}'s manifest.json must hold one image tagged {_TESTED_NAME}: {images!r}")
-    config = images[0].get("Config")
-    if config != f"blobs/sha256/{image_id.removeprefix('sha256:')}":
-        raise PublishRefused(f"{archive.name}'s image has Config {config!r}, not the image {image_id}")
-
-
-def _require_stamp(docker: Docker, image_id: str, arch: str, trusted: Trusted) -> None:
-    """The install stamp, copied out of a created container that never runs (created for the
-    image's own platform, which need not be the runner's)."""
-    container = docker(["create", "--platform", f"linux/{arch}", image_id]).strip()
+        slim = tags.render(env.get("BASE", ""), int(number), head_sha)
+    except tags.PreviewTagError as error:
+        raise Refused(str(error)) from None
+    variants = oci.parse_variants(env.get("VARIANTS", ""))
+    if variants is None:
+        raise Refused("VARIANTS is not a list of known variants")
     try:
-        with tempfile.TemporaryDirectory() as scratch:
-            copy = Path(scratch) / "install-stamp.json"
-            # -L resolves a link in the image inside the container's root, never on the runner.
-            docker(["cp", "-L", f"{container}:{_STAMP_PATH}", str(copy)])
-            # The copy is PR-built bytes on the runner: a link would open a runner file, and a
-            # FIFO would block, so it is checked without following it before it is opened.
-            if not stat.S_ISREG(copy.lstat().st_mode):
-                raise PublishRefused(f"the image's {_STAMP_PATH} is not a regular file")
-            stamp = json.loads(copy.read_text(encoding="utf-8-sig"))
+        validated = json.loads((Path(temp) / "validated.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raise Refused("validated.json is missing or unreadable") from None
+    if not isinstance(validated, dict) or sorted(validated) != sorted(variants):
+        raise Refused("validated.json does not hold exactly the planned variants")
+    for variant, value in validated.items():
+        expected_path = str(Path(temp) / "in" / f"preview-image-{variant}" / f"{variant}.oci.tar")
+        if (not isinstance(value, dict) or value.get("path") != expected_path
+                or not isinstance(value.get("manifestDigest"), str)
+                or registry.DIGEST_PATTERN.fullmatch(value["manifestDigest"]) is None
+                or not gate.positive_int(value.get("size"), 2**63)):
+            raise Refused(f"validated.json's {variant} entry is not the validate step's")
+    names = {"slim": slim, "desktop": tags.require_preview(f"{slim}-desktop").tag}
+    return Inputs(pr=int(number), head_sha=head_sha, tags=names, validated=validated, temp=Path(temp))
+
+
+def identity(transport: registry.Transport, tag: str, variant: str, inputs: Inputs) -> Outcome:
+    """``existing`` when the image under ``tag`` is exactly this head's ``variant``, else ``conflict``."""
+    body, digest, _ = registry.get_manifest(transport, tag)
+    if f"sha256:{hashlib.sha256(body).hexdigest()}" != digest:
+        return Outcome("conflict", "", "the registry's manifest does not match its digest")
+    try:
+        manifest = json.loads(body)
+        config_digest = manifest["config"]["digest"]
+    except (ValueError, TypeError, KeyError):
+        return Outcome("conflict", digest, "the existing manifest is not an OCI image manifest")
+    if manifest.get("mediaType") != oci.OCI_MANIFEST or not isinstance(config_digest, str):
+        return Outcome("conflict", digest, "the existing manifest is not an OCI image manifest")
+    try:
+        config = json.loads(registry.get_blob(transport, config_digest, MAX_CONFIG_BYTES))
+        labels = config["config"]["Labels"]
+    except (ValueError, TypeError, KeyError):
+        return Outcome("conflict", digest, "the existing image has no readable labels")
+    if not isinstance(config, dict) or not isinstance(labels, dict):
+        return Outcome("conflict", digest, "the existing image has no readable labels")
+    if config.get("os") != "linux" or config.get("architecture") != "amd64" or "variant" in config:
+        return Outcome("conflict", digest, "the existing image is not linux/amd64")
+    wanted = {oci.LABEL_REVISION: inputs.head_sha, oci.LABEL_PR: str(inputs.pr), oci.LABEL_VARIANT: variant,
+              oci.LABEL_SOURCE: oci.SOURCE_URL}
+    for key, value in wanted.items():
+        if labels.get(key) != value:
+            return Outcome("conflict", digest, f"the existing image's {key} is not this run's")
+    return Outcome("existing", digest, "")
+
+
+@dataclass
+class Context:
+    env: Mapping[str, str]
+    inputs: Inputs
+    run: Commands
+    transport: registry.Transport
+    free_bytes: Callable[[str], int]
+
+    def child_env(self, **extra: str) -> dict[str, str]:
+        return {**{key: value for key, value in self.env.items() if key not in _SECRETS}, **extra}
+
+
+def copy(ctx: Context, variant: str, tag: str) -> Outcome:
+    """skopeo copy of the validated archive to ``tag``, verified twice; logs out in any case."""
+    inputs, entry = ctx.inputs, ctx.inputs.validated[variant]
+    code, _ = ctx.run(["skopeo", "--version"], None, ctx.child_env())
+    if code != 0:
+        return Outcome("error", "", "skopeo is not available")
+    if ctx.free_bytes(str(inputs.temp)) < 2 * entry["size"] + DISK_MARGIN_BYTES:
+        return Outcome("error", "", "not enough disk space to copy the image")
+    auth_dir = inputs.temp / "auth"
+    auth = auth_dir / "auth.json"
+    digest_file = inputs.temp / f"digest-{variant}"
+    scratch = inputs.temp / "skopeo-tmp"
+    old_umask = os.umask(0o077)
+    try:
+        auth_dir.mkdir(mode=0o700, exist_ok=True)
+        scratch.mkdir(mode=0o700, exist_ok=True)
+        login = ["skopeo", "login", "--authfile", str(auth), "--username", ctx.env["ACR_USERNAME"], "--password-stdin",
+                 registry.REGISTRY_HOST]
+        if ctx.run(login, ctx.env["ACR_PASSWORD"].encode("utf-8"), ctx.child_env())[0] != 0:
+            return Outcome("error", "", "registry login failed")
+        argv = ["skopeo", "copy", "--authfile", str(auth), "--preserve-digests", "--digestfile", str(digest_file),
+                f"oci-archive:{entry['path']}", f"{DESTINATION}:{tag}"]
+        code, output = ctx.run(argv, None, ctx.child_env(TMPDIR=str(scratch)))
+        print(output)
+        if code != 0:
+            return Outcome("error", "", "skopeo copy failed")
     finally:
-        docker(["rm", container])
-    actual = (stamp.get("commit"), stamp.get("baseVersion"), stamp.get("displayVersion"))
-    if actual != (trusted.head_sha, trusted.base, trusted.version):
-        raise PublishRefused(f"the install stamp says commit, base, version {actual!r}, not "
-                             f"{(trusted.head_sha, trusted.base, trusted.version)!r}")
+        ctx.run(["skopeo", "logout", "--authfile", str(auth), registry.REGISTRY_HOST], None, ctx.child_env())
+        auth.unlink(missing_ok=True)
+        shutil.rmtree(auth_dir, ignore_errors=True)
+        os.umask(old_umask)
+    written = digest_file.read_text(encoding="utf-8-sig").strip() if digest_file.exists() else ""
+    if written != entry["manifestDigest"]:
+        return Outcome("error", "", f"skopeo wrote digest {written or 'nothing'}, not {entry['manifestDigest']}")
+    served = registry.head_manifest(ctx.transport, tag)
+    if served != entry["manifestDigest"]:
+        return Outcome("error", "", f"copied, but the registry serves {served or 'nothing'}")
+    return Outcome("published", entry["manifestDigest"], "")
 
 
-def push(tag: str, variant: str, arch: str, image: str, *, pr: int, head_sha: str, docker: Docker,
-         github: Fetch, repository: str) -> str:
-    """Push the verified ``image`` (an Id) as ``<tag>-<arch>[-desktop]`` and return its digest.
-
-    The name is parsed before any docker call and refused unless it is a contract preview, so no
-    input can make this push a release, alias or another PR's name; the PR is read once more.
-    """
-    name = f"{tag}-{arch}{_suffix(variant)}"
-    _require_this_build(require_preview(name), pr, head_sha)
-    if _DIGEST.fullmatch(image) is None:
-        raise PublishRefused(f"{image!r} is not an image Id")
-    require_open_labelled_head(github, repository, pr, head_sha)
-    ref = f"{IMAGE}:{name}"
-    docker(["tag", image, ref])
-    docker(["push", ref])
-    digest = docker(["buildx", "imagetools", "inspect", ref, "--format", "{{json .Manifest.Digest}}"]).strip()
-    digest = digest.strip('"')
-    if _DIGEST.fullmatch(digest) is None:
-        raise PublishRefused(f"pushed {ref}, but its digest reads {digest!r}")
-    return digest
-
-
-def _suffix(variant: str) -> str:
-    return "-desktop" if variant == "desktop" else ""
-
-
-def _require_this_build(preview: PreviewTag, pr: int, head_sha: str) -> None:
-    """PublishRefused unless ``preview`` names PR ``pr`` at ``head_sha``: the PR that is read
-    again is the one whose tag is written."""
-    if (preview.pr, preview.commit) != (pr, head_sha[:7]):
-        raise PublishRefused(f"{preview.tag!r} is PR #{preview.pr} at {preview.commit}, "
-                             f"not PR #{pr} at {head_sha[:7]!r}")
-
-
-def manifest(tag: str, digests: Path, *, pr: int, head_sha: str, docker: Docker, github: Fetch,
-             repository: str) -> list[str]:
-    """Write the slim and desktop manifest lists from the pushed per-arch digests and verify
-    each holds exactly those two; the PR is read again right before the first tag is written."""
-    _require_this_build(_require_slim(tag), pr, head_sha)
-    names = [f"{tag}{_suffix(variant)}" for variant in VARIANTS]
-    pushed = {variant: [_digest_of(digests, variant, arch, tag) for arch in ARCHES] for variant in VARIANTS}
-    require_open_labelled_head(github, repository, pr, head_sha)
-    refs = []
-    for variant, name in zip(VARIANTS, names):
-        ref = f"{IMAGE}:{name}"
-        docker(["buildx", "imagetools", "create", "-t", ref, *(f"{IMAGE}@{digest}" for digest in pushed[variant])])
-        listed = json.loads(docker(["buildx", "imagetools", "inspect", ref, "--raw"])).get("manifests") or []
-        actual = [entry.get("digest") for entry in listed]
-        if len(actual) != 2 or set(actual) != set(pushed[variant]):
-            raise PublishRefused(f"the manifest list {ref} holds {actual}, not exactly {pushed[variant]}")
-        refs.append(ref)
-    return refs
-
-
-def _require_slim(tag: str) -> PreviewTag:
-    # A single-arch or desktop name would parse too, once suffixed; only the slim list's may.
-    slim = require_preview(tag)
-    if slim.arch is not None or slim.desktop:
-        raise PreviewTagError(f"not a preview tag of a slim manifest list: {tag!r}")
-    return slim
-
-
-def _digest_of(digests: Path, variant: str, arch: str, tag: str) -> str:
-    digest = (digests / f"docker-preview-digest-{variant}-{arch}-{tag}" / f"{arch}.digest").read_text(
-        encoding="utf-8").strip()
-    if _DIGEST.fullmatch(digest) is None:
-        raise PublishRefused(f"the pushed {variant}/{arch} digest {digest!r} is not a digest")
-    return digest
-
-
-def comment(tag: str, *, pr: int, head_sha: str, github: Fetch, repository: str, approved_by: str = "") -> str:
-    """Add the published ``tag`` (built from ``head_sha``) to the PR's one preview comment and
-    return ``created`` or ``updated``.
-
-    Only a comment by github-actions[bot] that starts with the marker is ours; a human comment
-    carrying the marker is left alone. "Latest" names this tag only while the PR head is still
-    ``head_sha``, so an older commit's late publish never replaces a newer one: it is listed under
-    "Earlier builds". The history kept in the comment is display only; names that are not this
-    PR's slim previews are dropped when it is read back, and a history that cannot be read
-    starts again empty with a warning.
-    """
-    _require_this_build(_require_slim(tag), pr, head_sha)
-    head = (get(github, f"/repos/{repository}/pulls/{pr}").get("head") or {}).get("sha")
-    ours = next((entry for entry in pages(github, f"/repos/{repository}/issues/{pr}/comments")
-                 if (entry.get("user") or {}).get("login") == _BOT
-                 and str(entry.get("body") or "").startswith(MARKER)), None)
-    latest, earlier = _history(ours, pr)
-    if head == head_sha:
-        earlier.insert(0, latest)
-        latest = tag
-    else:
-        earlier.insert(0, tag)
-    earlier = [name for name in dict.fromkeys(earlier) if name is not None and name != latest]
-    approval = f"`{tag}` was published after approval by {approved_by}." if approved_by else None
-    body = _comment_body(latest, earlier, tag, approval)
-    if ours is not None:
-        _write(github, "PATCH", f"/repos/{repository}/issues/comments/{ours['id']}", body)
-        return "updated"
-    _write(github, "POST", f"/repos/{repository}/issues/{pr}/comments", body)
-    return "created"
-
-
-def _write(github: Fetch, method: str, path: str, body: str) -> None:
-    status, _ = github(method, path, {"body": body})
-    if status not in (200, 201):
-        raise RuntimeError(f"{method} {path}: HTTP {status}")
-
-
-def _history(ours: dict | None, pr: int) -> tuple[str | None, list[str | None]]:
-    found = _HISTORY.search(str(ours.get("body") or "")) if ours is not None else None
+def decide(ctx: Context, variant: str) -> Outcome:
+    """The outcome of ``variant`` once its PR recheck passed: existing, conflict, missing, or a copy."""
+    tag = ctx.inputs.tags[variant]
     try:
-        data = json.loads(found.group(1)) if found else {}
-    except ValueError:
-        data = None
-    if not isinstance(data, dict) or not isinstance(data.get("earlier") or [], list):
-        # Anyone with write access can edit the comment; the history is display only, so the
-        # job goes on from an empty one. Fixed text: nothing from the comment reaches the log.
-        print("::warning title=Preview comment::the image history in the preview comment could not be "
-              "read; it starts again from this build")
-        data = {}
-    latest = data.get("latest")
-    return (latest if _is_slim_of(latest, pr) else None,
-            [name for name in data.get("earlier") or [] if _is_slim_of(name, pr)])
+        present = registry.head_manifest(ctx.transport, tag)
+        if present is not None:
+            return identity(ctx.transport, tag, variant, ctx.inputs)
+        if variant not in ctx.inputs.validated:
+            return Outcome("missing", "", "deleted since planning; comment /preview again")
+        return copy(ctx, variant, tag)
+    except registry.RegistryError as error:
+        return Outcome("error", "", str(error))
 
 
-def _is_slim_of(name: Any, pr: int) -> bool:
-    preview = parse(name) if isinstance(name, str) else None
-    return preview is not None and preview.pr == pr and preview.arch is None and not preview.desktop
+def _write(env: Mapping[str, str], variant: str, outcome: Outcome) -> None:
+    actions.write_outputs(env, {f"{variant}-outcome": outcome.outcome, f"{variant}-digest": outcome.digest,
+                                f"{variant}-detail": outcome.detail})
+    print(f"{variant}: {outcome.outcome} {outcome.digest} {outcome.detail}".rstrip())
 
 
-def _comment_body(latest: str | None, earlier: list[str], tag: str, approval: str | None) -> str:
-    """The comment; ``approval`` (who approved publishing ``tag`` in this run, if anyone did)
-    sits with ``tag``: in the latest block when it is the latest, after the earlier builds
-    otherwise."""
-    lines = [MARKER, "### Preview image", ""]
-    if latest is not None:
-        preview = require_preview(latest)
-        lines += [
-            "| | Image |", "|---|---|",
-            f"| Slim | `{IMAGE}:{latest}` |", f"| Desktop | `{IMAGE}:{latest}-desktop` |", "",
-            f"Built and tested like a release from {preview.commit} on {preview.base}. On staging Portal pick it "
-            "under Previews in an agent's Version cell, or set it as My preview build. A preview counts as its base "
-            f"release, {preview.base}, so a change gated on a later release needs staging's minimum lowered or "
-            "`AGENT_WEBAPP_PREVIEW_IMAGE`.",
-        ]
-    else:
-        lines.append("No image of this PR's current head yet.")
-    if approval is not None and tag == latest:
-        lines += ["", approval]
-    lines += ["", "These tags are listed for deletion 14 days after this PR closes; agents still on one stop working "
-              "once it is deleted. A commit pushed before its build finishes gets no image."]
-    if earlier:
-        lines += ["", "<details><summary>Earlier builds</summary>", ""]
-        for name in earlier:
-            preview = require_preview(name)
-            lines.append(f"- `{IMAGE}:{name}`, `{IMAGE}:{name}-desktop` ({preview.commit} on {preview.base})")
-        lines += ["", "</details>"]
-    if approval is not None and tag != latest:
-        lines += ["", approval]
-    history = json.dumps({"latest": latest, "earlier": earlier})
-    lines += ["", f"<!-- hermes-preview-image-history {history} -->", ""]
-    return "\n".join(lines)
+def main(env: Mapping[str, str], *, run: Commands = run_command, transport: registry.Transport | None = None,
+         fetch: github.Fetch | None = None, free_bytes: Callable[[str], int] | None = None) -> int:
+    try:
+        inputs = _inputs(env)
+    except Refused as refused:
+        actions.annotate("error", "Preview publish refused", str(refused))
+        return 1
+    if not env.get("ACR_USERNAME") or not env.get("ACR_PASSWORD"):
+        actions.annotate("error", "Registry credentials missing", "the preview-publish environment has no ACR token")
+        for variant in VARIANTS:
+            _write(env, variant, Outcome("error", "", "registry credentials missing"))
+        return 0
+    ctx = Context(env, inputs, run, transport or registry.https_transport(),
+                  free_bytes or (lambda path: shutil.disk_usage(path).free))
+    fetch = fetch or github.http_fetch(API, env.get("GH_TOKEN"))
+    stopped: Outcome | None = None
+    try:
+        for variant in VARIANTS:
+            if stopped is None:
+                state = pr.recheck_pr(fetch, inputs.pr, inputs.head_sha)
+                if state != "ok":
+                    # A closed PR, a new head or an unreadable answer stops this and every later write.
+                    stopped = Outcome(state, "", f"PR #{inputs.pr} recheck: {state}")
+            _write(env, variant, stopped or decide(ctx, variant))
+    except Exception as error:
+        # Outcomes already written stay; the report shows the rest as unknown.
+        actions.annotate("error", "Preview publish crashed", f"{type(error).__name__}: {error}")
+        raise
+    return 0

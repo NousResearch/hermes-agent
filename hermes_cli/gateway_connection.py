@@ -386,6 +386,8 @@ class GatewayConnection:
         finally:
             self.client = None
             self._live = None
+            for state in list(self.states.values()):  # frames from here on are lost: no tab spins on a dead socket
+                state.forget_chrome()
 
     def _put_loss(self, error):
         error.connection_epoch = self.epoch
@@ -399,7 +401,6 @@ class GatewayConnection:
         for session_id, state in list(self.states.items()):
             if state.subscription_id is None:
                 continue
-            state.forget_chrome()  # frames sent while the socket was down are gone
             try:
                 state.adopt_snapshot(await self._resume(client, session_id))
             except GatewayClientError as exc:

@@ -266,15 +266,15 @@ def test_classic_status_bar_shows_plugin_segments_in_skin_classes():
 def test_console_title_is_read_back_on_windows():
     import ctypes
     kernel32 = ctypes.windll.kernel32
-    if not kernel32.GetConsoleWindow():
-        pytest.skip("no console attached to this test process")
     buf = ctypes.create_unicode_buffer(1024)
-    kernel32.GetConsoleTitleW(buf, len(buf))
+    had_title = kernel32.GetConsoleTitleW(buf, len(buf))
+    if not kernel32.SetConsoleTitleW("hermes chrome test"):
+        pytest.skip("no console attached to this test process")
     try:
-        kernel32.SetConsoleTitleW("hermes chrome test")
         assert chrome_mod._console_title() == "hermes chrome test"
     finally:
-        kernel32.SetConsoleTitleW(buf.value)
+        if had_title:
+            kernel32.SetConsoleTitleW(buf.value)
 
 
 @pytest.mark.platforms("posix")
@@ -309,6 +309,7 @@ def test_joined_emoji_frames_stay_joined_and_text_stays_clean():
     entry = sanitize({"frames": [coder], "label": "a\u200db"})
     assert entry["frames"] == [coder]
     assert entry["label"] == "a b"  # outside a frame the joiner folds like any invisible character
+    assert sanitize({"frames": ["\u200d", "\u200d\u200d"]})["frames"] == []  # joiners alone draw nothing
 
 
 def test_a_replay_gap_drops_chrome_that_may_be_stale():

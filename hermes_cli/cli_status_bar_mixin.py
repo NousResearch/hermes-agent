@@ -1075,7 +1075,7 @@ class CLIStatusBarMixin:
         return chrome
 
     def _on_terminal_chrome(self, plugin_id, payload):
-        """``GatewayAgent.terminal_chrome_callback`` (agent thread): ``(None, None)`` = the session changed."""
+        """``GatewayAgent.terminal_chrome_callback`` (agent thread): ``(None, None)`` = forget it all (the session changed, or frames were missed)."""
         chrome = self._terminal_chrome()
         if plugin_id is None:
             chrome.reset()

@@ -3,10 +3,10 @@
 The classic CLI runs no plugin code (plugins live in the gateway), so a plugin that wants to show
 something in the user's terminal pushes ``plugin.<plugin_id>.terminal`` to the session's viewers with
 ``ctx.emit_to_session(session_id, "terminal", payload)``. Every payload field is optional; the latest
-event from a plugin replaces its previous one. ``SessionState`` keeps the latest of each that this
-connection received, so an agent rebuilt or switched back to within the same CLI starts from it; a new
-CLI process, or one that missed frames (a replay gap, a reconnect), starts blank until the plugin's
-next event:
+event from a plugin replaces its previous one. ``SessionState`` keeps the latest of each while this
+viewer stays subscribed, so an agent rebuilt for the session starts from it. A viewer that may have
+missed frames (it left the session, hit a replay gap or lost the socket) drops it, and a new CLI
+process starts blank: each shows nothing until the plugin's next event.
 
     frames       list[str]  title prefixes shown in turn (at most 16, each at most 8 characters)
     interval_ms  int        time per frame; 0 or a single frame is static (100 ms to 60 s)
@@ -60,7 +60,7 @@ def plugin_of(kind) -> str | None:
     return plugin_id if _PLUGIN_ID_RE.fullmatch(plugin_id) else None
 
 
-_ZWJ = "\u200d"  # joins emoji sequences (👩‍💻) in frames; invisible on its own, so harmless in a title
+_ZWJ = "\u200d"  # joins emoji sequences (👩‍💻) in frames; a frame of joiners alone counts as empty
 
 
 def _clean(text, limit: int, *, keep_edges: bool = False) -> str:
@@ -77,10 +77,11 @@ def sanitize(payload) -> dict | None:
     if not isinstance(payload, dict) or payload.get("clear") is True:
         return None
     raw_frames = payload.get("frames")
-    frames = [f for f in (_clean(f, MAX_FRAME_CHARS, keep_edges=True)
-                          for f in (raw_frames if isinstance(raw_frames, list) else [])[:MAX_FRAMES]) if f.strip()]
+    cleaned = (_clean(f, MAX_FRAME_CHARS, keep_edges=True)
+               for f in (raw_frames if isinstance(raw_frames, list) else [])[:MAX_FRAMES])
+    frames = [f for f in cleaned if f.replace(_ZWJ, "").strip()]
     interval = payload.get("interval_ms")
-    if isinstance(interval, float):  # JSON may carry 220 as 220.0
+    if isinstance(interval, float):  # JSON may carry 220 as 220.0; a fraction of a millisecond is dropped
         interval = int(interval) if math.isfinite(interval) else 0
     elif not isinstance(interval, int) or isinstance(interval, bool):
         interval = 0

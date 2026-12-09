@@ -2475,11 +2475,12 @@ def register(ctx):
 ```
 
 - Every field is optional. The latest event from a plugin replaces its previous one, and the client
-  keeps it while it stays attached. A new `hermes` process, or one that missed events (a reconnect or a
-  replay gap), starts blank until your next event, so emit again on each state change rather than
-  relying on an earlier one. Send one event per state change and let the client animate; never one per
+  keeps it while it stays attached. A new `hermes` process, or one that may have missed events (it left
+  the session, reconnected or hit a replay gap), starts blank until your next event, so emit again on
+  each state change rather than relying on an earlier one. Send one event per state change and let the client animate; never one per
   frame.
-- `frames`: at most 16, each at most 8 characters (zero-width joiners are kept, so joined emoji work). `interval_ms` (a whole number of milliseconds): 0 or a single frame is static;
+- `frames`: at most 16, each at most 8 characters (zero-width joiners are kept, so joined emoji
+  work). `interval_ms` (a whole number of milliseconds): 0 or a single frame is static;
   otherwise 100 ms to 60 s, and each plugin animates on its own clock. `label` and `status`: at most 60
   characters. `tone`: `strong`, `good`, `warn` or
   `dim`, drawn with the skin's `status-bar-<tone>` style. Keep `status` short: the bar is

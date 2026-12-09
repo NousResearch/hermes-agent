@@ -163,7 +163,8 @@ class GatewayAgent:
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
-        # ``callback(plugin_id, payload)`` for ``plugin.<id>.terminal`` chrome; ``(None, None)`` = session left.
+        # ``callback(plugin_id, payload)`` for ``plugin.<id>.terminal`` chrome; ``(None, None)`` = forget it
+        # all (session left, or frames missed).
         self._terminal_chrome_callback = None
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.

@@ -1,0 +1,41 @@
+name: fedora-intelligence
+title: Fedora Intelligence
+repo: https://github.com/x0mh0x/fedora-intelligence
+sha: b77e571bfbc1443eba5ca0d13c1e2f1d1c9f3636
+subdir: hermes-plugin
+description: >-
+  Read-only Fedora Linux system intelligence and diagnostics across six domains
+  (hardware, power, storage, network, security, and system services) with seven
+  conversational tools and a native Hermes Desktop dashboard. Disclosure: reads
+  local system telemetry through a separate unprivileged fi-daemon systemd user
+  service over a local mode-0600 AF_UNIX socket (must be installed and started
+  separately); stores local observation history in the user data directory;
+  defaults to FI_JOURNAL_SCOPE=user_only with permission-limited visibility for
+  the system journal, SELinux AVC counts, Snapper snapshots, Btrfs chunk
+  allocation, and other-UID process attribution; makes no third-party network
+  calls, stores no credentials, and performs no automatic remediation or host
+  modification.
+maintainer: x0mh0x
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+version: "0.1.0"
+docs_url: https://github.com/x0mh0x/fedora-intelligence/blob/b77e571bfbc1443eba5ca0d13c1e2f1d1c9f3636/docs/PROJECT-CLOSEOUT.md
+readme: true
+platforms: [linux]
+known_issues:
+  - "Requires Fedora Workstation with the separate unprivileged fi-daemon systemd user service installed and running; without fi-daemon, tools return daemon_offline and the dashboard shows an offline state."
+  - "Read-only by design: system journal, SELinux AVC counts (CAP_AUDIT_READ), Snapper snapshots, Btrfs chunk allocation, and other-UID process attribution are permission_limited under FI_JOURNAL_SCOPE=user_only."
+  - "Desktop dashboard renders inside Hermes Agent Desktop; on CLI/messaging platforms the seven conversational tools work in text as usual."
+capabilities:
+  provides_tools:
+    - fi_get_system_overview
+    - fi_get_domain_health
+    - fi_get_active_incidents
+    - fi_get_incident_detail
+    - fi_get_observations
+    - fi_get_collector_status
+    - fi_investigate
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

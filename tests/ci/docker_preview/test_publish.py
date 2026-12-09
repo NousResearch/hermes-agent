@@ -436,6 +436,13 @@ def test_a_tag_written_after_the_first_check_is_never_copied_over(world, second,
     assert slim_copies(world) == []
     assert commands(world).count("logout") == commands(world).count("login")
     assert not (world["temp"] / "auth" / "auth.json").exists()
+    if expected == "error":
+        # The error is the second check's own: slim logged in, read the tag once more, logged out.
+        assert "HTTP 429" in read_outputs(world["out"])["slim-detail"]
+        events = [event for event in world["events"] if event[2:] != ("token",)]
+        login, logout = events.index(("skopeo", "login")), events.index(("skopeo", "logout"))
+        assert events[login:logout + 1] == [("skopeo", "login"), ("registry", "HEAD", "manifests"),
+                                            ("skopeo", "logout")]
 
 
 # --- a write that is not this run's preview -------------------------------------------------

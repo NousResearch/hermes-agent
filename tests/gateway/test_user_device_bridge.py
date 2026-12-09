@@ -570,6 +570,35 @@ async def test_the_setting_is_per_agent_off_profiles_withdraws_only_that_agent(d
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
+async def test_one_connections_agent_off_never_reaches_another_connections_chat(device_chat, tmp_path):
+    """Two saved connections to this backend share the computer's device id but keep their own per-agent
+    settings: one naming this agent Off neither withdraws the chat the other connection serves nor, once it is
+    Off on its own connection, turns it back on. The whole computer Off still reaches it from either."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    chat = await device_chat(_DesktopDevice(asyncio.get_running_loop()))
+    try:
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        other = _DesktopDevice(asyncio.get_running_loop())
+        agent_off = {**_descriptor(tmp_path, chat.work), "off_profiles": ["default"]}
+        apply_client_capabilities(other, {"device": agent_off})
+        assert not route.withdrawn and route.transport is chat.client
+
+        apply_client_capabilities(chat.client, {"device": agent_off})
+        assert route.withdrawn
+        apply_client_capabilities(other, {"device": _descriptor(tmp_path, chat.work)})
+        assert route.withdrawn and route.transport is chat.client
+
+        apply_client_capabilities(chat.client, {"device": _descriptor(tmp_path, chat.work)})
+        assert not route.withdrawn
+        apply_client_capabilities(other, {"device": {"device_id": "testdevice01", "mode": "off"}})
+        assert route.withdrawn
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
 async def test_a_session_created_while_off_never_gets_the_device(device_chat, tmp_path):
     from gateway import user_device_bridge
     from tui_gateway.connection_capabilities import apply_client_capabilities

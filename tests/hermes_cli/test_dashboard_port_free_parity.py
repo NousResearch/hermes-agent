@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-from hermes_cli.gateway_runtime_discovery import _socket_path
+from hermes_cli.gateway_runtime_discovery import resolve_private_socket_path
 from tests.hermes_cli.live_gateway import (
     AUDITED, REPO_ROOT, audited_launcher, free_port, home_env, live_gateway, unix_connects, write_config,
 )
@@ -31,7 +31,9 @@ _OLD_HINT = ("  Port {port} on 127.0.0.1 is already in use — likely another 'h
 
 @pytest.fixture(scope="module")
 def gateway(tmp_path_factory):
-    with live_gateway(tmp_path_factory.mktemp("gateway-elsewhere")) as live:
+    # The port check is under test, not the session relay: with ``dashboard.sessions`` unset (gateway),
+    # serve's relay dials this home's gateway as soon as it starts, by design.
+    with live_gateway(tmp_path_factory.mktemp("gateway-elsewhere"), config={"dashboard": {"sessions": "legacy"}}) as live:
         dist = live.user / "dist"
         dist.mkdir()
         (dist / "index.html").write_text("<!doctype html><title>old dashboard</title>", encoding="utf-8")
@@ -58,7 +60,7 @@ def _snapshot(home):
 
 
 def _control_socket(gateway) -> str:
-    return str(_socket_path(gateway.home))
+    return str(resolve_private_socket_path(gateway.home))
 
 
 def _accepts(port: int) -> bool:

@@ -32,7 +32,7 @@ from . import protocol, security
 from .completion import CompletionIO
 
 logger = logging.getLogger(__name__)
-_delivery_task = ContextVar("a2a_delivery_task", default="")
+_delivery_task: ContextVar[str | None] = ContextVar("a2a_delivery_task", default="")
 
 _DEFAULT_PORT = 9900
 # seconds: orphan grace floor / ceiling / watchdog period. The ceiling keeps the sweep
@@ -586,7 +586,7 @@ class A2AAdapter(BasePlatformAdapter):
             order = self._pending_order.get(entry[0]) if entry else None
             if order and task_id in order:
                 order.remove(task_id)
-            if order is not None and not order:
+            if entry is not None and order is not None and not order:
                 self._pending_order.pop(entry[0], None)
 
     def _resolve_task(self, task_id: str, state: str, text: str, *, attempt_id=None, expired_only=False) -> bool:
@@ -629,7 +629,8 @@ class A2AAdapter(BasePlatformAdapter):
         return self._resolve_task(task_id, state, text, attempt_id=task_id) if task_id else False
 
     def _scope_for_agent(self, agent: Optional[dict]) -> tuple[str, str]:
-        return tuple(str((agent or self._agents[""]).get(k) or "") for k in ("slug", "tenant"))
+        row = agent or self._agents[""]
+        return (str(row.get("slug") or ""), str(row.get("tenant") or ""))
 
     def _end_task(self, rec: dict, state: str, text: str, stored_reply: str = "", *,
                   observer: protocol.AttemptWatcher | None = None) -> tuple[dict, None]:
@@ -822,7 +823,7 @@ class A2AAdapter(BasePlatformAdapter):
         if rec.get("push_url"):
             self._send_push_notification(rec["task_id"], rec["context_id"], rec["reply"], rec["state"], rec["push_url"])
 
-    def _await_reply(self, pending: dict, keepalive=None) -> tuple[str, str]:
+    def _await_reply(self, pending: dict, keepalive=None) -> protocol.AttemptOutcome:
         while True:
             try:
                 return pending["future"].result(timeout=_SSE_KEEPALIVE if keepalive else None)
@@ -844,6 +845,8 @@ class A2AAdapter(BasePlatformAdapter):
         if task is not None and "error" in task:
             return _err(req_id, task["error"]["code"], task["error"]["message"])
         if task is None:
+            if pending is None:
+                return _err(req_id, -32603, "failed to prepare task")
             snapshot = (self._pending_snapshot(pending) if (params.get("configuration") or {}).get("returnImmediately", False)
                         else self._await_reply(pending).snapshot)
             task = protocol.TaskStore.to_task(snapshot)
@@ -889,6 +892,8 @@ class A2AAdapter(BasePlatformAdapter):
                 self._sse_write(handler, protocol.sse_data(protocol.stream_task(terminal), req_id))
                 return self._emit_terminal(handler, terminal["id"], terminal["contextId"], terminal["status"]["state"],
                                            protocol.extract_text(terminal.get("status", {}).get("message", {}) or {}), req_id=req_id)
+            if pending is None:
+                return
             task_id, context_id = pending["task_id"], pending["context_id"]
             submitted = protocol.build_task(task_id, context_id, protocol.STATE_SUBMITTED, created_at=pending["created_iso"])
             self._sse_write(handler, protocol.sse_data(protocol.stream_task(submitted), req_id))
@@ -946,8 +951,8 @@ class A2AAdapter(BasePlatformAdapter):
 
     def _rpc_tasks_cancel(self, req_id: Any, params: dict, agent: Optional[dict] = None) -> dict:
         task_id, rec, error = self._find_task(req_id, params, agent)
-        if error:
-            return error
+        if error or rec is None:
+            return error or _err(req_id, protocol.ERR_TASK_NOT_FOUND, f"task not found: {task_id}")
         if rec["state"] in protocol.TERMINAL_STATES:
             return _err(req_id, protocol.ERR_TASK_NOT_CANCELABLE, f"task {task_id} already {rec['state']}")
         outcome = self._settle_task(task_id, protocol.STATE_CANCELED, "")

@@ -18,5 +18,16 @@ export const esUpdateChannel = {
   heldBody: (v: string) =>
     `Esta versión es más reciente que la versión estable ${v}, y tus sesiones ya usan su entorno de gateway, que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión estable más reciente.`,
   rollbackAction: (v: string) => `Volver a ${v}`,
-  allChanges: 'Ver todos los cambios'
+  allChanges: 'Ver todos los cambios',
+  packagedStableDescription:
+    'Este paquete sigue las versiones estables. Instala Canary en paralelo para probar compilaciones preliminares nocturnas sin reemplazar esta aplicación.',
+  packagedStoreDescription:
+    'Microsoft Store gestiona las actualizaciones de esta compilación Estable. Canary es una instalación paralela independiente para probar compilaciones preliminares nocturnas.',
+  packagedCanaryDescription:
+    'Este paquete sigue las compilaciones preliminares nocturnas de Canary. Instala Estable en paralelo si también quieres versiones publicadas.',
+  packagedChannelDescription: (c: string) =>
+    `Este paquete está compilado para el canal ${c}. Instala Estable en paralelo si también quieres versiones publicadas.`,
+  aboutCanary: 'Acerca de Canary',
+  downloadCanary: 'Descargar Canary',
+  downloadStable: 'Descargar Estable'
 }

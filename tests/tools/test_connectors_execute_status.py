@@ -105,6 +105,34 @@ def test_alias_and_invalid_argument_failures_keep_the_gateways_hint():
         assert entry["error"]["hint"] == "name one of: work, personal"
 
 
+def test_alias_failures_forward_account_choice_details_and_omit_when_absent():
+    details = {"kind": "account_choice", "accounts": ["home", "work"]}
+    for code in ("ALIAS_REQUIRED", "ALIAS_UNKNOWN"):
+        entry = model_entry(FakeTransport(failure(code, 422, details=details)))
+        assert entry["error"]["details"] == details
+
+    absent = model_entry(FakeTransport(failure("ALIAS_UNKNOWN", 422)))
+    assert "details" not in absent["error"]
+
+
+def test_unknown_details_kind_from_newer_gateway_renders_without_details():
+    body = {
+        "code": "PROVIDER_ERROR",
+        "family": "backend",
+        "message": "future failure",
+        "connector": "gmail",
+        "details": {"kind": "future_kind", "extra": 123},
+        "requestId": "req_4",
+    }
+    entry = model_entry(FakeTransport(FakeResponse(409, body)))
+    assert entry["error"] == {
+        "code": "PROVIDER_ERROR",
+        "message": "future failure",
+        "connector": "gmail",
+        "family": "backend",
+    }
+
+
 def test_an_unknown_code_with_a_family_still_renders():
     body = {"code": "SOMETHING_NEW", "family": "backend", "message": "new failure"}
     entry = model_entry(FakeTransport(FakeResponse(500, body)))

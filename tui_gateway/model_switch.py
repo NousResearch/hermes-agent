@@ -155,6 +155,7 @@ def _restart_completed_failed_agent_build(sid: str, session: dict, failed_ready:
                 resume_overrides.pop("provider_override", None)
             session["resume_runtime_overrides"] = resume_overrides
         session["agent_error"] = None
+        session["agent_error_surface"] = None
         session["agent_ready"] = threading.Event()
         session.pop("agent_build_started", None)
         session.pop("_agent_build_thread", None)
@@ -238,9 +239,10 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
     try:
         from hermes_cli.model_selection_guards import (
             combined_selection_warning, selection_context_for_agent)
+        from hermes_cli.runtime_provider_missing_key import switch_probe_key
         warning = combined_selection_warning(
             result.new_model, provider=result.target_provider, base_url=result.base_url or current_base_url,
-            api_key=result.api_key or current_api_key, model_info=result.model_info,
+            api_key=switch_probe_key(result, current_api_key, current_base_url), model_info=result.model_info,
             selection_context=selection_context_for_agent(agent))
     except Exception:
         warning = None
@@ -280,9 +282,6 @@ def _commit_agent_switch(sid: str, session: dict, agent, result, current_model: 
             session["one_turn_model_restore"] = snapshot
         else:
             session.pop("one_turn_model_restore", None)
-
-
-LARGE_MODEL_NOTICE_KEY = "model.large_notice"
 
 
 def _apply_model_switch(
@@ -368,12 +367,6 @@ def _apply_model_switch(
             from_provider=_switch_away_provider(agent, explicit_provider, current_provider),
             to_provider=result.target_provider, surface=_session_source(session), from_model=current_model,
             session_id=getattr(agent, "session_id", None))
-    if (notice := getattr(result, "usage_notice", "")) and sid:
-        # Window plans, Large model: a warning, never a confirm. The existing notice event, so desktop
-        # (toast) and TUI (status line) show it for every switch path, live or applied at turn start.
-        _emit("notification.show", sid, {
-            "text": f"⚠ {notice}", "level": "warn", "kind": "ttl", "ttl_ms": 8000,
-            "key": LARGE_MODEL_NOTICE_KEY, "id": LARGE_MODEL_NOTICE_KEY})
     return {
         "value": result.new_model, "warning": result.warning_message or "",
         "confirm_required": False,
@@ -449,7 +442,7 @@ def _sync_bot_capabilities(sid: str, session: dict) -> None:
                 title = str(persistence.sessions.get_title(key) or "").strip() if persistence is not None and key else ""
         if title != "Bot Chat":
             return
-        from tools.bot_mode_probe import capability_fingerprint
+        from bots.roster_probe import capability_fingerprint
         current = capability_fingerprint(session.get("profile_home") or None)
         if current == "unavailable":
             return

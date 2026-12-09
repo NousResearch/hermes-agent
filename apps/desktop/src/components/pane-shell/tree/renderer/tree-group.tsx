@@ -23,7 +23,8 @@ import {
 } from 'react'
 
 import { ShellMenuItems } from '@/app/context-menu/shell-menu-items'
-import { TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
+import { $widthClass } from '@/app/redesign/breakpoints'
+import { PORTAL_CHAT_BAR_HEIGHT, TITLEBAR_DRAG_HANDLE_WIDTH } from '@/app/shell/titlebar'
 import { ActionsContextMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Codicon } from '@/components/ui/codicon'
 import { DecodeText } from '@/components/ui/decode-text'
@@ -45,16 +46,22 @@ import { useKeybindHint } from '@/lib/keybinds/use-keybind-hint'
 import { isBrowserOwnedTouch } from '@/lib/touch-interaction'
 import { cn } from '@/lib/utils'
 import { closeAllOpenSessionTiles, setZoneParkedTiles } from '@/store/session-states'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { $layoutEditMode, $layoutEditRevealsHidden } from '../../edit-mode'
-import { useWindowControlsOverlap } from '../../geometry'
+import { useWindowControlsOverlap, windowControlsDragOverlap } from '../../geometry'
 import { emptyPaneLifecycleState, reconcilePaneLifecycle } from '../../pane-lifecycle'
-import { hiddenPaneProps, PaneGroupContext, PaneLifecycleContext, PaneVisibleContext } from '../../pane-visibility'
+import {
+  hiddenPaneProps,
+  PaneGroupContext,
+  PaneLifecycleContext,
+  PaneVisibleContext,
+  usePaneVisible
+} from '../../pane-visibility'
 import {
   $workspaceMode,
   $workspaceOwnerKey,
   rememberActivePane,
-  resolveRememberedActivePane,
   workspaceScopeKey
 } from '../../workspace-scope'
 import type { DropPosition, GroupNode } from '../model'
@@ -75,6 +82,7 @@ import {
   hideOnlyZoneTabs,
   hostsSessionDropTarget,
   isCollapsePane,
+  isLastShownInGroup,
   isSessionStripPane,
   NEW_SESSION_DRAG,
   noteActiveTreeGroup,
@@ -97,14 +105,16 @@ import {
 } from '../tab-selection'
 
 import { CompactTabPicker } from './compact-tab-picker'
-import { startPaneDrag } from './drag-session'
+import { movingPanes, startPaneDrag, zoneAcceptsDrop } from './drag-session'
 import { KeepAlivePaneSlot, useStablePaneHosts } from './keep-alive-panes'
 import { PaneBody } from './pane-body'
 import { usePanelTitlebar } from './panel-titlebar'
-import { tabStripVisibleForZone } from './strip-visibility'
+import { resolveDisplayedGroupPanes } from './strip-visibility'
 import { useActiveTabVisible } from './tab-strip-scroll'
 import { paneChrome } from './track-model'
+import { useZoneFrameAttrs, zoneFrameStyle } from './zone-frame'
 import { useZoneHeaderLayout } from './zone-header-layout'
+import { useZoneHeader } from './zone-header-provider'
 
 /** Right-click zone menu: the tab verbs (close this / others / to the right /
  *  all) plus the strip's own chrome toggles. Same items and icons as a session
@@ -120,8 +130,10 @@ function ZoneMenu({
   minimizeLabel,
   minimized,
   nodeId,
+  onStripGap,
   stripVisible,
   tabMenuPrefix,
+  stripless = false,
   targetPane
 }: {
   allowOpen?: () => boolean
@@ -136,11 +148,18 @@ function ZoneMenu({
   minimizeLabel?: string
   minimized?: boolean
   nodeId: string
+  /** The right-click landed on the strip's empty space, not on a tab: the menu
+   *  is the zone's own, so no tab's verbs (its domain rows, Reload, Close,
+   *  Close others / to the right) ride along. */
+  onStripGap?: () => boolean
   /** Whether the strip is on screen — the Hide/Show row toggles against what
    *  the user can see, not against the stored mode (a zone on auto has none). */
   stripVisible?: boolean
   /** Domain verbs for the right-clicked pane, resolved when the menu opens. */
   tabMenuPrefix?: (kit: MenuKit) => ReactNode
+  /** A surface with no tab strip to act on: drop the strip toggle and the close verbs that would be
+   *  dead (disabled) rows, keeping the ones that still close something. */
+  stripless?: boolean
   /** The right-clicked chip (else the active pane) — what the close-others /
    *  to-the-right / all verbs measure from. Called when the menu RENDERS, not
    *  on every zone re-render: resolving the siblings reads the layout tree,
@@ -157,40 +176,74 @@ function ZoneMenu({
   // Resolved at render: the menu mounts on open, after the right-click set
   // menuPane — so an uncloseable target hides Close instead of offering a
   // dead action, and the counts describe the chip actually clicked.
-  const items = (kit: MenuKit) => {
-    const paneId = closable?.()
+  // What the menu holds for the press that opened it, read at open time (the
+  // same no-subscription contract as `targetPane`).
+  const plan = () => {
+    const gap = onStripGap?.() ?? false
+    const paneId = gap ? undefined : closable?.()
     const targetId = targetPane()
+    const tabCounts = treeTabCloseTargets(targetId)
+    const counts = gap ? { ...tabCounts, others: 0, right: 0 } : tabCounts
+    const closeRows = !((stripless || gap) && paneId === undefined && !counts.all && !counts.others && !counts.right)
+    // The zone's last visible tab gets no Hide row: the setter refuses it.
+    const hideOnly = hideOnlyZoneTabs(nodeId).filter(tab => tab.hidden || !isLastShownInGroup(tab.id))
 
-    const prefix = tabMenuPrefix?.(kit)
+    return { closeRows, counts, gap, hideOnly, paneId, targetId }
+  }
+
+  // A press with nothing to offer (the gap of a strip whose only tab is
+  // pinned, in a zone that cannot minimize) opens no menu: it used to open an
+  // empty one. Every row below except these is the targeted tab's, so a tab
+  // press always has some.
+  const hasRows = () => {
+    const { closeRows, gap, hideOnly } = plan()
+
+    return !gap || closeRows || hideOnly.length > 0 || !stripless || minimizable || includeAppActions
+  }
+
+  const items = (kit: MenuKit) => {
+    const { closeRows, counts, gap, hideOnly, paneId, targetId } = plan()
+
+    const prefix = gap ? null : tabMenuPrefix?.(kit)
 
     return (
       <>
         {prefix}
         {prefix ? <kit.Separator /> : null}
-        {renderActionItem(kit, {
-          icon: 'refresh',
-          label: t.zones.reload,
-          onSelect: () => reloadTreePane(targetId)
-        })}
-        <kit.Separator />
-        {paneTabCloseItems(kit, {
-          counts: treeTabCloseTargets(targetId),
-          onClose: paneId !== undefined ? () => closeTabPane(paneId) : undefined,
-          onCloseAll: () => {
-            // Persist-close session tiles first so Bot Mode cannot
-            // rehydrate them from the shared tile bucket (#94137).
-            closeAllOpenSessionTiles(targetId)
-            closeAllTreeTabs(targetId)
-          },
-          onCloseOthers: () => closeOtherTreeTabs(targetId),
-          onCloseToRight: () => closeTreeTabsToRight(targetId)
-        })}
+        {!gap &&
+          renderActionItem(kit, {
+            icon: 'refresh',
+            label: t.zones.reload,
+            onSelect: () => reloadTreePane(targetId)
+          })}
+        {(() => {
+          if (!closeRows) {
+            return null
+          }
+
+          return (
+            <>
+              {!gap && <kit.Separator />}
+              {paneTabCloseItems(kit, {
+                counts,
+                hideDisabled: stripless || gap,
+                onClose: paneId !== undefined ? () => closeTabPane(paneId) : undefined,
+                onCloseAll: () => {
+                  // Persist-close session tiles first so Bot Mode cannot
+                  // rehydrate them from the shared tile bucket (#94137).
+                  closeAllOpenSessionTiles(targetId)
+                  closeAllTreeTabs(targetId)
+                },
+                onCloseOthers: () => closeOtherTreeTabs(targetId),
+                onCloseToRight: () => closeTreeTabsToRight(targetId)
+              })}
+            </>
+          )
+        })()}
         {(() => {
           // Show/hide rows for the zone's hide-only chrome tabs (sessions /
           // Bots) — their Close replacement. Resolved when the menu OPENS,
           // same no-subscription contract as the close-verb counts above.
-          const hideOnly = hideOnlyZoneTabs(nodeId)
-
           if (hideOnly.length === 0) {
             return null
           }
@@ -209,24 +262,25 @@ function ZoneMenu({
             </>
           )
         })()}
-        <kit.Separator />
-        {renderActionItem(kit, {
-          icon: stripVisible ? 'eye-closed' : 'eye',
-          key: 'zone-tabstrip',
-          label: (
-            <>
-              {/* The hint's `ml-auto` makes the label the row's flexible part,
-                  so without this it breaks mid-phrase before the menu widens. */}
-              <span className="whitespace-nowrap">{stripVisible ? t.zones.hideTabStrip : t.zones.showTabStrip}</span>
-              {toggleHint && (
-                <span className="ml-auto shrink-0 pl-2 whitespace-nowrap text-(--ui-text-quaternary)">
-                  {toggleHint}
-                </span>
-              )}
-            </>
-          ),
-          onSelect: () => setTreeGroupTabStrip(nodeId, stripVisible ? 'never' : 'always')
-        })}
+        {!stripless && <kit.Separator />}
+        {!stripless &&
+          renderActionItem(kit, {
+            icon: stripVisible ? 'eye-closed' : 'eye',
+            key: 'zone-tabstrip',
+            label: (
+              <>
+                {/* The hint's `ml-auto` makes the label the row's flexible part,
+                    so without this it breaks mid-phrase before the menu widens. */}
+                <span className="whitespace-nowrap">{stripVisible ? t.zones.hideTabStrip : t.zones.showTabStrip}</span>
+                {toggleHint && (
+                  <span className="ml-auto shrink-0 pl-2 whitespace-nowrap text-(--ui-text-quaternary)">
+                    {toggleHint}
+                  </span>
+                )}
+              </>
+            ),
+            onSelect: () => setTreeGroupTabStrip(nodeId, stripVisible ? 'never' : 'always')
+          })}
         {minimizable &&
           renderActionItem(kit, {
             // Same action-direction contract as the strip button below: the
@@ -248,7 +302,11 @@ function ZoneMenu({
   // `w-40` clips the spelled-out chord (`Ctrl+Alt+T`) under the menu's
   // overflow-x-hidden. Size to the row; `min-w-40` keeps the short rows.
   return (
-    <ActionsContextMenu allowOpen={allowOpen} contentClassName="w-max min-w-40" items={items}>
+    <ActionsContextMenu
+      allowOpen={() => (allowOpen?.() ?? true) && hasRows()}
+      contentClassName="w-max min-w-40"
+      items={items}
+    >
       {children}
     </ActionsContextMenu>
   )
@@ -321,7 +379,7 @@ function EditVeil({ label, onPointerDown, top, ...menu }: EditVeilProps) {
 
 type CompactTabPickerProps = ComponentProps<typeof CompactTabPicker>
 
-interface CompactZoneTabsProps extends Pick<CompactTabPickerProps, 'activeId' | 'newTab' | 'tabActions' | 'tabs'> {
+interface CompactZoneTabsProps extends Pick<CompactTabPickerProps, 'activeId' | 'newTab' | 'portal' | 'tabActions' | 'tabs'> {
   belowControls: boolean
   /** The active tab takes Close (see TreeGroup's `closeableTab`). */
   closeable: boolean
@@ -330,7 +388,10 @@ interface CompactZoneTabsProps extends Pick<CompactTabPickerProps, 'activeId' | 
 
 /** A narrow touch zone's tab row: the picker in place of the scrolling strip.
  *  Picking a tab is a strip tap, so a minimized zone restores first. */
-function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, tabActions, tabs }: CompactZoneTabsProps) {
+function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, portal, tabActions, tabs }: CompactZoneTabsProps) {
+  // Portal keeps this picker through medium (narrow until wide); only compact takes the concise count.
+  const concise = useStore($widthClass) === 'compact' && portal
+
   return (
     <div
       className={cn('flex min-w-0 flex-1', belowControls && 'absolute inset-x-0 bottom-0')}
@@ -350,6 +411,7 @@ function CompactZoneTabs({ activeId, belowControls, closeable, newTab, node, tab
 
           activateTreePane(node.id, paneId)
         }}
+        portal={concise}
         tabActions={tabActions}
         tabs={tabs}
       />
@@ -390,11 +452,195 @@ function CollapsedZoneRail({ activeId, children, menu, railSide }: CollapsedZone
   )
 }
 
+function computeTopHeaderHeight(opts: {
+  headerVisible: boolean
+  portal: boolean
+  tabStripHeight: number
+  tabsBelowControls: boolean
+  titlebarHeight: number
+}): number {
+  if (opts.portal) {
+    return opts.headerVisible ? PORTAL_CHAT_BAR_HEIGHT : 0
+  }
+
+  return opts.titlebarHeight + (opts.tabsBelowControls && opts.headerVisible ? opts.tabStripHeight : 0)
+}
+
+/** The top zone header's height: the redesign's chat-bar token (rem, so it scales with the root
+ *  font like the caption cluster it hosts), classic's px band. */
+function topHeaderHeightCss(portal: boolean, topHeaderHeight: number): number | string {
+  return portal ? 'var(--portal-chat-bar-height)' : topHeaderHeight
+}
+
+/** The redesign's zone header is its window-drag band; classic's band is only
+ *  the tab strip plus the trailing handle, so its header must not claim a
+ *  region. styles.css carves the controls of a marked header out. */
+function portalDragRegion(portal: boolean) {
+  return portal ? ({ 'data-window-drag': '' } as const) : undefined
+}
+
+function shouldRenderPanelHeader(opts: {
+  headerVisible: boolean
+  portal: boolean
+  topEdge: boolean
+  verticalCollapse: boolean
+}): boolean {
+  return opts.headerVisible || (opts.topEdge && !opts.verticalCollapse && !opts.portal)
+}
+
+function zoneStripShown(opts: { conversationBar: boolean; minimized?: boolean; stripVisible: boolean }): boolean {
+  return Boolean(opts.minimized) || opts.conversationBar || opts.stripVisible
+}
+
+function isZoneHeaderVisible(opts: {
+  headerLeading: ReactNode
+  isEmpty: boolean
+  pageHeader: unknown
+  stripShown: boolean
+  verticalCollapse: boolean
+}): boolean {
+  return !opts.isEmpty && !opts.verticalCollapse && (opts.stripShown || Boolean(opts.pageHeader) || Boolean(opts.headerLeading))
+}
+
+function ZonePageHeader({ belowControls, render }: { belowControls: boolean; render: () => ReactNode }) {
+  return (
+    <div
+      className={cn('flex min-w-0 flex-1 items-stretch overflow-hidden', belowControls && 'absolute inset-x-0 bottom-0 h-7')}
+      data-panel-page-header=""
+    >
+      <PaneTab active>{render()}</PaneTab>
+    </div>
+  )
+}
+
+/** In the redesign a page has no tab strip, and some zone headers fix the strip themselves; there the
+ *  zone menu's strip toggle and disabled tab verbs are dead rows. A redesign zone whose strip follows
+ *  its strip mode (two docked panes) keeps them, and Classic always does. */
+function zoneStripless(portal: boolean, headerStripless?: boolean, page?: boolean) {
+  return portal && (Boolean(headerStripless) || Boolean(page))
+}
+
+function ClassicTitlebarTrailing({
+  headerVisible,
+  tabsInTitlebar,
+  titlebarHeight
+}: {
+  headerVisible: boolean
+  tabsInTitlebar: boolean
+  titlebarHeight: number
+}) {
+  return (
+    <>
+      <div
+        aria-hidden="true"
+        className={cn(
+          'self-start [-webkit-app-region:drag]',
+          headerVisible && tabsInTitlebar ? 'shrink-0' : 'min-w-0 flex-1'
+        )}
+        data-window-drag-handle=""
+        style={{
+          height: titlebarHeight,
+          width: headerVisible && tabsInTitlebar ? TITLEBAR_DRAG_HANDLE_WIDTH : undefined
+        }}
+      />
+      <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-right, 0px)' }} />
+    </>
+  )
+}
+function orderPinnedFirst(shown: string[], pinFirstPaneId?: string): string[] {
+  return pinFirstPaneId && shown.includes(pinFirstPaneId)
+    ? [pinFirstPaneId, ...shown.filter(id => id !== pinFirstPaneId)]
+    : shown
+}
+
+function tabCursorStyle(pinned: boolean): CSSProperties {
+  return { cursor: pinned ? 'pointer' : 'grab' }
+}
+
+/** A strip sharing the window band is native drag chrome: its empty space must not show the pane-drag
+ *  hand, while strips below the band keep grab. */
+function tabStripDragStyle(tabsInTitlebar: boolean, dragging: string | null): CSSProperties {
+  return {
+    cursor: tabsInTitlebar ? undefined : 'grab',
+    WebkitAppRegion: dragging ? 'no-drag' : undefined
+  } as CSSProperties
+}
+
+function tabCloseableFlag(pinned: boolean, closeable: boolean): boolean {
+  return !pinned && closeable
+}
+
+function tabPinnedFlag(pinned: boolean): true | undefined {
+  return pinned ? true : undefined
+}
+
+interface ZoneMenuHit {
+  chip?: string
+  /** On the strip but on no chip (the gap between or after the tabs): the
+   *  menu is the zone's, not the active tab's. */
+  stripGap: boolean
+}
+
+/** What a right-click in a zone landed on. A touch/pen hold opens the menu
+ *  from a pointer timer with no contextmenu, so its press resolves it too.
+ *  Presses inside the zone's PORTALED menu bubble through React as well and
+ *  must not retarget it (a tap on Close would close the active tab): null. */
+function zoneMenuHit(target: EventTarget, zone: HTMLElement | null): ZoneMenuHit | null {
+  if (!(target instanceof Element) || !zone?.contains(target)) {
+    return null
+  }
+
+  const chip = target.closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined
+
+  return { chip, stripGap: chip === undefined && Boolean(target.closest('[data-zone-tabstrip]')) }
+}
+
+function canShowNewTab(newTab: unknown, hideNewTab?: boolean): boolean {
+  return Boolean(newTab) && !hideNewTab
+}
+function beginOrTapTabDrag(params: {
+  chrome: ReturnType<typeof paneChrome>
+  e: ReactPointerEvent<HTMLDivElement>
+  groupId: string
+  onTap: () => void
+  paneId: string
+  pinned: boolean
+  strip: HTMLDivElement | null
+  title: string
+}) {
+  const { chrome, e, groupId, onTap, paneId, pinned, strip, title } = params
+
+  if (pinned) {
+    onTap()
+
+    return
+  }
+
+  if (!chrome.tabDrag?.(e, onTap)) {
+    startPaneDrag(paneId, e, onTap, strip ? { groupId, strip } : undefined, title)
+  }
+}
+
+function WindowControlsDragSpacer({ overlap }: { overlap: ReturnType<typeof useWindowControlsOverlap> }) {
+  const drag = windowControlsDragOverlap(overlap)
+
+  return drag ? (
+    <div
+      aria-hidden="true"
+      className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
+      data-window-controls-drag=""
+      style={{ height: drag.height, left: drag.x, top: drag.y, width: drag.width }}
+    />
+  ) : null
+}
+
 export function TreeGroup({
   node,
   parentAxis,
   railSide = 'left',
-  topEdge = false
+  topEdge = false,
+  leftEdge = false,
+  rightEdge = false
 }: {
   node: GroupNode
   parentAxis?: 'column' | 'row'
@@ -404,20 +650,32 @@ export function TreeGroup({
   rightEdge?: boolean
 }) {
   const { t } = useI18n()
+  const portal = usePortalShell()
+  const parentVisible = usePaneVisible()
   const ref = useRef<HTMLDivElement>(null)
   const stripRef = useRef<HTMLDivElement>(null)
   // The scrolling tab list inside the header (the strip also holds the
   // minimize chevron, which must not scroll away).
   const tabsRef = useRef<HTMLDivElement>(null)
-  const measuredBelowControls = usePanelTitlebar(ref, topEdge, Boolean(node.minimized))
+  // Portal parks the classic titlebar clusters and ignores measuredBelowControls; skip the
+  // ResizeObserver and --panel-titlebar-* writes so sash drags never invalidate the pane subtree.
+  const measuredBelowControls = usePanelTitlebar(ref, topEdge && !portal, Boolean(node.minimized))
   // The chip under the last right-click — the pane the zone menu's Split
   // actions carry into the new zone (header background = the active pane).
-  // STATE, not a ref: the menu items (incl. Close's visibility) are JSX
-  // evaluated during THIS component's render — a ref write on right-click
-  // doesn't re-render, so the menu showed the PREVIOUS target's items (Close
-  // missing on an inactive tile tab whose zone-active was the uncloseable
-  // workspace).
-  const [menuPane, setMenuPane] = useState<string | undefined>(undefined)
+  // Read through the ref: Radix asks the open veto inside the same
+  // right-click, before any state commits. The state write still re-renders
+  // the zone, so a right-click on another chip while the menu is open shows
+  // THAT chip's rows rather than the previous target's.
+  const menuHitRef = useRef<ZoneMenuHit>({ stripGap: false })
+  const [, setMenuHit] = useState(menuHitRef.current)
+  const noteMenuHit = (target: EventTarget) => {
+    const hit = zoneMenuHit(target, ref.current)
+
+    if (hit) {
+      menuHitRef.current = hit
+      setMenuHit(hit)
+    }
+  }
   const panes = useContributions('panes')
   const stableHosts = useStablePaneHosts()
   // Coarse drag flag only (set once at drag start/end). The per-frame drop
@@ -427,7 +685,7 @@ export function TreeGroup({
   const editMode = useStore($layoutEditMode)
   const revealsHidden = useStore($layoutEditRevealsHidden)
   const wcOverlap = useWindowControlsOverlap(ref, !topEdge)
-
+  const edges = { left: leftEdge, right: rightEdge, top: topEdge }
   const hiddenPanes = useStore($hiddenTreePanes)
   const narrow = useStore($narrowViewport)
   const workspaceMode = useStore($workspaceMode)
@@ -448,15 +706,8 @@ export function TreeGroup({
   // shown one (render-side — the tree keeps `active`).
   // Edit mode (in Advanced) forces toggle-hidden panes visible so they can be
   // rearranged (mirrors tree-split's paneGone) — restores itself on exit.
-  const paneShown = (id: string) =>
-    Boolean(paneFor(id)) && (revealsHidden || !hiddenPanes.has(id)) && !(narrow && paneChrome(paneFor(id)).collapsible)
-
-  const shown = node.panes.filter(paneShown)
   const memoryKey = workspaceScopeKey(workspaceMode, workspaceOwnerKey)
-
-  const activeId = shown.includes(node.active)
-    ? node.active
-    : (resolveRememberedActivePane(memoryKey, shown) ?? shown[0] ?? '')
+  const { activeId, shown } = resolveDisplayedGroupPanes(node, { hiddenPanes, memoryKey, narrow, paneFor, revealsHidden })
 
   const tabKeyboardProps = usePaneTabKeyboard(shown, activeId, ref)
 
@@ -544,20 +795,12 @@ export function TreeGroup({
   const hostedPanes = stableHosts ? node.panes.filter(id => paneChrome(paneFor(id)).lifecycleKeepAlive) : []
   const inlinePanes = mountedPanes.filter(id => !stableHosts || !paneChrome(paneFor(id)).lifecycleKeepAlive)
 
-  // ONE header style: the app's compact pane-header. Whether this zone shows
-  // it is the resolver's call, not this component's — see strip-visibility.ts
-  // for the precedence. The same resolver answers for the toggle command, so
-  // the keystroke and the screen always agree about which way "toggle" points.
-  const stripVisible = tabStripVisibleForZone({
-    active: activeId,
-    isCollapsePane,
-    mode: node.tabStrip,
-    paneFor,
-    shown
-  })
-
-  // A group collapses ALONG its parent split's axis. In a row that means the
-  // WIDTH collapses — a full-width horizontal header would strand a tall
+  // Portal replaces chat-only tabs with conversation chrome. Other zones
+  // retain the shared strip resolver and their persisted visibility choices.
+  const zoneHeader = useZoneHeader(node, { active: activeId, isCollapsePane, paneFor, shown })
+  const { conversationBar, conversationHeader, headerLeading, hideNewTab, pinFirstPaneId, stripTrailing, stripVisible } =
+    zoneHeader
+  const orderedShown = orderPinnedFirst(shown, pinFirstPaneId)
   // empty column, so the minimized form is a narrow vertical rail instead
   // (tabs reading top-to-bottom). In a column (stacked zones) the horizontal
   // header IS the collapsed form, exactly as before.
@@ -566,14 +809,12 @@ export function TreeGroup({
   // multi-tab strip cannot fit in the collapsed 28px track.
   const verticalCollapse = Boolean(node.minimized) && parentAxis === 'row' && !isEmpty
 
-  // A minimized group IS its header, so it shows one regardless.
-  const headerVisible =
-    !isEmpty && !verticalCollapse && (Boolean(node.minimized) || stripVisible || Boolean(pageHeader))
-
-  const topHeaderHeight = titlebarHeight + (tabsBelowControls && headerVisible ? tabStripHeight : 0)
-
-  // Keep the activated tab — and, on the last one, the trailing "+" — inside
-  // the strip's scroll window. Opening a tab past the right edge otherwise
+  // A minimized group IS its header, so it shows one regardless. A conversation bar (Engineer mode's
+  // chat bar) is the top of the chat column and exists even when the user hides the tab strip.
+  const stripShown = zoneStripShown({ conversationBar, minimized: node.minimized, stripVisible })
+  const headerVisible = isZoneHeaderVisible({ headerLeading, isEmpty, pageHeader, stripShown, verticalCollapse })
+  const topHeaderHeight = computeTopHeaderHeight({ headerVisible, portal, tabStripHeight, tabsBelowControls, titlebarHeight })
+  const showNewTab = canShowNewTab(newTab, hideNewTab)
   // left both the new tab and the button that made it out of view.
   useActiveTabVisible(tabsRef, activeId, {
     enabled: headerVisible && !compactTabs,
@@ -589,7 +830,7 @@ export function TreeGroup({
   // (measured: TreeGroup 180 renders cascading into ChatView/Thread/TileChat
   // at ~4.5s each, holding the drag at ~3fps). The menu's items are resolved
   // when it OPENS, so they read the tree with `.get()` at that moment instead.
-  const targetPane = () => menuPane ?? activeId
+  const targetPane = () => menuHitRef.current.chip ?? activeId
 
   // Close targets the right-clicked chip (falling back to the active pane);
   // panes that declare `uncloseable` (the main workspace) or `hideOnly`
@@ -649,6 +890,8 @@ export function TreeGroup({
     minimizeLabel,
     minimized: node.minimized,
     nodeId: node.id,
+    onStripGap: () => menuHitRef.current.stripGap,
+    stripless: zoneStripless(portal, zoneHeader.stripless, paneChrome(active).headerVeto),
     stripVisible,
     tabMenuPrefix: (kit: MenuKit) => paneChrome(paneFor(targetPane())).tabMenuPrefix?.(kit),
     targetPane
@@ -658,34 +901,18 @@ export function TreeGroup({
     <div
       className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-(--ui-editor-surface-background)"
       data-tree-group={node.id}
-      data-window-top={topEdge || undefined}
-      // Advertises the visible tab strip so panes can drop their own
-      // self-naming labels (see [data-pane-self-label] in styles.css).
-      data-zone-header={headerVisible || undefined}
+      {...useZoneFrameAttrs({ active, activeId, edges, headerVisible, isEmpty, portal })}
       // The zone menu opens from the strip, the rail, the edit veil and the
       // body. Only the strip can name a chip, so resolve the target HERE for
       // every one of them — otherwise a right-click off the strip reused the
       // PREVIOUS target, and landing on the uncloseable workspace dropped
       // Close from the menu for a pane that closes fine.
-      onContextMenu={e => {
-        setMenuPane((e.target as HTMLElement).closest('[data-tree-tab]')?.getAttribute('data-tree-tab') ?? undefined)
-      }}
+      onContextMenuCapture={e => noteMenuHit(e.target)}
+      onPointerDownCapture={e => e.pointerType !== 'mouse' && noteMenuHit(e.target)}
       ref={ref}
-      style={
-        wcOverlap
-          ? { paddingTop: wcOverlap.y + wcOverlap.height }
-          : topEdge && verticalCollapse
-            ? { paddingTop: titlebarHeight }
-            : undefined
-      }
+      style={zoneFrameStyle({ portal, titlebarHeight, topEdge, verticalCollapse, wcOverlap })}
     >
-      {wcOverlap && (
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute z-10 [-webkit-app-region:drag]"
-          style={{ height: wcOverlap.height, left: wcOverlap.x, top: wcOverlap.y, width: wcOverlap.width }}
-        />
-      )}
+      <WindowControlsDragSpacer overlap={wcOverlap} />
 
       {/* Minimized in a ROW: a narrow vertical rail — same PaneTab shell as
           the horizontal strip, just `vertical`. Click a tab to restore +
@@ -723,36 +950,34 @@ export function TreeGroup({
 
       {/* Keep the header INSIDE its zone: titlebar drops use the same panel
           bounds, strip refs, focus ownership and split geometry as the body. */}
-      {(headerVisible || (topEdge && !verticalCollapse)) && (
+      {shouldRenderPanelHeader({ headerVisible, portal, topEdge, verticalCollapse }) && (
         <div
-          className="relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)"
-          data-panel-header=""
-          style={topEdge ? { height: topHeaderHeight } : undefined}
+          className={cn(
+            'relative flex min-w-0 shrink-0 bg-(--ui-sidebar-surface-background)',
+            portal && '[-webkit-app-region:drag]'
+          )}
+          data-panel-header="" {...portalDragRegion(portal)}
+          data-window-drag-handle={topEdge && portal ? '' : undefined}
+          style={topEdge ? { height: topHeaderHeightCss(portal, topHeaderHeight) } : undefined}
         >
-          {topEdge && (
+          {topEdge && !portal && (
             <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-left, 100%)' }} />
           )}
+          {headerLeading}
           {pageHeader && headerVisible ? (
-            <div
-              className={cn(
-                'flex min-w-0 flex-1 items-stretch overflow-hidden',
-                tabsBelowControls && 'absolute inset-x-0 bottom-0 h-7'
-              )}
-              data-panel-page-header=""
-            >
-              <PaneTab active>{pageHeader()}</PaneTab>
-            </div>
-          ) : headerVisible && compactTabs ? (
+            <ZonePageHeader belowControls={tabsBelowControls} render={pageHeader} />
+          ) : headerVisible && stripShown && compactTabs ? (
             <CompactZoneTabs
               activeId={activeId}
               belowControls={tabsBelowControls}
               closeable={closeableTab(activeId)}
-              newTab={newTab}
+              newTab={showNewTab ? newTab : null}
               node={node}
+              portal={portal}
               tabActions={paneId => paneChrome(paneFor(paneId)).tabActions?.()}
               tabs={shown.map(id => ({ id, label: tabLabel(id), title: tabText(id) }))}
             />
-          ) : headerVisible ? (
+          ) : headerVisible && stripShown ? (
             <ZoneMenu {...zoneMenu}>
               <PaneTabStrip
                 className={cn('flex-1', tabsBelowControls && 'absolute inset-x-0 bottom-0')}
@@ -772,14 +997,16 @@ export function TreeGroup({
                   }
                 }}
                 ref={stripRef}
-                style={{ cursor: 'grab', WebkitAppRegion: dragging ? 'no-drag' : undefined } as CSSProperties}
+                style={tabStripDragStyle(tabsInTitlebar, dragging)}
                 titlebar={tabsInTitlebar}
                 trailing={
                   <>
+                    {stripTrailing}
                     {minimizable && (
                       <button
                         aria-label={node.minimized ? t.zones.restore : minimizeLabel}
                         className="mx-1 grid size-5 shrink-0 place-items-center self-center [-webkit-app-region:no-drag] rounded-md text-(--ui-text-tertiary) opacity-0 transition-opacity hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:opacity-100 group-hover/pane-header:opacity-100"
+                        data-slot="zone-minimize"
                         onClick={toggleCollapse}
                         onPointerDown={e => e.stopPropagation()}
                         type="button"
@@ -791,10 +1018,11 @@ export function TreeGroup({
                   </>
                 }
               >
-                {shown.map((paneId, index) => {
+                {orderedShown.map((paneId, index) => {
                   const isActive = paneId === activeId && !node.minimized
                   const chrome = paneChrome(paneFor(paneId))
-                  const closeable = closeableTab(paneId)
+                  const isPinnedFirst = paneId === pinFirstPaneId
+                  const closeable = tabCloseableFlag(isPinnedFirst, closeableTab(paneId))
                   const title = tabText(paneId)
                   const isSelected = tabSelection?.groupId === node.id && tabSelection.ids.has(paneId)
 
@@ -804,13 +1032,13 @@ export function TreeGroup({
                       active={isActive}
                       aria-label={title}
                       aria-selected={paneId === activeId}
+                      data-pinned-tab={tabPinnedFlag(isPinnedFirst)}
                       data-tree-tab={paneId}
                       key={paneId}
                       onActivate={() => activateTab(paneId)}
                       onClose={closeable ? () => closeTab(paneId) : undefined}
                       onPointerDown={e => {
                         // Chrome's tab-selection grammar, ahead of activate/drag:
-                        // Shift-click ranges from the anchor, ⌥-click (Ctrl-click
                         // off-Mac) toggles. Neither activates nor starts a drag —
                         // the press IS the selection edit. ⌘-click stays close
                         // (PaneTab claims it first) and ⌃-click stays the macOS
@@ -870,19 +1098,20 @@ export function TreeGroup({
                         // session drop language — link/stack/split); `false` defers
                         // to the generic pane move (the workspace tab on a fresh
                         // draft has no session to link).
-                        if (!chrome.tabDrag?.(e, onTap)) {
-                          startPaneDrag(
-                            paneId,
-                            e,
-                            onTap,
-                            stripRef.current ? { groupId: node.id, strip: stripRef.current } : undefined,
-                            title
-                          )
-                        }
+                        beginOrTapTabDrag({
+                          chrome,
+                          e,
+                          groupId: node.id,
+                          onTap,
+                          paneId,
+                          pinned: isPinnedFirst,
+                          strip: stripRef.current,
+                          title
+                        })
                       }}
                       role="tab"
                       selected={isSelected}
-                      style={{ cursor: 'grab' }}
+                      style={tabCursorStyle(isPinnedFirst)}
                     >
                       {chrome.tabLead ? (
                         <span className="ml-2 -mr-1 flex shrink-0 items-center">
@@ -906,7 +1135,7 @@ export function TreeGroup({
                 app-registered action). The pointerdown focuses this zone
                 first, so the tab lands in THIS strip. Hidden when the active
                 pane is one of a kind and the zone holds no session tabs. */}
-                {newTab && !node.minimized && (
+                {showNewTab && newTab && !node.minimized && (
                   <span
                     className="flex shrink-0 items-center [-webkit-app-region:no-drag]"
                     // The action docks into the FOCUSED chat zone; clicking a
@@ -926,30 +1155,22 @@ export function TreeGroup({
               </PaneTabStrip>
             </ZoneMenu>
           ) : null}
-          {/* Tabs sharing the titlebar band are all `no-drag` and the strip's
-              list scrolls, so a crowded strip can cover every draggable pixel
-              (#112964). Keep one fixed handle OUTSIDE the list. When the tabs
-              drop below the controls the band above them is free — the handle
-              stays flexible and the whole row moves the window. */}
-          {topEdge && (
-            <div
-              aria-hidden="true"
-              className={cn(
-                'self-start [-webkit-app-region:drag]',
-                headerVisible && tabsInTitlebar ? 'shrink-0' : 'min-w-0 flex-1'
-              )}
-              data-window-drag-handle=""
-              style={{
-                height: titlebarHeight,
-                width: headerVisible && tabsInTitlebar ? TITLEBAR_DRAG_HANDLE_WIDTH : undefined
-              }}
+          {/* Engineer mode: the conversation's controls close the bar, always at its far end. */}
+          {conversationBar && conversationHeader}
+          {/* Keep a fixed drag handle outside scrolling Classic tabs (#112964);
+              Portal drags on the bar and reserves WCO via portal-shell.css padding. */}
+          {topEdge && !portal && (
+            <ClassicTitlebarTrailing
+              headerVisible={headerVisible}
+              tabsInTitlebar={tabsInTitlebar}
+              titlebarHeight={titlebarHeight}
             />
-          )}
-          {topEdge && (
-            <div aria-hidden="true" className="shrink-0" style={{ width: 'var(--panel-titlebar-right, 0px)' }} />
           )}
         </div>
       )}
+
+      {/* Default mode: one floating control over the stage's top-end corner, no bar. */}
+      {!conversationBar && conversationHeader}
 
       {/* Body: the zone's pane content — the active pane and bounded hot-hidden
           cache stay mounted in absolute layers; parked panes are unmounted.
@@ -980,6 +1201,8 @@ export function TreeGroup({
               key={paneId}
               paneId={paneId}
               visible={paneId === activeId && !node.minimized}
+              windowEnd={topEdge && rightEdge}
+              windowStart={topEdge && leftEdge}
             />
           ))}
           {isEmpty ? (
@@ -1015,7 +1238,7 @@ export function TreeGroup({
                       <PaneLifecycleContext.Provider
                         value={node.minimized ? 'hot-hidden' : (paneLifecycle[paneId]?.lifecycle ?? 'visible')}
                       >
-                        <PaneVisibleContext.Provider value={isActive}>
+                        <PaneVisibleContext.Provider value={parentVisible && isActive}>
                           <ContribBoundary id={pane.id} key={paneEpochs[paneId] ?? 0}>
                             <ContribRender render={pane.render} />
                           </ContribBoundary>
@@ -1133,6 +1356,11 @@ const REGION: Record<DropPosition, CSSProperties> = {
  * ONE dashed sheet per zone (DROP_SHEET_CLASS — the composer drop and the zone
  * targets speak identically): a quiet outline over every eligible zone,
  * accent-lit over the target, morphing to the hovered half for an edge split.
+ *
+ * A pane drag's SOURCE zone paints an idle outline only while it can still
+ * receive the block: a zone holding nothing but the dragged panes is skipped
+ * on BOTH sides of the drag via the one shared `zoneAcceptsDrop` predicate
+ * (drag-session), so a lit zone and a committed drop cannot disagree.
  */
 function ZoneDropOverlay({ node }: { node: GroupNode }) {
   const dragging = useStore($treeDragging)
@@ -1162,10 +1390,9 @@ function ZoneDropOverlay({ node }: { node: GroupNode }) {
     return null
   }
 
-  const isDragSource = node.panes.includes(dragging)
-
-  // The source zone, when it holds only the dragged pane, has nothing to drop.
-  if (isDragSource && node.panes.length === 1) {
+  // A zone holding only the moving block has nothing to receive it: the
+  // resolver never targets it, so its sheet must not paint either.
+  if (!sessionDrag && !zoneAcceptsDrop(node.panes, movingPanes(node.id, node.panes, dragging))) {
     return null
   }
 

@@ -1,0 +1,306 @@
+import { useStore } from '@nanostores/react'
+import { Select as SelectPrimitive } from 'radix-ui'
+import { type ReactElement, useCallback, useEffect, useEffectEvent, useRef, useState } from 'react'
+
+import { AgentOrb } from '@/components/ui/agent-orb'
+import { Button } from '@/components/ui/button'
+import { Codicon } from '@/components/ui/codicon'
+import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/components/ui/context-menu'
+import { KbdCombo } from '@/components/ui/kbd'
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator } from '@/components/ui/select'
+import { Tip } from '@/components/ui/tooltip'
+import type { SessionInfo } from '@/hermes'
+import { useResizeObserver } from '@/hooks/use-resize-observer'
+import { useI18n } from '@/i18n'
+import { ChevronDown, Message as IconMessage } from '@/lib/icons'
+import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
+import { $defaultProfileRoute } from '@/store/default-profile'
+import { recordAction } from '@/store/desktop-metrics'
+import { recordIaAction } from '@/store/ia-metrics'
+import { $bindings, bindingsFor } from '@/store/keybinds'
+import { $activeGatewayProfile, $newChatRoute, $profiles } from '@/store/profile'
+import { knownSessionOwner } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
+import { $sessionTiles } from '@/store/session-states'
+import { claimSimplifiedNewSession } from '@/store/simplified-new-session'
+
+import { agentMachine } from '../../agent-settings/landing'
+import { type NewSessionSplitHandler, startNewSessionDrag } from '../new-session-drag'
+import { tileOwnerRoute } from '../session-tile-owner'
+
+import { useNewSessionCopy } from './simplified-new-session-copy'
+import {
+  newSessionSplitTarget,
+  rankNewSessionAgents,
+  startSimplifiedAgentSession
+} from './simplified-new-session-model'
+import { CONTEXT_SPLIT_KIT, SplitSubmenu } from './split-submenu'
+import { agentKey, useSimplifiedAgents } from './use-simplified-agents'
+
+/** Classic's New session split affordances on the row: right-click "Open in split ▸", and a drag onto
+ *  a chat zone's strip or edge that creates the chat there. A sub-threshold release stays the row's
+ *  click, and an engaged drag suppresses it. */
+function NewSessionSplitSource({
+  children,
+  label,
+  onSplit,
+  target
+}: {
+  children: ReactElement
+  label: string
+  onSplit?: NewSessionSplitHandler
+  /** The owner the split chat gets: the agent the row's click would start. */
+  target: ReturnType<typeof newSessionSplitTarget>
+}) {
+  const { t } = useI18n()
+
+  if (!onSplit) {
+    return children
+  }
+
+  const split: NewSessionSplitHandler = (dir, placement) => onSplit(dir, { ...placement, ...target })
+
+  return (
+    <ContextMenu>
+      <ContextMenuTrigger
+        asChild
+        onPointerDown={event =>
+          startNewSessionDrag(
+            placement => split(placement.dir, { anchor: placement.anchor, before: placement.before }),
+            event
+          )
+        }
+      >
+        {children}
+      </ContextMenuTrigger>
+      <ContextMenuContent aria-label={label}>
+        <SplitSubmenu kit={CONTEXT_SPLIT_KIT} label={t.sidebar.row.openInSplit} onSplit={dir => split(dir)} />
+      </ContextMenuContent>
+    </ContextMenu>
+  )
+}
+
+export function SimplifiedNewSession({
+  hidden = false,
+  sessions,
+  onFallback,
+  onSplit
+}: {
+  /** Render nothing while keeping the shortcut claim mounted (e.g. while sidebar search owns the slot). */
+  hidden?: boolean
+  sessions: SessionInfo[]
+  /** The host's own fresh-draft action, run when this row has no agent to start. A host that mounts
+   *  the row purely as a picker omits it — the row then declines the shortcut rather than swallowing
+   *  it (see `request`). */
+  onFallback?: () => void
+  /** Create the new chat as a tile instead (the classic row's "Open in split" and drag-to-edge). */
+  onSplit?: NewSessionSplitHandler
+}) {
+  const { t } = useI18n()
+  const c = useNewSessionCopy()
+  const { agents, owner } = useSimplifiedAgents([])
+  const profile = useStore($activeGatewayProfile)
+  const profiles = useStore($profiles)
+  const defaultRoute = useStore($defaultProfileRoute)
+  const focusedSessionId = useStore($focusedStoredSessionId)
+  const tiles = useStore($sessionTiles)
+
+  // A draft on screen is owned by the agent pinned for it, not by the ambient profile.
+  const draft = useStore($newChatRoute)
+
+  const viewedOwner = focusedSessionId
+    ? (tileOwnerRoute(tiles, sessions, focusedSessionId) ?? knownSessionOwner(sessions, focusedSessionId))
+    : (draft ?? undefined)
+
+  const viewedRoute: null | undefined | { connectionId: null | string; profile: string; targetProfile?: string } =
+    typeof viewedOwner === 'string' ? { connectionId: owner, profile: viewedOwner } : viewedOwner
+
+  const viewedProfile = viewedRoute?.profile ?? profile
+  const viewedConnection = viewedRoute?.connectionId ?? owner
+  const bindings = useStore($bindings)
+  const shortcut = bindingsFor('session.new', bindings)[0]
+  const [open, setOpen] = useState(false)
+  const splitButton = useRef<HTMLDivElement>(null)
+  const [pickerWidth, setPickerWidth] = useState<number>()
+
+  const measure = useCallback((entries: readonly ResizeObserverEntry[]) => {
+    if (entries[0]) {
+      setPickerWidth(entries[0].contentRect.width)
+    }
+  }, [])
+
+  useResizeObserver(measure, splitButton)
+  const picked = useRef(false)
+
+  const viewedAgent = agentSidebarKey({
+    connectionId: viewedConnection,
+    profile: viewedRoute?.targetProfile || viewedProfile
+  })
+
+  const ranked = rankNewSessionAgents(agents, sessions, owner, viewedAgent)
+
+  const savedLocalDefault =
+    defaultRoute &&
+    agentMachine(defaultRoute.connectionId) === agentMachine(owner) &&
+    profiles.some(item => item.name === defaultRoute.profile)
+      ? defaultRoute.profile
+      : null
+
+  const defaultProfile = savedLocalDefault ?? profiles.find(item => item.is_default)?.name ?? 'default'
+
+  // The button's own target: the agent of the chat being viewed (so, after a pick, the agent just
+  // used), else the most recently used one.
+  const selected = agents.find(agent => agentKey(agent) === viewedAgent) ?? ranked[0]
+
+  const targetLabel = selected ? `${selected.label} · ${selected.gateway}` : c.newSessionIn
+
+  function changeOpen(next: boolean) {
+    if (next && !open) {
+      picked.current = false
+
+      recordIaAction('ia.new_session.sidebar')
+
+      recordIaAction('ia.new_session.picker_opened')
+
+      if (!$focusedStoredSessionId.get()) {
+        recordIaAction('ia.new_session.picker_on_new')
+      }
+    } else if (!next && open && !picked.current) {
+      recordIaAction('ia.new_session.dismissed')
+    }
+
+    setOpen(next)
+  }
+
+  /** The row's command. Answers whether it opened a chat, so the keyboard shortcut falls back to the
+   *  shell's own fresh draft when this row has nothing to start (see the claim below). */
+  function request(): boolean {
+    picked.current = true
+    changeOpen(false)
+
+    if (selected) {
+      recordIaAction('ia.new_session.specific')
+      startSimplifiedAgentSession(selected)
+
+      return true
+    }
+
+    if (!onFallback) {
+      return false
+    }
+
+    onFallback()
+
+    return true
+  }
+
+  // A pick IS the action: it opens a new chat with that agent (or a blank one) at once, and never
+  // re-targets the button behind the user's back.
+  function pick(id: string) {
+    picked.current = true
+    const agent = agents.find(item => item.id === id)
+
+    if (agent) {
+      recordIaAction('ia.new_session.specific')
+      startSimplifiedAgentSession(agent)
+    } else {
+      recordIaAction('ia.new_session.default')
+      startSimplifiedAgentSession({ connectionId: owner, profile: defaultProfile })
+    }
+  }
+
+  const onCommand = useEffectEvent(() => {
+    recordIaAction('ia.new_session.command')
+
+    return request()
+  })
+
+  // The claim answers the shortcut: a row with no agent to start and no fresh-draft action of its own
+  // (a picker-only mount) returns false, so `session.new` runs the shell's own draft instead of
+  // swallowing the chord on a row the user cannot reach.
+  useEffect(() => claimSimplifiedNewSession(() => onCommand()), [])
+
+  if (hidden) {
+    return null
+  }
+
+  const button = (
+    <Button
+      aria-label={t.sidebar.nav['new-session']}
+      className="portal-new-session-main"
+      onClick={() => {
+        recordAction('session.new', 'click')
+        recordIaAction('ia.new_session.sidebar')
+        request()
+      }}
+      variant="ghost"
+    >
+      <IconMessage aria-hidden className="portal-new-session-icon" />
+      <span className="portal-new-session-label">{t.sidebar.nav['new-session']}</span>
+      {shortcut && <KbdCombo aria-hidden className="portal-kbd" combo={shortcut} data-slot="new-session-shortcut" />}
+    </Button>
+  )
+
+  return (
+    <div className="portal-new-session" data-slot="new-session-split" ref={splitButton}>
+      <NewSessionSplitSource
+        label={t.sidebar.nav['new-session']}
+        onSplit={onSplit}
+        target={newSessionSplitTarget(selected)}
+      >
+        {button}
+      </NewSessionSplitSource>
+      {agents.length > 1 && (
+        <Select
+          onOpenChange={changeOpen}
+          onValueChange={pick}
+          open={open}
+          // Never a held selection: picking the button's current agent must fire too.
+          value=""
+        >
+          <Tip className={open ? 'hidden' : undefined} label={`${c.newSessionIn}: ${targetLabel}`}>
+            <SelectPrimitive.Trigger asChild>
+              <Button
+                aria-label={`${c.newSessionIn}: ${targetLabel}`}
+                className="portal-new-session-picker"
+                variant="ghost"
+              >
+                {selected && <AgentOrb connectionId={selected.connectionId} profile={selected.profile} size={20} />}
+                <ChevronDown aria-hidden className="portal-section-chevron" />
+              </Button>
+            </SelectPrimitive.Trigger>
+          </Tip>
+          <SelectContent align="end" className="new-session-picker" style={{ width: pickerWidth }}>
+            <SelectGroup>
+              <SelectLabel className="new-session-picker-label">{c.newSessionIn}</SelectLabel>
+              {ranked.map(agent => (
+                <SelectItem
+                  aria-label={`${agent.label} · ${agent.gateway}`}
+                  aria-labelledby={undefined}
+                  className="new-session-option"
+                  key={agent.id}
+                  textValue={agent.label}
+                  value={agent.id}
+                >
+                  <AgentOrb connectionId={agent.connectionId} profile={agent.profile} size={22} />
+                  <span className="new-session-option-name">{agent.label}</span>
+                  <span className="new-session-option-meta">{agent.gateway}</span>
+                </SelectItem>
+              ))}
+              <SelectSeparator />
+              <SelectItem className="new-session-option" textValue={c.blank} value="blank">
+                <span aria-hidden className="new-session-option-tile">
+                  <Codicon name="circle-outline" />
+                </span>
+                <span className="new-session-option-name">
+                  {c.blank}
+                  <span className="new-session-option-hint">{c.blankHint}</span>
+                </span>
+              </SelectItem>
+            </SelectGroup>
+          </SelectContent>
+        </Select>
+      )}
+    </div>
+  )
+}

@@ -39,7 +39,7 @@ def _no_chromium_download():
     """A test that reaches the launcher without a fake binary must never start PM's ~170 MB Chromium
     download; the one-shot auto-install is pinned to "declined"."""
     try:
-        import tools.browser_launcher as launcher
+        from browser import launcher
     except Exception:
         yield
         return
@@ -71,7 +71,7 @@ def _no_host_bot_desktop_autostart():
     tests that exercise the desktop path monkeypatch ``runtime`` themselves.
     """
     try:
-        from tools.bot_desktop import runtime as bd_runtime
+        from bots.desktop import runtime as bd_runtime
     except Exception:
         yield
         return
@@ -83,7 +83,7 @@ def _no_host_bot_desktop_autostart():
 def _materialize_mcp_sdk_symbols():
     """Materialize the lazily-imported MCP SDK before each tools test.
 
-    ``tools/mcp_tool.py`` defers the ~260ms ``mcp`` SDK import until first
+    ``tools/mcp/client.py`` defers the ~260ms ``mcp`` SDK import until first
     real use (CLI startup perf). Tests in this directory patch SDK symbols
     (``ClientSession``, ``stdio_client``, ``_MCP_HTTP_AVAILABLE``, ...) on
     the module and expect the pre-lazy eager-import world: symbols bound,
@@ -92,7 +92,7 @@ def _materialize_mcp_sdk_symbols():
     can never clobber a patched flag mid-test (it no-ops once attempted).
     """
     try:
-        from tools import mcp_tool
+        from tools.mcp import connection as mcp_tool
         mcp_tool._ensure_mcp_sdk()
     except Exception:
         pass
@@ -155,7 +155,7 @@ def grant_computer_use_approvals(monkeypatch):
     computer_use fails CLOSED when nobody can answer (no interactive user, no
     gateway), so dispatch tests that only care about routing must present an
     interactive CLI with a granting callback. "once" persists nothing, so no
-    grant leaks into ``tools.approval``'s session/permanent stores.
+    grant leaks into ``approval.gate``'s session/permanent stores.
     """
     from tools.computer_use import tool as cu_tool
 
@@ -172,68 +172,3 @@ def web_registry_populated():
     yield
     from agent.web_search_registry import _reset_for_tests
     _reset_for_tests()
-
-
-class FakeKeepWarmTimer:
-    """Inert TTS keep-warm ``threading.Timer``: records its interval; ``fire()`` runs the unload."""
-
-    def __init__(self, interval, function, args=None, kwargs=None):
-        self.interval, self.function, self.args = interval, function, tuple(args or ())
-        self.started = self.cancelled = self.daemon = False
-
-    def start(self):
-        self.started = True
-
-    def cancel(self):
-        self.cancelled = True
-
-    @property
-    def pending(self):
-        return self.started and not self.cancelled
-
-    def fire(self):
-        self.function(*self.args)
-
-
-@pytest.fixture
-def tts_keep_warm_timers(monkeypatch):
-    """Every keep-warm timer the TTS lease lifecycle creates, as ``FakeKeepWarmTimer``s."""
-    from tools import tts_tool_lifecycle
-    created: list = []
-
-    def make(*args, **kwargs):
-        created.append(timer := FakeKeepWarmTimer(*args, **kwargs))
-        return timer
-    monkeypatch.setattr(tts_tool_lifecycle, "_make_keep_warm_timer", make)
-    return created
-
-
-@pytest.fixture
-def tts_lifecycle_reset():
-    """Empty TTS leases, owners and resident local models around a test; opt in per module."""
-    from tools import tts_tool_lifecycle, tts_tool_local
-
-    def reset():
-        tts_tool_lifecycle._reset_tts_leases_for_tests()
-        for cache in tts_tool_local._LOCAL_TTS_MODEL_CACHES.values():
-            cache.clear()
-    reset()
-    yield
-    reset()
-
-
-@pytest.fixture
-def disable_lazy_stt_install():
-    """Disarm the runtime lazy-install probe so static ``_HAS_FASTER_WHISPER``
-    patches accurately simulate 'faster-whisper not installed'.
-
-    Without this, ``_try_lazy_install_stt()`` calls
-    ``importlib.util.find_spec("faster_whisper")``, which returns truthy
-    whenever the package is installed in the dev / CI environment —
-    defeating the test's ``_HAS_FASTER_WHISPER=False`` patch.
-
-    Opt in at module scope with
-    ``pytestmark = pytest.mark.usefixtures("disable_lazy_stt_install")``.
-    """
-    with patch("tools.transcription_tools._try_lazy_install_stt", return_value=False):
-        yield

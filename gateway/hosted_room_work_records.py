@@ -341,7 +341,7 @@ def prepare_delivery_locked(conn, *, room_id, target_install_id, route_generatio
     old_record = storage.validate_stored_locked(conn, PENDING_TABLE, old) if old is not None else None
     if old is not None and old["disposition"] != "current":
         raise WorkRecordError("pending work record is not current")
-    if old is not None and old["status"] != "acked":
+    if old is not None and old_record is not None and old["status"] != "acked":
         if old["route_generation"] == route_generation and old["status"] in BLOCKED_DELIVERY_STATUSES:
             return None
         record = old_record

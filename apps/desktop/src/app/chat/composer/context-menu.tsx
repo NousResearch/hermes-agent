@@ -53,7 +53,7 @@ export function ContextMenu({
               aria-label={state.tools.label}
               className={cn(
                 GHOST_ICON_BTN,
-                'data-[state=open]:bg-(--chrome-action-hover) data-[state=open]:text-foreground'
+                'data-[state=open]:bg-(--chrome-action-hover) data-[state=open]:text-foreground aria-[expanded=true]:bg-(--chrome-action-hover) aria-[expanded=true]:text-foreground'
               )}
               disabled={!state.tools.enabled}
               size="icon"

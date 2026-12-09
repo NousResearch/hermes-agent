@@ -631,7 +631,7 @@ def test_a_launch_body_starts_provider_extraction_under_the_launcher_it_chose_fo
     host, tags, home = _tagging_launch_host(tmp_path, monkeypatch, "RUNNER_TAG=edited-since\n")
     _hosted_model_provider(home)
     if env_builder == "first_imported_by_the_start":  # its blocklist reads the registry, which extracts
-        for module in ("tools.environments.local", "tools.environments.local_env_policy"):
+        for module in ("terminal_backends.local", "terminal_backends.local_env_policy"):
             monkeypatch.delitem(sys.modules, module, raising=False)
         PROVIDER_REGISTRY.sync_before_first_read()
     try:
@@ -650,7 +650,7 @@ def test_a_profile_marked_after_its_start_chose_does_not_lend_that_launcher_to_i
     (the managed overlay's, here none), not the profile's own."""
     from hermes_cli import plugin_isolation as iso
     from hermes_cli import profiles_run_elsewhere as pre
-    import tools.environments.local  # loaded, as in a running process: its import lists the providers
+    import terminal_backends.local  # loaded, as in a running process: its import lists the providers
 
     seen, runner = tmp_path / "seen", tmp_path / "runner"
     runner.write_text(f'#!/bin/sh\necho "$*" >> "{seen}"\nexec "$@"\n', encoding="utf-8")

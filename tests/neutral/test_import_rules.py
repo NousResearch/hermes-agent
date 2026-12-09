@@ -64,6 +64,16 @@ def test_duplicate_and_missing_ids_and_non_objects():
     ]
 
 
+def test_ids_with_control_characters_are_refused():
+    assert _failed([_s("a\r\n@echo extra-line"), _s("b\x00"), _s("c\x85d"), _s("d\tx")]) == {
+        "a\r\n@echo extra-line": "session id contains control characters",
+        "b\x00": "session id contains control characters",
+        "c\x85d": "session id contains control characters",
+        "d\tx": "session id contains control characters",
+    }
+    assert _errors([_s("agent:main:legacy/session id_2026"), _s(" padded\n")]) == []
+
+
 def test_message_list_shape():
     assert _failed([_s("a") | {"messages": "nope"}]) == {"a": "messages must be a list"}
     assert _failed([_s("a", [_msg("user", "x", 0), "string message"])]) == {"a": "messages must contain only objects"}

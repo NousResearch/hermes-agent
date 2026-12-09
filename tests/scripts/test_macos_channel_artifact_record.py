@@ -365,3 +365,59 @@ def test_macos_record_refuses_a_root_without_its_outer_dmg(tmp_path, monkeypatch
     with pytest.raises(ValueError, match="Expected exactly one artifact"):
         release_artifacts.record("macos", "arm64", root, tag, commit, out, channel_request=request)
     assert not out.exists()
+
+
+def test_macos_canary_record_requires_underscore_filename_and_keeps_semver_version(tmp_path, monkeypatch):
+    """Canary macOS artifacts use '_' in filenames (matching R2/CDN77) while Info.plist/stamp keep SemVer '+'."""
+    commit = "a" * 40
+    tag = "canary.20261208T031250Z-v0.23.6"
+    version = "0.23.6+canary.20261208T031250Z"
+    file_version = "0.23.6_canary.20261208T031250Z"
+    stamp = {"commit": commit, "tag": tag, "baseVersion": version}
+
+    def codesign(argv, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, stderr="TeamIdentifier=ABCDEFGHIJ\n")
+
+    monkeypatch.setattr(release_artifacts.subprocess, "run", codesign)
+
+    def make_root(label: str, filename_version: str):
+        root = tmp_path / label
+        (root / "mac" / "Hermes.app").mkdir(parents=True)
+        package = root / f"HermesBundled-{filename_version}-mac-arm64.zip"
+        with zipfile.ZipFile(package, "w") as archive:
+            archive.writestr("Hermes.app/Contents/Info.plist", plistlib.dumps({
+                "CFBundleIdentifier": "ai.hermes.canary",
+                "CFBundleShortVersionString": version,
+            }))
+            archive.writestr("Hermes.app/Contents/Resources/install-stamp.json", json.dumps(stamp))
+        _add_outer_dmg(root, package, feed=True)
+        return root, package
+
+    ok_root, ok_pkg = make_root("underscore-canary", file_version)
+    out = ok_root / "metadata.json"
+    release_artifacts.record("macos", "arm64", ok_root, tag, commit, out)
+    metadata = json.loads(out.read_text(encoding="utf-8-sig"))
+    assert metadata["version"] == version
+    assert metadata["filename"] == ok_pkg.name
+    assert "+" not in metadata["filename"]
+
+    bad_root, _ = make_root("plus-canary", version)
+    with pytest.raises(ValueError, match="filename differs from requested version"):
+        release_artifacts.record("macos", "arm64", bad_root, tag, commit, bad_root / "metadata.json")
+
+    # Commit claims also accept the canonical '_' filename (alongside legacy '+' above).
+    claim_tag = "commit.20261208T031250Z-v0.23.6"
+    claim_version = "0.23.6+commit.20261208T031250Z"
+    claim_root = tmp_path / "underscore-commit"
+    (claim_root / "mac" / "Hermes.app").mkdir(parents=True)
+    claim_pkg = claim_root / "HermesBundled-0.23.6_commit.20261208T031250Z-mac-arm64.zip"
+    with zipfile.ZipFile(claim_pkg, "w") as archive:
+        archive.writestr("Hermes.app/Contents/Info.plist", plistlib.dumps({
+            "CFBundleIdentifier": "ai.hermes.commit",
+            "CFBundleShortVersionString": claim_version,
+        }))
+        archive.writestr("Hermes.app/Contents/Resources/install-stamp.json", json.dumps({
+            "source": "commit-build", "commit": commit, "tag": claim_tag, "baseVersion": claim_version,
+        }))
+    release_artifacts.record("macos", "arm64", claim_root, claim_tag, commit, claim_root / "metadata.json")
+    assert json.loads((claim_root / "metadata.json").read_text(encoding="utf-8-sig"))["filename"] == claim_pkg.name

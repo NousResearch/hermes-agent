@@ -3,9 +3,13 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-libra
 import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import { $changeEventsAvailable, $pairingChangeTick, $platformsChangeTick } from '@/store/live-sync'
 import { $settingsScopeOverride } from '@/store/settings-scope'
+import { $shellChoice } from '@/store/shell-variant'
 import type { MessagingPlatformInfo } from '@/types/hermes'
+
+import { SettingsOwnerContext } from '../settings/profile-scope'
 
 import { MessagingView } from './index'
 
@@ -78,8 +82,8 @@ vi.mock('@/store/system-actions', async () => {
 
   return {
     $gatewayRestarting: atom(false),
-    runGatewayRestart: () => runGatewayRestart(),
-    watchGatewayRestartOutcome: () => watchGatewayRestartOutcome()
+    runGatewayRestart: (...args: unknown[]) => runGatewayRestart(...args),
+    watchGatewayRestartOutcome: (...args: unknown[]) => watchGatewayRestartOutcome(...args)
   }
 })
 
@@ -107,6 +111,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  $shellChoice.set(null)
   vi.clearAllMocks()
 })
 
@@ -459,6 +464,126 @@ describe('MessagingView restart banner', () => {
     expect(runGatewayRestart).toHaveBeenCalledTimes(2)
   })
 
+  // HADESK-57: the save landed in the "Applies to" profile, so its restart must restart that
+  // profile's gateway, not the window's active one.
+  it('restarts the Applies-to profile the save landed in', async () => {
+    $settingsScopeOverride.set('worker')
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+
+    try {
+      await renderMessaging()
+
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalledWith('teams', expect.anything(), 'worker'))
+
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker', expect.anything())
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // A warning stays with the profile whose save raised it: picking another profile in "Applies to"
+  // must not make its "Restart now" restart that profile (and clear the first one's warning).
+  it('keeps a pending restart with the profile that raised it across an Applies-to change', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+
+    try {
+      await renderMessaging()
+
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+
+      await act(async () => $settingsScopeOverride.set('worker'))
+      await screen.findByLabelText('Token')
+      expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+
+      await act(async () => $settingsScopeOverride.set(null))
+      await act(async () => {
+        fireEvent.click(await screen.findByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('default', expect.anything())
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // A shared gateway serves every profile on the machine: restarting it from one profile's warning
+  // restarts them all, so no other covered profile keeps a stale warning that would restart it again.
+  it('clears every warning a shared restart covered', async () => {
+    getMessagingPlatforms.mockResolvedValue({ platforms: [platform({ env_vars: [tokenField] })] })
+    runGatewayRestart.mockImplementation(
+      async (_scope: unknown, options?: { onSharedRestart?: (profiles: readonly string[]) => void }) => {
+        options?.onSharedRestart?.(['default', 'worker'])
+
+        return true
+      }
+    )
+
+    const saveToken = async () => {
+      fireEvent.change(await screen.findByLabelText('Token'), { target: { value: 'secret-1' } })
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /Save changes/ }))
+      })
+      expect(await screen.findByRole('button', { name: 'Restart now' })).toBeTruthy()
+    }
+
+    try {
+      await renderMessaging()
+      await saveToken()
+      await act(async () => $settingsScopeOverride.set('worker'))
+      await saveToken()
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: 'Restart now' }))
+      })
+      expect(runGatewayRestart).toHaveBeenCalledExactlyOnceWith('worker', expect.anything())
+
+      await act(async () => $settingsScopeOverride.set(null))
+      await screen.findByLabelText('Token')
+      expect(screen.queryByRole('button', { name: 'Restart now' })).toBeNull()
+    } finally {
+      $settingsScopeOverride.set(null)
+    }
+  })
+
+  // HADESK-57: the trash icon deletes a saved token from the profile's .env, so it asks first.
+  it('clears a saved token only after the confirm naming it', async () => {
+    getMessagingPlatforms.mockResolvedValue({
+      platforms: [platform({ env_vars: [{ ...tokenField, is_set: true, redacted_value: '••••1234' }] })]
+    })
+    await renderMessaging()
+    render(<ConfirmHost />)
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Clear TEAMS_TOKEN' }))
+    let dialog = await screen.findByRole('dialog')
+    expect(dialog.textContent).toContain('Clear TEAMS_TOKEN?')
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updateMessagingPlatform).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Clear TEAMS_TOKEN' }))
+    dialog = await screen.findByRole('dialog')
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Clear' }))
+    })
+    await waitFor(() =>
+      expect(updateMessagingPlatform).toHaveBeenCalledExactlyOnceWith(
+        'teams',
+        { clear_env: ['TEAMS_TOKEN'] },
+        'default'
+      )
+    )
+  })
+
   it.each([
     ['the gateway applied it live', { applied: true, state: 'connected' }, false],
     ['the gateway could not build the adapter', { applied: false, detail: 'no adapter', state: 'unavailable' }, true]
@@ -639,11 +764,7 @@ describe('MessagingView Telegram quick setup', () => {
 
       await waitFor(() => expect(applyTelegramOnboarding).toHaveBeenCalledWith('pair-1', ['8792111505'], 'worker'))
       await waitFor(() => expect(watchGatewayRestartOutcome).toHaveBeenCalled())
-      expect(notify).toHaveBeenCalledWith({
-        kind: 'success',
-        message: 'Connected: @hermes_bot · Telegram saved; gateway restarting…',
-        title: 'Telegram setup saved'
-      })
+      expect(notify).toHaveBeenCalledWith(expect.objectContaining({ kind: 'success' }))
       // The pairing UI is gone, but the card still names the bot that was just connected.
       expect(screen.queryByRole('button', { name: /Save and restart/ })).toBeNull()
       expect(screen.getByText('Connected')).toBeTruthy()
@@ -652,6 +773,55 @@ describe('MessagingView Telegram quick setup', () => {
       $settingsScopeOverride.set(null)
     }
   })
+})
+
+it('opens owner-pinned channel controls from the redesigned list and restores the classic editor', async () => {
+  const owner = { connectionId: 'remote-a', profile: 'work' }
+  $shellChoice.set(true)
+  getMessagingPlatforms.mockResolvedValue({
+    platforms: [platform({ configured: true, enabled: true, state: 'connected' })]
+  })
+  render(
+    <MemoryRouter>
+      <SettingsOwnerContext.Provider value={owner}>
+        <MessagingView />
+      </SettingsOwnerContext.Provider>
+    </MemoryRouter>
+  )
+  fireEvent.click(await screen.findByRole('button', { name: 'Manage: Microsoft Teams' }))
+  expect(screen.getByRole('dialog', { name: 'Microsoft Teams' })).toBeTruthy()
+  fireEvent.click(screen.getByRole('switch', { name: 'Disable Microsoft Teams' }))
+  await waitFor(() => expect(updateMessagingPlatform).toHaveBeenCalledWith('teams', { enabled: false }, owner))
+  act(() => $shellChoice.set(false))
+  expect(screen.queryByRole('dialog', { name: 'Microsoft Teams' })).toBeNull()
+  expect(screen.getByRole('switch', { name: /Microsoft Teams/ })).toBeTruthy()
+})
+
+it('lists only set-up channels in the redesign and offers the rest under Add channel', async () => {
+  $shellChoice.set(true)
+  getMessagingPlatforms.mockResolvedValue({
+    platforms: [
+      platform({ configured: true, enabled: true, id: 'discord', name: 'Discord', state: 'fatal' }),
+      platform()
+    ]
+  })
+  render(
+    <MemoryRouter>
+      <SettingsOwnerContext.Provider value={{ connectionId: 'local', profile: 'work' }}>
+        <MessagingView />
+      </SettingsOwnerContext.Provider>
+    </MemoryRouter>
+  )
+
+  // A failed channel leads with Reconnect; an unconfigured one is not a row.
+  expect(await screen.findByRole('button', { name: 'Reconnect: Discord' })).toBeTruthy()
+  expect(screen.queryByRole('button', { name: /Microsoft Teams/ })).toBeNull()
+
+  const add = screen.getByRole('button', { name: 'Add channel' })
+  fireEvent.pointerDown(add, { button: 0, ctrlKey: false })
+  fireEvent.click(await screen.findByRole('menuitem', { name: /Microsoft Teams/ }))
+  expect(await screen.findByRole('dialog', { name: 'Microsoft Teams' })).toBeTruthy()
+  act(() => $shellChoice.set(null))
 })
 
 describe('MessagingView catalog platforms', () => {

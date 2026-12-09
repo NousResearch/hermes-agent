@@ -23,7 +23,7 @@ from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import carry_inbound_dedup, hand_over_held_inbound
-from gateway.restart import is_global_startup_conflict
+from gateway.restart import is_foreign_startup_conflict
 from gateway.run_shutdown import _log_suppressed
 
 logger = logging.getLogger("gateway.run")
@@ -597,6 +597,9 @@ class GatewaySecondaryReconnectMixin:
                         superseded = bool(current_task and current_task.cancelling()) or slot not in (None, current_task)
                         if platform not in profile_map and not superseded:
                             profile_map[platform] = adapter
+                            # Free the slot now, as the launch profile's install does: a fatal on this adapter
+                            # during the awaits below must queue a new reconnect, not find this one (#166987).
+                            self._release_secondary_reconnect_slot(profile_name, platform, current_task)
                             hand_over_held_inbound(predecessor, adapter)
                             self._sync_voice_mode_state_to_adapter(adapter)
                             logger.info("✓ %s reconnected (profile: %s)", platform.value, profile_name)
@@ -655,15 +658,18 @@ class GatewaySecondaryReconnectMixin:
                 await asyncio.sleep(backoff)
                 discount_suspended_wait((queue_info,), slept_from, backoff)
         finally:
-            # Release our slot unless a newer task already owns it.
-            pending = self._profile_failed_platforms
-            profile_pending = pending.get(profile_name) if isinstance(pending, dict) else None
-            if isinstance(profile_pending, dict):
-                task = profile_pending.get(platform)
-                if not isinstance(task, asyncio.Task) or task is current_task:
-                    profile_pending.pop(platform, None)
-                    if not profile_pending:
-                        pending.pop(profile_name, None)
+            self._release_secondary_reconnect_slot(profile_name, platform, current_task)
+
+    def _release_secondary_reconnect_slot(self, profile_name: str, platform: Platform, current_task) -> None:
+        """Release our reconnect slot unless a newer task already owns it."""
+        pending = self._profile_failed_platforms
+        profile_pending = pending.get(profile_name) if isinstance(pending, dict) else None
+        if isinstance(profile_pending, dict):
+            task = profile_pending.get(platform)
+            if not isinstance(task, asyncio.Task) or task is current_task:
+                profile_pending.pop(platform, None)
+                if not profile_pending:
+                    pending.pop(profile_name, None)
 
     def _schedule_secondary_profile_startup_reconnect(
         self, profile_name: str, platform: Platform, adapter: Optional[BasePlatformAdapter] = None
@@ -673,11 +679,12 @@ class GatewaySecondaryReconnectMixin:
         when nothing was built at all (a platform whose creation may still heal)."""
         if not getattr(adapter, "fatal_error_retryable", True):
             return
-        if adapter is not None and is_global_startup_conflict(getattr(adapter, "fatal_error_code", None)):
+        if adapter is not None and is_foreign_startup_conflict(adapter):
             # A live foreign token holder is an ownership conflict, not a blip: park it fatal.
             logger.error(
                 # Park it fatal (like ``duplicate_credential``) instead of retry-storming the token every
-                # backoff (#83183).
+                # backoff (#83183). A holder on our own home (restart race) is exempt: the queued
+                # reconnect takes the lock once it is released (#131875).
                 "[MULTIPLEX] Profile '%s': %s credential is held by another "
                 "gateway (%s) — parked, not retried. %s", profile_name, platform.value,
                 adapter.fatal_error_code, adapter.fatal_error_message or "",
@@ -715,6 +722,7 @@ class GatewaySecondaryReconnectMixin:
             _await_running_then_schedule(),
             name=f"secondary-startup-reconnect:{profile_name}:{platform.value}",
         ))
+        self._startup_secondary_retry_queued = True  # startup must stay up for the handoff (#131875)
         if adapter is not None:  # it owns its bot from the boot sweep on; the handoff passes the hold on
             self._hold_secondary_claims(profile_name, platform, bridge, self._adapter_claims(platform, adapter))
 

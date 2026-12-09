@@ -1,0 +1,134 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { useState } from 'react'
+import { MemoryRouter } from 'react-router'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import type * as HermesModule from '@/hermes'
+import { I18nProvider } from '@/i18n'
+import { previewInterfaceMode } from '@/store/interface-mode'
+import { stubMenuDomApis } from '@/test/jsdom'
+import type { OAuthProvider } from '@/types/hermes'
+
+import type { McpServersController } from '../../mcp/use-mcp-servers'
+import { providerAppCard } from '../data/provider-apps'
+import type { HostedConnectorsView } from '../data/queries'
+import type { ConnectorCardModel } from '../types'
+
+import { ConnectionsView } from './connections-view'
+
+const { DISCONNECT } = vi.hoisted(() => ({
+  DISCONNECT: vi.fn(async (..._args: unknown[]) => ({ ok: true, provider: 'openai-codex' }))
+}))
+
+vi.mock('@/hermes', async importOriginal => ({
+  ...(await importOriginal<typeof HermesModule>()),
+  disconnectOAuthProvider: (...args: unknown[]) => DISCONNECT(...args)
+}))
+
+const CHATGPT = { description: 'Use the models in your ChatGPT plan', name: 'ChatGPT', provider: 'openai-codex', slug: 'chatgpt' }
+
+function codexRow(loggedIn: boolean): OAuthProvider {
+  return {
+    cli_command: 'hermes auth add openai-codex',
+    docs_url: 'https://platform.openai.com/docs',
+    flow: 'device_code',
+    id: 'openai-codex',
+    name: 'ChatGPT or Codex Subscription',
+    status: { last_refresh: loggedIn ? '2026-12-08T10:00:00Z' : null, logged_in: loggedIn, source: 'openai_codex' }
+  }
+}
+
+const HOSTED = {
+  accounts: [],
+  accountsLoaded: true,
+  listSlugs: new Set(),
+  phase: 'ready',
+  policy: { member: undefined, others: [] },
+  refetch: vi.fn(),
+  retryRules: vi.fn(),
+  rows: [],
+  rulesFailed: false,
+  rulesSignedOut: false,
+  titles: {}
+} as unknown as HostedConnectorsView
+
+function Harness({ card, onVerb, row }: { card: ConnectorCardModel; onVerb: (card: ConnectorCardModel) => void; row: OAuthProvider }) {
+  const [open, setOpen] = useState<ConnectorCardModel | null>(null)
+
+  return (
+    <ConnectionsView
+      agentControls
+      cards={[card]}
+      controller={{} as McpServersController}
+      hosted={HOSTED}
+      onCloseCard={() => setOpen(null)}
+      onConnect={vi.fn()}
+      onDisconnectApp={vi.fn()}
+      onGiveUp={vi.fn()}
+      onOpenCard={setOpen}
+      onReconnect={vi.fn()}
+      onRemoveAccount={vi.fn()}
+      onRemoveLocalServer={vi.fn()}
+      onRenameAccount={vi.fn()}
+      onVerb={onVerb}
+      openCard={open}
+      profile="work"
+      providers={new Map([[row.id, row]])}
+    />
+  )
+}
+
+function renderApp(loggedIn: boolean, onVerb = vi.fn()) {
+  const row = codexRow(loggedIn)
+  render(
+    <MemoryRouter>
+      <I18nProvider>
+        <Harness card={providerAppCard(CHATGPT, row)} onVerb={onVerb} row={row} />
+      </I18nProvider>
+    </MemoryRouter>
+  )
+
+  return onVerb
+}
+
+beforeEach(() => {
+  stubMenuDomApis()
+  previewInterfaceMode('simple')
+})
+
+afterEach(() => {
+  cleanup()
+  previewInterfaceMode(null)
+  vi.clearAllMocks()
+})
+
+describe('a model provider listed as an app', () => {
+  it('sits under Model providers and hands Connect to the provider sign-in', () => {
+    const onVerb = renderApp(false)
+    const section = screen.getByRole('heading', { level: 2, name: 'Model providers' }).closest('section') as HTMLElement
+
+    fireEvent.click(within(section).getByRole('button', { name: 'Connect' }))
+
+    expect(onVerb).toHaveBeenCalledWith(expect.objectContaining({ provider: 'openai-codex', verb: 'connect' }))
+  })
+
+  it('opens the app drawer on Manage, with models instead of tools, and disconnects the provider login', async () => {
+    renderApp(true)
+    const connected = screen.getByRole('heading', { level: 2, name: 'Connected' }).closest('section') as HTMLElement
+
+    fireEvent.click(within(connected).getByRole('button', { name: 'Manage' }))
+
+    const drawer = await screen.findByRole('dialog', { name: 'ChatGPT' })
+    expect(within(drawer).getByText('ChatGPT account')).toBeTruthy()
+    expect(within(drawer).getByText(/^Connected .*2026/)).toBeTruthy()
+    expect(within(drawer).getByText('Models')).toBeTruthy()
+    expect(within(drawer).queryByText('Tool permissions')).toBeNull()
+
+    fireEvent.pointerDown(within(drawer).getByRole('button', { name: 'More options' }), { button: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Disconnect' }))
+    fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
+
+    await waitFor(() => expect(DISCONNECT).toHaveBeenCalledWith('openai-codex', 'work'))
+  })
+})

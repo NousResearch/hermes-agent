@@ -6,6 +6,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useSheetExitPayload } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
+import type { OAuthProvider } from '@/types/hermes'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import type { AccountOperation } from '../data/account-operations'
@@ -20,6 +21,7 @@ import { ConnectionSheet } from './connection-sheet'
 import { ConnectionToolsPage } from './connection-tools-page'
 import { ConnectionsDirectoryRedesign } from './connections-directory'
 import { type ConnectionsFilterState, EMPTY_CONNECTIONS_FILTER } from './filter-logic'
+import { ProviderConnectionSheet } from './provider-sheet'
 import { cardCtaKind, type ConnectionCategoryId, type ConnectionInterfaceMode } from './taxonomy'
 
 export interface ConnectionsViewProps {
@@ -58,6 +60,8 @@ export interface ConnectionsViewProps {
   openCard: ConnectorCardModel | null
   pendingRename?: PendingRename | null
   profile: ProfileScope
+  /** Model provider rows behind the provider apps (ChatGPT), by provider id. */
+  providers?: ReadonlyMap<string, OAuthProvider>
   togglePendingKey?: null | string
 }
 
@@ -99,6 +103,7 @@ export function ConnectionsView({
   openCard,
   pendingRename = null,
   profile,
+  providers,
   togglePendingKey = null
 }: ConnectionsViewProps) {
   const interfaceMode = useStore($interfaceMode)
@@ -201,6 +206,9 @@ export function ConnectionsView({
     onVerb(card)
   }
 
+  // A model provider's app (ChatGPT) opens its own drawer: an account and models, no tools.
+  const sheetProvider = activeSheet?.card.provider
+
   return (
     <>
       {toolsCard !== null ? (
@@ -256,7 +264,17 @@ export function ConnectionsView({
         />
       )}
 
-      {activeSheet !== null ? (
+      {activeSheet !== null && sheetProvider !== undefined ? (
+        <ProviderConnectionSheet
+          card={activeSheet.card}
+          key={cardKey(activeSheet.card)}
+          onClose={closeSheet}
+          onExitComplete={releaseSheet}
+          open={sheetOpen}
+          profile={profile}
+          provider={providers?.get(sheetProvider)}
+        />
+      ) : activeSheet !== null ? (
         <ConnectionSheet
           agentControls={agentControls}
           card={activeSheet.card}

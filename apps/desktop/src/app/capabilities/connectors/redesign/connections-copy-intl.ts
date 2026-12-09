@@ -26,6 +26,14 @@ export const ja: ConnectionsCopy = {
     waiting: 'サインイン待ち'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail、カレンダー、ドライブなど Google アカウントのアプリ。'
+    },
+    'model-providers': {
+      name: 'モデルプロバイダー',
+      subtitle: 'AI サブスクリプションにサインインして、そのモデルを Hermes で使います。'
+    },
     'customers-growth': {
       name: '顧客と成長',
       subtitle: 'マーケティング、営業、サポート。'
@@ -111,6 +119,13 @@ export const ja: ConnectionsCopy = {
     subtitle: 'Hermes があなたの代わりに使えるアプリとツール。',
     title: '接続'
   },
+  provider: {
+    account: name => `${name} アカウント`,
+    chooseMainModel: 'メインモデルを選ぶ',
+    disconnectBody: name => `${name} のモデルがこのエージェントのモデルピッカーから外れます。いつでも再接続できます。`,
+    models: 'モデル',
+    modelsBody: name => `${name} のモデルはモデルピッカーにあります。チャットごとに選ぶか、メインモデルに設定できます。`
+  },
   removeAccount: {
     body: name => `${name} はこの接続から削除されます。アプリは他のアカウントで接続されたままです。`,
     cancel: 'キャンセル',
@@ -172,6 +187,8 @@ export const ja: ConnectionsCopy = {
     waitingFor: app => `${app} を待機中…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI サブスクリプション',
     'ai-media-presentations': 'AI・メディア・プレゼン',
     'automation-ai-apis': '自動化・AI・API',
     'bi-search-warehouses': 'BI・検索・ウェアハウス',
@@ -272,6 +289,14 @@ export const zh: ConnectionsCopy = {
     waiting: '等待登录'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail、日历、云端硬盘以及你 Google 账号中的其他应用。'
+    },
+    'model-providers': {
+      name: '模型提供商',
+      subtitle: '登录 AI 订阅，在 Hermes 中使用它的模型。'
+    },
     'customers-growth': {
       name: '客户与增长',
       subtitle: '营销、销售和支持。'
@@ -357,6 +382,13 @@ export const zh: ConnectionsCopy = {
     subtitle: 'Hermes 可以为你使用的应用和工具。',
     title: '连接'
   },
+  provider: {
+    account: name => `${name} 账号`,
+    chooseMainModel: '选择主模型',
+    disconnectBody: name => `${name} 模型将从此智能体的模型选择器中移除。你可以随时重新连接。`,
+    models: '模型',
+    modelsBody: name => `${name} 模型已在模型选择器中。可为任意对话选择，或设为主模型。`
+  },
   removeAccount: {
     body: name => `${name} 将从此连接中移除。应用会继续通过你的其他账户保持连接。`,
     cancel: '取消',
@@ -416,6 +448,8 @@ export const zh: ConnectionsCopy = {
     waitingFor: app => `正在等待 ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI 订阅',
     'ai-media-presentations': 'AI、媒体与演示',
     'automation-ai-apis': '自动化、AI 与 API',
     'bi-search-warehouses': 'BI、搜索与数据仓库',
@@ -516,6 +550,14 @@ export const zhHant: ConnectionsCopy = {
     waiting: '等待登入'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail、日曆、雲端硬碟以及你 Google 帳號中的其他應用程式。'
+    },
+    'model-providers': {
+      name: '模型供應商',
+      subtitle: '登入 AI 訂閱，在 Hermes 中使用它的模型。'
+    },
     'customers-growth': {
       name: '客戶與成長',
       subtitle: '行銷、銷售與支援。'
@@ -601,6 +643,13 @@ export const zhHant: ConnectionsCopy = {
     subtitle: 'Hermes 可以為你使用的應用程式與工具。',
     title: '連線'
   },
+  provider: {
+    account: name => `${name} 帳號`,
+    chooseMainModel: '選擇主要模型',
+    disconnectBody: name => `${name} 模型將從此代理的模型選擇器中移除。你可以隨時重新連線。`,
+    models: '模型',
+    modelsBody: name => `${name} 模型已在模型選擇器中。可為任何對話選擇，或設為主要模型。`
+  },
   removeAccount: {
     body: name => `${name} 將從此連線中移除。應用程式會繼續透過你的其他帳戶保持連線。`,
     cancel: '取消',
@@ -660,6 +709,8 @@ export const zhHant: ConnectionsCopy = {
     waitingFor: app => `正在等待 ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'AI 訂閱',
     'ai-media-presentations': 'AI、媒體與簡報',
     'automation-ai-apis': '自動化、AI 與 API',
     'bi-search-warehouses': 'BI、搜尋與資料倉儲',
@@ -777,6 +828,14 @@ export const ru: ConnectionsCopy = {
     waiting: 'Ожидание входа'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail, Календарь, Диск и другие приложения вашего аккаунта Google.'
+    },
+    'model-providers': {
+      name: 'Поставщики моделей',
+      subtitle: 'Войдите в подписку на ИИ и используйте её модели в Hermes.'
+    },
     'customers-growth': {
       name: 'Клиенты и рост',
       subtitle: 'Маркетинг, продажи и поддержка.'
@@ -864,6 +923,13 @@ export const ru: ConnectionsCopy = {
     subtitle: 'Приложения и инструменты, которые Hermes может использовать за вас.',
     title: 'Подключения'
   },
+  provider: {
+    account: name => `Аккаунт ${name}`,
+    chooseMainModel: 'Выбрать основную модель',
+    disconnectBody: name => `Модели ${name} пропадут из выбора модели этого агента. Подключиться снова можно в любой момент.`,
+    models: 'Модели',
+    modelsBody: name => `Модели ${name} есть в выборе модели. Выберите одну для любого чата или сделайте основной.`
+  },
   removeAccount: {
     body: name => `${name} будет удалён из этого подключения. Приложение останется подключённым через другие аккаунты.`,
     cancel: 'Отмена',
@@ -924,6 +990,8 @@ export const ru: ConnectionsCopy = {
     waitingFor: app => `Ожидание ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'Подписки на ИИ',
     'ai-media-presentations': 'ИИ, медиа и презентации',
     'automation-ai-apis': 'Автоматизация, ИИ и API',
     'bi-search-warehouses': 'BI, поиск и хранилища',
@@ -1025,6 +1093,14 @@ export const ar: ConnectionsCopy = {
     waiting: 'بانتظار تسجيل الدخول'
   },
   categories: {
+    google: {
+      name: 'Google',
+      subtitle: 'Gmail والتقويم وDrive وبقية تطبيقات حساب Google.'
+    },
+    'model-providers': {
+      name: 'مزوّدو النماذج',
+      subtitle: 'سجّل الدخول إلى اشتراك ذكاء اصطناعي واستخدم نماذجه في Hermes.'
+    },
     'customers-growth': {
       name: 'العملاء والنمو',
       subtitle: 'التسويق والمبيعات والدعم.'
@@ -1110,6 +1186,13 @@ export const ar: ConnectionsCopy = {
     subtitle: 'التطبيقات والأدوات التي يمكن لـ Hermes استخدامها نيابةً عنك.',
     title: 'الاتصالات'
   },
+  provider: {
+    account: name => `حساب ${name}`,
+    chooseMainModel: 'اختيار النموذج الرئيسي',
+    disconnectBody: name => `ستُزال نماذج ${name} من منتقي النماذج لدى هذا الوكيل. يمكنك الاتصال مجددًا في أي وقت.`,
+    models: 'النماذج',
+    modelsBody: name => `نماذج ${name} متاحة في منتقي النماذج. اختر واحدًا لأي محادثة أو اجعله نموذجك الرئيسي.`
+  },
   removeAccount: {
     body: name => `ستُزال ${name} من هذا الاتصال. سيبقى التطبيق متصلًا بحساباتك الأخرى.`,
     cancel: 'إلغاء',
@@ -1170,6 +1253,8 @@ export const ar: ConnectionsCopy = {
     waitingFor: app => `بانتظار ${app}…`
   },
   subgroups: {
+    'google-workspace': 'Google Workspace',
+    'ai-subscriptions': 'اشتراكات الذكاء الاصطناعي',
     'ai-media-presentations': 'الذكاء الاصطناعي والوسائط والعروض',
     'automation-ai-apis': 'الأتمتة والذكاء الاصطناعي وواجهات API',
     'bi-search-warehouses': 'ذكاء الأعمال والبحث والمستودعات',

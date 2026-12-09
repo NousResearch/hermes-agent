@@ -415,10 +415,13 @@ class SessionPersistenceMixin:
             if self._loaded:
                 self._promote_held_routes_locked()
                 return
-        stale_keys, recovered_keys = self._prune_stale_entries_dict(loaded_entries, loaded_held)
+        deferred_reopens: list[tuple[str, str]] = []
+        stale_keys, recovered_keys = self._prune_stale_entries_dict(
+            loaded_entries, loaded_held, defer_reopens=deferred_reopens)
         needs_save = bool((mirror_retired and db_load_succeeded) or stale_keys or recovered_keys)
         save_data = None
         save_gen = 0
+        reopens_to_run: list[tuple[str, str]] = []
         with self._lock:
             if self._loaded:
                 self._promote_held_routes_locked()
@@ -431,6 +434,10 @@ class SessionPersistenceMixin:
             for key, data in loaded_held.items():
                 if data.get("session_id") not in retired_ids and key not in self._entries:
                     held.setdefault(key, data)
+            reopens_to_run = [
+                (k, owner) for k, owner in deferred_reopens
+                if owner not in retired_ids and self._entries.get(k) is loaded_entries.get(k)
+            ]
             if retired_ids and db_load_succeeded:
                 retired_ids.clear()
             self._loaded = True
@@ -440,6 +447,10 @@ class SessionPersistenceMixin:
             if needs_save:
                 save_data = self._routing_data_locked()
                 save_gen = self._next_routing_generation_locked()
+        for key, owner in reopens_to_run:
+            store = self._persistence_for_key(key)
+            if store is not None:
+                store.sessions.reopen(owner)
         if needs_save and save_data is not None:
             self._persist_routing_data(save_data, save_gen)
         if mirror_retired and db_load_succeeded and not getattr(self, "_write_sessions_json", True):
@@ -468,11 +479,19 @@ class SessionPersistenceMixin:
                 parsed_entries.append(durable_entry)
         self._heal_missing_origins(parsed_entries)
         with self._lock:
-            reconciled = self._merge_recovered_routing_locked(parsed)
+            missing_refs = [(k, e.session_id) for k, e in self._entries.items() if e.origin is None]
+        healed_fallback: dict[str, tuple[str, Any]] = {}
+        for key, sid in missing_refs:
+            origin = self._stored_origin(key, sid)
+            if origin is not None:
+                healed_fallback[key] = (sid, origin)
+        with self._lock:
+            if self._merge_recovered_routing_locked(parsed):
+                for key, (sid, origin) in healed_fallback.items():
+                    live = self._entries.get(key)
+                    if live is not None and live.session_id == sid and live.origin is None:
+                        live.origin = origin
             self._promote_held_routes_locked()
-            missing_origins = [e for e in self._entries.values() if e.origin is None] if reconciled else []
-        if missing_origins:
-            self._heal_missing_origins(missing_origins)
 
     def _merge_recovered_routing_locked(self, parsed: list[tuple[str, Any, str]]) -> bool:
         """Apply already-parsed durable rows against the fallback baseline. Lock held. Returns
@@ -728,6 +747,7 @@ class SessionPersistenceMixin:
 
     def _prune_stale_entries_dict(
         self, entries: dict[str, Any], held: dict[str, Any],
+        *, defer_reopens: Optional[list[tuple[str, str]]] = None,
     ) -> tuple[list[str], int]:
         """Evaluate stale routing entries in *entries* against state.db; returns ``(stale_keys, recovered_keys)``."""
         if not entries:
@@ -744,7 +764,7 @@ class SessionPersistenceMixin:
                 row = store.sessions.get(entry.session_id)
                 if row is None or row.end_reason is None:
                     continue
-                verdict = self._stale_entry_verdict(key, entry, row)
+                verdict = self._stale_entry_verdict(key, entry, row, defer_reopens=defer_reopens)
                 if verdict == "prune":
                     stale_keys.append(key)
                 elif verdict is not None:
@@ -767,7 +787,7 @@ class SessionPersistenceMixin:
         if stale_keys or recovered_keys:
             self._save()
 
-    def _stale_entry_verdict(self, key: str, entry, row):
+    def _stale_entry_verdict(self, key: str, entry, row, *, defer_reopens: Optional[list[tuple[str, str]]] = None):
         """For a routing entry whose row has ended: ``"prune"``, a replacement entry (repoint), or
         None (keep as-is)."""
         from gateway.session_lifecycle import _now
@@ -795,7 +815,10 @@ class SessionPersistenceMixin:
             # keeps every route this boot.
             owner = self._poisoned_route_owner(key, entry.session_id)
             if owner is not None:
-                self._persistence_for_key(key).sessions.reopen(owner)
+                if defer_reopens is not None:
+                    defer_reopens.append((key, owner))
+                else:
+                    self._persistence_for_key(key).sessions.reopen(owner)
                 restored = self._owner_route_entry(entry, owner)
                 logger.warning("gateway.session: route %r was taken over by delegate session %s; handed "
                                "back to its chat session %s", key, entry.session_id, owner)

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.config import GatewayConfig
+from gateway.run_runtime_listener import exit_on_invalid_api_port
 
 
 def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
@@ -971,6 +972,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
     resolved_config = config if config is not None else load_gateway_config_for_runner()
+    exit_on_invalid_api_port()
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
     # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
     _start_gateway_early_environment_probe()

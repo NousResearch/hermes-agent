@@ -3498,6 +3498,17 @@ webapp:
 
 Sign-in turns on whenever `host` is non-loopback or `public_url` is set. Behind the gate, `hermes webapp` opens the Webapp's address directly (one-use launch links are only for unauthenticated loopback binds). Local native clients (CLI, TUI, and Desktop app) connect over the gateway's local socket and do not go through browser sign-in.
 
+### Native clients' listener port
+
+With the Webapp off (or when its listener cannot start), the gateway serves the CLI, TUI and Desktop on a private listener on `127.0.0.1` with an ephemeral port. To reach it through an SSH `PermitOpen` rule or an OS sandbox that allows only known loopback ports (macOS `sandbox-exec`, a network namespace with a port allowlist), pin that port:
+
+```yaml
+gateway:
+  api_port: 8098     # absent, null, 0, "0" or "" = ephemeral (default); 1-65535 pins the private listener
+```
+
+The pinned port has to be free: a port another process holds fails the start, like any other bind. Use a port other than `webapp.port`, which is unaffected. A value that is not a port (non-numeric text, an unexpanded `${VAR}`, `false`, a fraction, a number outside 1-65535) stops the gateway's start with an error naming `gateway.api_port` (exit status 78, which the generated service units do not restart). The value is checked before `--replace` stops a running gateway. Restart the gateway after changing it.
+
 These settings are always read from the config of the gateway serving the agent: the default agent's `config.yaml` for multiplexed agents, or a standalone agent's own `config.yaml`.
 
 ## Dashboard

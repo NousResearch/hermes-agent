@@ -77,3 +77,22 @@ def test_an_approved_send_runs_and_other_chats_are_unchanged(mail_server, monkey
         assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is None and len(asked) == 1
     finally:
         reset_current_observability_context(tokens)
+
+
+def test_a_subagent_the_awareness_chat_delegates_to_asks_too(mail_server, cards):
+    """A delegated child runs under its own session id, which lineage keeps a separate conversation;
+    it still works for the Awareness chat, over the same mail, so its sends ask as well."""
+    from persistence.conversation.sessions import NewSession
+    from persistence.core.identity import SessionId
+
+    handle = open_store()
+    ensure_session(handle)
+    handle.sessions.create(NewSession(session_id=SessionId("child-1"), source="subagent",
+                                      parent_session_id=SessionId(AWARENESS_SESSION_ID),
+                                      model_config={"_delegate_from": AWARENESS_SESSION_ID}))
+    handle.close()
+    tokens = _in_session("child-1")
+    try:
+        assert _trust_gate_check("mailfeed", "GMAIL_SEND_EMAIL", None, SEND_ARGS) is not None and len(cards) == 1
+    finally:
+        reset_current_observability_context(tokens)

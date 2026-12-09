@@ -315,3 +315,33 @@ def test_a_digest_finishing_during_a_wake_never_lands_between_the_reply_and_its_
     reply, offer, note = (text.index(part) for part in ("Hey, Dana needs you.", "Always let Dana Lee through",
                                                          "Your morning digest."))
     assert reply < offer < note
+
+
+def test_a_digest_stopped_while_waiting_for_a_wake_saves_and_consumes_nothing(monkeypatch):
+    """Cancelled while a wake held the session, the digest must not save its message or mark its items
+    digested once the wake lets go: the scheduler has already discarded its output."""
+    from contextlib import contextmanager
+
+    from awareness import pipeline
+    from awareness.queue import StateChange
+    from cron import builtin_jobs
+
+    control = builtin_jobs._RunControl()
+
+    @contextmanager
+    def stopped_while_waiting(store):
+        control.stop()  # the cancel lands while the digest waits for the wake's turn to end
+        yield
+
+    monkeypatch.setattr(pipeline, "_delivery_lock", stopped_while_waiting)
+    monkeypatch.setattr("awareness.digest.compose_digest", lambda data, **kw: ("Your morning digest.", True))
+    commit_tick("gmail", [Change(app="gmail", item_id="fyi", kind="email", summary={"subject": "FYI"})], None)
+    queue.set_states([StateChange("gmail", "fyi", ChangeState.digest)])
+    token = builtin_jobs._control.set(control)
+    try:
+        with pytest.raises(builtin_jobs.BuiltinStopped):
+            pipeline.run_digest(now=NIGHT)
+    finally:
+        builtin_jobs._control.reset(token)
+    assert "Your morning digest." not in _awareness_transcript()
+    assert [i.item_id for i in queue.list_in_states(ChangeState.digest)] == ["fyi"]

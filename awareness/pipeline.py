@@ -332,6 +332,7 @@ def run_digest(*, now: Optional[datetime] = None, job: Optional[dict] = None) ->
         check_run()
         # Saved before its inputs are consumed: a crash after this point keeps the message.
         with _delivery_lock(store):
+            check_run()  # cancelled while a wake held the session: save and consume nothing
             _save_notes(store, [text])
         queue.write_state(queue.STATE_LAST_DIGEST, text)  # the come-back note reuses it instead of a model call
         queue.set_states([StateChange(i.account, i.item_id, ChangeState.digested) for i in items])

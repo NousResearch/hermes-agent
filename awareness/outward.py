@@ -25,14 +25,27 @@ __all__ = ["ask_before_outward", "in_awareness_chat"]
 logger = logging.getLogger(__name__)
 
 
+# How far up a chain of delegated subagents the check follows (a child of a child...).
+_DELEGATE_DEPTH = 8
+
+
 def in_awareness_chat() -> bool:
-    """Whether the tool call runs in the awareness session's lineage (its root or a continuation)."""
+    """Whether the tool call runs in the awareness session's lineage (its root or a continuation), or in
+    a subagent it delegated to: lineage keeps a delegate a separate conversation (its ``_delegate_from``
+    marker), but the child works over the same mail, so the rule follows the marker up."""
     session_id = get_current_session_id()
     if not session_id:
         return False
     store = open_store()
     try:
-        return in_awareness_lineage(store, session_id)
+        for _hop in range(_DELEGATE_DEPTH):
+            if not session_id:
+                return False
+            if in_awareness_lineage(store, session_id):
+                return True
+            row = store.sessions.get(session_id)
+            session_id = str(((row.model_config or {}) if row is not None else {}).get("_delegate_from") or "")
+        return False
     finally:
         store.close()
 

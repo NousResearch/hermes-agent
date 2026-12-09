@@ -4437,10 +4437,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         finally:
             await self._release_turn_marker(event)
             event._turn_marker_handoff = False  # a later run of this object clears its own marker
-            # Stop typing BEFORE the post-delivery callback: a stuck callback must not keep it alive.
+            # Stop typing before the callback can stall, then stop again in case typing resumed.
             await self._stop_typing_refresh(event.source.chat_id, typing_task, metadata=_typing_metadata, event=event)
-            await self._fire_post_delivery_callback(session_key, getattr(interrupt_event, "_hermes_run_generation", None) if generation is None else generation)
-            # Callback work or a late refresh may have recreated typing — one final bounded stop.
+            if not event.__dict__.pop("_reply_handed_over", False):
+                await self._fire_post_delivery_callback(session_key, getattr(interrupt_event, "_hermes_run_generation", None) if generation is None else generation)
             await self._stop_typing_refresh(event.source.chat_id, None, metadata=_typing_metadata, stop_attempts=1, event=event)
             # Flush any timer that missed the in-band drain, then reconcile ownership.
             await self._flush_text_debounce_now(session_key)
@@ -4544,7 +4544,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 break
             for task in tasks:
                 self._expected_cancelled_tasks.add(task)
-                task.cancel()
+                task.cancel(self if getattr(self, "_retired_by_reconcile", False) is True else None)
             try:
                 await asyncio.wait_for(
                     asyncio.gather(*(asyncio.shield(t) for t in tasks), return_exceptions=True),

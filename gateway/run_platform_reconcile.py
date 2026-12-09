@@ -773,6 +773,7 @@ class GatewayPlatformReconcileMixin:
         await self._await_adapter_turns(platform, adapter)
         if self.adapters.get(platform) is adapter:
             self.adapters.pop(platform, None)
+        adapter._retired_by_reconcile = True
         await self._bounded_adapter_teardown(adapter, platform)
         self._update_platform_runtime_status(platform.value, platform_state="disabled",
                                              error_code=None, error_message=None)
@@ -842,6 +843,7 @@ class GatewayPlatformReconcileMixin:
         self._hold_secondary_claims(profile_name, platform, adapter, claims)
         try:
             with _profile_runtime_scope(profile_home, hydrate_secrets=False):
+                adapter._retired_by_reconcile = True
                 await self._bounded_adapter_teardown(adapter, platform, profile=profile_name)
         finally:
             self._release_secondary_claims(profile_name, platform, adapter)

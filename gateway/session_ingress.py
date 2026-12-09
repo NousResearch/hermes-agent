@@ -3,6 +3,7 @@ import asyncio
 import logging
 from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
+from copy import copy
 from dataclasses import replace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
@@ -82,10 +83,12 @@ async def admit_message(authority, event):
         messaging_admission.reset(ingress)
     if receipt.status == 'terminal':
         return None
+    adopters = _marker_adopters(authority)
+    if getattr(adopters.get(receipt.admission_id), '_retired_reply_task', None) is not None:
+        return None  # A retry cannot add a second sender to a reply already handed over.
     # Only the delivery waiter is process-local; execution reads the committed snapshot.
     authority.native_waiters.add(receipt.admission_id)
     waiter = authority.waiters.setdefault(receipt.admission_id, asyncio.get_running_loop().create_future())
-    adopters = _marker_adopters(authority)
     if getattr(event, '_turn_marker_handoff', False):
         # The adapter lifecycle that sends this reply releases the turn's crash marker only once
         # the reply is in the delivery ledger; the drain hands its marker to this event.
@@ -107,6 +110,9 @@ async def admit_message(authority, event):
         accepted.set_result(None)
     try:
         return await asyncio.shield(waiter)
+    except asyncio.CancelledError as exc:
+        _hand_over_retired_waiter(authority, receipt.admission_id, waiter, event, exc)
+        raise
     except AuthorityRefusal as exc:
         row = admissions.get(admission_id=receipt.admission_id)
         if row is not None and row.status == 'terminal':
@@ -158,6 +164,64 @@ def _move_marker(source, target):
         if hasattr(source, name):
             setattr(target, name, getattr(source, name))
             delattr(source, name)
+
+
+def _hand_over_retired_waiter(authority, admission_id, waiter, event, cancellation):
+    """The shield raised before this caller got its reply, so settlement can keep the same waiter
+    and hand its result to a tracked sender. Move the marker before the cancelled task unwinds."""
+    adapter = cancellation.args[0] if cancellation.args else None
+    adopters = _marker_adopters(authority)
+    if (adapter is None or getattr(adapter, '_retired_by_reconcile', False) is not True
+            or adopters.get(admission_id) is not event):
+        return
+    route = adapter._event_session_key(event)
+    runner = authority.runner
+    adopter = copy(event)
+    _move_marker(event, adopter)
+    # Settlement may have resolved the waiter just before cancellation. In that case the old
+    # task's cleanup must not wake the drain or let it collect the reply's media while we send.
+    released = event.__dict__.pop('_gateway_marker_released', None)
+    adopter.__dict__.pop('_gateway_marker_released', None)
+    adopters[admission_id] = adopter
+
+    async def finish():
+        settled = False
+        try:
+            try:
+                response = await asyncio.shield(waiter)
+            except AuthorityRefusal:
+                return  # Settlement recovery still owns any captured answer.
+            settled = True
+            # A waiter registered after the claim can still be marked native if nothing was staged.
+            authority.native_waiters.discard(admission_id)
+            if response:
+                plan = runner.platform_plan_in_flight(adapter._owner_profile)
+                if plan and adapter.platform in plan.restart and runner._adapter_for_source(event.source) is None:
+                    # The turn settled in the disconnect/connect gap. Let this apply publish its adapter.
+                    async with runner._reconcile_lock():
+                        pass
+                authority.pending_deliveries[admission_id] = (None, adopter, route, response, None)
+                await deliver_settled(authority, admission_id)
+        finally:
+            await _release_turn_marker(authority, adopter)
+            if adopters.get(admission_id) is adopter:
+                del adopters[admission_id]
+            await close_observed_turn(event, settled)  # a reply with a send already closed its bracket
+            live = runner._adapter_for_source(event.source)
+            await _run_own_post_delivery(adapter, route, adopter)
+            if live is not None and live is not adapter:
+                await _run_own_post_delivery(live, route, adopter)
+            if released is not None:
+                released.set()
+
+    def log_failure(task):
+        if not task.cancelled() and (exc := task.exception()) is not None:
+            logger.error('Retired reply handoff for admission %s failed', admission_id, exc_info=exc)
+
+    event._reply_handed_over = True
+    task = runner._retain_background_task(asyncio.create_task(finish()))
+    task.add_done_callback(log_failure)
+    adopter._retired_reply_task = task
 
 
 def _held_markers(authority):
@@ -513,7 +577,13 @@ async def deliver_settled(authority, admission_id):
     delivered = False
     try:
         with await _execution_scope(authority, home):
-            delivered = await deliver_response(adapter, event, session_key, response)
+            if adapter is None:  # A reconcile handoff resolves its transport when settlement delivers.
+                adapter = authority.runner._adapter_for_source(event.source)
+            if adapter is None:
+                logger.warning('Could not deliver admission %s after platform reconcile: no live %s adapter',
+                               admission_id, event.source.platform.value)
+            else:
+                delivered = await deliver_response(adapter, event, session_key, response)
     except Exception:
         logger.exception('Delivery of settled admission %s failed', admission_id)
     finally:
@@ -595,12 +665,12 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
             await adapter._notify_turn_error(delivery_event, exc)
         finally:
             settle_busy_arrival(event)
-            await close_observed_turn(event, delivered)
-            # Clears the marker if no ledgered send did, then wakes the drain's bounded wait,
-            # which listens on the adopter (``event``).
-            await adapter._release_turn_marker(delivery_event)
-            await adapter._release_turn_marker(event)
-            await _run_own_post_delivery(adapter, session_key, event)
+            if not event.__dict__.pop('_reply_handed_over', False):
+                await close_observed_turn(event, delivered)
+                # Clears an unledgered marker and wakes the drain's bounded wait on the adopter.
+                await adapter._release_turn_marker(delivery_event)
+                await adapter._release_turn_marker(event)
+                await _run_own_post_delivery(adapter, session_key, event)
 
     token, commit_token = busy_acceptance.set(accepted), busy_commit.set(committed)
     try:

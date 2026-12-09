@@ -1799,7 +1799,10 @@ class SessionAuthority:
         if waiter is None or waiter.done():
             return
         waiter.set_result(response)
-        if released is not None and not (self.runner._draining or self.retiring):
+        if handoff := getattr(adopter, '_retired_reply_task', None):
+            # Observe completion without cancelling the runner's sender or propagating its failure.
+            await asyncio.wait({handoff}, timeout=_MARKER_RELEASE_WAIT_S)
+        elif released is not None and not (self.runner._draining or self.retiring):
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(released.wait(), _MARKER_RELEASE_WAIT_S)
 

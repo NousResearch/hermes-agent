@@ -195,6 +195,34 @@ def test_a_cold_multiplexed_gateway_watches_every_served_profile_for_host_tabs(h
     assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "mono")]
 
 
+def test_warm_skin_ticks_resolve_no_paths(homes, monkeypatch):
+    """The 0.5 s tick must not re-run ``Path.resolve()`` for unchanged served homes (#165013; the
+    shared-home path is pinned in test_change_watcher_idle_cpu)."""
+    from pathlib import Path
+
+    server, default, work = homes
+    _cold_multiplexed_gateway(server, monkeypatch, default, work)
+    server.register_live_transport(_Peer(host_scoped=True))
+    server.register_live_transport(_Peer(skin_home=str(work)))
+    server._note_skin_broadcast()
+    server.resolve_served_profile_skins()
+    server._broadcast_skin_if_changed()
+
+    calls = 0
+    real_resolve = Path.resolve
+
+    def counting_resolve(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return real_resolve(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "resolve", counting_resolve)
+    for _ in range(5):
+        server._broadcast_skin_if_changed()
+
+    assert calls == 0
+
+
 def test_a_profile_served_after_a_host_tab_connected_reaches_it(homes, monkeypatch):
     """A profile first served after a tab's ``gateway.ready`` (created or cloned with its own skin) was
     never in that tab's list: the watcher's first sight of it pushes its off-stock skin to host tabs,

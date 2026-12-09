@@ -5126,6 +5126,7 @@
     "sidebar.filter.manual",
     "sidebar.filter.merged",
     "sidebar.filter.messagingChatsHidden",
+    "sidebar.filter.name",
     "sidebar.filter.needsInput",
     "sidebar.filter.noPR",
     "sidebar.filter.open",

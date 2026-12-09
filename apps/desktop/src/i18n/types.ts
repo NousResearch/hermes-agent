@@ -2915,6 +2915,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       created: string
       tokens: string
       cost: string
+      name: string
       manual: string
       preview: string
       pr: string

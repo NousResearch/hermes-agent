@@ -156,6 +156,19 @@ def _skin_sig() -> tuple[str, float | None]:
 # override): their baselines live here, keyed by home, and their repaints go to their own peers only
 # (main ran one gateway per profile, so a work TUI never saw the launch home's skin).
 _skin_sig_by_home: dict[str, tuple[str, float | None]] = {}
+# The watcher tick and a connect's ready both take first sight of a newly served home: exactly one
+# of them seeds its baseline, and that one announces it to the host tabs already open.
+_skin_seed_lock = threading.Lock()
+
+
+def _seed_skin_baseline(home_str: str) -> bool:
+    """Record *home_str*'s skin signature unless one is already kept; True when this call seeded it."""
+    sig = _under_home(home_str, _skin_sig)
+    with _skin_seed_lock:
+        if home_str in _skin_sig_by_home:
+            return False
+        _skin_sig_by_home[home_str] = sig
+        return True
 
 
 def _skin_home_for(profile_id) -> str | None:
@@ -262,22 +275,25 @@ def resolve_served_profile_skins() -> dict[str, dict]:
 
     Seeds ``_skin_sig_by_home`` for every secondary home, stock ones and the caller's own included,
     so the next tick neither swallows a change landing right after ``gateway.ready`` as a first-sight
-    seed nor repeats a skin this ready already carried.
+    seed nor repeats a skin this ready already carried. An off-stock home this call took first sight
+    of (served after the open host tabs connected) goes to those tabs here: the tick will see no change.
     """
     own = _resolve_path_cached(_watcher_home())
     launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
+    open_tabs = _skin_transports()[1]  # this socket registers after its ready
     served: dict[str, dict] = {}
     for root in _served_skin_roots():
         resolved = _resolve_path_cached(root)
-        home_str = str(root)
         with contextlib.suppress(Exception):
-            if resolved != launch_resolved:  # the launch home's baseline is _last_skin_sig
-                _skin_sig_by_home.setdefault(home_str, _under_home(home_str, _skin_sig))
-            if resolved == own:
-                continue  # the ready's own ``skin``
-            payload, _etag = _under_home(home_str, resolve_skin_with_etag)
-            if _off_stock(payload):
+            # The launch home's baseline is _last_skin_sig.
+            first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root))
+            payload, _etag = _under_home(str(root), resolve_skin_with_etag)
+            if not _off_stock(payload):
+                continue
+            if first_sight:
+                _deliver_skin(root, payload, ({}, open_tabs), launch)
+            if resolved != own:  # the ready's own ``skin`` carries that one
                 profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
                 served[profile_name] = _skin_payload_for_profile(payload, profile_name)
     return served
@@ -321,8 +337,9 @@ def _broadcast_skin_if_changed() -> None:
     for home_str in secondary.values():
         with contextlib.suppress(Exception):
             sig = _under_home(home_str, _skin_sig)
-            seen = _skin_sig_by_home.get(home_str)
-            _skin_sig_by_home[home_str] = sig
+            with _skin_seed_lock:
+                seen = _skin_sig_by_home.get(home_str)
+                _skin_sig_by_home[home_str] = sig
             if sig == seen or (seen is None and not host_scoped):
                 continue  # first sight seeds: the attach's ready/describe already carried this skin
             payload = _under_home(home_str, resolve_skin)

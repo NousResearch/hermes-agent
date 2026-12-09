@@ -8,10 +8,13 @@ provenance; category estimates are not exact tokenizer counts or gate authority.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from agent.i18n import t
+
+logger = logging.getLogger(__name__)
 
 _SKILLS_BLOCK_RE = re.compile(r"<available_skills>.*?</available_skills>", re.DOTALL)
 _SUBAGENT_TOOL_NAMES = frozenset({"delegate_task"})
@@ -172,6 +175,28 @@ def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages
     return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages)
 
 
+def _engine_display_usage(engine: Any, messages: list[dict]) -> Optional[tuple[int, str]]:
+    """The active context engine's own ``display_usage(messages)`` as ``(tokens, source)``, or None (no hook, no
+    value, a malformed value or any error): the status bar must never break on an engine."""
+    hook = getattr(engine, "display_usage", None)
+    if not callable(hook):
+        return None
+    try:
+        value = hook(messages)
+        if value is None:
+            return None
+        if not isinstance(value, (tuple, list)) or len(value) != 2:
+            return None
+        used, source = value
+        used = int(used)
+        if used < 0 or not isinstance(source, str) or not source:
+            return None
+        return used, source
+    except Exception:
+        logger.debug("context engine display_usage failed; using the host figure", exc_info=True)
+        return None
+
+
 def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]] = None) -> dict[str, Any]:
     """Return a Cursor-style context usage breakdown for one live agent."""
     from agent.prompt_cache_clock import cache_window_payload
@@ -198,8 +223,10 @@ def compute_session_context_breakdown(agent: Any, messages: Optional[list[dict]]
     # prompt_tokens with replayed thinking that evaporates at the turn boundary, so
     # anchoring on the LAST response makes the meter sawtooth. Fall back to the
     # last-response anchor, then measured, then estimated.
-    reading = (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
-               or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
+    reading = _engine_display_usage(comp, messages)
+    if reading is None:
+        reading = (anchored_reading(messages, getattr(agent, "_turn_base_usage_anchor", None), charge_stale_thinking=False)
+                   or anchored_reading(messages, getattr(agent, "_usage_anchor", None)))
     if reading is None:
         measured_used = int(getattr(comp, "last_prompt_tokens", 0) or 0) if comp else 0
         context_used = measured_used if measured_used > 0 else estimated_total

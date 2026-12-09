@@ -156,6 +156,16 @@ class ContextEngine(ABC):
         """
         return None
 
+    def display_usage(self, messages: list[dict[str, Any]]) -> tuple[int, str] | None:
+        """Optional context size for the status bar / ``/context``: ``(tokens, source)`` or ``None`` (default).
+
+        An engine that renders a different request from the raw ``messages`` (folds, drops, retrieval) knows
+        better than the host's usage anchor plus raw-list delta what the next request weighs. ``source`` is a
+        label such as ``"provider_usage_plus_estimate"``; anything other than ``"provider_usage"`` is shown as an
+        estimate. ``None`` keeps the host's own figure. Display only: never used for compression decisions.
+        """
+        return None
+
     def on_turn_complete(self, messages: list[dict[str, Any]], usage: dict[str, Any] | None = None, **kwargs: Any) -> None:
         """Observe a finished turn (complement of ``select_context()``) to index/update
         routing state for the next request.

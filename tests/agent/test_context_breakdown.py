@@ -133,3 +133,65 @@ def test_breakdown_lines_grid_toggle():
     without = render_context_breakdown_lines(_payload(), grid=False)
     assert any("·" in line for line in with_grid[:5])
     assert not any("·" in line for line in without[:2])
+
+
+# ── ContextEngine.display_usage hook ────────────────────────────────────────
+
+def _breakdown_with_engine(engine, history=None):
+    history = history or [{"role": "user", "content": "hello"}]
+    agent, parts = _make_agent()
+    agent.context_compressor = engine
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+        return compute_session_context_breakdown(agent, history)
+
+
+class _Engine:
+    context_length = 200_000
+    last_prompt_tokens = 0
+
+    def __init__(self, result=None, exc=None):
+        self._result, self._exc = result, exc
+
+    def display_usage(self, messages):
+        if self._exc:
+            raise self._exc
+        return self._result
+
+
+def test_context_engine_display_usage_default_is_none():
+    from agent.context_engine import ContextEngine
+
+    assert ContextEngine.display_usage(MagicMock(), [{"role": "user", "content": "x"}]) is None
+
+
+def test_engine_display_usage_replaces_the_anchor_reading():
+    from agent.usage_anchor import capture_usage_anchor
+
+    history = [{"role": "user", "content": "hello"}]
+    agent, parts = _make_agent()
+    agent.context_compressor = _Engine((50_000, "provider_usage_plus_estimate"))
+    agent._turn_base_usage_anchor = capture_usage_anchor(190_000, 10, history)
+    with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+        data = compute_session_context_breakdown(agent, history)
+    assert data["context_used"] == 50_000
+    assert data["context_percent"] == 25
+    assert data["context_source"] == "provider_usage_plus_estimate"
+    assert data["context_estimated"] is True
+
+
+def test_engine_display_usage_is_capped_at_the_window():
+    data = _breakdown_with_engine(_Engine((900_000, "provider_usage_plus_estimate")))
+    assert data["context_used"] == 200_000 and data["context_percent"] == 100
+
+
+def test_engine_display_usage_none_or_error_falls_back_to_the_host_figure():
+    from agent.usage_anchor import capture_usage_anchor
+
+    history = [{"role": "user", "content": "hello"}]
+    for engine in (_Engine(None), _Engine(exc=RuntimeError("boom")), _Engine("garbage"), _Engine((-5, "x"))):
+        agent, parts = _make_agent()
+        agent.context_compressor = engine
+        agent._turn_base_usage_anchor = capture_usage_anchor(40_000, 10, history)
+        with patch("agent.system_prompt.build_system_prompt_parts", return_value=parts):
+            data = compute_session_context_breakdown(agent, history)
+        assert data["context_used"] == 40_010, engine._result

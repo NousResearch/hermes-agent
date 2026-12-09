@@ -74,4 +74,3 @@ def render(base: str, pr: int, sha: str) -> str:
     if _SHA_RE.fullmatch(sha) is None:
         raise PreviewTagError(f"invalid commit SHA {sha!r}: expected 40 or 7 lowercase hex digits")
     return require_preview(f"v{base}-pr{pr}-{sha[:7]}").tag
-

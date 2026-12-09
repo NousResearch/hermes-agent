@@ -608,7 +608,8 @@ export const zhHantChrome = {
     page: {
       copyPageUrl: '複製頁面 URL',
       inspectElement: '檢查元素'
-    }
+    },
+    searchWeb: text => `透過 Google 搜尋「${text}」`
   }
 } satisfies Pick<
   TranslationOverrides,

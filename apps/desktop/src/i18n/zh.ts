@@ -4536,7 +4536,8 @@ export const zhOverrides = {
     page: {
       copyPageUrl: '复制页面 URL',
       inspectElement: '检查元素'
-    }
+    },
+    searchWeb: text => `使用Google搜索“${text}”`
   },
 
   assistant: {

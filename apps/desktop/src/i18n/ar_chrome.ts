@@ -669,7 +669,8 @@ export const arChrome = {
     page: {
       copyPageUrl: 'نسخ رابط الصفحة',
       inspectElement: 'فحص العنصر'
-    }
+    },
+    searchWeb: text => `بحث Google عن "${text}"`
   }
 } satisfies Pick<
   TranslationOverrides,

@@ -4114,6 +4114,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       copyPageUrl: string
       inspectElement: string
     }
+    /** Names the selected text in the "search the web for …" verb. Optional so a
+     *  locale that has not translated it falls back to English rather than blank. */
+    searchWeb?: (text: string) => string
   }
 
   assistant: {

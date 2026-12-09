@@ -224,6 +224,35 @@ function hasCuttableSelection(formField: HTMLInputElement | HTMLTextAreaElement 
   return formField ? (formField.selectionStart ?? 0) !== (formField.selectionEnd ?? 0) : selectionText.length > 0
 }
 
+/** The word(s) a selection verb names, flattened and clamped to one menu row. */
+function selectionExcerpt(text: string): string {
+  const flat = text.replace(/\s+/g, ' ').trim()
+
+  return flat.length > 32 ? `${flat.slice(0, 32).trimEnd()}…` : flat
+}
+
+/** Hand the selection to Google through the same OS-browser handoff the link
+ *  rows use. Both hosts answer it: the Desktop bridge opens the real browser,
+ *  the Webapp's browser bridge opens a tab. */
+function searchSelection(text: string): void {
+  const query = text.replace(/\s+/g, ' ').trim()
+
+  if (!query) {
+    return
+  }
+
+  // Clamp before encoding, but never end on half of a surrogate pair:
+  // encodeURIComponent throws on a lone one, and the clamp can land mid-emoji.
+  const clamped = query.slice(0, 512).replace(/[\uD800-\uDBFF]$/, '')
+
+  openExternalLink(`https://www.google.com/search?q=${encodeURIComponent(clamped)}`)
+}
+
+/** The localized search verb; a locale without the string keeps English. */
+function searchWebLabel(copy: Translations['contextMenu'], text: string): string {
+  return (copy.searchWeb ?? (value => `Search Google for “${value}”`))(selectionExcerpt(text))
+}
+
 function copyDomImage(imageUrl: string) {
   if (window.hermesDesktop?.contextMenuCopyImage) {
     void window.hermesDesktop.contextMenuCopyImage()
@@ -478,6 +507,12 @@ function domSections(
         key="selection-copy"
         label={t.common.copy}
         onSelect={() => void writeClipboardText(target.selectionText)}
+      />,
+      <Item
+        icon="search"
+        key="selection-search-web"
+        label={searchWebLabel(copy, target.selectionText)}
+        onSelect={() => searchSelection(target.selectionText)}
       />
     ])
   }
@@ -624,7 +659,13 @@ function guestSections(open: Extract<OpenContextMenu, { kind: 'guest' }>, t: Tra
     ])
   } else if (params.selectionText.trim()) {
     sections.push([
-      <Item icon="copy" key="guest-selection-copy" label={t.common.copy} onSelect={() => guestEdit('copy')} />
+      <Item icon="copy" key="guest-selection-copy" label={t.common.copy} onSelect={() => guestEdit('copy')} />,
+      <Item
+        icon="search"
+        key="guest-selection-search-web"
+        label={searchWebLabel(copy, params.selectionText)}
+        onSelect={() => searchSelection(params.selectionText)}
+      />
     ])
   }
 

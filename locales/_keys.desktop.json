@@ -1478,6 +1478,7 @@
     "contextMenu.link.openInApp",
     "contextMenu.page.copyPageUrl",
     "contextMenu.page.inspectElement",
+    "contextMenu.searchWeb",
     "cron.actionsTitle",
     "cron.blueprints.custom",
     "cron.blueprints.dialogDesc",

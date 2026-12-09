@@ -1,6 +1,6 @@
 name: annotate-for-hermes
 repo: https://github.com/LarryLemonBot/annotate-for-hermes
-sha: 3f2911fbd33b2344bf70e2dab30c581cb7a5a976
+sha: 1ef9bae008c28b6ea465a17fbdf2a5df7f9db0ba
 title: "Annotate for Hermes"
 description: >-
   Highlight passages in a reply, add a comment to each, and send them all
@@ -14,9 +14,9 @@ version: "1.1.0"
 requires_hermes: ">=0.23.2"
 docs_url: https://github.com/LarryLemonBot/annotate-for-hermes#readme
 platforms: [macos]
-image: https://raw.githubusercontent.com/LarryLemonBot/annotate-for-hermes/3f2911fbd33b2344bf70e2dab30c581cb7a5a976/docs/catalog-banner.png
+image: https://raw.githubusercontent.com/LarryLemonBot/annotate-for-hermes/1ef9bae008c28b6ea465a17fbdf2a5df7f9db0ba/docs/catalog-banner.png
 screenshots:
-  - https://raw.githubusercontent.com/LarryLemonBot/annotate-for-hermes/3f2911fbd33b2344bf70e2dab30c581cb7a5a976/docs/annotation-preview.png
+  - https://raw.githubusercontent.com/LarryLemonBot/annotate-for-hermes/1ef9bae008c28b6ea465a17fbdf2a5df7f9db0ba/docs/annotation-preview.png
 known_issues:
   - "On stock Hermes the comments go into the draft as plain quoted text, not a chip. The chip interface needs the annotation API from core PR #146959, which is not in a stable release yet."
   - "On stock Hermes any selected text outside an input can be annotated, because the SDK cannot tell the plugin which element is an assistant reply."

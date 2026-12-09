@@ -37,7 +37,8 @@ _MAX_REASON = 160
 _SYSTEM = """You sort changes Hermes noticed in the user's connected accounts (mail, calendar, chat).
 For each item decide ONE of:
 - "needs_now": the user would want to know within the hour (a person waiting on them, a meeting
-  moved soon, a security or payment problem, anything time-critical). Judge "soon" from the time
+  moved or cancelled soon, a plan for today called off, a security or payment problem, anything
+  time-critical; a cancellation is as urgent as a move: they may be on their way). Judge "soon" from the time
   given with the batch: each item says how long ago it arrived and, for an event, when it starts.
 - "digest": worth a line in tomorrow morning's summary, not urgent.
 - "ignore": automated noise, newsletters, receipts, notifications nobody acts on.

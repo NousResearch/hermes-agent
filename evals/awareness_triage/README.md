@@ -70,6 +70,16 @@ a scratch awareness session in that home's `state.db`.
 | with "about you", run 1 | 68 | 4 | $0.0497 | 0.963 | 0.963 | 0.882 |
 | with "about you", run 2 | 68 | 4 | $0.0403 | 0.964 | 1.0 | 0.926 |
 
+Cancellations, after the cost round (6 runs before, 3 after; 68 cases, 4 calls each):
+
+| Prompt | Runs | `cal_cancelled_today` | `mail_sg_cancel_dinner` | precision | recall | accuracy |
+|---|---|---|---|---|---|---|
+| "a meeting moved soon" | 6 | missed 2 | missed 5 | 0.929-1.0 | 0.889-0.926 | 0.868-0.912 |
+| "moved or cancelled soon, a plan for today called off" | 3 | missed 0 | missed 0 | 0.964-1.0 | 1.0 | 0.882-0.941 |
+
+The model read a cancellation as one less thing to do and sent it to the digest. Naming it next to
+"moved" fixed both cases without moving precision; the remaining false wake is still the 12:30 lunch.
+
 Without the context both runs missed `ctx_dana_quick_question` and `ctx_priya_before_1on1`; with it
 all four `ctx_*` cases were right in both runs. The rest of the spread is run-to-run noise on
 automated items (digest vs ignore).

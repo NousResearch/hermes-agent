@@ -21,7 +21,7 @@ import contextvars
 import json
 import logging
 import time
-from typing import Optional
+from typing import Any, Callable, Optional
 
 from agent.i18n import t
 from gateway.config import Platform
@@ -128,8 +128,8 @@ class GatewayRestartNoticeMixin:
             for field in ("user_id", "scope_id"):
                 if data.get(field):
                     metadata[field] = str(data[field])
-        owner_home = self._routed_profile_home(profile) if profile else None
-        async with self._async_scope_or_null(_async_profile_runtime_scope, owner_home):
+        owner_home = self._routed_profile_home(profile) if profile else None  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        async with self._async_scope_or_null(_async_profile_runtime_scope, owner_home):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             result = await transport.send(
                 platform, str(chat_id), t("gateway.startup.restarted"),
                 metadata=_non_conversational_metadata(metadata, platform=platform),
@@ -159,7 +159,7 @@ class GatewayRestartNoticeMixin:
         owned = {*own, *((getattr(self, "_profile_bot_platforms", None) or {}).get(profile) or ())}
         candidates = {p: a for p, a in adapters.items() if p is not Platform.RELAY or a is own.get(p)}
         caller_relay = caller_cfg.platforms.get(Platform.RELAY)
-        relay = self._primary_adapters().get(Platform.RELAY)
+        relay = self._primary_adapters().get(Platform.RELAY)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if (relay is not None and data.get("delivered_via_upstream_relay") is True and platform not in owned
                 and Platform.RELAY not in candidates and (caller_relay is None or caller_relay.enabled)):
             candidates[Platform.RELAY] = relay

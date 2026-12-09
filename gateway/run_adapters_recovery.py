@@ -17,7 +17,7 @@ import functools
 import logging
 from pathlib import Path
 import time
-from typing import Callable, Iterable, Optional
+from typing import Any, Awaitable, Callable, Iterable, Optional
 
 from agent.async_utils import consume_detached_task_result
 from gateway.config import Platform
@@ -167,6 +167,38 @@ class GatewaySecondaryReconnectMixin:
     """Queue, rebuild and reconnect a secondary profile's platform, plus the capped plugin-load re-arm
     that both reconnect lanes (launch profile and secondaries) share."""
 
+    async def _await_adapter_cleanup_with_timeout(
+        self, awaitable: Awaitable[Any], timeout: float, *, pending: Optional[list[asyncio.Future]] = None,
+    ) -> bool:
+        """Bound the caller; a secondary joins cleanup through cancellation, but never forever."""
+        task = asyncio.ensure_future(awaitable)
+        if timeout <= 0:
+            from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
+            deadline = asyncio.get_running_loop().time() + max(
+                _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT, self._adapter_disconnect_timeout_secs())  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            cancelled = False
+            while not task.done():
+                remaining = deadline - asyncio.get_running_loop().time()
+                if remaining <= 0:
+                    self._detach_secondary_cleanup(task)
+                    await self._wait_or_detach(task, 0, pending=pending)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    # No retry may start against the still-closing credential.
+                    raise asyncio.CancelledError
+                try:
+                    await asyncio.wait({task}, timeout=remaining)
+                except asyncio.CancelledError:
+                    cancelled = True
+            if cancelled:
+                consume_detached_task_result(task)
+                raise asyncio.CancelledError
+            await task
+            return True
+        if not await self._wait_or_detach(task, timeout, pending=pending):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return False
+        await task
+        return True
+
+
     def _token_contention_reconnect_delay(self, status_key: str, adapter: BasePlatformAdapter) -> float:
         """Delay before reconnecting a fatal adapter, shared by the launch profile and secondaries: 0 unless another
         poller holds its token. Past the delay table the adapter is re-marked non-retryable
@@ -294,11 +326,11 @@ class GatewaySecondaryReconnectMixin:
         if (held := teardown.get(id(caller))) is not None and held[0] is caller:
             _, key, claims = teardown.pop(id(caller))
             teardown[id(cleanup)] = (cleanup, key, claims)
-            cleanup.add_done_callback(lambda done: self._release_secondary_claims(*key, done))
+            cleanup.add_done_callback(lambda done: self._release_secondary_claims(key[0], key[1], done))
             keys.add(key)
         for profile, _platform in keys:
             cleanup.add_done_callback(
-                lambda _done, profile=profile: self._schedule_platform_reconcile(profile, "cleanup-settled"))
+                lambda _done, profile=profile: self._schedule_platform_reconcile(profile, "cleanup-settled"))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
     def _release_secondary_claims(self, profile_name: str, platform: Platform, owner) -> None:
         """Drop the hold on (profile, platform) if ``owner`` still owns it (a newer owner keeps its hold), and

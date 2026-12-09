@@ -36,7 +36,7 @@ import threading
 import time
 from dataclasses import dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Optional
+from typing import Callable, Any, Optional
 
 from gateway.run_shutdown import _log_suppressed
 
@@ -807,7 +807,7 @@ class GatewayPlatformReconcileMixin:
             # A successful current read also recovers fences retained during a previously unreadable config.
             for platform in owned - wanted_cfg.keys() - profile_map.keys() - queued.keys():
                 if (profile_name, platform) not in held:
-                    self._disown_secondary_platform(profile_name, platform)
+                    self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             ctx = copy_context()
         wanted = await asyncio.to_thread(
             ctx.run, lambda: {p: self._secondary_build_print(profile_home, p, c) for p, c in wanted_cfg.items()})
@@ -846,13 +846,13 @@ class GatewayPlatformReconcileMixin:
                         current = (await asyncio.to_thread(load_platform_config_strict)).platforms.get(platform)
                         wanted = current is not None and current.enabled and _platform_has_bot_credential(platform, current)
                     # Scope preparation may await; a newer live/queued/held owner wins even then.
-                    newer = ((self._profile_adapters.get(profile_name) or {}).get(platform)
+                    newer = ((self._profile_adapters.get(profile_name) or {}).get(platform)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                              or ((getattr(self, "_profile_failed_platforms", None) or {}).get(profile_name) or {}).get(platform)
                              or (getattr(self, "_secondary_held_claims", None) or {}).get((profile_name, platform))
                              or any(key == (profile_name, platform) for _owner, key, _claims in
                                     (getattr(self, "_teardown_held_claims", None) or {}).values()))
                     if not wanted and not newer:
-                        self._disown_secondary_platform(profile_name, platform)
+                        self._disown_secondary_platform(profile_name, platform)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 except (Exception, ConfigBackendUnavailable):
                     logger.warning("Could not revalidate %s retirement (profile: %s)", platform.value,
                                    profile_name, exc_info=True)
@@ -864,7 +864,7 @@ class GatewayPlatformReconcileMixin:
                 settling.append(task)
                 task.cancel()
                 await asyncio.wait([task], timeout=self._adapter_disconnect_timeout_secs())
-            profile_map = self._profile_adapters.get(profile_name) or {}
+            profile_map = self._profile_adapters.get(profile_name) or {}  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             adapter = profile_map.get(platform)
             if adapter is not None:
                 await self._await_adapter_turns(platform, adapter)
@@ -883,7 +883,7 @@ class GatewayPlatformReconcileMixin:
             if settling:
                 # One completion, including cancellation of this waiter; never detach the claim's lifetime.
                 asyncio.gather(*settling, return_exceptions=True).add_done_callback(
-                    lambda _done: self._retain_background_task(asyncio.create_task(_settled())))
+                    lambda _done: self._retain_background_task(asyncio.create_task(_settled())))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             else:
                 await _settled()
 

@@ -84,37 +84,6 @@ class GatewayAdapterLifecycleMixin(GatewaySecondaryReconnectMixin):
                     pending.append(task)
         return task in done
 
-    async def _await_adapter_cleanup_with_timeout(
-        self, awaitable: Awaitable[Any], timeout: float, *, pending: Optional[list[asyncio.Future]] = None,
-    ) -> bool:
-        """Bound the caller; a secondary joins cleanup through cancellation, but never forever."""
-        task = asyncio.ensure_future(awaitable)
-        if timeout <= 0:
-            from gateway.run import _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT
-            deadline = asyncio.get_running_loop().time() + max(
-                _ADAPTER_DISCONNECT_TIMEOUT_SECS_DEFAULT, self._adapter_disconnect_timeout_secs())
-            cancelled = False
-            while not task.done():
-                remaining = deadline - asyncio.get_running_loop().time()
-                if remaining <= 0:
-                    self._detach_secondary_cleanup(task)
-                    await self._wait_or_detach(task, 0, pending=pending)
-                    # No retry may start against the still-closing credential.
-                    raise asyncio.CancelledError
-                try:
-                    await asyncio.wait({task}, timeout=remaining)
-                except asyncio.CancelledError:
-                    cancelled = True
-            if cancelled:
-                consume_detached_task_result(task)
-                raise asyncio.CancelledError
-            await task
-            return True
-        if not await self._wait_or_detach(task, timeout, pending=pending):
-            return False
-        await task
-        return True
-
     async def _safe_adapter_disconnect(self, adapter, platform, *, timeout: Optional[float] = None) -> None:
         """Suppress ordinary close errors after partial initialization. A secondary passes timeout=0:
         its claim outlives actual disconnect, while the reconcile caller bounds its own wait."""

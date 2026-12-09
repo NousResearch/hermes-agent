@@ -15,11 +15,11 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, cast
+from typing import Any, Callable, Dict, Optional, cast
 
 from agent.i18n import t
 from agent.retry_utils import jittered_backoff
-from gateway.config import Platform, _BUILTIN_PLATFORM_VALUES
+from gateway.config import GatewayConfig, Platform, _BUILTIN_PLATFORM_VALUES
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionEntry, SessionSource, SessionStore
@@ -455,7 +455,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         for platform, platform_cfg, home, transport in self._home_channel_transports():
             yield None, platform, platform_cfg, home, transport
         from cron.scheduler_preflight import routed_primary_adapter
-        primary, routes = self._primary_adapters(), getattr(self.config, "profile_routes", None)
+        primary, routes = self._primary_adapters(), getattr(self.config, "profile_routes", None)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         relay = primary.get(Platform.RELAY)
         for profile, profile_cfg in (getattr(self, "_profile_configs", None) or {}).items():
             adapters = (getattr(self, "_profile_adapters", None) or {}).get(profile) or {}
@@ -559,7 +559,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         pending_targets: dict[Optional[tuple], set] = {}
         skipped = skip_targets or set()
         message = t("gateway.startup.online")
-        targets, primary = list(self._served_home_channel_transports()), self._primary_adapters()
+        targets, primary = list(self._served_home_channel_transports()), self._primary_adapters()  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # A chat already notified for ANOTHER profile is not notified again; a receipt names no bot.
         notified_chats = {
             online_notice_chat_key(platform, home, None) for profile, platform, _cfg, home, _t in targets

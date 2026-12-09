@@ -1,8 +1,8 @@
 """Regression for #141856: the strict pre-write config read re-parsed config.yaml on every call
 (~31 ms/call on a real profile; tool hooks call it several times per tool call, stalling the
 gateway's event loop under load). The parse is now cached on the file's backend cache version
-(the stat token plus the racy content digest); failures are never cached, and a same-tick rewrite
-cannot hide behind an identical stat signature."""
+(the stat token plus the racy content digest); failures are never cached. The same-tick
+in-place rewrite row lives with the other config readers in test_config_same_tick_rewrite.py."""
 
 import os
 import time
@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-import hermes_cli.config as config_mod
+import hermes_cli.config_strict_read as strict_read_mod
 from hermes_cli.config import require_readable_config_before_write
 from hermes_cli.config_strict_read import _STRICT_READ_CACHE
 from utils import RACY_MTIME_WINDOW_NS
@@ -30,14 +30,14 @@ class _ParseCounter:
 
     def __init__(self, monkeypatch, path: Path):
         self.parses = 0
-        real = config_mod.read_config_doc
+        real = strict_read_mod.read_config_doc
 
         def counting(config_path):
             if str(config_path) == str(path):
                 self.parses += 1
             return real(config_path)
 
-        monkeypatch.setattr(config_mod, "read_config_doc", counting)
+        monkeypatch.setattr(strict_read_mod, "read_config_doc", counting)
 
 
 def _write_config(path: Path, text: str = _CONFIG) -> None:
@@ -131,25 +131,6 @@ def test_a_lenient_read_of_a_non_mapping_root_does_not_open_the_write_guard(tmp_
     assert load_user_config_effective(path) == {}
     with pytest.raises(RuntimeError, match="must start with settings names"):
         require_readable_config_before_write(path)
-
-
-def test_same_tick_rewrite_cannot_hide_behind_an_identical_signature(tmp_path, monkeypatch):
-    """A rewrite inside the racy window can carry an identical stat signature (same size, same
-    mtime tick): the cache key's racy content digest is what re-parses it — the stale parse is
-    never served (#141856's original hazard, covered by config_cache_version)."""
-    path = tmp_path / "config.yaml"
-    path.write_text("model:\n  default: my-org/custom-model\n", encoding="utf-8")
-    counter = _ParseCounter(monkeypatch, path)
-    assert require_readable_config_before_write(path)["model"]["default"] == "my-org/custom-model"
-
-    replacement = tmp_path / ".config.yaml.new"
-    replacement.write_text("model:\n  default: my-org/other-model\n", encoding="utf-8")  # same size
-    stat = path.stat()
-    os.replace(replacement, path)
-    os.utime(path, ns=(stat.st_mtime_ns, stat.st_mtime_ns))  # forged identical stat signature
-
-    assert require_readable_config_before_write(path)["model"]["default"] == "my-org/other-model"
-    assert counter.parses == 2, "a same-tick rewrite must change the cache key, not serve the stale parse"
 
 
 def test_default_path_resolves_the_profile_config(tmp_path, monkeypatch):

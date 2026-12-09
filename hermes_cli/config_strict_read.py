@@ -1,7 +1,7 @@
 """The fail-closed strict config read that guards every config.yaml write.
 
-``hermes_cli.config.require_readable_config_before_write`` is the facade entry; this sibling owns
-the behaviour. Tool hooks (pre/post/transform) resolve their state directory through the guard on
+``hermes_cli.config.require_readable_config_before_write`` resolves the path (or a safe worker's
+frozen snapshot) and calls :func:`require_readable_strict_config` here. Tool hooks (pre/post/transform) resolve their state directory through the guard on
 every call, and a gateway serving many sessions re-parsed the whole YAML under the GIL each time
 (~31 ms per call on a real profile config, ~9% of GIL-held samples with ~11 concurrent sessions,
 `session.resume` RPCs timing out behind it — #141856). A successful parse is now cached on the
@@ -16,6 +16,7 @@ import copy
 from pathlib import Path
 from typing import Any, Optional
 
+from hermes_cli.config_backend import config_cache_version, read_config_doc
 from hermes_cli.config_read_errors import (
     _FIX_PERMS, _FIX_YAML, _backups_dir_display, _refuse_overwrite, _warn_config_parse_failure)
 
@@ -36,7 +37,7 @@ def _strict_read_cache_hit(path_key: str, cache_key: tuple[Any, ...]) -> Optiona
     return None
 
 
-def require_readable_strict_config(config_path: Optional[Path]) -> dict[str, Any]:
+def require_readable_strict_config(config_path: Path) -> dict[str, Any]:
     """Strict config.yaml read for read-then-write callers: the mapping, or a refusal.
 
     Fails closed on an unreadable file (permissions / broken mount) and an unparseable or
@@ -45,17 +46,6 @@ def require_readable_strict_config(config_path: Optional[Path]) -> dict[str, Any
     lock-free: ``save_config`` calls this while holding ``config._CONFIG_LOCK``, and a concurrent
     duplicate parse is no worse than the per-call parse this cache replaces.
     """
-    # Late-bind the facade so patches on hermes_cli.config (read_config_doc / cache-version seams
-    # in the test suite) keep intercepting the probe and the parse, and no import cycle forms.
-    from hermes_cli.config import (
-        _worker_config_snapshot, config_cache_version, get_config_path, read_config_doc)
-
-    if config_path is None:
-        snapshot = _worker_config_snapshot()
-        if snapshot is not None:
-            # A bypass worker's config IS its frozen snapshot; it never reads the profile file.
-            return copy.deepcopy(snapshot)
-        config_path = get_config_path()
     try:
         # One backend-routed probe is both the existence check and the cache key.
         cache_key = config_cache_version(config_path)

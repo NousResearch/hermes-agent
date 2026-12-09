@@ -57,6 +57,32 @@ describe('useComposerDrop input drop acceptance', () => {
     expect(event.preventDefault).toHaveBeenCalled()
   })
 
+  it('attaches a file that is reachable only through DataTransfer.files', () => {
+    // No attachment MIME and no 'Files' in `types`, and no file-kind entry in
+    // `items`: the drag advertises only plain text while DataTransfer.files
+    // carries the payload. This is the shape the type-metadata gate dropped
+    // before extraction could run (extractDroppedFiles keeps a files-only fallback).
+    const onAttachDroppedItems = vi.fn()
+    const { result } = renderComposerDrop(onAttachDroppedItems)
+    const file = new File(['x'], 'photo.png', { type: 'image/png' })
+    const event = {
+      dataTransfer: {
+        files: { item: (index: number) => (index === 0 ? file : null), length: 1 },
+        getData: () => '',
+        items: [],
+        types: ['text/plain']
+      },
+      preventDefault: vi.fn(),
+      stopPropagation: vi.fn()
+    }
+
+    act(() => result.current.handleInputDrop(event as never))
+
+    expect(onAttachDroppedItems).toHaveBeenCalledTimes(1)
+    expect(onAttachDroppedItems.mock.calls[0][0]).toEqual([{ file, path: '' }])
+    expect(event.preventDefault).toHaveBeenCalled()
+  })
+
   it('still ignores a text-only drag and banks the undo snapshot', () => {
     const onAttachDroppedItems = vi.fn()
     const recordUndoPoint = vi.fn()

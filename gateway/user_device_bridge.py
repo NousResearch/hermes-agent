@@ -151,7 +151,10 @@ def note_connection(authority, session_id, transport, *, route_type: type[Sessio
         route = _routes.get(key)
         if route is not None and route.descriptor.get("device_id") == device.get("device_id"):
             if _is_off(device, authority):  # reconnected with the setting Off: the chat keeps the device, withdrawn
+                # Its owner moves with it (the attaching connection's setting judges it now); the facts stay, an
+                # Off declaration carries none.
                 route.transport = transport
+                route.descriptor = {**route.descriptor, "connection_id": device.get("connection_id", "")}
                 route.withdraw(device_off=device.get("mode") == "off")
             else:
                 route.redeclare(device, transport)  # a reconnect keeps the chat's grants (unless it was Off)

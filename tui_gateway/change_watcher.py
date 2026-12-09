@@ -292,7 +292,8 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
     Seeds ``_skin_sig_by_home`` for every secondary home, stock ones and the caller's own included,
     so the next tick neither swallows a change landing right after ``gateway.ready`` as a first-sight
     seed nor repeats a skin this ready already carried. The caller's own home takes *own_sig*, the
-    signature its ``skin`` was resolved under (``resolve_skin_snapshot``). An off-stock home this call
+    signature its ``skin`` was resolved under, and every other home the signature of the snapshot its
+    listed skin came from (``resolve_skin_snapshot``). An off-stock home this call
     took first sight of (served after the open host tabs connected) goes to those tabs here: the tick
     will see no change.
     """
@@ -305,16 +306,22 @@ def resolve_served_profile_skins(own_sig: tuple | None = None) -> dict[str, dict
         resolved = _resolve_path_cached(root)
         with contextlib.suppress(Exception):
             # The launch home's baseline is _last_skin_sig.
-            first_sight = resolved != launch_resolved and _seed_skin_baseline(
-                str(root), own_sig if resolved == own else None)
-            payload, _etag = _under_home(str(root), resolve_skin_with_etag)
+            if resolved == own:
+                first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), own_sig)
+                if not first_sight:
+                    continue
+                payload, _etag = _under_home(str(root), resolve_skin_with_etag)
+                if _off_stock(payload):
+                    _deliver_skin(root, payload, ({}, open_tabs), launch)
+                continue
+            payload, _etag, sig = _under_home(str(root), resolve_skin_snapshot)
+            first_sight = resolved != launch_resolved and _seed_skin_baseline(str(root), sig)
             if not _off_stock(payload):
                 continue
             if first_sight:
                 _deliver_skin(root, payload, ({}, open_tabs), launch)
-            if resolved != own:  # the ready's own ``skin`` carries that one
-                profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
-                served[profile_name] = _skin_payload_for_profile(payload, profile_name)
+            profile_name = _profile_name_for_watched_home(root, launch, launch_resolved)
+            served[profile_name] = _skin_payload_for_profile(payload, profile_name)
     return served
 
 

@@ -313,7 +313,8 @@ export const en: ConnectionsCopy = {
   },
   page: {
     appsTab: 'Apps',
-    subtitle: 'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
+    subtitle:
+      'Connect the apps you already use. Connections follow your account; choose which agents use each one in Agent settings.',
     title: 'Connections'
   },
   provider: {
@@ -346,7 +347,8 @@ export const en: ConnectionsCopy = {
     addAnotherAccount: '+ Add another account',
     availableLocalSubtitle: "When off, this agent stops seeing the server's tools. It stays installed and configured.",
     availableLocalTitle: 'Available to this agent',
-    availableSubtitle: "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
+    availableSubtitle:
+      "When off, agents signed into this account stop seeing the app's tools. The account stays connected.",
     availableToAgents: 'Available to agents',
     cancelConnection: 'Cancel connection',
     changeAfterConnect: 'You can change these after you connect.',
@@ -443,8 +445,7 @@ export const en: ConnectionsCopy = {
     noResultsTitle: 'No tools match',
     off: 'Off',
     on: 'On',
-    pageSummary: (on, total, app) =>
-      `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
+    pageSummary: (on, total, app) => `${on} of ${total} tools on. Changes apply to every agent that uses ${app}.`,
     pageTitle: app => `${app} Tools`,
     permissionChipLabel: 'Permission',
     searchAppTools: app => `Search ${app} tools`,

@@ -329,7 +329,6 @@ describe('resolveMediaPlaybackSrc', () => {
       resolveMediaPlaybackSrc('/tmp/clip.mp4', { connectionId: 'local', profile: 'laptop' }, 'sess-local')
     ).resolves.toBe(ownerResolved)
   })
-
 })
 
 describe('gatewayMediaDataUrl', () => {

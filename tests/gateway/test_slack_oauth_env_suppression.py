@@ -94,6 +94,9 @@ class _RecordingApp:
     def action(self, matcher):
         return self._decorator(matcher)
 
+    def view(self, matcher):
+        return self._decorator(matcher)
+
 
 class _FakeWebClient:
     """Deterministic Slack SDK client for the adapter's auth bootstrap."""

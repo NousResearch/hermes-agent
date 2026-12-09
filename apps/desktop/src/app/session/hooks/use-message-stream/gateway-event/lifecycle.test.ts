@@ -269,6 +269,31 @@ describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
     expect($backendProfileSkins.get()['hermes-contributor']).toBeUndefined()
   })
 
+  it("drops the outgoing profile's built-in skin CSS when the incoming one never reported that skin", () => {
+    $activeGatewayProfile.set('default')
+
+    handleLifecycleEvent(
+      skinEventCtx(
+        'gateway.ready',
+        {
+          skin: { name: 'default' },
+          skin_profile: 'default',
+          profile_skins: {
+            'hermes-contributor': { name: 'mono', profile: 'hermes-contributor', customCSS: '.work-mono {}' }
+          }
+        },
+        { eventProfile: 'default' }
+      )
+    )
+
+    $activeGatewayProfile.set('hermes-contributor')
+    expect($backendCustomCSS.get().mono).toBe('.work-mono {}')
+
+    // default never reported mono: a saved Desktop mono pick there paints stock Mono.
+    $activeGatewayProfile.set('default')
+    expect($backendCustomCSS.get().mono).toBeUndefined()
+  })
+
   it("keeps a background profile's built-in skin CSS and paints it when that profile becomes active", () => {
     $activeGatewayProfile.set('default')
 

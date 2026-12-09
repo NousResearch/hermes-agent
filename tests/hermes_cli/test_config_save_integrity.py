@@ -320,7 +320,7 @@ def test_empty_read_guard_allows_first_run_multi_save_and_intentional_shrinks(tm
     assert not [k for k in (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if k.startswith("section_")]
 
 
-def test_mirror_voice_sections_keeps_empty_read_guard(tmp_path, monkeypatch):
+def test_mirror_voice_and_inherit_model_keep_empty_read_guard(tmp_path, monkeypatch):
     from hermes_cli import profile_provision
     from hermes_cli.config_backend import ConfigWriteError
 
@@ -341,6 +341,13 @@ def test_mirror_voice_sections_keeps_empty_read_guard(tmp_path, monkeypatch):
     monkeypatch.setattr(config_mod, "read_user_config_raw", restore_after_target_read)
     with pytest.raises(ConfigWriteError, match="not saved"):
         profile_provision._mirror_voice_sections(dst)
+    assert target.read_text(encoding="utf-8") == original
+
+    (tmp_path / "config.yaml").write_text("model:\n  provider: openrouter\n  default: m\n", encoding="utf-8")
+    target.write_text("", encoding="utf-8")
+    config_mod._LOAD_CONFIG_CACHE.clear()
+    with pytest.raises(ConfigWriteError, match="not saved"):
+        profile_provision.inherit_launch_model(dst)
     assert target.read_text(encoding="utf-8") == original
 
 

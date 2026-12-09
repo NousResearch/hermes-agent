@@ -112,6 +112,10 @@ on:
         description: 'Stable candidates only: build and stage without native smokes or in-build test suites (the claim has no smoke lane).'
         type: boolean
         default: false
+      skip-smoke:
+        description: 'Suppress nested smoke jobs when the caller runs desktop-bundle-smoke.yml at top level, without skipping in-build contract tests.'
+        type: boolean
+        default: false
       bundle_env:
         description: "A commit claim's baked bundle defaults (its claim bundleEnv); validate refuses anything else."
         type: string
@@ -128,10 +132,10 @@ on:
         description: 'Stable only: smoke the staged per-arch MSIX packages in the win32-bundle call, beside assembly, instead of after each per-arch build.'
         type: boolean
         default: false
-      archive-inputs:
-        description: 'Run scripts.ci.archive_inputs during validate (set false when caller already archived inputs once).'
+      skip-archive-inputs:
+        description: 'Skip scripts.ci.archive_inputs during validate when the caller already archived pinned inputs once.'
         type: boolean
-        default: true
+        default: false
     outputs:
       darwin-arm64-receipt-url:
         value: ${{ jobs.stage-receipt-darwin-arm64.outputs.receipt-url }}
@@ -140,10 +144,10 @@ on:
         value: ${{ jobs.stage-receipt-darwin-arm64.outputs.receipt-sha256 }}
         description: Digest of the darwin-arm64 stable receipt
       win32-bundle-receipt-url:
-        value: ${{ jobs.assemble-win32-bundle.outputs.win32-bundle-receipt-url }}
+        value: ${{ jobs.assemble-win32-bundle.outputs.receipt-url }}
         description: Immutable win32-bundle stable receipt
       win32-bundle-receipt-sha256:
-        value: ${{ jobs.assemble-win32-bundle.outputs.win32-bundle-receipt-sha256 }}
+        value: ${{ jobs.assemble-win32-bundle.outputs.receipt-sha256 }}
         description: Digest of the win32-bundle stable receipt
       public-base:
         value: ${{ jobs.validate.outputs.public-base }}
@@ -312,7 +316,7 @@ jobs:
         # Runner Python is intentional: the toolchain's upstream may be gone.
         # Same checkout contract the standalone archive job had: the tag ref
         # for tag builds, the dispatch head for commit builds.
-        if: inputs.archive-inputs != false && inputs.disposable_run == '' && inputs.disposable_channel == '' && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
+        if: inputs.skip-archive-inputs != true && inputs.disposable_run == '' && inputs.disposable_channel == '' && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
         env:
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
@@ -687,7 +691,10 @@ jobs:
           # like any candidate; only the legacy direct canary dispatch leaves it out.
           if ($env:SKIP_STORE -ne 'true' -and -not $env:CHANNEL_BUILD -and -not $env:HERMES_BUILD_COMMIT -and ($env:RELEASE_PHASE -eq 'candidate' -or $env:HERMES_PAYLOAD_TAG -notlike "canary.*")) {
               $storeArgs = @('--prepared', "$env:RUNNER_TEMP/desktop-job/prepared.json", '--variant', 'store')
-              if ($builtShared) { $storeArgs += '--reuse-built-assets' }
+              # Older maintenance commits predate --reuse-built-assets; fall back cleanly.
+              if ($builtShared -and (python scripts/bundles/desktop.py --help 2>&1 | Select-String -Quiet -- '--reuse-built-assets')) {
+                  $storeArgs += '--reuse-built-assets'
+              }
               python scripts/bundles/desktop.py @storeArgs
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
@@ -1571,7 +1578,7 @@ jobs:
       && (inputs.release-phase != 'candidate' || needs.stage-receipt-darwin-arm64.result == 'success')
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-      && inputs.skip-tests != true
+      && inputs.skip-tests != true && inputs.skip-smoke != true
     permissions:
       contents: read
     strategy:
@@ -1610,7 +1617,7 @@ jobs:
            && (needs.validate.outputs.win32-x64 != 'true' || needs.build-win32-x64.result == 'success')))
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-      && inputs.skip-tests != true
+      && inputs.skip-tests != true && inputs.skip-smoke != true
       && inputs.skip-signed != true
     permissions:
       contents: read
@@ -1643,7 +1650,7 @@ jobs:
            && (needs.validate.outputs.win32-arm64 != 'true' || needs.build-win32-arm64.result == 'success')))
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-      && inputs.skip-tests != true
+      && inputs.skip-tests != true && inputs.skip-smoke != true
       && inputs.skip-signed != true
     permissions:
       contents: read
@@ -1665,8 +1672,9 @@ jobs:
       public-root: ${{ needs.validate.outputs.public-root }}
       disposable-run: ${{ needs.validate.outputs.disposable-run }}
 
-  # Assembly delegates to desktop-release-win32-bundle.yml (called directly by
-  # stable-release.yml so candidate bundle assembly spawns 2 jobs instead of 25).
+  # Direct dispatches (commit/channel/disposable builds) assemble behind this workflow's own
+  # validate job. Candidate releases call desktop-release-win32-bundle.yml directly from
+  # stable-release.yml (which runs scripts.releases.stable verify before signing).
   assemble-win32-bundle:
     name: Assemble and stage the Windows universal bundle
     needs: [validate, build-win32-x64, build-win32-arm64]
@@ -1677,30 +1685,204 @@ jobs:
       && (needs.validate.outputs.win32-arm64 != 'true' || needs.build-win32-arm64.result == 'success')
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '' || inputs.channel != '')
-    permissions:
-      contents: read
-      id-token: write
-    uses: ./.github/workflows/desktop-release-win32-bundle.yml
-    secrets: inherit
-    with:
-      tag: ${{ inputs.tag }}
-      claim-tag: ${{ inputs.claim-tag }}
-      claim-object: ${{ inputs.claim-object }}
-      bundle_env: ${{ inputs.bundle_env }}
-      release-phase: ${{ inputs.release-phase }}
-      skip-signed: ${{ inputs.skip-signed == true }}
-      skip-store: ${{ inputs.skip-store == true }}
-      build_commit: ${{ inputs.build_commit }}
-      disposable_run: ${{ needs.validate.outputs.disposable-run }}
-      disposable_channel: ${{ inputs.disposable_channel }}
-      prevalidated-sha: ${{ needs.validate.outputs.sha }}
-      prevalidated-archive-tag: ${{ needs.validate.outputs.archive-tag }}
-      prevalidated-payload-version: ${{ needs.validate.outputs.payload-version }}
-      prevalidated-core-version: ${{ needs.validate.outputs.core-version }}
-      prevalidated-legacy-commit-build: ${{ needs.validate.outputs.legacy-commit-build }}
-      prevalidated-channel-build: ${{ needs.validate.outputs.channel-build }}
-      prevalidated-channel-request-sha256: ${{ needs.validate.outputs.channel-request-sha256 }}
-      prevalidated-public-root: ${{ needs.validate.outputs.public-root }}
+    runs-on: blacksmith-32vcpu-windows-2025
+    environment: release-signing
+    cache-mode: read
+    timeout-minutes: 45
+    outputs:
+      receipt-url: ${{ steps.receipt.outputs.receipt-url }}
+      receipt-sha256: ${{ steps.receipt.outputs.receipt-sha256 }}
+    env:
+      CHANNEL_BUILD: ${{ needs.validate.outputs.channel-build }}
+      CHANNEL_REQUEST_SHA256: ${{ needs.validate.outputs.channel-request-sha256 }}
+      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+      # Archive ref for the universal-bundle handoff: attempt ref for stable.
+      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
+      # The commit identity: a tagless commit build's, or a commit claim's in the candidate phase
+      # (commit.<stamp>-vX.Y.Z keeps the Commit<sha7> identity; its tag still versions the packages).
+      HERMES_BUILD_COMMIT: ${{ (inputs.build_commit != '' && needs.validate.outputs.channel-build == '' && needs.validate.outputs.sha) || (inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.') && needs.validate.outputs.sha) || '' }}
+      HERMES_PAYLOAD_VERSION: ${{ needs.validate.outputs.payload-version }}
+      HERMES_CORE_VERSION: ${{ needs.validate.outputs.core-version }}
+      LEGACY_COMMIT_BUILD: ${{ needs.validate.outputs.legacy-commit-build }}
+      # The paths build-win32-x64 saves its bundle-assembly caches from.
+      ELECTRON_BUILDER_CACHE: ${{ github.workspace }}/.cache/desktop-inputs/packager/builder
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+      AZURE_SIGN_ENDPOINT: ${{ vars.AZURE_SIGN_ENDPOINT }}
+      AZURE_SIGN_ACCOUNT: ${{ vars.AZURE_SIGN_ACCOUNT }}
+      AZURE_SIGN_PROFILE: ${{ vars.AZURE_SIGN_PROFILE }}
+      AZURE_SIGN_PUBLISHER: ${{ vars.AZURE_SIGN_PUBLISHER }}
+    steps:
+      # Full checkout: stage-msixbundle.mjs imports ./msix-shared.mjs and the
+      # job runs it with no checkout at all today — ERR_MODULE_NOT_FOUND.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          # Channel and commit-claim assembly/receipt code stays at the trusted controller
+          # so pre-PR commits remain compatible and unreviewed commits never own assembly code.
+          ref: ${{ (needs.validate.outputs.channel-build != '' || startsWith(inputs.tag, 'commit.')) && github.sha || needs.validate.outputs.sha }}
+          # Only a stable candidate reads git: its MSIX version is the claim tag's
+          # tagger time, and its receipt step re-checks claim custody (claim tag
+          # object + release-line ancestry). A canary's version is the stamp in its
+          # tag name, and channel/commit builds take theirs from the request/env.
+          fetch-depth: ${{ inputs.release-phase != 'candidate' && 1 || 0 }}
+          filter: blob:none
+          fetch-tags: ${{ inputs.release-phase == 'candidate' }}
+
+      - name: Retrieve pinned channel request
+        if: needs.validate.outputs.channel-build != ''
+        shell: bash
+        env:
+          CHANNEL_BUILD: ${{ needs.validate.outputs.channel-build }}
+          CHANNEL_REQUEST_SHA256: ${{ needs.validate.outputs.channel-request-sha256 }}
+        run: python -m scripts.releases.channel_publish request --out "$RUNNER_TEMP/channel-request.json"
+
+      - name: Set up the locked build toolchain
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          archive-inputs: ${{ inputs.disposable_run == '' && inputs.disposable_channel == '' }}
+          cache-python: false
+          save-tools-cache: false
+          # pnpm's store comes from build-win32-x64 below; nothing ever saves
+          # setup-pm's per-job node key for this read-only job.
+          cache-node: false
+
+      - name: Restore the bundle-assembly caches
+        # Exact key only (no prefix restore-keys): a stale or mismatched lockfile entry must
+        # never enter `pnpm install` before signing.
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ github.workspace }}/.cache/desktop-inputs/packager/builder
+            ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
+          key: win32-assembly-v1-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml', 'pnpm-workspace.yaml') }}
+
+      - name: Install the locked Windows bundle tooling
+        uses: ./.github/actions/retry
+        env:
+          # The store restored above. A step env, because setup-pm's
+          # GITHUB_ENV export would override a job-level one.
+          pnpm_config_store_dir: ${{ github.workspace }}/.cache/desktop-inputs/pnpm/store
+        with:
+          # No Electron/native postinstalls: only the builder's SDK downloader.
+          command: pnpm install --frozen-lockfile --filter "{./apps/desktop}..." --ignore-scripts
+
+      # 1.1-2.5 min since the ranged parallel fetch (6ff9f2707a); a slow runner crawling through
+      # the 8.9 GB used to hold the job to its 45-minute timeout before anyone could rerun it.
+      - name: Retrieve Windows packages from R2
+        timeout-minutes: 15
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          if [ -n "${CHANNEL_BUILD:-}" ]; then
+            python -m scripts.releases.handoff fetch --channel-request "$RUNNER_TEMP/channel-request.json" \
+              --name win32-x64 --name win32-arm64 --root apps/desktop/release --include '*.msix'
+          elif [ -n "$HERMES_BUILD_COMMIT" ] && [ -z "$HERMES_PAYLOAD_TAG" ]; then
+            python -m scripts.releases.handoff fetch --commit-build "$HERMES_BUILD_COMMIT" \
+              --commit "$RELEASE_COMMIT" \
+              --name win32-x64 --name win32-arm64 --root apps/desktop/release --include '*.msix'
+          else
+            python -m scripts.releases.handoff fetch --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
+              --name win32-x64 --name win32-arm64 --root apps/desktop/release --include '*.msix'
+          fi
+
+      - name: Azure login (OIDC)
+        if: inputs.skip-signed != true
+        uses: azure/login@f5d393ae46f8fde4be8b75f32e3fc50e654ad0ca # v3.0.1
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          allow-no-subscriptions: true
+
+      - name: Mint federated token for the signing dlib
+        if: inputs.skip-signed != true
+        shell: bash
+        run: |
+          file="$RUNNER_TEMP/azure-federated-token"
+          mint() {
+            curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+              "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=api://AzureADTokenExchange" \
+              | jq -r .value > "$file.tmp" && mv -f "$file.tmp" "$file"
+          }
+          mint
+          ( while sleep 240; do mint || true; done ) &
+          echo "AZURE_FEDERATED_TOKEN_FILE=$file" >> "$GITHUB_ENV"
+
+      - name: Assemble the signed MSIX bundle without publishing
+        shell: bash
+        env:
+          RELEASE_PHASE: ${{ inputs.release-phase }}
+          SKIP_SIGNED: ${{ inputs.skip-signed }}
+          SKIP_STORE: ${{ inputs.skip-store }}
+          AZURE_TOKEN_CREDENTIALS: prod
+          AZURE_CLIENT_ID: ${{ vars.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ vars.AZURE_TENANT_ID }}
+        run: |
+          # All modes stop at signed bytes. The separate handoff stages them
+          # for smoke; publication must not assemble or sign a second time.
+          if [ -n "${CHANNEL_BUILD:-}" ]; then
+            node scripts/stage-msixbundle.mjs --channel-request "$RUNNER_TEMP/channel-request.json" --variant bundled
+            exit 0
+          fi
+          if [ -n "$HERMES_BUILD_COMMIT" ] && [ -z "$HERMES_PAYLOAD_TAG" ]; then
+            node scripts/stage-msixbundle.mjs --commit "$HERMES_BUILD_COMMIT" --version "$HERMES_PAYLOAD_VERSION" --variant bundled --no-upload
+            exit 0
+          fi
+          if [ "${LEGACY_COMMIT_BUILD:-false}" = true ]; then
+            unset HERMES_PAYLOAD_TAG
+            node scripts/stage-msixbundle.mjs --commit "$HERMES_BUILD_COMMIT" --version "$HERMES_CORE_VERSION" --variant bundled --no-upload
+            exit 0
+          fi
+          args=()
+          if [ "$RELEASE_PHASE" = candidate ]; then args+=(--candidate); fi
+          if [ "$SKIP_SIGNED" != true ]; then
+            node scripts/stage-msixbundle.mjs --tag "$HERMES_PAYLOAD_TAG" --variant bundled "${args[@]}"
+          fi
+          if [ "$RELEASE_PHASE" = candidate ] && [ "$SKIP_STORE" != true ] && [[ "$HERMES_PAYLOAD_TAG" != commit.* ]]; then
+            node scripts/bundle-store-msixbundle.mjs --tag "$HERMES_PAYLOAD_TAG"
+          fi
+
+      - name: Stage universal bundles to R2
+        shell: bash
+        env:
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          if [ -n "${CHANNEL_BUILD:-}" ]; then
+            python -m scripts.releases.handoff stage --channel-request "$RUNNER_TEMP/channel-request.json" \
+              --name windows-universal --root apps/desktop/release --include '*.msixbundle'
+          elif [ -n "$HERMES_BUILD_COMMIT" ] && [ -z "$HERMES_PAYLOAD_TAG" ]; then
+            python -m scripts.releases.handoff stage --commit-build "$HERMES_BUILD_COMMIT" \
+              --commit "$RELEASE_COMMIT" \
+              --name windows-universal --root apps/desktop/release --include '*.msixbundle'
+          else
+            # The candidate manifest downloads metadata only, never these multi-GB bundles, so the
+            # per-arch bundles' uap13:AutoUpdate facts ride the handoff, bound to their digests.
+            # A commit claim feeds no channel, and a claimed payload older than the recorder has
+            # none to run (this checkout is the payload): both stage no verdict.
+            if [ -z "$HERMES_BUILD_COMMIT" ] && [ -f scripts/bundles/msix_autoupdate.py ]; then
+              python -m scripts.bundles.msix_autoupdate record --release-dir apps/desktop/release
+            fi
+            includes=(--include '*.msixbundle')
+            if [ -f apps/desktop/release/windows-autoupdate.json ]; then includes+=(--include windows-autoupdate.json); fi
+            python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
+              --name windows-universal --root apps/desktop/release "${includes[@]}"
+          fi
+
+      - name: Stage the stable win32-bundle receipt
+        # Same receipt-before-smoke contract as the darwin arches (decision 11):
+        # the bundle and its per-arch metadata are staged and digest-verified;
+        # acceptance still blocks publication. A Store-only candidate has no signed bundle to receipt.
+        if: inputs.release-phase == 'candidate' && inputs.skip-signed != true
+        id: receipt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+        run: python -m scripts.releases.stable stage-receipt --receipt win32-bundle
 
   publish-channel:
     name: Publish the complete native-smoked channel build
@@ -2146,6 +2328,7 @@ jobs:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
           RELEASE_PHASE: ${{ inputs.release-phase }}
           SKIP_TESTS: ${{ inputs.skip-tests }}
+          SKIP_SMOKE: ${{ inputs.skip-smoke }}
           SKIP_SIGNED: ${{ inputs.skip-signed }}
           WINDOWS_SMOKES_WITH_BUNDLE: ${{ inputs.windows-smokes-with-bundle }}
         run: |
@@ -2157,7 +2340,8 @@ jobs:
           outputs = needs['validate'].get('outputs', {})
           selected = {group: outputs.get(group) == 'true' for group in JOB_GROUPS}
           require_success(needs, phase_jobs(selected, os.environ['RELEASE_PHASE'],
-                                            skip_tests=os.environ['SKIP_TESTS'] == 'true',
+                                            skip_tests=(os.environ['SKIP_TESTS'] == 'true'
+                                                        or os.environ.get('SKIP_SMOKE') == 'true'),
                                             skip_signed=os.environ['SKIP_SIGNED'] == 'true',
                                             windows_smokes_with_bundle=os.environ.get('WINDOWS_SMOKES_WITH_BUNDLE') == 'true'))
           PY

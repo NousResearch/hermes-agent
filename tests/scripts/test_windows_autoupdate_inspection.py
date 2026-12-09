@@ -521,10 +521,14 @@ def _stage_universal_with_the_workflow_step(tmp_path: Path, server, base: str, *
         marker.parent.mkdir(parents=True)
         marker.write_text("# presence marker for the step's file test\n", encoding="utf-8")
     jobs = workflow_jobs("desktop-release-win32-bundle.yml")
+    bundle_stage = next(
+        step for step in jobs[universal_assembler(jobs)]["steps"]
+        if "scripts.releases.handoff stage" in step.get("run", "")
+    )
     staged = shell_step(tmp_path, server, "", "", dict(
         HERMES_BUILD_COMMIT=build_commit, HERMES_PAYLOAD_TAG=tag, HERMES_ARCHIVE_TAG=archive,
         RELEASE_COMMIT=RECEIPT_COMMIT, CLOUDFLARE_R2_PUBLIC_URL=base,
-    ), script=stage_step(jobs[universal_assembler(jobs)])["run"])
+    ), script=bundle_stage["run"])
     receipt = server.store.get(f"releases/tag/{archive}/handoff-windows-universal.json")
     return staged, json.loads(receipt[0]) if receipt else None
 

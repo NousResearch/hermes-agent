@@ -173,28 +173,6 @@ jobs:
             echo "SMOKE_ROOT=$RUNNER_TEMP/desktop-bundle-smoke" >> "$GITHUB_ENV"
           fi
 
-      - name: Exclude smoke paths from Defender scanning
-        if: runner.os == 'Windows'
-        shell: powershell
-        run: |
-          $paths = @(
-            $env:GITHUB_WORKSPACE,
-            $env:RUNNER_TEMP
-          )
-          foreach ($p in $paths) {
-            try {
-              Add-MpPreference -ExclusionPath $p
-              Write-Host "Defender exclusion added for $p"
-            } catch {
-              Write-Host "Defender exclusion not applied for $p ($($_.Exception.Message)) - continuing"
-            }
-          }
-          try {
-            Set-MpPreference -DisableRealtimeMonitoring $true
-          } catch {
-            Write-Host "Could not disable windows defender"
-          }
-
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           # A dispatch tests the artifact of `sha` with the dispatched ref's scripts.

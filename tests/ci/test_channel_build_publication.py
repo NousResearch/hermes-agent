@@ -373,8 +373,7 @@ def test_channel_windows_record_stage_and_assembly_handoff_shell(tmp_path, r2_se
     metadata = json.loads((release / "metadata-windows-x64.json").read_text(encoding="utf-8"))
     assert metadata["identity"] == request["identity"]["msixAppIdWithOrg"]
     assert metadata["applicationId"] == request["identity"]["appNamePascal"]
-    bundle_jobs = workflow_jobs("desktop-release-win32-bundle.yml")
-    fetch = workflow_step("desktop-release-win32-bundle.yml", universal_assembler(bundle_jobs), "Retrieve Windows packages from R2")
+    fetch = workflow_step("desktop-bundled-release.yml", universal_assembler(jobs), "Retrieve Windows packages from R2")
     result = run_shell(tmp_path, r2_server, fetch, env)
     assert result.returncode == 0, result.stdout + result.stderr
     assert sorted(p.name for p in release.glob("*.msix")) == sorted(p.name for p in build.glob("*.msix"))

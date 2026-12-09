@@ -77,7 +77,8 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert call["uses"] == "./.github/workflows/desktop-bundled-release.yml"
         assert call["with"]["release-phase"] == "candidate"
         assert call["with"]["jobs"] == group
-        assert call["with"]["archive-inputs"] == "false"
+        assert call["with"]["skip-archive-inputs"] == "true"
+        assert call["with"]["skip-smoke"] == "true"
         assert {"tag", "claim-tag", "claim-object"} <= set(call["with"])
     win_bundle = jobs["candidates-win32-bundle"]
     assert win_bundle["uses"] == "./.github/workflows/desktop-release-win32-bundle.yml"
@@ -358,7 +359,8 @@ def test_lane_inputs_reach_the_workflows_they_configure():
     assert jobs["docker"]["with"]["skip-tests"] == "${{ !fromJSON(needs.admit.outputs.lanes)['docker-tests'] }}"
     for name in ("candidates-darwin-arm64", "candidates-win32-arm64",
                  "candidates-win32-x64", "candidates-termux"):
-        assert jobs[name]["with"]["skip-tests"] == "true", name
+        assert jobs[name]["with"]["skip-tests"] == "${{ !fromJSON(needs.admit.outputs.lanes).smoke }}", name
+        assert jobs[name]["with"]["skip-smoke"] == "true", name
     for name in ("candidates-linux-x64", "candidates-linux-arm64"):
         assert jobs[name]["with"]["skip-tests"] == "${{ !fromJSON(needs.admit.outputs.lanes).smoke }}", name
     # Which Windows packages the shared builds make follows the two Windows lanes, and the Store
@@ -859,3 +861,35 @@ def test_reconciler_purges_after_a_failed_sequencer_pass_but_not_one_that_never_
     assert runs("failure", failed=True)
     assert not runs("skipped", failed=True)
     assert not runs("failure", cancelled=True)
+
+
+def test_extracted_release_workflows_enforce_candidate_admission_and_preserve_contracts():
+    """Guard workflow security and backward-compat contracts across extracted release workflows."""
+    win_bundle = workflow("desktop-release-win32-bundle.yml")
+    bundle_inputs = win_bundle["on"]["workflow_call"]["inputs"]
+    assert not [k for k in bundle_inputs if k.startswith("prevalidated-")]
+    admission_step = next(s for s in win_bundle["jobs"]["validate"]["steps"] if s.get("id") == "admission")
+    assert "scripts.releases.stable verify" in admission_step["run"]
+    assert 'RELEASE_PHASE" != "candidate"' in admission_step["run"]
+
+    # Base permissions are preserved across extracted candidate/publish calls.
+    expected_perms = {"contents": "write", "actions": "read", "packages": "write", "id-token": "write"}
+    stable_jobs = workflow("stable-release.yml")["jobs"]
+    for name in ("candidates-win32-bundle", "candidates-linux-x64", "candidates-linux-arm64", "publish-bundles"):
+        assert stable_jobs[name]["permissions"] == expected_perms, name
+    for wf_name in ("desktop-release-win32-bundle.yml", "desktop-release-linux.yml", "desktop-release-publish.yml"):
+        assert workflow(wf_name)["permissions"] == expected_perms, wf_name
+
+    # desktop-bundled-release.yml: skip-archive-inputs defaults false (and empty on workflow_dispatch
+    # still runs archive_inputs), and skip-smoke suppresses nested smokes without skipping contract tests.
+    bundled = workflow("desktop-bundled-release.yml")
+    validate_steps = bundled["jobs"]["validate"]["steps"]
+    archive_step = next(s for s in validate_steps if s.get("name") == "Archive every pinned input")
+    assert gate(archive_step["if"], {"skip-archive-inputs": "", "disposable_run": "", "disposable_channel": "", "release-phase": ""}, {}, job_if=False)
+    assert not gate(archive_step["if"], {"skip-archive-inputs": True, "disposable_run": "", "disposable_channel": "", "release-phase": "candidate"}, {}, job_if=False)
+    win_steps = bundled["jobs"]["build-win32-x64-release"]["steps"]
+    sig_test = next(s for s in win_steps if s.get("name") == "Verify native signature cache contracts")
+    assert "skip-smoke" not in str(sig_test.get("if", ""))
+    assert gate(sig_test["if"], {"skip-tests": False, "skip-smoke": True}, {}, job_if=False)
+    for smoke_name in ("smoke-darwin-arm64", "smoke-win32-x64", "smoke-win32-arm64"):
+        assert "inputs.skip-smoke != true" in bundled["jobs"][smoke_name]["if"]

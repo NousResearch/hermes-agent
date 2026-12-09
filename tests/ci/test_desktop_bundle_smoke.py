@@ -65,9 +65,8 @@ def test_public_smoke_fetches_the_receipt_bound_native_format(tmp_path, r2_serve
     payload = b'transport fixture only: not a deployable package'
     (release / filename).write_bytes(payload)
     (release / ('Store-' + filename)).write_bytes(b'not eligible')
-    universal = fmt == 'msixbundle'
-    jobs = workflow_jobs('desktop-release-win32-bundle.yml') if universal else _workflow()['jobs']
-    producer = universal_assembler(jobs) if universal else native_builds(jobs)[(f'{platform}-{arch}', 'commit')]
+    jobs = _workflow()['jobs']
+    producer = universal_assembler(jobs) if fmt == 'msixbundle' else native_builds(jobs)[(f'{platform}-{arch}', 'commit')]
     if platform == 'darwin':
         # The producer stages all of its formats together; smoke selects one.
         for ext in ('dmg', 'zip', 'zip.blockmap'):

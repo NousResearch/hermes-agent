@@ -224,8 +224,9 @@ jobs:
       bundle_env: ${{ needs.admit.outputs.bundle-env }}
       release-phase: candidate
       jobs: darwin-arm64
-      skip-tests: true
-      archive-inputs: false
+      skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
+      skip-archive-inputs: true
 
   candidates-win32-arm64:
     name: Build signed release candidates (win32-arm64)
@@ -249,10 +250,11 @@ jobs:
       bundle_env: ${{ needs.admit.outputs.bundle-env }}
       release-phase: candidate
       jobs: win32-arm64
-      skip-tests: true
+      skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
       skip-signed: ${{ !fromJSON(needs.admit.outputs.lanes).windows }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
-      archive-inputs: false
+      skip-archive-inputs: true
 
   candidates-win32-x64:
     name: Build signed release candidates (win32-x64)
@@ -276,10 +278,11 @@ jobs:
       bundle_env: ${{ needs.admit.outputs.bundle-env }}
       release-phase: candidate
       jobs: win32-x64
-      skip-tests: true
+      skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
       skip-signed: ${{ !fromJSON(needs.admit.outputs.lanes).windows }}
       skip-store: ${{ !fromJSON(needs.admit.outputs.lanes)['windows-store'] }}
-      archive-inputs: false
+      skip-archive-inputs: true
 
   candidates-win32-bundle:
     name: Build signed release candidates (win32-bundle)
@@ -290,7 +293,9 @@ jobs:
       && needs.candidates-win32-arm64.result == 'success'
       && needs.candidates-win32-x64.result == 'success'
     permissions:
-      contents: read
+      contents: write
+      actions: read
+      packages: write
       id-token: write
     uses: ./.github/workflows/desktop-release-win32-bundle.yml
     secrets: inherit
@@ -326,8 +331,9 @@ jobs:
       bundle_env: ${{ needs.admit.outputs.bundle-env }}
       release-phase: candidate
       jobs: termux
-      skip-tests: true
-      archive-inputs: false
+      skip-tests: ${{ !fromJSON(needs.admit.outputs.lanes).smoke }}
+      skip-smoke: true
+      skip-archive-inputs: true
 
   smoke-darwin-arm64:
     name: Smoke macOS arm64 dmg/zip
@@ -426,7 +432,10 @@ jobs:
       && needs.archive-inputs.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-x64']
     permissions:
-      contents: read
+      contents: write
+      actions: read
+      packages: write
+      id-token: write
     uses: ./.github/workflows/desktop-release-linux.yml
     secrets: inherit
     with:
@@ -446,7 +455,10 @@ jobs:
       && needs.archive-inputs.result == 'success'
       && fromJSON(needs.admit.outputs.jobs)['candidates-linux-arm64']
     permissions:
-      contents: read
+      contents: write
+      actions: read
+      packages: write
+      id-token: write
     uses: ./.github/workflows/desktop-release-linux.yml
     secrets: inherit
     with:
@@ -696,7 +708,10 @@ jobs:
       !cancelled() && fromJSON(needs.admit.outputs.jobs)['publish-bundles']
       && needs.acceptance.result == 'success' && needs.candidate-manifest.result == 'success'
     permissions:
-      contents: read
+      contents: write
+      actions: read
+      packages: write
+      id-token: write
     uses: ./.github/workflows/desktop-release-publish.yml
     secrets: inherit
     with:

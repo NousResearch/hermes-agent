@@ -222,6 +222,28 @@ jobs:
           set -euo pipefail
           matrices="$(node scripts/sandbox/generate-e2e-matrix.mjs \
             --tags '${{ needs.pick-releases.outputs.tags }}' --route "$ROUTE")"
+          # Older commits predate the macos_gui split; normalize a 3-key output so
+          # controller-side dispatch works identically across maintenance/historical SHAs.
+          matrices="$(echo "$matrices" | node -e '
+            let d = "";
+            process.stdin.on("data", c => d += c).on("end", () => {
+              const m = JSON.parse(d);
+              m.linux ||= { include: [] };
+              m.windows ||= { include: [] };
+              m.macos ||= { include: [] };
+              if (!m.macos_gui) {
+                const gui = [];
+                const cli = [];
+                for (const entry of m.macos.include || []) {
+                  if (entry.install_method === "desktop-installer@latest") gui.push(entry);
+                  else cli.push(entry);
+                }
+                m.macos = { include: cli };
+                m.macos_gui = { include: gui };
+              }
+              console.log(JSON.stringify(m));
+            });
+          ')"
           echo "$matrices"
           for key in linux windows macos macos_gui; do
             echo "$key=$(echo "$matrices" | node -e 'let d="";process.stdin.on("data",c=>d+=c).on("end",()=>console.log(JSON.stringify(JSON.parse(d)[process.argv[1]])))' "$key")" >> "$GITHUB_OUTPUT"

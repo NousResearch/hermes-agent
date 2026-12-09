@@ -422,19 +422,25 @@ def hardline_scan_incomplete(command: str) -> bool:
     return complete is False or _may_expand_prompt_string(command)
 
 
-# Bash expands `${name@P}` as a prompt string: prompt escapes are decoded (`\140` is a backtick) and
-# command substitution then runs, so a value that reads as data (`a='\140reboot\140'`) executes when
-# expanded. The other @-transforms (Q K k A a E u U L) produce a word that is not re-parsed — no more
-# hidden than a plain `$name`.
+# Bash expands `${name@P}` and, under `set -x`, PS4 as prompt strings: prompt escapes are decoded
+# (`\140` is a backtick) and command substitution then runs, so a value that reads as data
+# (`a='\140reboot\140'`) executes when expanded. The other @-transforms (Q K k A a E u U L) produce a
+# word that is not re-parsed — no more hidden than a plain `$name`.
+_PS4_NAME_RE = re.compile(r"(?<![A-Za-z0-9_])PS4(?![A-Za-z0-9_])")
+_QUOTE_CHARS = str.maketrans("", "", "'\"\\")
+
+
 def _may_expand_prompt_string(command: str) -> bool:
-    """Whether *command* contains ``@P}``, wherever it appears.
+    """Whether *command* contains ``@P}`` or names PS4, wherever it appears.
 
     Bash only accepts the operator as a literal ``@P}`` (modulo backslash-newline), so the text test
     is exact for what runs, but where it runs is not judged: heredoc bodies, ANSI-C quoting, quotes
     inside ``$(…)`` and carriers such as ``xargs bash -c`` or ``trap`` make a quote or comment walk
-    disagree with bash. A quoted or commented mention is flagged too. Linear in the length."""
+    disagree with bash. A quoted or commented mention is flagged too. PS4 is matched with quotes and
+    backslashes removed (``export P"S4"=…`` assigns it) and in any role: assignment, ``export``,
+    ``declare``, ``printf -v``, ``env``, a nameref target. Both checks are linear in the length."""
     text = command.replace("\\\n", "")  # bash joins backslash-newline before it reads `${`
-    return "@P}" in text
+    return "@P}" in text or _PS4_NAME_RE.search(text.translate(_QUOTE_CHARS)) is not None
 
 
 def _detect_hardline_command(command: str) -> tuple:

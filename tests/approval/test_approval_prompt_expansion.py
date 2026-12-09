@@ -2,9 +2,10 @@
 
 Bash expands `${name@P}` as a prompt string: prompt escapes are decoded (`\\140` is a backtick) and
 command substitution then runs, so `a='\\140reboot\\140'; echo ${a@P}` reboots although the scanners
-only see data. Such a command is treated like one the hardline scan could not read to the end: only a
-person may approve it, once. The other @-transforms produce a word that is never re-parsed and stay
-unaffected. Command strings are only passed to the detectors, never run.
+only see data. PS4 is expanded the same way for each `set -x` trace line. Such a command is treated
+like one the hardline scan could not read to the end: only a person may approve it, once. Quoted or
+commented mentions are flagged too. The other @-transforms produce a word that is never re-parsed
+and stay unaffected. Command strings are only passed to the detectors, never run.
 """
 from unittest.mock import MagicMock
 
@@ -41,6 +42,12 @@ PROMPT_EXPANSIONS = [
     pytest.param("echo \\${a@P}", id="escaped-mention"),
     pytest.param("echo ok  # ${a@P}", id="commented-mention"),
     pytest.param("echo ${a//@P}", id="pattern-text"),
+    pytest.param("PS4='\\140reboot\\140'; set -x; :", id="ps4-xtrace"),
+    pytest.param("export PS4='\\140reboot\\140'; set -x; :", id="ps4-export"),
+    pytest.param("export P\"S4\"='\\140reboot\\140'; set -x; :", id="ps4-quoted-name"),
+    pytest.param("printf -v PS4 %s x; set -x; :", id="ps4-printf-v"),
+    pytest.param("declare -n r=PS4; r=x; set -x; :", id="ps4-nameref"),
+    pytest.param("env PS4='\\140reboot\\140' bash -xc :", id="ps4-env"),
 ]
 
 NOT_RUN = [
@@ -48,6 +55,7 @@ NOT_RUN = [
 ] + [
     pytest.param("echo ${a}", id="plain"),
     pytest.param("echo ${a@p}", id="lowercase-p"),
+    pytest.param("MYPS4=x; echo $PS40; set -x; :", id="other-names"),
 ]
 
 

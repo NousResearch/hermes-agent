@@ -64,8 +64,8 @@ def _shell_execute_elevated_and_wait(
             ("hProcess", wintypes.HANDLE),
         ]
 
-    shell32 = ctypes.windll.shell32
-    kernel32 = ctypes.windll.kernel32
+    shell32 = ctypes.windll.shell32  # ty: ignore[missing-attribute] -- Windows-only caller
+    kernel32 = ctypes.windll.kernel32  # ty: ignore[missing-attribute] -- Windows-only caller
     execute = shell32.ShellExecuteExW
     execute.argtypes = [ctypes.POINTER(_ShellExecuteInfoW)]
     execute.restype = wintypes.BOOL
@@ -124,4 +124,4 @@ def _shell_execute_elevated_and_wait(
         return (int(exit_code.value), "")
     finally:
         if not close_handle(info.hProcess):
-            raise ctypes.WinError()
+            raise ctypes.WinError()  # ty: ignore[missing-attribute] -- Windows-only caller

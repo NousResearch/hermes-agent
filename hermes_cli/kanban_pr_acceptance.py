@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from hermes_cli.read_gate import GateRecord, Unverified
+from hermes_cli.read_gate import GateRecord, ReadGateAuthError, Unverified
 
 _REPO = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 _PR = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/pull/([1-9][0-9]*)")
@@ -65,7 +65,7 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
     return value
 
 
-class _GateAuthError(RuntimeError):
+class _GateAuthError(ReadGateAuthError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""

@@ -39,6 +39,8 @@ def status_api(monkeypatch):
                 "isRequired": True,
             }]]
         if "/pulls/" in endpoint:
+            if state.get("final_auth"):
+                raise acceptance._GateAuthError("HTTP 403 on final PR re-fetch")
             return {"head": {"sha": state["head"]}, "base": {"ref": "main"},
                     "state": "closed", "merged": True}
         raise AssertionError(f"Unexpected GitHub endpoint: {endpoint}")
@@ -112,3 +114,63 @@ def test_success_records_fresh_pr_source_provenance(status_api):
     assert receipt["provenance"]["source"] == "GitHub API repos/acme/repo/pulls/7"
     assert receipt["provenance"]["decision"] == "verified"
     assert receipt["provenance"]["checked_at"].endswith("+00:00")
+
+
+def test_unverified_final_read_stops_without_any_database_write(status_api):
+    status_api["runs"] = [{
+        "id": 99, "name": "required", "head_sha": "a" * 40,
+        "app": {"id": 17}, "status": "completed", "conclusion": "success",
+        "html_url": "https://github.com/acme/repo/actions/runs/99",
+    }]
+    status_api["head"] = "b" * 40
+    kb.init_db()
+    with connect() as conn:
+        task_id = kb.create_task(conn, title="Publish", completion_contract="acme/repo")
+        conn.execute(
+            "UPDATE tasks SET last_failure_error='existing failure' WHERE id=?", (task_id,)
+        )
+        conn.commit()
+        before = tuple(conn.iterdump())
+
+        assert not kb.complete_task(
+            conn, task_id, result="merged",
+            metadata={"published_pr": "https://github.com/acme/repo/pull/7"},
+        )
+
+        task = kb.get_task(conn, task_id)
+        assert task is not None
+        assert task.completion_contract == "acme/repo"
+        assert task.last_failure_error == "existing failure"
+        assert task.status != "done"
+        assert conn.execute(
+            "SELECT count(*) FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+            (task_id,),
+        ).fetchone()[0] == 0
+        assert tuple(conn.iterdump()) == before
+
+
+def test_auth_failure_on_final_refetch_keeps_auth_recovery(status_api):
+    status_api["runs"] = [{
+        "id": 99, "name": "required", "head_sha": "a" * 40,
+        "app": {"id": 17}, "status": "completed", "conclusion": "success",
+        "html_url": "https://github.com/acme/repo/actions/runs/99",
+    }]
+    status_api["final_auth"] = True
+    kb.init_db()
+    with connect() as conn:
+        task_id = kb.create_task(conn, title="Publish", completion_contract="acme/repo")
+
+        assert not kb.complete_task(
+            conn, task_id, result="merged",
+            metadata={"published_pr": "https://github.com/acme/repo/pull/7"},
+        )
+
+        task = kb.get_task(conn, task_id)
+        receipt = json.loads(conn.execute(
+            "SELECT payload FROM task_events WHERE task_id=? AND kind='pr_acceptance'",
+            (task_id,),
+        ).fetchone()[0])
+        assert receipt["classification"] == "auth"
+        assert "final PR re-fetch" in receipt["detail"]
+        assert task is not None and task.status != "done"
+        assert "PR acceptance auth" in (task.last_failure_error or "")

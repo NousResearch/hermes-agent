@@ -12,6 +12,14 @@ R = TypeVar("R")
 _RECOVERY = "Re-fetch from the system of record or ask its owner before acting."
 
 
+class ReadGateAuthError(RuntimeError):
+    """A source read failed because its authority rejected the caller.
+
+    Authentication failures must reach the integration's existing recovery
+    path instead of being flattened into a generic unavailable-source result.
+    """
+
+
 @dataclass(frozen=True)
 class GateRecord(Generic[T]):
     """A stored claim and the provenance of its last source-of-record check."""
@@ -26,6 +34,8 @@ class GateRecord(Generic[T]):
             return Unverified(self, "missing_provenance", "claim has no traceable source and last-check time")
         try:
             current = fetch_source()
+        except ReadGateAuthError:
+            raise
         except Exception as exc:  # health: allow BLE001 -- fetch_source is an injected system-of-record boundary; every read failure must stop the action
             return Unverified(self, "source_unavailable", f"system of record could not be read: {type(exc).__name__}")
         if current != self.value:
@@ -74,6 +84,7 @@ def run_verified(
 
 __all__ = [
     "GateRecord",
+    "ReadGateAuthError",
     "ReadGateStopped",
     "Unverified",
     "Verified",

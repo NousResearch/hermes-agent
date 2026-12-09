@@ -15,8 +15,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import functools
 import logging
+import sys
 import threading
+import types
 from pathlib import Path
 from typing import Any, Callable, Dict, Optional
 
@@ -118,21 +121,65 @@ def reload_plugins_verb(runner: Any, loop: asyncio.AbstractEventLoop) -> Callabl
         scope = (_profile_runtime_scope(requested, hydrate_secrets=False) if profile_name
                  else contextlib.nullcontext())
         with scope:
+            before_keys = frozenset(k for k, p in list(get_plugin_manager()._plugins.items())
+                                    if not p.error and not p.deferred)
             discover_plugins(force=True)
             manager = get_plugin_manager()
             # A plugin that failed on a dependency this gateway booted without rides along, so the
             # enabling caller asks for the restart that loads it.
             names = sorted(manager._plugins)
             activations = activation_summaries(manager) + dependency_blocked_summaries(manager)
+            new_plugins = any(k not in before_keys for k, p in list(manager._plugins.items())
+                              if not p.error and not p.deferred)
+            subscribed = str(getattr(manager, "scope_key", "") or id(manager)) in (
+                getattr(runner, "_plugin_rewire_unsubscribe", None) or {}
+            )
         _reconcile_plugin_mcp_servers(runner, requested)
         try:
-            rewired = asyncio.run_coroutine_threadsafe(_count_adapters(runner, profile_name), loop).result(timeout=5.0)
+            rewired = asyncio.run_coroutine_threadsafe(
+                _finish_reload_rewire(
+                    runner, profile_name, requested if profile_name else None,
+                    rewire=not (new_plugins and subscribed),
+                ),
+                loop,
+            ).result(timeout=5.0)
         except Exception:
             rewired = None
         return {"reloaded": True, "home": str(requested), "plugins": names, "activations": activations,
                 "adapters_rewired": rewired}
 
     return _handler
+
+
+def factory_owner_module(factory: Any, manager: Any, plugin_name: str) -> Optional[types.ModuleType]:
+    """Return the owning module for *factory* so a re-imported directory plugin's fresh module
+    instance re-wires against the live native client while repeated re-wires of the same module stay
+    idempotent (#166360)."""
+    plugins = getattr(manager, "_plugins", None)
+    if isinstance(plugins, dict):
+        loaded = plugins.get(plugin_name)
+        if loaded is None:
+            loaded = next(
+                (p for p in list(plugins.values())
+                 if getattr(getattr(p, "manifest", None), "name", None) == plugin_name),
+                None,
+            )
+        mod = getattr(loaded, "module", None)
+        if isinstance(mod, types.ModuleType):
+            return mod
+    target = factory
+    seen: set[int] = set()
+    while isinstance(target, functools.partial) or (
+        isinstance(getattr(target, "__dict__", None), dict) and "__wrapped__" in target.__dict__
+    ):
+        if id(target) in seen:
+            break
+        seen.add(id(target))
+        target = target.func if isinstance(target, functools.partial) else target.__dict__["__wrapped__"]
+    func = getattr(target, "__func__", target)
+    mod_name = getattr(func, "__module__", None) or getattr(type(target), "__module__", None)
+    mod = sys.modules.get(mod_name) if isinstance(mod_name, str) else None
+    return mod if isinstance(mod, types.ModuleType) else None
 
 
 # Long enough for a local stdio server to connect, short enough to stay well inside the caller's
@@ -168,6 +215,15 @@ def _reconcile_plugin_mcp_servers(runner: Any, home: Path) -> None:
     thread = threading.Thread(target=_reconcile, name="reload-plugins-mcp", daemon=True)
     thread.start()
     thread.join(timeout=_MCP_CONNECT_WAIT_S)
+
+
+async def _finish_reload_rewire(runner: Any, profile_name: Optional[str],
+                                profile_home: Optional[Path], *, rewire: bool) -> int:
+    """Re-wire live adapters when ``on_plugin_loaded`` did not fire (existing plugins reloaded with
+    no newcomer), else return the adapter count after the queued listener callback has run."""
+    if rewire and callable(fn := getattr(runner, "_rewire_plugin_handlers", None)):
+        return int(fn(profile_name, profile_home))
+    return await _count_adapters(runner, profile_name)
 
 
 async def _count_adapters(runner: Any, profile_name: Optional[str]) -> int:

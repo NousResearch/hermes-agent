@@ -66,6 +66,15 @@ def test_completed_parent_pr_is_provenance_not_child_publication(board):
     kb.add_comment(board, bound, author="infra", body=f"Opened {url}")
     assert dispatch.check_respawn_guard(board, bound) == "active_pr"
 
+    # A local-only child can also own the URL through a prior structured handoff.
+    published = kb.create_task(board, title="Published work", assignee="infra", parents=[parent])
+    kb.claim_task(board, published)
+    assert kb.complete_task(board, published, summary="Published", metadata={"published_pr": url})
+    with kb.write_txn(board):
+        board.execute("UPDATE task_runs SET ended_at=ended_at-7200 WHERE task_id=?", (published,))
+    kb.add_comment(board, published, author="infra", body=f"Continuing own publication {url}")
+    assert dispatch.check_respawn_guard(board, published) == "active_pr"
+
 
 @pytest.mark.parametrize("ordering", ["before", "same_second", "unreadable"])
 def test_unblock_does_not_override_a_newer_or_ambiguous_pr(board, ordering):

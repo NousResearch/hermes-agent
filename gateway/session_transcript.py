@@ -97,6 +97,9 @@ class SessionTranscriptMixin:
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
 
+    if TYPE_CHECKING:
+        def _persistence_for_key(self, session_key: Optional[str]) -> Any: ...
+
     _MAX_PENDING_PER_SESSION = 200  # in-memory pending messages per session (DB broken)
     # Cooldown between FTS5 rebuild attempts (see _rebuild_fts_once); avoids permanently
     # disabling recovery after one failed attempt while still avoiding a rebuild storm against

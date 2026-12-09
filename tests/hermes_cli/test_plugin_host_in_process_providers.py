@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import shutil
 import sys
 import textwrap
 from pathlib import Path
@@ -215,6 +216,32 @@ def test_a_config_edit_during_extraction_does_not_turn_the_refusal_into_an_impor
     _config(home, isolation="host")
     with caplog.at_level(logging.WARNING, logger="providers"):
         _assert_refused("editedprov", marker, caplog, "overrides create_client()")
+
+
+@pytest.mark.platforms("any")
+def test_an_update_serves_the_hosted_sibling_new_version_and_keeps_refusing_the_other(home):
+    import providers
+
+    def release(version: int) -> Path:
+        directory = home / "plugins" / "model-providers" / "upprov"
+        shutil.rmtree(directory, ignore_errors=True)
+        marker = _plugin(home, "upprov", _PAIR.replace("example/v1", f"example/v{version}"))
+        stamp = (version + 1) * 10**12  # every release's files are newer than the last one's
+        for path in directory.rglob("*"):
+            os.utime(path, ns=(stamp, stamp))
+        return marker
+
+    _config(home, isolation="host")
+    release(1)
+    assert providers.get_provider_profile("upprov-hosted").base_url.endswith("/v1")
+
+    marker = release(2)
+    plugins_mod.PluginManager().discover_and_load(force=True)
+
+    assert providers.get_provider_profile("upprov-hosted").base_url.endswith("/v2")
+    assert providers.get_provider_profile("upprov-local") is None
+    assert "'upprov-local'" in providers.plugin_load_error("upprov")
+    assert _pids(marker) and str(os.getpid()) not in _pids(marker)
 
 
 # ── Controls: the same on the base and with this change ──────────────────────

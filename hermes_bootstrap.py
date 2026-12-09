@@ -310,18 +310,36 @@ def _which_skipping_cwd(cmd, mode=os.F_OK | os.X_OK, path=None):
     3.12's other PATHEXT changes).
     """
     hit = _stdlib_which(cmd, mode, path)
-    if hit is None or not mode & os.X_OK or os.path.dirname(cmd) or os.path.dirname(os.fsdecode(hit)) != os.curdir:
+    if hit is None or not mode & os.X_OK or os.path.dirname(cmd):
         return hit
-    entries = os.fsdecode(os.environ.get("PATH", os.defpath) if path is None else path).split(os.pathsep)
-    if os.curdir in entries:
-        return hit  # 3.11 prepends nothing when PATH lists a literal ".", so the hit is that entry's
-    # Walk PATH in order. A trailing "." stops 3.11's prepend; a hit only it supplies is that
-    # implicit entry, unless this entry is another spelling of the cwd (".\\", "sub\\..").
+    as_bytes = isinstance(cmd, bytes)
+    curdir, sep = (os.fsencode(os.curdir), os.fsencode(os.pathsep)) if as_bytes else (os.curdir, os.pathsep)
+    path = os.environ.get("PATH", os.defpath) if path is None else path
+    # A bytes name always comes with bytes curdir, sep and entries; ty cannot follow that pairing.
+    entries = (os.fsencode(path) if as_bytes else os.fsdecode(path)).split(sep)  # ty: ignore[invalid-argument-type, no-matching-overload]
+    names = _which_names(cmd)
+    # 3.11 searches a prepended "." first, so the hit is that implicit entry's exactly when it is
+    # one of the names joined to "."; a literal "." on PATH is listed, and nothing is prepended.
+    if curdir in entries or hit not in [os.path.join(curdir, name) for name in names]:
+        return hit
+    # Walk PATH in order. A trailing "." stops 3.11's prepend and is searched after the entry, so
+    # a hit is the entry's exactly when it is one of the entry's own candidates.
     for entry in entries:
-        hit = _stdlib_which(cmd, mode, entry + os.pathsep + os.curdir)
-        if hit is not None and (os.path.dirname(os.fsdecode(hit)) != os.curdir or os.path.normpath(entry) == os.curdir):
+        hit = _stdlib_which(cmd, mode, entry + sep + curdir)  # ty: ignore[unsupported-operator]
+        if hit in [os.path.join(entry, name) for name in names]:
             return hit
     return None
+
+
+def _which_names(cmd):
+    """The names Python 3.11's Windows ``which`` tries in each directory, in order."""
+    default = shutil._WIN_DEFAULT_PATHEXT  # ty: ignore[missing-attribute]  # private; the 3.11 which reads it
+    exts = [ext for ext in (os.getenv("PATHEXT") or default).split(os.pathsep) if ext]
+    if isinstance(cmd, bytes):
+        exts = [os.fsencode(ext) for ext in exts]
+    if any(cmd.lower().endswith(ext.lower()) for ext in exts):
+        return [cmd]
+    return [cmd + ext for ext in exts]
 
 
 def disable_cwd_executable_search() -> bool:

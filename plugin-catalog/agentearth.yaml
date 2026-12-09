@@ -18,4 +18,4 @@ capabilities:
   provides_middleware: []
   requires_env: []
 known_issues:
-  - "On Hermes v1.0.0, if AgentEarth shows Unauthorized before the first sign-in, open Connections, click Manage on Agentearth Plugin, then choose the top-right menu and Reconnect to authorize in your browser. See the plugin README for terminal setup and older versions."
+  - "On Hermes v1.0.0+, if AgentEarth shows Unauthorized before the first sign-in, open Connections, click Manage on Agentearth Plugin, then choose the top-right menu and Reconnect to authorize in your browser. See the plugin README for terminal setup and older versions."

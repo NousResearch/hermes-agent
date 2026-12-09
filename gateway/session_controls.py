@@ -1166,6 +1166,8 @@ class AuthorityConnection:
                     for session_id, subscription in list(self.subscriptions.items()):
                         live = self.authority.sessions.get(session_id)
                         if live is not None and subscription in live.subscribers:
+                            if set(live.subscribers) == {subscription}:
+                                await self._stop_orphaned_oneshot(SessionRef(self.authority.profile_id, session_id))
                             await self.authority.detach(self.actor, subscription, orphaned=True)
                     # Kept in the background by this client: losing it orphans them too, unless another viewer holds one.
                     from gateway.session_viewer_close import arm_detached_orphan_close
@@ -1173,6 +1175,21 @@ class AuthorityConnection:
                         await arm_detached_orphan_close(self.authority, session_id)
         finally:
             self._release()
+
+    async def _stop_orphaned_oneshot(self, ref):
+        """A one-shot run's only client dropped without a Stop (SIGKILL, crash): it never reattaches,
+        so stop the running turn as its Ctrl+C would. Interactive sessions keep running detached."""
+        bindings = authority_persistence(self.authority).bindings
+        try:
+            policy = await asyncio.to_thread(lambda: bindings.receipt(ref.session_id).policy)
+            if policy.get('source') != 'oneshot':
+                return
+            handle = self.authority._handle(ref)
+            if handle.execution_state == 'running':
+                await self.interrupt(ref, {'execution_generation': handle.execution_generation})
+                logger.info('client_gone session=%s source=oneshot action=interrupt', ref.session_id)
+        except Exception:  # a failed stop must not keep this socket's sessions attached
+            logger.warning('client_gone stop failed session=%s', ref.session_id, exc_info=True)
 
     def _release(self):
         from gateway.session_local_migration import unbind_native_transport

@@ -459,3 +459,45 @@ async def test_a_watch_match_after_close_and_restart_is_noted_on_the_ended_sessi
         assert session_row(authority.persistence, target)['end_reason'] == 'cli_close'
     finally:
         authority.persistence.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('source, finished, stopped', [('oneshot', False, True), ('oneshot', True, False), ('gui', False, False)])
+async def test_a_killed_oneshot_client_stops_its_running_turn(tmp_path, monkeypatch, source, finished, stopped):
+    """A one-shot client killed without a Stop never reattaches: its running turn is interrupted. A finished
+    one-shot turn and interactive sources (#106742) are left alone."""
+    import gateway.session_finite as finite
+    from gateway.session_controls import AuthorityConnection
+    from gateway.session_local import create_local_session
+
+    _capture_timers(monkeypatch)
+    authority, _ = await _owner(tmp_path, monkeypatch)
+    ref = create_local_session(authority, _viewer(authority).actor, {
+        'request_id': source, 'source': source, 'cwd': str(authority.persistence.scope.profile_dir),
+        'model': 'm', 'toolsets': []})
+    sid = ref.session_id
+    viewer, _ = await _attach(authority, sid)
+    started, release, stops = asyncio.Event(), asyncio.Event(), []
+
+    async def execute(authority, ref, row):
+        started.set()
+        await release.wait()
+        return 'done'
+
+    async def interrupt(self, ref, params):
+        stops.append(params['execution_generation'])
+        release.set()
+    monkeypatch.setattr(finite, 'execute_finite_admission', execute)
+    monkeypatch.setattr(AuthorityConnection, 'interrupt', interrupt)
+    authority.persistence.admissions.admit(epoch=authority.epoch, principal_id=authority.sessions[sid].source.user_id,
+                                           session_id=sid, request_id='r1', payload={'text': 'long turn'})
+    authority._schedule(ref)
+    await asyncio.wait_for(started.wait(), 10)
+    generation = authority._handle(ref).execution_generation
+    if finished:
+        release.set()
+        await async_wait_until(lambda: authority._handle(ref).execution_state == 'idle')
+
+    await viewer.close()  # killed client: no Stop, no end_reason
+    assert stops == ([generation] if stopped else [])
+    release.set()

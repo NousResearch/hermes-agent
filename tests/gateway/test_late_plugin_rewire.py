@@ -14,7 +14,9 @@ Invariants (each red on base):
 from __future__ import annotations
 
 import asyncio
+import gc
 import os
+import sys
 import textwrap
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -22,7 +24,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gateway.config import PlatformConfig, Platform
-from gateway.run_plugin_rewire import GatewayPluginRewireMixin
+from gateway.run_plugin_rewire import GatewayPluginRewireMixin, reload_plugins_verb
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, discover_plugins, get_plugin_manager
 from plugins.platforms.telegram.adapter import TelegramAdapter
 
@@ -265,3 +267,87 @@ def test_on_plugin_loaded_schedules_loop_callbacks_in_clean_context(tmp_path, mo
 
     assert seen_rewire_entry == [(None, launch)]
     assert seen_reconcile == [("x", "plugin-loaded", None, launch)]
+
+
+def _write_state_capture_plugin(home: Path, name: str = "capture_demo") -> None:
+    d = home / "plugins" / name
+    d.mkdir(parents=True)
+    (d / "plugin.yaml").write_text(f"name: {name}\nversion: '0.1'\ndescription: t\nprovides_tools: [{name}_tool]\n")
+    (d / "__init__.py").write_text(textwrap.dedent(f'''
+        _state = {{"bot": None, "calls": 0}}
+        def _capture(native, _adapter):
+            _state["bot"] = native
+            _state["calls"] += 1
+        def _available():
+            return _state["bot"] is not None
+        def register(ctx):
+            ctx.register_platform_handler("telegram", _capture)
+            ctx.register_tool(
+                name="{name}_tool",
+                toolset="{name}",
+                schema={{"name": "{name}_tool", "description": "t", "parameters": {{"type": "object", "properties": {{}}}}}},
+                handler=lambda args, **kw: "ok",
+                check_fn=_available,
+            )
+    '''))
+    (home / "config.yaml").write_text(f"plugins:\n  enabled: [{name}]\n")
+
+
+def test_reloaded_directory_plugin_rewires_factory_into_fresh_module_state():
+    """#166360: a forced reload evicts and re-imports directory plugins with fresh globals; re-wiring
+    must invoke the re-imported factory once against the live native client so captured state survives."""
+    from tools.registry import registry as tool_registry
+
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    mod_v1 = sys.modules["hermes_plugins.capture_demo"]
+
+    native_bot = object()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    adapter._wire_plugin_handlers(native_bot)
+    assert mod_v1._state == {"bot": native_bot, "calls": 1}
+    assert tool_registry.is_toolset_available("capture_demo") is True
+
+    # Release strong references to v1 before reload so GC / address reuse is exercised too.
+    del mod_v1
+    gc.collect()
+
+    discover_plugins(force=True)
+    mod_v2 = sys.modules["hermes_plugins.capture_demo"]
+    adapter.rewire_plugin_handlers()
+    adapter.rewire_plugin_handlers()  # idempotent for the newly loaded module instance
+
+    assert mod_v2._state == {"bot": native_bot, "calls": 1}
+    assert tool_registry.is_toolset_available("capture_demo") is True
+
+
+def test_reload_plugins_verb_rewires_existing_directory_plugin_without_new_plugins():
+    """#166360: ``reload-plugins`` with no brand-new plugin still re-imports directory plugins, so it
+    must re-wire live adapters even though ``on_plugin_loaded`` only fires for newcomers."""
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    mod_v1 = sys.modules["hermes_plugins.capture_demo"]
+
+    native_bot = object()
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    adapter._wire_plugin_handlers(native_bot)
+    assert mod_v1._state == {"bot": native_bot, "calls": 1}
+
+    class Runner(GatewayPluginRewireMixin):
+        adapters = {Platform.TELEGRAM: adapter}
+
+    async def scenario():
+        runner = Runner()
+        runner._subscribe_plugin_rewire(get_plugin_manager())
+        loop = asyncio.get_running_loop()
+        return await asyncio.to_thread(reload_plugins_verb(runner, loop))
+
+    answer = asyncio.run(scenario())
+    mod_v2 = sys.modules["hermes_plugins.capture_demo"]
+
+    assert answer["reloaded"] is True
+    assert answer["adapters_rewired"] == 1
+    assert mod_v2 is not mod_v1
+    assert mod_v2._state == {"bot": native_bot, "calls": 1}

@@ -46,14 +46,12 @@ print(json.dumps({"reply": result.reply, "silent": result.silent, "cost_usd": re
 
 
 def _home(template: Path, model: str, into: Path) -> Path:
-    import hermes_yaml as yaml
-
     for name in ("config.yaml", ".env", "auth.json"):
         if (template / name).exists():
             shutil.copy(template / name, into / name)
-    cfg = yaml.safe_load((into / "config.yaml").read_text(encoding="utf-8")) or {}
-    cfg.setdefault("model", {})["default"] = model
-    (into / "config.yaml").write_text(yaml.safe_dump(cfg, sort_keys=False), encoding="utf-8")
+    # The config owner writes the override (``hermes config set``), as a user would.
+    subprocess.run([sys.executable, "-m", "hermes_cli.main", "config", "set", "model.default", model],
+                   env={**os.environ, "HERMES_HOME": str(into)}, capture_output=True, text=True, timeout=120, check=True)
     return into
 
 

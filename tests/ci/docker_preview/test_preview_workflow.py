@@ -348,7 +348,8 @@ printf '%s\0' "$@" > "$FAKE_DOCKER_ARGV"
 """
 
 
-def run_bash(script: str, env: Mapping[str, str], tmp_path: Path) -> subprocess.CompletedProcess:
+def run_bash(script: str, env: Mapping[str, str], tmp_path: Path, cwd: Path | None = None
+             ) -> subprocess.CompletedProcess:
     """A ``run:`` step as GitHub's default Linux shell runs it, with fake git/docker first on PATH."""
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir(exist_ok=True)
@@ -362,7 +363,8 @@ def run_bash(script: str, env: Mapping[str, str], tmp_path: Path) -> subprocess.
     (tmp_path / "rt").mkdir(exist_ok=True)
     return subprocess.run([shutil.which("bash") or "/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", "-c",
                            script],
-                          cwd=tmp_path, env=full_env, capture_output=True, text=True, timeout=60, check=False)
+                          cwd=cwd or tmp_path, env=full_env, capture_output=True, text=True, timeout=60,
+                          check=False)
 
 
 def git_calls(tmp_path: Path) -> list[str]:
@@ -394,12 +396,58 @@ def test_build_stops_when_a_fetched_checkout_is_not_the_requested_commit(tmp_pat
     assert ran.returncode != 0
 
 
+# The release pipeline's profile-export guard (docker.yml, "Reject profile exports in the build
+# context") runs on the PR tree before Buildx, from the trusted checkout: the PR's own copy of the
+# script, or its ignore files, decide nothing.
+PROFILE_GUARD = "python3 scripts/ci/check_profile_archive_boundary.py --root \"$SOURCE_DIR\""
+
+
+def test_build_rejects_profile_exports_with_the_trusted_guard_before_buildx():
+    guard = step("build", "profile-archives")
+    assert guard.get("run") == PROFILE_GUARD
+    assert guard.get("working-directory") == "${{ runner.temp }}/trusted"
+    assert guard.get("env") == {"SOURCE_DIR": "${{ runner.temp }}/src"}
+    order = step_ids("build")
+    assert order.index("prepare") < order.index("profile-archives") < order.index("buildx-setup")
+
+
+def run_profile_guard(tmp_path: Path, pr_files: Mapping[str, str]) -> subprocess.CompletedProcess:
+    rt = tmp_path / "rt"
+    guard = Path("scripts/ci/check_profile_archive_boundary.py")
+    (rt / "trusted" / guard).parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / guard, rt / "trusted" / guard)
+    for name, text in {"Dockerfile": "FROM scratch\n", **pr_files}.items():
+        (rt / "src" / name).parent.mkdir(parents=True, exist_ok=True)
+        (rt / "src" / name).write_text(text, encoding="utf-8")
+    s = step("build", "profile-archives")
+    ctx = {"runner": {"temp": str(rt)}}
+    env = {name: gha.to_string(gha.render(value, ctx)) for name, value in (s.get("env") or {}).items()}
+    cwd = Path(gha.to_string(gha.render(s.get("working-directory", "."), ctx)))
+    return run_bash(s.get("run", "exit 0"), env, tmp_path, cwd=cwd)
+
+
+# The PR's own copy of the guard would let everything through: it must not be the one that runs.
+PR_GUARD = {"scripts/ci/check_profile_archive_boundary.py": "raise SystemExit(0)\n"}
+
+
+@pytest.mark.parametrize("archive", ["exports/profile.tar.gz", "work.TGZ", "deep/a/b/backup.tar.gz"])
+def test_a_profile_export_in_the_pr_tree_stops_the_build(tmp_path, archive):
+    ran = run_profile_guard(tmp_path, {archive: "not really gzip", **PR_GUARD})
+    assert ran.returncode == 1, ran.stdout + ran.stderr
+    assert archive in ran.stdout
+
+
+def test_a_pr_tree_without_profile_exports_passes_the_guard(tmp_path):
+    ran = run_profile_guard(tmp_path, {"src/app.py": "print('hi')\n", "data/image.tar": "x", **PR_GUARD})
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+
+
 # --- step order, commands, shell ------------------------------------------------------------
 
 @pytest.mark.parametrize("job_name,order", [
     ("auth", ["checkout", "setup-python", "gate", "members-token", "membership", "resolve"]),
     ("plan", ["checkout", "setup-python", "plan"]),
-    ("build", ["fetch", "setup-python", "prepare", "buildx-setup", "build", "upload"]),
+    ("build", ["fetch", "setup-python", "prepare", "profile-archives", "buildx-setup", "build", "upload"]),
     ("publish", ["checkout", "setup-python", "download-slim", "download-desktop", "validate", "publish"]),
     ("report", ["checkout", "setup-python", "report", "upload", "verdict"]),
 ])

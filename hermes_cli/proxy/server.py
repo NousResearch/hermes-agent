@@ -12,7 +12,7 @@ import hmac
 import ipaddress
 import logging
 import signal
-from typing import Optional
+from typing import Callable, Optional
 from urllib.parse import urlsplit
 
 try:
@@ -306,8 +306,12 @@ async def run_server(
     shutdown_event: Optional[asyncio.Event] = None,
     *,
     proxy_token: str,
+    on_listening: Optional[Callable[[], None]] = None,
 ) -> None:
-    """Run the proxy in the current event loop until shutdown_event is set."""
+    """Run the proxy in the current event loop until shutdown_event is set.
+
+    ``on_listening`` runs once the socket is bound, so a start that fails to bind publishes nothing.
+    """
     _require_aiohttp()
     app = create_app(adapter, bound_host=host, proxy_token=proxy_token)
     runner = web.AppRunner(app, access_log=None)
@@ -315,6 +319,8 @@ async def run_server(
     site = web.TCPSite(runner, host=host, port=port)
     await site.start()
     logger.info("proxy: listening on http://%s:%d/v1 -> %s", host, port, adapter.display_name)
+    if on_listening is not None:
+        on_listening()
     stop_event = shutdown_event or asyncio.Event()
     if shutdown_event is None:  # we own the loop's lifetime → wire signal handlers
         loop = asyncio.get_running_loop()

@@ -11,6 +11,7 @@ requests are refused separately by the ``local_only`` middleware (test_proxy.py)
 from __future__ import annotations
 
 import os
+import socket
 import stat
 from types import SimpleNamespace
 from typing import Any
@@ -103,16 +104,33 @@ def test_the_proxy_has_no_open_mode():
 
 
 def _start(monkeypatch) -> str:
-    """Run ``hermes proxy start`` up to the server and return the token it handed the server."""
+    """Run ``hermes proxy start`` through a successful bind and return the token it served."""
     served: dict[str, Any] = {}
 
     async def fake_run_server(adapter, **kwargs):
         served.update(kwargs)
+        kwargs["on_listening"]()  # the listener is up
 
     monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
     monkeypatch.setattr(proxy_cli, "run_server", fake_run_server)
     assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host=None, port=None)) == 0
     return served["proxy_token"]
+
+
+def test_a_start_that_cannot_bind_leaves_the_published_token_alone(tmp_path, monkeypatch, capsys):
+    """A second start on a busy port must not replace the running proxy's token or print a new one."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_PROXY_TOKEN", raising=False)
+    published = tmp_path / proxy_cli.PROXY_TOKEN_FILE
+    published.write_text("running-proxy-token\n")
+    monkeypatch.setattr(proxy_cli, "get_adapter", lambda _name: FakeAdapter("http://127.0.0.1:1/v1"))
+    with socket.socket() as busy:
+        busy.bind(("127.0.0.1", 0))
+        busy.listen()
+        port = busy.getsockname()[1]
+        assert proxy_cli.cmd_proxy_start(SimpleNamespace(provider="fake", host="127.0.0.1", port=port)) == 1
+    assert published.read_text() == "running-proxy-token\n"
+    assert "API key" not in capsys.readouterr().err
 
 
 def test_start_mints_a_fresh_token_and_publishes_it_owner_only(tmp_path, monkeypatch):

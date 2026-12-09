@@ -48,19 +48,22 @@ def cmd_proxy_start(args: Any) -> int:
     # Any local account can reach a loopback port, so callers must present a token only the
     # operator's account can read: the pinned .env value, else a fresh one per start.
     proxy_token = os.environ.get(PROXY_TOKEN_ENV) or secrets.token_urlsafe(32)
-    atomic_write_text(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token + "\n", mode=0o600)
-    _err(
-        f"Starting Hermes proxy for {adapter.display_name}\n"
-        f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"
-        f"  Forwarding to: (resolved per-request from your subscription)\n"
-        f"  API key:       {proxy_token}\n"
-        f"                 (also in {display_hermes_home()}/{PROXY_TOKEN_FILE}; "
-        f"set {PROXY_TOKEN_ENV} in .env to keep one across restarts)\n"
-        f"\n"
-        f"Press Ctrl+C to stop."
-    )
+
+    def publish() -> None:  # only once bound: a failed start must not replace a running proxy's token
+        atomic_write_text(get_hermes_home() / PROXY_TOKEN_FILE, proxy_token + "\n", mode=0o600)
+        _err(
+            f"Hermes proxy for {adapter.display_name}\n"
+            f"  Listening on:  http://{format_url_host(host)}:{port}/v1\n"
+            f"  Forwarding to: (resolved per-request from your subscription)\n"
+            f"  API key:       {proxy_token}\n"
+            f"                 (also in {display_hermes_home()}/{PROXY_TOKEN_FILE}; "
+            f"set {PROXY_TOKEN_ENV} in .env to keep one across restarts)\n"
+            f"\n"
+            f"Press Ctrl+C to stop."
+        )
+
     try:
-        asyncio.run(run_server(adapter, host=host, port=port, proxy_token=proxy_token))
+        asyncio.run(run_server(adapter, host=host, port=port, proxy_token=proxy_token, on_listening=publish))
     except KeyboardInterrupt:
         _err("\nproxy: stopped")
     except OSError as exc:

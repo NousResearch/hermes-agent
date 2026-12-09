@@ -328,6 +328,7 @@ def test_channel_pages_emit_appinstaller_row_first_under_desktop_and_match_acros
         assert 'hermes-canary' in from_manifest
         assert '~/.hermes/' in from_manifest
         assert r'%LOCALAPPDATA%\hermes' + '\\' in from_manifest
+        assert r'%USERPROFILE%\.hermes' + '\\' in from_manifest
         assert 'HERMES_HOME' in from_manifest
         assert 'Reopening Stable restores the older app, not older data.' in from_manifest
     else:
@@ -335,6 +336,7 @@ def test_channel_pages_emit_appinstaller_row_first_under_desktop_and_match_acros
         assert 'hermes-canary' not in from_manifest
         assert '~/.hermes/' not in from_manifest
         assert r'%LOCALAPPDATA%\hermes' not in from_manifest
+        assert r'%USERPROFILE%\.hermes' not in from_manifest
         assert 'HERMES_HOME' not in from_manifest
 
 

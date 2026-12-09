@@ -184,13 +184,13 @@ def test_a_terminal_opened_before_the_source_registered_drops_the_token(monkeypa
 
     names = ["PLUGIN_VAULT_TOKEN", "plugin_vault_token", "PLUGIN_VAULT_TOKEN_2"]
     kept = {"PLUGIN_VAULT_TOKEN_V2": "fake-kept"}  # not a numbered sibling
-    for name in names:
-        monkeypatch.setenv(name, "fake-" + name)
+    for name in names:  # one value: on Windows the two spellings are the same variable
+        monkeypatch.setenv(name, "fake-vault-token")
     monkeypatch.setenv(*next(iter(kept.items())))
     reg._reset_registry_for_tests()
     env = local.LocalEnvironment(cwd=str(child_env), timeout=30)
     try:
-        assert observe_terminal(env, names) == {n: "fake-" + n for n in names}
+        assert observe_terminal(env, names) == dict.fromkeys(names, "fake-vault-token")
         assert reg.register_source(_PluginVaultSource())
         for _ in range(2):  # the second command sources the snapshot the first one re-dumped
             assert observe_terminal(env, [*names, *kept]) == {**dict.fromkeys(names), **kept}

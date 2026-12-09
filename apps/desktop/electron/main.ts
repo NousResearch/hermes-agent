@@ -47,6 +47,7 @@ import type { BrowserWindowConstructorOptions, Session } from 'electron'
 import { type ActiveRuntimeState, classifyActiveRuntime } from './active-runtime-state'
 import { ExpectedApiNotFound } from './api-expected-404'
 import { destroyKeepaliveAgents, htmlResponseError, httpStatusError, jsonAgentFor, withRetry } from './api-transport'
+import { installAppEntryNavigationGuard } from './app-entry-navigation'
 import { appIconCandidates, resolveAppIcon, shouldOverrideDockIcon } from './app-icon'
 import { createAppRelauncher, relaunchApp } from './app-relaunch'
 import {
@@ -4609,6 +4610,12 @@ function resolveRendererIndexWithMissing(): { index: string; missing: string[] }
 function resolveRendererIndex() {
   return resolveRendererIndexWithMissing().index
 }
+
+// The index.html copies resolveRendererIndexWithMissing picks from, minus its asset walk.
+const appEntry = () => ({
+  devServer: DEV_SERVER,
+  rendererIndexes: [path.join(APP_ROOT, 'dist', 'index.html'), path.join(resolveWebDist(), 'index.html')]
+})
 
 function resolvePrimaryRenderer(bootRenderer?: { index: string; missing: string[] } | null) {
   return bootRenderer !== undefined ? bootRenderer : DEV_SERVER ? null : resolveRendererIndexWithMissing()
@@ -11384,7 +11391,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
 // (the primary plus any secondary session windows). Factored out of
 // createWindow() so secondary windows can't drift from the main window's
 // security posture: external links open in the OS browser, in-app navigation
-// stays confined to the dev server / packaged file URL, and the preview /
+// stays on the dev server origin / packaged index.html, and the preview /
 // devtools / zoom / context-menu affordances behave identically everywhere.
 //
 // `zoom` is opt-out for the pet overlay: it sizes its own OS window to fit the
@@ -11425,14 +11432,7 @@ function wireCommonWindowHandlers(win, { zoom = true }: { zoom?: boolean } = {})
   // Always deny, never open as a side effect: GHSA-9f4c-93c8-jc8g. Trusted
   // links arrive via `hermes:openExternal`, not here. See window-open-policy.ts.
   win.webContents.setWindowOpenHandler(createWindowOpenHandler(origin => rememberLog(`[window-open] denied: ${origin}`)))
-  win.webContents.on('will-navigate', (event, url) => {
-    if ((DEV_SERVER && url.startsWith(DEV_SERVER)) || (!DEV_SERVER && url.startsWith('file:'))) {
-      return
-    }
-
-    event.preventDefault()
-    void openExternalUrl(url)
-  })
+  installAppEntryNavigationGuard(win.webContents, appEntry, openExternalUrl)
 }
 
 /**

@@ -1,12 +1,16 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ConfirmHost } from '@/components/confirm-host'
 import type { DesktopConnectionsRegistry } from '@/global'
 import { en } from '@/i18n/en'
 import { _resetFleetRosterForTests, refreshFleetRoster } from '@/store/fleet-roster'
+import { $notifications } from '@/store/notifications'
 import { $connection, setGatewayState } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 import { deferred } from '@/test/deferred'
+
+import { connectionTargetKey } from '../../../electron/connection-target'
 
 import {
   ConnectionsRegistrySection,
@@ -476,6 +480,97 @@ describe('ConnectionsRegistrySection', () => {
 
     fireEvent.change(search, { target: { value: '' } })
     expect(search.closest<HTMLElement>('.border-t')?.style.minHeight).toBe('')
+  })
+})
+
+// HADESK-57: "Update all" updates and restarts every listed machine, so it names them and waits for
+// a yes in both shells; a cancel sends nothing.
+describe.each([
+  ['classic', false],
+  ['redesign', true]
+])('Update all in the %s shell', (_shell, redesign) => {
+  it('names every machine and dispatches nothing until confirmed', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    let dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByText('This device')).toBeTruthy()
+    expect(within(dialog).getByText('Homelab')).toBeTruthy()
+    fireEvent.click(within(dialog).getByRole('button', { name: en.common.cancel }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    expect(updateAll).not.toHaveBeenCalled()
+
+    fireEvent.click(screen.getByRole('button', { name: en.settings.connections.updateAll }))
+    dialog = await screen.findByRole('dialog')
+    expect(updateAll).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+    // Only the machines the dialog listed, each bound to the endpoint it named: a row another window
+    // adds meanwhile is not in the plan, and Electron refuses a listed id since pointed elsewhere.
+    await waitFor(() =>
+      expect(updateAll).toHaveBeenCalledExactlyOnceWith({
+        onlyTargets: registry.connections.map(row => ({ id: row.id, target: connectionTargetKey(row) }))
+      })
+    )
+  })
+
+  it('says a machine pointed elsewhere after the dialog was not updated', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({
+      ok: true,
+      results: [
+        { connectionId: 'homelab', kind: 'remote', label: 'Homelab', ok: false, reason: 'target-changed', skipped: true }
+      ]
+    })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: en.settings.connections.updateAll }))
+
+    await waitFor(() =>
+      expect($notifications.get()).toContainEqual(
+        expect.objectContaining({
+          kind: 'warning',
+          message: en.settings.connections.updateSkippedTargetChanged,
+          title: 'Homelab'
+        })
+      )
+    )
+  })
+
+  // It restarts running work on every machine, so it is a destructive confirm: the redesign opens it
+  // on Cancel, and Enter there sends nothing.
+  it.runIf(redesign)('opens on Cancel, so a stray Enter updates nothing', async () => {
+    $shellChoice.set(redesign)
+    const updateAll = vi.fn().mockResolvedValue({ ok: true, results: [] })
+    Object.assign(window.hermesDesktop.connections!, { updateAll })
+    render(
+      <>
+        <ConnectionsRegistrySection />
+        <ConfirmHost />
+      </>
+    )
+
+    fireEvent.click(await screen.findByRole('button', { name: en.settings.connections.updateAll }))
+    const cancel = within(await screen.findByRole('dialog')).getByRole('button', { name: en.common.cancel })
+    // eslint-disable-next-line no-restricted-globals -- asserting real focus requires the live document
+    await waitFor(() => expect(document.activeElement).toBe(cancel))
+    fireEvent.keyDown(cancel, { key: 'Enter' })
+    expect(updateAll).not.toHaveBeenCalled()
   })
 })
 

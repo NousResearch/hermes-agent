@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from time import time as wall_time
-from typing import Any, List, Mapping, MutableMapping, Optional, TypeVar
+from typing import overload, Any, List, Mapping, MutableMapping, Optional, TypeVar
 
 from agent.conversation_compression_archive import MERGED_DURABLE_ROWS, RETIRED_DURABLE_ROWS, UNNAMED_DURABLE_ROWS
 from session_rules.turns import (
@@ -69,6 +69,14 @@ def _set_display_metadata_key(message: MutableMapping[str, Any], key: str, value
 def data_use_requirement(messages: Any) -> frozenset[str]:
     """The union of ``data_use`` over *messages*: what the model receiving them must guarantee."""
     return frozenset(r for m in messages or () if isinstance(m, Mapping) for r in m.get(DATA_USE) or ())
+
+
+def without_data_use(messages: list) -> list:
+    """*messages* with each row's ``data_use`` key dropped (copies only where present): strict wires 400 on it."""
+    if not any(isinstance(m, Mapping) and DATA_USE in m for m in messages or ()):
+        return messages
+    return [{k: v for k, v in m.items() if k != DATA_USE} if isinstance(m, Mapping) and DATA_USE in m else m
+            for m in messages]
 
 
 def stamp_data_use(message: MutableMapping[str, Any], requires: list[str]) -> None:
@@ -180,6 +188,10 @@ def unpriced_replay_fields() -> frozenset[str]:
     return _UNPRICED_CORE_FIELDS.union(opaque, text)
 
 
+@overload
+def without_persistence_fields(msg: dict[str, Any]) -> dict[str, Any]: ...
+@overload
+def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]: ...
 def without_persistence_fields(msg: Mapping[str, Any]) -> Mapping[str, Any]:
     """*msg* itself when it carries no persistence-only field, else a shallow copy without them."""
     if PERSISTENCE_ONLY_MESSAGE_FIELDS.isdisjoint(msg):

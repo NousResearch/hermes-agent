@@ -20,9 +20,10 @@ from typing import Dict, Iterator, List, Optional, Set, Tuple
 # Force UTF-8 stdout/stderr: GBK-style Windows locales can't encode the glyphs
 # printed here (✓ ↑ →), and install.ps1 parses this script's stdout as UTF-8.
 for _stream in (sys.stdout, sys.stderr):
-    if hasattr(_stream, "reconfigure"):
+    _reconfigure = getattr(_stream, "reconfigure", None)
+    if callable(_reconfigure):
         with suppress(ValueError, TypeError):
-            _stream.reconfigure(encoding="utf-8", errors="replace")
+            _reconfigure(encoding="utf-8", errors="replace")
 from hermes_constants import get_bundled_skills_dir, get_hermes_home, get_optional_skills_dir
 from agent.skill_utils import ESSENTIAL_SKILLS, is_excluded_skill_path
 from tools.skill_usage import read_skill_name
@@ -192,7 +193,7 @@ def dir_hash(directory: Path, *, include_runtime_cache: bool = False) -> str:
     The legacy option is only for proving an exact pre-filter origin match.
     Keep the original path encoding so clean existing manifests remain valid.
     """
-    hasher = hashlib.md5()
+    hasher = hashlib.md5(usedforsecurity=False)
     with suppress(OSError):
         for fpath in sorted(directory.rglob("*")):
             if (include_runtime_cache or not _is_runtime_cache(fpath, directory)) and fpath.is_file():
@@ -474,12 +475,15 @@ def _rmtree_writable(path: Path) -> None:
     if skills_root not in target.parents:
         raise ValueError(f"refusing to rmtree {target!r}: not strictly under {skills_root!r} (scope guard — see #48200)")
 
-    def _on_error(func, fpath, exc_info):
+    def _on_error(func, fpath, _exc):
         for p in (os.path.dirname(fpath), fpath):
             with suppress(OSError):
                 os.chmod(p, stat.S_IRWXU)
         func(fpath)
-    shutil.rmtree(path, onerror=_on_error)
+    if sys.version_info >= (3, 12):
+        shutil.rmtree(path, onexc=_on_error)
+    else:
+        shutil.rmtree(path, onerror=_on_error)
 
 
 if __name__ == "__main__":

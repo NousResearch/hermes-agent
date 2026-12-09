@@ -16,6 +16,7 @@
 import {
   JsonRpcGatewayClient,
   buildHermesWebSocketUrl,
+  isRelayGatewayCloseCode,
   type ConnectionState,
   type GatewayEvent,
   type GatewayEventName,
@@ -32,7 +33,10 @@ export class GatewayClient extends JsonRpcGatewayClient {
       closedErrorMessage: "WebSocket closed",
       connectErrorMessage: "WebSocket connection failed",
       notConnectedErrorMessage: "gateway not connected",
-      onSocketClose: (event) => maybeReloadForLoopbackWsAuthFailure(event.code),
+      onSocketClose: (event) =>
+        isRelayGatewayCloseCode(event.code)
+          ? false
+          : maybeReloadForLoopbackWsAuthFailure(event.code),
       requestIdPrefix: "w",
     });
   }

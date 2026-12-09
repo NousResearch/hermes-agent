@@ -476,14 +476,19 @@ def test_staged_cache_skips_build_inputs_before_copying(tmp_path, monkeypatch, p
     assert all((cache / relative).read_bytes() == data for relative, data in {**waste, **kept}.items())
 
 
-def test_macos_bundles_leave_chromium_to_the_first_use_install():
-    """The browser tool installs PM's pinned Chromium on first use. Shipping it pushed the macOS update
-    ZIP past 1 GiB, which Squirrel.Mac before Electron 44.7 crashes on while downloading."""
-    mac = native._bundle_package_names("darwin-arm64")
-    assert "chromium" not in mac
-    assert {"python", "uv"} <= set(mac)
-    for target in ("win32-x64", "win32-arm64", "linux-x64"):
-        assert "chromium" in native._bundle_package_names(target)
+@pytest.mark.parametrize("target", [
+    "darwin-arm64",
+    "darwin-x64",
+    "win32-x64",
+    "win32-arm64",
+    "linux-x64",
+    "linux-arm64",
+])
+def test_desktop_bundles_leave_chromium_to_the_first_use_install(target):
+    """Every desktop bundle leaves Chromium to browser.launcher's first-use install into the writable store."""
+    bundled = native._bundle_package_names(target)
+    assert "chromium" not in bundled
+    assert {"python", "uv"} <= set(bundled)
 
 
 @pytest.mark.platforms("posix")

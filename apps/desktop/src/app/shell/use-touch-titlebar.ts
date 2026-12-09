@@ -1,7 +1,13 @@
 import { computed } from 'nanostores'
 
 import { $widthClass } from '@/app/redesign/breakpoints'
-import { portalBandLeadingInset, titlebarBandHeight, windowTopDragInset } from '@/app/shell/titlebar'
+import {
+  portalBandLeadingInset,
+  titlebarBandHeight,
+  WINDOW_CONTROLS_RESERVE_CSS,
+  WINDOW_CONTROLS_TOP_CSS,
+  windowTopDragInset
+} from '@/app/shell/titlebar'
 import { useMediaQuery } from '@/hooks/use-media-query'
 import { hostHas } from '@/lib/host-capabilities'
 import { $touchPointer, TOUCH_POINTER_QUERY } from '@/lib/touch-interaction'
@@ -72,9 +78,31 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
 
   const stopChrome = $connection.subscribe(connection => {
     const chrome = connection?.nativeChrome
+    const controlsEnd = chrome?.end ?? connection?.nativeOverlayWidth ?? 0
+    // The renderer-drawn cluster (Windows/Linux/WSLg) is a rem-sized DOM surface, so its
+    // reservation must be rem too: a px value would drift from the buttons whenever the root
+    // font size (or a host that scales rem) changes. Native caption overlays stay in CSS px.
+    const customControls =
+      !connection?.isFullscreen &&
+      controlsEnd > 0 &&
+      (connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false)
     root.style.setProperty('--window-native-start', `${chrome?.start ?? 0}px`)
-    root.style.setProperty('--window-native-top', `${chrome?.top ?? 0}px`)
-    root.style.setProperty('--window-controls-right', `${chrome?.end ?? connection?.nativeOverlayWidth ?? 0}px`)
+    root.style.setProperty(
+      '--window-native-top',
+      customControls ? WINDOW_CONTROLS_TOP_CSS : `${chrome?.top ?? 0}px`
+    )
+    root.style.setProperty(
+      '--window-controls-right',
+      customControls ? WINDOW_CONTROLS_RESERVE_CSS : `${controlsEnd}px`
+    )
+
+    // Windows/Linux/WSLg paint their caption cluster over the top-right corner; right-side
+    // sheets and narrow overlays keep their full height and shift their × / headers below it.
+    if (!connection?.isFullscreen && controlsEnd > 0) {
+      root.setAttribute('data-window-controls-end', '')
+    } else {
+      root.removeAttribute('data-window-controls-end')
+    }
   })
 
   return () => {
@@ -84,5 +112,6 @@ export function installTitlebarBandProperty(root: HTMLElement = document.documen
     root.style.removeProperty('--window-native-start')
     root.style.removeProperty('--window-native-top')
     root.style.removeProperty('--window-controls-right')
+    root.removeAttribute('data-window-controls-end')
   }
 }

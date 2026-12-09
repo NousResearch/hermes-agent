@@ -20,5 +20,16 @@ export const enUpdateChannel: UpdateChannelCopy = {
   heldBody: (v: string) =>
     `This build is newer than stable release ${v}. Your sessions already use a gateway runtime that ${v} cannot open, so Hermes stays on this build until a newer stable release ships.`,
   rollbackAction: (v: string) => `Roll back to ${v}`,
-  allChanges: 'See all changes'
+  allChanges: 'See all changes',
+  packagedStableDescription:
+    'This package follows Stable releases. Install Canary side by side to try nightly preview builds without replacing this app.',
+  packagedStoreDescription:
+    'Microsoft Store manages updates for this Stable build. Canary is a separate side-by-side install for trying nightly preview builds.',
+  packagedCanaryDescription:
+    'This package follows nightly Canary preview builds. Install Stable side by side if you also want published releases.',
+  packagedChannelDescription: (c: string) =>
+    `This package is built for the ${c} channel. Install Stable side by side if you also want published releases.`,
+  aboutCanary: 'About Canary',
+  downloadCanary: 'Download Canary',
+  downloadStable: 'Download Stable'
 }

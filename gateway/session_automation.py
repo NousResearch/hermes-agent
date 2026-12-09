@@ -685,7 +685,7 @@ def check_local_automation(authority, ref, row, *, route=None):
     from gateway.session_detached import own_detached_key, route_entry
     # Admitted while its chat was elsewhere: the conversation's own key, whichever route it is on now.
     admitted = descriptor.get('route') if own_detached_key(descriptor.get('route'), ref.session_id) else route
-    if (not route or set(payload) != {'text', 'local_automation_v1'}
+    if (not route or not admitted or set(payload) != {'text', 'local_automation_v1'}
             or row['principal_id'] != 'automation:' + admitted
             or descriptor['owner'] != ref.session_id or descriptor['route'] != admitted
             or descriptor['identity'] != row['request_id']):

@@ -208,6 +208,50 @@ function receiptFromSwitchResult(selection: ModelSelection, result: ModelSwitchR
   }
 }
 
+const isManualComposerPick = (): boolean => Boolean($currentModel.get()) && getCurrentModelSource() === 'manual'
+
+// A manual pick is sticky, with two narrow reseeding exceptions:
+// - the virtual `moa` provider once no preset is enabled (#90244),
+// - a bare provider slug migrated to `custom:<key>` in config.yaml (#81922).
+function classifyComposerModelRefresh(force: boolean): 'check_moa' | 'fetch' | 'skip' {
+  if (force || !isManualComposerPick()) {
+    return 'fetch'
+  }
+
+  const provider = ($currentProvider.get() || '').trim()
+
+  if (provider.toLowerCase() === 'moa') {
+    return 'check_moa'
+  }
+
+  return provider !== '' && !provider.includes(':') ? 'fetch' : 'skip'
+}
+
+function shouldDiscardModelRefresh(opts: {
+  epochChanged: boolean
+  force: boolean
+  reseedStaleMoa: boolean
+  resultProvider: string
+  selectionGeneration: number
+  selectionScope: null | string
+}): boolean {
+  if (
+    opts.epochChanged ||
+    $activeSessionId.get() ||
+    getComposerSelectionGeneration() !== opts.selectionGeneration ||
+    getComposerSelectionScope() !== opts.selectionScope
+  ) {
+    return true
+  }
+
+  return (
+    isManualComposerPick() &&
+    !opts.force &&
+    !opts.reseedStaleMoa &&
+    !customDefaultSupersedesPick($currentProvider.get(), opts.resultProvider)
+  )
+}
+
 export function useModelControls({
   cacheOwnerConnectionId,
   cacheProfile,
@@ -301,38 +345,16 @@ export function useModelControls({
           return
         }
 
-        // A manual pick is sticky. It is never diffed against the catalog: rows
-        // are hints, and a custom slug the row lacks is still the user's choice
-        // (the gateway validates it on switch). ONE exception, narrower than a
-        // catalog diff: a pick pointing at the virtual `moa` provider, whose row
-        // the catalog omits entirely once no preset is enabled — that absence is
-        // authoritative, and without the exception the pill reads
-        // `Model · moa: default` forever (#90244).
-        const manualPick = () => Boolean($currentModel.get()) && getCurrentModelSource() === 'manual'
+        const refreshMode = classifyComposerModelRefresh(force)
 
-        const pickProvider = () => ($currentProvider.get() || '').trim()
-
-        const staleMoaPick = () => !force && manualPick() && pickProvider().toLowerCase() === 'moa'
-
-        // A SECOND exception: a bare provider slug can be a stale spelling of a
-        // `custom:<key>` profile default (#87035 aliases the two spellings for
-        // one endpoint). Shipping the bare form resolves the NATIVE provider and
-        // silently drops the entry's `extra_body` (#81922), so the pick must
-        // reseed. Only a bare slug qualifies — a pick that already names a
-        // provider class is a distinct choice and stays sticky — and the profile
-        // default is a backend fact, so this needs the same `getGlobalModelInfo`
-        // fetch the empty / default-sourced path already makes.
-        const maybeSupersededPick = () =>
-          !force && manualPick() && pickProvider() !== '' && !pickProvider().includes(':')
-
-        if (manualPick() && !force && !staleMoaPick() && !maybeSupersededPick()) {
+        if (refreshMode === 'skip') {
           return
         }
 
-        // Snapshot the selection generation before awaiting so a picker click
-        // that lands while getGlobalModelInfo is in flight wins over this older
-        // default — value comparisons alone miss re-selecting the same row.
+        // Snapshot the selection generation and owner scope before awaiting so a
+        // picker click or owner switch that lands in flight wins over this default.
         const selectionGeneration = getComposerSelectionGeneration()
+        const selectionScope = getComposerSelectionScope()
 
         // Judge the moa pick against the catalog: peek the picker's own cache
         // first and only fetch (deduped with the in-flight UI query) when it is
@@ -341,7 +363,7 @@ export function useModelControls({
         // absence of the preset.
         let reseedStaleMoa = false
 
-        if (staleMoaPick()) {
+        if (refreshMode === 'check_moa') {
           const catalogProfile = cacheProfile || profile
           const catalogKey = modelOptionsQueryKey(catalogProfile, null, cacheOwnerConnectionId)
 
@@ -363,13 +385,14 @@ export function useModelControls({
         const result = await getGlobalModelInfo(profile)
 
         if (
-          profileRefreshEpochRef.current !== profileRefreshEpoch ||
-          $activeSessionId.get() ||
-          getComposerSelectionGeneration() !== selectionGeneration ||
-          (manualPick() &&
-            !force &&
-            !reseedStaleMoa &&
-            !customDefaultSupersedesPick($currentProvider.get(), result.provider ?? ''))
+          shouldDiscardModelRefresh({
+            epochChanged: profileRefreshEpochRef.current !== profileRefreshEpoch,
+            force,
+            reseedStaleMoa,
+            resultProvider: result.provider ?? '',
+            selectionGeneration,
+            selectionScope
+          })
         ) {
           return
         }

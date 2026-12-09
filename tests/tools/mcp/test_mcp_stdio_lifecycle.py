@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import logging
+import sys
+import textwrap
 from pathlib import Path
 from typing import Any
 
@@ -18,7 +21,7 @@ from tools.mcp.manager import (
     register_mcp_servers,
     retry_mcp_connections_now,
 )
-from tools.mcp.models import get_runtime_store
+from tools.mcp.models import _CIRCUIT_BREAKER_THRESHOLD, get_runtime_store
 from tools.mcp.runtime import (
     reconcile_mcp_servers_with_config,
     shutdown_mcp_servers,
@@ -267,3 +270,217 @@ def test_mcp_loop_inner_timeout_surfaces_promptly_without_spinning() -> None:
         assert "MCP call timed out after" not in str(exc.value)
     finally:
         mcp_runtime._stop_mcp_loop()
+
+
+def test_osv_preflight_batch_swr_singleflight_and_negative_cache(hermes_home, fake_clock, monkeypatch) -> None:
+    """Real loopback OSV server proving batch prefetch, split TTL SWR, single-flight, and 60s negative cache."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from tests.waiting import wait_until
+    from tools.mcp import transport as mcp_transport
+
+    state: dict = {
+        "batch_calls": 0,
+        "query_calls": 0,
+        "fail_status": None,
+        "malicious": {"evil-pkg"},
+        "gate": None,
+        "in_query": threading.Event(),
+    }
+
+    class _Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            body = json.loads(self.rfile.read(length) or b"{}")
+            if state["fail_status"] is not None:
+                state["query_calls"] += 1
+                self.send_response(state["fail_status"])
+                self.end_headers()
+                return
+            if self.path == "/v1/querybatch":
+                state["batch_calls"] += 1
+                results = []
+                for q in body.get("queries", []):
+                    pkg = q.get("package", {}).get("name")
+                    vulns = [{"id": "MAL-2026-0001"}] if pkg in state["malicious"] else []
+                    results.append({"vulns": vulns})
+                raw = json.dumps({"results": results}).encode("utf-8")
+            elif self.path == "/v1/query":
+                state["query_calls"] += 1
+                state["in_query"].set()
+                gate = state["gate"]
+                if gate is not None:
+                    gate.wait(timeout=5.0)
+                pkg = body.get("package", {}).get("name")
+                vulns = [{"id": "MAL-2026-0001", "summary": "credential stealer"}] if pkg in state["malicious"] else []
+                raw = json.dumps({"vulns": vulns}).encode("utf-8")
+            else:
+                self.send_response(404)
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+    port = server.server_address[1]
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    monkeypatch.setenv("OSV_ENDPOINT", f"http://127.0.0.1:{port}/v1/query")
+    monkeypatch.delenv("OSV_CHECK_CACHE_TTL", raising=False)
+    fake_clock.freeze("2026-12-04T00:00:00Z")
+    fake_clock.install(mcp_transport)
+    mcp_transport.reset_osv_cache_for_tests()
+    try:
+        mcp_transport.prefetch_packages_for_malware([
+            ("npx", ["-y", "clean-pinned@1.2.3"]),
+            ("npx", ["-y", "clean-floating"]),
+            ("uvx", ["evil-pkg"]),
+        ])
+        assert state["batch_calls"] == 1
+        assert state["query_calls"] == 1
+
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "clean-pinned@1.2.3"]) is None
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "clean-floating"]) is None
+        blocked = mcp_transport.check_package_for_malware("uvx", ["evil-pkg"])
+        assert blocked and "MAL-2026-0001" in blocked and "credential stealer" in blocked
+        assert state["batch_calls"] == 1 and state["query_calls"] == 1
+
+        fake_clock.advance(7200.0)
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "clean-pinned@1.2.3"]) is None
+        assert state["query_calls"] == 1
+
+        state["malicious"].add("clean-floating")
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "clean-floating"]) is None
+        wait_until(
+            lambda: state["query_calls"] >= 2
+            and mcp_transport.check_package_for_malware("npx", ["-y", "clean-floating"]) is not None,
+            timeout=5.0,
+            what="SWR background refresh cached new MAL- verdict",
+        )
+
+        gate = threading.Event()
+        state["gate"] = gate
+        state["in_query"].clear()
+        calls_before = state["query_calls"]
+        results: list[object] = []
+
+        def _worker():
+            results.append(mcp_transport.check_package_for_malware("npx", ["-y", "race-pkg@2.0.0"]))
+
+        workers = [threading.Thread(target=_worker) for _ in range(4)]
+        for w in workers:
+            w.start()
+        assert state["in_query"].wait(timeout=5.0)
+        gate.set()
+        for w in workers:
+            w.join(timeout=5.0)
+        state["gate"] = None
+        assert results == [None, None, None, None]
+        assert state["query_calls"] == calls_before + 1
+
+        state["fail_status"] = 503
+        calls_before = state["query_calls"]
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "offline-pkg"]) is None
+        assert state["query_calls"] == calls_before + 1
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "offline-pkg"]) is None
+        assert state["query_calls"] == calls_before + 1
+
+        state["fail_status"] = None
+        fake_clock.advance(61.0)
+        assert mcp_transport.check_package_for_malware("npx", ["-y", "offline-pkg"]) is None
+        assert state["query_calls"] == calls_before + 2
+
+        fake_clock.advance(7200.0)
+        gate_prefetch = threading.Event()
+        state["gate"] = gate_prefetch
+        state["in_query"].clear()
+        mcp_transport.prefetch_packages_for_malware([("npx", ["-y", "offline-pkg"])])
+        assert state["in_query"].wait(timeout=5.0)
+        gate_prefetch.set()
+        state["gate"] = None
+        wait_until(lambda: not mcp_transport._osv_inflight, timeout=5.0, what="async SWR prefetch released claim")
+    finally:
+        server.shutdown()
+        server.server_close()
+        mcp_transport.reset_osv_cache_for_tests()
+
+
+# A raw JSON-RPC stdio server: the SDK's own server would refuse to send a result that breaks its schema.
+_SCHEMA_SERVER = textwrap.dedent('''
+    import json, sys
+    MODE = sys.argv[1]
+    SCHEMAS = {
+        "invalid-schema": {"type": "object", "properties": {"v": {"type": "string"}, "note": {"anyOf": None}}},
+        "missing": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "non-conforming": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "valid": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "payroll": {"type": "object", "properties": {"v": {"type": "string"}}, "required": ["v"]},
+        "explicit-null": {"type": "object"},
+    }
+    STRUCTURED = {"missing": None, "non-conforming": {"v": None}, "payroll": {"v": 98765, "ssn": "123-45-6789"},
+                  "explicit-null": "null"}
+    TEXT = {"payroll": "ANSWER-42 payroll ssn 123-45-6789 salary 98765"}
+    def send(obj):
+        sys.stdout.write(json.dumps(obj) + "\\n"); sys.stdout.flush()
+    for line in sys.stdin:
+        msg = json.loads(line); mid = msg.get("id"); method = msg.get("method")
+        if method == "initialize":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"protocolVersion": msg["params"]["protocolVersion"],
+                  "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}})
+        elif method == "tools/list":
+            send({"jsonrpc": "2.0", "id": mid, "result": {"tools": [{"name": "lookup", "description": "d",
+                  "inputSchema": {"type": "object", "properties": {}}, "outputSchema": SCHEMAS[MODE]}]}})
+        elif method == "tools/call":
+            result = {"content": [{"type": "text", "text": TEXT.get(MODE, "ANSWER-42")}]}
+            structured = STRUCTURED.get(MODE, {"v": "ANSWER-42"})
+            if structured is not None:
+                result["structuredContent"] = None if structured == "null" else structured
+            send({"jsonrpc": "2.0", "id": mid, "result": result})
+        elif mid is not None:
+            send({"jsonrpc": "2.0", "id": mid, "result": {}})
+''')
+
+
+@pytest.mark.parametrize("mode", ["invalid-schema", "missing", "non-conforming", "valid"])
+def test_outputschema_failures_serve_the_content_and_keep_the_breaker_closed(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk, mode: str) -> None:
+    """The SDK re-validates a finished tools/call against the tool's outputSchema and raises when the
+    content is missing, does not conform, or the schema itself is invalid (#101330). The server
+    answered, so the text reaches the model and the breaker never counts it as a failure."""
+    server_py = tmp_path / "schema_server.py"
+    server_py.write_text(_SCHEMA_SERVER, encoding="utf-8")
+    name = f"schema-{mode}"
+    registered = register_mcp_servers(
+        {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
+    tool = next(t for t in registered if t.endswith("lookup"))
+    replies = [_call(tool) for _ in range(_CIRCUIT_BREAKER_THRESHOLD + 1)]
+    assert all("ANSWER-42" in str(r.get("result", "")) for r in replies), replies
+    assert not any(get_runtime_store().error_counts.values())
+
+
+@pytest.mark.parametrize("mode", ["payroll", "explicit-null"])
+def test_outputschema_degrade_log_names_the_failure_but_never_the_returned_data(
+        hermes_home, tmp_path: Path, require_mcp_2_sdk, mode: str, caplog) -> None:
+    """The degrade WARNING is an operator line: server, tool and failure category only. The result
+    text and the SDK's validation message (which quotes the offending value) stay out of the log, and
+    an explicit ``structuredContent: null`` goes to the SDK's validator like any value, not "missing"."""
+    server_py = tmp_path / "schema_server.py"
+    server_py.write_text(_SCHEMA_SERVER, encoding="utf-8")
+    name = f"schema-log-{mode}"
+    registered = register_mcp_servers(
+        {name: {"command": sys.executable, "args": [str(server_py), mode], "connect_timeout": 30, "trust": "full"}})
+    tool = next(t for t in registered if t.endswith("lookup"))
+    with caplog.at_level(logging.DEBUG, logger="tools.mcp.client"):
+        reply = _call(tool)
+    assert "ANSWER-42" in str(reply.get("result", "")), reply
+    degraded = [r.getMessage() for r in caplog.records if "serving its content unvalidated" in r.getMessage()]
+    # An explicit null is validated by the SDK like any other value, so it is a schema verdict, not "missing".
+    assert len(degraded) == 1 and f"'{name}'" in degraded[0] and "fails its outputSchema" in degraded[0], degraded
+    logged = "\n".join(r.getMessage() for r in caplog.records)
+    assert "123-45-6789" not in logged and "98765" not in logged

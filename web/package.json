@@ -19,7 +19,7 @@
   },
   "dependencies": {
     "@hermes/shared": "workspace:*",
-    "@nous-research/ui": "0.19.1",
+    "@nous-research/ui": "0.19.2",
     "@observablehq/plot": "0.6.17",
     "@react-three/fiber": "9.8.1",
     "@tailwindcss/vite": "4.3.3",

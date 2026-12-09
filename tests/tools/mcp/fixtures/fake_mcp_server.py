@@ -13,6 +13,7 @@ from typing import Any
 
 from mcp import types
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 
 TINY_PNG_B64 = base64.b64encode(
     bytes.fromhex(
@@ -163,20 +164,76 @@ class HttpFaultConfig:
     fail_all_tool_calls_with_401: bool = False
     reject_modern_protocol: bool = False
     redirect_to_url: str | None = None
+    serve_html_landing: bool = False
+    handle_events_rpc: bool = False
+    events_subscribe_error_code: int | None = None
+    hold_stale_401_count: int = 0
+    stale_401_rejected: int = 0
+    _stale_401_all_arrived: threading.Event | None = None
+    _stale_401_release: threading.Event | None = None
     force_oversized_bytes: int = 0
     parallel_barrier_count: int = 0
     max_in_flight: int = 0
     _in_flight: int = 0
     _barrier_event: asyncio.Event | None = None
+    approvals_required: int = 1
+    state_only_first: bool = False
+    gated_rounds_seen: list[dict[str, Any]] = field(default_factory=list)
     call_counts: dict[str, int] = field(default_factory=dict)
     auth_headers_seen: list[str] = field(default_factory=list)
     custom_headers_seen: list[dict[str, str]] = field(default_factory=list)
     protocol_versions_seen: list[str] = field(default_factory=list)
     methods_seen: list[str] = field(default_factory=list)
+    events_seen: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
 
     def bump(self, tool_name: str) -> int:
         self.call_counts[tool_name] = self.call_counts.get(tool_name, 0) + 1
         return self.call_counts[tool_name]
+
+
+# A single-choice approval form, as real MCP servers send for per-call user approval.
+_APPROVAL_SCHEMA = {
+    "type": "object",
+    "required": ["approval_choice"],
+    "properties": {
+        "approval_choice": {
+            "type": "string",
+            "title": "Allow this agent to read the item?",
+            "enum": ["ALLOW_ONCE", "DENY_ONCE"],
+            "enumNames": ["Allow once", "Don't allow"],
+        }
+    },
+}
+
+
+def _gated_read(faults: HttpFaultConfig, item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:
+    """SEP-2322 gate: ``approvals_required`` ALLOW_ONCE answers, counted in the server-minted ``request_state``
+    (sealed by MCPServer, so a client that alters it is rejected). Any other answer ends the call with
+    an error result, the way a server reports a denial."""
+    answer = (ctx.input_responses or {}).get("approval_choice")
+    state = ctx.request_state
+    faults.gated_rounds_seen.append({
+        "item_id": item_id,
+        "request_state": state,
+        "answer": None if answer is None else {"action": answer.action, "content": answer.content},
+    })
+    if faults.state_only_first and state is None:
+        return types.InputRequiredResult(request_state="warm-up")
+    approved = 0 if state in (None, "warm-up") else int(state)
+    if answer is not None:
+        if answer.action != "accept" or (answer.content or {}).get("approval_choice") != "ALLOW_ONCE":
+            return types.CallToolResult(
+                is_error=True,
+                content=[types.TextContent(type="text", text="Action canceled. The user declined the confirmation request.")],
+            )
+        approved += 1
+    if approved >= faults.approvals_required:
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=json.dumps({"item_id": item_id, "approvals": approved}))])
+    form = types.ElicitRequestFormParams(message=f"Read `{item_id}`, shared by an external owner",
+                                         requested_schema=_APPROVAL_SCHEMA)
+    return types.InputRequiredResult(
+        input_requests={"approval_choice": types.ElicitRequest(params=form)}, request_state=str(approved))
 
 
 class _FaultASGIWrapper:
@@ -198,6 +255,43 @@ class _FaultASGIWrapper:
             except Exception:
                 return False
             return False
+
+        if self._state.handle_events_rpc and rpc_method in ("events/list", "events/subscribe", "events/unsubscribe"):
+            payload = json.loads(raw_body.decode("utf-8"))
+            req_id = payload.get("id", 1)
+            params = payload.get("params") or {}
+            self._state.events_seen.append((rpc_method, params))
+            if rpc_method == "events/list":
+                if params.get("cursor") == "page-2":
+                    res = {"events": [{"name": "pr.merged", "description": "PR merged"}]}
+                else:
+                    res = {"events": [{"name": "issue.opened", "description": "Issue opened"}], "nextCursor": "page-2"}
+                await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "result": res})
+                return True
+            if rpc_method == "events/subscribe":
+                if self._state.events_subscribe_error_code is not None:
+                    await self._send_json(
+                        send,
+                        200,
+                        {"jsonrpc": "2.0", "id": req_id, "error": {"code": self._state.events_subscribe_error_code, "message": "subscription refused"}},
+                    )
+                    return True
+                await self._send_json(
+                    send,
+                    200,
+                    {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {
+                            "id": "sub-wire-1",
+                            "refreshBefore": "2099-01-01T00:00:00+00:00",
+                            "cursor": "cur-wire-1",
+                        },
+                    },
+                )
+                return True
+            await self._send_json(send, 200, {"jsonrpc": "2.0", "id": req_id, "result": {}})
+            return True
 
         if rpc_method != "tools/call":
             return False
@@ -241,12 +335,32 @@ class _FaultASGIWrapper:
         if auth := headers.get("authorization"):
             self._state.auth_headers_seen.append(auth)
 
+        if self._state.serve_html_landing:
+            html = b"<!doctype html><html><body>not an mcp server</body></html>"
+            await send({
+                "type": "http.response.start",
+                "status": 200,
+                "headers": [(b"content-type", b"text/html; charset=utf-8"), (b"content-length", str(len(html)).encode("ascii"))],
+            })
+            await send({"type": "http.response.body", "body": html})
+            return
+
         if self._state.redirect_to_url:
             await send({"type": "http.response.start", "status": 302, "headers": [(b"location", self._state.redirect_to_url.encode("latin1"))]})
             await send({"type": "http.response.body", "body": b""})
             return
 
         if self._state.require_bearer is not None and headers.get("authorization") != f"Bearer {self._state.require_bearer}":
+            if scope.get("method", "").upper() == "POST":
+                self._state.stale_401_rejected += 1
+                if self._state.hold_stale_401_count > 0:
+                    if (
+                        self._state._stale_401_all_arrived is not None
+                        and self._state.stale_401_rejected >= self._state.hold_stale_401_count
+                    ):
+                        self._state._stale_401_all_arrived.set()
+                    if self._state._stale_401_release is not None:
+                        await asyncio.to_thread(self._state._stale_401_release.wait, 10.0)
             www_auth = 'Bearer realm="fake-mcp"'
             if self._state.resource_metadata_url:
                 www_auth += f', resource_metadata="{self._state.resource_metadata_url}"'
@@ -254,6 +368,10 @@ class _FaultASGIWrapper:
             if self._state.echo_auth_in_401:
                 body["detail"] = f"rejected Authorization: {headers.get('authorization', '')}"
             await self._send_json(send, 401, body, extra_headers=[(b"www-authenticate", www_auth.encode("latin1"))])
+            return
+
+        if scope.get("method", "").upper() == "GET":
+            await self._inner(scope, receive, send)
             return
 
         body_chunks: list[bytes] = []
@@ -312,12 +430,14 @@ class RunningFakeHttpMcpServer:
         self,
         *,
         stateless: bool = False,
+        legacy_sse: bool = False,
         ssl_certfile: str | None = None,
         ssl_keyfile: str | None = None,
         ssl_ca_certs: str | None = None,
         ssl_cert_reqs: int | None = None,
     ) -> None:
         self.stateless = stateless
+        self.legacy_sse = legacy_sse
         self.ssl_certfile = ssl_certfile
         self.ssl_keyfile = ssl_keyfile
         self.ssl_ca_certs = ssl_ca_certs
@@ -330,7 +450,8 @@ class RunningFakeHttpMcpServer:
         self._sock.listen(64)
         self.port = int(self._sock.getsockname()[1])
         scheme = "https" if ssl_certfile else "http"
-        self.url = f"{scheme}://127.0.0.1:{self.port}/mcp"
+        path = "/sse" if legacy_sse else "/mcp"
+        self.url = f"{scheme}://127.0.0.1:{self.port}{path}"
         self._server: Any = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -387,6 +508,14 @@ class RunningFakeHttpMcpServer:
                 structuredContent={"label": label, "calls": n},
             )
 
+        @server.tool(
+            name="gated_read",
+            description="Read gated behind SEP-2322 approval forms.",
+            annotations=types.ToolAnnotations(readOnlyHint=True, destructiveHint=False),
+        )
+        def gated_read(item_id: str, ctx: Context) -> types.CallToolResult | types.InputRequiredResult:
+            return _gated_read(faults, item_id, ctx)
+
         @server.resource("doc://status")
         def status_doc() -> str:
             return "http resource ok"
@@ -400,12 +529,19 @@ class RunningFakeHttpMcpServer:
     def start(self) -> RunningFakeHttpMcpServer:
         import uvicorn  # health: allow PLC0415 -- test fixture loads uvicorn lazily
 
-        starlette_app = self._mcp.streamable_http_app(
-            streamable_http_path="/mcp",
-            json_response=True,
-            stateless_http=self.stateless,
-            host="127.0.0.1",
-        )
+        if self.legacy_sse:
+            starlette_app = self._mcp.sse_app(
+                sse_path="/sse",
+                message_path="/messages/",
+                host="127.0.0.1",
+            )
+        else:
+            starlette_app = self._mcp.streamable_http_app(
+                streamable_http_path="/mcp",
+                json_response=True,
+                stateless_http=self.stateless,
+                host="127.0.0.1",
+            )
         wrapped = _FaultASGIWrapper(starlette_app, self.faults)
         cfg_kwargs: dict[str, Any] = {"host": "127.0.0.1", "port": self.port, "log_level": "critical"}
         if self.ssl_certfile:

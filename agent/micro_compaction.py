@@ -15,7 +15,7 @@ from agent.compaction_events import publish_micro
 from agent.context_compressor_telemetry import _safe_int
 from agent.conversation_compression_scaffolding import is_user_role_scaffolding
 from session_rules.turns import _content_text_for_contains, record_absorbed_message
-from agent.message_metadata import typed_ask_text
+from agent.message_metadata import data_use_requirement, stamp_data_use, typed_ask_text
 from agent.model_metadata import estimate_messages_tokens_rough, estimate_tokens_rough
 
 # Log name parity with the origin module.
@@ -440,6 +440,7 @@ class MicroCompactionMixin:
             if store is not None:
                 watermark = int(store.messages.active_watermark(session_id).last_active or 0)
             else:
+                assert callable(watermark_of)
                 watermark = watermark_of(session_id)
             _cc()._archive_watermark_for(session_db, session_id, held, watermark, persistence=store)
         except _cc().StaleHeldHistory as exc:
@@ -523,6 +524,9 @@ class MicroCompactionMixin:
             # Micro markers absorb only assistant/tool content; user turns stay in the transcript.
             cc.COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: False,
         }
+        # The marker carries the requirement of the rows it absorbs, earlier markers included.
+        stamp_data_use(summary_msg, sorted(data_use_requirement(
+            [*messages[splice_start:splice_end], *(m for m in messages if _is_micro_marker(m))])))
         result = messages[:splice_start] + [summary_msg] + messages[splice_end:]
 
         # Cumulative summary: keep only the newest marker. Drop an older one only if supersede AND
@@ -556,7 +560,7 @@ class MicroCompactionMixin:
         merged: list[dict[str, Any]] = []
         for msg in result:
             prev = merged[-1] if merged else None
-            if _plain_user(msg) and _plain_user(prev):
+            if prev is not None and _plain_user(msg) and _plain_user(prev):
                 prev["content"] = "\n\n".join(c for c in (prev["content"], msg["content"]) if c)
                 drop_stale_api_content(prev)  # merged content invalidates the api_content sidecar
                 # The originals stay in display history as compacted rows; showing the join too

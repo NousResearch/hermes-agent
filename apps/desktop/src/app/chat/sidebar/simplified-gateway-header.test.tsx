@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { StableNavigateProvider } from '@/app/stable-navigate'
@@ -21,7 +21,7 @@ vi.mock('@/store/gateway-reconnect', () => ({ reconnectGateway: mocks.reconnect 
 vi.mock('@/app/shell/hooks/use-status-snapshot', () => ({
   useStatusSnapshot: () => ({
     inferenceStatus: { ready: true, source: 'probe' },
-    statusSnapshot: { gateway_platforms: { telegram: { state: 'connected' } } }
+    statusSnapshot: null
   })
 }))
 
@@ -30,24 +30,53 @@ import { SimplifiedGatewayHeader } from './simplified-gateway-header'
 
 const copy = en.shell.gatewayMenu
 const onToggle = vi.fn()
-
 const onNewAgent = vi.fn()
+const onMove = vi.fn()
 
 interface Mounted {
+  agentCount?: number
   connectionId?: null | string
   label?: string
+  moveDownDisabled?: boolean
+  moveUpDisabled?: boolean
+  open?: boolean
   selected?: boolean
 }
 
+function LocationProbe() {
+  const location = useLocation()
+
+  return <output data-testid="location">{`${location.pathname}${location.search}${location.hash}`}</output>
+}
+
 /** The header for one listed machine, as the sidebar hands it over. */
-function Header({ connectionId = null, label = 'Hermes host', selected = true }: Mounted) {
+function Header({
+  connectionId = null,
+  label = 'Hermes host',
+  selected = true,
+  open = true,
+  agentCount = 0,
+  moveDownDisabled = false,
+  moveUpDisabled = false
+}: Mounted) {
   const [machine] = useNewAgentOffers({
     agents: [{ connectionId, gateway: label, id: 'a', label: 'default', profile: 'default' }],
     owner: selected ? connectionId : 'another machine',
     sessionsByAgent: new Map()
   })
 
-  return <SimplifiedGatewayHeader machine={machine} onNewAgent={onNewAgent} onToggle={onToggle} open />
+  return (
+    <SimplifiedGatewayHeader
+      agentCount={agentCount}
+      machine={machine}
+      moveDownDisabled={moveDownDisabled}
+      moveUpDisabled={moveUpDisabled}
+      onMove={onMove}
+      onNewAgent={onNewAgent}
+      onToggle={onToggle}
+      open={open}
+    />
+  )
 }
 
 function mount(props: Mounted = {}) {
@@ -56,22 +85,31 @@ function mount(props: Mounted = {}) {
       <StableNavigateProvider>
         <RootTooltipProvider>
           <Header {...props} />
+          <LocationProbe />
         </RootTooltipProvider>
       </StableNavigateProvider>
     </MemoryRouter>
   )
 }
 
-const statusButton = (label = 'Hermes host', status = copy.connected) =>
-  screen.getByRole('button', { name: copy.machineStatus(label, status) })
-
+const heading = (label = 'Hermes host') => screen.getByRole('group', { name: label })
+const statusButton = (label = 'Hermes host') => screen.getByRole('button', { name: copy.deviceActions(label) })
+const toggleLabel = (label = 'Hermes host', open = true) =>
+  open ? copy.collapseAgentsFor(label) : copy.expandAgentsFor(label)
 const popover = () => screen.queryByRole('dialog')
+
+async function escape() {
+  fireEvent.keyDown(popover()!, { key: 'Escape' })
+  await act(async () => undefined)
+}
 
 beforeEach(() => {
   stubMenuDomApis()
   onToggle.mockReset()
   onNewAgent.mockReset()
+  onMove.mockReset()
   mocks.restart.mockReset()
+  mocks.reconnect.mockReset().mockResolvedValue(undefined)
   $gatewayState.set('open')
   $profiles.set([{ name: 'default' }] as never)
   setInterfaceMode('simple')
@@ -79,7 +117,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
-  vi.useRealTimers()
   $confirmRequest.set(null)
   $fleetRoster.set(null)
   $connectionsRegistry.set(null)
@@ -88,111 +125,344 @@ afterEach(() => {
   setInterfaceMode('advanced')
 })
 
-describe('a machine row status', () => {
-  it('starts a new agent on its own machine, without folding it', () => {
+describe('the device row’s resting and folded states', () => {
+  it('says Connected in the reserved slot and omits the count while expanded', () => {
+    mount({ agentCount: 2, open: true })
+
+    expect(heading().querySelector('.portal-status-value')?.textContent).toBe(copy.connected)
+    expect(screen.queryByText('2 agents')).toBeNull()
+    expect(heading().getAttribute('data-menu-open')).toBeNull()
+  })
+
+  it('shows the non-hidden agent count only while collapsed', () => {
+    mount({ agentCount: 1, open: false })
+
+    expect(screen.getByText('1 agent')).toBeTruthy()
+    expect(heading().querySelector('.portal-status-value')?.textContent).toBe(copy.connected)
+  })
+
+  it.each([
+    ['open', copy.connected],
+    ['connecting', copy.connecting],
+    ['idle', en.common.loading],
+    ['closed', copy.offline],
+    ['error', copy.offline]
+  ] as const)('maps the transport state %s to its status text', (state, text) => {
+    $gatewayState.set(state)
     mount()
 
-    fireEvent.click(screen.getByRole('button', { name: `${en.profiles.newProfile}: Hermes host` }))
+    expect(heading().querySelector('.portal-status-value')?.textContent).toBe(text)
+  })
 
+  it('pluralizes the collapsed count for more than one agent', () => {
+    mount({ agentCount: 3, open: false })
+
+    expect(screen.getByText('3 agents')).toBeTruthy()
+  })
+
+  it('keeps the status slot compact while the folded count fades out on expand so the name never truncates', async () => {
+    const origAnimate = HTMLElement.prototype.animate
+    const finishes: Array<() => void> = []
+    HTMLElement.prototype.animate = vi.fn(() => {
+      const { promise, resolve } = Promise.withResolvers<void>()
+      finishes.push(resolve)
+      return { cancel: vi.fn(), finished: promise } as unknown as Animation
+    })
+    try {
+      const renderHeader = (open: boolean) => (
+        <MemoryRouter>
+          <StableNavigateProvider>
+            <RootTooltipProvider>
+              <SimplifiedGatewayHeader
+                agentCount={1}
+                machine={{
+                  connectionId: 'local',
+                  label: 'Hermes host',
+                  owner: { connectionId: 'local', profile: 'default' },
+                  selected: true,
+                  state: 'open',
+                  tip: en.profiles.newProfile
+                }}
+                onNewAgent={onNewAgent}
+                onToggle={onToggle}
+                open={open}
+              />
+            </RootTooltipProvider>
+          </StableNavigateProvider>
+        </MemoryRouter>
+      )
+      const { rerender } = render(renderHeader(false))
+      expect(heading().getAttribute('data-collapsed')).toBe('true')
+      expect(screen.getByText('1 agent')).toBeTruthy()
+
+      rerender(renderHeader(true))
+
+      // While the count is still mounted and fading out, data-collapsed stays true so the 88px status slot
+      // and the count text never share the row simultaneously.
+      expect(screen.getByText('1 agent')).toBeTruthy()
+      expect(heading().getAttribute('data-collapsed')).toBe('true')
+
+      await act(async () => {
+        for (const finish of finishes) {
+          finish()
+        }
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByText('1 agent')).toBeNull()
+      expect(heading().getAttribute('data-collapsed')).toBeNull()
+    } finally {
+      HTMLElement.prototype.animate = origAnimate
+    }
+  })
+
+  it('points the disclosure up while open and down while folded, and both toggle', () => {
+    mount({ open: true })
+    const [row, caret] = screen.getAllByRole('button', { name: toggleLabel() })
+    expect(row!.getAttribute('aria-expanded')).toBe('true')
+    expect(caret!.getAttribute('aria-expanded')).toBe('true')
+    expect(caret!.className).toContain('portal-device-caret')
+
+    fireEvent.click(caret!)
+    expect(onToggle).toHaveBeenCalledOnce()
+
+    cleanup()
+    onToggle.mockReset()
+    mount({ open: false })
+    const [collapsedRow, collapsedCaret] = screen.getAllByRole('button', { name: toggleLabel('Hermes host', false) })
+    expect(collapsedRow!.getAttribute('aria-expanded')).toBe('false')
+    expect(collapsedCaret!.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keeps the row, status, New agent and disclosure as separate native hit targets', () => {
+    mount()
+
+    const buttons = [...heading().querySelectorAll('button')]
+    expect(buttons.length).toBeGreaterThanOrEqual(4)
+
+    for (const button of buttons) {
+      expect(button.querySelector('button')).toBeNull()
+    }
+
+    fireEvent.click(screen.getByRole('button', { name: `${en.profiles.newProfile}: Hermes host` }))
     expect(onNewAgent).toHaveBeenCalledWith({ connectionId: 'local', profile: 'default' })
     expect(onToggle).not.toHaveBeenCalled()
   })
 
-  it('keeps New agent in place while this window’s machine is offline, saying what it waits for', () => {
-    $gatewayState.set('closed')
+  it('keeps the status announced when the visible text swaps for the ellipsis', () => {
     mount()
 
-    const button = screen.getByRole('button', { name: `${en.profiles.newProfile} · ${copy.offline}: Hermes host` })
-    fireEvent.click(button)
-
-    expect(button.getAttribute('aria-disabled')).toBe('true')
-    expect(onNewAgent).not.toHaveBeenCalled()
+    const live = heading().querySelector('[aria-live="polite"]')
+    expect(live?.textContent).toBe(copy.connected)
+    expect(live?.textContent).not.toContain('1 agent')
   })
 
-  it('opens the machine popover by click without toggling the machine, and Escape returns focus', async () => {
-    mount()
-    const status = statusButton()
-    expect(status.getAttribute('aria-haspopup')).toBe('dialog')
+  it('unmounts the count while expanded so the device name keeps its full width', () => {
+    mount({ agentCount: 1, open: true })
 
-    fireEvent.click(status)
+    expect(heading().querySelector('.portal-machine-count')).toBeNull()
+  })
+
+  it('mounts the count as a truncating, non-announced label while collapsed', () => {
+    mount({ agentCount: 1, open: false })
+
+    const count = heading().querySelector('.portal-machine-count')
+    expect(count?.textContent).toBe('1 agent')
+    expect(count?.getAttribute('aria-hidden')).toBe('true')
+  })
+
+  it('draws the disclosure as a non-rotating vertical flip', () => {
+    mount({ open: false })
+    expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(1)')
+
+    cleanup()
+    mount({ open: true })
+    expect(heading().querySelector<HTMLElement>('.portal-caret-flip')?.style.transform).toBe('scaleY(-1)')
+  })
+
+})
+
+describe('the unified device dropdown', () => {
+  it('opens from the ellipsis without folding the machine', () => {
+    mount()
+    fireEvent.click(statusButton())
+
     expect(popover()).not.toBeNull()
     expect(onToggle).not.toHaveBeenCalled()
-    expect(screen.getByText(copy.inferenceReady)).toBeTruthy()
+    expect(heading().getAttribute('data-menu-open')).toBe('true')
+  })
 
-    fireEvent.keyDown(popover()!, { key: 'Escape' })
-    // The focus scope hands focus back on the task after it unmounts.
-    await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+  it('does not open on hover alone', () => {
+    vi.useFakeTimers()
+    mount()
+
+    fireEvent.pointerEnter(statusButton(), { pointerType: 'mouse' })
+    act(() => {
+      vi.advanceTimersByTime(1_000)
+    })
+    expect(popover()).toBeNull()
+    vi.useRealTimers()
+  })
+
+  it('opens the same dropdown by right-click and Shift+F10', async () => {
+    mount()
+
+    fireEvent.contextMenu(heading())
+    expect(popover()).not.toBeNull()
+    await escape()
+
+    fireEvent.keyDown(heading(), { key: 'F10', shiftKey: true })
+    expect(popover()).not.toBeNull()
+  })
+
+  it('opens above when there is no room to the right, by right-click and Shift+F10', async () => {
+    mount()
+    const row = heading()
+
+    Object.defineProperty(row, 'getBoundingClientRect', {
+      configurable: true,
+      value: () =>
+        ({
+          bottom: 40,
+          height: 40,
+          left: 0,
+          right: window.innerWidth - 10,
+          top: 0,
+          width: 300,
+          x: 0,
+          y: 0
+        }) as DOMRect
+    })
+
+    fireEvent.contextMenu(row)
+    expect(window.document.querySelector('[data-slot="popover-content"]')?.getAttribute('data-side')).toBe('top')
+    await escape()
+
+    fireEvent.keyDown(row, { key: 'F10', shiftKey: true })
+    expect(window.document.querySelector('[data-slot="popover-content"]')?.getAttribute('data-side')).toBe('top')
+  })
+
+  it('moves focus into the popover and Escape returns it to the opener', async () => {
+    mount()
+    const status = statusButton()
+    fireEvent.click(status)
+
+    expect(popover()!.contains(window.document.activeElement)).toBe(true)
+    await escape()
+
     expect(popover()).toBeNull()
     expect(window.document.activeElement).toBe(status)
   })
 
-  it('opens on a resting pointer after a delay, without taking focus, and closes once it leaves', () => {
-    vi.useFakeTimers()
-    mount()
-    const status = statusButton()
-
-    fireEvent.pointerEnter(status, { pointerType: 'mouse' })
-    act(() => vi.advanceTimersByTime(250))
-    expect(popover()).toBeNull()
-    act(() => vi.advanceTimersByTime(100))
-    expect(popover()).not.toBeNull()
-    expect(popover()!.contains(window.document.activeElement)).toBe(false)
-
-    // Travelling from the status into the popover keeps it open.
-    fireEvent.pointerLeave(status, { pointerType: 'mouse' })
-    fireEvent.pointerEnter(popover()!, { pointerType: 'mouse' })
-    act(() => vi.advanceTimersByTime(500))
-    expect(popover()).not.toBeNull()
-
-    fireEvent.pointerLeave(popover()!, { pointerType: 'mouse' })
-    act(() => vi.advanceTimersByTime(250))
-    expect(popover()).toBeNull()
-  })
-
-  it('shows Simple: reconnect only, platforms, and recent activity folded', () => {
+  it('keeps the open row lit when the pointer leaves', async () => {
     mount()
     fireEvent.click(statusButton())
-    expect(screen.getByRole('button', { name: copy.reconnectGateway })).toBeTruthy()
-    expect(screen.queryByRole('button', { name: en.commandCenter.restartGateway })).toBeNull()
-    expect(screen.getByText('telegram')).toBeTruthy()
-    expect(screen.getByRole('button', { name: copy.recentActivity }).getAttribute('aria-expanded')).toBe('false')
+    fireEvent.pointerLeave(heading(), { pointerType: 'mouse' })
+
+    expect(popover()).not.toBeNull()
+    expect(heading().getAttribute('data-menu-open')).toBe('true')
+  })
+})
+
+describe('the dropdown’s mode-appropriate contents', () => {
+  beforeEach(() => {
+    $connectionsRegistry.set({
+      connections: [{ id: null, kind: 'local', label: 'Hermes host', url: 'https://hermes.local' }],
+      primary: 'local',
+      version: 1
+    } as never)
   })
 
-  it('adds the system panel and a confirmed Restart with developer chrome', async () => {
+  it('hides Address, Open system panel and Restart in Simple, keeping View activity and Reconnect', () => {
+    mount()
+    fireEvent.click(statusButton())
+
+    expect(screen.queryByText('hermes.local')).toBeNull()
+    expect(screen.getByRole('button', { name: copy.viewActivity })).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.reconnectDevice })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: copy.openSystem })).toBeNull()
+    expect(screen.queryByRole('button', { name: en.commandCenter.restartGateway })).toBeNull()
+  })
+
+  it('shows Address, Open system panel and Restart in Advanced', () => {
     setInterfaceMode('advanced')
     mount()
     fireEvent.click(statusButton())
+
+    expect(screen.getByText('hermes.local')).toBeTruthy()
     expect(screen.getByRole('button', { name: copy.openSystem })).toBeTruthy()
-
-    fireEvent.click(screen.getByRole('button', { name: en.commandCenter.restartGateway }))
-    expect($confirmRequest.get()?.title).toBe(copy.restartTitle)
-    expect(mocks.restart).not.toHaveBeenCalled()
-
-    await act(async () => $confirmRequest.get()!.resolve(true))
-    expect(mocks.restart).toHaveBeenCalledOnce()
+    expect(screen.getByRole('button', { name: en.commandCenter.restartGateway })).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.viewActivity })).toBeTruthy()
   })
 
-  it('shows Offline: one Reconnect action, no platforms or activity', () => {
-    $gatewayState.set('closed')
+  it('sends View activity to the system logs in both modes', async () => {
     mount()
-    fireEvent.click(statusButton('Hermes host', copy.offline))
-    expect(screen.getAllByText(copy.offline).length).toBeGreaterThan(0)
-    expect(screen.getByRole('button', { name: copy.reconnectGateway })).toBeTruthy()
-    expect(screen.queryByText('telegram')).toBeNull()
-    expect(screen.queryByRole('button', { name: copy.recentActivity })).toBeNull()
+    fireEvent.click(statusButton())
+    fireEvent.click(screen.getByRole('button', { name: copy.viewActivity }))
+
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=system#logs')
+
+    setInterfaceMode('advanced')
+    cleanup()
+    mount()
+    fireEvent.click(statusButton())
+    fireEvent.click(screen.getByRole('button', { name: copy.viewActivity }))
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=system#logs')
+    await act(async () => undefined)
   })
 
-  it('shows another machine only as far as the app knows it, with the actions real for it', () => {
+  it('hands Restart to the shared restart, which asks first', () => {
+    setInterfaceMode('advanced')
+    mount()
+    fireEvent.click(statusButton())
+    // The shared restart owns the one confirm (it names the machine, and every agent on a shared
+    // gateway); store/system-actions.test.ts covers that nothing is sent before a yes.
+    fireEvent.click(screen.getByRole('button', { name: en.commandCenter.restartGateway }))
+    expect(mocks.restart).toHaveBeenCalledExactlyOnceWith(undefined, { confirm: true })
+  })
+
+  it('preserves Move up and Move down with their disabled states', () => {
+    mount({ moveDownDisabled: true, moveUpDisabled: false })
+    fireEvent.click(statusButton())
+
+    fireEvent.click(screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveUp }))
+    expect(onMove).toHaveBeenLastCalledWith(-1)
+
+    const down = screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown })
+    expect((down as HTMLButtonElement).disabled).toBe(true)
+  })
+})
+
+describe('an inactive device', () => {
+  beforeEach(() => {
     $connectionsRegistry.set({
       connections: [{ id: 'lab', kind: 'remote', label: 'Lab box', url: 'https://lab.example' }],
       primary: 'local',
       version: 1
     } as never)
-    $fleetRoster.set({ agents: [], sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }] })
+    $fleetRoster.set({
+      agents: [],
+      sources: [{ connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }]
+    } as never)
+  })
+
+  it('keeps its own actions and never shows active-device recovery or inference', () => {
     mount({ connectionId: 'lab', label: 'Lab box', selected: false })
-    fireEvent.click(statusButton('Lab box', copy.offline))
+    fireEvent.click(statusButton('Lab box'))
+
     expect(screen.getByRole('button', { name: copy.checkAgain })).toBeTruthy()
     expect(screen.getByRole('button', { name: copy.switchToMachine })).toBeTruthy()
+    expect(screen.getByRole('button', { name: copy.machineSettings })).toBeTruthy()
     expect(screen.queryByText(copy.inferenceLabel)).toBeNull()
+    expect(screen.queryByRole('button', { name: copy.viewActivity })).toBeNull()
+    expect(screen.queryByRole('button', { name: copy.reconnectDevice })).toBeNull()
+  })
+
+  it('opening the dropdown never switches machines silently', () => {
+    mount({ connectionId: 'lab', label: 'Lab box', selected: false })
+    fireEvent.click(statusButton('Lab box'))
+
+    expect(popover()?.querySelector('[aria-current="true"]')).toBeNull()
+    expect(screen.getByRole('button', { name: copy.switchToMachine })).toBeTruthy()
   })
 })

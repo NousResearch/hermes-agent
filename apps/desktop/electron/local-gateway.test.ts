@@ -609,7 +609,7 @@ test('shared descriptor transport forwards configured headers and gatewayDescrip
   })
 
   const fetchJsonViaOauthSession = vi.fn(async () => ({ via: 'cookie' }))
-  const ensureNativeAccessToken = vi.fn(async () => null)
+  const ensureNativeAccessToken = vi.fn(async (): Promise<string | null> => null)
 
   const fetchForBackend = createBackendJsonFetcher({
     ensureNativeAccessToken,

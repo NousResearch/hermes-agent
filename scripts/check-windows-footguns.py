@@ -84,7 +84,7 @@ EXCLUDED_DIRS = {
     ".mypy_cache",
     ".pytest_cache",
     "site-packages",
-    "website/build",
+    "apps/docs/out",  # docs app's Next static export (local build output)
     "optional-skills",  # external skills
 }
 
@@ -998,11 +998,14 @@ def _scan_and_format(
     return 0, f"✓ No Windows footguns found ({files_scanned} file(s) scanned)."
 
 
+ALL_ROOTS = (
+    "hermes_cli", "gateway", "tools", "browser", "speech", "approval", "bots",
+    "terminal_backends", "cron", "agent", "plugins", "scripts", "acp_adapter",
+)
+
+
 def run_all(root: Path = REPO_ROOT, *, read_text=None) -> tuple[int, str]:
-    roots = [
-        root / current_path(top)
-        for top in ("hermes_cli", "gateway", "tools", "browser", "speech", "approval", "bots", "terminal_backends", "cron", "agent", "plugins", "scripts", "acp_adapter")
-    ]
+    roots = [root / current_path(top) for top in ALL_ROOTS]
     return _scan_and_format([r for r in roots if r.exists()], root=root, read_text=read_text)
 
 

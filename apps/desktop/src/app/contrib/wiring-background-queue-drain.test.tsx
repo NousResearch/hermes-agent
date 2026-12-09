@@ -236,4 +236,47 @@ describe('ContribWiring background queue: independent remote owner', () => {
     })
     expect(getQueuedPrompts('stored-remote')).toHaveLength(0)
   })
+
+  // Windows/Linux collect window-drag regions in DOM/paint order. The cluster's `no-drag`
+  // rect must be painted after every wired band (the chat bar, the Simple toggle row, an
+  // overlay drag strip); mounted earlier, a later `drag` region made - □ × dead.
+  it('mounts the self-drawn cluster strictly after the wired shell content', () => {
+    const prior = window.hermesDesktop
+    window.hermesDesktop = {
+      windowControls: {
+        close: () => undefined,
+        custom: true,
+        minimize: () => undefined,
+        toggleMaximize: () => undefined
+      }
+    } as Window['hermesDesktop']
+    $connection.set({
+      ...$connection.get()!,
+      customWindowControls: true,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144
+    })
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <ContribWiring>
+              <div data-testid="wired-shell">shell</div>
+            </ContribWiring>
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+      const shell = container.querySelector<HTMLElement>('[data-testid="wired-shell"]')!
+      const cluster = container.querySelector<HTMLElement>('[data-window-controls]')
+
+      expect(shell).not.toBeNull()
+      expect(cluster).not.toBeNull()
+      expect(shell.compareDocumentPosition(cluster!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(cluster!.parentElement!.lastElementChild).toBe(cluster)
+      expect(cluster!.className).toContain('[-webkit-app-region:no-drag]')
+    } finally {
+      window.hermesDesktop = prior
+    }
+  })
 })

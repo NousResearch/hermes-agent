@@ -204,8 +204,7 @@ describe('deriveBillingView', () => {
         expect(view.summary[0].label).not.toBe(english.summary[0].label)
         expect(view.usageRows.map(row => row.id)).toEqual(english.usageRows.map(row => row.id))
         expect(view.usageRows.map(row => row.bar?.value)).toEqual(english.usageRows.map(row => row.bar?.value))
-        expect(view.topupRow?.chips).toEqual(english.topupRow?.chips)
-        expect(view.topupRow?.action?.disabled).toEqual(english.topupRow?.action?.disabled)
+        expect(view.topupRow?.action?.url).toEqual(english.topupRow?.action?.url)
         expect(view.plan?.tierName).toEqual(english.plan?.tierName)
         expect(view.plan?.price).toEqual(english.plan?.price)
 
@@ -285,27 +284,34 @@ describe('deriveBillingView', () => {
     }
   )
 
-  it('derives the deployed-today shape with fail-open disabled charge controls', () => {
+  it('derives the deployed-today shape with enabled portal hand-offs', () => {
     const view = deriveBillingView(okBilling(todayBillingState), okSubscription(todaySubscriptionState))
 
     expect(view.status).toBe('normal')
     expect(view.summary).toContainEqual({ id: 'balance', label: 'Balance', value: '$996.47' })
     expect(view.summary).toContainEqual({ id: 'plan', label: 'Plan', value: 'Ultra · $200/mo' })
-    expect(view.topupRow?.chips).toBeUndefined()
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow).toMatchObject({
+      action: { label: 'Buy credits', url: 'https://portal.nousresearch.com/billing' }
+    })
     expect(view.refillRow).toMatchObject({
-      action: { label: 'Manage' },
-      manageInApp: true,
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
       pill: { label: 'Enabled', tone: 'primary' }
     })
     expect(view.usageRows.map(row => row.id)).toEqual(['subscription_credits', 'topup_credits', 'monthly_cap'])
   })
 
-  it('derives the post-train shape with card provenance, presets, and denominated usage bars', () => {
+  it('derives the post-train shape with card provenance, portal links, and denominated usage bars', () => {
     const view = deriveBillingView(okBilling(postTrainBillingState), okSubscription(postTrainSubscriptionState))
 
     expect(view.status).toBe('normal')
-    expect(view.paymentRow?.value).toBe('Visa •••• 4242 - subscription card')
-    expect(view.topupRow?.chips?.map(chip => chip.label)).toEqual(['$25', '$50', '$100'])
+    expect(view.paymentRow).toMatchObject({
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
+      value: 'Visa •••• 4242 - subscription card'
+    })
+    expect(view.topupRow).toMatchObject({
+      action: { label: 'Buy credits', url: 'https://portal.nousresearch.com/billing' }
+    })
     expect(view.plan?.link?.url).toBe('https://portal.nousresearch.com/manage-subscription?org_id=org_123')
     expect(view.usageRows.find(row => row.id === 'subscription_credits')).toMatchObject({
       bar: { value: 0.4 },
@@ -313,7 +319,7 @@ describe('deriveBillingView', () => {
     })
   })
 
-  it('points divergent auto-refill cards at the portal for reconciliation', () => {
+  it('sends distinct auto-refill cards to the portal without an in-app editor', () => {
     const view = deriveBillingView(
       okBilling({
         ...todayBillingState,
@@ -325,45 +331,58 @@ describe('deriveBillingView', () => {
       okSubscription(todaySubscriptionState)
     )
 
-    expect(view.refillRow?.caption).toContain('Mastercard ••4444')
-    expect(view.refillRow?.caption).toContain('reconcile')
-    expect(view.refillRow?.action).toEqual({
-      label: 'Reconcile ↗',
-      url: 'https://portal.nousresearch.com/billing'
+    expect(view.refillRow).toMatchObject({
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' },
+      pill: { label: 'Enabled', tone: 'primary' }
     })
   })
 
-  it('degrades safely when a divergent auto-refill card has no display details', () => {
+  it('offers enabled portal links instead of a false no-payment-method warning', () => {
+    const fixture = billingDevFixtures['no-card']
+    const view = deriveBillingView(fixture.billing, fixture.subscription)
+
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow).toMatchObject({
+      action: { label: 'Buy credits', url: 'https://portal.nousresearch.com/billing' },
+      description: 'A single charge on your card, added to your balance today.'
+    })
+    expect(view.paymentRow).toMatchObject({
+      action: { label: 'Manage payment method', url: 'https://portal.nousresearch.com/billing' }
+    })
+    expect(view.paymentRow?.value).toBeUndefined()
+    expect(view.refillRow).toMatchObject({
+      action: { label: 'Manage', url: 'https://portal.nousresearch.com/billing' }
+    })
+  })
+
+  it('shows a Link payment method without claiming nothing is on file', () => {
     const view = deriveBillingView(
       okBilling({
         ...todayBillingState,
-        auto_reload: {
-          ...todayBillingState.auto_reload,
-          card: { kind: 'distinct', payment_method_id: 'pm_1', brand: null, last4: null }
-        }
+        card: null,
+        payment_method: { email: 'ada@example.com', kind: 'link', resolved_via: null }
       }),
       okSubscription(todaySubscriptionState)
     )
 
-    expect(view.refillRow?.caption).toContain('a different card')
-    expect(view.refillRow?.caption).not.toContain('null')
-    expect(view.refillRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
+    expect(view.notice).toBeUndefined()
+    expect(view.paymentRow?.value).toBe('Link · ada@example.com')
+    expect(view.paymentRow?.action).toEqual({
+      label: 'Manage',
+      url: 'https://portal.nousresearch.com/billing'
+    })
   })
 
-  it('keeps buy credit controls visible but disabled when no card is on file', () => {
-    const fixture = billingDevFixtures['no-card']
-    const view = deriveBillingView(fixture.billing, fixture.subscription)
-    const buyCredits = view.topupRow
+  it('falls back to the known Portal billing URL when billing.portal_url is null', () => {
+    const view = deriveBillingView(
+      okBilling({ ...todayBillingState, portal_url: null }),
+      okSubscription(todaySubscriptionState)
+    )
 
-    expect(buyCredits).toMatchObject({
-      action: { disabled: true, label: 'Buy' },
-      // The no-card blocker is explained once by the page-level notice, not
-      // duplicated (emoji and all) into the row description.
-      description: 'A single charge on your card, added to your balance today.'
-    })
-    expect(buyCredits?.chips?.map(chip => chip.disabled)).toEqual([true, true, true])
-    // The page still leads with the warn banner naming the blocker + fix.
-    expect(view.notice).toMatchObject({ title: 'No payment method on file', tone: 'warn' })
+    expect(view.notice).toBeUndefined()
+    expect(view.topupRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
+    expect(view.paymentRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
+    expect(view.refillRow?.action?.url).toBe('https://portal.nousresearch.com/billing')
   })
 
   it('derives a calm logged-out card with no account or usage rows', () => {

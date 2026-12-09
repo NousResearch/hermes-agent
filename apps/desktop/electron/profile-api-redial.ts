@@ -51,17 +51,18 @@ export function invalidateLocalGatewayRoute(deps: {
  */
 export async function sendProfileApiRequest<
   TDescriptor extends { gatewayEndpoint?: unknown },
-  TResponse
+  TResponse,
+  TProfile extends string | null | undefined = string
 >(deps: {
   body?: unknown
-  ensure: (profile: string, opts: ProfileEnsureOptions) => Promise<TDescriptor>
+  ensure: (profile: TProfile, opts: ProfileEnsureOptions) => Promise<TDescriptor>
   fetch: (connection: TDescriptor, requestPath: string, opts: ProfileApiFetchOptions) => Promise<TResponse>
-  forget: (profile: string, request: ProfileApiRouteRequest) => Promise<void> | void
+  forget: (profile: TProfile, request: ProfileApiRouteRequest) => Promise<void> | void
   method?: string
   passive?: boolean
   rawPath?: string
   requestPath: string
-  routeProfile: string
+  routeProfile: TProfile
   timeoutMs: number
   upload?: unknown
 }): Promise<{ connection: TDescriptor; response: TResponse }> {

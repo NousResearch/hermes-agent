@@ -218,9 +218,12 @@ class Compress(_Command):
 
 @dataclass(frozen=True, slots=True)
 class Delete(_Command):
-    """``delete``: retire the session and every row of its conversation."""
+    """``delete``: retire the session and every row of its conversation. ``keep_pinned``: refuse ``session_pinned``, in the
+    delete's own transaction, when any row the delete would remove is pinned (a bulk clean-up's consent covers unpinned chats only)."""
 
+    keep_pinned: bool | None = None
     operation: ClassVar[str] = "delete"
+    _keys: ClassVar[tuple[str, ...]] = ("keep_pinned",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -390,8 +393,10 @@ def _parse_compress(operation: str, payload: dict[str, Any]) -> MutationCommand 
 
 
 def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if operation in {"delete", "reset"} and not payload:
-        return Delete() if operation == "delete" else Reset()
+    if operation == "reset" and not payload:
+        return Reset()
+    if operation == "delete" and not set(payload) - {"keep_pinned"} and type(payload.get("keep_pinned", False)) is bool:
+        return Delete(payload.get("keep_pinned"))
     if operation == "import" and set(payload) == {"sessions"} and isinstance(payload["sessions"], list):
         return Import(tuple(payload["sessions"]))
     target = payload.get("target_message_id")
@@ -605,7 +610,7 @@ class SessionRuntimeRepository(Protocol):
     def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int, command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None, history: HistoryWrite | None = None, prepared: PreparedMutation | None = None, media_root: str | None = None, owner: OwnerRule | None) -> MutationOutcome:
         """Commit one closed mutation and its retry receipt.
 
-        Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.
+        Before the write: identity texts, ``expected_revision``, the command (``parse_mutation`` of its payload), ``expected_generation`` (required for delete, rewind, reset, branch, model and compress), all ``invalid_params``. In the write: epoch; the receipt (another digest ``admission_conflict``; an exact retry returns it, ``replayed``); the session (``not_found``, except an import); revision (``revision_conflict``); generation (``stale_generation``); ``live_guard``; ``history``; the operation; every affected row's revision bumps; the receipt is stored. ``gone`` names the deleted ids, or the archived ones on a first archive. A ``Delete`` with ``keep_pinned`` refuses ``session_pinned`` when any row of its target walk is pinned, after the walk and before the idle check. ``media_root`` is read only by ``Delete``: the folder whose hosted documents the retirement of the deleted sessions' admissions records, as ``SessionRepository.delete`` takes it; it is in no command's payload, so it never enters the receipt digest. ``owner`` is the owner rule ``history`` and the ``Delete`` walk read stored owners by (as ``SessionBindingRepository.authorize_history`` takes it); it is in no payload either.
         """
         ...
 

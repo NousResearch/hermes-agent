@@ -1,15 +1,31 @@
 """One detached-process primitive; callers must first prove owner/service absence."""
 from __future__ import annotations
 
+import importlib
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-from hermes_cli._subprocess_compat import windows_detach_popen_kwargs, _WINDOWS_GATEWAY_BREAKAWAY_ENV
+from hermes_cli._subprocess_compat import (
+    _WINDOWS_GATEWAY_BREAKAWAY_ENV,
+    windows_detach_popen_kwargs,
+)
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
 from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
 from hermes_cli._startup_fast import project_root_str
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 
 # A detached gateway claiming any of these believes the service launched it: it skips the
@@ -43,14 +59,14 @@ DAEMON_STRIPPED_ENV = (
     # Human-presence/one-shot markers: inherited, every messaging/cron turn would read as attended or -q.
     "HERMES_INTERACTIVE", "HERMES_GATEWAY_SESSION", "HERMES_SINGLE_QUERY_SESSION",
     "HERMES_EPHEMERAL_SYSTEM_PROMPT", "HERMES_PREFILL_MESSAGES_FILE", "HERMES_INFERENCE_PROVIDER",
-    "HERMES_ENABLE_PROJECT_PLUGINS", "HERMES_TUI_CLIENT_ENV", *SUPERVISOR_MARKER_ENV,
+    "HERMES_ENABLE_PROJECT_PLUGINS", "HERMES_TUI_CLIENT_ENV", "HERMES_SERVE_HEADLESS", *SUPERVISOR_MARKER_ENV,
 )
 
 
 def strip_supervisor_markers(env: dict) -> dict:
-    """Drop :data:`SUPERVISOR_MARKER_ENV` from a detached gateway's env, in place; returns *env*."""
-    from terminal_backends.local_env_policy import GATEWAY_PROFILE_PIN_ENV, carry_gateway_profile_pin
-    carry_gateway_profile_pin(env)  # the supervisor markers go; the gateway keeps its profile pin
+    """Drop :data:`SUPERVISOR_MARKER_ENV` and process-private flags from a detached gateway's env, in place."""
+    from terminal_backends.local_env_policy import GATEWAY_PROFILE_PIN_ENV, strip_supervised_process_identity
+    strip_supervised_process_identity(env)  # preserves profile pin; drops HERMES_SERVE_HEADLESS + supervisor identity
     if env.get("INVOCATION_ID"):
         # A `gateway run` under INVOCATION_ID skips the sticky active_profile (_under_gateway_supervisor):
         # without the pin a default respawn (no --profile) would boot the active named profile instead.
@@ -84,19 +100,44 @@ def _daemon_python(root: Path, home: Path) -> str:
     a Python.
     """
     from hermes_cli.gateway import get_python_path
-    from pm.environments import committed_venv_under, named_install_state_dir
-    if named_install_state_dir() is not None:
+    pm_env = importlib.import_module("pm.environments")
+    if pm_env.named_install_state_dir() is not None:
         return sys.executable
     try:
-        if committed_venv_under(root, home) is None:
+        committed_under = getattr(pm_env, "committed_venv_under", None)
+        if committed_under is not None:
+            venv = committed_under(root, home)
+        else:
+            # v0.23.6 processes cache pm.environments at boot before committed_venv_under existed.
+            from hermes_constants import get_default_hermes_root
+            state = get_default_hermes_root(home=home) / "installs" / pm_env.install_key(root)
+            venv = pm_env._read_recorded_venv(state) or pm_env.payload_venv(root)
+        if venv is None:
             return sys.executable
     except (OSError, RuntimeError):
         pass  # a record that cannot be read: the daemon's own start reports it with its remedy
     return get_python_path()
 
 
+#: What makes a ``gateway run`` an on-demand one: no console output, and it ends by itself once idle. The
+#: update's restart of such a gateway (``gateway._gateway_run_args_for_profile``) keeps both.
+ON_DEMAND_RUN_FLAGS = ("--quiet", "--idle-exit")
+#: An on-demand gateway the dashboard's session relay starts: sessions only (``gateway.run_sessions_only``).
+SESSIONS_ONLY_RUN_FLAG = "--sessions-only"
+
+
+def unmanaged_run_flags(*, idle_exit: bool, sessions_only: bool = False, force: bool = False) -> list[str]:
+    """The ``gateway run`` flags of a detached daemon a client starts (host-independent)."""
+    return [*(on_demand_run_flags(sessions_only) if idle_exit else ON_DEMAND_RUN_FLAGS[:1]), *(["--force"] if force else [])]
+
+
+def on_demand_run_flags(sessions_only: bool = False) -> tuple[str, ...]:
+    """An on-demand ``gateway run``'s flags; a sessions-only one keeps that mode across restarts too."""
+    return (*ON_DEMAND_RUN_FLAGS, *((SESSIONS_ONLY_RUN_FLAG,) if sessions_only else ()))
+
+
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
-                            force: bool = False) -> subprocess.Popen | GatewayJob:
+                            force: bool = False, sessions_only: bool = False) -> subprocess.Popen | GatewayJob:
     """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
 
     No --replace, persistence, login changes, elevation, shell, or inherited stdio.
@@ -105,6 +146,8 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     Desktop's ``gateway ensure``, which keeps its attached gateway for the app's lifetime).
     ``force``: a ``gateway restart --force --detach`` replacement keeps the ``--force`` its old owner
     needed (a named profile under a multiplexer), or it exits on the run-side guard.
+    ``sessions_only``: with ``idle_exit``, the daemon starts no messaging platform and no cron ticker
+    (the dashboard's session relay; ``gateway.run_sessions_only``).
     """
     from hermes_dir_acl import TOKEN_ELEVATION_TYPE_DEFAULT, process_elevation_type, process_is_elevated
     # Only a split (UAC) token has a normal twin to lock out. With none (UAC off, the built-in
@@ -117,8 +160,8 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # _apply_profile_override follows the sticky active_profile and boots the wrong
     # profile's daemon. A <root>/profiles/<name> home is already trusted as-is.
     selector = [] if home.parent.name == "profiles" else ["--profile", "default"]
-    command = [_daemon_python(root, home), "-m", "hermes_cli.main", *selector, "gateway", "run", "--quiet",
-               *(["--idle-exit"] if idle_exit else []), *(["--force"] if force else [])]
+    command = [_daemon_python(root, home), "-m", "hermes_cli.main", *selector, "gateway", "run",
+               *unmanaged_run_flags(idle_exit=idle_exit, sessions_only=sessions_only, force=force)]
     # The target profile's own secrets, never the launching client's: a `hermes -p work` client's
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from terminal_backends.local import gateway_child_env
@@ -153,14 +196,18 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     with output:
         remaining(deadline)  # a spent deadline is the caller's "deadline", not a refusal
         try:
-            return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
-                                    stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                    # detached-spawn: ok — a gateway daemon launch must outlive its launcher
-                                    **windows_detach_popen_kwargs())
+            child = subprocess.Popen(command, cwd=root, env=env, close_fds=True,
+                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
+                                     # detached-spawn: ok — a gateway daemon launch must outlive its launcher
+                                     **windows_detach_popen_kwargs())
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
             reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
             raise RuntimeStartError(reason, detail=os_refusal(exc)) from exc
+    # The caller only polls the daemon while it starts. A dashboard or attached client can outlive
+    # an idle-exit daemon, which would then stay a zombie of that client.
+    reap_in_background(child)
+    return child
 
 
 def os_refusal(exc: OSError) -> str | None:

@@ -22,10 +22,10 @@ from dataclasses import dataclass, field
 from functools import partialmethod
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
-from socketserver import ThreadingMixIn
-from typing import TYPE_CHECKING, Any, Iterator
+from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import parse_qs, urlparse
 
+from hermes_cli.auth_device_flow import LoopbackHTTPServer
 from tools.mcp.auth.storage import (
     _OAUTH_AVAILABLE,
     HermesTokenStorage,
@@ -53,7 +53,7 @@ DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code"
 
 
 @contextmanager
-def contextvar_set(var: contextvars.ContextVar, value) -> Iterator[None]:
+def contextvar_set(var: contextvars.ContextVar, value) -> Generator[None, None, None]:
     token = var.set(value)
     try:
         yield
@@ -81,6 +81,7 @@ class DashboardOAuthFlow:
     discovery_error: str = ""
     cancelled: bool = field(default=False, init=False)
     expected_state: str | None = field(default=None, init=False)
+    inherited_backup: Any = field(default=None, init=False)
     _callback: tuple[str, str | None, str | None] | None = field(default=None, init=False, repr=False)
     _callback_error: str | None = field(default=None, init=False, repr=False)
     _authorization_ready: threading.Event = field(default_factory=threading.Event, init=False, repr=False)
@@ -257,7 +258,10 @@ def _bind_reserved(port: int) -> int | None:
 
 def _reserve_callback_port() -> int:
     """Pick an ephemeral callback port and keep its socket bound (parked)."""
-    return _bind_reserved(0)
+    port = _bind_reserved(0)
+    if port is None:
+        raise OSError("failed to bind an ephemeral OAuth callback port")
+    return port
 
 def _stdin_is_console() -> bool:
     """A human can type on stdin. ``isatty()`` alone is wrong on Windows: the CRT reports True for
@@ -363,12 +367,16 @@ def _claim_result(result: dict, lock: threading.Lock, **values: Any) -> bool:
         return True
 
 
-def _make_callback_handler() -> tuple[type, dict]:
+class _OAuthCallbackHandler(BaseHTTPRequestHandler):
+    result_lock: threading.Lock
+
+
+def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
     """Fresh ``(HandlerClass, result_dict)`` per flow so concurrent flows don't stomp on each other. The
     flow's writers share ``HandlerClass.result_lock``."""
     result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
-    class _Handler(BaseHTTPRequestHandler):
+    class _Handler(_OAuthCallbackHandler):
         result_lock = threading.Lock()
         timeout = 60
 
@@ -390,11 +398,11 @@ def _make_callback_handler() -> tuple[type, dict]:
             self.end_headers()
             self.wfile.write(f"<html><body>{body}</body></html>".encode())
 
-        def log_request(self, code: str = "-", size: str = "-") -> None:
+        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             logger.debug("OAuth callback: %s %s", self.command, urlparse(self.path).path)
 
-        def log_message(self, fmt: str, *args: Any) -> None:
-            logger.debug("OAuth callback: %s", fmt % args)
+        def log_message(self, format: str, *args: Any) -> None:
+            logger.debug("OAuth callback: %s", format % args)
 
     return _Handler, result
 
@@ -498,20 +506,12 @@ def _make_redirect_handler(port: int, redirect_uri: str | None = None, redirect_
     return _redirect_handler
 
 
-class _CallbackServer(ThreadingMixIn, HTTPServer):
-    """One thread per connection: a single-threaded server parked on an idle browser preconnect (Chrome
-    holds one ~60 s) delayed the redirect behind it, and a short read timeout instead dropped slow but
-    real clients (SSH-tunnelled callbacks). Daemon threads: ``server_close()`` never joins an idle one."""
-
-    daemon_threads = True
-
-
 def _start_callback_server(port: int, handler_cls: type) -> HTTPServer:
     """Bind the callback listener on *port*, adopting a parked reserved socket (closes the select→bind
     TOCTOU window). ``allow_reuse_address`` is set BEFORE binding (a no-op afterwards) so a lingering
     TIME_WAIT socket from a previous flow cannot block the next."""
     try:
-        server = _CallbackServer(("127.0.0.1", port), handler_cls, bind_and_activate=False)
+        server = LoopbackHTTPServer(("127.0.0.1", port), handler_cls, bind_and_activate=False)
         reserved = _reserved_sockets.pop(port, None)
         if reserved is not None:
             server.socket.close()
@@ -803,6 +803,8 @@ def _build_client_metadata(cfg: dict) -> OAuthClientMetadata:
     if port is None:
         raise ValueError("_configure_callback_port() must be called before _build_client_metadata()")
     metadata_cls = _sdk_class("OAuthClientMetadata")
+    if AnyUrl is None:
+        raise RuntimeError("pydantic.AnyUrl is required to build OAuthClientMetadata")
     auth_method = cfg.get("token_endpoint_auth_method") or ("client_secret_post" if cfg.get("client_secret") else "none")
     metadata_kwargs: dict[str, Any] = {
         "client_name": cfg.get("client_name", "Hermes Agent"),
@@ -833,7 +835,9 @@ def _invalidate_tokens_on_client_change(
     cline/cline#12983's "invalidate tokens when OAuth client changes" invariant.
     """
     existing = _read_json(storage._client_info_path())
-    old_client_id = existing.get("client_id") if isinstance(existing, dict) else None
+    if not isinstance(existing, dict):
+        return
+    old_client_id = existing.get("client_id")
     if not old_client_id or (old_client_id == new_client_id and (existing.get("client_secret") or None) == (new_client_secret or None)):
         return
     removed = False
@@ -853,11 +857,22 @@ def _invalidate_tokens_on_client_change(
 
 
 def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_metadata: OAuthClientMetadata) -> None:
-    """If cfg has a pre-registered client_id, persist it to storage."""
+    """If cfg has a pre-registered client_id, persist it to storage, stamped with the issuer it is
+    bound to. The SDK presents stored client credentials only to their recorded issuer (SEP-2352); when
+    the server now names another authorization server it registers a new client there instead, and
+    that registration is kept rather than overwritten with the configured secret again."""
     client_id = cfg.get("client_id")
     if not client_id:
         return
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     info_cls = _sdk_class("OAuthClientInformationFull")
+    bound = storage.configured_client_issuer(client_id)
+    existing = _cached_client_info(storage)
+    other_issuer = existing.get("issuer") if existing and existing.get("client_id") != client_id else None
+    if other_issuer and configured_client_owner_elsewhere(storage, client_id, other_issuer):
+        return
+    if not bound:  # signed in before bindings existed: keep its tokens' issuer before the rewrite below
+        storage.record_configured_client_evidence()
     _invalidate_tokens_on_client_change(storage, client_id, cfg.get("client_secret"))
     info_dict: dict[str, Any] = {
         "client_id": client_id,
@@ -865,8 +880,9 @@ def _maybe_preregister_client(storage: HermesTokenStorage, cfg: dict, client_met
         "grant_types": client_metadata.grant_types,
         "response_types": client_metadata.response_types,
         "token_endpoint_auth_method": client_metadata.token_endpoint_auth_method,
-        **{key: cfg[key] for key in ("client_secret", "client_name", "scope") if cfg.get(key)}}
-    _write_json(storage._client_info_path(), _model_json(info_cls.model_validate(info_dict)))
+        **{key: cfg[key] for key in ("client_secret", "client_name", "scope") if cfg.get(key)},
+        **({"issuer": bound} if bound else {})}
+    storage.write_configured_client_info(info_cls.model_validate(info_dict))
     logger.debug("Pre-registered client_id=%s for '%s'", client_id, storage._server_name)
 
 
@@ -918,7 +934,7 @@ def _device_oauth_metadata_cls():
         from pydantic import AnyHttpUrl  # health: allow PLC0415 -- keep mcp SDK lazy on startup
 
         class DeviceOAuthMetadata(OAuthMetadata):
-            authorization_endpoint: AnyHttpUrl | None = None
+            authorization_endpoint: AnyHttpUrl | None = None  # ty: ignore[incompatible-attribute-override]  # RFC 8628 device-grant servers may omit authorization_endpoint
             device_authorization_endpoint: AnyHttpUrl
 
         _DEVICE_OAUTH_METADATA_CLS = DeviceOAuthMetadata
@@ -1024,18 +1040,26 @@ def _payload(response, label):
 async def _register(client, provider, cfg):
     from mcp.client.auth.oauth2 import OAuthRegistrationError, check_registration_usable  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from mcp.shared.auth import OAuthClientInformationFull  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import configured_client_owner_elsewhere  # health: allow PLC0415 -- coordinator imports flows
     context = provider.context
     metadata = context.client_metadata.model_dump(mode="json", exclude_none=True)
     metadata.update(grant_types=[DEVICE_GRANT, "refresh_token"], response_types=[])
-    if cfg.get("client_id"):
+    # A configured client bound to another authorization server keeps its secret: register here instead.
+    client_id, storage, advertised = cfg.get("client_id"), context.storage, provider._hermes_discovered_issuer()
+    if client_id:
+        storage.record_configured_client_evidence()
+    bound = configured_client_owner_elsewhere(storage, client_id, advertised) if client_id else None
+    if client_id and not bound:
         data = {**metadata, "client_id": cfg["client_id"]}
         if cfg.get("client_secret"):
             data["client_secret"] = cfg["client_secret"]
     else:
+        provider._hermes_configured_client_refused = True
         endpoint = context.oauth_metadata.registration_endpoint
         if not endpoint:
             raise RuntimeError(
                 "Server has no registration endpoint; configure oauth.client_id (and client_secret if required)"
+                + (f" -- the configured client is bound to {bound}" if bound else "")
             )
         response = await client.post(str(endpoint), json=metadata)
         data = _payload(response, "Client registration")
@@ -1126,7 +1150,7 @@ async def _authorize(client, provider, cfg):
 
 
 async def login_device(name, server_url, oauth_config):
-    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1149,9 +1173,15 @@ async def login_device(name, server_url, oauth_config):
         raise RuntimeError("Device OAuth network request failed") from None
     previous = storage.snapshot()
     try:
-        await storage.set_client_info(provider.context.client_info)
-        storage.save_oauth_metadata(provider.context.oauth_metadata)
+        if provider.context.client_info is not None:
+            await storage.set_client_info(provider.context.client_info)
+        if provider.context.oauth_metadata is not None:
+            storage.save_oauth_metadata(provider.context.oauth_metadata)
+        bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
+        if not provider._hermes_configured_client_refused:
+            bind_configured_client(provider.context, cfg.get("client_id"), provider._hermes_discovered_issuer(),
+                                   secret=cfg.get("client_secret"))
     except OSError:
         storage.restore(previous)
         raise

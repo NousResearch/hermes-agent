@@ -1130,12 +1130,9 @@ def _sync_hermes_home_from_systemd_unit(system: bool) -> None:
     if not unit_home:
         env_line = _systemctl_show(("Environment",), system=True).get("Environment", "")
         unit_home = _parse_kv_pairs(env_line.split()).get("HERMES_HOME", "").strip()
-    if not unit_home:
-        return
-    prior_home = os.environ.get("HERMES_HOME", "").strip()
-    if prior_home != unit_home:
+    if unit_home:
+        gateway_service_owner.note_adopted_system_home(unit_home)  # reads the home it replaces
         os.environ["HERMES_HOME"] = unit_home
-    gateway_service_owner.note_adopted_system_home(unit_home, prior_home)
 
 
 def _read_systemd_unit_properties(
@@ -3162,9 +3159,8 @@ def _normalize_launchd_plist_for_comparison(text: str) -> str:
 
 
 def systemd_unit_is_current(system: bool = False) -> bool:
-    # HERMES_HOME sync chokepoint for every compare/regenerate path: under `sudo … --system` it is often
-    # stripped to /root/.hermes, so refresh would rewrite a correct unit and status warn forever.
-    # Idempotent; the os.environ mutation persists for later runtime reads (restart's PID/drain).
+    # HERMES_HOME sync chokepoint (`sudo` strips it to /root/.hermes: refresh would rewrite a correct unit, status
+    # warn forever). The adoption lasts until the caller's service operation ends (each systemd verb opens one).
     _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
@@ -3193,16 +3189,15 @@ def _retire_hermes_replace_dropin(system: bool = False) -> bool:
     return True
 
 
+@gateway_service_owner.service_operation()
 def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     """Rewrite the installed systemd unit when the generated definition has changed."""
     unit_path = get_systemd_unit_path(system=system)
     if not unit_path.exists():
         return False
 
-    # Every boot/start/restart lands here: never rewrite a unit pinning another home (checked before
-    # systemd_unit_is_current adopts the unit's home into os.environ).
-    from hermes_cli.gateway_service_owner import unit_belongs_to_caller
-    if not unit_belongs_to_caller(unit_path, system, "rewrite"):
+    # Every boot/start/restart lands here: never rewrite a unit pinning another home (checked before the adoption).
+    if not gateway_service_owner.unit_belongs_to_caller(unit_path, system, "rewrite"):
         return False
     # systemd_unit_is_current is the HERMES_HOME-sync chokepoint; its env mutation persists for the regenerate below.
     current = systemd_unit_is_current(system=system)
@@ -3387,6 +3382,7 @@ def _get_restart_exit_wait_budget() -> float:
     )
 
 
+@gateway_service_owner.service_operation()
 def systemd_install(
     force: bool = False,
     system: bool = False,
@@ -3422,8 +3418,7 @@ def systemd_install(
     scope_label = _service_scope_label(system)
     sudo, scope_flag, user_flag = _systemd_cli_bits(system)
 
-    # Existing system units already pin HERMES_HOME; adopt it before any regenerate. A repoint keeps the
-    # caller's home (adopting the old one would regenerate the unit unchanged).
+    # Existing system units pin HERMES_HOME: adopt it before regenerating (a repoint keeps the caller's home).
     if unit_path.exists() and not force_unit_path:
         _sync_hermes_home_from_systemd_unit(system=system)
 
@@ -3504,6 +3499,7 @@ def _systemd_scope_preamble(
     return system
 
 
+@gateway_service_owner.service_operation()
 def _systemd_unit_belongs_to_current_home(system: bool = False) -> bool:
     """False (with a warning) when the installed unit pins a HERMES_HOME other than this process's: the
     service name then resolved to ANOTHER install's gateway, and stop/disable/unlink would take it down."""
@@ -3525,6 +3521,7 @@ def _systemd_unit_belongs_to_current_home(system: bool = False) -> bool:
     return False
 
 
+@gateway_service_owner.service_operation()
 def systemd_uninstall(system: bool = False):
     system = _systemd_scope_preamble("uninstall", system, require_installed=False)
     if not _systemd_unit_belongs_to_current_home(system):
@@ -3553,6 +3550,7 @@ def _require_service_installed(action: str, system: bool = False) -> None:
         sys.exit(1)
 
 
+@gateway_service_owner.service_operation()
 def systemd_start(system: bool = False):
     system = _systemd_scope_preamble("start", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("start", system)
@@ -3562,6 +3560,7 @@ def systemd_start(system: bool = False):
     print(f"✓ {_service_scope_label(system).capitalize()} service started")
 
 
+@gateway_service_owner.service_operation()
 def systemd_stop(system: bool = False):
     system = _systemd_scope_preamble("stop", system)
     gateway_service_owner.refuse_foreign_systemd_unit("stop", system)
@@ -3578,11 +3577,11 @@ def systemd_stop(system: bool = False):
     print(f"✓ {_service_scope_label(system).capitalize()} service stopped")
 
 
+@gateway_service_owner.service_operation()
 def systemd_restart(system: bool = False):
     system = _systemd_scope_preamble("restart", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
-    # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; its os.environ mutation
-    # persists for the get_running_pid / drain-timeout reads below.
+    # HERMES_HOME sync happens in refresh's systemd_unit_is_current gate; it lasts for the PID/drain reads below.
     refresh_systemd_unit_if_needed(system=system)
     from gateway.status import get_running_pid
     pid = get_running_pid() or _systemd_main_pid(system=system)
@@ -3688,6 +3687,7 @@ def _systemd_reset_and_run(action: str, *, system: bool, previous_pid) -> None:
     _wait_for_systemd_service_restart(system=system, previous_pid=previous_pid)
 
 
+@gateway_service_owner.service_operation()
 def systemd_status(deep: bool = False, system: bool = False, full: bool = False):
     system = _select_systemd_scope(system)
     unit_path = get_systemd_unit_path(system=system)

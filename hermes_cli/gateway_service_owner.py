@@ -139,6 +139,7 @@ def foreign_systemd_unit_home(system: bool) -> str | None:
 class _ServiceOperation:
     """What one service command learned adopting system units' homes (``service_operation``)."""
     caller_home: str | None = None  # HERMES_HOME before the operation's first adoption ('' when unset)
+    caller_env: str | None = None  # its exact os.environ value (None: unset), put back when the operation ends
     foreign_homes: dict[Path, str] = field(default_factory=dict)  # resolved adopted home -> its account
 
 
@@ -147,18 +148,26 @@ _operation: ContextVar[_ServiceOperation | None] = ContextVar("gateway_service_o
 
 @contextmanager
 def service_operation():
-    """Scope of one service command (the ``gateway`` dispatcher and its install/uninstall choice
-    wrapper). Adoption facts live here and end with it, so a later command, or another profile's,
-    starts clean. Re-entering an open operation keeps it: the wrapper's post-uninstall choice must
-    see what the uninstall adopted. Usable as a decorator."""
+    """Scope of one service command (the ``gateway`` dispatcher, its install/uninstall choice wrapper,
+    and each systemd verb, so a direct caller such as the setup wizard gets one too). Adoption facts
+    live here and end with it, so a later command, or another profile's, starts clean; so does the
+    adoption itself: ``HERMES_HOME`` goes back to the caller's value, and code after the service call
+    (the wizard's config save) runs for the caller's home. Re-entering an open operation keeps it: the
+    wrapper's post-uninstall choice must see what the uninstall adopted. Usable as a decorator."""
     if _operation.get() is not None:
         yield
         return
-    token = _operation.set(_ServiceOperation())
+    operation = _ServiceOperation()
+    token = _operation.set(operation)
     try:
         yield
     finally:
         _operation.reset(token)
+        if operation.caller_home is not None:
+            if operation.caller_env is None:
+                os.environ.pop("HERMES_HOME", None)
+            else:
+                os.environ["HERMES_HOME"] = operation.caller_env
 
 
 def _system_unit_account() -> tuple[str, int | None] | None:
@@ -178,16 +187,16 @@ def _system_unit_account() -> tuple[str, int | None] | None:
         return user, None
 
 
-def note_adopted_system_home(unit_home: str, prior_home: str) -> None:
-    """Record whether *unit_home*, the system unit's ``HERMES_HOME`` this process now runs with
-    (``_sync_hermes_home_from_systemd_unit``), belongs to another account.
+def note_adopted_system_home(unit_home: str) -> None:
+    """Record whether *unit_home*, the system unit's ``HERMES_HOME`` this process is about to run with
+    (``_sync_hermes_home_from_systemd_unit``, before it switches ``os.environ``), belongs to another account.
 
     A system verb adopts that home so status/PID reads find the right gateway. A ``load_config`` /
     ``save_config`` there would then have this account (root under ``sudo``) back up the service
     account's config and build its home skeleton. The unit's account is compared by uid (a name
     that resolves to no account here is another account); when the unit names none, the home counts
     as another account's unless it is the one this process had before the operation's first adoption
-    (*prior_home* then; a later sync's prior home is an adopted one) or this account's own default home.
+    (a later sync's prior home is an adopted one) or this account's own default home.
     Outside a ``service_operation`` nothing is recorded.
     """
     from hermes_constants import account_default_hermes_home
@@ -195,7 +204,8 @@ def note_adopted_system_home(unit_home: str, prior_home: str) -> None:
     if operation is None:
         return
     if operation.caller_home is None:
-        operation.caller_home = prior_home
+        operation.caller_env = os.environ.get("HERMES_HOME")
+        operation.caller_home = (operation.caller_env or "").strip()
     prior_home = operation.caller_home
     home = Path(unit_home).expanduser().resolve()
     account = _system_unit_account()

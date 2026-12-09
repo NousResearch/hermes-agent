@@ -105,7 +105,7 @@ def test_system_reinstall_for_another_account_records_nothing_in_its_home(servic
 
     _install(False)  # an existing unit: its HERMES_HOME is adopted before regeneration
 
-    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
     assert service_account.snapshot() == before
 
 
@@ -119,7 +119,7 @@ def test_system_status_for_another_account_skips_the_config_loading_check(servic
 
     _cli(*argv)
 
-    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
     assert service_account.snapshot() == before
     assert f"run `hermes gateway status` as {SERVICE_USER}" in capsys.readouterr().out
 
@@ -135,7 +135,7 @@ def test_system_uninstall_decline_for_another_account_saves_nothing_in_its_home(
 
     _cli(*argv)
 
-    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
     assert service_account.snapshot() == before
     assert "Gateway service choice not saved" in capsys.readouterr().out
 
@@ -168,7 +168,7 @@ def test_status_judges_the_units_account_by_effective_identity(service_account, 
 
     _cli("status", "--system")
 
-    assert os.environ["HERMES_HOME"] == str(service_account.target_home)
+    assert os.environ["HERMES_HOME"] == str(service_account.caller_home)
     assert calls == ([1] if checked else [])
 
 
@@ -216,7 +216,8 @@ def test_restart_all_waits_on_the_service_homes_api_port_without_loading_its_con
 def test_a_later_user_unit_command_at_a_once_adopted_home_records_and_checks(service_account, monkeypatch):
     _install(False)
     monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
-    _cli("status", "--system")  # adopts the service account's home into this process
+    _cli("status", "--system")  # adopts the service account's home for that command
+    monkeypatch.setenv("HERMES_HOME", str(service_account.target_home))
     gw.get_systemd_unit_path(system=True).unlink()
     for name in ("_preflight_user_systemd", "_ensure_linger_enabled"):
         monkeypatch.setattr(gw, name, lambda *a, **k: None)
@@ -229,3 +230,63 @@ def test_a_later_user_unit_command_at_a_once_adopted_home_records_and_checks(ser
     assert os.environ["HERMES_HOME"] == str(service_account.target_home)
     assert "service_install_choice: install" in (service_account.target_home / "config.yaml").read_text()
     assert calls == [1]
+
+
+def _wizard_gateway_section(monkeypatch, *, running: bool) -> tuple[list, list]:
+    """``hermes setup gateway`` under sudo (HERMES_HOME stripped) with only the system unit installed;
+    returns the home each config save went to and the home each service step ran with."""
+    from hermes_cli import config_backups, setup
+
+    _install(False)
+    monkeypatch.delenv("HERMES_HOME")
+    systemctl = gw._run_systemctl
+    during = []  # the home each service step ran with
+
+    def ctl(args, **kwargs):
+        if args[0] == "is-active":
+            return subprocess.CompletedProcess(args, 0 if running else 3, "active\n" if running else "inactive\n", "")
+        if args[0] in ("start", "restart"):
+            during.append((args[0], hermes_constants.get_hermes_home()))
+        return systemctl(args, **kwargs)
+
+    monkeypatch.setattr(gw, "_run_systemctl", ctl)
+    monkeypatch.setattr(gw, "_system_scope_wizard_would_need_root", lambda: False)
+    monkeypatch.setattr(gw, "_served_profile_needs_no_service", lambda: False)
+    monkeypatch.setattr(gw, "_all_platforms", lambda **k: [{"emoji": "", "label": "Demo"}])
+    monkeypatch.setattr(gw, "_platform_status", lambda *a, **k: "configured")
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: None)
+    monkeypatch.setattr("gateway.status.get_running_pid",
+                        lambda *a, **k: during.append(("pid", hermes_constants.get_hermes_home())) and None)
+    monkeypatch.setattr("hermes_constants.is_container", lambda: False)
+    for name, value in (("prompt_checklist", []), ("prompt_yes_no", True), ("get_env_value", None),
+                        ("is_interactive_stdin", True), ("ensure_hermes_home", None), ("load_config", {})):
+        monkeypatch.setattr(setup, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(config_backups, "backup_config", lambda *a, **k: None)
+    saved = []
+    monkeypatch.setattr(setup, "save_config", lambda config: saved.append(hermes_constants.get_hermes_home()))
+
+    setup.run_setup_wizard(SimpleNamespace(section="gateway"))
+
+    return saved, during
+
+
+@pytest.mark.parametrize("running", [False, True], ids=["starts-stopped-service", "restarts-running-service"])
+def test_setup_gateway_saves_the_callers_config_in_the_callers_home(service_account, monkeypatch, running):
+    saved, during = _wizard_gateway_section(monkeypatch, running=running)
+
+    target = service_account.target_home
+    assert during == ([("pid", target), ("restart", target)] if running else [("start", target)])
+    assert saved == [service_account.caller_home]
+    assert "HERMES_HOME" not in os.environ
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="as root the removal would run the real systemctl")
+def test_uninstall_leaves_the_callers_home_after_checking_the_system_unit(service_account, monkeypatch):
+    from hermes_cli import uninstall
+
+    _install(False)
+    monkeypatch.delenv("HERMES_HOME")
+
+    uninstall._remove_systemd_gateway()  # non-root: checks the system unit, then skips its removal
+
+    assert "HERMES_HOME" not in os.environ

@@ -1557,7 +1557,7 @@ class TestSystemUnitRefreshSyncsHermesHome:
         monkeypatch.setenv("HERMES_HOME", str(root_hermes))
         assert gateway_cli.refresh_systemd_unit_if_needed(system=True) is False
         assert unit_path.read_text(encoding="utf-8") == good_unit
-        assert os.environ["HERMES_HOME"] == str(alice_hermes)
+        assert os.environ["HERMES_HOME"] == str(root_hermes)  # adopted for the refresh only
         assert gateway_cli.systemd_unit_is_current(system=True) is True
 
 

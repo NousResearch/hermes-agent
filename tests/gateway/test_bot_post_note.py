@@ -20,6 +20,15 @@ async def test_a_bot_post_is_the_bot_s_message_and_never_a_turn(monkeypatch):
     from gateway.session_cron import deliver_to_local_chat
     from gateway.session_mutations import retire_live_sessions
 
+    from gateway import session_settlement_recovery as settlement
+
+    published = []
+    publish = settlement._publish_completion
+
+    def record(authority, live, ref, row, settled, response, *args, **kwargs):
+        published.append(response)
+        return publish(authority, live, ref, row, settled, response, *args, **kwargs)
+    monkeypatch.setattr(settlement, "_publish_completion", record)
     _runner, _adapter, authority, _source, sent, ran, _gates, _lane, ref_a = await _moved_on(monkeypatch)
     a, home = ref_a.session_id, authority.persistence.scope.profile_dir
     retire_live_sessions(authority, [a])  # not mounted: a plain cron note here would reopen it for a turn
@@ -32,3 +41,6 @@ async def test_a_bot_post_is_the_bot_s_message_and_never_a_turn(monkeypatch):
     row = next(row for row in transcript_rows(authority.persistence, a) if row.get('content') == INJECTION)
     assert row['role'] == 'assistant' and not row.get('display_kind')
     assert ran[ran_before:] == [] and sent[sent_before:] == []
+    # A viewer already on the chat gets the post as the admission's reply (message.complete), not "".
+    await async_wait_until(lambda: INJECTION in published, timeout=10, what="the post's message.complete")
+    assert [r['role'] for r in transcript_rows(authority.persistence, a) if r.get('content') == INJECTION] == ['assistant']

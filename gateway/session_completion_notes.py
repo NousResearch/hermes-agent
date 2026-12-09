@@ -146,5 +146,8 @@ async def note_if_unviewed(authority, ref, row):
     if 'plugin_card' in descriptor:  # viewers attached now paint it; a later one hydrates the row
         card = {**descriptor['plugin_card'], 'text': descriptor['display_text']}
         live.event_stream.publish(ref.session_id, card, event_type='plugin.card')
-    authority.pending_results[row['admission_id']] = {'result': {'final_response': '', 'messages': []}, 'usage': {}}
-    return ''
+    # A bot post is the chat's newest bot message: viewers attached now get it as the admission's reply
+    # (message.complete carries it; no turn ran and the row above is its only copy). A note says nothing.
+    said = row['payload']['text'] if as_bot else ''
+    authority.pending_results[row['admission_id']] = {'result': {'final_response': said, 'messages': []}, 'usage': {}}
+    return said

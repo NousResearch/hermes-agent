@@ -1,0 +1,16 @@
+name: kijito
+repo: https://github.com/KijitoAI/hermes-kijito
+sha: 6d2e1060467b376fc03633116aeb380c923de043
+version: "0.1.0"
+description: "Kijito hosted memory: recall by meaning before each turn, a catch-up at the start of each session, and tools to remember, correct and fade, with corrections retiring the stale fact instead of piling up beside it. `hermes memory setup kijito` signs the agent up itself. Owner-only by default. Disclosure — sends the owner's turns' recall queries and the memories the agent chooses to save to the Kijito API at api.kijito.ai (HTTPS; a self-hosted https URL or a localhost http URL can be configured instead); setup creates a Kijito account for the agent and stores its API key through Hermes's .env writer; nothing is captured automatically unless auto_capture is turned on; on messaging platforms memory is used only by owners listed in owner_ids, group chats never write, and background runs (cron, subagents, forks) never write. Recalled memories are injected as labelled untrusted notes. Made by Arcada Labs, which runs Kijito."
+maintainer: KijitoAI
+tier: community
+category: memory
+requires_hermes: ">=0.22.0"
+docs_url: https://kijito.ai/agents
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

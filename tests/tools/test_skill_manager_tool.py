@@ -1608,6 +1608,12 @@ def test_symlinked_skill_dir_found_patched_rolled_back_and_delete_refused(tmp_pa
         assert link.is_symlink()
         assert "Updated via link." in (shared / "SKILL.md").read_text(encoding="utf-8")
 
+        refs = shared / "references"
+        refs.mkdir()
+        (refs / "source.md").write_text("old", encoding="utf-8")
+        alias = refs / "alias.md"
+        alias.symlink_to("source.md")
+
         failed_batch = json.loads(skill_manage(action="", name="", operations=[
             {"name": "jc-context", "action": "patch",
              "old_string": "Updated via link.", "new_string": "Should roll back."},
@@ -1618,6 +1624,10 @@ def test_symlinked_skill_dir_found_patched_rolled_back_and_delete_refused(tmp_pa
         assert link.is_symlink()
         assert "Updated via link." in (shared / "SKILL.md").read_text(encoding="utf-8")
         assert not any(p.name.endswith(".rollback-broken") for p in skills.iterdir())
+        # Rollback keeps internal relative symlinks as links that still track their target.
+        assert alias.is_symlink()
+        (refs / "source.md").write_text("new", encoding="utf-8")
+        assert alias.read_text(encoding="utf-8") == "new"
 
         deleted = json.loads(skill_manage(action="delete", name="jc-context"))
         assert deleted["success"] is False

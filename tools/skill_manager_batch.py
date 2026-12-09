@@ -149,7 +149,7 @@ def _snapshot_skills(names, snap_root, find_skill, create_targets):
         snap = snap_root / nm if pre_dir is not None and pre_dir.is_dir() else None
         if snap is not None and pre_dir is not None:
             try:
-                shutil.copytree(pre_dir, snap)
+                shutil.copytree(pre_dir, snap, symlinks=True)
             except Exception as exc:
                 return None, f"Could not snapshot '{nm}' for atomic batch: {exc}"
         target = create_targets.get(nm) if pre is None else None
@@ -181,7 +181,7 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
             post_dir.rmdir()
         return
     if not post_exists:
-        shutil.copytree(snap, pre_dir)
+        shutil.copytree(snap, pre_dir, symlinks=True)
         return
     # A symlinked/junctioned skill dir must be restored at its target so rollback repairs the
     # shared skill in place instead of renaming the link aside and replacing it with a copy.
@@ -194,7 +194,7 @@ def _restore_snapshot(pre_dir, snap, post_dir, dir_pre_existed=False, written=()
     shutil.rmtree(aside, ignore_errors=True)
     post_dir.rename(aside)
     try:
-        shutil.copytree(snap, pre_dir)
+        shutil.copytree(snap, pre_dir, symlinks=True)
     except Exception:
         # Restore failed: put the half-applied state back rather than nothing.
         shutil.rmtree(pre_dir, ignore_errors=True)

@@ -5,6 +5,7 @@ import type { TranslucencyState } from '@hermes/shared/translucency'
 import type { ChallengeOutcome } from '../electron/challenge-window'
 import type { CloudMachinesBridge } from '../electron/cloud-machines-types'
 import type { ScreenshotApi } from '../electron/command-screenshot-types'
+import type { NativeRemoval } from '../electron/desktop-uninstall-types'
 import type { GatewayServiceBridge } from '../electron/gateway-service-types'
 import type { HudModifierApi } from '../electron/hud-modifier-types'
 import type { MachineProfile } from '../electron/machine-profile'
@@ -1024,6 +1025,7 @@ export interface DesktopUninstallSummary {
   code_removal_allowed: boolean
   /** Native removal steps when the OS or a package manager owns removal. */
   native_removal_instructions: null | string
+  native_removal?: NativeRemoval
   hermes_home: string
   agent_installed: boolean
   gui_installed: boolean

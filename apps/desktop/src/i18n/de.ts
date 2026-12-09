@@ -743,6 +743,16 @@ export const deOverrides = {
     noResults: 'Keine Sprachen gefunden'
   },
   settings: {
+    nativeRemoval: {
+      nix: 'Entferne hermes-agent aus deinem Nix-Flake oder Profil und baue es neu.',
+      external: 'Deinstalliere Hermes mit dem Paketmanager, mit dem du es installiert hast.',
+      windows: 'Öffne Windows-Einstellungen → Apps → Installierte Apps.',
+      macDefault: 'Beende Hermes und ziehe die App aus „Programme“ in den Papierkorb.',
+      linuxDefault: 'Lösche das gespeicherte Hermes-AppImage oder den App-Ordner.',
+      mac: (bundle: string, folder: string) => `Beende die App und ziehe ${bundle} aus ${folder} in den Papierkorb.`,
+      appImage: (path: string) => `Lösche die AppImage-Datei unter ${path}.`,
+      directory: (path: string) => `Lösche den App-Ordner unter ${path}.`
+    },
     memoryLayers: deMemoryLayers,
     personalities: dePersonalities,
     subpages: {

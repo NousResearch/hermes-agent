@@ -627,6 +627,16 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
   }
 
   settings: {
+    nativeRemoval: {
+      nix: string
+      external: string
+      windows: string
+      macDefault: string
+      linuxDefault: string
+      mac: (bundle: string, folder: string) => string
+      appImage: (path: string) => string
+      directory: (path: string) => string
+    }
     subpages: Record<string, string>
     closeSettings: string
     exportConfig: string

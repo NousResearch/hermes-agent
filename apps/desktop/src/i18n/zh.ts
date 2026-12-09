@@ -521,6 +521,16 @@ export const zhOverrides = {
   },
 
   settings: {
+    nativeRemoval: {
+      nix: '从 Nix flake 或配置中移除 hermes-agent，然后重新构建。',
+      external: '请使用安装时的包管理器卸载 Hermes。',
+      windows: '打开 Windows 设置 → 应用 → 已安装的应用。',
+      macDefault: '退出 Hermes，将它从“应用程序”移到废纸篓。',
+      linuxDefault: '删除已保存的 Hermes AppImage 文件或应用目录。',
+      mac: (bundle: string, folder: string) => `退出应用，将 ${bundle} 从 ${folder} 移到废纸篓。`,
+      appImage: (path: string) => `删除位于 ${path} 的 AppImage 文件。`,
+      directory: (path: string) => `删除位于 ${path} 的应用目录。`
+    },
     memoryLayers: zhMemoryLayers,
     personalities: zhPersonalities,
     subpages: {

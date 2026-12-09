@@ -307,6 +307,16 @@ export const jaOverrides = {
   },
 
   settings: {
+    nativeRemoval: {
+      nix: 'Nix の flake またはプロファイルから hermes-agent を削除し、再ビルドしてください。',
+      external: 'インストール時と同じパッケージマネージャーで Hermes を削除してください。',
+      windows: 'Windows の「設定」→「アプリ」→「インストールされているアプリ」を開いてください。',
+      macDefault: 'Hermes を終了し、「アプリケーション」からゴミ箱に移動してください。',
+      linuxDefault: '保存した Hermes の AppImage またはアプリのフォルダーを削除してください。',
+      mac: (bundle: string, folder: string) => `アプリを終了し、${bundle} を ${folder} からゴミ箱に移動してください。`,
+      appImage: (path: string) => `${path} の AppImage ファイルを削除してください。`,
+      directory: (path: string) => `${path} のアプリフォルダーを削除してください。`
+    },
     connections: {
       updateAllConfirmTitle: 'すべての場所で Hermes を更新しますか？',
       updateAllConfirmDesc: 'これらすべてで Hermes が更新・再起動されます。実行中のターンは復帰するまで停止します。',

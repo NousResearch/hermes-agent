@@ -717,6 +717,16 @@ export const en: Translations = {
   },
 
   settings: {
+    nativeRemoval: {
+      nix: 'Remove hermes-agent from your Nix flake or profile, then rebuild.',
+      external: 'Uninstall Hermes with the same package manager you used to install it.',
+      windows: 'To uninstall, go to Windows Settings → Apps → Installed apps.',
+      macDefault: 'Quit the app and drag the Hermes app from Applications to the Trash.',
+      linuxDefault: 'Delete the Hermes AppImage or app directory from wherever you saved it.',
+      mac: (bundle: string, folder: string) => `Quit the app and drag ${bundle} from ${folder} to the Trash.`,
+      appImage: (path: string) => `Delete the AppImage file at ${path}.`,
+      directory: (path: string) => `Delete the app directory at ${path}.`
+    },
     subpages: {
       appearanceTheme: 'Theme',
       appearanceTypography: 'Typography',

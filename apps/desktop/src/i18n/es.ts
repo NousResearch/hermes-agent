@@ -746,6 +746,16 @@ export const esOverrides = {
     noResults: 'No se encontraron idiomas'
   },
   settings: {
+    nativeRemoval: {
+      nix: 'Elimina hermes-agent de tu flake o perfil de Nix y vuelve a compilar.',
+      external: 'Desinstala Hermes con el mismo gestor de paquetes que usaste para instalarlo.',
+      windows: 'Abre Configuración de Windows → Aplicaciones → Aplicaciones instaladas.',
+      macDefault: 'Cierra Hermes y arrástralo de Aplicaciones a la papelera.',
+      linuxDefault: 'Elimina el archivo AppImage de Hermes o la carpeta de la aplicación.',
+      mac: (bundle: string, folder: string) => `Cierra la aplicación y arrastra ${bundle} desde ${folder} a la papelera.`,
+      appImage: (path: string) => `Elimina el archivo AppImage en ${path}.`,
+      directory: (path: string) => `Elimina la carpeta de la aplicación en ${path}.`
+    },
     memoryLayers: esMemoryLayers,
     personalities: esPersonalities,
     subpages: {

@@ -1136,6 +1136,7 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
     record. A dashboard behind sign-in (no link to mint) opens at its address."""
     from gateway import host_rendezvous as hr
     from hermes_cli.web_routers.webapp import WINDOW_TICKET_TTL_SECONDS
+    from hermes_cli.web_server_lifecycle import _terminal_stdout
     from hermes_cli.webapp_launcher import _open, _open_privately
     from hermes_constants import get_hermes_home
 
@@ -1156,13 +1157,14 @@ def _open_attached_dashboard(record, origin: str, url: str, profile: str, *, no_
     if not no_open and _open_privately(get_hermes_home(), link):
         print("  Opened it in your browser.")
         return
-    out = sys.__stdout__  # the stream the link is written to is the one tested for a terminal
-    if out is None or not out.isatty():  # logs and pipes never get a live link
-        print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.")
-        return
-    print(f"  Open it with this one-use link (valid for {WINDOW_TICKET_TTL_SECONDS} seconds; "
-          "run `hermes dashboard` again for a new one):", file=out)
-    print(f"  {link}", file=out)
+    out = _terminal_stdout()  # the real stdout when it is an open terminal; logs and pipes never get a link
+    with contextlib.suppress(OSError, ValueError):  # optional output never aborts the reattach
+        if out is None:
+            print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.")
+            return
+        print(f"  Open it with this one-use link (valid for {WINDOW_TICKET_TTL_SECONDS} seconds; "
+              "run `hermes dashboard` again for a new one):", file=out)
+        print(f"  {link}", file=out)
 
 
 def _route_named_profile_dashboard(

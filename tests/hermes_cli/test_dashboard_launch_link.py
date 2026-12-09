@@ -151,6 +151,45 @@ def test_a_terminal_stdout_gets_the_link_even_when_stderr_is_piped(dashboard):
     assert len(re.findall(r"http://\S+/webapp/launch#\S+", printed)) == 1, printed
 
 
+@pytest.mark.parametrize("stdout", ["missing", "closed"])
+def test_a_missing_or_closed_stdout_is_not_interactive_and_does_not_abort_the_start(dashboard, stdout):
+    from unittest import mock
+
+    from hermes_cli.web_server_lifecycle import _announce_launch_link
+
+    real = None
+    if stdout == "closed":  # a real closed file: isatty() and writes raise ValueError
+        real = open(os.devnull, "w", encoding="utf-8")
+        real.close()
+    redirected = _Terminal()
+    with mock.patch.object(sys, "__stdout__", real), redirect_stdout(redirected):
+        _announce_launch_link(dashboard, "127.0.0.1", 9119, False, "")
+    assert "/webapp/launch" not in redirected.getvalue()
+    assert dashboard.webapp_window_tickets == {}
+
+
+@pytest.mark.parametrize("stdout", ["missing", "closed"])
+def test_a_missing_or_closed_stdout_does_not_abort_the_reattach(dashboard, monkeypatch, stdout):
+    import httpx
+    from types import SimpleNamespace
+
+    from gateway import host_rendezvous as hr
+    from hermes_cli.main_dashboard import _open_attached_dashboard
+
+    client = TestClient(web_server.app, base_url=ORIGIN)
+    monkeypatch.setattr(hr, "read_token", lambda role: web_server._SESSION_TOKEN)
+    monkeypatch.setattr(httpx, "post", lambda url, headers, **_: client.post(urlsplit(url).path, headers=headers))
+    real = None
+    if stdout == "closed":  # a real closed file: isatty() and writes raise ValueError
+        real = open(os.devnull, "w", encoding="utf-8")
+        real.close()
+    monkeypatch.setattr(sys, "__stdout__", real)
+    monkeypatch.setattr(sys, "stdout", real or io.StringIO())
+
+    _open_attached_dashboard(SimpleNamespace(role="serve"), ORIGIN, f"{ORIGIN}/?profile=default", "default",
+                             no_open=True)
+
+
 def test_the_printed_launch_link_signs_one_tab_in_once(dashboard, monkeypatch):
     monkeypatch.setattr("gateway.webapp_listener._one_use_links_work", lambda: True)
     monkeypatch.setattr(webapp, "_peer_is_server_user", lambda request: True)

@@ -2,6 +2,7 @@
 """
 
 import asyncio
+import contextlib
 import logging
 import ipaddress
 import os
@@ -259,6 +260,20 @@ def _maybe_open_browser(host: str, actual_port: int, open_browser: bool, initial
     threading.Thread(target=_open, daemon=True).start()
 
 
+def _terminal_stdout():
+    """The process's real stdout when it is an open terminal, else None.
+
+    ``sys.stdout`` may point elsewhere (importing the TUI gateway points it at stderr), so the
+    terminal test is made on the stream a one-use link would be written to. A missing or closed
+    stream counts as not interactive.
+    """
+    out = sys.__stdout__
+    try:
+        return out if out is not None and out.isatty() else None
+    except (OSError, ValueError):
+        return None
+
+
 def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool, initial_profile: str) -> None:
     """Hand the operator this start's one-use launch link (``web_routers.webapp.launch_url``): the
     dashboard's pages never carry the session token. Printed always; opened in the browser too when
@@ -276,17 +291,17 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
     origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
-    # The process's real stdout: importing the TUI gateway points ``sys.stdout`` at stderr, and the
-    # terminal test must be made on the stream the link is written to.
-    out = sys.__stdout__
-    if out is None or not out.isatty():
-        # Service-manager output and pipes end up in logs: never a live link there.
-        print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.",
-              file=out or sys.stderr, flush=True)
-    else:
-        print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
-              "run `hermes dashboard` again for a new one):", file=out, flush=True)
-        print(f"  {launch_url(state, origin, query, checked=checked)}", file=out, flush=True)
+    out = _terminal_stdout()
+    # Optional output: a closed or failing stream never aborts the start.
+    with contextlib.suppress(OSError, ValueError):
+        if out is None:
+            # Service-manager output and pipes end up in logs: never a live link there.
+            print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.",
+                  file=sys.__stdout__ or sys.stderr, flush=True)
+        else:
+            print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
+                  "run `hermes dashboard` again for a new one):", file=out, flush=True)
+            print(f"  {launch_url(state, origin, query, checked=checked)}", file=out, flush=True)
     if open_browser:
         url = launch_url(state, origin, query, checked=checked)
         spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),

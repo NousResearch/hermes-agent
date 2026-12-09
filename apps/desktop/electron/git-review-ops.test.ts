@@ -522,6 +522,38 @@ test.skipIf(process.platform === 'win32')(
   }
 )
 
+test.skipIf(process.platform === 'win32')(
+  "a `~/` conditional include is found under the HOME git is given, not this process's home",
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+    const childHome = makeMarkers()
+
+    assert.notEqual(childHome, os.homedir())
+    fs.writeFileSync(path.join(childHome, 'review.conf'), `[filter "Home"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    git(dir, 'config', 'includeIf.onbranch:other.path', '~/review.conf')
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=Home\n')
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    // Discovered while inactive under the child's HOME; the branch then changes before the read.
+    const env = await repoProgramEnv(dir, 'git', { ...process.env, HOME: childHome }, [])
+
+    assert.ok(env)
+    git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env })
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env: { ...process.env, HOME: childHome } })
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+
+    // No usable HOME to expand `~/` from: refused rather than guessed.
+    const { HOME: _home, ...withoutHome } = process.env
+
+    assert.equal(await repoProgramEnv(dir, 'git', withoutHome, []), null)
+    assert.equal(await repoProgramEnv(dir, 'git', { ...process.env, HOME: 'relative/home' }, []), null)
+  }
+)
+
 test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
   'an automatic read is refused when an include target cannot be inspected, and past the config budget',
   async () => {

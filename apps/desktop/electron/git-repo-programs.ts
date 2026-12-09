@@ -105,6 +105,8 @@ interface Scan {
   // The git honours GIT_NO_LAZY_FETCH; without it a partial clone refuses the read before any
   // discovery command reads its index or objects.
   lazyFetchOff: boolean
+  // HOME in the env discovery and the read hand to git: where git expands a `~/` include.
+  home: string | undefined
 }
 
 const versions = new Map<string, Promise<Version | null>>()
@@ -210,14 +212,17 @@ async function configOutput(scan: Scan, args: string[]): Promise<string | null> 
 
 // `git` resolves `~/` and a path relative to the including file by joining strings, and the kernel
 // then walks every component (a symlink before `..` included): no lexical normalisation here, or
-// discovery and git would disagree. `~user/` and `%(prefix)/` refuse the read.
-function includeTarget(configFile: string, value: string): string | null {
+// discovery and git would disagree. `~/` expands from the HOME git itself is given (*home*, the
+// child env's), not this process's home directory; without an absolute HOME the read is refused
+// (Git for Windows derives one from HOMEDRIVE/HOMEPATH/USERPROFILE, which is not modelled here).
+// `~user/` and `%(prefix)/` refuse the read.
+function includeTarget(configFile: string, value: string, home: string | undefined): string | null {
   if (!value || value.startsWith('%(') || (value.startsWith('~') && !value.startsWith('~/'))) {
     return null
   }
 
   if (value.startsWith('~/')) {
-    return `${os.homedir()}${value.slice(1)}`
+    return home && path.isAbsolute(home) ? `${home}${value.slice(1)}` : null
   }
 
   if (path.isAbsolute(value)) {
@@ -336,7 +341,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
     }
 
     const file = await originFile(origin, toplevel)
-    const target = file === null ? null : includeTarget(file, newline < 0 ? '' : entry.slice(newline + 1))
+    const target = file === null ? null : includeTarget(file, newline < 0 ? '' : entry.slice(newline + 1), scan.home)
     const found = target === null ? null : await includeIfNames(target, targets, scan)
 
     if (found === null || (!scan.lazyFetchOff && found.some(name => PARTIAL_CLONE_KEY.test(name)))) {
@@ -495,7 +500,8 @@ export async function repoProgramEnv(
       config: { bytes: 0 },
       repos: 1,
       gitlinks: 0,
-      lazyFetchOff: honoursNoLazyFetch(version)
+      lazyFetchOff: honoursNoLazyFetch(version),
+      home: base.HOME
     })
 
     const planned = names === null ? null : pinsFor(names)

@@ -1,7 +1,7 @@
 // The Vite dev server's own pages are fetchable by any local process: none carries the session
 // token. A dev tab signs in through a one-use link the dev server prints to the developer's terminal.
 import { createServer as createHttpServer, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer as createNetServer, type AddressInfo } from "node:net";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { networkInterfaces, tmpdir } from "node:os";
 import path from "node:path";
@@ -17,7 +17,7 @@ let backend: Server;
 
 async function startVite(
   terminal: boolean,
-  { host = "127.0.0.1", token = MARKER }: { host?: string; token?: string } = {},
+  { host = "127.0.0.1", port = 0, token = MARKER }: { host?: string; port?: number; token?: string } = {},
 ): Promise<{ vite: ViteDevServer; origin: string; printed: string[] }> {
   const printed: string[] = [];
   const logger = createLogger("info");
@@ -32,7 +32,7 @@ async function startVite(
       configFile: path.join(webRoot, "vite.config.ts"),
       cacheDir: mkdtempSync(path.join(tmpdir(), "vite-dev-launch-")),
       customLogger: logger,
-      server: { host, port: 0, watch: null, ws: false },
+      server: { host, port, strictPort: port !== 0, watch: null, ws: false },
     });
     await vite.listen();
     const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
@@ -120,21 +120,21 @@ it("prints no link when its output is not a terminal", async () => {
   }
 }, 60_000);
 
-it("does not take a token file it may itself serve as the dev credential", async () => {
+it("refuses to start with a file: token instead of serving the token file", async () => {
   // A token file the developer kept under a directory the dev server serves from disk.
   const tokenFile = path.join(webRoot, `dev-token-probe-${process.pid}.txt`);
   writeFileSync(tokenFile, `${MARKER}\n`, { mode: 0o600 });
   try {
-    const { vite, origin, printed } = await startVite(true, { token: `file:${tokenFile}` });
-    try {
-      expect(printedTicket(printed), printed.join("\n")).toBeUndefined();
-      expect(printed.join("\n")).toContain("file:");
-      const page = await (await fetch(`${origin}/__hermes/dev-launch`)).text();
-      expect(page).not.toContain(MARKER);
-      expect((await redeem(origin, "x".repeat(43))).status).toBe(403);
-    } finally {
-      await vite.close();
-    }
+    const port = await new Promise<number>((resolve) => {
+      const probe = createNetServer().listen(0, "127.0.0.1", () => {
+        const { port: free } = probe.address() as AddressInfo;
+        probe.close(() => resolve(free));
+      });
+    });
+    await expect(startVite(true, { host: "0.0.0.0", port, token: `file:${tokenFile}` }))
+      .rejects.toThrow(/HERMES_DASHBOARD_SESSION_TOKEN is a file: path.*export the plain token value/);
+    // No listener came up, so nothing can serve the token file.
+    await expect(fetch(`http://127.0.0.1:${port}/${path.basename(tokenFile)}`)).rejects.toThrow();
   } finally {
     rmSync(tokenFile, { force: true });
   }

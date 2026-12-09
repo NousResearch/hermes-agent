@@ -70,12 +70,18 @@ function hermesDevToken(): Plugin {
 
 /**
  * The backend's session token as the developer exported it (`HERMES_DASHBOARD_SESSION_TOKEN`). A
- * `file:<path>` value is not read: this server serves files from disk, and a token file under one of
- * its roots would reach any caller without a ticket.
+ * `file:<path>` value stops the dev server from starting: it serves files from disk, and a token file
+ * under one of its roots would reach any caller without a ticket.
  */
 function devSessionToken(): string {
   const value = process.env.HERMES_DASHBOARD_SESSION_TOKEN ?? "";
-  return value.startsWith("file:") ? "" : value;
+  if (value.startsWith("file:")) {
+    throw new Error(
+      "HERMES_DASHBOARD_SESSION_TOKEN is a file: path. The dev server serves files from disk and does " +
+        "not read token files: export the plain token value instead.",
+    );
+  }
+  return value;
 }
 
 const DEV_LAUNCH_PATH = "/__hermes/dev-launch";
@@ -117,8 +123,8 @@ function hermesDevLaunch(): Plugin {
       server.httpServer?.once("listening", () => {
         const logger = server.config.logger;
         if (!token) {
-          logger.warn("[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set to a token (a file: value is not " +
-            "read here): start the backend and this dev server with the same token to sign a dev tab in.");
+          logger.warn("[hermes] HERMES_DASHBOARD_SESSION_TOKEN is not set: start the backend and this dev " +
+            "server with the same token to sign a dev tab in.");
           return;
         }
         if (!process.stdout.isTTY) {

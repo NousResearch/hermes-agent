@@ -18,10 +18,12 @@ const TITLEBAR_DRAG_OVERHANG = 3
 export const PORTAL_CHAT_BAR_HEIGHT = 48
 
 /** The trailing footprint of the renderer-drawn caption cluster (app/shell/window-controls.tsx):
- *  three 2.875rem buttons plus the frame's 0.375rem trailing inset. Published in rem, not px, so
- *  the header/sheet reservation scales with the same root font size as the DOM cluster and the
- *  portal's own rem tokens — 9rem at the 16px default, 144 CSS px. */
-export const WINDOW_CONTROLS_RESERVE_CSS = 'calc(3 * 2.875rem + 0.375rem)'
+ *  three 2.875rem buttons, the frame's 0.375rem trailing inset, and the 1px the cluster sits
+ *  inside the frame's perimeter stroke (portal-shell.css seats it on the stroke's inner edge so
+ *  its 14px corner is concentric with the card's 15px one). Published in rem, not px, so the
+ *  header/sheet reservation scales with the same root font size as the DOM cluster and the
+ *  portal's own rem tokens — 145 CSS px at the 16px default (144 + the 1px stroke seat). */
+export const WINDOW_CONTROLS_RESERVE_CSS = 'calc(3 * 2.875rem + 0.375rem + 1px)'
 /** Compact/classic caption band height (the cluster's own 2.125rem) in the same rem basis. */
 export const WINDOW_CONTROLS_TOP_CSS = '2.125rem'
 

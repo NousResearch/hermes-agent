@@ -449,6 +449,24 @@ function failedTurnRetryMeta(
 // turn went on with keeps `interrupted` but is not drawn as stopped.
 const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
 
+// Every stored row of the turn and its user rows (prompt, then steers), from its
+// completion receipt. The live copy of a turn binds stored ids to few of its
+// bubbles (a stopped turn to none), so this is what ties it to the stored copy a
+// newest-page re-read brings in its place (thread/row-keys.ts `receiptRows`).
+function turnRowsMeta(
+  message: ChatMessage
+): { turnRowIds: number[]; turnUserRowIds: number[] } | Record<string, never> {
+  const receipt = message.persistedTurn
+  const rowIds = (values: unknown[]) =>
+    values.filter((row): row is number => typeof row === 'number' && Number.isInteger(row))
+  const rows = rowIds(receipt?.row_ids ?? [])
+  const listed = rowIds(receipt?.user_row_ids ?? [])
+
+  return rows.length
+    ? { turnRowIds: rows, turnUserRowIds: listed.length ? listed : rowIds([receipt?.user_row_id]) }
+    : {}
+}
+
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
   const role =
     message.role === 'user' || message.role === 'assistant' || message.role === 'system' ? message.role : 'assistant'
@@ -523,6 +541,7 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
+        ...turnRowsMeta(message),
         ...reactionMeta
       }
     }

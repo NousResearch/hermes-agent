@@ -340,6 +340,7 @@ meaning says otherwise.
 | `picker_catalog` | `(force_refresh) -> list`: the provider's own model-picker catalog, tried before the generic fetch | `None` |
 | `static_models` | Curated ids answered as this provider's row of the static catalog (looked up per agent home, never copied into the shared table) | `()` |
 | `catalog_credential_files` | Credential files whose mtime joins every cached catalog's fingerprint | `()` |
+| `relay_aware_catalog` | `True`: the catalog source runs when `model.base_url` differs from `base_url` (a first-party plan or regional host) instead of core's relay probe. The source then lists what that endpoint serves, and for a host the provider does not run returns its curated list or `None` without sending the credential to its own host | `False` (core probes the configured URL and otherwise serves the curated list) |
 | `probe_models()` | `(ids or None, probed_url, resolved_base_url)` for a `/models` probe this provider answers | `None` (generic HTTP probe) |
 | `invalidate_catalog_cache()` | Drops in-process catalog memos (`/model --refresh`) | no-op |
 | `picker_after` | Provider slug this row follows in the provider list | `""` (appended) |
@@ -415,7 +416,7 @@ An agent CLI driven over stdio is not an HTTP endpoint. Set `auth_type="external
 | `process_args` | Default argv tail, e.g. `("--mode", "acp")` |
 | `process_command_env_vars` | Env vars that override the binary, checked in order |
 | `process_args_env_var` | Env var that overrides argv (shlex-split) |
-| `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these; empty keeps `hermes model`. Read from the declaration only, never by running the CLI |
+| `login_args` | The CLI's own sign-in after the binary, e.g. `("auth", "login")`. Error replies, cron notices and the Desktop sign-in card show the binary plus these, also when the plugin ships an `auth_handler` (its `hermes auth add` fills a pool and does not renew the CLI's own login); empty keeps `hermes model`, or `hermes auth add` when an `auth_handler` exists. Read from the declaration only, never by running the CLI |
 
 The `process_command_env_vars` and `process_args_env_var` names are executable authority: Hermes' generic env writers (dashboard, MCP and connector installs, `save_env_value`) refuse them, so set them in `.env` or the shell.
 
@@ -501,7 +502,7 @@ Look at these bundled plugins for idioms:
 | Plugin | Why look |
 |---|---|
 | `plugins/model-providers/openrouter/` | Aggregator with provider preferences, public model catalog |
-| `plugins/model-providers/google/` | `thinking_config` translation (native + OpenAI-compat nested forms) |
+| `plugins/model-providers/vertex/` | Gemini `thinking_config` translation (OpenAI-compat nested form) |
 | `plugins/model-providers/kimi-coding/` | `OMIT_TEMPERATURE`, `extra_body.thinking`, top-level `reasoning_effort`, key-prefix `runtime_base_url` |
 | `plugins/model-providers/zai/` | `runtime_base_url` can probe for a regional endpoint and cache successful results |
 | `plugins/model-providers/qwen-oauth/` | Message normalization, `cache_control` injection, VL high-res |

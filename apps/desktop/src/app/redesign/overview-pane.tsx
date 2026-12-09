@@ -7,6 +7,7 @@ import { useNavigate } from 'react-router'
 import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { useChatItems } from '@/app/chat/items/use-chat-items'
 import { OverviewAgentScreen } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { useSimplifiedAgents } from '@/app/chat/sidebar/use-simplified-agents'
 import { useChatOwner } from '@/app/chat/use-chat-owner'
 import { mutateAndRefreshCronJobs } from '@/app/cron/cron-actions'
 import { CRON_ROUTE } from '@/app/routes'
@@ -22,7 +23,7 @@ import { Switch } from '@/components/ui/switch'
 import { Tip } from '@/components/ui/tooltip'
 import { ContribRender } from '@/contrib/react/boundary'
 import type { DesktopAgentRoster } from '@/global'
-import { type CronJob, pauseCronJob, resumeCronJob } from '@/hermes'
+import { type CronJob, pauseCronJob, resumeCronJob, type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { openExternalLink } from '@/lib/external-link'
 import { Plus } from '@/lib/icons'
@@ -37,8 +38,9 @@ import { activeGatewayConnectionId } from '@/store/gateway'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { notifyError } from '@/store/notifications'
 import { $activeOverviewContribution } from '@/store/overview-contributions'
+import { machineOrderKey } from '@/store/portal-agent-order'
 import { openPreview } from '@/store/preview'
-import { $activeGatewayProfile } from '@/store/profile'
+import { $activeGatewayProfile, defaultAgentDisplayName } from '@/store/profile'
 import { $approvalRequests, $secretRequests, $sudoRequests } from '@/store/prompts'
 import { $activeSessionId, $gatewayState } from '@/store/session'
 import { $delegatingSessionIds, $sessionDotStateById } from '@/store/session-dot-state'
@@ -306,12 +308,31 @@ function OverviewPaneHost() {
 
   return <OverviewPaneContent />
 }
+
+const NO_SESSIONS: SessionInfo[] = []
+
+/** The name and orb the sidebar row shows for this chat's agent (Bot Mode title, display name, the
+ *  machine its artwork is stored under), never a hard-coded default. A draft with no pinned machine
+ *  belongs to the one in front, as the conversation header reads it. The profile list describes the
+ *  machine in front only: another machine's agent reads neutrally until its own roster arrives,
+ *  never as a same-named local profile. */
+function useOverviewAgent(connectionId: string | undefined, sessionId: null | string, profile: null | string) {
+  const agentLabel = useAgentLabel()
+  const { agents, owner } = useSimplifiedAgents(NO_SESSIONS)
+  const name = profile || 'default'
+  const machine = machineOrderKey(connectionId ?? (sessionId ? undefined : owner))
+  const agent = agents.find(item => item.profile === name && machineOrderKey(item.connectionId) === machine)
+  const inFront = !connectionId || machine === machineOrderKey(owner)
+  const fallback = inFront ? agentLabel(name) : defaultAgentDisplayName(name)
+
+  return { name: agent?.label ?? fallback, orbConnectionId: agent?.connectionId ?? connectionId }
+}
+
 function OverviewPaneContent() {
   const { t } = useI18n()
   const advancedChrome = useStore($showsAdvancedChrome)
   const copy = useChatItemsCopy()
   const navigate = useNavigate()
-  const agentLabel = useAgentLabel()
   const focusedId = useStore($focusedStoredSessionId)
   const runtimeId = useStore($activeSessionId)
   const ambientProfile = useStore($activeGatewayProfile)
@@ -322,7 +343,7 @@ function OverviewPaneContent() {
   const status = useAgentStatus(owner.connectionId, runtimeId, focusedId, needs.length > 0)
   const { pending, toggle } = useRoutineToggle(owner.connectionId, owner.profile)
   const profile = owner.profile ?? ambientProfile
-  const name = !profile || profile === 'default' ? 'Hermes' : agentLabel(profile)
+  const { name, orbConnectionId } = useOverviewAgent(owner.connectionId, focusedId, profile)
   const [itemFilter, setItemFilter] = useState<'all' | 'artifacts' | 'files' | 'links'>('all')
 
   const openRoutine = (job: (typeof routines)[number]) => {
@@ -398,7 +419,7 @@ function OverviewPaneContent() {
           <span className="portal-overview-orb">
             <AgentOrb
               className="portal-overview-orb-tile"
-              connectionId={owner.connectionId}
+              connectionId={orbConnectionId}
               profile={profile}
               size={88}
             />

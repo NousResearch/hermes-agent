@@ -115,7 +115,7 @@ describe('portal desktop caption symmetry', () => {
 
     expect(rule).toBeDefined()
     expect(rule).toContain('top: calc(var(--portal-workspace-inset-top) + 1px);')
-    expect(rule).toContain('right: var(--portal-workspace-inset-end);')
+    expect(rule).toContain('right: calc(var(--portal-workspace-inset-end) + 1px);')
     expect(rule).toContain('height: var(--portal-chat-bar-height);')
     // 6px inset + 1px frame stroke + 48 / 2 = 31px, the header row's own centreline.
     expect(rule).toContain('border-start-end-radius: calc(var(--portal-radius-frame) - 1px);')

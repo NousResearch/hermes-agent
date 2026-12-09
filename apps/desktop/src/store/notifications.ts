@@ -128,6 +128,7 @@ export function isDiskFullErrorMessage(message: string): boolean {
 const KEYS_ROUTE = (envKey: string) => `/settings?tab=keys&key=${encodeURIComponent(envKey)}`
 const GATEWAY_SETTINGS_ROUTE = '/settings?tab=gateway'
 const MAINTENANCE_ROUTE = '/command-center?section=maintenance'
+const COMPRESSION_MODEL_ROUTE = '/settings?tab=config:model&aux=compression'
 
 /** One-click recoveries reused by several rules. */
 export const RECOVERY_ACTIONS = {
@@ -154,6 +155,10 @@ export const RECOVERY_ACTIONS = {
   openMaintenance: (): NotificationAction => ({
     label: translateNow('notifications.actions.openMaintenance'),
     onClick: () => requestRoute(MAINTENANCE_ROUTE)
+  }),
+  openCompressionModel: (): NotificationAction => ({
+    label: translateNow('assistant.thread.errorChooseCompressionModel'),
+    onClick: () => requestRoute(COMPRESSION_MODEL_ROUTE)
   })
 }
 

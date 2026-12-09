@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "Fogalmazd át, és küldd el 
 userMessages.turn.code.contentPolicyBlocked.title: "A modellszolgáltató visszautasította ezt a kérést (tartalmi irányelv)"
 userMessages.turn.code.contextOverflow.hint: "Futtasd a /compress parancsot, majd /retry."
 userMessages.turn.code.contextOverflow.title: "A beszélgetés túl hosszú ehhez a modellhez"
+userMessages.turn.code.dataPolicyDenied.hint: "Válts tanítás nélküli modellre a /model paranccsal, vagy kezdj új csevegést a /new paranccsal."
+userMessages.turn.code.dataPolicyDenied.title: "Ez a modell tanulhat az adataidból, és ez a csevegés egy csatlakoztatott alkalmazás eredményét tartalmazza"
 userMessages.turn.code.formatError.hint: "Próbáld a /retry parancsot; ha nem múlik, válts a /model paranccsal."
 userMessages.turn.code.formatError.hintNoRetry: "Válassz másik modellt a /model paranccsal; ha nem múlik, válts szolgáltatót is ugyanott."
 userMessages.turn.code.formatError.title: "A modellszolgáltató elutasította a kérés formátumát"

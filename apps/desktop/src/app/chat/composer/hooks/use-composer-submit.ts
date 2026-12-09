@@ -9,7 +9,7 @@ import { triggerHaptic } from '@/lib/haptics'
 import { isTouchInteraction } from '@/lib/touch-interaction'
 import { type BackendTransitionKind, changesBackend } from '@/store/backend-transition'
 import type { BusyInputMode } from '@/store/busy-input-mode'
-import { hasClarifyOther, hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
+import { hasClarifyRequest, skipClarifyRequest } from '@/store/clarify'
 import {
   type ComposerAttachment,
   freezeComposerTransportPayload,
@@ -485,17 +485,13 @@ export function useComposerSubmit({
     // /btw and /bg run beside the turn (snapshot / separate session) and touch
     // no parked card. With attachments the draft isn't routed as a slash
     // command, so it falls back to the ordinary-message behavior.
-    //
-    // Text typed for a clarify's Other is that question's answer, read literally like the card's own
-    // field: a leading slash there is words, not a command.
-    const command = !attachments.length && !hasClarifyOther(sessionId)
-    const isSideQuestion = command && isSideTaskSlashCommand(text)
+    const isSideQuestion = !attachments.length && isSideTaskSlashCommand(text)
 
     if (!payloadPresent || queueEdit || isSideQuestion) {
       return null
     }
 
-    const slashCommand = command && SLASH_COMMAND_RE.test(text.trim())
+    const slashCommand = !attachments.length && SLASH_COMMAND_RE.test(text.trim())
 
     // Like dispatchSubmit's restore: an answer that never reached the backend gives the words back.
     const answeredScope = draftScopeRef.current

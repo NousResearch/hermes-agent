@@ -380,11 +380,13 @@ export function useSessionTileDelegate({
           return false
         }
 
+        // The tile's own machine: its stored id may also exist elsewhere.
         return await branchLoadedSession({
           busy: state.busy,
           cwd: state.cwd,
           messageId,
           messages: state.messages,
+          owner: sessionTileOwnerRoute(storedSessionId),
           runtimeId,
           storedSessionId
         })

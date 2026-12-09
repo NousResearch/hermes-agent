@@ -34,13 +34,15 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
+  $sessionsLimit,
   $sidebarOpen,
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
   $sidebarShowArchived,
   $sidebarStatusFilter,
   requestSessionSearchFocus,
-  setSidebarOpen
+  setSidebarOpen,
+  SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import {
   $portalCarriedSessions,
@@ -77,6 +79,7 @@ import {
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
 import { $sessionTiles } from '@/store/session-states'
+import { $sessionWindows } from '@/store/session-windows'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { $archivedSessions } from '@/store/sidebar-archive'
@@ -210,6 +213,8 @@ describe('Portal sidebar', () => {
     $pluginRecords.set({})
     $botMeta.set({})
     $groupChats.set({})
+    $sessionsLimit.set(SIDEBAR_SESSIONS_PAGE_SIZE)
+    $sessionWindows.set({})
     $lastRoster.set([])
     $treeDragging.set(null)
     $sessionListPinDragging.set(false)
@@ -441,6 +446,109 @@ describe('Portal sidebar', () => {
     fireEvent.click(screen.getByText('Regular chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'default' }))
   })
+  // HADESK-486: one gateway saved under a direct address and an SSH connection lists every chat
+  // through both, so each pinned chat showed twice in Pinned.
+  it('lists a pinned chat once when two connections reach the same gateway', () => {
+    const source = (connectionId: string, installId: string) =>
+      ({ connectionId, installId, kind: 'remote', label: connectionId, reachable: true }) as const
+    $fleetRoster.set({
+      sources: [source('lan-direct', 'gw-lan'), source('lan-ssh', 'gw-lan'), source('studio', 'gw-studio')],
+      agents: []
+    })
+    const pinnedRow = (connection_id: string, title: string) =>
+      makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title })
+    $sessions.set([
+      pinnedRow('lan-direct', 'Release plan'),
+      pinnedRow('lan-ssh', 'Release plan'),
+      // The same stored id on another gateway is another chat.
+      pinnedRow('studio', 'Studio plan')
+    ])
+    mount()
+
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pinned.getAllByText('Release plan')).toHaveLength(1)
+    expect(pinned.getAllByText('Studio plan')).toHaveLength(1)
+  })
+
+  it('keeps a pinned chat whose first copy sits under a hidden agent', () => {
+    const source = (connectionId: string) =>
+      ({ connectionId, installId: 'gw-lan', kind: 'remote', label: connectionId, reachable: true }) as const
+    $fleetRoster.set({ sources: [source('lan-direct'), source('lan-ssh')], agents: [] })
+    $hiddenSidebarAgents.set([agentSidebarKey({ connectionId: 'lan-direct', profile: 'default' })])
+    $sessions.set(
+      ['lan-direct', 'lan-ssh'].map(connection_id =>
+        makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title: 'Release plan' })
+      )
+    )
+    mount()
+
+    expect(within(screen.getByRole('region', { name: 'Pinned' })).getAllByText('Release plan')).toHaveLength(1)
+  })
+
+  it('lists the reachable copy of a pinned chat when its other connection is offline', () => {
+    $fleetRoster.set({
+      sources: [
+        { connectionId: 'lan-direct', installId: 'gw-lan', kind: 'remote', label: 'direct', reachable: false },
+        { connectionId: 'lan-ssh', installId: 'gw-lan', kind: 'remote', label: 'ssh', reachable: true }
+      ],
+      agents: []
+    })
+    const copy = (connection_id: string, title: string) =>
+      makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title })
+    $sessions.set([copy('lan-direct', 'Stale copy'), copy('lan-ssh', 'Live copy')])
+    mount()
+
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    expect(pinned.getByText('Live copy')).toBeTruthy()
+    expect(pinned.queryByText('Stale copy')).toBeNull()
+  })
+
+  // The one pin left must open: the click guard refuses a copy on another route than the open tile,
+  // and a signed-out connection answers its list but cannot open the chat.
+  it.each([
+    {
+      name: 'the route its open tile uses',
+      owner: 'lan-direct',
+      sources: { 'lan-direct': {}, 'lan-ssh': {} },
+      openOn: 'lan-ssh'
+    },
+    {
+      name: 'a signed-in route over a signed-out one',
+      owner: 'cloud',
+      sources: { cloud: { needsSignIn: true }, 'lan-ssh': {} },
+      openOn: undefined
+    }
+  ])('keeps the pinned copy that opens: $name', ({ owner, sources, openOn }) => {
+    $apiRequestScope.set({ connectionId: owner, profile: null })
+    $fleetRoster.set({
+      sources: Object.entries(sources).map(([connectionId, extra]) => ({
+        connectionId,
+        installId: 'gw-lan',
+        kind: 'remote',
+        label: connectionId,
+        reachable: true,
+        ...extra
+      })),
+      agents: []
+    })
+    $sessions.set(
+      Object.keys(sources).map(connection_id =>
+        makeSessionInfo({ id: 'shared-id', connection_id, pinned: true, profile: 'default', title: `Plan via ${connection_id}` })
+      )
+    )
+
+    if (openOn) {
+      $sessionTiles.set([{ storedSessionId: 'shared-id', ownerRoute: { connectionId: openOn, profile: 'default' } }])
+    }
+
+    mount()
+
+    const pinned = within(screen.getByRole('region', { name: 'Pinned' }))
+    fireEvent.click(pinned.getByText('Plan via lan-ssh'))
+    expect(pinned.queryByText(/Plan via (lan-direct|cloud)/)).toBeNull()
+    expect(resume).toHaveBeenCalledWith('shared-id', expect.objectContaining({ connection_id: 'lan-ssh' }))
+  })
+
   it('hides only the chosen machine’s agent, preserves its chats in search, and restores it after remount', async () => {
     vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
     $sessions.set([
@@ -498,6 +606,37 @@ describe('Portal sidebar', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
     expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+  })
+
+  // HADESK-489: only the window's own machine reported truncation, so another machine's agent stopped at page one.
+  it('pages older chats inside an agent on another machine once its window comes back full', async () => {
+    const chat = (connection_id: string, n: number) =>
+      makeSessionInfo({ id: `${connection_id}-${n}`, connection_id, profile: 'default', title: `${connection_id} chat ${n}` })
+    $sessions.set([chat('lan', 1), chat('lan', 2), chat('lan', 3), chat('studio', 1)])
+    $sessionsLimit.set(3)
+    const loadMore = vi.fn()
+    mount({ onLoadMoreSessions: loadMore })
+    const lan = await screen.findByRole('group', { name: /· lan$/ })
+
+    fireEvent.click(await within(lan).findByRole('button', { name: 'Load more' }))
+    expect(loadMore).toHaveBeenCalledTimes(1)
+    // A machine whose chats all fit in the window has nothing older to page.
+    expect(
+      within(screen.getByRole('group', { name: /· studio$/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
+  })
+
+  it('keeps Load more on another machine whose read of the raised page failed', async () => {
+    const chat = (n: number) =>
+      makeSessionInfo({ id: `lan-${n}`, connection_id: 'lan', profile: 'default', title: `lan chat ${n}` })
+    $sessions.set([chat(1), chat(2), chat(3)])
+    // Load more raised the page to 6; lan's read failed, so its rows are still the 3-row page.
+    $sessionsLimit.set(6)
+    $sessionWindows.set({ lan: 3 })
+    mount()
+    const lan = await screen.findByRole('group', { name: /· lan$/ })
+
+    expect(await within(lan).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
 
   it('keeps an agent whose loaded chats are all pinned foldable while its older chats are unloaded', async () => {

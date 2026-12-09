@@ -2104,7 +2104,18 @@ export const koOverrides = {
         heldBody: v =>
           `이 빌드는 안정 릴리스 ${v}보다 최신입니다. 세션이 이미 ${v}에서 열 수 없는 게이트웨이 런타임을 쓰고 있어, 더 새로운 안정 릴리스가 나올 때까지 Hermes는 이 빌드에 머뭅니다.`,
         rollbackAction: v => `${v}(으)로 롤백`,
-        allChanges: '모든 변경 사항 보기'
+        allChanges: '모든 변경 사항 보기',
+        packagedStableDescription:
+          '이 패키지는 안정 릴리스를 따릅니다. 이 앱을 대체하지 않고 야간 미리보기 빌드를 써 보려면 카나리를 나란히 설치하세요.',
+        packagedStoreDescription:
+          '이 안정 빌드의 업데이트는 Microsoft Store가 관리합니다. 카나리는 야간 미리보기 빌드를 써 보기 위한 별도의 나란히 설치본입니다.',
+        packagedCanaryDescription:
+          '이 패키지는 야간 카나리 미리보기 빌드를 따릅니다. 배포된 릴리스도 쓰려면 안정 버전을 나란히 설치하세요.',
+        packagedChannelDescription: c =>
+          `이 패키지는 ${c} 채널용으로 빌드되었습니다. 배포된 릴리스도 쓰려면 안정 버전을 나란히 설치하세요.`,
+        aboutCanary: '카나리 소개',
+        downloadCanary: '카나리 다운로드',
+        downloadStable: '안정 버전 다운로드'
       },
       prestageTitle: '백그라운드에서 업데이트 준비',
       prestageDesc: 'Hermes가 실행되는 동안 앱 업데이트를 내려받아 준비해 두어, 다시 시작하는 데 몇 초면 됩니다.',

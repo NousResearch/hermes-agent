@@ -246,3 +246,25 @@ async def test_a_retired_authority_refuses_instead_of_reading_its_closed_store(t
     db.close()
     reply = await viewer.dispatch(request)
     assert reply['error']['data'] == {'reason': 'runtime_retired'}, reply
+
+
+@pytest.mark.asyncio
+async def test_a_request_waiting_on_owner_scope_refuses_when_retired_mid_wait(tmp_path, monkeypatch):
+    """If retirement closes the store while async_owner_scope prepares in a worker, dispatch rechecks."""
+    from contextlib import asynccontextmanager
+    import gateway.session_authorities as authorities
+
+    db = storage_handle(tmp_path)
+    epoch = db.runtime.begin_epoch(instance_id='test')
+    authority = SessionAuthority(SimpleNamespace(), profile_id='test', instance_id='test', epoch=epoch, persistence=db)
+    viewer = AuthorityConnection(authority, object(), {'user_id': 'human'})
+
+    @asynccontextmanager
+    async def retire_during_scope(_auth):
+        authority.retired = True
+        db.close()
+        yield
+
+    monkeypatch.setattr(authorities, 'async_owner_scope', retire_during_scope)
+    reply = await viewer.dispatch({'id': 2, 'method': 'session.list', 'params': {'title': 'Bot Chat'}})
+    assert reply['error']['data'] == {'reason': 'runtime_retired'}, reply

@@ -151,6 +151,7 @@ class PluginCatalogEntry:
     known_issues: list[str] = field(default_factory=list)  # #124058: informational; drivers come from plugin-catalog/*.yaml
     # Maintainer-set: scanner findings reviewed at ``sha`` that stop counting toward the scan verdict there.
     reviewed_scan_findings: tuple[ReviewedScanFinding, ...] = ()
+    tags: list[str] = field(default_factory=list)  # search metadata only
 
     @property
     def install_identifier(self) -> str:
@@ -172,6 +173,7 @@ class PluginCatalogEntry:
                 "provides_middleware": list(caps.provides_middleware), "requires_env": list(caps.requires_env),
             },
             "known_issues": list(self.known_issues),
+            **({"tags": list(self.tags)} if self.tags else {}),
         }
 
 
@@ -219,6 +221,17 @@ def _reviewed_scan_findings(raw: Any, label: str) -> tuple[ReviewedScanFinding, 
     if len(parsed) != len(items) or (raw is not None and not isinstance(raw, list)):
         logger.warning("Plugin catalog: %s: ignoring malformed reviewed_scan_findings item(s)", label)
     return parsed
+
+
+def _search_tags(raw: Any, label: str) -> list[str]:
+    # Match the admission validator; malformed metadata must not drop an entry.
+    if (isinstance(raw, list) and len(raw) <= 12
+            and all(isinstance(tag, str) and len(tag) <= 40
+                    and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", tag) for tag in raw)
+            and len(set(raw)) == len(raw)):
+        return list(raw)
+    logger.warning("Plugin catalog: %s: ignoring invalid tags", label)
+    return []
 
 
 def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
@@ -271,6 +284,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
         requires_hermes=str(data.get("requires_hermes") or "").strip(),
         subdir=str(data.get("subdir") or "").strip(), docs_url=docs_url,
         version=version, image=image, screenshots=screenshots, readme=data.get("readme") is not False,
+        tags=_search_tags(data.get("tags", []), label),
         platforms=_str_list(data.get("platforms")),
         title=str(data.get("title") or "").strip(), onboarding=data.get("onboarding") is True, default=default,
         known_issues=_str_list(data.get("known_issues")),
@@ -353,12 +367,14 @@ def get_catalog_entry(name: str, catalog_dir: Optional[Path] = None) -> Optional
 
 
 def filter_entries(entries: list[PluginCatalogEntry], query: str) -> list[PluginCatalogEntry]:
-    """Case-insensitive substring match over name, description and declared tools; empty query = all."""
+    """Case-insensitive substring match over names, descriptions, tools and search tags."""
     q = (query or "").strip().lower()
     if not q:
         return entries
+    tag_query = " ".join(q.replace("-", " ").split())
     return [e for e in entries
-            if any(q in h.lower() for h in (e.name, e.description, *e.capabilities.provides_tools))]
+            if any(q in h.lower() for h in (e.name, e.description, *e.capabilities.provides_tools))
+            or (tag_query and any(tag_query in tag.replace("-", " ") for tag in e.tags))]
 
 
 def search_catalog(query: str) -> list[PluginCatalogEntry]:

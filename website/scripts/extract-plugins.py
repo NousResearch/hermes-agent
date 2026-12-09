@@ -111,6 +111,17 @@ def _screenshots(raw, file_name: str, entry: str) -> list[str]:
     return shots[:MAX_SCREENSHOTS]
 
 
+def _search_tags(raw, file_name: str, entry: str) -> list[str]:
+    # Match the admission validator; malformed metadata must not drop an entry.
+    if (isinstance(raw, list) and len(raw) <= 12
+            and all(isinstance(tag, str) and len(tag) <= 40
+                    and re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", tag) for tag in raw)
+            and len(set(raw)) == len(raw)):
+        return raw
+    _log(f"{file_name} ({entry}): ignoring invalid tags")
+    return []
+
+
 def _str_list(value) -> list[str]:
     if isinstance(value, str):
         return [value] if value.strip() else []
@@ -280,6 +291,10 @@ def load_catalog_entries(catalog_dir: Path, stars: dict[str, int] | None = None,
             "addedAt": dates.get(path.name, {}).get("addedAt"),
             "updatedAt": dates.get(path.name, {}).get("updatedAt"),
         })
+
+        tags = _search_tags(raw.get("tags", []), path.name, name)
+        if tags:
+            entries[-1]["tags"] = tags
 
     # Most-starred first (unknown = 0), then name so the order is stable; tier does not rank.
     entries.sort(key=lambda e: (-(e["stars"] or 0), e["name"]))

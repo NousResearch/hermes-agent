@@ -45,7 +45,12 @@ async def restore_heartbeat_watches(runner) -> None:
             return restored
         # Only routes whose session holds an active row anywhere need a profile resolve; the
         # resolved profile still confirms below. An unprovable store keeps the full sweep.
-        wanted = None if None in per_home else set().union(*per_home)
+        wanted: set[str] | None = set()
+        for ids in per_home:
+            if ids is None:
+                wanted = None
+                break
+            wanted.update(ids)
         with _profile_runtime_scope(home):
             # Enter each profile's scope once per scan, not once per routed session: a scope entry
             # hydrates the secret scope and terminal policy, so N sessions cost N parses otherwise.

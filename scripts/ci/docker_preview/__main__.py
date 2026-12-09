@@ -17,7 +17,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping
 
-from scripts.ci.docker_preview import gate, github, membership, oci, plan, pr, publish, stamp
+from scripts.ci.docker_preview import gate, github, membership, oci, plan, pr, publish, report, stamp
 
 API = "https://api.github.com"
 
@@ -60,6 +60,8 @@ COMMANDS: dict[str, Handler] = {
     "prepare-context": stamp.main,
     "validate": oci.main,
     "publish": publish.main,
+    "report": report.main,
+    "verdict": report.verdict,
     "admit": _admit,
     "ack": _ack,
     "notify": _notify,

@@ -335,6 +335,12 @@ export const SETTINGS_MANIFEST = {
         return { label: theme.sidebarView, description: theme.sidebarViews.cards[1] }
       }
     },
+    recentChats: {
+      subpage: 'chat-display',
+      keywords: ['recent', 'sidebar', 'chats', 'unpinned', 'latest'],
+      available: portal => portal,
+      copy: (_t, _portal, locale) => advancedRowCopy('recentChats', locale)
+    },
     artwork: {
       subpage: 'general',
       keywords: ['artwork', 'art', 'background', 'wallpaper', 'canvas', 'visual', 'paint'],

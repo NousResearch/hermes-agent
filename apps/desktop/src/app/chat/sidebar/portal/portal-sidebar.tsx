@@ -19,6 +19,7 @@ import { useI18n } from '@/i18n'
 import { forkParentId } from '@/lib/session-branch-tree'
 import {
   $portalAgentChatOrder,
+  $portalRecentSectionEnabled,
   agentSidebarKey,
   type AgentSidebarOwner,
   setAgentChatOrder
@@ -57,6 +58,7 @@ import { $sidebarSnapshotRefreshing } from '@/store/sidebar-snapshot'
 import type { ChatSidebar } from '../index'
 import { ProjectDialog } from '../project-dialog'
 import { WorktreeDialog } from '../projects/worktree-dialog'
+import { portalRecentRows } from '../recent-sessions'
 import { $sessionListPinDragging } from '../reorderable-list'
 import { moveRowFocus } from '../row-focus'
 import { SidebarLoadErrorState, SidebarSessionSkeletons, SidebarStorageCorruptNotice } from '../section-states'
@@ -64,6 +66,7 @@ import { SimplifiedAgentList } from '../simplified-agent-list'
 import { useBotModeLoaded } from '../simplified-bot-chat-row'
 import { SimplifiedNewSession } from '../simplified-new-session'
 import { SimplifiedPinnedSessions } from '../simplified-pinned-sessions'
+import { SimplifiedRecentSessions } from '../simplified-recent-sessions'
 import { sessionRowKey } from '../simplified-session-identity'
 import { type SessionListCap, SimplifiedSessionList } from '../simplified-session-list'
 import { useAgentSidebar } from '../use-agent-sidebar'
@@ -488,6 +491,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
   const [sectionsEl, setSectionsEl] = useState<HTMLDivElement | null>(null)
   const [layoutMetrics, setLayoutMetrics] = useState({ agentsViewportHeight: 0, screenChromePx: 0, sectionsHeight: 0 })
   const chatOrder = useStore($portalAgentChatOrder)
+  const recentEnabled = useStore($portalRecentSectionEnabled)
   const compactDensity = useStore($portalDensity) === 'compact'
   const pinnedAgentLabel = useMemo(() => sessionAgentLabeler(agents.agents, agents.owner), [agents])
   // Session-only stepped expansion (+10 per click) so one lookup never permanently blows up the sidebar.
@@ -678,6 +682,20 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
       screenChromePx: layoutMetrics.screenChromePx,
       sectionsHeight: layoutMetrics.sectionsHeight
     })
+    const recent = portalRecentRows({
+      activeConnection,
+      activeProfile,
+      agents: agents.agents,
+      enabled: recentEnabled,
+      // Like Pinned, Recent steps aside while a search or a status filter is showing.
+      filtering: statusOrArchivedFiltering,
+      searching,
+      owner: agents.owner,
+      pinnedIds: shared.pinnedIds,
+      sessionsByAgent: agents.sessionsByAgent,
+      sort: rows => sortPortalSessions(rows, ordering, dotStates)
+    })
+
     return (
       <>
         {nothingFound && (
@@ -711,6 +729,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
           ) : (
             !searching && !statusOrArchivedFiltering && <PortalPinnedShelf />
           )}
+          <SimplifiedRecentSessions {...shared} sessions={recent} />
           {groups && <PortalGroupChats matches={groups} />}
           <SimplifiedAgentList
             agents={agents}

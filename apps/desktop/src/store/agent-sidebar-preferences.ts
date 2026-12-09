@@ -56,6 +56,20 @@ export const $portalGroupChatsSectionOpen = persistentAtom(
   Codecs.bool
 )
 
+/** Redesign-only: whether the Recent section is offered at all (Settings › Appearance). Off by default. */
+export const $portalRecentSectionEnabled = persistentAtom(
+  'hermes.desktop.portalSidebar.recentEnabled.global.v1',
+  false,
+  Codecs.bool
+)
+
+/** Redesign-only Recent section disclosure (the selected agent's unpinned chats). */
+export const $portalRecentSectionOpen = persistentAtom(
+  'hermes.desktop.portalSidebar.recentOpen.global.v1',
+  true,
+  Codecs.bool
+)
+
 /** A hand-made order for one agent's chats: durable session ids as arranged, and when. */
 export interface AgentChatOrder {
   at: number

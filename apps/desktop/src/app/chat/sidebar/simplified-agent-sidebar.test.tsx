@@ -441,6 +441,7 @@ describe('Portal sidebar', () => {
     expect(within(agentGroup).queryByText('Chats', { exact: true })).toBeNull()
     expect(within(agentGroup).queryByLabelText('Agents: Hermes')).toBeNull()
     expect(screen.getByLabelText('Agents: research')).toBeTruthy()
+    expect(screen.queryByRole('region', { name: 'Recent' })).toBeNull()
     fireEvent.click(screen.getByText('Regular chat'))
     expect(resume).toHaveBeenCalledWith('regular', expect.objectContaining({ profile: 'default' }))
   })

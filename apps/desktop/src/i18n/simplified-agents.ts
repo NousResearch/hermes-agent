@@ -6,6 +6,8 @@ export interface SimplifiedAgentsCopy {
   description: string
   chats: string
   agents: string
+  /** Section of the selected agent's unpinned chats. */
+  recent: string
   settings: string
   library: string
   /** The open Chats rail destination toggles the chat sidebar (Figma 1057:8047 / 1057:8049). */
@@ -43,6 +45,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     description: 'Use the new navigation, sidebar, and chat layout. Turn off to restore the classic interface.',
     chats: 'Chats',
     agents: 'Agents',
+    recent: 'Recent',
     settings: 'Agent settings',
     library: 'Library',
     hideChats: 'Hide chats',
@@ -74,6 +77,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       'Utiliser la nouvelle navigation, la barre latérale et la disposition des discussions. Désactiver pour retrouver l’interface classique.',
     chats: 'Discussions',
     agents: 'Agents',
+    recent: 'Récentes',
     settings: 'Paramètres de l’agent',
     library: 'Bibliothèque',
     hideChats: 'Masquer les discussions',
@@ -105,6 +109,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       'Neue Navigation, Seitenleiste und Chatansicht verwenden. Ausschalten, um zur klassischen Oberfläche zurückzukehren.',
     chats: 'Chats',
     agents: 'Agenten',
+    recent: 'Zuletzt',
     settings: 'Agenteneinstellungen',
     library: 'Bibliothek',
     hideChats: 'Chats ausblenden',
@@ -136,6 +141,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       'Usar la nueva navegación, barra lateral y distribución del chat. Desactivar para volver a la interfaz clásica.',
     chats: 'Chats',
     agents: 'Agentes',
+    recent: 'Recientes',
     settings: 'Ajustes del agente',
     library: 'Biblioteca',
     hideChats: 'Ocultar chats',
@@ -167,6 +173,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
       '新しいナビゲーション、サイドバー、チャットレイアウトを使用します。オフにすると従来のインターフェースに戻ります。',
     chats: 'チャット',
     agents: 'エージェント',
+    recent: '最近',
     settings: 'エージェント設定',
     library: 'ライブラリ',
     hideChats: 'チャットを隠す',
@@ -197,6 +204,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     description: '使用全新的导航、侧边栏和对话布局。关闭后恢复经典界面。',
     chats: '对话',
     agents: '智能体',
+    recent: '最近',
     settings: '智能体设置',
     library: '资源库',
     hideChats: '隐藏对话',
@@ -227,6 +235,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     description: '使用全新的導覽、側邊欄和對話版面。關閉後恢復經典介面。',
     chats: '對話',
     agents: '智慧體',
+    recent: '最近',
     settings: '智慧體設定',
     library: '資源庫',
     hideChats: '隱藏對話',
@@ -257,6 +266,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     description: 'Новая навигация, боковая панель и оформление чата. Выключите, чтобы вернуть классический интерфейс.',
     chats: 'Чаты',
     agents: 'Агенты',
+    recent: 'Недавние',
     settings: 'Настройки агента',
     library: 'Библиотека',
     hideChats: 'Скрыть чаты',
@@ -287,6 +297,7 @@ export const simplifiedAgentsCopy: Record<BundledLocale, SimplifiedAgentsCopy> =
     description: 'استخدم التنقل والشريط الجانبي وتخطيط المحادثات الجديد. أوقف الخيار لاستعادة الواجهة الكلاسيكية.',
     chats: 'المحادثات',
     agents: 'الوكلاء',
+    recent: 'الأخيرة',
     settings: 'إعدادات الوكيل',
     library: 'المكتبة',
     hideChats: 'إخفاء المحادثات',

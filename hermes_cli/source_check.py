@@ -723,6 +723,13 @@ def _load_home_dotenv(home: Path) -> None:
 
 
 def main() -> None:
+    # Desktop runs this by path when the install has no launcher, so no entry point imported the
+    # bootstrap: without it, Windows looks for the bare ``git`` in the checkout before PATH.
+    try:
+        import hermes_bootstrap
+    except ModuleNotFoundError as exc:
+        if exc.name != "hermes_bootstrap":
+            raise
     import argparse
     import contextlib
     import sys

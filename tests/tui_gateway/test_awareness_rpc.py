@@ -9,14 +9,15 @@ from __future__ import annotations
 
 from pathlib import Path
 import pytest
-import hermes_yaml as yaml
 
+from hermes_cli.config_backend import get_config_backend
 from tui_gateway import server
 
 
 def _read(home: Path) -> dict:
-    path = home / "config.yaml"
-    return (yaml.safe_load(path.read_text(encoding="utf-8")) or {}) if path.exists() else {}
+    """The profile's user config layer, through the config backend (never raw YAML)."""
+    backend = get_config_backend()
+    return dict(backend.read_user_doc(home) or {}) if backend.exists(home) else {}
 
 
 @pytest.fixture

@@ -21,6 +21,7 @@ if TYPE_CHECKING:
     _served_profile_homes: set[Path]
 
     def profile_name_for_home(home: Path) -> str | None: ...
+    def _launch_home() -> Path: ...
     def _event_frame(event_type: str, session_id: str, payload: dict) -> dict: ...
     def _broadcast_global_event(event_type: str, payload: dict, *, skip: set | None = None) -> None: ...
 
@@ -238,12 +239,13 @@ def resolve_served_profile_skins() -> dict[str, dict]:
 
 def _broadcast_profile_skin(home: Path, payload: dict, *, skip: set | None = None) -> None:
     """Push *payload* for *home* to live transports watching that profile (used after ``config.set skin``
-    so session-less host-scoped Desktop/Webapp tabs and profile-bound TUIs repaint immediately)."""
+    so session-less host-scoped Desktop/Webapp tabs and profile-bound TUIs repaint immediately).
+    Runs inside the writing owner's scope, where ``_watcher_home()`` is that profile's home."""
     if not isinstance(payload, dict) or not payload:
         return
     skip_peers = skip or set()
     by_home, host_scoped, launch_bound = _skin_transports()
-    launch = _watcher_home()
+    launch = _launch_home()
     launch_resolved = _resolve_path_cached(launch)
     target_resolved = _resolve_path_cached(home)
     profile_name = _profile_name_for_watched_home(home, launch, launch_resolved)

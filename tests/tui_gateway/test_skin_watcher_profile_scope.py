@@ -238,6 +238,40 @@ def test_owner_skin_rpc_broadcast_updates_secondary_baseline_and_reaches_host_sc
     assert _skins(default_peer) == ["slate"]
 
 
+def test_owner_skin_rpc_in_the_owner_scope_repaints_that_profiles_peers_only(homes, monkeypatch):
+    """``config.set skin`` runs inside ``AuthorityConnection.dispatch``'s ``async_owner_scope``, where
+    the scope's home is the writing profile's, not the launch home: a work write must reach work's
+    session-less TUI and never launch-home TUIs."""
+    import asyncio
+    from types import SimpleNamespace
+    from gateway.session_authorities import async_owner_scope
+    from gateway.session_tui_config import _broadcast_skin
+
+    server, _default, work = homes
+    monkeypatch.setattr(server, "_served_profile_homes", {work})
+    server._reset_change_notice_state()
+    host_peer, work_peer, default_peer = _Peer(host_scoped=True), _Peer(skin_home=str(work)), _Peer()
+    for peer in (host_peer, work_peer, default_peer):
+        server.register_live_transport(peer)
+    server._note_skin_broadcast()
+    server._broadcast_skin_if_changed()
+
+    _write_custom_skin(work, "synthwave-84")
+    _write_skin(work, "synthwave-84")
+    authority = SimpleNamespace(profile_id=str(work), sessions={},
+                                runner=SimpleNamespace(config=SimpleNamespace(multiplex_profiles=True)))
+
+    async def dispatch():
+        async with async_owner_scope(authority):
+            await _broadcast_skin(SimpleNamespace(authority=authority))
+
+    asyncio.run(dispatch())
+
+    assert _skins(default_peer) == []
+    assert _skins(work_peer) == ["synthwave-84"]
+    assert [(p["profile"], p["name"]) for p in _skin_events(host_peer)] == [("work", "synthwave-84")]
+
+
 def test_ws_gateway_ready_includes_profile_skins_only_for_host_scoped_sockets(homes, monkeypatch):
     """Host-scoped WS connections receive skin_profile + served profile_skins on gateway.ready
     and mark transport.host_scoped=True; profile-bound sockets omit profile_skins."""

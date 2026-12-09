@@ -607,6 +607,33 @@ async def test_an_agents_setting_follows_its_saved_connection_across_sockets(dev
 
 @pytest.mark.platforms("posix")  # real bash children, os.killpg
 @pytest.mark.asyncio
+async def test_a_chat_attached_with_its_agent_off_is_judged_by_that_connection(device_chat, tmp_path):
+    """Spark attaches to tower's chat with this agent Off: the chat is spark's now, so tower declaring again
+    does not turn it back on, and spark's Off keeps reaching it."""
+    from gateway import user_device_bridge
+    from tui_gateway.connection_capabilities import apply_client_capabilities
+    loop = asyncio.get_running_loop()
+    chat = await device_chat(_DesktopDevice(loop))
+    try:
+        tower = {**_descriptor(tmp_path, chat.work), "connection_id": "tower"}
+        spark_off = {**tower, "connection_id": "spark", "off_profiles": ["default"]}
+        apply_client_capabilities(chat.client, {"device": tower})
+        route = user_device_bridge.session_route(chat.authority, chat.session_id)
+        spark = _DesktopDevice(loop)
+        apply_client_capabilities(spark, {"device": spark_off})
+        user_device_bridge.note_connection(chat.authority, chat.session_id, spark)
+        assert route.withdrawn and route.transport is spark
+
+        apply_client_capabilities(chat.client, {"device": tower})
+        assert route.withdrawn
+        apply_client_capabilities(spark, {"device": spark_off})
+        assert route.withdrawn and route.descriptor["connection_id"] == "spark"
+    finally:
+        await _close(chat)
+
+
+@pytest.mark.platforms("posix")  # real bash children, os.killpg
+@pytest.mark.asyncio
 async def test_a_session_created_while_off_never_gets_the_device(device_chat, tmp_path):
     from gateway import user_device_bridge
     from tui_gateway.connection_capabilities import apply_client_capabilities

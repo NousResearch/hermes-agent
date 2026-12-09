@@ -1,5 +1,5 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
@@ -7,6 +7,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $defaultProfileRoute } from '@/store/default-profile'
 import { $fleetRoster } from '@/store/fleet-roster'
 import * as metrics from '@/store/ia-metrics'
+import { previewInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentAvatars, setPortalAgentAvatar } from '@/store/portal-agent-avatar'
 import * as profile from '@/store/profile'
 import { $selectedStoredSessionId } from '@/store/session'
@@ -383,4 +384,66 @@ it('leads the trigger and every agent row with that agent’s orb, never a 3-let
   const remote = rows.find(row => row.textContent?.includes('Beta'))
   expect(remote && indexOf(remote)).toBe('200')
   expect(remote && orbIn(remote)?.getAttribute('data-inverted')).toBe('true')
+})
+
+describe('New chat while main holds a chat (#166424)', () => {
+  const research = { profile: 'research', route: { connectionId: 'alpha', profile: 'research' } }
+
+  beforeEach(() => previewInterfaceMode('advanced'))
+  afterEach(() => previewInterfaceMode(null))
+
+  it('stacks a new tab instead of replacing the main chat', () => {
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
+
+  it('stacks a picked agent as a new tab too', () => {
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    openPicker()
+    fireEvent.click(screen.getByRole('option', { name: /^Hermes ·/ }))
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', {
+      profile: 'default',
+      route: { connectionId: 'alpha', profile: 'default' }
+    })
+    expect(profile.newSessionInAgent).not.toHaveBeenCalled()
+  })
+
+  it('takes the main chat when main is empty', () => {
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
+
+  it('keeps replacing the main chat in Simple mode, where only a ⌘/⌃-click stacks', () => {
+    previewInterfaceMode('simple')
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }))
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledOnce()
+
+    fireEvent.click(screen.getByRole('button', { name: 'New session' }), { metaKey: true })
+    expect(onSplit).toHaveBeenCalledExactlyOnceWith('center', research)
+    expect(profile.newSessionInAgent).toHaveBeenCalledOnce()
+  })
+
+  it('leaves the session.new shortcut on the main chat', () => {
+    $selectedStoredSessionId.set('open-chat')
+    const onSplit = vi.fn()
+    render(<SimplifiedNewSession onFallback={vi.fn()} onSplit={onSplit} sessions={[]} />)
+    act(() => {
+      requestSimplifiedNewSession()
+    })
+    expect(onSplit).not.toHaveBeenCalled()
+    expect(profile.newSessionInAgent).toHaveBeenCalledWith({ connectionId: 'alpha', profile: 'research' })
+  })
 })

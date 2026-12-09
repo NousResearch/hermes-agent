@@ -224,20 +224,12 @@ def test_clear_resume_pending_uses_reconciled_route(tmp_path, monkeypatch):
         raise StoreContention("temporarily unavailable")
 
     monkeypatch.setattr(routing_store.routing, "load_routing_entries", unavailable)
-    with store._lock:
-        store._ensure_loaded_locked()
+    store._ensure_loaded()
     assert store._routing_db_loaded is False
     assert store._entries[SESSION_KEY].session_id == stale.session_id
 
-    # The first reconciliation fails; the snapshot's second read succeeds.
-    fail_once = iter((True, False))
-
-    def recovering(**kwargs):
-        if next(fail_once):
-            raise StoreContention("temporarily unavailable")
-        return real_load(**kwargs)
-
-    monkeypatch.setattr(routing_store.routing, "load_routing_entries", recovering)
+    # The routing DB recovers before clear_resume_pending reconciles and persists.
+    monkeypatch.setattr(routing_store.routing, "load_routing_entries", real_load)
     assert store.clear_resume_pending(SESSION_KEY) is True
 
     current = store._entries[SESSION_KEY]

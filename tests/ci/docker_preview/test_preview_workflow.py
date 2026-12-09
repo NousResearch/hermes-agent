@@ -469,6 +469,17 @@ def test_a_rerun_is_not_skipped_by_the_prefilter_so_gate_refuses_it_loudly():
     assert "run_attempt" not in str(job("auth").get("if"))
 
 
+def test_auth_never_starts_after_the_run_was_cancelled():
+    assert job("auth") and runs(job("auth"), {}, cancelled=True) is False
+
+
+def test_the_prefilter_names_no_status_function():
+    # A plain prefilter gets GitHub's implicit success(); always() would start auth after a
+    # cancel, and a status function of its own would replace success() for any future need.
+    condition = str(job("auth").get("if", ""))
+    assert condition and not [fn for fn in ("always(", "success(", "failure(", "cancelled(") if fn in condition]
+
+
 PUBLISH_NEEDS = ("auth", "admit", "plan", "build")
 
 

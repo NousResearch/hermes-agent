@@ -568,6 +568,53 @@ def test_lease_release_prunes_the_holder_record(fresh_home):
 
 
 @pytest.mark.platforms("posix")
+def test_fenced_descendant_takes_no_lease(fresh_home, monkeypatch):
+    """#165895 review: a fenced descendant reads ``?mode=ro`` and cannot mutate the
+    board, so it must not open the lifecycle lock (``open("a+b")`` is EROFS on a
+    read-only mount) nor register itself as a writer holder."""
+    kb.create_board("fenced")
+    lock_path = kbc._board_lifecycle_lock_path(kb.board_dir("fenced") / "kanban.db")
+    assert lock_path is not None
+    # create_board() itself leases the board (it may have to remove directories),
+    # so start from no lock file at all: if the fenced reader opens one, that is
+    # the defect this test is about.
+    lock_path.unlink(missing_ok=True)
+
+    from agent import delegation_context
+
+    monkeypatch.setattr(delegation_context, "kanban_path_is_fenced", lambda path: True)
+
+    with kbc.connect_closing(board="fenced") as conn:
+        assert conn.execute("select 1").fetchone()[0] == 1
+
+    assert not lock_path.exists(), "a fenced reader opened the lifecycle lock"
+
+
+@pytest.mark.platforms("posix")
+def test_lock_open_failure_leaves_no_holder_record(fresh_home, monkeypatch):
+    """A holder record written before the open must not survive a failed open:
+    naming a process that never held the lock is the same wrong-holder failure as
+    naming only one of several."""
+    kb.create_board("openfail")
+    lock_path = kbc._board_lifecycle_lock_path(kb.board_dir("openfail") / "kanban.db")
+    registry = kbc._board_lifecycle_registry_path(lock_path)
+    real_open = Path.open
+
+    def boom(self, *args, **kwargs):
+        if self == lock_path:
+            raise PermissionError(13, "read-only file system", str(self))
+        return real_open(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", boom)
+    with pytest.raises(PermissionError):
+        kbc.connect(board="openfail")
+
+    monkeypatch.setattr(Path, "open", real_open)
+    assert kbc._board_lock_holders(lock_path) == []
+    assert list(registry.iterdir()) == []
+
+
+@pytest.mark.platforms("posix")
 def test_removal_override_logs_holders_and_removes_anyway(fresh_home, monkeypatch, caplog):
     kb.create_board("override")
     monkeypatch.setenv("HERMES_KANBAN_BOARD_REMOVAL_OVERRIDE", "1")

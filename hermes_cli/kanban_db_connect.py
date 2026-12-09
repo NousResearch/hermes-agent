@@ -876,12 +876,17 @@ def _acquire_board_connection_lease(path: Path):
     import fcntl
 
     lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # Record before taking the lock so a refusal never misses a live holder, but
+    # never leave that record behind if the open or the flock fails: a holder
+    # that cannot exist would be named as the reason removal is refused.
     record = _record_board_lock_holder(lock_path)
-    handle = lock_path.open("a+b")
+    handle = None
     try:
+        handle = lock_path.open("a+b")
         fcntl.flock(handle.fileno(), fcntl.LOCK_SH)
     except BaseException:
-        handle.close()
+        if handle is not None:
+            handle.close()
         _forget_board_lock_holder(record)
         raise
     return _BoardLifecycleLease(handle, record)
@@ -927,7 +932,14 @@ def connect(db_path: Optional[Path] = None, *, board: Optional[str] = None) -> s
     :func:`kanban_db_path` (``HERMES_KANBAN_DB`` -> ``HERMES_KANBAN_BOARD`` ->
     ``<root>/kanban/current`` -> ``default``)."""
     path = db_path if db_path is not None else _kb.kanban_db_path(board=board)
-    lease = _acquire_board_connection_lease(path)
+    # A fenced descendant reads with ``?mode=ro`` and cannot mutate the board, so
+    # the lease buys it nothing while costing it two things: ``lock_path.open("a+b")``
+    # raises ``EROFS``/``PermissionError`` under a read-only mount, turning a
+    # permitted read into a failure, and it registers a *writer* holder for a
+    # reader. Removal of that board is fenced by its owner (kvnloo review, #165895).
+    from agent.delegation_context import kanban_path_is_fenced
+
+    lease = None if kanban_path_is_fenced(path) else _acquire_board_connection_lease(path)
     try:
         conn = _connect_unleased(path, board=board)
         if lease is not None:

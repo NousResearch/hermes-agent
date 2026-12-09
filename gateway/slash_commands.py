@@ -890,11 +890,17 @@ class GatewaySlashCommandsMixin(
         stat = result.get("stat", "")
         diff = result.get("diff", "")
         untracked = result.get("untracked", [])
-        if result.get("empty") or (not stat and not diff and not untracked):
+        staged_stat, staged_diff = result.get("staged_stat", ""), result.get("staged_diff", "")
+        if result.get("empty") or (not stat and not diff and not untracked and not staged_stat):
             return t("gateway.diff.no_changes")
         out: list[str] = []
+        if staged_stat:  # the working-mode view's staged section, then label the rest as unstaged
+            out.append(f"**{t('cli.commands.diff.label_staged')}:**\n```\n{staged_stat}\n```")
+            if not stat_only and staged_diff:
+                out.append(self._fenced_truncated_diff(staged_diff))
         if stat:
-            out.append(f"```\n{stat}\n```")
+            label = f"**{t('cli.commands.diff.label_working')}:**\n" if staged_stat else ""
+            out.append(f"{label}```\n{stat}\n```")
         if untracked:
             shown = "\n".join(f"+ {rel}" for rel in untracked[:15])
             more = t("gateway.diff.more_untracked", count=len(untracked) - 15) if len(untracked) > 15 else ""

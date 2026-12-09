@@ -556,16 +556,17 @@ def _resolve_delegation_credentials(cfg: dict, parent_agent) -> dict:
         if parent_provider.lower().startswith("custom") and not has_named_identity:
             try:
                 target_model = values["model"] or parent_model
-                custom_identity = runtime_provider.canonical_custom_identity(
+                # A unique model owner outranks canonical recovery here: the parent URL may
+                # now belong to a different entry (moved endpoint), and canonical identity
+                # would name that URL's owner instead of the entry serving the target model.
+                custom_identity = (
+                    runtime_provider.find_custom_provider_identity_by_model(target_model)
+                    if target_model else None
+                ) or runtime_provider.canonical_custom_identity(
                     base_url=parent_base_url,
                     config_provider=parent_provider,
                     model=target_model,
                 )
-                if not custom_identity and target_model:
-                    # canonical_custom_identity withholds bare-custom recovery when the parent
-                    # URL's entries are another account's, without reaching the model signal.
-                    # A unique model owner still names the route the child must resolve.
-                    custom_identity = runtime_provider.find_custom_provider_identity_by_model(target_model)
                 if custom_identity:
                     runtime = runtime_provider.resolve_runtime_provider(
                         requested=custom_identity,

@@ -515,6 +515,19 @@ describe('createMediaProtocolHandler', () => {
     expect(onDevice.fetchRemote).not.toHaveBeenCalled()
   })
 
+  it('hands a local owner file URL clip to the local reader as a native path', async () => {
+    const deps = dependencies({
+      resolveRemoteConnection: vi.fn(async () => ({ baseUrl: 'http://127.0.0.1:9119', mode: 'local' as const }))
+    })
+
+    const response = await createMediaProtocolHandler(deps)(
+      request(`hermes-media://remote/${encodeURIComponent('file:///home/user/100%.mp4')}?connectionId=local`)
+    )
+
+    expect(response.status).toBe(206)
+    expect(deps.resolveLocalFile).toHaveBeenCalledWith('/home/user/100%.mp4')
+  })
+
   it('keeps the chat profile on a native SSH primary shared by a named profile', async () => {
     const endpoint: GatewayEndpoint = {
       api_origin: 'http://127.0.0.1:47002',

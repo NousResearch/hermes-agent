@@ -191,9 +191,11 @@ function PortalConnectionRow({ cloudOrigin, isCurrent, kindMeta, peerHint, ...ac
           </span>
           {status && <ConnectionStatusBadge status={status} />}
           {cloudOrigin && <CloudMachinePill origin={cloudOrigin} />}
-          {isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
-          {isPrimary && <Pill>{s.primaryPill}</Pill>}
-          {conn.kind === 'local' && <Pill>{s.managedPill}</Pill>}
+          {/* The app-managed device is the baseline every other row is compared with: its "current"
+              and "primary" are this page's own defaults and its description already says the app runs
+              it, so one status badge replaces four competing tags. */}
+          {conn.kind !== 'local' && isCurrent && <Pill tone="primary">{s.currentPill}</Pill>}
+          {conn.kind !== 'local' && isPrimary && <Pill>{s.primaryPill}</Pill>}
         </span>
       }
     />

@@ -373,7 +373,7 @@ export function SwitchCollection({
         </Button>
         {toolbarActions}
         {findMore && (
-          <Button onClick={findMore} size="sm" variant="textStrong">
+          <Button className="agent-collection-find-more" onClick={findMore} size="sm" variant="textStrong">
             {copy.findMore}
             <Codicon aria-hidden name="chevron-right" />
           </Button>

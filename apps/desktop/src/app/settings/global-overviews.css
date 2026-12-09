@@ -504,47 +504,17 @@
   color: var(--portal-badge-neutral-ink);
 }
 
-/* The list's closing actions (18563:12594): a 36px plus tile and the label on its own 36px fill, 12px
-   apart, on the row's 12px padding; the pair answers the pointer, not the row. */
-.gateway-connections-card > .global-settings-add-row {
-  gap: 0.75rem;
-  padding-block: var(--portal-settings-row-pad);
-  font-size: var(--portal-type-ui-size);
-  font-weight: var(--portal-weight-semibold);
-}
-
-.gateway-connections-card > .global-settings-add-row > :is(.codicon, .global-settings-add-label) {
-  border-radius: var(--portal-radius-control);
-  background: var(--portal-surface-control);
-}
-
-/* The glyph keeps its own 1em box (codicon.tsx); the tile is that box padded out to 36px. */
-.gateway-connections-card > .global-settings-add-row > .codicon {
-  box-sizing: content-box;
-  flex: none;
-  padding: 0.625rem;
-}
-
-.gateway-connections-card > .global-settings-add-row > .global-settings-add-label {
-  display: flex;
-  height: 2.25rem;
-  flex: 1;
-  align-items: center;
-  padding-inline: 0.75rem;
-}
-
-[data-slot='overlay-main'] .gateway-connections-card > .global-settings-add-row {
+/* Settings ▸ System's contributed readouts (Free tier, Agents, Webhooks) as label-left / value-and-
+   action-right rows. The ports' own label span already spreads name and value, but its detail span
+   grew too (they are tuned for the full-width bar), which pushed the value into a middle column;
+   here only the label grows, so the value lands flush against the trailing action. The popover's
+   12px inset is dropped so the rows sit on the card's own text edge. */
+.system-status-rows [data-slot='portal-system-status'] {
   padding-inline: 0;
 }
 
-.gateway-connections-card > .global-settings-add-row:hover:not(:disabled)::before {
-  background: transparent;
-}
-
-.gateway-connections-card
-  > .global-settings-add-row:hover:not(:disabled)
-  > :is(.codicon, .global-settings-add-label) {
-  background: var(--portal-surface-control-hover);
+.system-status-rows [data-slot='sidebar-status'] > div > button > span.truncate:last-of-type {
+  flex: 0 0 auto;
 }
 
 /* Connection-mode cards (18563:12326): four 200px tiles 20px apart, run 12px past the text inset

@@ -227,7 +227,7 @@
   width: var(--portal-chrome-glyph);
   height: var(--portal-chrome-glyph);
 }
-:root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open']):not(:disabled) {
+:root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open'], [aria-expanded='true']):not(:disabled) {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-secondary);
 }

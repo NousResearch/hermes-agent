@@ -1238,7 +1238,8 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     const toolsRow = slot('page-sticky-row-secondary')!
 
     expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
-    // The redesigned catalog has no list view: row 1 is tabs only, its trailing slot stays empty.
+    // The redesigned catalog has no list view: row 1 is tabs plus the page scope (hidden for the
+    // single profile this test renders), and the tab's own tools stay on row 2.
     expect(within(tabRow).queryByRole('button', { name: 'List view' })).toBeNull()
     expect(within(tabRow).queryByRole('button', { name: 'Card view' })).toBeNull()
     expect(tabRow.querySelector('.portal-page-sticky-controls')?.textContent).toBe('')
@@ -1250,7 +1251,7 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
     expect(within(toolsRow).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
     expect(within(toolsRow).getByRole('button', { name: 'Show more' })).toBeTruthy()
-    // Plugins sorts too, beside Filters; the `···` menu is the row's last control, after the scope.
+    // Plugins sorts too, beside Filters; the `···` menu is the row's last control, in its trailing slot.
     const sort = within(toolsRow).getByRole('button', { name: 'Sort by' })
     expect(within(toolsRow).getByRole('button', { name: 'Filters' }).parentElement?.nextElementSibling?.contains(sort)).toBe(
       true
@@ -1258,6 +1259,21 @@ describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () =>
     const trailing = toolsRow.querySelector<HTMLElement>('[data-slot="page-sticky-row-secondary-trailing"]')!
     expect(trailing.contains(within(toolsRow).getByRole('button', { name: 'Show more' }))).toBe(true)
     expect(toolsRow.querySelector('.portal-page-sticky-controls-secondary')?.lastElementChild).toBe(trailing)
+  })
+
+  it('hoists the scope selector into the tab row, above the Plugins tools', async () => {
+    getProfiles.mockResolvedValue({
+      profiles: [
+        { name: 'default', is_default: true },
+        { name: 'ops', is_default: false }
+      ]
+    })
+    await renderCapabilities()
+
+    const selector = await screen.findByRole('combobox')
+
+    expect(slot('page-sticky-row')!.contains(selector)).toBe(true)
+    expect(slot('page-sticky-row-secondary')!.contains(selector)).toBe(false)
   })
 
   it('changes only the tools row when the tab changes, leaving the tab row alone', async () => {

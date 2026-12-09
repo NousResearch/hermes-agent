@@ -1109,6 +1109,23 @@
   flex: 1;
 }
 
+/* The toolbar sits over the page hero's crests (page-hero.css): the strong text action keeps its
+   underlined link ink on the page surface, where it can fall below AA against a bright crest. Give
+   it an opaque chip of its own, with the theme's primary ink, so it reads on the artwork in both
+   themes. */
+:where(:root[data-shell='portal']) .agent-collection-toolbar .agent-collection-find-more {
+  padding: 0.25rem var(--portal-space-tight);
+  border-radius: var(--portal-radius-control);
+  background: var(--portal-surface-elevated);
+  color: var(--portal-text-primary);
+  text-decoration: none;
+}
+
+:where(:root[data-shell='portal']) .agent-collection-toolbar .agent-collection-find-more:hover {
+  background: color-mix(in srgb, var(--portal-surface-elevated) 92%, var(--portal-text-primary));
+  color: var(--portal-text-primary);
+}
+
 .agent-collection-row {
   display: flex;
   min-height: calc(3.875rem - 2 * var(--portal-row-trim, 0px));

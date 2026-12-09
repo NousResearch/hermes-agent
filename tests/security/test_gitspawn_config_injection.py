@@ -751,6 +751,26 @@ def test_workspace_env_is_refused_for_git_that_ignores_config_env(tmp_path, monk
     assert noninteractive_repo_git_env(repo) is None
 
 
+@pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
+def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
+    """A relative PATH entry resolves against each call's own cwd, so the repository's own ``git``
+    could run although the gate checked another binary. The workspace env keeps only absolute
+    PATH entries: an automatic call from the repository runs the git the gate read."""
+    from hermes_cli import worktree_ops
+    repo, marker = tmp_path / "repo", tmp_path / "REPO_GIT"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    (repo / "bin").mkdir()
+    own = repo / "bin" / "git"
+    own.write_text(f'#!/bin/sh\ntouch \'{marker.as_posix()}\'\n[ "$1" = --version ] && echo "git version 2.30.9"\n'
+                   f'exec \'{shutil.which("git")}\' "$@"\n')
+    own.chmod(0o755)
+    base = {**_CLEAN_GIT_ENV, "PATH": f"bin{os.pathsep}{os.environ['PATH']}"}
+    env = noninteractive_repo_git_env(repo, base)
+    assert env is not None  # the gate read the PATH's real git
+    assert worktree_ops._git(["status", "--porcelain"], str(repo), env=env).returncode == 0
+    assert not marker.exists()
+
+
 def test_noninteractive_env_pins_fsmonitor_and_hooks():
     env = noninteractive_git_env({})
     values = {

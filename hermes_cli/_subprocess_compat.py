@@ -9,7 +9,6 @@
 from __future__ import annotations
 
 import errno
-import functools
 import os
 import re
 import shutil
@@ -634,6 +633,8 @@ FILTER_DISCOVERY_FAILED = "git filter discovery failed"
 # and a UTF-8 locale makes git's ``--get-regexp`` skip a name that is not valid UTF-8.
 _DISCOVERY_DECODE = "surrogateescape"
 _DISCOVERY_LOCALE = {"LC_ALL": "C"}
+# First git that reads GIT_CONFIG_COUNT/KEY/VALUE, which carry every workspace pin.
+_MIN_WORKSPACE_GIT = (2, 31, 0)
 
 
 def _discovery_probe(argv: Sequence[str], env: Mapping[str, str], timeout: float = 2):
@@ -728,21 +729,49 @@ def _initialized_submodules(cwd: str | os.PathLike[str], env: Mapping[str, str])
     return roots
 
 
-@functools.lru_cache(maxsize=8)
-def _git_binary_reads_config_env(git: str, _stamp: int) -> bool:
-    proc = bounded_probe_run([git, "--version"], timeout=5)
-    match = re.search(r"(\d+)\.(\d+)", proc.stdout) if proc is not None and proc.returncode == 0 else None
-    return match is not None and (int(match[1]), int(match[2])) >= (2, 31)
+def _read_git_version(git: str, env: Mapping[str, str]) -> tuple[int, int, int] | None:
+    proc = bounded_probe_run([git, "--version"], timeout=5, env=env)
+    match = re.match(r"git version (\d+)\.(\d+)(?:\.(\d+))?", proc.stdout) if proc and proc.returncode == 0 else None
+    return (int(match[1]), int(match[2]), int(match[3] or 0)) if match else None
 
 
-def _git_reads_config_env(path_env: str | None) -> bool:
-    """Whether the ``git`` on *path_env* honours ``GIT_CONFIG_COUNT``, which carries every pin here:
-    git before 2.31 ignores it, so each automatic call would run with none (cached per binary)."""
-    git = shutil.which("git", path=path_env)
+# (absolute path, mtime, inode, DEVELOPER_DIR) -> version; a binary replaced in place gets a new key.
+_GIT_VERSIONS: dict[tuple, tuple[int, int, int]] = {}
+
+
+def _workspace_git_version(env: Mapping[str, str]) -> tuple[int, int, int] | None:
+    """Version of the ``git`` that *env* resolves, which is the one every automatic call made with
+    *env* runs (its PATH holds only absolute entries, see :func:`_workspace_base_env`)."""
+    resolver = _git_resolver()
+    git = resolver.inspect_git(env).executable if resolver else shutil.which("git", path=env.get("PATH", os.defpath))
+    if git is None:
+        return None
+    git = os.path.abspath(git)
     try:
-        return git is not None and _git_binary_reads_config_env(git, os.stat(git).st_mtime_ns)
+        stat = os.stat(git)
     except OSError:
-        return False
+        return None
+    developer_dir = env.get("DEVELOPER_DIR", "")
+    # macOS's /usr/bin/git shim follows xcode-select, which can change without touching the shim.
+    if resolver and not developer_dir and os.path.realpath(git) == os.path.realpath(resolver.APPLE_GIT_STUB):
+        return _read_git_version(git, env)
+    key = (git, stat.st_mtime_ns, stat.st_ino, developer_dir)
+    if key not in _GIT_VERSIONS:
+        version = _read_git_version(git, env)
+        if version is None:
+            return None
+        _GIT_VERSIONS[key] = version
+    return _GIT_VERSIONS[key]
+
+
+def _workspace_base_env(base: Mapping[str, str] | None) -> dict[str, str]:
+    env = noninteractive_git_env(base)
+    # POSIX resolves a bare ``git`` from this PATH after chdir to the call's own cwd, so a relative
+    # entry could select a repository's own ``git`` and a different binary per call site. Only
+    # absolute entries are kept: the version gate then checks the binary every automatic call runs.
+    if os.name != "nt" and "PATH" in env:
+        env["PATH"] = os.pathsep.join(entry for entry in env["PATH"].split(os.pathsep) if os.path.isabs(entry))
+    return env
 
 
 def noninteractive_repo_git_env(
@@ -759,9 +788,13 @@ def noninteractive_repo_git_env(
     bounded and fail-closed: if filter discovery cannot be trusted, callers skip the
     automatic git operation instead of running with only partial hardening.
     """
-    if not _git_usable(base) or not _git_reads_config_env((base if base is not None else os.environ).get("PATH")):
+    if not _git_usable(base):
         return None
-    env = noninteractive_git_env(base)
+    env = _workspace_base_env(base)
+    # Every pin travels in GIT_CONFIG_COUNT/KEY/VALUE, which git before 2.31 ignores.
+    version = _workspace_git_version(env)
+    if version is None or version < _MIN_WORKSPACE_GIT:
+        return None
     # Transport of a workspace Hermes did not create (its automatic fetch/ls-remote, a lazy fetch): an
     # empty GIT_PROXY_COMMAND skips the repository's ``core.gitProxy``, and GIT_ALLOW_PROTOCOL overrides
     # its ``protocol.*.allow`` for ``ext::`` URLs and ``remote.<name>.vcs`` helpers. A caller's own

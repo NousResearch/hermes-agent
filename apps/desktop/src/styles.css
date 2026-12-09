@@ -782,12 +782,18 @@
      appearance row). An unscoped `[data-overlay-surface] { transition:
      opacity … }` would tax every overlay in the app — command center, cron,
      agents, model picker — with a 420ms opacity transition for the life of
-     the process, to serve one slider. */
-  :root [data-overlay-surface]:has([data-translucency-peek-scope]) {
+     the process, to serve one slider.
+
+     The floating card is the only overlay with a window around it to show.
+     The redesign mounts Settings as a full page ([data-page-surface]) over
+     the whole workspace: ghosting it faded the slider in hand, its % readout
+     and every other row to near-invisible for the length of the drag, with
+     nothing around them to preview. A page stays put. */
+  :root [data-overlay-surface]:not([data-page-surface]):has([data-translucency-peek-scope]) {
     transition: opacity 420ms cubic-bezier(0.22, 1, 0.36, 1);
   }
 
-  :root[data-hermes-translucency-peek] [data-overlay-surface]:has([data-translucency-peek-scope]) {
+  :root[data-hermes-translucency-peek] [data-overlay-surface]:not([data-page-surface]):has([data-translucency-peek-scope]) {
     opacity: 0.08;
     transition: opacity 160ms cubic-bezier(0.32, 0.72, 0, 1);
   }

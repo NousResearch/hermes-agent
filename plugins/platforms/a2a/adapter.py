@@ -268,10 +268,12 @@ class A2ARequestHandler(BaseHTTPRequestHandler):
                     protocol.metrics.rate_limit_triggers += 1
                 return self._error(http, req_id, code, msg)
         agent = route["agent"]
+        # Messages read and write this profile's conversation logs; this thread carries no profile scope.
+        scope = adapter._scope_ctx.copy()
         if handler_name == "_rpc_message_send":
-            self._json(200, adapter._rpc_message_send(req_id, params, identity, agent=agent, v1_response=is_v1))
+            self._json(200, scope.run(adapter._rpc_message_send, req_id, params, identity, agent=agent, v1_response=is_v1))
         elif handler_name == "_rpc_message_stream":
-            adapter._rpc_message_stream(self, req_id, params, identity, agent=agent)
+            scope.run(adapter._rpc_message_stream, self, req_id, params, identity, agent=agent)
         elif handler_name == "_rpc_tasks_subscribe":
             adapter._rpc_tasks_subscribe(self, req_id, params, agent=agent, peer=identity)
         else:  # plain JSON task / push-config queries, scoped to the caller's own tasks
@@ -320,6 +322,10 @@ class A2AAdapter(BasePlatformAdapter):
         self._active_tasks: set[str] = set()
         # Admission ids this process already forwarded; a resend of one is a retry, not a new turn.
         self._forwarded_inputs: OrderedDict[str, None] = OrderedDict()
+        # contextId -> owner key, so two clients naming one new contextId cannot both be admitted
+        # before either one's stamp reaches the conversation log.
+        self._context_owners: OrderedDict[str, str] = OrderedDict()
+        self._context_owners_lock = threading.Lock()
         self._pending_lock = threading.Lock()
 
     @property
@@ -536,6 +542,27 @@ class A2AAdapter(BasePlatformAdapter):
         with self._pending_lock:
             self._forwarded_inputs.pop(input_id, None)
 
+    _MAX_CONTEXT_OWNERS = 10000
+
+    def _claim_context(self, context_id: str, owner: str) -> bool:
+        """True when ``owner`` may use ``context_id``: it already owns it, or nobody does and it
+        now claims it. Check and claim are one step under the lock; a conversation log that exists
+        but cannot be read refuses everyone rather than reopening the context."""
+        with self._context_owners_lock:
+            held = self._context_owners.get(context_id)
+            if held is None:
+                try:
+                    held = protocol.context_owner(context_id)
+                except (OSError, ValueError):
+                    logger.warning("A2A: conversation log for context %s unreadable; refusing", context_id, exc_info=True)
+                    return False
+                held = owner if held is None else held
+            self._context_owners[context_id] = held
+            self._context_owners.move_to_end(context_id)
+            while len(self._context_owners) > self._MAX_CONTEXT_OWNERS:
+                self._context_owners.popitem(last=False)
+        return held == owner
+
     def _pop_pending(self, task_id: str) -> None:
         with self._pending_lock:
             self._active_tasks.discard(task_id)
@@ -584,16 +611,16 @@ class A2AAdapter(BasePlatformAdapter):
         message_id = protocol.extract_message_id(params) if forwarded else ""
         context_id = protocol.extract_context_id(params)
         owner = self._security_context.owner_key(peer)
-        # A named peer's context is its own conversation: another client naming that contextId
-        # would otherwise be dispatched into the same gateway session and read its history.
-        if context_id and protocol.context_owner(context_id) not in (None, owner):
-            rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
-            return self._end_task(rec, protocol.STATE_REJECTED, "This contextId belongs to another client. "
-                                  "Omit contextId to start a new conversation.")
         if not context_id:
             # A retry of a first send repeats the messageId and omits the contextId it never received.
             scope = "\0".join((*self._scope_for_agent(agent), peer))
             context_id = protocol.message_context_id(scope, message_id) if message_id else protocol.new_context_id()
+        # A named peer's context is its own conversation: another client naming that contextId
+        # would otherwise be dispatched into the same gateway session and read its history.
+        if not self._claim_context(context_id, owner):
+            rec = self.tasks.create(protocol.new_task_id(), context_id, peer, *self._scope_for_agent(agent), owner=owner)
+            return self._end_task(rec, protocol.STATE_REJECTED, "This contextId belongs to another client. "
+                                  "Omit contextId to start a new conversation.")
         # A retry after a timeout must find its accepted work, not queue a second turn.
         input_id = ("a2a-msg:" + hashlib.sha256(f"{context_id}\0{message_id}".encode()).hexdigest()
                     if message_id else None)

@@ -364,7 +364,7 @@ class TaskStore:
         with self._lock:
             return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, agent_slug, tenant, owner)) else None
 
-    def list_push_configs(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> list[dict]:
+    def list_push_configs(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> list[dict]:  # ty: ignore[invalid-type-form]
         cfg = self.get_push_config(task_id, "", agent_slug, tenant, owner)
         return [cfg] if cfg else []
 
@@ -426,7 +426,7 @@ class TaskStore:
         next_offset = offset + page_size if offset + page_size < total else 0
         return (page, next_offset, total) if with_total else (page, next_offset)
 
-    def fail_orphans(self, timeout_seconds: float = 300, *, exclude: set[str] | None = None) -> list[str]:
+    def fail_orphans(self, timeout_seconds: float = 300, *, exclude: set[str] | None = None) -> list[str]:  # ty: ignore[invalid-type-form]
         excluded = exclude or set()
         with self._lock:
             stale = [tid for tid, rec in self._tasks.items()
@@ -456,13 +456,14 @@ def _conv_path(context_id: str) -> Path:
 
 def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "",
                     owner: Optional[str] = None) -> None:
-    """Append one message to the context's on-disk conversation log. Never raises.
-    ``owner``: the inbound client owning the context (``TaskStore`` owner key); see ``context_owner``."""
+    """Append one message to the context's on-disk conversation log. Never raises. ``owner``: the
+    inbound client owning the context (``TaskStore`` owner key), stamped with the exact
+    ``context_id`` because ``_conv_path`` folds some ids onto one file."""
     try:
         path = _conv_path(context_id)
         mkdir_under_hermes_home(path.parent)
         entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {}),
-                 **({"owner": owner} if owner is not None else {})}
+                 **({"owner": owner, "context_id": context_id} if owner is not None else {})}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
@@ -471,8 +472,10 @@ def persist_message(context_id: str, role: str, text: str, task_id: str = "", in
 
 def context_owner(context_id: str) -> Optional[str]:
     """Owner key of the first inbound client that wrote to ``context_id``, or None when no
-    owner-stamped entry exists (new context, outbound-only log, or one written before stamping)."""
-    return next((e["owner"] for e in load_conversation(context_id, limit=0) if isinstance(e.get("owner"), str)), None)
+    owner-stamped entry exists (new context, outbound-only log, or one written before stamping).
+    Raises OSError / ValueError when an existing log cannot be read, so callers can refuse."""
+    return next((e["owner"] for e in _log_entries(context_id)
+                 if isinstance(e.get("owner"), str) and e.get("context_id") == context_id), None)
 
 
 def logged_input(context_id: str, input_id: str) -> bool:
@@ -481,11 +484,11 @@ def logged_input(context_id: str, input_id: str) -> bool:
     return any(entry.get("input_id") == input_id for entry in load_conversation(context_id, limit=0))
 
 
-def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
-    """Last *limit* messages for a context (empty list if none / unreadable)."""
+def _log_entries(context_id: str) -> list[dict]:
+    """Every entry of the context's log ([] when absent); raises when an existing log cannot be read."""
     try:
         lines = _conv_path(context_id).read_text(encoding="utf-8-sig").splitlines()
-    except Exception:
+    except FileNotFoundError:
         return []
     out: list[dict] = []
     for line in lines:
@@ -496,7 +499,15 @@ def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
                 continue
             if isinstance(entry, dict):
                 out.append(entry)
-    return out[-limit:]
+    return out
+
+
+def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
+    """Last *limit* messages for a context (empty list if none / unreadable)."""
+    try:
+        return _log_entries(context_id)[-limit:]
+    except (OSError, ValueError):
+        return []
 
 
 def list_conversations() -> list[str]:

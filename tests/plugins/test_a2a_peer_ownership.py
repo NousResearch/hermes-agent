@@ -4,23 +4,48 @@ peer never reads, lists, cancels or continues another peer's work."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import threading
 
+from hermes_constants import get_hermes_home
 from plugins.platforms.a2a import protocol
 from tests.plugins.test_a2a_plugin import _make_live_adapter, _post_json, _send_body
+
+_ALICE, _BOB = ({"Authorization": f"Bearer {t}"} for t in ("tok-alice", "tok-bob"))
+
+
+def _named_peers(monkeypatch) -> None:
+    monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
+    monkeypatch.setenv("A2A_PEER_TOKENS", "alice:tok-alice,bob:tok-bob")
+
+
+def _rpc(base, headers, method, params):
+    return _post_json(base + "/", {"jsonrpc": "2.0", "id": "1", "method": method, "params": params}, headers)
+
+
+def _serve(adapter, scenario):
+    """Run ``scenario()`` (blocking HTTP calls) against the connected adapter; return its result."""
+    async def run():
+        assert await adapter.connect() is True
+        try:
+            return await asyncio.to_thread(scenario)
+        finally:
+            await adapter.disconnect()
+
+    return asyncio.run(run())
 
 
 def test_named_peers_cannot_reach_each_others_tasks_or_contexts(monkeypatch):
     """With per-peer tokens, a task and its context belong to the peer that created them: another
     peer gets TaskNotFound on every task method, an empty ListTasks, and a rejected send into the
     context (never a dispatch into the owner's session). The owner keeps full access."""
-    monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
-    monkeypatch.setenv("A2A_PEER_TOKENS", "alice:tok-alice,bob:tok-bob")
+    _named_peers(monkeypatch)
     dispatched: list = []
     adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
-    alice, bob = ({"Authorization": f"Bearer {t}"} for t in ("tok-alice", "tok-bob"))
+    alice, bob = _ALICE, _BOB
 
     def rpc(headers, method, params):
-        return _post_json(base + "/", {"jsonrpc": "2.0", "id": "1", "method": method, "params": params}, headers)
+        return _rpc(base, headers, method, params)
 
     def scenario():
         task = rpc(alice, "SendMessage", _send_body("remember teal-42")["params"])["result"]["task"]
@@ -32,14 +57,7 @@ def test_named_peers_cannot_reach_each_others_tasks_or_contexts(monkeypatch):
         alice_again = rpc(alice, "SendMessage", _send_body("and again", ctx=ctx)["params"])["result"]["task"]
         return tid, refused, bob_list, bob_send, alice_list, alice_again, rpc(alice, "GetTask", {"id": tid})
 
-    async def run():
-        assert await adapter.connect() is True
-        try:
-            return await asyncio.to_thread(scenario)
-        finally:
-            await adapter.disconnect()
-
-    tid, refused, bob_list, bob_send, alice_list, alice_again, alice_get = asyncio.run(run())
+    tid, refused, bob_list, bob_send, alice_list, alice_again, alice_get = _serve(adapter, scenario)
     assert refused == {"GetTask": protocol.ERR_TASK_NOT_FOUND, "CancelTask": protocol.ERR_TASK_NOT_FOUND}
     assert bob_list["tasks"] == [] and bob_list["totalSize"] == 0
     assert bob_send["status"]["state"] == protocol.STATE_REJECTED
@@ -47,3 +65,124 @@ def test_named_peers_cannot_reach_each_others_tasks_or_contexts(monkeypatch):
     assert tid in {t["id"] for t in alice_list["tasks"]} and bob_send["id"] not in {t["id"] for t in alice_list["tasks"]}
     assert alice_again["status"]["state"] == protocol.STATE_COMPLETED
     assert alice_get["result"]["status"]["state"] == protocol.STATE_COMPLETED
+
+
+def test_push_configs_and_subscriptions_follow_task_ownership(monkeypatch):
+    """Another peer cannot set, read, list or delete a task's push config, nor subscribe to it."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    hook = {"url": "https://receiver.example/hook"}
+
+    def scenario():
+        tid = _rpc(base, _ALICE, "SendMessage", _send_body("hi")["params"])["result"]["task"]["id"]
+        alice_set = _rpc(base, _ALICE, "CreateTaskPushNotificationConfig", {"taskId": tid, "pushNotificationConfig": hook})
+        bob = {m: _rpc(base, _BOB, m, p).get("error", {}).get("code") for m, p in (
+            ("CreateTaskPushNotificationConfig", {"taskId": tid, "pushNotificationConfig": {"url": "https://other.example/x"}}),
+            ("GetTaskPushNotificationConfig", {"taskId": tid}),
+            ("DeleteTaskPushNotificationConfig", {"taskId": tid}),
+            ("SubscribeToTask", {"id": tid}))}
+        bob_list = _rpc(base, _BOB, "ListTaskPushNotificationConfigs", {"taskId": tid})["result"]
+        return alice_set, bob, bob_list, _rpc(base, _ALICE, "GetTaskPushNotificationConfig", {"taskId": tid})
+
+    alice_set, bob, bob_list, alice_get = _serve(adapter, scenario)
+    assert "result" in alice_set
+    assert bob == dict.fromkeys(bob, protocol.ERR_TASK_NOT_FOUND)
+    assert bob_list["configs"] == []  # same answer as for a task id that does not exist
+    assert alice_get["result"]["pushNotificationConfig"] == hook  # bob's set and delete changed nothing
+
+
+def test_two_peers_naming_one_new_context_at_once_get_one_owner(monkeypatch):
+    """Both peers name the same unused contextId at the same moment: exactly one is admitted and
+    the other is rejected, even though neither has written to the conversation log yet."""
+    _named_peers(monkeypatch)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
+    both_arrived, both_looking = threading.Event(), threading.Barrier(2)
+    arrivals: list = []
+    real_extract, real_owner = protocol.extract_context_id, protocol.context_owner
+
+    def note_arrival(params):
+        arrivals.append(1)
+        if len(arrivals) == 2:
+            both_arrived.set()
+        return real_extract(params)
+
+    def owner_once_both_arrived(context_id):
+        # Both requests are in flight; unless one is held back, both read the log before either goes on.
+        both_arrived.wait(timeout=10)
+        owner = real_owner(context_id)
+        with contextlib.suppress(threading.BrokenBarrierError):
+            both_looking.wait(timeout=1)
+        return owner
+
+    monkeypatch.setattr(protocol, "extract_context_id", note_arrival)
+    monkeypatch.setattr(protocol, "context_owner", owner_once_both_arrived)
+
+    def scenario():
+        states: dict = {}
+
+        def send(name, headers):
+            states[name] = _rpc(base, headers, "SendMessage", _send_body("hello", ctx="shared-ctx")["params"])["result"]["task"]["status"]["state"]
+
+        threads = [threading.Thread(target=send, args=peer) for peer in (("alice", _ALICE), ("bob", _BOB))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(30)
+        return states
+
+    states = _serve(adapter, scenario)
+    assert sorted(states.values()) == sorted([protocol.STATE_COMPLETED, protocol.STATE_REJECTED])
+    assert dispatched == [next(name for name, state in states.items() if state == protocol.STATE_COMPLETED)]
+
+
+def test_contexts_whose_log_files_coincide_stay_separate(monkeypatch):
+    """``project.v1`` and ``projectv1`` share one log file name but are different conversations:
+    alice owning the first does not lock bob out of the second."""
+    _named_peers(monkeypatch)
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+
+    def scenario():
+        return [_rpc(base, headers, "SendMessage", _send_body("hi", ctx=ctx)["params"])["result"]["task"]["status"]["state"]
+                for headers, ctx in ((_ALICE, "project.v1"), (_BOB, "projectv1"))]
+
+    assert _serve(adapter, scenario) == [protocol.STATE_COMPLETED, protocol.STATE_COMPLETED]
+
+
+def test_context_with_an_unreadable_log_is_refused(monkeypatch):
+    """When the context's conversation log exists but cannot be read, its owner is unknown: the
+    send is rejected rather than treated as a new, unowned conversation."""
+    _named_peers(monkeypatch)
+    dispatched: list = []
+    adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: dispatched.append(event.source.user_id) or "ok")
+    (get_hermes_home() / "a2a_conversations" / "held-ctx.jsonl").mkdir(parents=True)
+
+    def scenario():
+        return _rpc(base, _BOB, "SendMessage", _send_body("hi", ctx="held-ctx")["params"])["result"]["task"]["status"]["state"]
+
+    assert _serve(adapter, scenario) == protocol.STATE_REJECTED
+    assert dispatched == []
+
+
+def test_secondary_listener_keeps_conversations_in_its_own_home(monkeypatch, tmp_path):
+    """HTTP handler threads carry no profile scope: a secondary profile's listener must log (and
+    so check ownership of) its conversations in its own home, not the launch profile's."""
+    from agent.runtime_scope import bind_state, scope_for_profile
+
+    monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
+    monkeypatch.delenv("A2A_PEER_TOKENS", raising=False)
+    launch_logs = get_hermes_home() / "a2a_conversations"
+    secondary = tmp_path / "profiles" / "sec"
+    secondary.mkdir(parents=True)
+    tokens = bind_state(scope_for_profile(secondary), hydrate_secrets=False)
+    try:
+        adapter, base = _make_live_adapter(monkeypatch, reply_fn=lambda event: "ok")
+    finally:
+        tokens.reset()
+
+    def scenario():
+        return _rpc(base, {}, "SendMessage", _send_body("hi", ctx="sec-ctx")["params"])["result"]["task"]["status"]["state"]
+
+    assert _serve(adapter, scenario) == protocol.STATE_COMPLETED
+    assert (secondary / "a2a_conversations" / "sec-ctx.jsonl").is_file()
+    assert not (launch_logs / "sec-ctx.jsonl").exists()

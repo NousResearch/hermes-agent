@@ -173,3 +173,69 @@ def test_anthropic_credential_rotation_to_another_endpoint_drops_the_old_endpoin
 
     assert rotate("https://b.example/v1") == dict.fromkeys(ROUTE_REJECTION_FIELDS, False)
     assert rotate("https://a.example/v1") == dict.fromkeys(ROUTE_REJECTION_FIELDS, True)
+
+
+def test_xai_oauth_rotation_keeps_grok_proxy_route_and_recomputes_headers(monkeypatch):
+    """Rotating xai-oauth onto a persisted legacy api.x.ai pool row keeps cli-chat-proxy.grok.com
+    and its headers; explicit env opt-in or per-credential staging origin swaps route and clears them."""
+    from agent.credential_pool import PooledCredential
+
+    expected_headers = {
+        "X-XAI-Token-Auth": "xai-grok-cli",
+        "x-authenticateresponse": "authenticate-response",
+        "x-grok-client-mode": "headless",
+        "x-grok-client-version": "1.0.67",
+        "x-grok-client-identifier": "grok-shell",
+    }
+
+    def _make_agent():
+        agent = SimpleNamespace(
+            api_mode="codex_responses",
+            provider="xai-oauth",
+            model="grok-4.7",
+            api_key="tok-1",
+            base_url="https://cli-chat-proxy.grok.com/v1",
+            _client_kwargs={
+                "api_key": "tok-1",
+                "base_url": "https://cli-chat-proxy.grok.com/v1",
+                "default_headers": dict(expected_headers),
+            },
+            _replace_primary_openai_client=MagicMock(),
+        )
+        agent._apply_client_headers_for_base_url = MethodType(AIAgent._apply_client_headers_for_base_url, agent)
+        agent._apply_user_default_headers = MethodType(AIAgent._apply_user_default_headers, agent)
+        agent._reapply_route_client_config = MethodType(AIAgent._reapply_route_client_config, agent)
+        return agent
+
+    monkeypatch.delenv("HERMES_XAI_BASE_URL", raising=False)
+    monkeypatch.delenv("XAI_BASE_URL", raising=False)
+    legacy_row = PooledCredential(
+        provider="xai-oauth", id="legacy-2", label="legacy-2", auth_type="oauth",
+        priority=1, source="manual:device_code", access_token="tok-2",
+        base_url="https://api.x.ai/v1",
+    )
+
+    with patch("hermes_cli.config.load_config_readonly", return_value={}), \
+         patch("hermes_cli.config.load_config", return_value={}):
+        # Default: legacy api.x.ai row stays on the Grok subscription proxy with headers intact.
+        agent = _make_agent()
+        assert AIAgent._swap_credential(agent, legacy_row) is True
+        assert agent.base_url == "https://cli-chat-proxy.grok.com/v1"
+        assert agent._client_kwargs["default_headers"] == expected_headers
+
+        # Explicit per-credential staging route is preserved and proxy headers are cleared.
+        staging_row = PooledCredential(
+            provider="xai-oauth", id="staging-3", label="staging-3", auth_type="oauth",
+            priority=2, source="manual:device_code", access_token="tok-3",
+            base_url="https://staging.x.ai/v1",
+        )
+        assert AIAgent._swap_credential(agent, staging_row) is True
+        assert agent.base_url == "https://staging.x.ai/v1"
+        assert "X-XAI-Token-Auth" not in (agent._client_kwargs.get("default_headers") or {})
+
+        # Explicit HERMES_XAI_BASE_URL=https://api.x.ai/v1 escape hatch opts out and clears headers.
+        monkeypatch.setenv("HERMES_XAI_BASE_URL", "https://api.x.ai/v1")
+        agent2 = _make_agent()
+        assert AIAgent._swap_credential(agent2, legacy_row) is True
+        assert agent2.base_url == "https://api.x.ai/v1"
+        assert "X-XAI-Token-Auth" not in (agent2._client_kwargs.get("default_headers") or {})

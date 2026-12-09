@@ -308,7 +308,7 @@ def test_owning_root_facts_probe_is_read_only_install_machinery(tmp_path, monkey
     state = home / "config.yaml"
     state.write_text("model: real", encoding="utf-8")
     monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
-    monkeypatch.setattr("tests.home_io_guard._INSTALL_FACTS_KEY", key)
+    monkeypatch.setattr("tests.home_io_guard._INSTALL_STATE_KEY", key)
     try:
         assert facts.is_file()  # the probe owning_home_root performs
         assert json.loads(facts.read_text(encoding="utf-8"))["store"] == "tools"
@@ -342,7 +342,7 @@ def test_owning_root_facts_probe_of_an_absent_record_is_not_a_violation(tmp_path
     key = "0123456789abcdef"
     facts = home / "installs" / key / "facts.json"
     monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
-    monkeypatch.setattr("tests.home_io_guard._INSTALL_FACTS_KEY", key)
+    monkeypatch.setattr("tests.home_io_guard._INSTALL_STATE_KEY", key)
     try:
         assert facts.is_file() is False
         with pytest.raises(FileNotFoundError):
@@ -369,7 +369,7 @@ def test_owning_root_facts_probe_exemption_does_not_follow_a_symlink(tmp_path, m
     except OSError:  # Windows without Developer Mode
         pytest.skip("platform cannot create symlinks")
     monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
-    monkeypatch.setattr("tests.home_io_guard._INSTALL_FACTS_KEY", key)
+    monkeypatch.setattr("tests.home_io_guard._INSTALL_STATE_KEY", key)
     try:
         for probe in (lambda: facts.is_file(),
                       lambda: facts.read_text(encoding="utf-8"),
@@ -405,7 +405,7 @@ def test_owning_root_facts_probe_exemption_refuses_a_hard_linked_state_file(tmp_
         pytest.skip("platform cannot create hard links")
     assert facts.stat().st_nlink == 2
     monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
-    monkeypatch.setattr("tests.home_io_guard._INSTALL_FACTS_KEY", key)
+    monkeypatch.setattr("tests.home_io_guard._INSTALL_STATE_KEY", key)
     try:
         for probe in (lambda: facts.is_file(),
                       lambda: facts.read_bytes(),
@@ -420,6 +420,107 @@ def test_owning_root_facts_probe_exemption_refuses_a_hard_linked_state_file(tmp_
     assert check.execute("select k from t").fetchone()[0] == "ORIGINAL"
     check.close()
     assert state.stat().st_size > 0
+
+
+def test_install_state_records_of_this_checkout_are_read_only_machinery(tmp_path, monkeypatch):
+    """Every record pm keeps for THIS checkout in ``<root>/installs/<key>/`` is install machinery.
+
+    ``owning_home_root`` probes ``facts.json``; ``activate_dependencies`` reads ``publication.json``
+    when a plugin publication failed to recover (``_publication_may_expose_plugin_code``); the
+    source-completion counters and lock files sit beside them. Exempting one filename at a time
+    would leave the next one pm adds as a spurious "TEST BUG" in the layout this guard runs in, so
+    the exemption is the directory, on read-only terms. What stays refused: a write to any of them,
+    a hard link through one of them, anything in a subdirectory (``leases/``), a sibling
+    generation's record, and the operator's own state.
+    """
+    import json
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    key = "0123456789abcdef"
+    state_dir = home / "installs" / key
+    state_dir.mkdir(parents=True)
+    publication = state_dir / "publication.json"
+    publication.write_text('{"kind": "plugin", "target": "/tmp/t", "backup": "/tmp/b"}',
+                           encoding="utf-8")
+    counter = state_dir / "source-completion-pending"
+    counter.write_text("1\n", encoding="utf-8")
+    lease = state_dir / "leases" / "lease.json"
+    lease.parent.mkdir(parents=True)
+    lease.write_text('{"pid": 1}', encoding="utf-8")
+    sibling = home / "installs" / "ffffffffffffffff" / "publication.json"
+    sibling.parent.mkdir(parents=True)
+    sibling.write_text('{"kind": "sibling"}', encoding="utf-8")
+    user_state = home / "config.yaml"
+    user_state.write_text("model: real", encoding="utf-8")
+    assert publication.stat().st_nlink == 1
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr("tests.home_io_guard._INSTALL_STATE_KEY", key)
+    try:
+        # the reads pm performs on its own records
+        assert json.loads(publication.read_text(encoding="utf-8"))["kind"] == "plugin"
+        assert publication.is_file()
+        assert os.stat(publication).st_size > 0
+        with open(publication, "rb") as handle:
+            assert handle.read(1) == b"{"
+        assert counter.read_text(encoding="utf-8") == "1\n"
+        # everything else in and around that directory stays guarded
+        for change in (lambda: publication.write_text("clobbered", encoding="utf-8"),
+                       lambda: os.unlink(publication),
+                       lambda: os.truncate(publication, 0),
+                       lambda: os.mkdir(publication),
+                       lambda: sqlite3.connect(publication).close(),
+                       lambda: os.listdir(state_dir),
+                       lambda: lease.read_text(encoding="utf-8"),
+                       lambda: sibling.read_text(encoding="utf-8"),
+                       lambda: user_state.read_text(encoding="utf-8")):
+            with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+                change()
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    # Read with the root unguarded again: every refusal left the files untouched.
+    assert json.loads(publication.read_text(encoding="utf-8"))["target"] == "/tmp/t"
+    assert sibling.read_text(encoding="utf-8") == '{"kind": "sibling"}'
+    assert user_state.read_text(encoding="utf-8") == "model: real"
+
+
+def test_install_state_exemption_refuses_a_hard_linked_record(tmp_path, monkeypatch):
+    """The directory exemption inherits the manifest's terms, so a hard link planted at
+    ``publication.json`` pointing at the home's state database is refused — a path-based carve-out
+    cannot tell a link from the record it impersonates, and ``sqlite3.connect`` is read-write by
+    default."""
+    from tests import conftest
+
+    home = tmp_path / "protected"
+    home.mkdir()
+    key = "0123456789abcdef"
+    state = home / "state.db"
+    seeded = sqlite3.connect(state)
+    seeded.execute("create table t (k text)")
+    seeded.execute("insert into t values ('ORIGINAL')")
+    seeded.commit()
+    seeded.close()
+    planted = home / "installs" / key / "publication.json"
+    planted.parent.mkdir(parents=True)
+    try:
+        os.link(state, planted)  # planted before the home is guarded: the guard's job is the read
+    except (OSError, AttributeError):  # a filesystem without hard links
+        pytest.skip("platform cannot create hard links")
+    assert planted.stat().st_nlink == 2
+    monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [home])
+    monkeypatch.setattr("tests.home_io_guard._INSTALL_STATE_KEY", key)
+    try:
+        for probe in (lambda: planted.is_file(),
+                      lambda: planted.read_bytes(),
+                      lambda: os.stat(planted),
+                      lambda: sqlite3.connect(planted).close()):
+            with pytest.raises((AssertionError, pytest.fail.Exception), match="REAL hermes home"):
+                probe()
+    finally:
+        monkeypatch.setattr(conftest, "_REAL_HERMES_ROOT_CANDIDATES", [])
+    check = sqlite3.connect(state)
+    assert check.execute("select k from t").fetchone()[0] == "ORIGINAL"
+    check.close()
 
 
 def test_rename_cannot_overwrite_a_protected_destination(protected_home, tmp_path):

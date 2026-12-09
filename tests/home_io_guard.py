@@ -75,11 +75,12 @@ _PAYLOAD_MANIFEST_PROBE = _normcase(os.fspath(_REPO_ROOT.parent / "manifest.json
 def _read_only_install_probe_allowed(absolute, *, metadata, content_read):
     """Whether one exempt install-machinery path admits *this* call: only the reads pm performs.
 
-    Two probes share these terms. ``pm/environments.py::_payload_manifest`` resolves the manifest
-    and reads it as text; ``pm/environments.py::owning_home_root`` asks whether
-    ``<root>/installs/<key>/facts.json`` exists. So metadata probes (the stat/lstat/access that
-    ``Path.resolve``, ``exists`` and ``is_file`` issue) and read-mode opens are exempt, and
-    nothing else is. A write, a removal, a directory entry created at that path, or a
+    Two kinds of probe share these terms. ``pm/environments.py::_payload_manifest`` resolves the
+    manifest and reads it as text; pm's own install-state directory (``<root>/installs/<key>/``)
+    holds the records ``owning_home_root`` and ``activate_dependencies`` read. So metadata probes
+    (the stat/lstat/access that ``Path.resolve``, ``exists`` and ``is_file`` issue) and read-mode
+    opens are exempt, and nothing else is. A directory is never exempt: ``S_ISREG`` fails, so
+    listing or stat-ing the install-state directory itself stays guarded. A write, a removal, a directory entry created at that path, or a
     ``sqlite3.connect`` to it stays refused: a connection is read-write by default, so admitting
     it would turn a read-only carve-out into a write channel into whatever file the path names.
 
@@ -103,28 +104,30 @@ def _read_only_install_probe_allowed(absolute, *, metadata, content_read):
     return stat.S_ISREG(st.st_mode) and st.st_nlink == 1
 
 
-# pm's owning-root discovery (``pm/environments.py::owning_home_root``, reached from ``store_root()``
-# on every spawn-path resolution once the checkout carries an install stamp) probes
-# ``<candidate root>/installs/<key>/facts.json`` for the checkout's own install key. From a default
-# install the candidate root IS the guarded home, so that probe is install machinery — pm's own
-# selection record, naming which data root owns this checkout — and not Hermes user state. Exactly
-# that one path per guarded root is exempt, on the manifest's terms, and only for the key of the
-# checkout under test: a sibling generation's record stays guarded.
-_INSTALL_FACTS_KEY = None
+# pm keeps this checkout's own install machinery in ``<root>/installs/<key>/``: the selection record
+# ``facts.json`` that ``owning_home_root`` probes (reached from ``store_root()`` on every spawn-path
+# resolution once the checkout carries an install stamp), the ``publication.json`` journal
+# ``activate_dependencies`` reads when a plugin publication failed to recover, the source-completion
+# counters and the lock files. From a default install the candidate root IS the guarded home, so
+# those reads are install machinery and not Hermes user state. Regular files directly inside that one
+# directory — for the key of the checkout under test — are exempt on the manifest's terms. Everything
+# else stays guarded: subdirectories (``leases/``, ``inputs/``, ``environments/``), every sibling
+# generation, and every write.
+_INSTALL_STATE_KEY = None
 
 
-def _install_facts_key() -> str | None:
+def _install_state_key() -> str | None:
     """The checkout's own pm install key, or None when pm cannot name one."""
-    global _INSTALL_FACTS_KEY
-    if _INSTALL_FACTS_KEY is None:
+    global _INSTALL_STATE_KEY
+    if _INSTALL_STATE_KEY is None:
         try:
             from pm.environments import install_key
 
             key = install_key(_REPO_ROOT)
-            _INSTALL_FACTS_KEY = key
+            _INSTALL_STATE_KEY = key
         except Exception:
-            _INSTALL_FACTS_KEY = ""
-    return _INSTALL_FACTS_KEY or None
+            _INSTALL_STATE_KEY = ""
+    return _INSTALL_STATE_KEY or None
 
 
 def _within(path: str, prefix: str) -> bool:
@@ -244,17 +247,17 @@ class HomeIOGuard:
             if absolute == _PAYLOAD_MANIFEST_PROBE:
                 return _read_only_install_probe_allowed(
                     absolute, metadata=metadata, content_read=content_read)
-            # pm's owning-root discovery probe of its own selection record (see
-            # _install_facts_key): ``<root>/installs/<this checkout's key>/facts.json``, on the
-            # same read-only terms. A sibling key's record is not this checkout's install
-            # machinery and stays guarded.
-            if os.path.basename(absolute) == "facts.json":
-                key = _install_facts_key()
-                if key:
-                    for root in roots:
-                        if absolute == _normcase(os.path.join(root, "installs", key, "facts.json")):
-                            return _read_only_install_probe_allowed(
-                                absolute, metadata=metadata, content_read=content_read)
+            # pm's own install-state records for this checkout (see _install_state_key):
+            # ``<root>/installs/<this checkout's key>/<file>``, on the same read-only terms. A
+            # sibling key's record is not this checkout's install machinery and stays guarded, and
+            # so does everything in a subdirectory of it.
+            key = _install_state_key()
+            if key:
+                parent = os.path.dirname(absolute)
+                for root in roots:
+                    if parent == _normcase(os.path.join(root, "installs", key)):
+                        return _read_only_install_probe_allowed(
+                            absolute, metadata=metadata, content_read=content_read)
         return False
 
     @staticmethod

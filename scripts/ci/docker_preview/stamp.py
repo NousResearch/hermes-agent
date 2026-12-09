@@ -25,7 +25,10 @@ STAMP_NAME = "install-stamp.json"
 MAX_DOCKERFILE_BYTES = 1024 * 1024
 IGNORE_FILES = (".dockerignore", "Dockerfile.dockerignore")
 VARIANTS = ("slim", "desktop")
-VERSION_PATTERN = re.compile(r"(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\+[1-9][0-9]*\.g[0-9a-f]{7})?")
+# A release, or a dev build: distance, then git's unique abbreviation of the head. `--short=7` is a
+# minimum, so it has 7 to 40 hex digits. The seven-digit tag commit is tags.py's, not this.
+VERSION_PATTERN = re.compile(
+    r"(?:0|[1-9][0-9]{0,2})\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:\+[1-9][0-9]*\.g[0-9a-f]{7,40})?")
 _COUNT = re.compile(r"0|[1-9][0-9]*")
 
 Runner = Callable[[list[str], Path], None]

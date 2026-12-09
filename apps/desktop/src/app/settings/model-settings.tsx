@@ -640,10 +640,8 @@ function AuxiliaryModelsSection({
           />
         </div>
       )}
-      <SettingsCard>
-        {/* Portal rows divide on the shared hairline; classic keeps the bare grid it always drew. */}
-        <div className={portal ? undefined : 'grid gap-1'}>
-          {auxRows.map(meta => {
+      <SettingsCard classicClassName="grid gap-1">
+        {auxRows.map(meta => {
             const copy = m.tasks[meta.key] ?? { label: meta.label ?? meta.key, hint: meta.hint ?? meta.key }
             const current = auxiliary?.tasks.find(entry => entry.task === meta.key)
             const isAuto = !current || !current.provider || current.provider === 'auto'
@@ -762,8 +760,7 @@ function AuxiliaryModelsSection({
                 />
               </div>
             )
-          })}
-        </div>
+        })}
       </SettingsCard>
     </SettingsGroup>
   )

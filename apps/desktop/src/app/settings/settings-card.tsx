@@ -52,12 +52,12 @@ export function SettingsGroup({ action, children, description, id, meta, title }
   if (title === undefined) {
     return (
       <section className="global-settings-section" data-slot="portal-section" id={id}>
-        <div className="portal-section-head global-settings-section-head" data-slot="portal-section-head">
-          <div className="portal-section-trailing">
+        <div className="flex flex-wrap items-center justify-between gap-3" data-slot="portal-section-head">
+          {description && <p className="portal-section-description min-w-0 flex-1">{description}</p>}
+          <div className="portal-section-trailing shrink-0">
             {meta !== undefined && <span className="portal-section-meta">{meta}</span>}
             {action}
           </div>
-          {description && <p className="portal-section-description">{description}</p>}
         </div>
         {children}
       </section>

@@ -218,7 +218,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
       />
       <ListRow
         action={
-          <div className="flex min-w-0 items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Select
               onValueChange={value => {
                 const variantId = Number.parseInt(value, 10)
@@ -229,7 +229,7 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
               }}
               value={String(completionSoundVariantId)}
             >
-              <SelectTrigger className={cn('min-w-0 flex-1 @2xl:min-w-56 @2xl:flex-none', CONTROL_TEXT)}>
+              <SelectTrigger className={cn('w-48 shrink-0', CONTROL_TEXT)}>
                 <SelectValue />
               </SelectTrigger>
 

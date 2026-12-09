@@ -99,12 +99,14 @@ def parse_assets(names: list[str]) -> dict[str, dict[tuple[str, str], tuple[str,
     return out
 
 
+def _has_bundled_windows_assets(assets_by_app: dict) -> bool:
+    bundled = assets_by_app.get("HermesBundled") or {}
+    return any(slot in bundled for slot in (("win", "x64"), ("win", "arm64")))
+
+
 def channel_windows_appinstaller_key(channel: str, assets_by_app: dict) -> str | None:
     """Return the channel's universal Windows App Installer key when bundled Windows assets exist."""
-    if channel not in {"canary", "stable"}:
-        return None
-    bundled = assets_by_app.get("HermesBundled") or {}
-    if not any(slot in bundled for slot in (("win", "x64"), ("win", "arm64"))):
+    if channel not in {"canary", "stable"} or not _has_bundled_windows_assets(assets_by_app):
         return None
     return f"releases/win32/{channel}/{channel}.appinstaller"
 
@@ -253,6 +255,7 @@ def _page_intro(
     bundle_env: dict[str, str | None] | None,
     channel_page: bool,
     is_attempt: bool,
+    has_channel_appinstaller: bool = False,
 ) -> tuple[str, list[str]]:
     if commit_page:
         if not commit or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -269,10 +272,18 @@ def _page_intro(
         raise ValueError("Only a commit build page lists bundle defaults")
     channel = r2.channel_for_tag(tag)
     tag_url = f"https://github.com/{quote(repo, safe='/')}/releases/tag/{quote(tag, safe='')}"
-    release_line = (
-        f"<p>Release {_link(tag_url)}<code>{html.escape(tag)}</code></a>. Only objects this release "
-        "actually staged in the bucket are listed.</p>"
-    )
+    if has_channel_appinstaller:
+        release_line = (
+            f"<p>Release {_link(tag_url)}<code>{html.escape(tag)}</code></a>. "
+            f"The Windows App Installer link follows the {html.escape(channel)} channel feed for automatic "
+            "updates; direct package downloads below list only objects this release actually staged in the "
+            "bucket.</p>"
+        )
+    else:
+        release_line = (
+            f"<p>Release {_link(tag_url)}<code>{html.escape(tag)}</code></a>. Only objects this release "
+            "actually staged in the bucket are listed.</p>"
+        )
     if channel_page and not is_attempt and channel == "canary":
         title = "Hermes Agent Canary — nightly preview builds"
         return title, [
@@ -324,6 +335,12 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
 
     commit_page = is_commit_tag(tag)
     attempt = versioning.parse_attempt_ref(tag)
+    effective_appinstaller_key = (
+        windows_appinstaller_key
+        if channel_page and not commit_page and attempt is None
+        else None
+    )
+    has_channel_appinstaller = bool(effective_appinstaller_key and _has_bundled_windows_assets(assets_by_app))
     title, body = _page_intro(
         tag,
         repo,
@@ -332,6 +349,7 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
         bundle_env=bundle_env,
         channel_page=channel_page,
         is_attempt=attempt is not None,
+        has_channel_appinstaller=has_channel_appinstaller,
     )
     if attempt is not None:
         version = attempt[0]
@@ -357,11 +375,6 @@ def render_page(tag: str, assets_by_app: dict, base_url: str,
                  for platform, arch, kind, key in rows],
             ))
     else:
-        effective_appinstaller_key = (
-            windows_appinstaller_key
-            if channel_page and not commit_page and attempt is None
-            else None
-        )
         sections = table_rows(
             assets_by_app,
             windows_autoupdate_verified=windows_autoupdate_verified,

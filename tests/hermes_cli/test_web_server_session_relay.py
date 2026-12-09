@@ -987,7 +987,8 @@ class TestClientDialAnswersBeforeTheClientGivesUp:
         monkeypatch.setattr(relay_mod, "_resolve_gateway", resolve)
         with pytest.raises(relay_mod.GatewayUnavailable):
             asyncio.run(relay_mod.dial_gateway(tmp_path, None, start=False))
-        assert len(settles) == 1 and (settles[0] or relay_mod._SETTLE_S) == relay_mod._SETTLE_S
+        assert len(settles) == 1
+        assert settles[0] is None or settles[0] == relay_mod._SETTLE_S
 
 
 class TestDialDisconnectAndPipeLocking:

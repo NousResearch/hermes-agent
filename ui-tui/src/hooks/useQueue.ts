@@ -171,10 +171,25 @@ export function useQueue(gw?: { request: (method: string, params: Record<string,
     if (unbound.current.items.length) {
       const offset = queue.items.length
 
+      let failure: Error | undefined
+
       for (const item of unbound.current.items) {
         item.destination = destination
-        savePendingInput(item)
+
+        try {
+          savePendingInput(item)
+        } catch (error) {
+          failure ??= error as Error
+        }
+
         queue.items.push(item)
+      }
+
+      // This can run during render: keep the items in memory and report after it.
+      if (failure) {
+        const { message } = failure
+
+        queueMicrotask(() => patchUiState({ status: t('canonical.queue.notSavedQueueKept', message) }))
       }
 
       if (unbound.current.edit !== null) {

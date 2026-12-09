@@ -1,0 +1,16 @@
+name: hermes-mem0
+title: Hermes-Mem0
+repo: https://github.com/light-cheng/Hermes-Mem0
+sha: 632891a1d209be7cd158719ffe0f690543f94af0
+version: "0.1.3"
+description: "Enhanced Mem0 memory provider plugin for Hermes Agent (Derived from mem0) — embedder-aware sync filtering, score-thresholded and token-budgeted prefetch, v2 pre-compression checkpoints, zero-dep Dense+BM25 hybrid search, multi-agent retrieval scope and bot-turn filtering, Desktop/Dashboard config UI, read-only diagnostics, and offline maintenance. Disclosure: Derived from mem0; sends conversation turns and recall queries to the configured Mem0 backend (api.mem0.ai in platform mode, or self-hosted/OSS LLM, embedder, and vector store endpoints); mem0ai's anonymous PostHog telemetry stays on unless MEM0_TELEMETRY=false is set; interactive setup can start local Docker (pgvector) and Ollama containers."
+maintainer: light-cheng
+tier: community
+category: memory
+docs_url: https://github.com/light-cheng/Hermes-Mem0#readme
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

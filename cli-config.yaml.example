@@ -1366,8 +1366,8 @@ agent:
   #   full        - every category keeps full descriptions (default for
   #                 interactive coding surfaces; today's behaviour)
   #   compact     - non-coding categories demoted to names-only (default for
-  #                 messaging/chat surfaces; catalog reduction varies with the
-  #                 category mix, ~17.5% measured on the default profile)
+  #                 messaging/chat surfaces; the saving depends on how many
+  #                 skills each non-coding category holds)
   #   names-only  - every category demoted to names-only (max compaction;
   #                 opt-in for token-critical high-volume profiles)
   # Omit (or '') to accept the per-surface default (compact on chat, full on

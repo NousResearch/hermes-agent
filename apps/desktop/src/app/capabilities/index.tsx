@@ -340,7 +340,12 @@ export function CapabilitiesView({
   }
 
   return presentation.pageFrame ? (
-    <CountedCapabilitiesShell {...shellProps} pluginsReachable={pluginsReachable} scope={scope.profile} />
+    <CountedCapabilitiesShell
+      {...shellProps}
+      pluginsReachable={pluginsReachable}
+      providerApps={redesignedInventory && !presentation.agentLayout}
+      scope={scope.profile}
+    />
   ) : (
     <PageSearchShell {...shellProps} />
   )
@@ -349,17 +354,25 @@ export function CapabilitiesView({
 interface CountedCapabilitiesShellProps extends React.ComponentProps<typeof PageSearchShell> {
   scope: ProfileScope
   pluginsReachable: boolean
+  /** The Connections page lists model provider apps (ChatGPT); its Apps count includes them. */
+  providerApps: boolean
 }
 
 /** The redesigned page also counts Plugins and Connectors on their tabs (919:9095); `null` reserves a
  *  count still loading. Their reads mount with this frame only, so classic and embedded views,
  *  which show no such counts, never fetch them. */
-function CountedCapabilitiesShell({ pluginsReachable, scope, tabs, ...props }: CountedCapabilitiesShellProps) {
+function CountedCapabilitiesShell({
+  pluginsReachable,
+  providerApps,
+  scope,
+  tabs,
+  ...props
+}: CountedCapabilitiesShellProps) {
   const hasPluginsTab = Boolean(tabs?.some(tab => tab.id === 'plugins'))
   const hasConnectorsTab = Boolean(tabs?.some(tab => tab.id === 'connectors'))
   const hasMessagingTab = Boolean(tabs?.some(tab => tab.id === 'messaging'))
   const plugins = usePluginsCount(scope, pluginsReachable && hasPluginsTab)
-  const connectors = useConnectorsCount(scope, hasConnectorsTab)
+  const connectors = useConnectorsCount(scope, hasConnectorsTab, providerApps)
   const messaging = useMessagingCount(scope, hasMessagingTab)
   const counts: Partial<Record<string, CapabilityCount>> = {
     ...(hasConnectorsTab && { connectors }),

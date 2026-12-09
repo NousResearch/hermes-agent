@@ -87,11 +87,15 @@ export function providerAppCard(app: ProviderApp, provider: OAuthProvider | unde
 
 /** The provider apps for this profile, re-read when a sign-in the overlay ran for them closes. */
 export function useProviderApps(scope: ProfileScope, enabled: boolean): ProviderAppsView {
-  const query = useQuery({
-    enabled,
-    queryFn: () => listOAuthProviders(scope),
-    queryKey: providerAppsQueryKey(scope)
-  })
+  // The app's one client, named so the count's hook (mounted beside the page) needs no provider.
+  const query = useQuery(
+    {
+      enabled,
+      queryFn: () => listOAuthProviders(scope),
+      queryKey: providerAppsQueryKey(scope)
+    },
+    queryClient
+  )
 
   useEffect(() => {
     let open = $desktopOnboarding.get().manual

@@ -108,6 +108,14 @@ NOTE_TURN_PROMPT = ("[Awareness: Hermes itself posted the message below to the u
                     "Hermes's own text (not from any account), and what it offers the user is real.]")
 
 
+def append_to_turn(store: Any, session_id: str, text: str) -> None:
+    """Add a line Hermes wrote (no model) to the turn the session is in, such as the choices under a
+    wake's reply: the end of that turn, never a turn of its own."""
+    from persistence.conversation.messages import NewMessage
+
+    store.messages.append(session_id, NewMessage.from_live({"role": "assistant", "content": text}))
+
+
 def append_note(store: Any, session_id: str, text: str) -> None:
     """Add a message Hermes composed without the main model (a notice, the digest) to the session as
     its own turn, so the next wake sees it was said."""

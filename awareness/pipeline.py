@@ -220,8 +220,10 @@ def _ration_and_wake(store: Any, session_id: str, now: datetime) -> Optional[str
     about = people.wake_people(plan.wake)
     people.record_wake(wake_id, about, now)
     choices = footer(about)
-    if choices:
-        _save_notes(store, [choices])  # under the reply in the Awareness session (the Inbox shows it)
+    if choices:  # under the reply, in the wake's own turn (the Inbox shows it there)
+        from awareness.session import append_to_turn, session_tip
+
+        append_to_turn(store, session_tip(store), choices)
     return "\n\n".join(part for part in (wake_header(len(plan.wake)), result.reply, choices) if part)
 
 

@@ -114,6 +114,16 @@ def _awareness_transcript() -> str:
         store.close()
 
 
+def _awareness_roles() -> list:
+    from awareness.session import open_store, session_tip
+
+    store = open_store()
+    try:
+        return [m.role for m in store.messages.read_conversation(session_tip(store))]
+    finally:
+        store.close()
+
+
 def _cli(**extra) -> SimpleNamespace:
     return SimpleNamespace(**{"platform": "cli", "session_id": "s1", "_delegate_depth": 0, **extra})
 
@@ -231,6 +241,7 @@ def test_a_wake_offers_two_replies_and_the_users_choice_is_kept(accounts, woken)
     _tick(NIGHT + timedelta(minutes=11))
     offer = "Reply \"Don't interrupt me for Dana Lee\" or \"Always let Dana Lee through\""
     assert offer in _awareness_transcript()  # under the wake, where the Inbox shows it
+    assert _awareness_roles() == ["assistant"]  # part of the wake's own turn, never a turn of its own
     # The user's own reply, from any of their surfaces (here the CLI), through the turn-notes seam.
     note = _merge_gateway_notes(_cli(), [{"role": "user", "content": "Don't interrupt me for Dana"}], 0, "")
     assert "will not interrupt the user for Dana Lee" in note

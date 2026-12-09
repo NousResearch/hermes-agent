@@ -637,3 +637,54 @@ class TestDefaultUserAgent:
         finally:
             await client.aclose()
         assert caller == {"user-agent": "custom-agent/1.0"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trusted", [False, True], ids=["target-rebinds", "trusted-server-host"])
+async def test_aiohttp_session_refuses_a_name_that_rebinds_to_loopback_at_dial(trusted):
+    """A name that resolved public for ``is_safe_url`` and answers 127.0.0.1 when aiohttp dials is
+    refused before any byte reaches the internal server; a configured server host still connects."""
+    import http.server
+    import threading
+    from utils.url_safety import create_ssrf_safe_aiohttp_session
+
+    hits = []
+
+    class _Internal(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(200)
+            self.send_header("Content-Length", "6")
+            self.end_headers()
+            self.wfile.write(b"secret")
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), _Internal)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+    answers = iter(["93.184.216.34"] + ["127.0.0.1"] * 8)
+    real = socket.getaddrinfo
+
+    def rebinding(host, *args, **kwargs):
+        if host != "rebind.example":
+            return real(host, *args, **kwargs)
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (next(answers), port))]
+
+    url = f"http://rebind.example:{port}/x"
+    try:
+        with patch("socket.getaddrinfo", side_effect=rebinding):
+            assert is_safe_url(url)
+            session = create_ssrf_safe_aiohttp_session(trusted_hosts=("rebind.example",) if trusted else ())
+            async with session:
+                if trusted:
+                    async with session.get(url) as resp:
+                        assert await resp.read() == b"secret"
+                else:
+                    with pytest.raises(SSRFConnectionBlocked, match="during connect"):
+                        async with session.get(url):
+                            pass
+    finally:
+        server.shutdown()
+    assert hits == (["/x"] if trusted else [])

@@ -6,7 +6,8 @@ that answers DNS with a fake-ip block (Mihomo/Clash fake-ip, Surge enhanced) dec
 in ``security.fake_ip_ranges`` so its sentinel answers are dialable instead of looking private;
 the list is empty by default, so the sentinel stays blocked for everyone else. DNS rebinding
 (TOCTOU) is closed for Hermes-owned httpx paths by ``create_ssrf_safe_[async_]client()``, which
-re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI. Redirect
+re-apply the policy at TCP connect and dial the validated IP while preserving Host/SNI (aiohttp
+downloads: ``create_ssrf_safe_aiohttp_session()``, the same check in its resolver). Redirect
 bypass is mitigated by response hooks re-validating each target (``redirect_target_from_response``).
 """
 
@@ -679,6 +680,49 @@ def create_ssrf_safe_client(**kwargs: Any) -> Any:
     client = httpx.Client(**_with_default_user_agent(kwargs))
     _install_ssrf_guard_on_client(client)
     return client
+
+
+def _proxy_hostnames(request_kwargs: dict, trust_env: bool) -> frozenset:
+    """Hostnames of the proxies an aiohttp session may dial: the explicit ``proxy=`` request kwarg
+    and, under ``trust_env``, the proxy env vars. Those are the trusted egress hop, never a target."""
+    urls = [request_kwargs.get("proxy")] + ([os.environ.get(v) for v in _PROXY_ENV_VARS] if trust_env else [])
+    return frozenset(_normalize_hostname(urlsplit(str(u)).hostname) for u in urls if u)
+
+
+def create_ssrf_safe_aiohttp_session(request_kwargs: Optional[dict] = None, *, trusted_hosts: tuple = (),
+                                     **session_kwargs: Any) -> Any:
+    """``aiohttp.ClientSession`` that applies the connect-time policy of ``create_ssrf_safe_client``:
+    its resolver re-validates every answer when aiohttp dials, so a hostname that resolved public
+    for ``is_safe_url`` and rebinds to loopback/metadata on the real connect is refused
+    (``SSRFConnectionBlocked``). Proxy hosts (explicit or env) resolve unchecked, since the proxy
+    resolves the target, as with httpx proxy mounts. A caller-supplied ``connector`` (aiohttp-socks)
+    is kept as-is for the same reason. Pass the request kwargs the session's gets will carry;
+    ``trusted_hosts`` names a configured server the session also talks to (a LAN chat server).
+    Inspired by Perplexity's write-up of an autonomous attacker's rebinding probes (Dec 2026):
+    their outbound validator holds because it checks at connection time."""
+    import aiohttp
+    from aiohttp.abc import AbstractResolver
+
+    if session_kwargs.get("connector") is not None:
+        return aiohttp.ClientSession(**session_kwargs)
+    trusted = _proxy_hostnames(request_kwargs or {}, bool(session_kwargs.get("trust_env"))) | {
+        _normalize_hostname(h) for h in trusted_hosts}
+
+    class _SSRFGuardedResolver(AbstractResolver):
+        def __init__(self) -> None:
+            self._plain = aiohttp.ThreadedResolver()
+
+        async def resolve(self, host: str, port: int = 0, family: socket.AddressFamily = socket.AF_INET) -> list:
+            if _normalize_hostname(host) in trusted:
+                return await self._plain.resolve(host, port, family)
+            ips = await asyncio.to_thread(_resolved_http_connect_ips, host, port, "https" if port == 443 else "http")
+            return [{"hostname": host, "host": ip, "port": port, "proto": 0, "flags": socket.AI_NUMERICHOST,
+                     "family": socket.AF_INET6 if ":" in ip else socket.AF_INET} for ip in ips]
+
+        async def close(self) -> None:
+            await self._plain.close()
+
+    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=_SSRFGuardedResolver()), **session_kwargs)
 
 
 def redirect_target_from_response(response: Any) -> Optional[str]:

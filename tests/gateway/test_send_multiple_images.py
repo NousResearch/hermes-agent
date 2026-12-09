@@ -241,6 +241,7 @@ class TestDiscordMultiImage:
         )
         monkeypatch.setitem(sys.modules, "aiohttp", fake_aiohttp)
         monkeypatch.setattr(discord_adapter, "is_safe_url", lambda url: True)
+        monkeypatch.setattr("utils.url_safety.create_ssrf_safe_aiohttp_session", lambda *a, **k: FakeSession())
 
         mock_channel = MagicMock()
         mock_channel.send = AsyncMock(return_value=MagicMock(id=1))

@@ -5744,8 +5744,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         import aiohttp
         from gateway.platforms.base import resolve_proxy_url, proxy_kwargs_for_aiohttp
         _proxy = resolve_proxy_url(platform_env_var="DISCORD_PROXY")
+        from utils.url_safety import create_ssrf_safe_aiohttp_session
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(_proxy)
-        async with aiohttp.ClientSession(**_sess_kw) as session:
+        async with create_ssrf_safe_aiohttp_session(_req_kw, **_sess_kw) as session:
             async with session.get(
                 att.url, timeout=aiohttp.ClientTimeout(total=30), **_req_kw,
             ) as resp:

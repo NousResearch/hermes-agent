@@ -17,7 +17,7 @@ import { openRosterBot } from '@/plugins/hermes-bots/roster-actions'
 import { $agentPlugins, $agentPluginsOwnerKey, $agentPluginsProfile } from '@/store/agent-plugins'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
-import { $fleetRoster } from '@/store/fleet-roster'
+import { $fleetRoster, agentBackendProfile } from '@/store/fleet-roster'
 import { $activeGatewayProfile, $profiles, defaultAgentDisplayName, ensureGatewayProfile } from '@/store/profile'
 
 import { gatewayLabel } from '../chat/sidebar/gateway-group-model'
@@ -283,9 +283,7 @@ function AgentSettingsContent({
       name: owner.profile,
       connectionId,
       connectionLabel: gateway,
-      targetProfile:
-        roster?.agents.find(agent => agent.connectionId === connectionId && agent.profile === owner.profile)
-          ?.targetProfile || owner.profile,
+      targetProfile: agentBackendProfile(owner, roster),
       sourceScoped: true
     })
     requestComposerFocus()

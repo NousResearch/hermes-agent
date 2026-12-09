@@ -10,6 +10,17 @@ import type { DesktopAgentRoster, DesktopRosterAgent } from '@/global'
 // fleet polling from the sidebar.
 export const $fleetRoster = atom<DesktopAgentRoster | null>(null)
 
+/** The profile an agent row is on its backend: a managed SSH `remoteProfile` serves a Desktop name as
+ *  another profile there, and that is the name the backend reports for it (requests, `off_profiles`). */
+export function agentBackendProfile(
+  owner: { connectionId: null | string; profile: string },
+  roster: DesktopAgentRoster | null = $fleetRoster.get()
+): string {
+  const row = roster?.agents.find(agent => agent.connectionId === owner.connectionId && agent.profile === owner.profile)
+
+  return row?.targetProfile || owner.profile
+}
+
 const FLEET_ROSTER_STALE_MS = 60_000
 // Focus/mount may retry a partial result sooner, but never on every event.
 const FLEET_ROSTER_RETRY_MS = 5_000

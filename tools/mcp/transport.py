@@ -999,6 +999,8 @@ def _which_with_config_pathext(command: str, path_arg, env: dict):
     if sys.platform == "win32" and not no_cwd and os.curdir not in directories:
         directories.insert(0, os.curdir)
     for raw in directories:
+        if not raw and no_cwd:
+            continue  # an empty component is the implicit cwd; an explicit "." stays the user's choice
         directory = raw or os.curdir  # POSIX: an empty PATH component means the cwd
         if not os.path.isdir(directory):
             continue

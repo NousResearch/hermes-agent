@@ -909,6 +909,25 @@ def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.real_safe_directory  # the safe.directory read is one of the lookups under test
+@pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
+def test_preliminary_lookups_never_run_a_repository_git(tmp_path, monkeypatch):
+    """Building the workspace env runs git itself (the user's ``safe.directory`` values, the
+    usability check) before any guarded call. Started from inside the repository with a relative
+    PATH entry, those lookups must not resolve the repository's own ``git`` either."""
+    from hermes_cli import _subprocess_compat as compat
+    repo, marker = tmp_path / "repo", tmp_path / "REPO_GIT"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    (repo / "bin").mkdir()
+    own = repo / "bin" / "git"
+    own.write_text(f'#!/bin/sh\ntouch \'{marker.as_posix()}\'\nexec \'{shutil.which("git")}\' "$@"\n')
+    own.chmod(0o755)
+    monkeypatch.chdir(repo)
+    compat._safe_directory_cache.clear()
+    assert workspace_git(repo, {**os.environ, "PATH": f"bin{os.pathsep}{os.environ['PATH']}"}) is not None
+    assert not marker.exists()
+
+
 def test_workspace_git_returns_the_binary_its_discovery_ran(tmp_path, monkeypatch):
     """The git a guarded call spawns is the one the gate checked and discovery ran, not a second
     lookup that could land on another binary (PATH or the binary changed in between)."""

@@ -653,7 +653,7 @@ def _honours_no_lazy_fetch(version: tuple[int, int, int]) -> bool:
 def workspace_git_requirement(cwd: str | os.PathLike[str], base: Mapping[str, str] | None = None) -> str | None:
     """The git upgrade :func:`noninteractive_repo_git_env` needs for *cwd*, as user-facing text, or
     None when the git version is not why it refuses."""
-    env = _workspace_base_env(base)
+    env = noninteractive_git_env(_workspace_base(base))
     resolved = _workspace_git(env)
     if resolved is None or resolved[1] < _MIN_WORKSPACE_GIT:
         return "git 2.31 or newer"
@@ -808,8 +808,11 @@ def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] |
     return git, _GIT_VERSIONS[key]
 
 
-def _workspace_base_env(base: Mapping[str, str] | None) -> dict[str, str]:
-    env = noninteractive_git_env(base)
+def _workspace_base(base: Mapping[str, str] | None) -> dict[str, str]:
+    """*base* without the inherited variables that would make workspace git read other config or
+    run another binary. Applied before noninteractive_git_env, whose own preliminary git lookups
+    (``safe.directory``, usability) must not run a repository's ``git`` either."""
+    env = dict(base if base is not None else os.environ)
     # ``git config`` reads GIT_CONFIG as its only file, other commands ignore it: discovery would
     # read a different config than the guarded command runs with.
     env.pop("GIT_CONFIG", None)
@@ -850,9 +853,10 @@ def _guarded_workspace(
     cwd: str | os.PathLike[str], base: Mapping[str, str] | None
 ) -> tuple[str, dict[str, str]] | None:
     """:func:`noninteractive_repo_git_env` with the absolute ``git`` its gate and discovery ran."""
-    if not _git_usable(base):
+    clean = _workspace_base(base)
+    if not _git_usable(clean):
         return None
-    env = _workspace_base_env(base)
+    env = noninteractive_git_env(clean)
     # Every pin travels in GIT_CONFIG_COUNT/KEY/VALUE, which git before 2.31 ignores.
     resolved = _workspace_git(env)
     if resolved is None or resolved[1] < _MIN_WORKSPACE_GIT:

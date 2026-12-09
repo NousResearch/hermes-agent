@@ -663,11 +663,17 @@ def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optiona
 def _note_home_settled(root: Path, entries: list, live_sig: Optional[str]) -> None:
     """The parse proved this home's catalog copy (*live_sig*, taken before the parse) names the settled
     default set: add its signature beside the other homes', so this home's next start skips the parse."""
-    rec = _read_settled_record(_state(root, "settled"))
-    if live_sig is not None and rec["defaults_hash"] == _defaults_hash(entries) and rec["identity"] == _identity():
-        _write_settled(_state(root, "settled"), rec["identity"], rec["defaults_hash"],
-                       default_names=[e.name for e in entries], live_cache_sig=live_sig,
-                       other_sigs=rec["live_cache_sig"])
+    if live_sig is None:
+        return
+    try:
+        with installer_lock(0):
+            rec = _read_settled_record(_state(root, "settled"))
+            if rec["defaults_hash"] == _defaults_hash(entries) and rec["identity"] == _identity():
+                _write_settled(_state(root, "settled"), rec["identity"], rec["defaults_hash"],
+                               default_names=[e.name for e in entries], live_cache_sig=live_sig,
+                               other_sigs=rec["live_cache_sig"])
+    except (TimeoutError, OSError):
+        return  # optional fast-path hint: never block on another pass or fail a settled read
 
 
 def _settled_on_stale_cache(root: Path, allowed_homes: list[Path]) -> bool:

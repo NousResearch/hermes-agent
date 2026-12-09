@@ -1111,13 +1111,13 @@ def test_live_pid_with_unreadable_cmdline_is_not_counted_as_stopped(
     _init_source_repo(source_root)
 
     import gateway.status as status_mod
-    import hermes_cli.bundle_migration.cleanup as cleanup_mod
     import hermes_cli.bundle_migration.inspect as inspect_mod
+    import hermes_cli.bundle_migration.service_handoff as handoff_mod
 
     monkeypatch.setattr(inspect_mod, "find_running_source_gateway_pids", lambda *a, **kw: [777777])
     monkeypatch.setattr(inspect_mod, "collect_live_work_units", lambda _home: [])
     monkeypatch.setattr(status_mod, "_pid_exists", lambda _pid: True)
-    monkeypatch.setattr(cleanup_mod, "_process_cmdline", lambda _pid, _plat: "")
+    monkeypatch.setattr(handoff_mod, "_process_cmdline", lambda _pid, _plat: "")
 
     res = migrate_from_source(
         hermes_home=hermes_home,

@@ -7,13 +7,15 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { removeSupersededPayloadCopy } from './appimage-payload'
 import {
   buildBundleMigrationCliArgs,
-  filterMacBundlePidsFromPsComm,
   isDurablePayloadForPlan,
   isEphemeralLinuxPayloadPath,
-  refreshLinuxBundledGatewayService,
-  rewriteSystemdBundlePayloadPaths,
   shouldAttemptSecondaryBundleHandoff
 } from './bundle-launch-handoff'
+import {
+  filterMacBundlePidsFromPsComm,
+  refreshLinuxBundledGatewayService,
+  rewriteSystemdBundlePayloadPaths
+} from './bundle-process-handoff'
 import type { InstallStamp } from './install-stamp'
 
 const tempDirs: string[] = []

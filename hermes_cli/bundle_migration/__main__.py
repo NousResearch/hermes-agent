@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 
-from hermes_cli.bundle_migration.cleanup import cleanup_source_install_cli
+from hermes_cli.bundle_migration.cli import cleanup_source_install_cli
 
 
 def _add_shared_args(parser: argparse.ArgumentParser) -> None:

@@ -180,17 +180,21 @@ def load_pending_reregister_services(hermes_home: Path) -> list[SourceServiceRef
     if not path.is_file():
         return []
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return []
     if not isinstance(raw, list):
         return []
+    from hermes_constants import PROFILE_ID_RE
+
     refs: list[SourceServiceRef] = []
     seen: set[tuple[str, bool]] = set()
     for entry in raw:
         if not isinstance(entry, dict):
             continue
         profile = str(entry.get("profile") or "default").strip() or "default"
+        if profile != "default" and not PROFILE_ID_RE.match(profile):
+            continue
         is_system = bool(entry.get("is_system", False))
         key = (profile, is_system)
         if key in seen:
@@ -310,7 +314,7 @@ def _split_shell_command_argv(shell_cmd: str) -> list[str]:
         tokens = tokens[1:]
     argv: list[str] = []
     for tok in tokens:
-        if tok in _SHELL_REDIRECT_TOKENS or tok.startswith((">>", "2>>", "1>>")):
+        if tok in _SHELL_REDIRECT_TOKENS or tok.startswith((">", "1>", "2>", "&>")):
             break
         argv.append(tok)
     return argv

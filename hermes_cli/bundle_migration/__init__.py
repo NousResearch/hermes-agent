@@ -7,12 +7,15 @@ Modules:
 - ``launchers``: CLI shim, active-gateway, GUI-leftover, and stale-config discovery.
 - ``services``: systemd, launchd, and Windows Task Scheduler / Startup readers.
 - ``inspect``: read-only assembly of source-install inspection snapshots.
-- ``cleanup``: scoped service/shim/leftover/checkout cleanup and bundled gateway re-registration.
+- ``service_handoff``: OS service stop/remove, gateway PID stop, and bundled service re-registration.
+- ``cleanup``: scoped shim/PATH/leftover/checkout cleanup and migration orchestration.
+- ``cli``: dry-run previews, interactive confirmation, and shared CLI argument dispatch.
 """
 
 from __future__ import annotations
 
-from hermes_cli.bundle_migration.cleanup import cleanup_source_install_cli, migrate_from_source
+from hermes_cli.bundle_migration.cleanup import migrate_from_source
+from hermes_cli.bundle_migration.cli import cleanup_source_install_cli
 from hermes_cli.bundle_migration.git_safety import (
     assess_downgrade_risk,
     compare_versions,

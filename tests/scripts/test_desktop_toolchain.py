@@ -416,8 +416,7 @@ def test_native_cache_resolves_probes_from_child_path_on_windows(tmp_path, monke
 
     child_bin = tmp_path / "child-bin"
     child_bin.mkdir()
-    for name in ("rustc.cmd", "cl.cmd", "cargo.cmd"):
-        (child_bin / name).write_text("@echo off\r\necho stub-1.0\r\n", encoding="utf-8")
+    (child_bin / "rustc.cmd").write_text("@echo off\r\necho rustc 1.98.0\r\n", encoding="utf-8")
     openssl = tmp_path / "openssl"
     for rel in ("include/openssl/opensslv.h", "lib/libcrypto.lib"):
         p = openssl / rel
@@ -425,16 +424,22 @@ def test_native_cache_resolves_probes_from_child_path_on_windows(tmp_path, monke
         p.write_bytes(b"openssl")
 
     monkeypatch.setenv("PATH", str(tmp_path / "empty-parent-path"))
+    monkeypatch.setenv("PATHEXT", ".COM;.EXE;.BAT;.CMD")
     desktop_toolchain.platform.platform()
     seen_commands: list[list[str]] = []
 
     def probe(command, **kwargs):
         seen_commands.append(list(command))
-        return SimpleNamespace(returncode=0, stdout="stub-1.0", stderr="")
+        return SimpleNamespace(returncode=0, stdout="rustc 1.98.0", stderr="")
 
     monkeypatch.setattr(desktop_toolchain.subprocess, "run", probe)
     cache = tmp_path / "cache"
-    env = {"Path": str(child_bin), "OPENSSL_DIR": str(openssl)}
+    env = {
+        "Path": str(child_bin),
+        "WindowsSDKVersion": "10.0.22621.0",
+        "VCToolsVersion": "14.44.35207",
+        "OPENSSL_DIR": str(openssl),
+    }
     first = desktop_toolchain.native_cache_path(cache, env)
     second = desktop_toolchain.native_cache_path(cache, env)
     assert first == second

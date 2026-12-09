@@ -484,7 +484,7 @@ export function CommandCenterView({
                             <span
                               className={cn(
                                 'size-2 shrink-0 rounded-full',
-                                status.gateway_running ? 'bg-emerald-500' : 'bg-amber-500'
+                                status.gateway_running ? 'bg-ds-success' : 'bg-ds-warning'
                               )}
                             />
                             <span className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
@@ -654,6 +654,7 @@ export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePa
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-[1px] bg-[color:var(--dt-primary)]/60" /> {cc.input}
             </span>
+            {/* The output series' chart hue (with its bars below), not a success status. */}
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-[1px] bg-emerald-500/70" /> {cc.output}
             </span>

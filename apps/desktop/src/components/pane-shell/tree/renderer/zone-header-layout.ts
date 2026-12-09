@@ -1,8 +1,10 @@
 import { TOUCH_TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
-import { useTitlebarHeight, useTouchTitlebar } from '@/app/shell/use-touch-titlebar'
+import { useTitlebarHeight } from '@/app/shell/use-touch-titlebar'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { isSessionStripPane } from '../store'
+
+import { useCompactChatTabs } from './compact-chat-tabs'
 
 /** The desktop tab strip's row (`h-7`). */
 const TAB_STRIP_HEIGHT = 28
@@ -38,9 +40,9 @@ export function useZoneHeaderLayout({
   sidebarGroup,
   topEdge
 }: ZoneHeaderLayoutInput): ZoneHeaderLayout {
-  const touchTitlebar = useTouchTitlebar()
+  const compactChat = useCompactChatTabs()
   const titlebarHeight = useTitlebarHeight()
-  const compactTabs = touchTitlebar && narrow && shown.some(isSessionStripPane)
+  const compactTabs = compactChat && narrow && shown.some(isSessionStripPane)
   // The compact picker needs a full touch row: the titlebar's fit threshold
   // also has to accommodate the drag handle and the separate new-tab target.
   // Classic's 34px band belongs to the side columns' own chrome, so their tabs drop under it. The

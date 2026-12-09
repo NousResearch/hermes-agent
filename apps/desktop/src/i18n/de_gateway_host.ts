@@ -63,5 +63,18 @@ export const deGatewayHost: GatewayHostTranslations = {
     multiAccount: providers =>
       `Die Anmeldung über ${providers} kann mehr als ein Konto zulassen. Wer sich anmeldet, handelt als du, mit denselben Chats, demselben Gedächtnis, demselben Agenten und demselben Terminal. Gib jeder Person ein eigenes Profil oder eine eigene Hermes-Instanz.`,
     multiAccountDocs: 'Ein Besitzer pro Hermes'
+  },
+  userDevice: {
+    section: 'Dein Computer',
+    title: 'Ausführung auf diesem Computer',
+    description:
+      'Agenten auf deinen anderen Rechnern und in Hermes Cloud dürfen Befehle ausführen, Dateien lesen und bearbeiten und Apps auf diesem Computer nutzen. Die Befehlsfreigaben von Hermes gelten weiterhin.',
+    modes: { off: 'Aus', ask: 'Jedes Mal fragen', always: 'Immer erlauben' },
+    status: (os, shell) => `${os} · ${shell}`,
+    noGitBash:
+      'Zum Ausführen von Befehlen wird Git for Windows benötigt. Installiere es von git-scm.com und starte Hermes neu.',
+    computerUseOn: 'Computersteuerung ist verfügbar.',
+    computerUseOff: 'Computersteuerung ist auf diesem Computer nicht installiert.',
+    failed: 'Einstellung konnte nicht geändert werden'
   }
 }

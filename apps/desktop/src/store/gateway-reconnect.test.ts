@@ -2,8 +2,15 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $notifications, clearNotifications } from '@/store/notifications'
+import type { HermesGateway } from '@/hermes'
 
-import { reconnectAction, reconnectGateway, registerGatewayReconnect } from './gateway-reconnect'
+import {
+  reconnectAction,
+  reconnectGateway,
+  recoverRegisteredPrimaryGateway,
+  registerGatewayReconnect,
+  registerPrimaryGatewayRecovery
+} from './gateway-reconnect'
 
 const disposers: Array<() => void> = []
 
@@ -60,6 +67,31 @@ describe('gateway reconnect controller', () => {
 
   it('rejects when the gateway boot owner is not mounted', async () => {
     await expect(reconnectGateway()).rejects.toThrow()
+  })
+
+  it('registers and disposes primary gateway recovery per gateway instance', async () => {
+    const gatewayA = {} as HermesGateway
+    const gatewayB = {} as HermesGateway
+    const stale = vi.fn(async () => ({ gateway: null, reauthError: null }))
+    const current = vi.fn(async () => ({ gateway: gatewayA, reauthError: null }))
+
+    expect(recoverRegisteredPrimaryGateway(gatewayA)).toBeNull()
+
+    const disposeStale = registerPrimaryGatewayRecovery(gatewayA, stale)
+    const disposeCurrent = registerPrimaryGatewayRecovery(gatewayA, current)
+    disposers.push(disposeCurrent)
+
+    disposeStale()
+    await expect(recoverRegisteredPrimaryGateway(gatewayA)).resolves.toEqual({
+      gateway: gatewayA,
+      reauthError: null
+    })
+    expect(stale).not.toHaveBeenCalled()
+    expect(current).toHaveBeenCalledOnce()
+    expect(recoverRegisteredPrimaryGateway(gatewayB)).toBeNull()
+
+    disposeCurrent()
+    expect(recoverRegisteredPrimaryGateway(gatewayA)).toBeNull()
   })
 
   it('clears a wedged in-flight attempt when a new boot owner registers (#164424)', async () => {

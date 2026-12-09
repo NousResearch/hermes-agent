@@ -11,8 +11,8 @@ import string
 from typing import Any
 
 from agent.reasoning_effort import (
-    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, chat_endpoint_efforts, clamp_effort,
-    clamp_reasoning_config, kimi_supported_efforts, requested_effort, tokenhub_effort,
+    KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, clamp_chat_reasoning, clamp_effort,
+    kimi_supported_efforts, requested_effort, tokenhub_effort,
 )
 from agent.message_metadata import DATA_USE, MESSAGE_UID, data_use_requirement
 from agent.message_sanitization import normalize_finish_reason as _normalize_finish_reason
@@ -164,7 +164,7 @@ def _reasoning_config_for_model(model: str, reasoning_config: dict | None, base_
     narrower sets clamp again downstream. A model on the managed local server is clamped onto the levels
     its chat template accepts: the template raises on any other level and llama-server answers HTTP 500.
     """
-    return clamp_reasoning_config(reasoning_config, chat_endpoint_efforts(model, base_url))
+    return clamp_chat_reasoning(reasoning_config, model, base_url)
 
 
 from agent.gemini_model_family import (

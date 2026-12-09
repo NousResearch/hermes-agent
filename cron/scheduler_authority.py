@@ -10,6 +10,26 @@ class CronExecutionUnknown(RuntimeError):
     """The owner may have accepted this fire; never book it as failed or re-fire."""
 
 
+def job_executes_in_gateway(job: dict) -> bool:
+    """Whether *job*'s work runs inside the gateway process via ``run_canonical_job``.
+
+    Only script-only jobs (``no_agent=True``) execute inside an external worker process; every
+    other job submits its turn back to the gateway over RPC, so a gateway restart ends the fire
+    even when the observing worker owns its own transient systemd scope.
+    """
+    return not bool(job.get("no_agent"))
+
+
+def external_worker_is_restart_safe(job: dict, dispatch_mode: str) -> bool:
+    """True only when the worker owns its own scope AND executes *job* outside the gateway."""
+    return dispatch_mode == "scoped" and not job_executes_in_gateway(job)
+
+
+def external_worker_work_label(job: dict) -> str:
+    """Log description of where an external worker's job actually executes."""
+    return "gateway (a restart ends this fire)" if job_executes_in_gateway(job) else "worker"
+
+
 def journal_path(job_id, request_id):
     from hermes_constants import get_hermes_home
     key = hashlib.sha256(json.dumps([job_id, request_id]).encode()).hexdigest()
@@ -125,6 +145,8 @@ def run_canonical_job(job, *, extra_prompt=None, cancel_event=None, execution_id
                 await asyncio.to_thread(touch_execution_progress, request_id)
             if state['status'] == 'terminal':
                 job.update(state.get('job_flags') or {})
+                # The run's own session holds its answer; delivery names it (see _deliver_result).
+                job['_run_session_id'] = receipt.get('session_id')
                 return tuple(state['result'])
             if state['status'] == 'unknown':
                 raise CronExecutionUnknown('unknown_execution: cron admission was not replayed')
@@ -239,6 +261,7 @@ def reconcile_pending(*, allow_connect=True):
             success, output, answer, error = state['result']
             job = dict(state['job'], **(state.get('job_flags') or {}))
             job['execution_id'] = params['request_id']
+            job['_run_session_id'] = state.get('session_id')
             # The same result verdicts as the ordinary tail: an agent-declared [CRON_FAILURE] and a
             # blank answer are failures, whichever process books them.
             success, error, declared = _apply_agent_failure_marker(job, success, error, answer)

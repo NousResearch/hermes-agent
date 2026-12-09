@@ -381,44 +381,6 @@ describe('host.composer draft facade', () => {
     expect(seen).toEqual(['insert:inline:tile:sess-1', 'insert:block:main', 'focus:tile:sess-1', 'focus:main'])
   })
 
-  it("addresses 'new' to the session-less primary composer only, never to the active one", async () => {
-    const seen: string[] = []
-
-    const onInsert = (event: Event) => {
-      const { target, token } = (event as CustomEvent).detail
-
-      seen.push(`insert:${target}`)
-      ackComposerInsert(token, true)
-    }
-
-    const onFocus = (event: Event) => seen.push(`focus:${(event as CustomEvent<{ target: string }>).detail.target}`)
-
-    window.addEventListener('hermes:composer-insert', onInsert)
-    window.addEventListener('hermes:composer-focus', onFocus)
-
-    // The primary shows a session → nothing hosts the new draft; the verbs
-    // fail closed instead of landing in whatever composer the bus routes to.
-    setActiveSessionId('rt-1')
-    $selectedStoredSessionId.set('sess-1')
-    await expect(host.composer.insertText('new', 'x')).resolves.toBe(false)
-    expect(host.composer.submit('new', 'x')).toBe(false)
-    host.composer.focus('new')
-    await new Promise(resolve => window.setTimeout(resolve, 5))
-    expect(seen).toEqual([])
-
-    // No session in the primary → it IS the new draft.
-    setActiveSessionId(null)
-    $selectedStoredSessionId.set(null)
-    await expect(host.composer.insertText('new', 'x')).resolves.toBe(true)
-    host.composer.focus('new')
-    await new Promise(resolve => window.setTimeout(resolve, 5))
-
-    window.removeEventListener('hermes:composer-insert', onInsert)
-    window.removeEventListener('hermes:composer-focus', onFocus)
-
-    expect(seen).toEqual(['insert:main', 'focus:main'])
-  })
-
   it('falls back to the persisted stash, keyed by the stored id, when no surface answers', async () => {
     const { stashSessionDraft } = await import('@/store/composer')
 

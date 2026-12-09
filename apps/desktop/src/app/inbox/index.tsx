@@ -31,6 +31,7 @@ import { openCronRun } from '../cron/open-cron-run'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
+import { CRON_ROUTE } from '../routes'
 
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
 
@@ -135,14 +136,25 @@ export function InboxView(props: InboxViewProps) {
       ) : !loaded ? (
         <PageLoader label={copy.loading} />
       ) : items.length === 0 ? (
-        <EmptyState className="h-full px-6" description={copy.emptyDesc} title={copy.emptyTitle} />
+        // A page surface, like the sibling pages' empty states: the redesign caps the line width there.
+        <div className="grid h-full place-items-center px-6" data-page-surface="">
+          <EmptyState
+            action={
+              <Button onClick={() => navigate(CRON_ROUTE)} size="sm" variant="outline">
+                {t.sidebar.nav.cron}
+              </Button>
+            }
+            description={copy.emptyDesc}
+            title={copy.emptyTitle}
+          />
+        </div>
       ) : (
         <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
-          <ul className="mx-auto flex max-w-3xl flex-col gap-px px-3 pb-2">
+          <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
             {items.map(item => (
               <li key={item.session_id}>
                 <RowButton
-                  className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-(--chrome-action-hover) focus-visible:bg-(--chrome-action-hover) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+                  className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
                   onClick={() => open(item)}
                 >
                   <span

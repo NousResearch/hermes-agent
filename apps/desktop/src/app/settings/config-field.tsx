@@ -16,11 +16,15 @@ import { fieldCopyForSchemaKey } from './field-copy'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
 
-interface ConfigFieldProps {
+export interface ConfigFieldProps {
   schemaKey: string
   schema: ConfigFieldSchema
   value: unknown
   enumOptions?: string[]
+  /** A switch the machine running Hermes cannot honour; the caller explains why in the description. */
+  disabled?: boolean
+  /** Options listed but not selectable on that machine (shown dimmed). */
+  disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
   onChange: (value: unknown) => void
   descriptionExtra?: ReactNode
@@ -50,6 +54,8 @@ export function ConfigField({
   schema,
   value,
   enumOptions,
+  disabled,
+  disabledOptions,
   optionLabels,
   onChange,
   descriptionExtra,
@@ -130,6 +136,7 @@ export function ConfigField({
         checked={Boolean(value)}
         data-tour={dataTour}
         description={descriptionNode}
+        disabled={disabled}
         label={label}
         onChange={onChange}
       />
@@ -176,6 +183,7 @@ export function ConfigField({
   if (selectOptions) {
     return row(
       <EnumControl
+        disabledOptions={disabledOptions}
         onChange={onChange}
         optionLabels={optionLabels}
         options={selectOptions}
@@ -299,12 +307,21 @@ interface EnumControlProps {
   schemaKey: string
   value: unknown
   options: string[]
+  disabledOptions?: readonly string[]
   optionLabels?: Record<string, string>
   onChange: (value: unknown) => void
   segmented: boolean
 }
 
-function EnumControl({ schemaKey, value, options, optionLabels, onChange, segmented }: EnumControlProps) {
+function EnumControl({
+  schemaKey,
+  value,
+  options,
+  disabledOptions,
+  optionLabels,
+  onChange,
+  segmented
+}: EnumControlProps) {
   const { t } = useI18n()
   const c = t.settings.config
   const selected = String(value ?? '') || EMPTY_SELECT_VALUE
@@ -337,7 +354,11 @@ function EnumControl({ schemaKey, value, options, optionLabels, onChange, segmen
       </SelectTrigger>
       <SelectContent>
         {options.map(option => (
-          <SelectItem key={option || EMPTY_SELECT_VALUE} value={option || EMPTY_SELECT_VALUE}>
+          <SelectItem
+            disabled={disabledOptions?.includes(option)}
+            key={option || EMPTY_SELECT_VALUE}
+            value={option || EMPTY_SELECT_VALUE}
+          >
             {label(option)}
           </SelectItem>
         ))}

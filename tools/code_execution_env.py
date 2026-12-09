@@ -12,7 +12,11 @@ import subprocess
 import sys
 from typing import Dict
 
+from agent.runtime_cwd import process_cwd, scope_terminal_cwd
 from agent.turn_lineage import mark_turn_child_env
+from terminal_backends.local_env_policy import _plugin_terminal_env_strip_folded
+from terminal_backends.workspace_paths import _TERMINAL_CWD_SENTINELS, _registered_task_cwd_override
+from tools.terminal_tool import tool_session_cwd
 
 # Logger name kept as the origin module's so existing log expectations hold.
 logger = logging.getLogger("tools.code_execution_tool")
@@ -77,10 +81,15 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
     if is_windows is None:
         is_windows = _IS_WINDOWS
     scrubbed = {}
+    # Plugin-declared credential names (``strip_env_keys``, provider ``secret_env_vars``) never reach
+    # the child, passthrough included — the terminal scrub applies the same rule, in any case.
+    strip = _plugin_terminal_env_strip_folded()
     # Non-secret HERMES_* vars no allowlist admits are dropped on purpose; a script importing a
     # repo module that reads one would see it silently unset — log the drop, point at the opt-in.
     _dropped_hermes = []
     for k, v in source_env.items():
+        if k.upper() in strip:
+            continue
         if is_passthrough(k):
             resolved = resolve_passthrough_value(k, v)
             if resolved is not None:
@@ -96,7 +105,8 @@ def _scrub_child_env(source_env, is_passthrough=None, is_windows=None, toolchain
             _dropped_hermes.append(k)
     # Declared names only the bound profile scope holds (a routed profile's own .env / sources
     # never enter the process env) — the loop above sees only names ``source_env`` carries.
-    scrubbed.update((k, v) for k, v in scoped_passthrough_additions(scrubbed).items() if is_passthrough(k))
+    scrubbed.update((k, v) for k, v in scoped_passthrough_additions(scrubbed).items()
+                    if is_passthrough(k) and k.upper() not in strip)
     if _dropped_hermes:
         logger.debug(
             "execute_code: dropped %d non-allowlisted HERMES_* var(s) from the "
@@ -288,33 +298,48 @@ def _resolve_child_python(mode: str) -> str:
     return sys.executable
 
 
-def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
-    """Child cwd. Strict: the staging dir. Project mirrors the terminal/file-tool ladder so every
-    file-writing path agrees: session cwd record (`cd` state) → registered ``session.cwd.set``
-    override → TERMINAL_CWD → os.getcwd() → staging dir (never Popen on a missing cwd).
+# What the fallback notice calls the launch directory when nothing names it (getcwd() cannot).
+_LAUNCH_DIR_LABEL = "of the Hermes process (the directory it was started in)"
+
+
+def _child_cwd_ladder(mode: str, staging_dir: str, task_id: str = "") -> tuple[str, str]:
+    """``(child cwd, wanted-but-gone directory)``. Strict: the staging dir. Project mirrors the
+    terminal/file-tool ladder so every file-writing path agrees: session cwd record (`cd` state) →
+    registered ``session.cwd.set`` override → TERMINAL_CWD → process cwd → staging dir (never
+    Popen on a missing cwd).
+
+    The second item is ``""`` when the script runs where the session expects. Otherwise it is
+    the first rung that names a directory which no longer exists (the session's record, its
+    override, TERMINAL_CWD), or the launch directory when only that is gone, so the result can
+    tell the model its relative paths resolved somewhere else.
 
     (#56047)
     """
     if mode != "project":
-        return staging_dir
+        return staging_dir, ""
+    missing = ""  # the first rung that names a directory which is gone
     if task_id:
-        try:
-            from tools.terminal_tool import get_session_cwd
-            recorded = get_session_cwd(task_id)
-        except Exception:
-            recorded = None
+        recorded = tool_session_cwd(task_id)
         if recorded and os.path.isdir(recorded):
-            return recorded
-        try:
-            from terminal_backends.workspace_paths import _registered_task_cwd_override
-            session_cwd = _registered_task_cwd_override(task_id)
-        except Exception:
-            session_cwd = None
+            return recorded, ""
+        missing = str(recorded or "")
+        session_cwd = _registered_task_cwd_override(task_id)
         if session_cwd and os.path.isdir(session_cwd):
-            return session_cwd
-    from agent.runtime_cwd import scope_terminal_cwd
+            return session_cwd, missing
+        missing = missing or str(session_cwd or "")
     raw = scope_terminal_cwd().strip()
-    for candidate in (os.path.expanduser(raw) if raw else "", os.getcwd()):
-        if candidate and os.path.isdir(candidate):
-            return candidate
-    return staging_dir
+    # "auto", "cwd" and "." mean "not configured": no directory to look for, or to report as gone.
+    configured = "" if raw.lower() in _TERMINAL_CWD_SENTINELS else os.path.expanduser(raw)
+    if configured and os.path.isdir(configured):
+        return configured, missing
+    missing = missing or configured
+    # process_cwd(): a deleted process cwd (removed worktree) is skipped, not raised.
+    launch = process_cwd()
+    if launch and os.path.isdir(launch):
+        return launch, missing
+    return staging_dir, missing or _LAUNCH_DIR_LABEL
+
+
+def _resolve_child_cwd(mode: str, staging_dir: str, task_id: str = "") -> str:
+    """The directory half of :func:`_child_cwd_ladder`."""
+    return _child_cwd_ladder(mode, staging_dir, task_id)[0]

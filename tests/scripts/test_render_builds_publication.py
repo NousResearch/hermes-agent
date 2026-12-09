@@ -185,10 +185,18 @@ def test_attempt_page_warns_and_canary_page_does_not():
 
 @pytest.mark.parametrize('version,name', [
     ('1.2.3', 'HermesBundled-1.2.3-win-x64.msix'),
+    ('1.2.3+canary.20260818T000000Z', 'HermesBundled-1.2.3_canary.20260818T000000Z-win-x64.msix'),
     ('1.2.3+canary.20260818T000000Z', 'HermesBundled-1.2.3+canary.20260818T000000Z-win-x64.msix'),
+    ('1.2.3+commit.20260818T000000Z', 'HermesBundled-1.2.3_commit.20260818T000000Z-win-x64.msix'),
 ])
 def test_exact_version_and_flat_name_boundaries(version, name):
-    names = [name, 'HermesBundled-1.2.3+canary.20260817T000000Z-win-x64.msix', 'HermesBundled-1.2.4-win-x64.msix', name + '.blockmap']
+    names = [
+        name,
+        'HermesBundled-1.2.3_canary.20260817T000000Z-win-x64.msix',
+        'HermesBundled-1.2.3+canary.20260817T000000Z-win-x64.msix',
+        'HermesBundled-1.2.4-win-x64.msix',
+        name + '.blockmap',
+    ]
     assert rbt.filter_names_for_version(names, version) == [name]
     assert rbt.parse_assets([name])['HermesBundled'][('win', 'x64')] == (name, 'msix')
 

@@ -14,6 +14,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 from typing import Mapping, NoReturn, Sequence
 
@@ -300,6 +301,22 @@ def popen_detached(argv, **popen_kwargs) -> subprocess.Popen:
         return subprocess.Popen(argv, **popen_kwargs, creationflags=windows_detach_flags_without_breakaway())
 
 
+def reap_in_background(proc: subprocess.Popen) -> None:
+    """Reap a detached, fire-and-forget child once it exits; returns at once, never raises.
+
+    A child nobody waits for stays a zombie (STAT=Z) under a long-lived parent: CPython only polls
+    abandoned ``Popen`` objects when the same process starts another one, and a process that spawns
+    one helper and nothing else (a plugin host, an idle dashboard) never does. A daemon thread
+    blocked in ``wait()`` holds that one responsibility and ends with the child; it dies with a
+    short-lived parent, whose exit already hands the child to init.
+    """
+    try:
+        # health: allow HX012 -- the thread only wait()s on one child; it reads no profile scope
+        threading.Thread(target=proc.wait, name=f"reap-child-{proc.pid}", daemon=True).start()
+    except RuntimeError:  # "can't start new thread": the child stays unreaped until its parent exits
+        pass
+
+
 # Read-only probes must never lazy-fetch. In a partial (blobless/treeless) clone a missing object makes
 # git spawn ``git fetch`` from the promisor remote, and a probe's timeout kills only its own git: the
 # startup update check's ``merge-base --is-ancestor <fresh upstream tip>`` started a ~233k-object
@@ -324,6 +341,12 @@ _GIT_CONFIG_OVERRIDES = {
     "core.editor": "true",
     "sequence.editor": "true",
     "diff.external": "",
+    # Hermes parses diff/log text; a repo's `color.ui`/`color.diff = always` wraps every line in ANSI
+    # codes (the review pane then finds no `@@` hunk and shows nothing) and `diff.suppressBlankEmpty`
+    # drops the ' ' marker on blank context lines. Command-scope config outranks the repo's own.
+    "color.ui": "false",
+    "color.diff": "false",
+    "diff.suppressBlankEmpty": "false",
     # ssh itself bypasses stdin=DEVNULL/GIT_TERMINAL_PROMPT and opens /dev/tty directly — an
     # unknown host key (or password auth) prompts there and steals the caller's terminal (#104591).
     # BatchMode makes ssh fail instead of prompting; a working ssh-agent still succeeds. Injected

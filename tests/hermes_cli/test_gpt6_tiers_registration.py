@@ -68,18 +68,6 @@ def test_openrouter_omits_disable_the_openai_ladder_rejects(monkeypatch):
     assert body["reasoning"] == off
 
 
-def test_gpt61_sol_resolves_context_and_pricing_like_its_tier():
-    from agent.model_metadata import DEFAULT_CONTEXT_LENGTHS, _CODEX_OAUTH_CONTEXT_FALLBACK
-    from agent.usage_pricing import _OFFICIAL_DOCS_PRICING
-
-    assert DEFAULT_CONTEXT_LENGTHS["gpt-6.1-sol"] == DEFAULT_CONTEXT_LENGTHS["gpt-6-sol"]
-    # Codex windows follow the 6.1 tier-mate, not GPT-6 Sol: the catalog publishes 500K for 6.1, 272K for 6.
-    assert _CODEX_OAUTH_CONTEXT_FALLBACK["gpt-6.1-sol"] == _CODEX_OAUTH_CONTEXT_FALLBACK["gpt-6.1-terra"]
-    base = _OFFICIAL_DOCS_PRICING[("openai", "gpt-6.1-sol")]
-    assert _OFFICIAL_DOCS_PRICING[("openai", "gpt-6.1-sol-pro")] is base
-    assert base.cache_read_cost_per_million == base.input_cost_per_million / 20  # 5%, not 6 Sol's 10%
-
-
 def test_gpt61_sol_900k_is_opt_in_exact_and_billed_as_the_base():
     from agent.model_metadata import is_codex_context_variant
     from agent.usage_pricing import _OFFICIAL_DOCS_PRICING

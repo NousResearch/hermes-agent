@@ -19,6 +19,7 @@ import {
   machineOrderKey
 } from '@/store/portal-agent-order'
 import { $profiles, defaultAgentDisplayName } from '@/store/profile'
+import { secondaryWindowOwnerRoute } from '@/store/windows'
 
 import { gatewayLabel } from './gateway-group-model'
 
@@ -77,6 +78,13 @@ export function agentKey(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile'
   return agentSidebarKey(agentOwner(agent))
 }
 
+/** Stable listed-row identity: normalizes only the machine ID (`null` and `'local'` share
+ *  `'local'`) while preserving `agent.profile`, so sibling rows targeting the same backend
+ *  profile (such as an alias row `research -> default` beside `default`) keep distinct keys. */
+export function agentRowKey(agent: Pick<SimplifiedAgent, 'connectionId' | 'profile'>): string {
+  return JSON.stringify([machineOrderKey(agent.connectionId), agent.profile])
+}
+
 /** The key of the agent a chat belongs to. A row names the profile its backend serves; a row with no
  *  machine is the serving owner's. */
 export function sessionAgentKey(row: SessionInfo, owner: string | null): string {
@@ -103,8 +111,9 @@ export function useSimplifiedOwner() {
   const roster = useStore($fleetRoster)
   const activeConnection = useStore($activeConnectionId)
   const apiScope = useStore($apiRequestScope)
+  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
 
-  return apiScope.connectionId ?? roster?.primaryConnectionId ?? activeConnection ?? registry?.primary ?? null
+  return pinnedConnectionId ?? apiScope.connectionId ?? activeConnection ?? roster?.primaryConnectionId ?? registry?.primary ?? null
 }
 
 /** One display label per machine for every consumer (sidebar, picker, conversation header): the
@@ -155,10 +164,16 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
   // Rebuilt only when an input that can change the roster, its chats or its order moves: typing in
   // search re-renders the sidebar without re-bucketing every session into every agent.
+  const pinnedConnectionId = secondaryWindowOwnerRoute()?.connectionId ?? null
+
   return useMemo(() => {
     const agents = new Map<string, SimplifiedAgent>()
 
     for (const agent of roster?.agents ?? []) {
+      if (pinnedConnectionId && agent.connectionId !== pinnedConnectionId) {
+        continue
+      }
+
       const id = JSON.stringify([agent.connectionId, agent.profile])
       agents.set(id, {
         id,
@@ -174,22 +189,32 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
       })
     }
 
+    // If the roster or registry already identifies the local machine as `'local'`, keep profiles
+    // owned by a not-yet-settled `null` owner under `'local'` so `[null, p]` never splits from
+    // `['local', p]` into a duplicate "This device" group.
+    const hasLocalSource =
+      roster?.agents.some(agent => agent.connectionId === 'local') ||
+      roster?.sources.some(source => source.connectionId === 'local') ||
+      registry?.connections.some(connection => connection.id === 'local')
+    const profileOwner = owner ?? (hasLocalSource ? 'local' : null)
+
     for (const profile of profiles) {
-      const id = JSON.stringify([owner, profile.name])
+      const id = JSON.stringify([profileOwner, profile.name])
+      const existing = agents.get(id)
       agents.set(id, {
         id,
         profile: profile.name,
-        label: agentLabel(metaAll, owner, profile.name, {
+        label: agentLabel(metaAll, profileOwner, profile.name, {
           displayName: profile.display_name,
           title: profile.bot_title
         }),
         connectionKind:
-          agents.get(id)?.connectionKind ??
-          roster?.sources.find(source => source.connectionId === owner)?.kind ??
-          registry?.connections.find(connection => connection.id === owner)?.kind,
-        targetProfile: agents.get(id)?.targetProfile,
-        connectionId: owner,
-        gateway: machineLabel(owner)
+          existing?.connectionKind ??
+          roster?.sources.find(source => source.connectionId === profileOwner)?.kind ??
+          registry?.connections.find(connection => connection.id === profileOwner)?.kind,
+        targetProfile: existing?.targetProfile,
+        connectionId: profileOwner,
+        gateway: machineLabel(profileOwner)
       })
     }
 
@@ -198,6 +223,12 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     const known = new Set([...agents.values()].map(agentKey))
 
     for (const session of sessions) {
+      const sessionConnectionId = session.connection_id || profileOwner
+
+      if (pinnedConnectionId && sessionConnectionId !== pinnedConnectionId) {
+        continue
+      }
+
       const key = sessionAgentKey(session, owner)
       const rows = sessionsByAgent.get(key) ?? []
       rows.push(session)
@@ -205,7 +236,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
 
       // Keep chats reachable while the profile roster is loading or incomplete.
       if (!known.has(key)) {
-        const connectionId = session.connection_id || owner
+        const connectionId = sessionConnectionId
         const profile = session.profile || 'default'
         const id = JSON.stringify([connectionId, profile])
         known.add(key)
@@ -237,6 +268,7 @@ export function useSimplifiedAgents(sessions: SessionInfo[]) {
     machineOrder,
     metaAll,
     owner,
+    pinnedConnectionId,
     profiles,
     registry,
     roster,

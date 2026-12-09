@@ -134,7 +134,7 @@ export function ToolOutputPreviewBar({ bytes, copy, error, loading, onShowAll }:
 
   return (
     <div
-      className="flex flex-wrap items-center justify-between gap-2 border-t border-(--ui-stroke-tertiary) pt-1.5 text-[0.7rem] text-(--ui-text-tertiary)"
+      className="flex flex-wrap items-center justify-between gap-2 border-t border-(--ui-stroke-tertiary) pt-1.5 text-[length:calc(0.7rem*var(--conversation-meta-scale,1))] text-(--ui-text-tertiary)"
       data-slot="tool-output-preview-bar"
     >
       <span className={cn('min-w-0 truncate', error && 'text-destructive')} title={error}>

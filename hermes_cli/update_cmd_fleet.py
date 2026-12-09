@@ -1924,7 +1924,9 @@ def _fleet_probe_expected_runtimes(
 
     ``collect_fleet_versions()`` swallows every failure and an empty matrix prints as
     healthy, so zero rows is only proof-of-safety when NOTHING says a gateway existed
-    pre-update. Signals: ``restarted_services``/``killed_pids``; ``pre_restart_pids``
+    pre-update. Signals: ``restarted_services`` (a restarted serve/dashboard unit publishes no row, so
+    it is not one: a dashboard-only host would otherwise end every update owing a gateway restart)
+    and ``killed_pids``; ``pre_restart_pids``
     non-empty or None (same contract as ``_restart_phase_failure_is_incomplete``); plan
     inventoried ≥1 ``kind == "gateway"`` runtime. ``windows_resume_token`` is deliberately EXCLUDED: it is
     pause/resume bookkeeping, not an inventory, and its entries don't map to probe rows
@@ -1939,7 +1941,10 @@ def _fleet_probe_expected_runtimes(
     """
     del windows_resume_token  # excluded on purpose — see docstring
     # See #93406.
-    if restarted_services or killed_pids:
+    if killed_pids or any(
+        not _is_serve_or_dashboard_unit(str(unit).rsplit("/", 1)[-1].removesuffix(".service") + ".service")
+        for unit in restarted_services or ()
+    ):
         return True
     if pre_restart_pids is None or pre_restart_pids:
         return True

@@ -170,3 +170,30 @@ def test_status_judges_the_units_account_by_effective_identity(service_account, 
 
     assert os.environ["HERMES_HOME"] == str(service_account.target_home)
     assert calls == ([1] if checked else [])
+
+
+def test_restart_all_waits_on_the_service_homes_api_port_without_loading_its_config(service_account,
+                                                                                      monkeypatch):
+    target = service_account.target_home
+    with (target / "config.yaml").open("a", encoding="utf-8") as fh:
+        fh.write("platforms:\n  api_server:\n    enabled: true\n    port: 18765\n")
+    _install(False)
+    monkeypatch.setenv("HERMES_HOME", str(target))  # the host scope `--all` binds is the service home
+    monkeypatch.setattr("hermes_cli.gateway_profile_lifecycle.get_default_hermes_root", lambda: target)
+    monkeypatch.setattr(gw, "_host_multiplexer_for_all_verb", lambda: None)
+    monkeypatch.setattr(gw, "kill_gateway_processes", lambda **k: 0)
+    monkeypatch.setattr(gw, "_wait_for_gateway_exit", lambda **k: True)
+    monkeypatch.setattr(gw, "_discard_dead_host_record", lambda: None)
+    monkeypatch.setattr("gateway.restart_notice.write_planned_restart_marker", lambda *a, **k: None)
+    waited, loads = [], []
+    monkeypatch.setattr(gw, "_wait_for_tcp_port_free", lambda host, port, **k: waited.append(port) or True)
+    real_loader = gw.load_gateway_config
+    monkeypatch.setattr(gw, "load_gateway_config",
+                        lambda **k: loads.append(hermes_constants.get_hermes_home()) or real_loader(**k))
+    before = service_account.snapshot()
+
+    _cli("restart", "--all", "--system", "--yes")
+
+    assert waited == [18765]
+    assert loads == []
+    assert service_account.snapshot() == before

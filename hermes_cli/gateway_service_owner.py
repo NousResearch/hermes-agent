@@ -188,6 +188,23 @@ def adopted_foreign_service_account() -> str | None:
     return _foreign_adopted_homes.get(get_hermes_home().resolve())
 
 
+def api_server_config(load_gateway_config):
+    """api_server's ``PlatformConfig`` (None when absent) for a restart's port wait: from
+    *load_gateway_config*, except in another account's adopted home (``adopted_foreign_service_account``),
+    where that loader would discover its plugins, bridge its settings into this process's env and back up
+    its config. There it is the saved block read without side effects (``platform_blocks``); an
+    ``API_SERVER_KEY`` in this process's env does not enable it, as it is not the service's env."""
+    from gateway.config import Platform, PlatformConfig
+    from gateway.config_loader import platform_blocks
+    from hermes_constants import get_hermes_home
+    if not adopted_foreign_service_account():
+        return load_gateway_config().platforms.get(Platform.API_SERVER)
+    block = platform_blocks(get_hermes_home()).get(Platform.API_SERVER.value)
+    if not block:
+        return None
+    return PlatformConfig.from_dict({k: v for k, v in block.items() if k != "home_channel"})
+
+
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:
     """Exit non-zero instead of operating another install's unit (see ``foreign_systemd_unit_home``)."""
     from hermes_cli import gateway as gw

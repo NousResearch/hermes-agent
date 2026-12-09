@@ -90,19 +90,24 @@ def _relay_link_get(base, monkeypatch):
 def _relay_media_upload(base, monkeypatch):
     import asyncio
     import tempfile
+    from pathlib import Path
 
     from gateway.relay import media
-    with tempfile.NamedTemporaryFile(suffix=".txt") as f:
-        f.write(b"hello")
-        f.flush()
-        asyncio.run(media.RelayMediaClient(base, "gw-1", "relay-secret").upload(f.name))
+    # Not NamedTemporaryFile: Windows refuses upload()'s reopen by path while it is held open.
+    with tempfile.TemporaryDirectory() as td:
+        sample = Path(td) / "sample.txt"
+        sample.write_bytes(b"hello")
+        asyncio.run(media.RelayMediaClient(base, "gw-1", "relay-secret").upload(str(sample)))
 
 
 def _relay_media_download(base, monkeypatch):
     import asyncio
+    import os
 
     from gateway.relay import media
-    asyncio.run(media.RelayMediaClient(base, "gw-1", "relay-secret").download(f"{base}/relay/media/m1"))
+    downloaded = asyncio.run(media.RelayMediaClient(base, "gw-1", "relay-secret").download(f"{base}/relay/media/m1"))
+    if downloaded:
+        os.unlink(downloaded)
 
 
 _NEEDS_MONKEYPATCH = {_voice_live, _nous_billing, _relay_link_get, _relay_media_upload, _relay_media_download}

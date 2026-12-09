@@ -25,7 +25,13 @@ afterEach(() => {
   $catalogCardView.set(true)
 })
 
-function setup(kind: CatalogKind, agentLayout = false, portal = false, rows?: CatalogEntry[], headerActions?: ReactNode) {
+function setup(
+  kind: CatalogKind,
+  agentLayout = false,
+  portal = false,
+  rows?: CatalogEntry[],
+  headerActions?: ReactNode
+) {
   const entries =
     rows ??
     parseCatalog(
@@ -248,7 +254,9 @@ describe.each(['skills', 'plugins'] as const)('%s catalog on the redesigned page
     await waitFor(() => expect(cardNames()).toEqual(['kanban-lanes', 'zulu-kanban', 'alpha']))
 
     // Clearing the search returns the control to the kind's browse default and restores its order.
-    fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), { target: { value: '' } })
+    fireEvent.change(within(tools).getByRole<HTMLInputElement>('textbox', { name: /^Search / }), {
+      target: { value: '' }
+    })
     await waitFor(() => expect(screen.queryByRole('menuitemradio', { name: 'Relevance' })).toBeNull())
     fireEvent.pointerDown(within(tools).getByRole('button', { name: 'Sort by' }), { button: 0, pointerType: 'mouse' })
     const fallback = kind === 'plugins' ? 'Most starred' : 'Featured'
@@ -281,7 +289,8 @@ const community = (rows: [name: string, category: string][]) =>
     }))
   )
 
-const memoryShelf = () => community(Array.from({ length: 13 }, (_, index) => [`memory-${index}`, 'memory'] as [string, string]))
+const memoryShelf = () =>
+  community(Array.from({ length: 13 }, (_, index) => [`memory-${index}`, 'memory'] as [string, string]))
 const mixedShelves = () => [
   ...memoryShelf(),
   ...community(Array.from({ length: 3 }, (_, index) => [`tool-${index}`, 'tools'] as [string, string])),
@@ -409,7 +418,8 @@ it('leaves the drill-down through a filter chip without a ghost trail', async ()
   const { container } = setup('skills', false, true, memoryShelf())
   await drillIntoMemory()
 
-  const chip = () => within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name: 'Memory' })
+  const chip = () =>
+    within(container.querySelector<HTMLElement>('[data-catalog-filters]')!).getByRole('button', { name: 'Memory' })
 
   expect(chip().getAttribute('aria-pressed')).toBe('true')
   fireEvent.click(chip())

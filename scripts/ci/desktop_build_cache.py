@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import platform
 import re
+import shutil
 import sys
 
 if __package__ in (None, ""):
@@ -122,21 +123,143 @@ def describe_cache(source: Path, cache: Path, producer: str, *, work: Path | Non
             "key": input_prefix + run}
 
 
+def restore_state_path(work: Path) -> Path:
+    resolved = work.resolve()
+    return resolved.parent / f".{resolved.name}.cache-restore-state.json"
+
+
+def cache_fingerprint(paths: list[Path]) -> str:
+    digest = hashlib.sha256()
+    for index, root in enumerate(paths):
+        digest.update(f"root:{index}\0".encode())
+        if not root.exists():
+            continue
+        entries: list[str] = []
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            dirnames.sort()
+            filenames.sort()
+            rel_dir = Path(dirpath).relative_to(root).as_posix()
+            for name in filenames:
+                full = Path(dirpath) / name
+                rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+                try:
+                    stat = full.lstat()
+                except OSError:
+                    continue
+                entries.append(f"f:{rel}:{stat.st_size}:{stat.st_mtime_ns}")
+            for name in dirnames:
+                full = Path(dirpath) / name
+                if full.is_symlink():
+                    rel = name if rel_dir == "." else f"{rel_dir}/{name}"
+                    try:
+                        entries.append(f"l:{rel}:{os.readlink(full)}")
+                    except OSError:
+                        continue
+        for entry in entries:
+            digest.update(entry.encode("utf-8", errors="surrogateescape") + b"\0")
+    return digest.hexdigest()
+
+
+def prune_stale_runtime_partitions(cache: Path, work: Path | None) -> int:
+    if work is None:
+        return 0
+    prepared_file = work.resolve() / "prepared.json"
+    if not prepared_file.is_file():
+        return 0
+    try:
+        prepared = json.loads(prepared_file.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return 0
+    active = prepared.get("native_toolchain") if isinstance(prepared, dict) else None
+    if not isinstance(active, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", active):
+        return 0
+    runtime_root = cache.resolve() / "python/runtime"
+    if not (runtime_root / active).is_dir():
+        return 0
+    pruned = 0
+    for child in sorted(runtime_root.iterdir()):
+        if child.name == active or not re.fullmatch(r"[0-9a-f]{32}", child.name):
+            continue
+        if not child.is_dir() or child.is_symlink():
+            continue
+        shutil.rmtree(child, ignore_errors=True)
+        pruned += 1
+    return pruned
+
+
+def record_restore(work: Path, paths: list[Path], *, matched_key: str, input_prefix: str) -> dict:
+    exact_input_hit = bool(matched_key and input_prefix and matched_key.startswith(input_prefix))
+    state = {
+        "matched_key": matched_key,
+        "exact_input_hit": exact_input_hit,
+        "fingerprint": cache_fingerprint(paths) if exact_input_hit else "",
+    }
+    target = restore_state_path(work)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(json.dumps(state), encoding="utf-8")
+    return state
+
+
+def prepare_save(cache: Path, work: Path, paths: list[Path], *, input_prefix: str) -> dict:
+    pruned = prune_stale_runtime_partitions(cache, work)
+    state_file = restore_state_path(work)
+    needs_save = True
+    reason = "no-restore-state"
+    if pruned > 0:
+        reason = f"pruned-{pruned}-stale-runtime-partitions"
+    elif state_file.is_file():
+        try:
+            prior = json.loads(state_file.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            prior = {}
+        matched = prior.get("matched_key", "")
+        if (
+            prior.get("exact_input_hit") is True
+            and isinstance(matched, str)
+            and matched.startswith(input_prefix)
+            and prior.get("fingerprint")
+            and cache_fingerprint(paths) == prior["fingerprint"]
+        ):
+            needs_save = False
+            reason = "unchanged-exact-input-hit"
+        else:
+            reason = "cache-updated"
+    return {"needs_save": needs_save, "pruned": pruned, "reason": reason}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("phase", choices=["describe"])
-    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("phase", choices=["describe", "record-restore", "prepare-save"])
+    parser.add_argument("--source", type=Path)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--work", type=Path)
-    parser.add_argument("--producer", required=True)
+    parser.add_argument("--producer")
+    parser.add_argument("--paths-json")
+    parser.add_argument("--matched-key", default="")
+    parser.add_argument("--input-prefix", default="")
     args = parser.parse_args()
-    description = describe_cache(args.source, args.cache, args.producer, work=args.work)
+    if args.phase == "describe":
+        if args.source is None or not args.producer:
+            parser.error("describe requires --source and --producer")
+        description = describe_cache(args.source, args.cache, args.producer, work=args.work)
+        if os.environ.get("GITHUB_OUTPUT"):
+            file_commands("GITHUB_OUTPUT", {
+                "cache-key": description["key"], "cache-paths": json.dumps(description["paths"]),
+                "input-prefix": description["restore_keys"][0], "restore-prefix": description["restore_keys"][1],
+            })
+        print(json.dumps(description))
+        return
+    if args.work is None or not args.paths_json:
+        parser.error(f"{args.phase} requires --work and --paths-json")
+    paths = [Path(item) for item in json.loads(args.paths_json)]
+    if args.phase == "record-restore":
+        state = record_restore(args.work, paths, matched_key=args.matched_key, input_prefix=args.input_prefix)
+        print(json.dumps(state))
+        return
+    result = prepare_save(args.cache, args.work, paths, input_prefix=args.input_prefix)
     if os.environ.get("GITHUB_OUTPUT"):
-        file_commands("GITHUB_OUTPUT", {
-            "cache-key": description["key"], "cache-paths": json.dumps(description["paths"]),
-            "input-prefix": description["restore_keys"][0], "restore-prefix": description["restore_keys"][1],
-        })
-    print(json.dumps(description))
+        file_commands("GITHUB_OUTPUT", {"needs-save": "true" if result["needs_save"] else "false"})
+    print(json.dumps(result))
 
 
 if __name__ == "__main__":

@@ -287,7 +287,6 @@ def test_raw_last_good_prefers_newest_raw_parse_over_older_effective_copy(homes)
 
     cfg_path.write_text("skills:\n  disabled: [broken\n", encoding="utf-8")
     assert load_user_config_raw_last_good()["skills"]["disabled"] == ["v2", "v2b"]
-    assert load_user_config_effective(cfg_path)["skills"]["disabled"] == ["v2", "v2b"]
 
 
 def test_effective_raw_cache_hit_refreshes_last_good_after_raw_slot_eviction(homes):

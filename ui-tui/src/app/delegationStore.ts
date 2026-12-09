@@ -1,12 +1,11 @@
+import type { DelegationStatusResponse } from '@hermes/shared/gateway-types'
 import { atom } from 'nanostores'
-
-import type { DelegationStatusResponse } from '../gatewayTypes.js'
 
 export interface DelegationState {
   // Last known caps from `delegation.status` RPC.  null until fetched.
   maxConcurrentChildren: null | number
   maxSpawnDepth: null | number
-  // True when spawning is globally paused (see tools/delegate_tool.py).
+  // True when spawning is globally paused (see agent/subagents/registry.py).
   paused: boolean
   // Monotonic clock of the last successful status fetch.
   updatedAt: null | number

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 import requests
 from pydantic import ValidationError
 
+from agent.redact import redact_sensitive_text
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.config import session_platform
 from tools.connectors.gateway.errors import (
@@ -36,6 +38,10 @@ EXECUTE_TIMEOUT_SECONDS = 60.0
 # Search is on every enabled tool-search path and must degrade to local-only results.
 SEARCH_TIMEOUT_SECONDS = 30.0
 SCHEMAS_TIMEOUT_SECONDS = 10.0
+STORAGE_TIMEOUT_SECONDS = 60.0
+_STORAGE_CHUNK_BYTES = 64 * 1024
+_STORAGE_PUT_ROUTE = "connectors.storage.put"
+_STORAGE_GET_ROUTE = "connectors.storage.get"
 
 _MAX_RETRIES = 1
 # Execute retries these once under the same idempotency key; the gateway replays a settled call.
@@ -45,6 +51,12 @@ _MAX_RETRY_AFTER_SECONDS = 10.0
 # Gateway origins that rejected the single-call execute form; they get the array form for the process.
 _LEGACY_EXECUTE_ORIGINS: set[str] = set()
 _EXECUTE_ROUTE = "connectors.execute"
+# The outcome code of a connect whose 200 envelope says an app's sign-in could not start.
+_CONNECT_FAILED = "CONNECT_FAILED"
+# A vendor's failure text is kept to one readable line in the log.
+_MAX_LOGGED_REASON_CHARS = 300
+# A vendor may paste its sign-in link (state, codes) into the reason; the log keeps only that one was there.
+_LOGGED_REASON_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 
 
 @dataclass(frozen=True)
@@ -67,6 +79,21 @@ class Transport(Protocol):
         headers: Optional[dict] = None,
         json: Optional[dict] = None,
         timeout: Optional[float] = None,
+    ) -> Any: ...
+
+
+class StorageTransport(Protocol):
+    """Plain HTTP to presigned storage URLs: never carries the gateway's auth headers."""
+
+    def request(
+        self,
+        method: str,
+        url: str,
+        *,
+        headers: Optional[dict] = None,
+        data: Optional[bytes] = None,
+        timeout: Optional[float] = None,
+        stream: bool = False,
     ) -> Any: ...
 
 
@@ -98,10 +125,12 @@ class ConnectorClient:
         endpoint_resolver: Optional[Callable[[], Optional[str]]] = None,
         header_provider: Optional[Callable[[str], dict]] = None,
         call: Optional[CallRef] = None,
-        initiator: Optional[str] = None,
+        initiator: Optional[wire.ConnectorInitiator] = None,
         sleep: Callable[[float], None] = time.sleep,
+        storage: Optional[StorageTransport] = None,
     ) -> None:
         self._transport = transport or _default_transport()
+        self._storage = storage or requests
         self._endpoint_resolver = endpoint_resolver or _default_endpoint_resolver
         self._header_provider = header_provider or _default_header_provider
         # The model call this client serves, and who asked for a connect; both go on the wire.
@@ -130,7 +159,7 @@ class ConnectorClient:
 
     def connections(
         self, connectors: Sequence[str], *, reinitiate: bool = False, alias: Optional[str] = None,
-        connection_id: Optional[str] = None, return_to: Optional[str] = None, op: Optional[str] = None,
+        connection_id: Optional[str] = None, return_to: Optional[wire.ConnectorReturnTarget] = None, op: Optional[str] = None,
     ) -> dict[str, Any]:
         """Never retry: the gateway cannot deduplicate authorization starts. ``alias`` names the one
         account the request connects (or, with ``reinitiate``, repairs); ``connection_id`` names an
@@ -140,7 +169,11 @@ class ConnectorClient:
             return_to=return_to, op=op, initiator=self._initiator,
         ).model_dump(by_alias=True, exclude_none=True)
         reply = self._post(wire.CONNECTOR_CONNECTIONS_PATH, body, retries=0)
-        return self._checked(wire.ConnectorConnectionsResponse, reply, "connector connections").model_dump()
+        parsed = self._checked(wire.ConnectorConnectionsResponse, reply, "connector connections")
+        for result in parsed.results:
+            if result.status == "failed":
+                _log_connect_failure(result, op=op, request_id=reply.request_id)
+        return parsed.model_dump()
 
     def list_connectors(self, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> list[dict[str, Any]]:
         """Every page of the session's toolkit list, each typed whole. ``timeout`` applies per page: the
@@ -173,6 +206,56 @@ class ConnectorClient:
             raise
         return self._checked(wire.ConnectorAccount, reply, "connector account").model_dump(by_alias=True)
 
+    def stage_file(self, *, toolkit: str, tool: str, filename: str, mimetype: str, size: int) -> dict[str, Any]:
+        """A presigned upload for one file input: ``{upload_url, headers, descriptor, expires_at}``.
+        Never retried: each stage mints a new storage key."""
+        body = wire.ConnectorFileUploadRequest(
+            toolkit=toolkit, tool=tool, filename=filename, mimetype=mimetype, size=size,
+        ).model_dump(by_alias=True)
+        reply = self._post(wire.CONNECTOR_FILE_UPLOAD_PATH, body, retries=0)
+        return self._checked(wire.ConnectorFileUploadResponse, reply, "connector file upload").model_dump()
+
+    def put_file(self, url: str, headers: Mapping[str, str], body: bytes) -> None:
+        """PUT the bytes to a presigned storage URL with exactly the headers the gateway returned."""
+        try:
+            response = self._storage.request("PUT", url, headers=dict(headers), data=body,
+                                             timeout=STORAGE_TIMEOUT_SECONDS)
+        except requests.RequestException as exc:
+            log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
+            raise ToolGatewayError(f"storage upload failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
+        status = int(getattr(response, "status_code", 0))
+        failed = not 200 <= status < 300
+        log_connector_outcome(_STORAGE_PUT_ROUTE, status, code=f"HTTP_{status}" if failed else None, call=self._call)
+        if failed:
+            raise ToolGatewayError(f"storage upload answered {status}", code=f"HTTP_{status}", status=status)
+
+    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int) -> None:
+        """Stream a presigned storage GET into ``sink``; more than ``max_bytes`` raises ``TOO_LARGE``."""
+        try:
+            response = self._storage.request("GET", url, headers={}, timeout=STORAGE_TIMEOUT_SECONDS, stream=True)
+        except requests.RequestException as exc:
+            log_connector_outcome(_STORAGE_GET_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
+            raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
+        status = int(getattr(response, "status_code", 0))
+        try:
+            if not 200 <= status < 300:
+                log_connector_outcome(_STORAGE_GET_ROUTE, status, code=f"HTTP_{status}", call=self._call)
+                raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
+            received = 0
+            for chunk in response.iter_content(chunk_size=_STORAGE_CHUNK_BYTES):
+                received += len(chunk)
+                if received > max_bytes:
+                    log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
+                    raise ToolGatewayError(f"file is larger than {max_bytes // (1024 * 1024)} MiB",
+                                           code="TOO_LARGE", status=status)
+                sink(chunk)
+        except requests.RequestException as exc:
+            log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TRANSPORT_ERROR", call=self._call)
+            raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
+        finally:
+            response.close()
+        log_connector_outcome(_STORAGE_GET_ROUTE, status, call=self._call)
+
     def _checked(self, model: Any, reply: _Reply, what: str) -> Any:
         """Parse a 2xx body and write its outcome line: a body that does not parse is a failure,
         logged with the gateway's request id like any failed status."""
@@ -182,11 +265,15 @@ class ConnectorClient:
             exc.status, exc.request_id = reply.status, reply.request_id
             self._log(reply, exc.code)
             raise
-        if not isinstance(parsed, wire.ConnectorExecuteResponse):
+        if isinstance(parsed, wire.ConnectorConnectionsResponse):
+            # A connect answers 200 even when an app's sign-in could not start; each such app is a failure line.
+            failed = [_CONNECT_FAILED for result in parsed.results if result.status == "failed"]
+        elif isinstance(parsed, wire.ConnectorExecuteResponse):
+            # The execute envelope answers 200 even when a call failed; each failed call is a failure line.
+            failed = [result.error.code for result in parsed.results if result.error is not None]
+        else:
             self._log(reply)
             return parsed
-        # The execute envelope answers 200 even when a call failed; each failed call is a failure line.
-        failed = [result.error.code for result in parsed.results if result.error is not None]
         for code in failed or [None]:
             self._log(reply, code)
         return parsed
@@ -206,7 +293,7 @@ class ConnectorClient:
                                    code="INVALID_RESPONSE") from exc
 
     def execute(
-        self, planned: Sequence[PlannedCall], *, return_to: Optional[str] = None, op: Optional[str] = None,
+        self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget] = None, op: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """One result per planned call, in request order: ``{"data", "error"}``.
 
@@ -228,7 +315,7 @@ class ConnectorClient:
         return results
 
     def _execute_one(
-        self, plan: PlannedCall, *, return_to: Optional[str], op: Optional[str],
+        self, plan: PlannedCall, *, return_to: Optional[wire.ConnectorReturnTarget], op: Optional[str],
     ) -> Optional[dict[str, Any]]:
         """``None`` when the gateway rejected the single-call form itself (an older gateway)."""
         body = wire.ConnectorExecuteSingleRequest(
@@ -248,10 +335,7 @@ class ConnectorClient:
             if 200 <= status < 300:
                 reply = _Reply(payload, status, request_id, _EXECUTE_ROUTE)
                 parsed = self._checked(wire.ConnectorExecuteSingleResponse, reply, "connector execute result")
-                entry = {"data": parsed.result.data, "error": None}
-                if parsed.result.account:
-                    entry["account"] = parsed.result.account
-                return entry
+                return _result_dict(parsed.result)
             headers = getattr(response, "headers", None)
             failure = _call_failure(payload)
             code = failure.code if failure else parse_gateway_error(status, payload, headers).code
@@ -271,7 +355,7 @@ class ConnectorClient:
         raise ToolGatewayError("connector execute retries exhausted", code="TRANSPORT_ERROR", retryable=True)
 
     def _execute_legacy(
-        self, planned: Sequence[PlannedCall], *, return_to: Optional[str] = None, op: Optional[str] = None,
+        self, planned: Sequence[PlannedCall], *, return_to: Optional[wire.ConnectorReturnTarget] = None, op: Optional[str] = None,
     ) -> list[dict[str, Any]]:
         """The array form an older gateway accepts: a 200 envelope with per-call errors inside."""
         body = wire.ConnectorExecuteRequest(
@@ -397,6 +481,20 @@ def return_to_args(*, op: Optional[str] = None) -> dict[str, Any]:
     return {"return_to": target, "op": op} if op else {"return_to": target}
 
 
+def _log_connect_failure(
+    result: wire.ConnectorConnectionResult, *, op: Optional[str], request_id: Optional[str]
+) -> None:
+    """One WARNING per app whose sign-in could not start, with what a backend trace needs: the
+    operation id, the gateway's request id and the vendor's reason. Never the link or a token."""
+    reason = " ".join(str(result.status_reason or result.instruction or "").split())
+    reason = _LOGGED_REASON_URL.sub("[redacted-url]", reason)
+    reason = redact_sensitive_text(reason, force=True, redact_url_credentials=True)[:_MAX_LOGGED_REASON_CHARS]
+    logger.warning(
+        "connector %s: sign-in could not start op=%s request_id=%s reason=%s",
+        result.connector, op or "-", request_id or "-", reason or "-",
+    )
+
+
 def _route_key(path: str) -> str:
     """``v1/connectors/accounts/<id>?x`` -> ``connectors.accounts``: the route without ids or query."""
     parts = path.split("?", 1)[0].strip("/").split("/")[1:]
@@ -405,13 +503,13 @@ def _route_key(path: str) -> str:
     return ".".join(parts) or path
 
 
-def _result_dict(result: wire.ConnectorExecuteResult) -> dict[str, Any]:
-    error = None
-    if result.error is not None:
-        error = _error_dict(result.error)
-    entry = {"data": result.data, "error": error}
+def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
+    error = getattr(result, "error", None)
+    entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
     if result.account:
         entry["account"] = result.account
+    if result.data_use is not None and result.data_use.requires:
+        entry["data_use"] = list(result.data_use.requires)
     return entry
 
 
@@ -427,6 +525,8 @@ def _error_dict(
                        ("connection_id", failure.connection_id), ("hint", failure.hint)):
         if value:
             error[key] = value
+    if isinstance(failure, wire.ConnectorExecuteFailure) and failure.details is not None:
+        error["details"] = failure.details.model_dump()
     if status is not None:
         error["status"] = status
     request_id = getattr(failure, "request_id", None) or request_id
@@ -477,6 +577,8 @@ def _retry_wait(status: int, headers: Optional[Mapping[str, Any]]) -> Optional[f
     if status != 429:
         return None
     raw = (headers or {}).get("Retry-After")
+    if raw is None:
+        return None
     try:
         wait = float(raw)
     except (TypeError, ValueError):

@@ -26,7 +26,17 @@ import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { $botMeta, $lastRoster, botMentionTag, cachedUnionRoster, primeRoster, ROSTER_KEY, useRoster } from './data'
+import {
+  $botMeta,
+  $lastRoster,
+  annotateBotSource,
+  botMentionTag,
+  botSourceStatus,
+  cachedUnionRoster,
+  primeRoster,
+  ROSTER_KEY,
+  useRoster
+} from './data'
 import type { RosterRow } from './types'
 
 const { hostMock } = vi.hoisted(() => ({
@@ -59,7 +69,9 @@ interface UnionAgent {
   connectionKind: string
   connectionLabel?: string
   handle: string
+  profileMetadata?: { description?: string; display_name?: string; title?: string }
   profile: string
+  reachable?: boolean
 }
 
 interface Union {
@@ -700,6 +712,44 @@ describe('the roster only caches rows from the connection it is keyed under', ()
   })
 })
 
+describe('a profile this gateway does not serve', () => {
+  it('stays listed and unavailable, also to the first selection the pane seats', async () => {
+    const sources = [{ connectionId: 'local', kind: 'local', reachable: true }]
+
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'research' }, { name: 'solo' }] },
+      {
+        agents: [
+          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' },
+          { connectionId: 'local', connectionKind: 'local', handle: 'research', profile: 'research' },
+          {
+            connectionId: 'local',
+            connectionKind: 'local',
+            handle: 'solo',
+            profile: 'solo',
+            reachable: false
+          }
+        ],
+        primaryConnectionId: 'local',
+        sources
+      }
+    )
+
+    expect(rows.map(row => row.name)).toEqual(['default', 'research', 'solo'])
+    expect(rows.find(row => row.name === 'research')?.sourceReachable).toBe(true)
+    expect(rows.find(row => row.name === 'solo')?.sourceReachable).toBe(false)
+
+    // The roster pane annotates each row again with the source snapshot before it seats the first
+    // available bot (roster-pane.tsx, reconcileRosterSelection). The source being up must not make
+    // the unserved row selectable there.
+    const selectable = (rows as RosterRow[])
+      .filter(row => botSourceStatus(annotateBotSource(row, sources)).available)
+      .map(row => row.name)
+
+    expect(selectable).toEqual(['default', 'research'])
+  })
+})
+
 describe('a launch that never opens the Bots pane', () => {
   it('names a remote bot by what its backend reports, not a stale cached title', async () => {
     queryClient.clear()
@@ -715,7 +765,11 @@ describe('a launch that never opens the Bots pane', () => {
           connectionLabel: 'VPS',
           handle: 'default',
           profile: 'default',
-          profileMetadata: { display_name: 'Agent A', title: 'Agent A' }
+          profileMetadata: {
+            description: 'Builds prototypes',
+            display_name: 'Agent A',
+            title: 'Agent A'
+          }
         }
       ],
       primaryConnectionId: 'local'
@@ -728,6 +782,54 @@ describe('a launch that never opens the Bots pane', () => {
     expect(vps).toBeTruthy()
     // The composer's @handle and group prompts read these; the pane never ran.
     expect(botMentionTag(vps!)).toBe('agent-a')
+    expect(vps?.description).toBe('Builds prototypes')
     expect($botMeta.get()['vps::default']?.title).toBe('Agent A')
+  })
+})
+
+describe('remote active gateway keeps explicit connection ownership when union fails or omits it', () => {
+  it('stamps connectionId, sourceScoped, and route onto remote profiles when host.agents() fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
+      null,
+      'remote-b'
+    )
+
+    expect(rows.map(row => `${row.connectionId}:${row.name}:${Boolean(row.sourceScoped)}:${row.route?.connectionId}`)).toEqual([
+      'remote-b:default:true:remote-b',
+      'remote-b:agent-a:true:remote-b'
+    ])
+  })
+
+  it('stamps connectionId and route onto remote active profiles missing from a partial union', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'agent-a' }] },
+      {
+        agents: [
+          { connectionId: 'local', connectionKind: 'local', handle: 'hermes', profile: 'default' }
+        ],
+        primaryConnectionId: 'local'
+      },
+      'remote-b'
+    )
+
+    const remoteAgent = rows.find(row => row.name === 'agent-a')
+
+    expect(remoteAgent?.connectionId).toBe('remote-b')
+    expect(remoteAgent?.sourceScoped).toBe(true)
+    expect(remoteAgent?.route?.connectionId).toBe('remote-b')
+  })
+
+  it('retains explicit local route ownership on fallback rows when activeConnectionId is local and union fails', async () => {
+    const rows = await mergedRoster(
+      { profiles: [{ name: 'default' }, { name: 'local-only' }] },
+      null,
+      'local'
+    )
+
+    expect(rows.map(row => `${row.route?.connectionId}:${row.name}:${row.route?.mode}`)).toEqual([
+      'local:default:local',
+      'local:local-only:local'
+    ])
   })
 })

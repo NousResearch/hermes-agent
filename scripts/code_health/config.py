@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from fnmatch import fnmatch
 
+from hermes_agent.compat.paths import original_path
+
 # Master switch, honoured everywhere the ratchet runs (CI, `scripts/check`, the git hooks). It is
 # read from main, never from the branch under test, so a PR cannot relax its own check: CI reads
 # the merge commit's first parent; local runs read `origin/main` (falling back to the merge-base).
@@ -27,18 +29,21 @@ TARGETS = {
 }
 
 METRIC_FIX = {
-    "CC": "split it: extract phases into a topical sibling (`<stem>_<topic>.py`), or replace a"
-    " branch ladder with a dict/table -> handler",
-    "FUNC_LINES": "extract phases into named helpers or a topical sibling module",
+    "CC": "split it: extract phases into a topic module (in the `<stem>/` folder, see"
+    " FILE_LINES), or replace a branch ladder with a dict/table -> handler",
+    "FUNC_LINES": "extract phases into named helpers or a topic module in the `<stem>/` folder",
     "NESTING": "return early, or extract the inner block into a helper",
-    "FILE_LINES": "offset the growth in the same PR: move an existing function or class into a"
-    " topical sibling `<stem>_<topic>.py` (moved code keeps its cap; see root AGENTS.md), or put"
-    " new tests in a new `test_<stem>_<topic>.py`; new behaviour never goes into a facade",
+    "FILE_LINES": "offset the growth in the same PR: turn `<stem>.py` into a `<stem>/` package and"
+    " move an existing function or class into a topic module there (moved code keeps its cap)."
+    " A root or `acp_adapter/` module's new package joins pyproject's `packages.find` include, or"
+    " the wheel drops it. A test file splits into `tests/<area>/<stem>/test_<topic>.py` files"
+    " (with `__init__.py`). Flat siblings, tools and facades: root AGENTS.md § Packages and"
+    " Python shape",
     "MEASURE": "the file must parse and measure (a file that cannot be measured cannot be"
     " judged); fix the syntax, or report the measurer bug",
 }
 
-PY_EXCLUDE = ("website/*", "*/node_modules/*", "node_modules/*")
+PY_EXCLUDE = ("apps/docs/*", "*/node_modules/*", "node_modules/*")
 TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts")
 TESTS = ("tests/*", "*/tests/*", "tests-js/*", "*/conftest.py")
 # One-shot processes that serve a single profile (CI/release scripts, skill scripts run as a
@@ -127,6 +132,14 @@ RULES: tuple[Rule, ...] = (
     Rule("PS-P06", "raw platform credential getenv", "read it through the profile's secret"
          " scope (`get_secret`)", "regex", exclude=SINGLE_PROFILE,
          blocking=WARN_UNTIL_REPLAYED, pattern_id="P06"),
+    Rule("HX016", "legacy profile setter", "bind a scope:"
+         " `agent.runtime_scope.bind_profile_scope(home)` moves home, secrets and terminal policy"
+         " together (`bind_turn(session_id, turn_id, fence)` inside it for a turn); `bind_state(scope, ...)` for a host"
+         " that binds less on purpose. A raw `set_hermes_home_override` / `set_secret_scope` /"
+         " `set_terminal_scope` / `install_profile_terminal_scope` call blocks only when it is new: an"
+         " existing call stays until someone migrates it", "ast",
+         exclude=SINGLE_PROFILE + ("agent/runtime_scope.py", "hermes_constants.py",
+                                   "agent/secret_scope.py", "tools/terminal_scope.py")),
     # Process identity.
     Rule("HX003", "process identity from argv substrings", "use"
          " `gateway.status.looks_like_gateway_command_line` /"
@@ -138,8 +151,21 @@ RULES: tuple[Rule, ...] = (
          " flag? `is_truthy_value(...)`, which is False for any non-flag string such as a key",
          "ast", blocking=WARN_UNTIL_REPLAYED),
     # Structure.
+    # An import inside a function hides a dependency, usually one a module-level cycle forced.
+    # Scoped to tools/ while its rework removes those cycles.
+    Rule("PLC0415", "import inside a function", "import it at module top. When that makes a cycle,"
+         " the cycle is the bug: move the names both modules need down into a module both import."
+         " A deliberate lazy import (an optional extra, a measured startup cost) takes"
+         " `# health: allow PLC0415 -- <why>`", "ruff", include=("tools/*",)),
     Rule("HX011", "if/elif ladder on one name", "use a dict/table -> handler (`_SLASH_DISPATCH`"
          " is the shape)", "ast", exclude=()),
+    # Session store: an fd the lock-safety registry cannot see (closing any raw fd on the file
+    # cancels the process's POSIX locks on it; see `_HEADER_PROBE_FDS` in hermes_state_dbfile.py).
+    Rule("HX015", "untracked sqlite3.connect on state.db", "open it with"
+         " `hermes_cli.sqlite_safe_read.connect_tracked(..., tracking_path=<the db path>)`"
+         " so `has_live_connection()` / `offline_file_access()` see the fd; a deliberately offline"
+         " file (snapshot, scratch copy, quarantined file) takes `# health: allow HX015 -- <why>`",
+         "ast", blocking=WARN_UNTIL_REPLAYED, exclude=TESTS + ("evals/*",)),
     # Tests: a fixed delay is a race against the runner's load (the usual flake).
     Rule("HX013", "wall-clock sleep in a test", "wait for the condition, not the clock: an"
          " Event the code under test sets (`threading.Event` / `asyncio.Event`, `.wait(timeout=)`),"
@@ -148,6 +174,22 @@ RULES: tuple[Rule, ...] = (
          " blocks on an Event the test sets at teardown."
          " `sleep(0)` to yield is fine. A delay that IS the behaviour under test takes"
          " `# health: allow HX013 -- <why>`", "ast", include=TESTS, exclude=()),
+    Rule("HX014", "private API-error predicate", "use `classify_api_error` (`agent.auxiliary_error_policy`"
+         " on the aux path); add the phrasing to its pattern tables", "ast",
+         include=("agent/auxiliary*.py", "agent/context_compressor*.py", "agent/turn_*.py")),
+    # Logs reach `hermes debug share` and bug reports: user content and identities stay out of INFO+.
+    Rule("HX017", "user content or identity logged at INFO+", "log the metadata, not the value:"
+         " `len(text)`, an id or a short hash (`gateway.platforms.helpers.hash_for_log`), or a"
+         " redacted form (`redact_phone`); the verbatim value goes to `logger.debug`. A content-named"
+         " value that holds no user data (a config string) takes `# health: allow HX017 -- <why>`",
+         "ast", include=("gateway/*", "plugins/platforms/*")),
+    # utils is importable from every package only while it pulls none of the product in.
+    Rule("HX018", "utils reaches product code", "`utils/` imports only the standard library,"
+         " third-party packages, other `utils` modules, `hermes_constants`, `hermes_platform` and"
+         " `hermes_yaml`, and never looks a module up in `sys.modules`: pass the value in"
+         " as an argument, or keep the helper in the package that owns the knowledge. A real"
+         " exception takes `# health: allow HX018 -- <why>`; see utils/AGENTS.md", "ast",
+         include=("utils/*",)),
 )
 
 RULES_BY_ID = {rule.id: rule for rule in RULES}
@@ -156,12 +198,20 @@ ALLOW_SYNTAX = "# health: allow <RULE> -- <why>"
 
 
 def _matches(path: str, globs: tuple[str, ...]) -> bool:
+    path = original_path(path)
     return any(fnmatch(path, glob) for glob in globs)
 
 
 def rule_applies(rule: Rule, path: str) -> bool:
     if rule.include and not _matches(path, rule.include):
         return False
+    return not _matches(path, rule.exclude)
+
+
+def rule_applies_after_a_move(rule: Rule, path: str) -> bool:
+    """Whether a base file's hits of ``rule`` are counted: its ``include`` scope aside, because code that moves
+    from outside that scope into it keeps the violations it had. A hit counts only for the head unit the
+    comparison pairs it with, so a file that stays where it is is judged by ``rule_applies`` alone."""
     return not _matches(path, rule.exclude)
 
 

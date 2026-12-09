@@ -593,7 +593,7 @@ class TestSaveConfigAtomicity:
 
             # Simulate a crash mid-dump: the round-trip writer raises after the temp file is
             # created but before replace.
-            with patch("utils._roundtrip_dump", side_effect=OSError("disk full")):
+            with patch("utils.files._roundtrip_dump", side_effect=OSError("disk full")):
                 try:
                     config["model"] = "should-not-persist"
                     save_config(config)
@@ -638,29 +638,6 @@ class TestSaveConfigAtomicity:
 
 class TestSanitizeEnvLines:
     """Tests for semantics-preserving .env line normalization."""
-
-
-
-
-
-    def test_migrate_reports_normalized_line_formatting(self, capsys):
-        latest_version = DEFAULT_CONFIG["_config_version"]
-        with (
-            patch("hermes_cli.config.sanitize_env_file", return_value=2),
-            patch(
-                "hermes_cli.config.check_config_version",
-                return_value=(latest_version, latest_version),
-            ),
-            patch("hermes_cli.config.read_raw_config", return_value={}),
-            patch("hermes_cli.config.get_missing_env_vars", return_value=[]),
-            patch("hermes_cli.config.get_missing_config_fields", return_value=[]),
-            patch("hermes_cli.config.get_missing_skill_config_vars", return_value=[]),
-        ):
-            migrate_config(interactive=False)
-
-        assert capsys.readouterr().out == (
-            "  ✓ Normalized .env line formatting (2 line(s) changed)\n"
-        )
 
 
 
@@ -1002,43 +979,6 @@ class TestConfigSupportFloor:
         assert (tmp_path / ".env").read_text(encoding="utf-8") == expected_env
 
 
-class TestRetiredMultiplexAllowlist:
-    def test_v43_drops_multiplex_profile_allowlist_from_user_config(self, tmp_path, monkeypatch):
-        """The multiplexer serves every profile; a stale allowlist must not linger in config.yaml."""
-        from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text(yaml.safe_dump({
-            "_config_version": 42,
-            "gateway": {"multiplex_profiles": True, "multiplex_profile_allowlist": ["worker"]},
-        }), encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        run_migrations(42, {"env_added": [], "config_added": [], "warnings": []}, quiet=True)
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert "multiplex_profile_allowlist" not in raw["gateway"]
-        assert raw["gateway"]["multiplex_profiles"] is True
-        assert "multiplex_profile_allowlist" not in DEFAULT_CONFIG["gateway"]
-
-
-class TestCuratorFasterPrune:
-    def test_v44_rewrites_old_curator_defaults_but_keeps_user_values(self, tmp_path, monkeypatch):
-        """Old 30/90 defaults move to 14/30; an explicitly customized window is untouched."""
-        from hermes_cli.config import DEFAULT_CONFIG
-        from hermes_cli.config_migrations import run_migrations
-
-        config_path = tmp_path / "config.yaml"
-        config_path.write_text(yaml.safe_dump({
-            "_config_version": 43,
-            "curator": {"stale_after_days": 30, "archive_after_days": 180},
-        }), encoding="utf-8")
-        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
-        run_migrations(43, {"env_added": [], "config_added": [], "warnings": []}, quiet=True)
-        raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
-        assert raw["curator"]["stale_after_days"] == DEFAULT_CONFIG["curator"]["stale_after_days"]
-        assert raw["curator"]["archive_after_days"] == 180
-
-
 class TestCustomProviderCompatibility:
     """Custom provider compatibility across legacy and v12+ config schemas.
 
@@ -1049,7 +989,7 @@ class TestCustomProviderCompatibility:
 
     @staticmethod
     def _run_ladder(current_ver: int):
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
 
         results = {"env_added": [], "config_added": [], "warnings": []}
         run_migrations(current_ver, results, quiet=True)
@@ -1281,7 +1221,7 @@ class TestDiscordChannelPromptsConfig:
         )
 
         results = {"env_added": [], "config_added": [], "warnings": []}
-        from hermes_cli.config_migrations import run_migrations
+        from tests.migration_helpers import run_migrations
         with patch.dict(os.environ, {"HERMES_HOME": str(tmp_path)}):
             # Drive the ladder directly: migrate_config() refuses sub-v12
             # configs since the support floor, but the write-invariant this
@@ -1884,21 +1824,6 @@ def test_default_config_kanban_block_not_dropped_by_duplicate_key():
     # From the second block:
     assert "dispatch_in_gateway" in kanban
     assert "auto_decompose" in kanban
-
-
-def test_default_config_has_no_duplicate_top_level_keys():
-    """Guard against any duplicate key silently shadowing a default."""
-    import ast
-    import hermes_cli.config as cfg_mod
-
-    src = open(cfg_mod.__file__, encoding="utf-8").read()
-    tree = ast.parse(src)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Dict):
-            keys = [k.value for k in node.keys if isinstance(k, ast.Constant)]
-            if "model" in keys and "kanban" in keys:  # the DEFAULT_CONFIG literal
-                dupes = {k for k in keys if keys.count(k) > 1}
-                assert not dupes, f"duplicate DEFAULT_CONFIG keys: {sorted(dupes)}"
 
 
 class TestConfigCommandFailClosedSurface:

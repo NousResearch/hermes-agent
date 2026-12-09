@@ -23,7 +23,7 @@ import {
   $interfaceMode,
   INTERFACE_MODES,
   type InterfaceMode,
-  setInterfaceMode,
+  selectInterfaceMode,
   shownInMode
 } from '@/store/interface-mode'
 
@@ -44,7 +44,7 @@ import { $zoneEditorOpen } from '../zone-editor'
 /** Miniature render of a layout tree — the preset card thumbnail. A zone whose
  *  every pane the preset leaves resting is drawn as a ghost: the slot is there,
  *  nothing is in it yet. */
-function TreeThumbnail({ node, resting }: { node: LayoutNode; resting: ReadonlySet<string> }) {
+export function TreeThumbnail({ node, resting }: { node: LayoutNode; resting: ReadonlySet<string> }) {
   if (node.type === 'group') {
     const ghost = node.panes.every(id => resting.has(id))
 
@@ -147,7 +147,7 @@ function ModeCard({ mode }: { mode: InterfaceMode }) {
         selectableCardClass({ active, prominent: true }),
         'flex w-full flex-col gap-0.5 px-2.5 py-2 text-left'
       )}
-      onClick={() => setInterfaceMode(mode)}
+      onClick={() => selectInterfaceMode(mode)}
       type="button"
     >
       <span className={cn('text-[0.68rem] font-medium', active ? 'text-foreground' : 'text-muted-foreground/80')}>

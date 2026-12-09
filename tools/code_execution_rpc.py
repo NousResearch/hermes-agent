@@ -15,7 +15,10 @@ import socket
 import threading
 import time
 
+from agent.session_worktrees import note_nested_tool_call
 from agent.thread_scoped_output import thread_scoped_silence
+from tools import calls as tool_calls
+from tools.file_tools_read_tracking import programmatic_file_read
 from tools.registry import tool_error
 
 # Logger name kept as the origin module's so existing log expectations hold.
@@ -25,9 +28,19 @@ logger = logging.getLogger("tools.code_execution_tool")
 _TERMINAL_BLOCKED_PARAMS = {"background", "pty", "notify", "notify_on_complete", "watch_patterns", "heartbeat", "persist_on_release"}
 
 
-def _default_dispatch(task_id):
-    from model_tools import handle_function_call
-    return lambda tool_name, tool_args: handle_function_call(tool_name, tool_args, task_id=task_id)
+def dispatch_sandbox_call(tool_name: str, tool_args: dict, task_id: str, **identity) -> str:
+    """Run one tool call a sandbox script made, then record it like the same call made directly."""
+    with programmatic_file_read():
+        result = tool_calls.handle_function_call(tool_name, tool_args, task_id=task_id, **identity)
+    note_nested_tool_call(tool_name, tool_args, task_id, result)
+    return result
+
+
+def _default_dispatch(task_id, session_id=None, turn_id=None, conversation_id=None):
+    def dispatch(tool_name, tool_args):
+        return dispatch_sandbox_call(tool_name, tool_args, task_id, session_id=session_id,
+                                     turn_id=turn_id, conversation_id=conversation_id)
+    return dispatch
 
 
 def _private_dirs_cmd(root: str, *subdirs: str) -> str:
@@ -59,7 +72,7 @@ def _remote_write(env, remote_path: str, content: str, *, atomic: bool = False,
     (``check=True`` raises on failure via _execute_checked).
 
     The base64 payload always travels as ``stdin_data``: pipe-mode backends
-    (ssh, docker, local, singularity: the real shared-host ones) deliver it on
+    (ssh, docker, local: the real shared-host ones) deliver it on
     real stdin, so it never enters argv where a co-tenant can read it via
     ``/proc/*/cmdline``; ``BaseEnvironment.execute`` embeds it as a heredoc
     for heredoc-mode backends (modal, daytona, vercel), and managed_modal
@@ -198,11 +211,11 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
 
 def _rpc_poll_loop(env, rpc_dir: str, task_id: str, tool_call_log: list, tool_call_counter: list,
                    max_tool_calls: int, allowed_tools: frozenset, stop_event: threading.Event,
-                   rpc_token: str):
+                   rpc_token: str, session_id=None, turn_id=None, conversation_id=None):
     """Poll the remote filesystem for request files and answer them. Background thread; each
     ``env.execute()`` is an independent process, so this is safe alongside the script-execution
     thread. Malformed or unauthorized requests are removed without a response."""
-    dispatch = _default_dispatch(task_id)
+    dispatch = _default_dispatch(task_id, session_id, turn_id, conversation_id)
     poll_interval = 0.1
     quoted_rpc_dir = shlex.quote(rpc_dir)
     while not stop_event.is_set():

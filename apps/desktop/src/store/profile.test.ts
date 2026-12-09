@@ -10,7 +10,6 @@ const ensureGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const ensureGatewayForAgent = vi.fn(async (_connectionId: string, _profile: string) => undefined)
 const openGatewayForProfile = vi.fn(async (_profile: string) => undefined)
 const openGatewayForAgent = vi.fn(async (_connectionId: null | string, _profile: string) => undefined)
-const openSecondaryCount = vi.fn(() => 0)
 const activeGatewayConnectionId = vi.fn((): null | string => null)
 const $gateway = atom<unknown>({ id: 'live-socket', connectionState: 'open' })
 const resetStarmapGraph = vi.fn()
@@ -24,22 +23,14 @@ vi.mock('@/store/gateway', () => ({
   ensureGatewayForAgent,
   ensureGatewayForProfile,
   openGatewayForAgent,
-  openGatewayForProfile,
-  openSecondaryCount
+  openGatewayForProfile
 }))
-// The pool-limits atom is profile.ts's live saturation signal — keep the real
-// one so tests can move the cap via the store, but stub its IPC bridge.
-vi.mock('@/store/pool-limits', async () => {
-  const { atom } = await import('nanostores')
-
-  return { $poolLimits: atom({ idleMs: 600_000, maxBackends: 3 }) }
-})
 vi.mock('@/hermes', () => ({
   getProfiles: vi.fn(async () => ({ profiles: [] })),
   setApiRequestProfile: vi.fn()
 }))
 vi.mock('@/lib/query-client', () => ({ invalidateProfileScopedQueries: vi.fn() }))
-vi.mock('@/store/starmap', () => ({ resetStarmapGraph }))
+vi.mock('@/store/starmap', () => ({ reloadOpenStarmapGraph: vi.fn(), resetStarmapGraph }))
 
 const {
   $activeGatewayProfile,
@@ -49,6 +40,7 @@ const {
   newSessionInProfile,
   prewarmProfileBackend,
   prewarmProfilePick,
+  profileLabel,
   refreshProfiles,
   selectProfile
 } = await import('./profile')
@@ -56,7 +48,6 @@ const {
 const { $projectScope, ALL_PROJECTS } = await import('./project-scope')
 const { $projectTree, resolveNewSessionCwd } = await import('./projects')
 
-const { $poolLimits } = await import('@/store/pool-limits')
 const { $connectionsRegistry } = await import('@/store/connection-registry-state')
 
 const { $connection } = await import('./session')
@@ -85,7 +76,6 @@ beforeEach(() => {
   getConnection.mockReset()
   ensureGatewayForProfile.mockClear()
   openGatewayForProfile.mockClear()
-  openSecondaryCount.mockReturnValue(0)
   $gateway.set({ id: 'live-socket', connectionState: 'open' })
   $activeGatewayProfile.set('default')
   $connection.set(localConn())
@@ -98,6 +88,13 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals()
   $connection.set(null)
+})
+
+it('labels the untouched default profile as Hermes without changing its id', () => {
+  expect(profileLabel({ name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: '   ', name: 'default' })).toBe('Hermes')
+  expect(profileLabel({ display_name: 'Home', name: 'default' })).toBe('Home')
+  expect(profileLabel({ name: 'research' })).toBe('research')
 })
 
 describe('ensureGatewayProfile → $connection sync (#46651)', () => {
@@ -220,35 +217,6 @@ describe('prewarmProfileBackend (hover-intent pool spawn)', () => {
     openGatewayForProfile.mockRejectedValueOnce(new Error('spawn failed'))
 
     expect(() => prewarmProfileBackend('warm-failing')).not.toThrow()
-  })
-
-  it('skips pre-warm when the pool is saturated (#91545 evict/respawn cascade)', () => {
-    // Every pool slot occupied: a speculative spawn would LRU-evict a warm
-    // backend — often the one the user is about to click. Default limit 3,
-    // 3 open secondaries → the next spawn would exceed the cap.
-    openSecondaryCount.mockReturnValue(3)
-
-    prewarmProfileBackend('warm-saturated')
-
-    expect(openGatewayForProfile).not.toHaveBeenCalled()
-  })
-
-  it('follows the live pool-limit atom, not a hard-coded cap', () => {
-    // User raises Warm Bot Backends to 8 in Settings: prewarming must keep
-    // working well past the old default of 3.
-    openSecondaryCount.mockReturnValue(5)
-    $poolLimits.set({ idleMs: 600_000, maxBackends: 8 })
-
-    prewarmProfileBackend('warm-raised-cap')
-
-    expect(openGatewayForProfile).toHaveBeenCalledWith('warm-raised-cap')
-
-    // And lowering the cap re-engages the guard at the new boundary.
-    $poolLimits.set({ idleMs: 600_000, maxBackends: 2 })
-
-    prewarmProfileBackend('warm-lowered-cap')
-
-    expect(openGatewayForProfile).not.toHaveBeenCalledWith('warm-lowered-cap')
   })
 
   // A hover-warm on a current-source pick must dial the pair the click will:
@@ -423,7 +391,7 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     ['newSessionInProfile', newSessionInProfile]
   ])('%s to another profile does not root the fresh draft in the old project', (_name, open) => {
     enterDefaultProfileProject()
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect(resolveNewSessionCwd()).toBe('')
 
     // The gateway swap is async: the old profile's project tree is still loaded
     // when the fresh draft resolves its cwd.
@@ -433,11 +401,12 @@ describe("profile switch leaves the previous profile's project (#54990)", () => 
     expect(resolveNewSessionCwd()).not.toBe('/work/app1')
   })
 
-  it('keeps the entered project when the draft stays on the active profile', () => {
+  it('keeps the entered project scope, but a new chat still starts in Home', () => {
     enterDefaultProfileProject()
 
     newSessionInProfile('default')
 
-    expect(resolveNewSessionCwd()).toBe('/work/app1')
+    expect($projectScope.get()).toBe('p_app1')
+    expect(resolveNewSessionCwd()).toBe('')
   })
 })

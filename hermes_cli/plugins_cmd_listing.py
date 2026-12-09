@@ -24,14 +24,16 @@ def _filter_plugin_entries(entries: list, args: Any, enabled: set, disabled: set
         filtered = [entry for entry in filtered if entry[3] != "bundled"]
     if getattr(args, "enabled", False):
         active = _pc()._category_active_names()
-        filtered = [entry for entry in filtered if _entry_status(entry, enabled, disabled, active) == "enabled"]
+        keys = {entry[5] for entry in entries}
+        filtered = [entry for entry in filtered if _entry_status(entry, enabled, disabled, active, keys) == "enabled"]
     return filtered
 
 
-def _entry_status(entry: tuple, enabled: set, disabled: set, active: set) -> str:
+def _entry_status(entry: tuple, enabled: set, disabled: set, active: set, keys=None) -> str:
     """``_plugin_status`` for one ``_discover_all_plugins`` row."""
     name, _version, _description, source, dir_path, key = entry
-    return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active)
+    return _pc()._plugin_status(name, enabled, disabled, key, source=source, dir_path=dir_path, active=active,
+                                keys=keys)
 
 
 _STATUS_MARKUP = {"disabled": "[red]disabled[/red]", "enabled": "[green]enabled[/green]"}
@@ -48,6 +50,7 @@ def cmd_list(args: Any | None = None) -> None:
 
     enabled = _pc()._get_enabled_set()
     disabled = _pc()._get_disabled_set()
+    keys = {entry[5] for entry in entries}
     entries = _filter_plugin_entries(entries, args, enabled, disabled)
     from hermes_cli import plugins_cmd_catalog as catalog
     # Source shows catalog provenance (``catalog:<tier>@<sha8>``) or a ``--ref`` pin
@@ -58,7 +61,8 @@ def cmd_list(args: Any | None = None) -> None:
     removed_entries = catalog.resolved_removed_entries()
     active = _pc()._category_active_names()
     rows = [
-        (name, _pc()._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active),
+        (name, _pc()._plugin_status(name, enabled, disabled, key=key, source=source, dir_path=_dir, active=active,
+                                    keys=keys),
          str(version), description,
          catalog.catalog_annotation(_dir) or _pc()._pin_annotation(name, pins) or source,
          catalog.removed_annotation(name, _dir, removed_entries))
@@ -119,8 +123,7 @@ def cmd_show(name: str) -> None:
     console = _pc()._console()
     match = _pc()._find_plugin_entry(name)
     if match is None:
-        console.print(f"[red]Plugin '{name}' not found.[/red]")
-        _pc()._fail(console, "[dim]List installed plugins:[/dim] hermes plugins list")
+        _pc()._fail(console, _pc()._unknown_plugin_message(name))
 
     pname, version, description, source, dir_path, key = match
     manifest = _pc()._read_manifest(Path(dir_path)) if dir_path else {}
@@ -147,4 +150,7 @@ def cmd_show(name: str) -> None:
         console.print(f"[dim]Sign-in:[/dim] {notice}")
     console.print("[dim]Emits:[/dim] " + (", ".join(emits) if emits else "[dim](none)[/dim]"))
     console.print("[dim]Listens:[/dim] " + (", ".join(listens) if listens else "[dim](none)[/dim]"))
+    from hermes_cli.plugins_settings.cli import collect_fields
+    if dir_path and (fields := collect_fields(key, Path(dir_path), manifest)):
+        console.print(f"[dim]Settings:[/dim] {len(fields)} — edit with [bold]hermes plugins config {pname}[/bold]")
     console.print()

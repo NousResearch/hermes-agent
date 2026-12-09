@@ -1,4 +1,5 @@
 import { compactNumber } from '@hermes/shared'
+import { useStore } from '@nanostores/react'
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { LogSearchField, useLogSearch } from '@/components/chat/log-search'
@@ -6,8 +7,6 @@ import { LogTail } from '@/components/chat/log-tail'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
-import { SearchField } from '@/components/ui/search-field'
-import { SegmentedControl } from '@/components/ui/segmented-control'
 import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
 import { Tip } from '@/components/ui/tooltip'
 import { getActionStatus, getLogs, getStatus, getUsageAnalytics, restartGateway, updateHermes } from '@/hermes'
@@ -26,10 +25,12 @@ import {
   Wrench
 } from '@/lib/icons'
 import { exportSession } from '@/lib/session-export'
+import { isSignedOutStatus } from '@/lib/signed-out-status'
 import { fmtDateTime } from '@/lib/time'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { upsertDesktopActionTask } from '@/store/activity'
+import { $cloudOwnsUpdates } from '@/store/cloud-updates'
 import { $pinnedSessionIds, pinSession, SIDEBAR_SESSIONS_PAGE_SIZE, unpinSession } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { $sessionProfilesTruncated, $sessions, sessionPinId } from '@/store/session'
@@ -39,10 +40,10 @@ import { SidebarLoadMoreRow } from '../chat/sidebar/load-more-row'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { useRouteEnumParam } from '../hooks/use-route-enum-param'
 import { PAGE_INSET_X } from '../layout-constants'
-import { OverlayBreadcrumbHeader } from '../overlays/overlay-breadcrumb-header'
 import { OverlayMain, OverlayNav, OverlaySplitLayout } from '../overlays/overlay-split-layout'
 import { OverlayView } from '../overlays/overlay-view'
 
+import { CommandCenterHeader, type UsagePeriod } from './header'
 import { MaintenancePanel } from './maintenance'
 
 export type CommandCenterSection = 'maintenance' | 'sessions' | 'system' | 'usage'
@@ -51,9 +52,6 @@ const SECTIONS = ['sessions', 'system', 'usage', 'maintenance'] as const satisfi
 
 const LOG_FILES = ['agent', 'errors', 'gateway', 'desktop'] as const
 const LOG_LEVELS = ['ALL', 'INFO', 'WARNING', 'ERROR'] as const
-
-const USAGE_PERIODS = [7, 30, 90] as const
-type UsagePeriod = (typeof USAGE_PERIODS)[number]
 
 // Stable empty arrays so the selector returns the same reference when we're
 // not on the Sessions tab — useStoreSelector bails out on Object.is, so the
@@ -128,6 +126,19 @@ function RowIconButton({
   )
 }
 
+/** The System card's Update button. Hermes Cloud updates its agents itself, so it has none there. */
+function UpdateHermesButton({ label, onClick }: { label: string; onClick: () => void }) {
+  if (useStore($cloudOwnsUpdates).backend) {
+    return null
+  }
+
+  return (
+    <Button onClick={onClick} size="xs" variant="textStrong">
+      {label}
+    </Button>
+  )
+}
+
 function EmptyPanel({ action, description, title }: { action?: ReactNode; description: string; title?: string }) {
   return (
     <div className="grid min-h-48 place-items-center px-6 text-center">
@@ -188,26 +199,24 @@ export function CommandCenterView({
 
   const debouncedQuery = useDebouncedValue(query.trim(), 180)
 
+  const sortedSessions = useMemo(
+    () => [...sessions].sort((a, b) => (b.last_active || b.started_at || 0) - (a.last_active || a.started_at || 0)),
+    [sessions]
+  )
+
   const filteredSessions = useMemo(() => {
-    const sorted = [...sessions].sort((a, b) => {
-      const left = a.last_active || a.started_at || 0
-      const right = b.last_active || b.started_at || 0
-
-      return right - left
-    })
-
     const needle = debouncedQuery.toLowerCase()
 
     if (!needle) {
-      return sorted
+      return sortedSessions
     }
 
-    return sorted.filter(session => {
+    return sortedSessions.filter(session => {
       const haystack = `${sessionTitle(session)} ${session.id}`.toLowerCase()
 
       return haystack.includes(needle)
     })
-  }, [debouncedQuery, sessions])
+  }, [debouncedQuery, sortedSessions])
 
   const refreshSystem = useCallback(async () => {
     setSystemLoading(true)
@@ -223,7 +232,9 @@ export function CommandCenterView({
         })
       ])
 
-      setStatus(nextStatus)
+      // The Webapp's signed-out body (an access token expired since the last gated request) leaves
+      // out what this panel shows, so the last full answer stays up.
+      setStatus(previous => (previous && isSignedOutStatus(nextStatus) ? previous : nextStatus))
       setLogs(nextLogs.lines)
     } catch (error) {
       setSystemError(error instanceof Error ? error.message : String(error))
@@ -379,28 +390,12 @@ export function CommandCenterView({
 
         <OverlayMain className="px-0 pb-0">
           {activeGroup && (
-            <OverlayBreadcrumbHeader
+            <CommandCenterHeader
               group={activeGroup}
-              rootLabel={cc.commandCenter}
-              trailing={
-                <>
-                  {section === 'sessions' && (
-                    <SearchField
-                      containerClassName="max-w-[40vw]"
-                      onChange={next => setQuery(next)}
-                      placeholder={cc.searchPlaceholder}
-                      value={query}
-                    />
-                  )}
-                  {section === 'usage' && (
-                    <SegmentedControl
-                      onChange={id => setUsagePeriod(Number(id) as UsagePeriod)}
-                      options={USAGE_PERIODS.map(value => ({ id: String(value), label: cc.days(value) }))}
-                      value={String(usagePeriod)}
-                    />
-                  )}
-                </>
-              }
+              onPeriodChange={setUsagePeriod}
+              onQueryChange={setQuery}
+              period={usagePeriod}
+              query={query}
             />
           )}
           <div className={cn('flex min-h-0 flex-1 flex-col', PAGE_INSET_X)}>
@@ -489,7 +484,7 @@ export function CommandCenterView({
                             <span
                               className={cn(
                                 'size-2 shrink-0 rounded-full',
-                                status.gateway_running ? 'bg-emerald-500' : 'bg-amber-500'
+                                status.gateway_running ? 'bg-ds-success' : 'bg-ds-warning'
                               )}
                             />
                             <span className="text-[length:var(--conversation-text-font-size)] font-medium text-foreground">
@@ -504,9 +499,7 @@ export function CommandCenterView({
                           <Button onClick={() => void runSystemAction('restart')} size="xs" variant="text">
                             {cc.restartGateway}
                           </Button>
-                          <Button onClick={() => void runSystemAction('update')} size="xs" variant="textStrong">
-                            {cc.updateHermes}
-                          </Button>
+                          <UpdateHermesButton label={cc.updateHermes} onClick={() => void runSystemAction('update')} />
                         </div>
                       </div>
                       {systemAction && (
@@ -598,7 +591,8 @@ interface UsagePanelProps {
   usage: AnalyticsResponse | null
 }
 
-function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProps) {
+/** Today's Usage panel, rendered as-is by the Command Center (classic) and Settings ▸ Usage (redesign). */
+export function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProps) {
   const { t } = useI18n()
   const cc = t.commandCenter
   const daily = useMemo(() => usage?.daily ?? [], [usage])
@@ -660,6 +654,7 @@ function UsagePanel({ error, loading, onRefresh, period, usage }: UsagePanelProp
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-[1px] bg-[color:var(--dt-primary)]/60" /> {cc.input}
             </span>
+            {/* The output series' chart hue (with its bars below), not a success status. */}
             <span className="inline-flex items-center gap-1">
               <span className="size-2 rounded-[1px] bg-emerald-500/70" /> {cc.output}
             </span>

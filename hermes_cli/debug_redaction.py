@@ -7,15 +7,18 @@ import re
 from agent.redact import (
     _SENSITIVE_QUERY_PARAMS,
     REDACTION_UNAVAILABLE,
-    SECRET_HEADER_NAME_LIST,
     _canonical_url_param_name,
     redact_sensitive_text,
 )
+from agent.redact_headers import SECRET_HEADER_NAME_LIST
 
 _REDACTED = "[REDACTED]"
 _EMAIL_ADDRESS_RE = re.compile(
     r"(?<![A-Za-z0-9._%+-])"
-    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
+    r"[A-Za-z0-9._%+-]+@"
+    # systemd template instances (user@1000.service) are not addresses; .target is a real TLD.
+    r"(?![A-Za-z0-9.-]+\.(?:service|slice|scope|socket|mount|timer)(?![A-Za-z0-9._%+-]))"
+    r"[A-Za-z0-9.-]+\.[A-Za-z]{2,}"
     r"(?![A-Za-z0-9._%+-])"
 )
 
@@ -24,7 +27,16 @@ _EMAIL_ADDRESS_RE = re.compile(
 # kebab-case and camelCase match without widening ordinary tool-output redaction.
 _SENSITIVE_URL_PARAM_NAMES = frozenset(
     "".join(ch for ch in name if ch.isalnum()) for name in _SENSITIVE_QUERY_PARAMS
-) | {"authtoken", "privatekey", "secretkey", "xamzsecuritytoken", "securitytoken"}
+) | {
+    "authtoken",
+    "privatekey",
+    "secretkey",
+    "sessiontoken",
+    "ticket",
+    "wsticket",
+    "xamzsecuritytoken",
+    "securitytoken",
+}
 _RAW_URL_PARAM_RE = re.compile(
     r"(?P<sep>[?#&;])(?P<key>[A-Za-z0-9_.~+%\-]+)="
     r"(?P<value>[^?#&;\s\"'<>]*)"
@@ -46,6 +58,7 @@ _SENSITIVE_HEADER_NAMES = (
     "proxy-authorization",
     "cookie",
     "set-cookie",
+    "x-hermes-session-token",
     *SECRET_HEADER_NAME_LIST,
 )
 _HEADER_NAME_PATTERN = "|".join(re.escape(name) for name in _SENSITIVE_HEADER_NAMES)

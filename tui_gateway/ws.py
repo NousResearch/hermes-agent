@@ -6,6 +6,7 @@ after accept). Mount as ``@app.websocket("/api/ws") async def ws(ws): await hand
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import concurrent.futures
 import json
@@ -13,12 +14,14 @@ import logging
 import socket
 import threading
 import time
-from typing import Any
+from typing import Any, Callable
 
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
-from tui_gateway.event_replay import replay_epoch
+from gateway.session_presence import ClientPresence
+from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import serialize_frame
+from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
 _log = logging.getLogger(__name__)
 
@@ -28,20 +31,42 @@ _log = logging.getLogger(__name__)
 _DASHBOARD_CLIENT_TOUCH_MIN_INTERVAL_S = 5.0
 _dashboard_client_touched_at = 0.0
 _dashboard_client_touch_lock = threading.Lock()
+# The touch is file I/O and every caller sits on the event loop, where a slow disk stalls every
+# connection, managed-worker RPCs included (#139011). It runs on its own single worker so it never
+# ties up the pool asyncio.to_thread shares, and at most one write per path waits behind a slow one.
+_dashboard_client_touch_pool = concurrent.futures.ThreadPoolExecutor(
+    max_workers=1, thread_name_prefix="dashboard-client-touch")
+_dashboard_client_touch_pending: set = set()
+
+
+def _touch_dashboard_client_marker(path) -> None:
+    with _dashboard_client_touch_lock:
+        # Cleared before the write: activity during a slow write queues exactly one follow-up.
+        _dashboard_client_touch_pending.discard(path)
+    from gateway.scale_to_zero import touch_dashboard_client_heartbeat
+    touch_dashboard_client_heartbeat(path)  # best-effort, never raises
 
 
 def _note_dashboard_client_activity(*, force: bool = False) -> None:
-    """Refresh the dashboard-client liveness marker (throttled, best-effort)."""
+    """Refresh the dashboard-client liveness marker (throttled, best-effort, never blocks the caller)."""
     global _dashboard_client_touched_at
     now = time.monotonic()
     with _dashboard_client_touch_lock:
         if not force and now - _dashboard_client_touched_at < _DASHBOARD_CLIENT_TOUCH_MIN_INTERVAL_S:
             return
         _dashboard_client_touched_at = now
+    path = None
     try:
-        from gateway.scale_to_zero import touch_dashboard_client_heartbeat
-        touch_dashboard_client_heartbeat()
+        from gateway.scale_to_zero import dashboard_client_heartbeat_path
+        # The process's own home, whatever profile scope the socket runs in (the watcher reads it).
+        path = dashboard_client_heartbeat_path()
+        with _dashboard_client_touch_lock:
+            if path in _dashboard_client_touch_pending:
+                return
+            _dashboard_client_touch_pending.add(path)
+        _dashboard_client_touch_pool.submit(_touch_dashboard_client_marker, path)
     except Exception:
+        _dashboard_client_touch_pending.discard(path)  # a refused submit (shutdown) must not wedge it
         _log.debug("dashboard client heartbeat touch failed", exc_info=True)
 
 
@@ -73,13 +98,61 @@ _WS_LOG_PAYLOAD_PREVIEW = 240
 # by a long compaction, a GIL-heavy turn): the client's heartbeat deadline measures the transport, not
 # handler latency (#108325). A full queue parks the reader — the old serial behaviour.
 _WS_DISPATCH_QUEUE_MAX = 256
+# These handlers only project already-owned state.  They may take seconds for a large stored
+# transcript, so running them through the serial control lane turns an inexpensive interrupt or
+# control read behind them into a client timeout.  Keep the exception deliberately narrow: mutating
+# RPCs still retain arrival order, and no more than two expensive reads consume a connection.
+# ``session.account_usage`` waits on a provider's usage API (a plugin hook up to its deadline).
+_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
+_WS_CONCURRENT_READ_LIMIT = 2
+# Reads admitted beyond the running ones; one more parks the reader (as the serial lane did).
+_WS_WAITING_READ_LIMIT = 8
+# The verbs a person reaches for WHILE a turn runs: Stop, and a mid-thinking correction plus its
+# queue edits. They must never wait behind a slow handler on the same socket — a `shell.exec` that
+# runs a real command, a cold `session.resume`, a model-list refresh. Parked, the client's request
+# deadline expires first: the Desktop answers "Prompt failed: request timed out after 30s:
+# session.redirect", its own socket force-close drops the queued frame, and the message the user
+# typed never reaches the agent. Leaving the serial lane reorders nothing: the authority fences
+# these on the session's ``execution_generation`` under the event-stream lock
+# (``gateway/session_busy_controls.py::correct`` → ``check_approval_generation``), so a control
+# frame that arrives out of order is refused as stale rather than silently mis-applied.
+_WS_CONTROL_METHODS = frozenset({"session.interrupt", "session.redirect", "session.steer",
+                                 "prompt.cancel", "prompt.replace_queued", "prompt.steer_queued"})
+# Control frames buffered ahead of the control lane; past it the reader parks on
+# ``control_pending.put`` (bounded by ``_WS_READER_PARK_DEADLINE_S``), keeping strict arrival order
+# among control verbs without spilling onto the serial lane.
+_WS_CONTROL_QUEUE_MAX = 8
+# How long the control lane may still be answering after the client left, before the authority
+# closes the connection out from under it.
+_WS_CONTROL_DRAIN_WAIT_S = 5.0
+# Max seconds the WS reader (or held-frame admission) may stay parked waiting for lane capacity
+# (``pending.put``, ``read_admission.acquire``, ``held_room.acquire``) before the watchdog declares
+# the dispatch lane wedged, logs the stuck head, and closes the socket with 1011 so the client can
+# reconnect instead of accumulating unread bytes forever (#165300).
+_WS_READER_PARK_DEADLINE_S = 60.0
+# Max seconds teardown waits after cancelling a stalled lane task.
+_WS_STALLED_DRAIN_WAIT_S = 1.0
+# A shared socket's frame naming a profile hot-serve is still starting (a chat opened on a profile
+# created a moment ago) waits for that start in a lane of its own: on the serial lane every later
+# control on the socket, other profiles' prompts and interrupts included, would queue behind it.
+# Bounded under the Desktop's 30 s request deadline; a start still running then is refused
+# retryably (``runtime_draining``).
+_WS_PROFILE_START_WAIT_S = 20.0
+# A viewer's answer to an open server→client request (its response frame, a batch clarify's
+# ``clarify.lock``) settles in memory and never queues: the serial lane may be running the very handler
+# that waits for it (a plugin slash command's ``ctx.ask_choice`` under ``slash.exec``).
+_WS_ANSWER_METHODS = frozenset({"clarify.lock"})
 
-# Per-token streaming frames are coalesced: buffered and flushed as a batch on a short timer instead
-# of waking the loop once per token (each wakeup competes with the agent turn for the GIL). Keep this
-# set to genuinely high-frequency, display-only events — anything a client must see promptly
-# (tool/approval/status/completion) is non-streaming and flushes the buffer ahead of itself, so
-# ordering is preserved. _TOKEN_COALESCE_S: max buffer wait (~30 fps; imperceptible).
-_STREAMING_EVENT_TYPES = frozenset({"message.delta", "reasoning.delta", "thinking.delta"})
+
+def _answers_open_request(req: Any) -> bool:
+    from tui_gateway.server_requests import is_response_frame
+    return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
+
+# Per-token streaming frames (STREAMING_EVENT_TYPES) are coalesced: buffered and flushed as a batch on
+# a short timer instead of waking the loop once per token (each wakeup competes with the agent turn for
+# the GIL). Anything a client must see promptly (tool/approval/status/completion) is non-streaming and
+# flushes the buffer ahead of itself, so ordering is preserved. _TOKEN_COALESCE_S: max buffer wait
+# (~30 fps; imperceptible).
 _TOKEN_COALESCE_S = 0.033
 
 # starlette stays optional at import time; fall back to a generic sentinel.
@@ -100,9 +173,24 @@ class WSTransport:
         self._loop = loop
         self._peer = peer
         #: Server-verified identity from the WS-upgrade credential, stamped by ``web_server_chat._ws_auth_reason``; None
-        #: for legacy-token/stdio. RPC params can never populate it: sole identity authority for browser controllers
+        #: for legacy-token/stdio. RPC params can never populate it: sole identity authority for relay authorship
         #: and for the ``user_id`` the agent is built with (``server._session_auth_user_id``).
         self.auth_identity = auth_identity
+        self.desktop_local = False
+        #: The client label this peer announced (``client.capabilities`` ``client``, unknown kind removed);
+        #: None until it does. Self-declared, attribution only.
+        self.client_identity: dict | None = None
+        #: Which sessions this peer's user touched lately (gateway/session_presence.py); memory only.
+        self.client_presence = ClientPresence()
+        #: Bound to a session authority (``handle_ws``): ``client.hello`` is answered by the authority, and
+        #: ``gateway.capabilities`` says so (``resumed_handshake``) instead of advertising a fold that
+        #: would answer -32601.
+        self.has_session_authority = False
+        #: Etag of the skin this socket's ``gateway.ready`` frame carried, so the folded handshake
+        #: answers the SAME identity the client compared against (``gateway/session_hello.py``).
+        self.skin_etag = ""
+        #: The served profile home whose skin this peer follows (None = the launch home); see change_watcher.
+        self.skin_home: str | None = None
         self._closed = False
         # Token-coalescing buffer. The lock guards the buffer + "armed" flag against worker threads
         # calling write(); the timer handle is only ever touched on the loop thread.
@@ -113,6 +201,9 @@ class WSTransport:
         # Socket writes need an async boundary: several batches can queue on the loop during a stall.
         self._send_lock = asyncio.Lock()
         self._abort_requested = False
+        # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
+        # and under load both fire — latched on the loop thread so the peer gets a single close frame.
+        self._close_scheduled = False
 
     def _on_loop(self) -> bool:
         try:
@@ -128,7 +219,7 @@ class WSTransport:
         # Streamed token: buffer it and arm the flush timer; the worker returns immediately.
         # call_soon_threadsafe is safe from a worker or the loop.
         params = obj.get("params") if isinstance(obj, dict) else None
-        if isinstance(params, dict) and params.get("type") in _STREAMING_EVENT_TYPES:
+        if isinstance(params, dict) and params.get("type") in STREAMING_EVENT_TYPES:
             with self._token_lock:
                 self._pending_tokens.append(line)
                 if not self._token_flush_armed:
@@ -181,6 +272,11 @@ class WSTransport:
     def closed(self) -> bool:
         return self._closed
 
+    @property
+    def ws(self) -> Any:
+        """The WebSocket this transport writes to (what sign-out tracks a browser tab by)."""
+        return self._ws
+
     async def write_async(self, obj: dict) -> bool:
         """Send from the owning loop; awaits until the frame is on the wire. Buffered tokens are flushed
         ahead of it in the SAME batch so nothing slips between."""
@@ -192,13 +288,31 @@ class WSTransport:
         await self._safe_send_many(batch)
         return not self._closed
 
-    async def _safe_send_many(self, lines: list[str]) -> None:
+    async def write_many_async(self, frames: list[dict]) -> bool:
+        """``write_async`` for an ordered batch: buffered tokens, then *frames*, in one send batch."""
+        return await self.write_many_if_current_async(frames, None)
+
+    async def write_many_if_current_async(self, frames: list[dict], is_current: Callable[[], bool] | None) -> bool:
+        """Recheck the batch's owner at each send without gating other producers' buffered tokens."""
+        if self._closed:
+            return False
+        with self._token_lock:
+            batch, self._pending_tokens = self._pending_tokens, []
+            unguarded_prefix = len(batch)
+            batch.extend(serialize_frame(frame, self._peer, _log) for frame in frames)
+        await self._safe_send_many(batch, is_current=is_current, unguarded_prefix=unguarded_prefix)
+        return not self._closed
+
+    async def _safe_send_many(self, lines: list[str], *, is_current: Callable[[], bool] | None = None,
+                              unguarded_prefix: int = 0) -> None:
         """Send one indivisible batch of pre-serialized frames in wire order."""
         async with self._send_lock:
             if self._closed:
                 return
-            for line in lines:
+            for index, line in enumerate(lines):
                 if self._closed:
+                    return
+                if is_current is not None and index >= unguarded_prefix and not is_current():
                     return
                 payload = _sanitize_ws_text(line)
                 try:
@@ -250,7 +364,12 @@ class WSTransport:
 
     async def _close_socket(self, code: int, reason: str) -> None:
         """Close the peer socket so ``handle_ws``'s ``receive_text`` unblocks and its disconnect teardown
-        runs. The server library bounds this (websockets ``close_timeout`` → abort)."""
+        runs. The server library bounds this (websockets ``close_timeout`` → abort). One-shot: the
+        send-deadline path and ``abort()`` can both schedule this; the first to run on the loop closes,
+        the rest return, so the peer never gets a second 1011."""
+        if self._close_scheduled:
+            return
+        self._close_scheduled = True
         try:
             await self._ws.close(code=code)
         except Exception as exc:
@@ -264,6 +383,11 @@ def _ws_peer_label(ws: Any) -> str:
         return "unknown"
     host, port = getattr(client, "host", None) or "unknown", getattr(client, "port", None)
     return f"{host}:{port}" if port is not None else host
+
+
+def _is_unknown_method(resp) -> bool:
+    error = resp.get("error") if isinstance(resp, dict) else None
+    return isinstance(error, dict) and error.get("code") == -32601
 
 
 def _disable_nagle(ws: Any) -> None:
@@ -288,84 +412,478 @@ def _disable_nagle(ws: Any) -> None:
         _log.debug("ws TCP_NODELAY skip: %s", exc)
 
 
+def _authority_connection(ws: Any, transport: WSTransport, auth_identity: dict | None, operator: bool):
+    """The session-authority connection for this socket (route scope, else app state), or None
+    when this backend has no authority and requests go to the legacy ``server.dispatch``."""
+    authority = (getattr(ws, 'scope', None) or {}).get('hermes.session_authority') or getattr(
+        getattr(getattr(ws, 'app', None), 'state', None), 'session_authority', None)
+    if authority is None:
+        return None
+    from gateway.session_controls import AuthorityConnection
+    return AuthorityConnection(authority, transport, auth_identity or {}, operator=operator)
+
+
+async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any, transport: WSTransport) -> Any:
+    """One request through the authority when attached, else the legacy dispatcher. A request from the
+    local Desktop runs as work for it (the welcome trial and onboarding key on that), and so do the
+    threads it hands off to: ``to_thread`` and the legacy pool copy this context."""
+    from hermes_cli.process_identity import serving_local_desktop
+    from tui_gateway.server_requests import resolve_pinned_response
+    if authority_connection is not None and resolve_pinned_response(req, transport):
+        # The answer to a request a sidecar RPC sent back to THIS socket (vault.preview.fill's page
+        # scripts); the authority's own registry never holds those ids.
+        return None
+    with serving_local_desktop(getattr(transport, "desktop_local", False)):
+        if authority_connection is None:
+            return await asyncio.to_thread(server.dispatch, req, transport)
+        resp = await authority_connection.dispatch(req)
+        actor = authority_connection.actor
+        if (_is_unknown_method(resp) and req_method in server._methods
+                and legacy_fallback_allowed(actor, req_method)):
+            # Session verbs live on the authority; everything else the sidecar still
+            # registers (pet, wake word, connectors) keeps its legacy handler. A legacy
+            # session writer keeps the authority's -32601 (ws_legacy_fallback), as does a
+            # method neither side knows, which the client's capability fallbacks key on.
+            resp = await asyncio.to_thread(dispatch_legacy, server, req, transport, actor)
+        return resp
+
+
+def _start_backend_liveness() -> None:
+    """Backend heartbeat refresher + startup orphan sweep (idempotent, once per process); a
+    failure of either is logged and never blocks the connection."""
+    for start, what in (
+        (server._start_backend_heartbeat_refresher, "backend heartbeat refresher start"),
+        (server._schedule_startup_orphan_sweep, "startup orphan sweep scheduling"),
+        (server._start_cache_expiry_compactor, "cache-expiry compactor start"),
+    ):
+        try:
+            start()
+        # health: allow BLE001 -- liveness boundary; logs the traceback (exc_info) via _log, a name ruff does not treat as a logger
+        except Exception:
+            _log.warning("%s failed", what, exc_info=True)
+
+
 class _SendFailed(Exception):
     """Raised by handle_ws._reply when a reply could not be written: ends the read loop."""
 
 
-async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: str | None = None) -> None:
-    """Run one WebSocket session. Wire-compatible with ``tui_gateway.entry``. *auth_identity* is the server-minted
-    ``{user_id, provider}`` recorded at WS-upgrade auth, stored as ``WSTransport.auth_identity`` (the only identity
-    authority for browser-controller registration); callers that omit it (harnesses, embedded TUI child) get None."""
-    peer, transport = _ws_peer_label(ws), None
-    messages = parse_errors = dispatch_crashes = send_failures = 0
-    disconnect_reason = "not_connected"
+class _LaneStalled(Exception):
+    """Raised when a WS reader/held-lane admission wait stays parked past _WS_READER_PARK_DEADLINE_S."""
 
-    async def _reply(frame: dict, reason: str, msg: str, *args: Any) -> None:
-        """write_async; on failure record *reason*, log *msg* and end the read loop."""
-        nonlocal disconnect_reason, send_failures
-        if not await transport.write_async(frame):
-            disconnect_reason = reason
-            send_failures += 1
+
+def _cancelling() -> bool:
+    """True when the running task (the connection) is being cancelled: server shutdown."""
+    task = asyncio.current_task()
+    return task is not None and task.cancelling() > 0
+
+
+async def _settle(tasks: set[asyncio.Task], *, cancel: bool, bounded: bool) -> None:
+    """Teardown's one join rule: optionally cancel *tasks*, then wait for them — bounded by
+    ``_WS_STALLED_DRAIN_WAIT_S`` once a lane stalled, since a wedged handler may never finish."""
+    if cancel:
+        for task in tasks:
+            task.cancel()
+    if not tasks:
+        return
+    if bounded:
+        await asyncio.wait(set(tasks), timeout=_WS_STALLED_DRAIN_WAIT_S)
+    else:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
+class _WSDispatchLanes:
+    """One connection's dispatch lanes and their teardown.
+
+    * serial lane: ``pending`` drained by ``dispatcher`` in arrival order;
+    * control lane (``_WS_CONTROL_METHODS``): ``control_pending`` drained by ``control_dispatcher``, so a
+      Stop / correction never waits on the serial lane's in-flight handler;
+    * concurrent reads (``_WS_CONCURRENT_READ_METHODS``): bounded tasks beside the serial lane;
+    * held lanes: frames waiting for a profile's start, one task per start.
+
+    A reply that cannot be written sets ``send_failed`` (ends the reader). A reader park past
+    ``_WS_READER_PARK_DEADLINE_S`` trips the watchdog, which sets the permanent ``lane_stalled`` flag
+    before any await: a later reply failure may still record its own outcome, but can never turn the
+    stalled-lane teardown (cancel everything, bounded waits) back into the drain that would wait
+    forever for the wedged handler. ``handle_ws`` owns the handshake, the frame reads and the close.
+
+    Module constants are read at call time so tests can monkeypatch them."""
+
+    def __init__(self, peer: str) -> None:
+        self.peer = peer
+        self.transport: WSTransport | None = None
+        self.authority_connection: Any = None
+        self.disconnect_reason = "not_connected"
+        self.lane_stalled = False
+        self.dispatch_crashes = self.send_failures = 0
+        self.pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_DISPATCH_QUEUE_MAX)
+        self.control_pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_CONTROL_QUEUE_MAX)
+        self.dispatcher: asyncio.Task | None = None
+        self.control_dispatcher: asyncio.Task | None = None
+        self.active_serial_req: tuple[Any, Any] | None = None
+        self.active_control_req: tuple[Any, Any] | None = None
+        self.concurrent_reads: set[asyncio.Task] = set()
+        self.started_reads: set[asyncio.Task] = set()
+        self.concurrent_read_slots = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT)
+        # Running + waiting reads: taken by the reader before a read is queued, so a flood parks it.
+        self.read_admission = asyncio.Semaphore(_WS_CONCURRENT_READ_LIMIT + _WS_WAITING_READ_LIMIT)
+        # Set when a lane could not send a reply (or the watchdog tripped): ends the reader without
+        # cancelling the handler the serial lane is running.
+        self.send_failed: asyncio.Future = asyncio.get_running_loop().create_future()
+        self.stop = object()  # queue sentinel; a JSON ``null`` frame parses to None, so None can't be it
+        # Frames waiting for a profile's start, per start, in arrival order; one lane task drains each.
+        self.held: dict[str, collections.deque] = {}
+        self.held_lanes: set[asyncio.Task] = set()
+        # Held frames count against the serial lane's bound: once that many wait, the dispatcher waits
+        # for room, the queue fills and the reader parks, as it does behind a busy handler.
+        self.held_room = asyncio.Semaphore(_WS_DISPATCH_QUEUE_MAX)
+        # Set once the client is gone: frames still waiting for a start are dropped, not run for nobody.
+        self.client_gone = asyncio.Event()
+        # The start each lane still waits for, and the lanes the disconnect dropped: decided when the
+        # client leaves, so a start that ends a moment later (before the lane resumes) cannot run them.
+        self.held_waiting: dict[str, asyncio.Event] = {}
+        self.held_dropped: set[str] = set()
+
+    # -- replies -----------------------------------------------------------------------------------
+
+    def _fail(self) -> None:
+        if not self.send_failed.done():
+            self.send_failed.set_result(None)
+
+    async def reply(self, frame: dict, reason: str, msg: str, *args: Any) -> None:
+        """write_async; on failure record *reason* (never over a stall), log *msg* and raise _SendFailed."""
+        assert self.transport is not None
+        if not await self.transport.write_async(frame):
+            if not self.lane_stalled:
+                self.disconnect_reason = reason
+            self.send_failures += 1
             _log.warning(msg, *args)
             raise _SendFailed
 
-    def _error(code: int, message: str, req_id: Any) -> dict:
+    @staticmethod
+    def error(code: int, message: str, req_id: Any) -> dict:
         return {"jsonrpc": "2.0", "error": {"code": code, "message": message}, "id": req_id}
 
-    pending: asyncio.Queue = asyncio.Queue(maxsize=_WS_DISPATCH_QUEUE_MAX)
-    dispatcher: asyncio.Task | None = None
-    stop = object()  # queue sentinel; a JSON ``null`` frame parses to None, so None can't be it
+    async def dispatch_one(self, req: Any) -> None:
+        """Dispatch one request and write its inline reply."""
+        req_id = req.get("id") if isinstance(req, dict) else None
+        req_method = req.get("method") if isinstance(req, dict) else None
+        transport = self.transport
+        assert transport is not None  # lanes start only after handle_ws binds the transport
+        # dispatch() may schedule long handlers on the pool; it returns None then and the worker
+        # writes the response itself via transport.write (a separate thread, so that is the safe
+        # path). Inline handlers return the response dict, written here from the loop.
+        try:
+            resp = await _dispatch_request(self.authority_connection, req, req_method, transport)
+        # health: allow BLE001 -- dispatch boundary: logs the traceback (_log.exception) and answers -32603
+        except Exception:
+            self.dispatch_crashes += 1
+            _log.exception("ws dispatch crash peer=%s id=%s method=%s", self.peer, req_id, req_method)
+            await self.reply(self.error(-32603, "internal error", req_id), "send_failed_after_dispatch_crash",
+                             "ws dispatch-crash reply send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
+            return
+        if resp is not None:
+            await self.reply(resp, "send_failed_after_response",
+                             "ws response send failed peer=%s id=%s method=%s", self.peer, req_id, req_method)
 
-    async def _dispatch_loop() -> None:
-        """Dispatch queued requests one at a time in arrival order until the ``stop`` sentinel."""
-        nonlocal dispatch_crashes
-        while (req := await pending.get()) is not stop:
+    # -- lanes -------------------------------------------------------------------------------------
+
+    def start(self) -> None:
+        self.dispatcher = asyncio.create_task(self._dispatch_loop())
+        self.control_dispatcher = asyncio.create_task(self._dispatch_control_loop())
+
+    async def _dispatch_concurrent_read(self, req: Any) -> None:
+        async with self.concurrent_read_slots:
+            self.started_reads.add(asyncio.current_task())
+            try:
+                await self.dispatch_one(req)
+            except _SendFailed:
+                # A failed response ends the reader even from the concurrent lane, never by
+                # cancelling the serial lane's in-flight handler.
+                self._fail()
+                raise
+
+    def _finish_concurrent_read(self, task: asyncio.Task) -> None:
+        # Here, not in the task: a task cancelled before its first step never runs its body.
+        self.read_admission.release()
+        self.concurrent_reads.discard(task)
+        self.started_reads.discard(task)
+        with contextlib.suppress(asyncio.CancelledError, _SendFailed):
+            task.result()
+
+    async def _dispatch_after_start(self, key: str, started: asyncio.Event) -> None:
+        """Dispatch the frames held for one start, in arrival order, once it ends or the wait runs out
+        (the authority then refuses a profile still starting retryably). A frame for that profile read
+        meanwhile joins the queue instead of overtaking it on the serial lane. A client that leaves
+        before the start ends drops them: nobody reads those replies."""
+        try:
+            waits = {asyncio.ensure_future(started.wait()), asyncio.ensure_future(self.client_gone.wait())}
+            try:
+                await asyncio.wait(waits, timeout=_WS_PROFILE_START_WAIT_S, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                for wait in waits:
+                    wait.cancel()
+            del self.held_waiting[key]  # dispatching from here on: a later disconnect lets these frames finish
+            frames = self.held[key]
+            if key in self.held_dropped:
+                for _ in frames:
+                    self.held_room.release()
+                frames.clear()
+            while frames:
+                await self.dispatch_one(frames[0])
+                frames.popleft()
+                self.held_room.release()
+        except _SendFailed:
+            self._fail()
+        finally:
+            self.held_waiting.pop(key, None)  # cancelled while waiting (server shutdown)
+            self.held_dropped.discard(key)
+            del self.held[key]
+
+    async def _hold_for_profile_start(self, req: Any) -> bool:
+        authority = self.authority_connection
+        if authority is None or authority.awaits_profile_start(req, self.held) is None:
+            return False
+        await self.bounded_park(self.held_room.acquire(), "held_room.acquire")
+        # Asked again after waiting for room: the start may have ended and its lane drained meanwhile,
+        # and then the frame goes to the serial lane behind the frames that lane already answered.
+        start = authority.awaits_profile_start(req, self.held)
+        if start is None:
+            self.held_room.release()
+            return False
+        key, started = start
+        if key in self.held:
+            self.held[key].append(req)
+            return True
+        self.held[key] = collections.deque([req])
+        assert started is not None  # a start not held yet comes from the registry, with its event
+        self.held_waiting[key] = started
+        if self.client_gone.is_set() and not started.is_set():
+            self.held_dropped.add(key)  # read before the disconnect, for a start that had not ended by it
+        lane = asyncio.create_task(self._dispatch_after_start(key, started))
+        self.held_lanes.add(lane)
+        lane.add_done_callback(self.held_lanes.discard)
+        return True
+
+    async def _next_request(self) -> Any:
+        """The next queued frame, or ``stop`` once a lane failed to send a reply."""
+        step = asyncio.ensure_future(self.pending.get())
+        await asyncio.wait({step, self.send_failed}, return_when=asyncio.FIRST_COMPLETED)
+        if step.done():
+            return self.stop if self.send_failed.done() else step.result()
+        step.cancel()
+        return self.stop
+
+    async def _dispatch_loop(self) -> None:
+        """Dispatch controls in arrival order; bounded expensive read-only projections run alongside them."""
+        while (req := await self._next_request()) is not self.stop:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
-            # dispatch() may schedule long handlers on the pool; it returns None then and the worker
-            # writes the response itself via transport.write (a separate thread, so that is the safe
-            # path). Inline handlers return the response dict, written here from the loop.
-            try:
-                resp = await asyncio.to_thread(server.dispatch, req, transport)
-            except Exception:
-                dispatch_crashes += 1
-                _log.exception("ws dispatch crash peer=%s id=%s method=%s", peer, req_id, req_method)
-                await _reply(_error(-32603, "internal error", req_id), "send_failed_after_dispatch_crash",
-                             "ws dispatch-crash reply send failed peer=%s id=%s method=%s", peer, req_id, req_method)
+            if req_method in _WS_CONCURRENT_READ_METHODS:
+                task = asyncio.create_task(self._dispatch_concurrent_read(req))
+                self.concurrent_reads.add(task)
+                task.add_done_callback(self._finish_concurrent_read)
                 continue
-            if resp is not None:
-                await _reply(resp, "send_failed_after_response",
-                             "ws response send failed peer=%s id=%s method=%s", peer, req_id, req_method)
+            if await self._hold_for_profile_start(req):
+                continue
+            self.active_serial_req = (req_id, req_method)
+            try:
+                await self.dispatch_one(req)
+            finally:
+                self.active_serial_req = None
 
-    async def _unless_dispatch_failed(aw: Any) -> Any:
-        """Await *aw*, or raise _SendFailed once the dispatcher has ended on a reply it could not send."""
-        assert dispatcher is not None
+    async def _dispatch_control_loop(self) -> None:
+        """Drain the control lane in its own arrival order, independently of the serial lane.
+
+        Two frames the user sent in sequence (Stop, then a correction) still dispatch in that
+        order; what they no longer wait behind is everything else on the socket."""
+        while (req := await self.control_pending.get()) is not self.stop:
+            req_id = req.get("id") if isinstance(req, dict) else None
+            req_method = req.get("method") if isinstance(req, dict) else None
+            self.active_control_req = (req_id, req_method)
+            try:
+                await self.dispatch_one(req)
+            except _SendFailed:
+                # A control reply that cannot be written ends the reader exactly as the serial
+                # lane's or a concurrent read's failure does (see ``_dispatch_concurrent_read``).
+                # Without the signal the read loop stays parked in ``receive_text()`` behind a dead
+                # dispatcher, and later control frames pile up in a queue nothing drains.
+                self._fail()
+                return
+            finally:
+                self.active_control_req = None
+
+    async def queue_request(self, req: Any) -> None:
+        """Route one frame read off the socket onto its lane (the reader parks while a lane is full)."""
+        if _answers_open_request(req):
+            await self.dispatch_one(req)
+            return
+        method = req.get("method") if isinstance(req, dict) else None
+        if method in _WS_CONTROL_METHODS:
+            # Sorted onto the control lane by the READER, before the serial queue: a frame parked
+            # in ``pending`` behind the handler the serial lane is inside is exactly what the
+            # caller's request deadline kills. Past the control bound the reader parks on
+            # ``control_pending.put`` (bounded by the stalled-lane watchdog), keeping arrival
+            # order among control verbs instead of spilling ahead onto the serial lane.
+            await self.bounded_park(self.control_pending.put(req), "control_pending.put")
+            return
+        if method in _WS_CONCURRENT_READ_METHODS:
+            # A read past the waiting cap parks the reader, as the serial lane did; released
+            # when its task ends (a read cancelled before it ran releases it too).
+            await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")
+        await self.bounded_park(self.pending.put(req), "pending.put")
+
+    # -- waits -------------------------------------------------------------------------------------
+
+    async def bounded_park(self, aw: Any, stage: str) -> Any:
+        """Await lane capacity bounded by ``_WS_READER_PARK_DEADLINE_S``; if wedged, log the stuck
+        head, close with 1011, and abort so the socket cannot sit open-but-unread forever (#165300)."""
+        assert self.dispatcher is not None
+        started_at = time.monotonic()
+        step = asyncio.ensure_future(aw)
+        waiters: set[asyncio.Future[Any]] = {step, self.send_failed}
+        if asyncio.current_task() is not self.dispatcher:
+            waiters.add(self.dispatcher)
+        try:
+            done, _ = await asyncio.wait(waiters, timeout=_WS_READER_PARK_DEADLINE_S,
+                                         return_when=asyncio.FIRST_COMPLETED)
+            if step in done:
+                return step.result()
+            if done:
+                raise _SendFailed
+            await self._trip_watchdog(stage, time.monotonic() - started_at)
+            raise _LaneStalled
+        finally:
+            step.cancel()
+
+    async def _trip_watchdog(self, stage: str, elapsed: float) -> None:
+        # Latched before the first await: a reply failing while the socket closes must not undo it.
+        self.lane_stalled = True
+        self.disconnect_reason = "dispatch_lane_stalled"
+        is_control = stage == "control_pending.put"
+        active_req = self.active_control_req if is_control else self.active_serial_req
+        queue_depth = self.control_pending.qsize() if is_control else self.pending.qsize()
+        head_id, head_method = active_req if active_req is not None else (None, None)
+        _log.warning(
+            "ws dispatch lane stalled peer=%s stage=%s elapsed=%.2fs queue_depth=%d "
+            "head_method=%s head_id=%s — closing",
+            self.peer, stage, elapsed, queue_depth, head_method, head_id,
+        )
+        self._fail()
+        if self.transport is not None:
+            self.transport.close()
+            await self.transport._close_socket(1011, "dispatch lane stalled")
+
+    async def unless_failed(self, aw: Any) -> Any:
+        """Await *aw*, or raise _SendFailed once a reply could not be sent (the dispatcher ended on one,
+        or another lane failed one)."""
+        assert self.dispatcher is not None
         step = asyncio.ensure_future(aw)
         try:
-            await asyncio.wait({step, dispatcher}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait({step, self.dispatcher, self.send_failed}, return_when=asyncio.FIRST_COMPLETED)
             if step.done():
                 return step.result()
             raise _SendFailed
         finally:
             step.cancel()  # no-op once done
 
+    # -- teardown ----------------------------------------------------------------------------------
+
+    def _client_left(self) -> None:
+        """At the disconnect, with no yield: drop every held lane whose start has not ended yet. A lane
+        that already dispatches keeps going (a viewer leaving never stops a turn)."""
+        self.client_gone.set()
+        self.held_dropped.update(key for key, started in self.held_waiting.items() if not started.is_set())
+
+    async def shutdown(self) -> None:
+        """End every lane. A normal disconnect lets in-flight work and queued frames finish (a control
+        verb the client already sent still gets its answer); server shutdown cancels at once; a stalled
+        lane cancels everything with bounded waits so teardown never deadlocks on the wedged handler."""
+        self._client_left()
+        stalled = self.lane_stalled
+        shutting_down = stalled or _cancelling()
+        await self._end_dispatcher(stalled)
+        await self._end_control(stalled)
+        for read in self.concurrent_reads:
+            if shutting_down or read not in self.started_reads:
+                read.cancel()  # reads that never started are dropped: their client is gone
+        await _settle(self.concurrent_reads, cancel=False, bounded=stalled)
+        await _settle(self.held_lanes, cancel=shutting_down or _cancelling(), bounded=stalled)
+
+    async def _end_dispatcher(self, stalled: bool) -> None:
+        dispatcher = self.dispatcher
+        if dispatcher is None:
+            return
+        if stalled:
+            dispatcher.cancel()
+            await asyncio.wait({dispatcher}, timeout=_WS_STALLED_DRAIN_WAIT_S)
+        elif _cancelling():
+            dispatcher.cancel()
+            await asyncio.wait({dispatcher})
+        else:
+            with contextlib.suppress(_SendFailed):
+                await self.unless_failed(self.pending.put(self.stop))
+            await asyncio.wait({dispatcher})
+        if dispatcher.done():
+            failure = None if dispatcher.cancelled() else dispatcher.exception()
+            if failure is not None and not isinstance(failure, (_SendFailed, _LaneStalled)):
+                _log.error("ws dispatcher failed peer=%s", self.peer, exc_info=failure)
+
+    async def _end_control(self, stalled: bool) -> None:
+        control = self.control_dispatcher
+        if control is None:
+            return
+        if stalled or _cancelling():
+            control.cancel()
+        else:
+            with contextlib.suppress(asyncio.QueueFull):
+                self.control_pending.put_nowait(self.stop)
+            await asyncio.wait({control}, timeout=_WS_CONTROL_DRAIN_WAIT_S)
+            if not control.done():
+                control.cancel()
+        # Joined before any verdict is read: `.exception()` on a task that is cancelling but not yet
+        # finished raises InvalidStateError, and that would abort this teardown before the concurrent
+        # reads (and the authority close) ever ran.
+        await _settle({control}, cancel=False, bounded=stalled)
+        if control.done() and not control.cancelled():
+            failure = control.exception()
+            if failure is not None and not isinstance(failure, _SendFailed):
+                _log.error("ws control dispatcher failed peer=%s", self.peer, exc_info=failure)
+
+
+async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: str | None = None,
+                    operator: bool = False) -> None:
+    """Run one WebSocket session. Wire-compatible with ``tui_gateway.entry``. *auth_identity* is the server-minted
+    ``{user_id, provider}`` recorded at WS-upgrade auth, stored as ``WSTransport.auth_identity`` (the only identity
+    authority for session ownership and relay authorship); callers that omit it (harnesses, embedded TUI child) get None.
+    Dispatch lanes and their teardown live in ``_WSDispatchLanes``; this owns the handshake, the reads and the close."""
+    peer, transport = _ws_peer_label(ws), None
+    lanes = _WSDispatchLanes(peer)
+    messages = parse_errors = 0
     try:
         await (ws.accept(subprotocol=subprotocol) if subprotocol else ws.accept())
-        disconnect_reason = "connected"
+        lanes.disconnect_reason = "connected"
         # Mark the client attached before the (possibly slow) ready/skin setup so scale-to-zero sees it.
         _note_dashboard_client_activity(force=True)
         _disable_nagle(ws)
         _log.info("ws accepted peer=%s", peer)
         transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity)
+        authority_connection = _authority_connection(ws, transport, auth_identity, operator)
+        lanes.transport, lanes.authority_connection = transport, authority_connection
+        transport.has_session_authority = authority_connection is not None
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
-        skin_payload = await asyncio.to_thread(server.resolve_skin)
+        # Published onto server by change_watcher's bind_module at import, which ty cannot see.
+        skin_payload, transport.skin_etag = await asyncio.to_thread(
+            server.resolve_skin_with_etag)  # ty: ignore[missing-attribute]
         # change_events: this backend broadcasts pet/cron/sessions.changed, so clients can demote legacy
         # polls to backstops. replay_epoch lets reconnecting clients detect a backend restart and reset
-        # their per-session seq watermarks (event_replay).
+        # their per-session seq watermarks (event_replay). resumed_handshake: this socket's authority
+        # answers client.hello, the capabilities call and every session's replay in ONE round trip.
         ready_ok = await transport.write_async({
             "jsonrpc": "2.0", "method": "event",
             "params": {"type": "gateway.ready", "payload": {
-                "skin": skin_payload, "change_events": True, "heartbeat": True, "replay_epoch": replay_epoch(),
+                "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
+                "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
+                **({"session_authority": True} if authority_connection is not None else {}),
             }},
         })
         if ready_ok:
@@ -373,36 +891,32 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             # global broadcasts write_json can't route.
             server._ensure_skin_watcher()
             server._ensure_lease_watcher()  # cross-process lease moves → display.lease
+            if authority_connection is not None:
+                # A served profile's TUI repaints from ITS home's skin, never the launch home's.
+                transport.skin_home = server._skin_home_for(authority_connection.actor.profile_id)
             server.register_live_transport(transport)
         # Cross-backend liveness: a heartbeat row lets the startup orphan sweep tell "live but idle
         # backend" from "truly orphaned". Idempotent and once-per-process, like the orphan sweep (the
         # desktop app and web dashboard reach the agent via this sidecar, not entry.main()).
-        for start, what in (
-            (server._start_backend_heartbeat_refresher, "backend heartbeat refresher start"),
-            (server._schedule_startup_orphan_sweep, "startup orphan sweep scheduling"),
-        ):
-            try:
-                start()
-            except Exception:
-                _log.warning("%s failed", what, exc_info=True)
+        _start_backend_liveness()
         if not ready_ok:
-            disconnect_reason = "ready_send_failed"
-            send_failures += 1
+            lanes.disconnect_reason = "ready_send_failed"
+            lanes.send_failures += 1
             _log.error("ws ready frame send failed peer=%s", peer)
             return
 
-        dispatcher = asyncio.create_task(_dispatch_loop())
+        lanes.start()
         while True:
             try:
-                raw = await _unless_dispatch_failed(ws.receive_text())
+                raw = await lanes.unless_failed(ws.receive_text())
                 _note_dashboard_client_activity()
             except _SendFailed:
                 raise
             except _WebSocketDisconnect as exc:
-                disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
+                lanes.disconnect_reason = f"client_disconnect(code={getattr(exc, 'code', None)},reason={getattr(exc, 'reason', None)})"
                 break
             except Exception:
-                disconnect_reason = "receive_failed"
+                lanes.disconnect_reason = "receive_failed"
                 _log.exception("ws receive failed peer=%s", peer)
                 break
             line = raw.strip()
@@ -414,43 +928,25 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
             except json.JSONDecodeError as exc:
                 parse_errors += 1
                 _log.warning("ws parse error peer=%s index=%d error=%s payload=%r", peer, messages, exc, line[:_WS_LOG_PAYLOAD_PREVIEW])
-                await _reply(_error(-32700, "parse error", None), "send_failed_after_parse_error",
-                             "ws parse-error reply send failed peer=%s", peer)
+                await lanes.reply(lanes.error(-32700, "parse error", None), "send_failed_after_parse_error",
+                                  "ws parse-error reply send failed peer=%s", peer)
                 continue
             if isinstance(req, dict) and req.get("method") == "gateway.ping":
                 req_id = req.get("id")
-                await _reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
-                             "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
+                await lanes.reply({"jsonrpc": "2.0", "result": {"ok": True}, "id": req_id}, "send_failed_after_heartbeat",
+                                  "ws heartbeat reply send failed peer=%s id=%s", peer, req_id)
                 continue
-            await _unless_dispatch_failed(pending.put(req))
-    except _SendFailed:
+            await lanes.queue_request(req)
+    except (_SendFailed, _LaneStalled):
         pass
     finally:
-        if dispatcher is not None:
-            # Finish the in-flight handler and the frames read before the disconnect (as the serial read loop
-            # did) before the teardown below parks this transport's sessions. A cancelled connection (server
-            # shutdown) stops at once instead, as the read loop's cancelled await did.
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
-                dispatcher.cancel()
-            else:
-                with contextlib.suppress(_SendFailed):
-                    await _unless_dispatch_failed(pending.put(stop))
-            await asyncio.wait({dispatcher})
-            failure = None if dispatcher.cancelled() else dispatcher.exception()
-            if failure is not None and not isinstance(failure, _SendFailed):
-                _log.error("ws dispatcher failed peer=%s", peer, exc_info=failure)
+        await lanes.shutdown()
+        if lanes.authority_connection is not None:
+            # After the dispatcher drained: an in-flight authority call must not see its connection closed.
+            await lanes.authority_connection.close()
         reaped_sessions = detached_sessions = 0
         if transport is not None:
             server.unregister_live_transport(transport)
-            # Owner-safely park browser controllers this transport registered (a same-identity reconnect may
-            # deliver a terminal result for in-flight work). Offloaded: disconnect takes the controller's
-            # send_lock, which a worker-thread dispatch may hold while blocking on THIS loop to transmit.
-            try:
-                from gateway.browser_control_broker import get_browser_control_broker
-                await asyncio.to_thread(get_browser_control_broker().disconnect_owner, transport)
-            except Exception:
-                _log.exception("ws browser-controller disconnect failed peer=%s", peer)
             transport.close()
             try:
                 await asyncio.to_thread(server._release_wake_for_transport, transport)
@@ -466,12 +962,14 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
                 )
             except Exception:
                 _log.exception("ws transport teardown failed peer=%s", peer)
-        try:
-            await ws.close()
-        except Exception as exc:
-            _log.debug("ws close failed peer=%s error=%s", peer, exc)
+        if transport is None or not transport._close_scheduled:
+            try:
+                await ws.close()
+            except Exception as exc:
+                _log.debug("ws close failed peer=%s error=%s", peer, exc)
         _log.info(
             "ws closed peer=%s reason=%s messages=%d parse_errors=%d "
             "dispatch_crashes=%d send_failures=%d reaped_sessions=%d detached_sessions=%d",
-            peer, disconnect_reason, messages, parse_errors, dispatch_crashes, send_failures, reaped_sessions, detached_sessions,
+            peer, lanes.disconnect_reason, messages, parse_errors, lanes.dispatch_crashes, lanes.send_failures,
+            reaped_sessions, detached_sessions,
         )

@@ -1,22 +1,23 @@
 import { forceRedraw, type MouseTrackingMode } from '@hermes/ink'
-
-import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.js'
-import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
-import { hotkeys } from '../../../content/hotkeys.js'
-import { isSectionName, nextDetailsMode, parseDetailsMode, SECTION_NAMES } from '../../../domain/details.js'
 import type {
-  ConfigGetValueResponse,
+  ConfigFullResponse,
   ConfigSetResponse,
+  SessionExportResponse,
   SessionSaveResponse,
   SessionStatusResponse,
   SessionSteerResponse,
   SessionTitleResponse,
   SessionUndoResponse,
-  SystemBatteryResponse
-} from '../../../gatewayTypes.js'
+  SlashExecResponse
+} from '@hermes/shared/gateway-types'
+
+import { DASHBOARD_TUI_MODE, NO_CONFIRM_DESTRUCTIVE } from '../../../config/env.js'
+import { dailyFortune, randomFortune } from '../../../content/fortunes.js'
+import { hotkeys } from '../../../content/hotkeys.js'
 import { t } from '../../../i18n/runtime.js'
 import { writeClipboardText } from '../../../lib/clipboard.js'
 import { writeOsc52Clipboard } from '../../../lib/osc52.js'
+import { writeSessionExport } from '../../../lib/sessionExport.js'
 import {
   configureDetectedTerminalKeybindings,
   configureTerminalKeybindings,
@@ -25,30 +26,37 @@ import {
 import type { Msg, PanelSection } from '../../../types.js'
 import type { StatusBarMode } from '../../interfaces.js'
 import { patchOverlayState } from '../../overlayStore.js'
-import { patchUiState } from '../../uiStore.js'
+import { getUiState, patchUiState, sessionCwd } from '../../uiStore.js'
+import { openRewindPicker } from '../canonicalRewindPicker.js'
+import { canonicalRewind, canonicalTitle } from '../canonicalSessionCommands.js'
 import type { SlashCommand } from '../types.js'
 
-const flagFromArg = (arg: string, current: boolean): boolean | null => {
-  if (!arg) {
-    return !current
+import { batteryCommand, flagFromArg, indicatorCommand, saveDisplayPref } from './display.js'
+
+// The JSON spellings `session.save` (the pre-export RPC) can honour.
+const LEGACY_SAVE_FORMATS = new Set(['json', 'snapshot'])
+
+/** `/save [format] [filename] [redact|--redact]`: only a trailing token is the redact flag. */
+const parseSaveArgs = (arg: string) => {
+  const parts = arg.trim().split(/\s+/).filter(Boolean)
+  const redact = /^-{0,2}redact$/i.test(parts.at(-1) ?? '')
+
+  if (redact) {
+    parts.pop()
   }
 
-  const mode = arg.trim().toLowerCase()
+  const [format = 'json', filename] = parts
 
-  if (mode === 'on') {
-    return true
-  }
-
-  if (mode === 'off') {
-    return false
-  }
-
-  if (mode === 'toggle') {
-    return !current
-  }
-
-  return null
+  return { filename, format, redact }
 }
+
+/** `/config`: the projection as indented `key: value` lines (YAML-shaped, like the classic CLI). */
+const configLines = (value: Record<string, unknown>, indent: string): string[] =>
+  Object.entries(value).flatMap(([key, v]) =>
+    v && typeof v === 'object' && !Array.isArray(v)
+      ? [`${indent}${key}:`, ...configLines(v as Record<string, unknown>, `${indent}  `)]
+      : [`${indent}${key}: ${Array.isArray(v) ? JSON.stringify(v) : String(v)}`]
+  )
 
 // `/mouse` toggles between full tracking and off when called bare so the
 // old binary muscle-memory still works. Explicit presets (wheel / buttons /
@@ -74,21 +82,22 @@ const mouseModeFromArg = (arg: string, current: MouseTrackingMode): MouseTrackin
   return MOUSE_MODE_ALIASES[arg.trim().toLowerCase()] ?? null
 }
 
-const RESET_WORDS = new Set(['reset', 'clear', 'default'])
-const CYCLE_WORDS = new Set(['cycle', 'toggle'])
-
 const PREVIEW_CHARS = 50
 
 /** Clip a queued/steered prompt for the confirmation line. */
 const previewOf = (text: string): string => `${text.slice(0, PREVIEW_CHARS)}${text.length > PREVIEW_CHARS ? '…' : ''}`
+
+// `/statusbar battery|indicator [args]` runs the battery and indicator handlers (display.ts).
+const STATUSBAR_SUBCOMMANDS: Record<string, SlashCommand> = { battery: batteryCommand, indicator: indicatorCommand }
 
 export const coreCommands: SlashCommand[] = [
   {
     help: 'list commands + hotkeys',
     name: 'help',
     run: (_arg, ctx) => {
+      // List only what this TUI runs: the classic CLI's /handoff is not offered here.
       const sections: PanelSection[] = (ctx.local.catalog?.categories ?? []).map(cat => ({
-        rows: cat.pairs,
+        rows: cat.pairs.filter(([command]) => ctx.offers(command)),
         title: cat.name
       }))
 
@@ -100,8 +109,8 @@ export const coreCommands: SlashCommand[] = [
         {
           rows: [
             ['/connectors', t('slashCmd.core.help.connectors')],
-            ['/details [hidden|collapsed|expanded|cycle]', t('slashCmd.core.help.detailsGlobal')],
-            ['/details <section> [hidden|collapsed|expanded|reset]', t('slashCmd.core.help.detailsSection')],
+            ['/verbose details [hidden|collapsed|expanded|cycle]', t('slashCmd.core.help.detailsGlobal')],
+            ['/verbose details <section> [hidden|collapsed|expanded|reset]', t('slashCmd.core.help.detailsSection')],
             ['/fortune [random|daily]', t('slashCmd.core.help.fortune')],
             ['/grid-test [cols]x[rows]', t('slashCmd.core.help.gridTest')],
             ['/dialog-test [zone]', t('slashCmd.core.help.dialogTest')]
@@ -112,6 +121,7 @@ export const coreCommands: SlashCommand[] = [
       )
 
       ctx.transcript.panel(ctx.ui.theme.brand.helpHeader, sections)
+      ctx.ran?.()
     }
   },
 
@@ -167,9 +177,8 @@ export const coreCommands: SlashCommand[] = [
       }
 
       patchUiState({ mouseTracking: next })
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'mouse', value: next }).catch(() => {})
-
       queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.mouse.tracking', next)))
+      saveDisplayPref(ctx, 'mouse', next)
     }
   },
 
@@ -178,14 +187,23 @@ export const coreCommands: SlashCommand[] = [
     help: 'start a new session',
     name: 'clear',
     run: (arg, ctx, cmd) => {
+      const isNew = cmd.startsWith('/new')
+      const requestedTitle = isNew ? arg.trim() : ''
+
+      // /new mid-turn leaves the running session alone: it keeps working in the background and
+      // stays in the session switcher. Nothing ends, so there is nothing to confirm.
+      if (isNew && getUiState().busy) {
+        ctx.ran?.()
+
+        return ctx.session.newLiveSession(t('slashCmd.core.clear.previousKeptRunning'), requestedTitle || undefined)
+      }
+
       if (ctx.session.guardBusySessionSwitch(t('slashCmd.core.clear.switchSessions'))) {
         return
       }
 
-      const isNew = cmd.startsWith('/new')
-      const requestedTitle = isNew ? arg.trim() : ''
-
       const commit = () => {
+        ctx.ran?.()
         patchUiState({ status: t('slashCmd.core.clear.forgingSession') })
         ctx.session.newSession(
           isNew ? t('slashCmd.core.clear.newSessionStarted') : undefined,
@@ -227,6 +245,20 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys(t('slashCmd.core.status.noActiveSession'))
       }
 
+      if (ctx.gateway.gw?.isCanonical) {
+        // The shared gateway serves /status as a session read; session.status is a legacy sidecar RPC.
+        ctx.gateway.gw
+          .request<SlashExecResponse>('slash.exec', { command: 'status', session_id: ctx.sid })
+          .then(r => {
+            if (!ctx.stale()) {
+              ctx.transcript.page(r?.output || t('slashCmd.core.status.empty'), t('slashCmd.core.status.pageTitle'))
+            }
+          })
+          .catch(ctx.guardedErr)
+
+        return
+      }
+
       ctx.gateway
         .rpc<SessionStatusResponse>('session.status', { session_id: ctx.sid })
         .then(
@@ -247,6 +279,10 @@ export const coreCommands: SlashCommand[] = [
       }
 
       const title = arg.trim()
+
+      if (ctx.gateway.gw?.isCanonical && (!arg || title)) {
+        return canonicalTitle(title, ctx)
+      }
 
       if (!arg) {
         ctx.gateway
@@ -280,86 +316,64 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
+
   {
-    help: 'toggle compact display',
-    name: 'density',
+    aliases: ['ts'],
+    help: 'toggle [HH:MM] timestamps on transcript messages [on|off|status]',
+    name: 'timestamps',
     run: (arg, ctx) => {
-      const next = flagFromArg(arg, ctx.ui.compact)
+      const mode = arg.trim().toLowerCase()
+      const current = ctx.ui.timestamps
+
+      // T10: `display.timestamps` (the classic CLI's key) through the owner's config.set; the
+      // transcript repaints on the same frame, as /verbose density does.
+      if (mode === 'status') {
+        return ctx.transcript.sys(`timestamps ${current ? 'on' : 'off'}`)
+      }
+
+      const next = flagFromArg(mode, current)
 
       if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.density.usage'))
+        return ctx.transcript.sys('usage: /timestamps [on|off|status]')
       }
 
-      patchUiState({ compact: next })
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'density', value: next ? 'on' : 'off' }).catch(() => {})
-
-      queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.density.state', next ? 'on' : 'off')))
+      patchUiState({ timestamps: next })
+      ctx.transcript.sys(`timestamps ${next ? 'on' : 'off'}`)
+      // A refused write would revert on the next config refresh: say so instead of staying quiet.
+      ctx.gateway.gw
+        .request<ConfigSetResponse>('config.set', { key: 'timestamps', value: next ? 'on' : 'off' })
+        .catch(ctx.guardedErr)
     }
   },
 
   {
-    aliases: ['detail'],
-    help: 'control agent detail visibility (global or per-section)',
-    name: 'details',
-    run: (arg, ctx) => {
-      const { gateway, transcript, ui } = ctx
+    help: 'show the presentation settings the gateway serves for this profile',
+    name: 'config',
+    run: (_arg, ctx, cmd) => {
+      // Main's sidecar ran the classic CLI's /config in its slash worker; keep that there.
+      if (!ctx.gateway.gw?.isCanonical) {
+        return void ctx.gateway.gw
+          .request<SlashExecResponse>('slash.exec', { command: cmd.slice(1), session_id: ctx.sid })
+          .then(r => !ctx.stale() && ctx.transcript.page(r?.output || '{}', 'Config'))
+          .catch(ctx.guardedErr)
+      }
 
-      if (!arg) {
-        gateway
-          .rpc<ConfigGetValueResponse>('config.get', { key: 'details_mode' })
-          .then(r => {
-            if (ctx.stale()) {
-              return
-            }
+      // T10: the owner's config.get `full` is the redacted presentation projection (display,
+      // approvals, voice keybinding) — never provider/MCP/terminal config, which can hold secrets.
+      // The client renders it; the classic CLI's full dump stays `hermes config`.
+      ctx.gateway
+        .rpc<ConfigFullResponse>('config.get', { key: 'full', ...(ctx.sid ? { session_id: ctx.sid } : {}) })
+        .then(
+          ctx.guarded<ConfigFullResponse>(r => {
+            const lines = configLines(r.config ?? {}, '')
 
-            const mode = parseDetailsMode(r?.value) ?? ui.detailsMode
-            patchUiState({ detailsMode: mode, detailsModeCommandOverride: false })
-
-            const overrides = SECTION_NAMES.filter(s => ui.sections[s])
-              .map(s => `${s}=${ui.sections[s]}`)
-              .join(' ')
-
-            transcript.sys(t('slashCmd.core.details.current', mode, overrides ? `  (${overrides})` : ''))
+            ctx.transcript.page(lines.length ? lines.join('\n') : '{}', 'Config')
           })
-          .catch(() => !ctx.stale() && transcript.sys(t('slashCmd.core.details.current', ui.detailsMode, '')))
-
-        return
-      }
-
-      const [first, second] = arg.trim().toLowerCase().split(/\s+/)
-
-      if (second && isSectionName(first)) {
-        const reset = RESET_WORDS.has(second)
-        const mode = reset ? null : parseDetailsMode(second)
-
-        if (!reset && !mode) {
-          return transcript.sys(t('slashCmd.core.details.sectionUsage'))
-        }
-
-        const { [first]: _drop, ...rest } = ui.sections
-
-        patchUiState({ sections: mode ? { ...rest, [first]: mode } : rest })
-        gateway
-          .rpc<ConfigSetResponse>('config.set', { key: `details_mode.${first}`, value: mode ?? '' })
-          .catch(() => {})
-        transcript.sys(t('slashCmd.core.details.section', first, mode ?? t('slashCmd.core.details.reset')))
-
-        return
-      }
-
-      const next = CYCLE_WORDS.has(first ?? '') ? nextDetailsMode(ui.detailsMode) : parseDetailsMode(first)
-
-      if (!next) {
-        return transcript.sys(t('slashCmd.core.details.usage'))
-      }
-
-      const sections = Object.fromEntries(SECTION_NAMES.map(section => [section, next]))
-
-      patchUiState({ detailsMode: next, detailsModeCommandOverride: true, sections })
-      gateway.rpc<ConfigSetResponse>('config.set', { key: 'details_mode', value: next }).catch(() => {})
-      transcript.sys(t('slashCmd.core.details.current', next, ''))
+        )
+        .catch(ctx.guardedErr)
     }
   },
+
 
   {
     help: 'local fortune',
@@ -521,6 +535,8 @@ export const coreCommands: SlashCommand[] = [
       // transcript so `/history` actually reflects what the user just did.
       const items = ctx.local.getHistoryItems().filter(m => m.role === 'user' || m.role === 'assistant')
 
+      ctx.ran?.()
+
       if (!items.length) {
         return ctx.transcript.sys(t('slashCmd.core.history.noConversation'))
       }
@@ -554,9 +570,9 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
-    help: 'save the current transcript to JSON',
+    help: 'save the conversation: /save [json|md|html] [filename] [redact]',
     name: 'save',
-    run: (_arg, ctx) => {
+    run: (arg, ctx) => {
       const hasConversation = ctx.local
         .getHistoryItems()
         .some(m => m.role === 'user' || m.role === 'assistant' || m.role === 'tool')
@@ -569,6 +585,46 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys(t('slashCmd.core.save.noActiveSession'))
       }
 
+      // T10: the shared owner renders the transcript (session.export) and Ink writes the file on
+      // the user's machine, as the classic CLI's `/save [json|md|html] [filename] [redact]` did.
+      // The same verb serves a remote Desktop, where the gateway's disk is not the user's.
+      const { filename, format, redact } = parseSaveArgs(arg)
+
+      if (ctx.gateway.gw?.isCanonical) {
+        // The user's folder, fixed now: a local session's cwd, else the launch HERMES_CWD (a remote
+        // session's folder names the gateway host's disk, not this one).
+        const remote = Boolean(process.env.HERMES_TUI_GATEWAY_URL?.trim())
+        const cwd = (remote ? process.env.HERMES_CWD : sessionCwd()) || process.cwd()
+
+        // The write is the user's accepted request: it runs even when another slash has started
+        // since (the stale-flight guard drops only the success notice; a failure always shows).
+        return void ctx.gateway
+          .rpc<SessionExportResponse>('session.export', { format, redact, session_id: ctx.sid })
+          .then(r => {
+            if (!r) {
+              return
+            }
+
+            try {
+              const notice = t('slashCmd.core.save.saved', writeSessionExport(r, filename, cwd))
+
+              if (!ctx.stale()) {
+                ctx.transcript.sys(notice)
+              }
+            } catch (e) {
+              ctx.transcript.sys(`${t('slashCmd.core.save.failed')}: ${e instanceof Error ? e.message : String(e)}`)
+            }
+          })
+          .catch(ctx.guardedErr)
+      }
+
+      // A listener without session.export (HERMES_TUI_GATEWAY_URL on an older or non-authority
+      // gateway): its session.save writes default-named, unredacted JSON on the gateway host, so
+      // only a plain /save may use it, as the CLI and Desktop do.
+      if (redact || filename || !LEGACY_SAVE_FORMATS.has(format.toLowerCase())) {
+        return ctx.transcript.sys(t('slashCmd.core.save.legacyRefused'))
+      }
+
       ctx.gateway
         .rpc<SessionSaveResponse>('session.save', { session_id: ctx.sid })
         .then(
@@ -576,7 +632,7 @@ export const coreCommands: SlashCommand[] = [
             const file = r?.file
 
             if (file) {
-              ctx.transcript.sys(t('slashCmd.core.save.saved', file))
+              ctx.transcript.sys(t('slashCmd.core.save.savedOnHost', file))
             } else {
               ctx.transcript.sys(t('slashCmd.core.save.failed'))
             }
@@ -586,41 +642,21 @@ export const coreCommands: SlashCommand[] = [
     }
   },
 
-  {
-    help: 'toggle focus view — show only your prompt and the final response [on|off|status]',
-    name: 'focus',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-      const current = ctx.ui.focusView
-
-      // `/focus status` reports without writing, matching the CLI surface.
-      if (mode === 'status' || mode === 'show' || mode === '?') {
-        return ctx.transcript.sys(current ? t('slashCmd.core.focus.statusOn') : t('slashCmd.core.focus.statusOff'))
-      }
-
-      const next = flagFromArg(mode, current)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.focus.usage'))
-      }
-
-      // Display-only: Python owns the tool_progress stash/restore so /focus off
-      // returns to whatever /verbose mode the user had. Optimistically patch the
-      // badge so the status bar flips on the same frame.
-      patchUiState({ focusView: next })
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'focus', value: next ? 'on' : 'off' }).catch(() => {})
-
-      queueMicrotask(() =>
-        ctx.transcript.sys(next ? t('slashCmd.core.focus.enabled') : t('slashCmd.core.focus.disabled'))
-      )
-    }
-  },
 
   {
     aliases: ['sb'],
     help: 'status bar position (on|off|top|bottom)',
     name: 'statusbar',
     run: (arg, ctx) => {
+      const [sub = '', ...rest] = arg.trim().split(/\s+/)
+      const owner = Object.hasOwn(STATUSBAR_SUBCOMMANDS, sub.toLowerCase()) ? STATUSBAR_SUBCOMMANDS[sub.toLowerCase()] : undefined
+
+      if (owner) {
+        const subArg = rest.join(' ')
+
+        return owner.run(subArg, ctx, `/${owner.name}${subArg ? ` ${subArg}` : ''}`)
+      }
+
       const mode = arg.trim().toLowerCase()
       const toggle: StatusBarMode = ctx.ui.statusBar === 'off' ? 'top' : 'off'
 
@@ -638,52 +674,11 @@ export const coreCommands: SlashCommand[] = [
       }
 
       patchUiState({ statusBar: next })
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'statusbar', value: next }).catch(() => {})
-
       queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.statusbar.state', next)))
+      saveDisplayPref(ctx, 'statusbar', next)
     }
   },
 
-  {
-    help: 'toggle a color-coded battery indicator in the status bar [on|off|status]',
-    name: 'battery',
-    run: (arg, ctx) => {
-      const mode = arg.trim().toLowerCase()
-
-      // `/battery status` reports the current setting plus a live reading,
-      // matching the CLI surface. Fetch on demand so it works even while the
-      // indicator (and its poller) is off.
-      if (mode === 'status' || mode === 'show') {
-        const state = ctx.ui.battery ? 'on' : 'off'
-
-        ctx.gateway
-          .rpc<SystemBatteryResponse>('system.battery', {})
-          .then(r => {
-            if (r?.available && typeof r.percent === 'number') {
-              ctx.transcript.sys(
-                t('slashCmd.core.battery.statusLive', state, r.plugged ? '⚡' : '🔋', String(r.percent))
-              )
-            } else {
-              ctx.transcript.sys(t('slashCmd.core.battery.statusNoBattery', state))
-            }
-          })
-          .catch(() => ctx.transcript.sys(t('slashCmd.core.battery.state', state)))
-
-        return
-      }
-
-      const next = flagFromArg(arg, ctx.ui.battery)
-
-      if (next === null) {
-        return ctx.transcript.sys(t('slashCmd.core.battery.usage'))
-      }
-
-      patchUiState({ battery: next, ...(next ? {} : { batteryStatus: null }) })
-      ctx.gateway.rpc<ConfigSetResponse>('config.set', { key: 'battery', value: next ? 'on' : 'off' }).catch(() => {})
-
-      queueMicrotask(() => ctx.transcript.sys(t('slashCmd.core.battery.state', next ? 'on' : 'off')))
-    }
-  },
 
   {
     aliases: ['q'],
@@ -724,7 +719,13 @@ export const coreCommands: SlashCommand[] = [
       }
 
       ctx.gateway
-        .rpc<SessionSteerResponse>('session.steer', { session_id: ctx.sid, text: payload })
+        .rpc<SessionSteerResponse>('session.steer', {
+          session_id: ctx.sid,
+          text: payload,
+          ...(ctx.gateway.gw.isCanonical && ctx.ui.info?.execution_generation !== undefined
+            ? { execution_generation: ctx.ui.info.execution_generation }
+            : {})
+        })
         .then(
           ctx.guarded<SessionSteerResponse>(r => {
             if (r?.status === 'queued') {
@@ -748,6 +749,10 @@ export const coreCommands: SlashCommand[] = [
         return ctx.transcript.sys(t('slashCmd.core.undo.nothing'))
       }
 
+      if (ctx.gateway.gw?.isCanonical) {
+        return canonicalRewind('undo', ctx)
+      }
+
       ctx.gateway.rpc<SessionUndoResponse>('session.undo', { session_id: ctx.sid }).then(
         ctx.guarded<SessionUndoResponse>(r => {
           if ((r.removed ?? 0) > 0) {
@@ -755,6 +760,10 @@ export const coreCommands: SlashCommand[] = [
             ctx.transcript.sys(
               t(r.removed === 1 ? 'slashCmd.core.undo.undidOne' : 'slashCmd.core.undo.undidOther', String(r.removed))
             )
+
+            if (r.undo_hint?.text) {
+              ctx.transcript.sys(r.undo_hint.text)
+            }
           } else {
             ctx.transcript.sys(t('slashCmd.core.undo.nothing'))
           }
@@ -764,9 +773,20 @@ export const coreCommands: SlashCommand[] = [
   },
 
   {
+    help: 'rewind to an earlier prompt: edit and resend it, or fork from it (also Esc Esc on an empty composer)',
+    name: 'rewind',
+    run: (_arg, ctx) => openRewindPicker(ctx)
+  },
+
+  {
     help: 'retry last user message',
     name: 'retry',
     run: (_arg, ctx) => {
+      // The durable transcript names the turn to retry, so a resumed session retries too.
+      if (ctx.sid && ctx.gateway.gw?.isCanonical) {
+        return canonicalRewind('retry', ctx)
+      }
+
       const last = ctx.local.getLastUserMsg()
 
       if (!last) {

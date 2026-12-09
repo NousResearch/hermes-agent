@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { type ChildProcess, spawn } from 'node:child_process'
+import { type ChildProcess, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -8,6 +8,8 @@ import path from 'node:path'
 import { test, vi } from 'vitest'
 
 import {
+  buildRelaunchWaiterArgs,
+  POWERSHELL_PATH,
   RELAUNCH_WAITER_LOG_TAIL_BYTES,
   type RelaunchWaiterHandle,
   type SpawnWaiter,
@@ -42,22 +44,20 @@ for (const mode of [
     const cleanupError: Error = new Error('fixture staging cleanup refused')
 
     const start: SpawnWaiter = (command: string, args: string[], options: Parameters<SpawnWaiter>[2]): ChildProcess => {
-      stage = options.cwd
+      stage = path.dirname(args[args.indexOf('-ReadyFile') + 1])
       const readyFile: string = path.join(stage, 'ready.txt')
       assert.equal(
         command,
-        path.win32.join(
-          process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
-          'System32',
-          'WindowsPowerShell',
-          'v1.0',
-          'powershell.exe'
-        )
+        path.win32.join(process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows', 'System32', 'cmd.exe')
       )
-      assert.deepEqual(options, { cwd: stage, detached: true, stdio: 'ignore', windowsHide: true })
+      assert.deepEqual(options, { cwd: os.tmpdir(), detached: false, stdio: 'ignore', windowsHide: true })
       assert.notEqual(stage, path.dirname(scriptPath))
       assert.deepEqual(fs.readFileSync(path.join(stage, 'update-relaunch-waiter.ps1')), fs.readFileSync(scriptPath))
       assert.deepEqual(args, [
+        '/d',
+        '/s',
+        '/c',
+        POWERSHELL_PATH,
         '-NoProfile',
         '-NonInteractive',
         '-ExecutionPolicy',
@@ -117,7 +117,15 @@ for (const mode of [
           identityName: 'disposable-waiter-test',
           scriptPath
         },
-        { spawn: start, handshakeTimeoutMs: mode.ready ? 10_000 : 2_000, cancelTimeoutMs: 2_000, pollMs: 20 }
+        {
+          spawn: start,
+          kill: child => {
+            child.kill()
+          },
+          handshakeTimeoutMs: mode.ready ? 10_000 : 2_000,
+          cancelTimeoutMs: 2_000,
+          pollMs: 20
+        }
       )
 
       if (!mode.ready && mode.refuseKill) {
@@ -249,6 +257,9 @@ test('every failed start tells the log why it failed', async (): Promise<void> =
       log,
       pollMs: 20,
       handshakeTimeoutMs: 200,
+      kill: child => {
+        child.kill()
+      },
       spawn: (_command, _args, options): ChildProcess =>
         spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { ...options, stdio: 'ignore' })
     }
@@ -296,3 +307,93 @@ test('the script log report keeps only this attempt, reads a bounded suffix, and
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('buildRelaunchWaiterArgs appends staged registration parameters only when provided', (): void => {
+  const base = {
+    processId: 42,
+    processStartTimeMs: 1_000_000,
+    identityName: 'NousResearch.HermesBundled',
+    scriptPath: 'C:\\temp\\update-relaunch-waiter.ps1'
+  }
+
+  const plain = buildRelaunchWaiterArgs(base, 'C:\\temp\\ready.txt')
+  assert.equal(plain.includes('-StagedPackageFullName'), false)
+  assert.equal(plain.includes('-FallbackInstallerFile'), false)
+
+  const staged = buildRelaunchWaiterArgs(
+    {
+      ...base,
+      stagedPackageFullName: 'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+      fallbackInstallerFile: 'C:\\Users\\hermes\\update.appinstaller'
+    },
+    'C:\\temp\\ready.txt'
+  )
+
+  assert.deepEqual(staged.slice(-4), [
+    '-StagedPackageFullName',
+    'NousResearch.HermesBundled_26.1201.2.4413_x64__e60prshbsznhj',
+    '-FallbackInstallerFile',
+    'C:\\Users\\hermes\\update.appinstaller'
+  ])
+})
+
+const powershell = ['pwsh', 'powershell'].find(
+  shell => spawnSync(shell, ['-NoProfile', '-Command', 'exit 0']).status === 0
+)
+
+test.skipIf(!powershell)(
+  'a staged registration that throws after Hermes quit still opens the fallback descriptor',
+  (): void => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'relaunch-staged-throw-'))
+    const quote = (value: string): string => `'${value.replaceAll("'", "''")}'`
+    const fallback = path.join(root, 'update.appinstaller')
+    const calls = path.join(root, 'calls.txt')
+    const wrapper = path.join(root, 'run.ps1')
+    fs.writeFileSync(fallback, '<AppInstaller />')
+
+    // The parent has exited, the WinRT projection throws, and the descriptor install publishes 2.0.0.0.
+    // The BOM and UTF8 log keep non-ASCII temp paths intact under Windows PowerShell 5.1.
+    fs.writeFileSync(
+      wrapper,
+      `\uFEFF
+$global:opened = $false
+function Start-Sleep { param($Milliseconds, $Seconds) }
+function Get-Process { param($Id, $ErrorAction) return $null }
+function Get-AppxPackage {
+  param($Name)
+  $version = if ($global:opened) { '2.0.0.0' } else { '1.0.0.0' }
+  return [pscustomobject]@{ Version = $version; PackageFamilyName = 'audit-only_e60prshbsznhj'; PackageFullName = "audit-only_$($version)_x64__e60prshbsznhj" }
+}
+function Get-AppxPackageManifest {
+  return [pscustomobject]@{ Package = [pscustomobject]@{ Applications = [pscustomobject]@{ Application = [pscustomobject]@{ Id = 'Hermes' } } } }
+}
+function Add-Type { throw 'WinRT projection unavailable' }
+function Start-Process {
+  param($FilePath)
+  Add-Content -LiteralPath ${quote(calls)} -Value $FilePath -Encoding UTF8
+  if ($FilePath -like '*.appinstaller') { $global:opened = $true }
+}
+& ${quote(scriptPath)} -ProcessId $PID -ProcessStartTimeMs 1 -IdentityName audit-only -ReadyFile ${quote(path.join(root, 'ready.txt'))} -TimeoutSeconds 10 -PollMillis 1 -StagedPackageFullName 'audit-only_2.0.0.0_x64__e60prshbsznhj' -FallbackInstallerFile ${quote(fallback)}
+exit $LASTEXITCODE
+`,
+      'utf8'
+    )
+
+    try {
+      const result = spawnSync(powershell!, ['-NoProfile', '-NonInteractive', '-File', wrapper], {
+        encoding: 'utf8',
+        env: { ...process.env, TEMP: root, TMP: root },
+        timeout: 30_000
+      })
+
+      assert.equal(result.status, 0, result.stdout + result.stderr)
+      assert.deepEqual(fs.readFileSync(calls, 'utf8').trim().split(/\r?\n/), [
+        fallback,
+        'shell:AppsFolder\\audit-only_e60prshbsznhj!Hermes'
+      ])
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+  },
+  40_000
+)

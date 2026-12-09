@@ -727,6 +727,32 @@ class TestSharedBrowserTabCleanup:
             assert reloaded == [d1]
             assert d2 in bu_cli._driven_daemons
 
+    def test_real_profile_record_teardown_keeps_daemon_its_live_cloud_sibling_drives(
+            self, isolated_sessions, monkeypatch):
+        from tools import browser_harness_dirs, browser_use_cli as bu_cli
+
+        daemon = ("/rt", "1", "/tmp", "1", "topic")
+        reloaded: list = []
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {daemon: "home1"})
+        monkeypatch.setattr(bu_cli, "_reload_daemons", lambda ds: reloaded.extend(ds))
+        monkeypatch.setattr(browser_harness_dirs, "harness_current_target", lambda env, timeout=1.0: "T1")
+        with _FakeCdpBrowser([_page("T0"), _page("T1")]) as cdp:
+            isolated_sessions["bu-named-topic"] = {
+                "session_name": "c", "cdp_url": "wss://cloud.test/x", "features": {}, "home_key": "home1",
+            }
+            isolated_sessions["bu-named-topic::rp"] = {
+                "session_name": "rp", "cdp_url": cdp.cdp_url, "launcher_key": "hermes-real-profile@home1",
+                "shared_profile": True, "features": {"local": True, "real_profile": True}, "home_key": "home1",
+            }
+            lifecycle.record_session_created_targets(
+                "own-tab-preamble", ["T1"], launcher_key="hermes-real-profile@home1")
+
+            lifecycle.cleanup_single_session("bu-named-topic::rp")
+
+            assert reloaded == []
+            assert daemon in bu_cli._driven_daemons
+            assert cdp.closed == []
+
     def test_janitor_evicts_only_unowned_hermes_tabs_preserving_human_and_sibling_tabs(
             self, fake_sandbox, isolated_sessions, monkeypatch):
         from browser.session_sandbox import create_sandbox_session

@@ -233,7 +233,7 @@ def _send(fetch: Fetch, method: str, path: str, body: str) -> tuple[int | None, 
     """One request, never retried: ``(status, json, cause)``, status ``None`` when no answer came."""
     try:
         status, data = fetch(method, path, {"body": body})
-    except Exception as error:  # the transport's failures all mean "not done"; the step goes on
+    except Exception as error:  # health: allow BLE001 -- any transport failure means "not done": a warning, never a retry; no traceback, its text may carry API strings
         return None, None, f"no HTTP answer: {type(error).__name__}"
     return status, data, f"HTTP {status}"
 

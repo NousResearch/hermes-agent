@@ -247,7 +247,7 @@ def decide(*, pr: int, run_id: int, fetch: Fetch, clock: Callable[[], float]) ->
         decision = _decide(_Api(fetch, clock), pr, run_id, seen)
     except _Unavailable as error:
         decision = Decision("unavailable", None, str(error))
-    except Exception as error:  # a transport failure or anything unforeseen: never proceed on doubt
+    except Exception as error:  # health: allow BLE001 -- fail-closed boundary: any failure of the check is "unavailable", never "proceed"; no traceback, its text may carry API strings
         decision = Decision("unavailable", None, f"the check failed: {type(error).__name__}")
     return replace(decision, examined=seen.lines(run_id))
 

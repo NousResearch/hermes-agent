@@ -1079,3 +1079,56 @@ def test_a_second_machine_taking_a_released_auto_rows_url_is_not_deleted(gateway
     assert set(by_machine) == {"m1", "m2"}
     assert by_machine["m1"]["id"] == mine["id"]
     assert by_machine["m2"]["url"] == "https://one.example.test"
+
+
+def test_a_cloud_machine_mints_each_pass_for_the_viewer_it_names_and_caches_it_for_that_viewer(gateway, portal):
+    """On a Hermes Cloud machine the pass is minted with the machine's own login, so each mint names
+    the viewer (RFC 8693 ``actor_token``) and a pass minted for one viewer is never handed to another."""
+    from hermes_cli import webapp_relay_target as relay
+
+    (http, home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+    _refresh(http)
+    row = next(iter(_rows(home).values()))
+    owner, teammate = _jwt({"sub": "user-1"}), _jwt({"sub": "user-2"})
+
+    first = asyncio.run(relay.resolve_target(row["id"], actor_token=owner))
+    exchange = [s["form"] for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert exchange[-1]["actor_token"] == owner
+    assert exchange[-1]["actor_token_type"] == "urn:ietf:params:oauth:token-type:access_token"
+    assert asyncio.run(relay.resolve_target(row["id"], actor_token=owner)).bearer == first.bearer  # cached
+    assert first.actor_token == owner  # its socket tickets are minted for the same viewer
+
+    other = asyncio.run(relay.resolve_target(row["id"], actor_token=teammate))
+    exchange = [s["form"] for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert other.bearer != first.bearer and exchange[-1]["actor_token"] == teammate
+    assert len(exchange) == 2
+    asyncio.run(relay.resolve_target(row["id"]))  # no viewer named: a pass of its own, no actor
+    exchange = [s["form"] for s in server.seen if s["form"].get("audience") == "agent:m1"]
+    assert len(exchange) == 3 and "actor_token" not in exchange[-1]
+
+
+def test_only_a_cloud_machine_names_the_viewer(monkeypatch):
+    """Elsewhere the install's own login is the user's: no ``actor_token`` is sent."""
+    from types import SimpleNamespace
+
+    from hermes_cli import hosting
+    from hermes_cli.cloud_agents.passes import actor_of
+
+    session = SimpleNamespace(access_token="viewer-token")
+    monkeypatch.setattr(hosting, "on_hermes_cloud_machine", lambda: False)
+    assert actor_of(session) == ""
+    monkeypatch.setattr(hosting, "on_hermes_cloud_machine", lambda: True)
+    assert actor_of(session) == "viewer-token"
+    assert actor_of(None) == ""
+
+
+def test_a_relay_socket_ticket_keeps_the_viewer_server_side():
+    from hermes_cli.dashboard_auth.ws_tickets import consume_ticket
+    from hermes_cli.web_routers.webapp import mint_socket_ticket
+    from hermes_cli.web_session_sockets import RELAY_SOCKET
+
+    identity = {"user_id": "user-1", "provider": "nous"}
+    ticket = mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1", portal_token="viewer-token")
+    assert consume_ticket(ticket)["portal_token"] == "viewer-token"
+    assert "portal_token" not in consume_ticket(mint_socket_ticket(identity, RELAY_SOCKET, sign_in="g1"))

@@ -1119,7 +1119,9 @@ class SessionAuthority:
         # The only place a queued row becomes terminal: every observer kind that waits on
         # the admission (native delivery, API/webhook/hosted waiters, ACP and viewer streams)
         # settles here, or a cancelled row that never reaches _drain blocks them forever.
+        from gateway.session_api_turn import forget_api_watch  # it imports this module: no top-level import
         from gateway.session_retirement import restore_retired
+        forget_api_watch(admission_id)  # never executed, so the execution end that drops a watch mark never comes
         restore_retired(self, ref.session_id)  # the committed cancel unpinned it before the loop got here
         live = self.sessions[ref.session_id]
         self._publish_pending(ref)  # reads storage: before the lock (``persistence.core.io_guard``)

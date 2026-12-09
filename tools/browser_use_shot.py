@@ -5,7 +5,7 @@ Chrome draws no compositor frame for a hidden tab, and some remotes (Browser Use
 for its full 60 s IPC timeout. Its ``new_tab()`` and its daemon both create tabs with ``background=True``,
 so the tab the agent drives is often hidden. browser_harness is a pinned third-party dependency; this
 module is loaded by file path inside the harness process (``harness_command()``), so it imports nothing
-from Hermes and touches the harness only through the helpers module it is given.
+from Hermes at import time and touches the harness only through the helpers module it is given.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import io
 import logging
 import os
 import tempfile
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 # A png that has not arrived by then will not: a visible tab answers in well under a second, a hidden
 # one on Browser Use cloud never does. jpeg on the same hidden tab answers in a few seconds.
@@ -148,20 +148,16 @@ def install(helpers: Any, activate: str = ACTIVATE_NEVER) -> None:
 
 
 _HARNESS_MODULE_ARGS = ["-m", "browser_harness.run"]
-_LAUNCHER = """\
-import importlib.util, runpy
-spec = importlib.util.spec_from_file_location('hermes_browser_use_shot', {path!r})
-shot = importlib.util.module_from_spec(spec); spec.loader.exec_module(shot)
-import browser_harness.helpers
-shot.install(browser_harness.helpers, activate={activate!r})
-runpy.run_module('browser_harness.run', run_name='__main__', alter_sys=True)
-"""
 
 
-def harness_command(cmd: list[str], activate: str) -> list[str]:
+def harness_command(cmd: list[str], activate: str, pins: Optional[dict[str, Optional[str]]] = None) -> list[str]:
     """``python -m browser_harness.run`` as a launcher that installs these helpers first. The model's code
     still arrives untouched on stdin (no preamble shifting its traceback line numbers). This file is loaded
-    by path: the harness interpreter has no Hermes checkout on sys.path."""
+    by path: the harness interpreter has no Hermes checkout on sys.path. ``pins`` (``WorkspaceSnapshot.digests()``)
+    are the workspace files a person approved: the harness then loads exactly those bytes or does not run
+    (``browser/harness_launcher.py``)."""
     if cmd[1:] != _HARNESS_MODULE_ARGS:
         return cmd
-    return [cmd[0], "-c", _LAUNCHER.format(path=os.path.abspath(__file__), activate=activate)]
+    # health: allow PLC0415 -- this file also loads inside the harness interpreter, which has no Hermes to import
+    from browser import harness_launcher
+    return [cmd[0], "-c", harness_launcher.bootstrap("run", os.path.abspath(__file__), activate, pins)]

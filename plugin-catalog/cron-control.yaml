@@ -1,6 +1,6 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: b039a333ad44b0680d5c85c6a9768735ee8d7b26
+sha: 76728c10a85a0c2ebfd4293c13d59884d4a0e34d
 subdir: ""
 description: >-
   Windows Hermes Desktop dashboard for all same-user local profiles' cron jobs, with
@@ -30,7 +30,7 @@ title: "Cron Control"
 platforms: [windows]
 readme: true
 screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/b039a333ad44b0680d5c85c6a9768735ee8d7b26/docs/cron-control.png
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/76728c10a85a0c2ebfd4293c13d59884d4a0e34d/docs/cron-control.png
 capabilities:
   provides_tools:
   - cron_control_review

@@ -505,7 +505,10 @@ function resolveNotificationFocusAction(
 
   const botScope = $botChatScopes.get()[storedId]
 
-  if (botScope && botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey) {
+  if (
+    botScope &&
+    botScopeOwnerWindowKey(botScope.ownerRoute, storedId, ambientConnectionId, ambientProfile) === targetKey
+  ) {
     return { kind: 'open', scope: { ...botScope, workspaceMode: botScope.workspaceMode ?? 'sessions' } }
   }
 

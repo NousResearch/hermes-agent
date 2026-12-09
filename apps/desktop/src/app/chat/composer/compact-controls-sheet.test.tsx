@@ -193,7 +193,11 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const trigger = screen.getByTestId('composer-compact-controls-trigger')
     expect(trigger.hasAttribute('data-non-default-approval')).toBe(true)
     expect(screen.getByTestId('composer-compact-approval-badge').textContent).toContain('Off')
-    expect(screen.getByTestId('composer-compact-approval-badge').querySelector('[data-pixel-icon="shield"], .tabler-icon-shield-off')).not.toBeNull()
+    expect(
+      screen
+        .getByTestId('composer-compact-approval-badge')
+        .querySelector('[data-pixel-icon="shield"], .tabler-icon-shield-off')
+    ).not.toBeNull()
     expect(trigger.textContent).toContain('Hermes Desktop')
 
     // Keyboard-open 1-tap settings icon also carries a visible non-default approval dot.

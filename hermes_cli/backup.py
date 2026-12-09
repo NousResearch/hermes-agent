@@ -923,7 +923,7 @@ def _import_members_exclusive(
         # state, the host's own root trees, PM-local roots and SQLite sidecars. Keep-host adds the host's setup.
         if _import_skipped(rel) or (keep_host is not None and keep_host.skips(parts)) or (
                 archived_tombstone_name(parts) in live_here):
-            skipped_runtime.append(rel)
+            skipped_runtime.extend(() if is_profile_staging(parts) else (rel,))  # left out, not this host's
             continue
 
         target = hermes_root.joinpath(*parts)

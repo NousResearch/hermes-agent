@@ -5079,12 +5079,12 @@ Write only the summary body. Do not include any preamble or prefix."""
         )
         summarized = messages[compress_start:compress_end]  # their data_use carries onto the summary that replaces them
         if not merge_into_tail:
-            # End marker stops weak models treating the quoted summary as fresh input (#11475) or regurgitating it (#33256).
-            compressed.append({
-                "role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
-                COMPRESSED_SUMMARY_METADATA_KEY: True,
-                COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
-            })
+            # Anchor timestamp to the summarized span so background compaction does not bump MAX(messages.timestamp) to now (#166359).
+            summary_ts = max((float(ts) for m in summarized if isinstance(m, dict)
+                              and not isinstance(ts := m.get("timestamp"), bool) and isinstance(ts, (int, float)) and ts > 0), default=None)
+            compressed.append({"role": summary_role, "content": summary + "\n\n" + _SUMMARY_END_MARKER,
+                               COMPRESSED_SUMMARY_METADATA_KEY: True, COMPRESSED_SUMMARY_HAS_USER_TURN_KEY: bool(self._summary_has_user_turn),
+                               **({"timestamp": summary_ts} if summary_ts is not None else {})})
             stamp_data_use(compressed[-1], sorted(data_use_requirement(summarized)))
         # Default carrier is tail[0]: an exempt row absorbs the summary invisibly; the forced repair path needs a non-empty role=user row.
         merge_target_idx = first_tail_visible_idx if force_user_leading and first_tail_visible_idx is not None else 0

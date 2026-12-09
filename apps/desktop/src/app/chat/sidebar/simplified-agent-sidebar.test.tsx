@@ -34,6 +34,7 @@ import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
+  $pinnedSortKey,
   $sessionsLimit,
   $sidebarOpen,
   $sidebarPinsOpen,
@@ -41,7 +42,9 @@ import {
   $sidebarShowArchived,
   $sidebarStatusFilter,
   requestSessionSearchFocus,
+  setPinnedSortKey,
   setSidebarOpen,
+  setSidebarOrdering,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
 import {
@@ -1992,5 +1995,86 @@ describe('Portal sidebar', () => {
       view?.unmount()
       $freshDraftReady.set(false)
     }
+  })
+
+  // The portal's Pinned section ranks by Pinned's OWN ordering store
+  // ($pinnedSortKey), not by the sidebar-wide Ordering, and carries the same
+  // header control the classic sidebar's Pinned section offers.
+  describe('portal Pinned sort', () => {
+    /** Pin order is hand-built: B, C, A — recency order is A, C, B. */
+    const pinThree = () => {
+      $sessions.set([
+        makeSessionInfo({ id: 'plan-a', last_active: 900, pinned: true, profile: 'default', title: 'Plan A' }),
+        makeSessionInfo({ id: 'plan-b', last_active: 100, pinned: true, profile: 'default', title: 'Plan B' }),
+        makeSessionInfo({ id: 'plan-c', last_active: 500, pinned: true, profile: 'default', title: 'Plan C' })
+      ])
+      $pinnedSessionIds.set(['plan-b', 'plan-c', 'plan-a'])
+    }
+
+    const pinnedTitles = () => {
+      const region = screen.getByRole('region', { name: 'Pinned' })
+
+      return [...region.querySelectorAll('[data-session-key]')].map(row =>
+        row.querySelector('[data-slot="session-title"]')?.textContent?.trim()
+      )
+    }
+
+    it('keeps the hand-built pin order while the pinned key is manual', () => {
+      pinThree()
+      setPinnedSortKey('manual')
+
+      mount()
+
+      expect(pinnedTitles()).toEqual(['Plan B', 'Plan C', 'Plan A'])
+    })
+
+    it('follows $pinnedSortKey when the section is set to Updated', () => {
+      pinThree()
+      setPinnedSortKey('updated')
+
+      mount()
+
+      expect(pinnedTitles()).toEqual(['Plan A', 'Plan C', 'Plan B'])
+    })
+
+    it('ignores the sidebar-wide Ordering — Pinned is ranked by its own key', () => {
+      pinThree()
+      setSidebarOrdering('updated')
+      setPinnedSortKey('manual')
+
+      mount()
+
+      expect(pinnedTitles()).toEqual(['Plan B', 'Plan C', 'Plan A'])
+    })
+
+    it('offers the sort control in the Pinned header and re-ranks the rows from it', async () => {
+      pinThree()
+      setSidebarOrdering('manual')
+      setPinnedSortKey('manual')
+
+      mount()
+
+      const region = screen.getByRole('region', { name: 'Pinned' })
+      const control = region.querySelector<HTMLElement>('[data-pinned-sort-portal]')
+      expect(control).not.toBeNull()
+
+      fireEvent.keyDown(within(control as HTMLElement).getByRole('button'), { key: 'Enter' })
+      fireEvent.click(await screen.findByRole('menuitemradio', { name: /^Updated$/ }))
+
+      // The control writes Pinned's own key, not the sidebar-wide Ordering.
+      expect($pinnedSortKey.get()).toBe('updated')
+      expect(within(region).queryAllByRole('menuitemradio')).toHaveLength(0)
+      expect(pinnedTitles()).toEqual(['Plan A', 'Plan C', 'Plan B'])
+    })
+
+    it('hides the control when there is nothing to order', () => {
+      $sessions.set([makeSessionInfo({ id: 'plan-a', pinned: true, profile: 'default', title: 'Plan A' })])
+      $pinnedSessionIds.set(['plan-a'])
+
+      mount()
+
+      const region = screen.getByRole('region', { name: 'Pinned' })
+      expect(region.querySelector('[data-pinned-sort-portal]')).toBeNull()
+    })
   })
 })

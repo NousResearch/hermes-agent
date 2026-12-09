@@ -276,9 +276,14 @@ def _announce_launch_link(state, host: str, actual_port: int, open_browser: bool
     origin = f"http://{format_url_host(host if host not in ('0.0.0.0', '::') else '127.0.0.1')}:{actual_port}"
     query = f"?profile={quote(initial_profile)}" if initial_profile else ""
     checked = _one_use_links_work()
-    print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
-          "run `hermes dashboard` again for a new one):", flush=True)
-    print(f"  {launch_url(state, origin, query, checked=checked)}", flush=True)
+    if not sys.stdout.isatty():
+        # Service-manager output and pipes end up in logs: never a live link there.
+        print("  Run `hermes dashboard` in a terminal on this computer for a one-use link that opens it.",
+              flush=True)
+    else:
+        print(f"  Open Hermes with this one-use link (valid for {LAUNCH_TICKET_TTL_SECONDS} seconds; "
+              "run `hermes dashboard` again for a new one):", flush=True)
+        print(f"  {launch_url(state, origin, query, checked=checked)}", flush=True)
     if open_browser:
         url = launch_url(state, origin, query, checked=checked)
         spawn_context_thread(lambda: _open(url) if checked else _open_privately(get_hermes_home(), url),

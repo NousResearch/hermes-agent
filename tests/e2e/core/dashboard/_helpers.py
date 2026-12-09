@@ -4,8 +4,8 @@ Every scenario drives the REAL web server as a child process: ``python -m hermes
 --no-open --skip-build --port 0`` with HOME=<tmp>/home and HERMES_HOME=<tmp>/home/.hermes (profiles
 resolve under $HOME, never the real install), every credential env var stripped, the LLM vendor
 replaced by ``tests.fakes.fake_llm_provider.FakeLLMServer``. The client side speaks only what the SPA
-speaks: it spends the one-use launch link ``hermes dashboard`` prints (``/webapp/launch#ticket=``) for
-the session token, exactly as the launch page does, sends it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, and appends
+speaks: it holds the session token the dashboard was started with (``HERMES_DASHBOARD_SESSION_TOKEN``;
+no page carries it), sends it as ``X-Hermes-Session-Token`` on REST and ``?token=`` on WebSocket upgrades, and appends
 ``?profile=<name>`` exactly like the profile switcher in ``web/src/lib/api.ts``.
 """
 
@@ -41,7 +41,7 @@ PROVIDER_KEY_ENV = "DASH_PROVIDER_KEY"  # same NAME in every profile's .env, dis
 _STRIP_SUFFIXES = ("_API_KEY", "_TOKEN", "_BASE_URL", "_SECRET", "_ACCESS_KEY", "_KEY_ID", "_KEY")
 _STRIP_PREFIXES = ("HERMES_", "OPENAI", "ANTHROPIC", "OPENROUTER", "AWS_", "AZURE_", "GOOGLE_", "GEMINI",
                    "PYTEST_", "NOUS_", "XAI_", "LLM_", "CUSTOM_", "TERMINAL_", "DASH_")
-_LAUNCH_RE = re.compile(r"/webapp/launch#ticket=([A-Za-z0-9_-]{43})")
+_LAUNCH_RE = re.compile(r"http://\S+/webapp/launch#ticket=[A-Za-z0-9_-]{43}\S*")
 _READY_RE = re.compile(r"HERMES_DASHBOARD_READY port=(\d+)")
 
 
@@ -252,14 +252,17 @@ def kill_group(proc: subprocess.Popen, sig: int | None = None) -> None:
 
 
 class Dashboard:
-    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, token from its printed launch link."""
+    """``hermes dashboard`` bound to 127.0.0.1:<ephemeral>, with a provisioned session token."""
 
     def __init__(self, sb: Sandbox, log_path: Path, extra_env: dict[str, str] | None = None,
                  argv: tuple[str, ...] = ()) -> None:
         self.sb = sb
         self.log_path = log_path
         self._log = open(log_path, "a", encoding="utf-8")
-        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"), **(extra_env or {})})
+        # Not the generated form: a provisioned token (Nix sessionTokenFile) may be anything.
+        self.token = f"e2e-provisioned.{secrets.token_hex(12)}"
+        env = sb.env({"HERMES_WEB_DIST": str(sb.root / "web_dist"),
+                      "HERMES_DASHBOARD_SESSION_TOKEN": self.token, **(extra_env or {})})
         self.proc = subprocess.Popen(
             [sys.executable, "-m", "hermes_cli.main", "dashboard", "--no-open", "--skip-build",
              "--host", "127.0.0.1", "--port", "0", *argv],
@@ -267,7 +270,6 @@ class Dashboard:
             stderr=subprocess.STDOUT, text=True, bufsize=1, start_new_session=True,
         )
         port_box: list[int] = []
-        ticket_box: list[str] = []
 
         def pump() -> None:
             assert self.proc.stdout is not None
@@ -277,19 +279,14 @@ class Dashboard:
                 m = _READY_RE.search(line)
                 if m and not port_box:
                     port_box.append(int(m.group(1)))
-                link = _LAUNCH_RE.search(line)
-                if link and not ticket_box:
-                    ticket_box.append(link.group(1))
         threading.Thread(target=pump, daemon=True, name="dash-stdout").start()
         self.port = poll(lambda: port_box[0] if port_box else (self.proc.poll() is not None and -1), 120,
                          "hermes dashboard to report its port")
         assert self.port > 0, f"hermes dashboard exited rc={self.proc.returncode}:\n{self.log_tail()}"
         self.base = f"http://127.0.0.1:{self.port}"
         self.http = httpx.Client(base_url=self.base, timeout=60.0, trust_env=False)
-        ticket = poll(lambda: ticket_box[0] if ticket_box else None, 30, "hermes dashboard to print its launch link")
-        spent = self.http.post("/webapp/window-session", headers={"Origin": self.base, "X-Hermes-Window-Ticket": ticket})
-        assert spent.status_code == 200, f"the printed launch link did not sign in: {spent.status_code} {spent.text}"
-        self.token = spent.json()["token"]
+        index = self.http.get("/")
+        assert index.status_code == 200 and self.token not in index.text, "index.html carried the session token"
 
     def log_tail(self, n: int = 4000) -> str:
         try:

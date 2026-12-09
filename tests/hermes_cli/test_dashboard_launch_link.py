@@ -75,15 +75,32 @@ def _spend(client: TestClient, ticket: str):
     return client.post("/webapp/window-session", headers={"Origin": ORIGIN, "X-Hermes-Window-Ticket": ticket})
 
 
-def _printed_link(state) -> str:
+class _Terminal(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+def _announced(state, out: io.StringIO) -> str:
     from hermes_cli.web_server_lifecycle import _announce_launch_link
 
-    out = io.StringIO()
     with redirect_stdout(out):
         _announce_launch_link(state, "127.0.0.1", 9119, False, "")
-    links = re.findall(r"http://\S+/webapp/launch#\S+", out.getvalue())
-    assert len(links) == 1, out.getvalue()
+    return out.getvalue()
+
+
+def _printed_link(state) -> str:
+    printed = _announced(state, _Terminal())
+    links = re.findall(r"http://\S+/webapp/launch#\S+", printed)
+    assert len(links) == 1, printed
     return links[0]
+
+
+def test_a_dashboard_started_without_a_terminal_writes_no_live_link(dashboard):
+    """Service-manager output and pipes end up in logs: the start points at `hermes dashboard` instead."""
+    printed = _announced(dashboard, io.StringIO())
+    assert "/webapp/launch" not in printed and "ticket" not in printed
+    assert "hermes dashboard" in printed
+    assert dashboard.webapp_window_tickets == {}
 
 
 def test_the_printed_launch_link_signs_one_tab_in_once(dashboard, monkeypatch):
@@ -166,9 +183,9 @@ def test_a_provisioned_token_of_any_form_survives_the_launch_handoff(dashboard, 
     assert browser["navigated"] == "http://127.0.0.1:9119/" and not browser["status"], browser
 
 
-def test_a_second_hermes_dashboard_hands_out_a_link_to_the_running_one(dashboard, monkeypatch, capsys):
-    """``hermes dashboard`` against a running dashboard mints the link with the token the owner wrote
-    user-only beside its host record."""
+def test_a_second_hermes_dashboard_without_a_terminal_prints_no_live_link(dashboard, monkeypatch, capsys):
+    """Reattaching from a pipe or service log writes no live link there: it points at a terminal run.
+    (The terminal case runs the real CLI: ``tests/e2e/core/dashboard/test_dashboard_launch_cli.py``.)"""
     import httpx
     from types import SimpleNamespace
 
@@ -182,6 +199,5 @@ def test_a_second_hermes_dashboard_hands_out_a_link_to_the_running_one(dashboard
     _open_attached_dashboard(SimpleNamespace(role="serve"), ORIGIN, f"{ORIGIN}/?profile=default", "default",
                              no_open=True)
 
-    link = re.search(r"http://\S+/webapp/launch#\S+", capsys.readouterr().out).group(0)
-    spent = _spend(client, _ticket(link))
-    assert spent.status_code == 200 and spent.json()["token"] == web_server._SESSION_TOKEN
+    printed = capsys.readouterr().out
+    assert "/webapp/launch" not in printed and "hermes dashboard" in printed

@@ -18,6 +18,7 @@ import re
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from pathlib import Path
@@ -30,6 +31,8 @@ from pm.environments import site_import_paths
 from tools.browser_harness_dirs import (
     daemon_env, daemon_identity, harness_current_target, harness_pid_file, namespace_harness_dirs)
 from browser.lightpanda import merge_sane_path
+from browser.session_lifecycle import record_session_created_targets
+from tools.browser_use_shot import ACTIVATE_NEVER, CREATED_TARGETS_ENV, harness_command
 from utils import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -537,6 +540,27 @@ def _record_driven_tab(env: dict, task_id: Optional[str]) -> None:
         supervisor.set_driven_target(harness_current_target(env))
 
 
+def _create_targets_log() -> Optional[str]:
+    try:
+        with tempfile.NamedTemporaryFile(prefix="hermes-bu-tabs-", suffix=".log", delete=False) as fh:
+            return fh.name
+    except OSError:
+        return None
+
+
+def _consume_created_targets(log_path: Optional[str]) -> list[str]:
+    if not log_path:
+        return []
+    try:
+        raw = Path(log_path).read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        raw = ""
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(log_path)
+    return list(dict.fromkeys(line.strip() for line in raw.splitlines() if line.strip()))
+
+
 def _route_backend(env: dict, session: str, task_id: Optional[str], local: bool,
                    force_local_sidecar: bool = False, real_profile: bool = True) -> Optional[str]:
     """Resolve where the harness connects; returns an error string or None. Real-profile consent runs
@@ -846,8 +870,8 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         code = _OWN_TAB_PREAMBLE + code
     # Every backend: capture_screenshot() falls back to jpeg instead of hanging on a png a hidden tab never
     # renders; only on a cloud browser does it (and new_tab) bring the tab to the front (tools/browser_use_shot.py).
-    from tools.browser_use_shot import ACTIVATE_NEVER, harness_command
     cmd = harness_command(cmd, activate=env.pop(_CLOUD_BROWSER_SENTINEL, None) or ACTIVATE_NEVER)
+    session_cache_key = _backend_cache_key(task_id, session, sidecar=local_sidecar)
 
     workspace = _workspace_dir(task_id)
     if workspace:
@@ -866,6 +890,9 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         with _driven_daemons_lock:
             daemon = daemon_identity(env)
             _driven_daemons[daemon] = hermes_home_key()
+        targets_log = _create_targets_log()
+        if targets_log:
+            env[CREATED_TARGETS_ENV] = targets_log
         # The first call starts the daemon and may run long (navigation, user code): own it as soon as
         # it publishes its pid, so a Hermes killed mid-call takes it along (the call's end owns it too).
         from agent.periodic_scheduler import schedule
@@ -881,7 +908,13 @@ def browser_exec(code: str, session: str = "", timeout_s: int = _DEFAULT_TIMEOUT
         except OSError as e:
             return {"error_result": tool_error(f"Failed to launch browser-use CLI: {e}")}
         finally:
+            env.pop(CREATED_TARGETS_ENV, None)
             owning.cancel(wait=5)  # an in-flight check finishes before the post-call one runs
+            if created := _consume_created_targets(targets_log):
+                record_session_created_targets(
+                    session_cache_key, created,
+                    cdp_url=env.get("BU_CDP_WS") or env.get("BU_CDP_URL") or "",
+                )
             _record_driven_tab(env, task_id)  # only a call that ran: the supervisor is this call's browser's
 
     if bot_desktop_browser:

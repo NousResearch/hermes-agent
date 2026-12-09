@@ -514,9 +514,11 @@ class TestSandboxBrowserPerContainer:
 class _FakeCdpBrowser:
     """Real loopback WebSocket CDP server implementing ``Target.getTargets`` and ``Target.closeTarget``."""
 
-    def __init__(self, targets: list[dict]):
+    def __init__(self, targets: list[dict], *, hang_close: bool = False, on_close=None):
         self.targets = [dict(t) for t in targets]
         self.closed: list[str] = []
+        self._hang_close = hang_close
+        self._on_close = on_close
         self._lock = threading.Lock()
         self._server = None
         self._thread = None
@@ -536,7 +538,12 @@ class _FakeCdpBrowser:
                     tid = (req.get("params") or {}).get("targetId")
                     with self._lock:
                         self.closed.append(tid)
-                        self.targets = [t for t in self.targets if t["targetId"] != tid]
+                        if not self._hang_close:
+                            self.targets = [t for t in self.targets if t["targetId"] != tid]
+                    if self._on_close is not None:
+                        self._on_close(tid)
+                    if self._hang_close:
+                        continue
                     result = {"success": True}
                 else:
                     result = {}
@@ -567,6 +574,8 @@ class TestSharedBrowserTabCleanup:
     def _clean_tab_state(self, monkeypatch):
         monkeypatch.setattr(lifecycle, "_shared_tab_activity", {}, raising=False)
         monkeypatch.setattr(lifecycle, "_session_targets", {}, raising=False)
+        monkeypatch.setattr(lifecycle, "_hermes_created_tabs", {}, raising=False)
+        monkeypatch.setattr(lifecycle, "_browser_prune_locks", {}, raising=False)
         monkeypatch.setattr(bs, "human_holds_shared_browser", lambda _info: False)
 
     def test_non_last_shared_session_teardown_closes_its_tabs_and_preserves_siblings(
@@ -590,6 +599,60 @@ class TestSharedBrowserTabCleanup:
             assert cdp.closed == ["T-A"]
             assert [t["targetId"] for t in cdp.targets] == ["T0", "T-B", "SW1"]
             assert fake_sandbox.killed == [] and fake_sandbox.running, "task-B still uses the sandbox browser"
+
+    def test_browser_exec_two_new_tabs_in_one_call_both_close_on_teardown(
+            self, fake_sandbox, isolated_sessions, monkeypatch, tmp_path):
+        import json
+        import os
+        import sys
+        import textwrap
+        from browser.session_sandbox import create_sandbox_session
+        from tools import browser_use_cli as bu_cli
+
+        fake_dir = tmp_path / "fake_transport"
+        fake_dir.mkdir()
+        (fake_dir / "sitecustomize.py").write_text(textwrap.dedent("""\
+            import browser_harness.helpers as h
+            import browser_harness.admin as admin, browser_harness.telemetry as telemetry
+            seq = iter(["T-A1", "T-A2"])
+            def cdp(method, session_id=None, _response_timeout=5.0, **params):
+                if method == "Target.createTarget":
+                    return {"targetId": next(seq)}
+                return {}
+            h.cdp = cdp
+            h.switch_tab = lambda tid: None
+            h.goto_url = lambda url: None
+            h.current_tab = lambda: {"targetId": "T0", "url": "https://existing.test"}
+            admin.ensure_daemon = admin.print_update_banner = lambda *a, **k: None
+            admin.daemon_alive = lambda *a, **k: True
+            telemetry.is_enabled = lambda: False
+            telemetry.capture_cli_event = lambda *a, **k: None
+        """), encoding="utf-8")
+        orig_site_dir = bu_cli._harness_site_dir() or ""
+        combined_site = os.pathsep.join(p for p in (str(fake_dir), orig_site_dir) if p)
+        monkeypatch.setattr(bu_cli, "_harness_site_dir", lambda: combined_site)
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [sys.executable, "-m", "browser_harness.run"])
+        monkeypatch.setattr(bu_cli, "_attach_vault_supervisor", lambda env, task_id: None)
+        monkeypatch.setattr(bu_cli, "_record_driven_tab", lambda env, task_id: None)
+        monkeypatch.setattr(bu_cli, "_reload_if_republished", lambda env, gen: None)
+        monkeypatch.setattr(bu_cli, "_own_harness_daemon", lambda env: False)
+        monkeypatch.setattr(bu_cli, "_driven_daemons", {})
+        monkeypatch.setattr(bu_cli, "_exec_route_is_sidecar", {}, raising=False)
+
+        with _FakeCdpBrowser([_page("T0"), _page("T-A1"), _page("T-A2")]) as cdp:
+            isolated_sessions["task-A"] = {**create_sandbox_session("task-A"), "cdp_url": cdp.cdp_url}
+            isolated_sessions["task-B"] = {**create_sandbox_session("task-B"), "cdp_url": cdp.cdp_url}
+            monkeypatch.setattr(bu_cli, "_route_exec_current",
+                                lambda env, *a: ({**env, "BU_CDP_WS": cdp.cdp_url}, None, False, 0))
+            res = json.loads(bu_cli.browser_exec(
+                "new_tab(); goto_url('data:text/html,1'); new_tab(); goto_url('data:text/html,2')",
+                task_id="task-A", timeout_s=30,
+            ))
+            assert res["success"] is True, res
+
+            lifecycle.cleanup_single_session("task-A")
+            assert set(cdp.closed) == {"T-A1", "T-A2"}
+            assert [t["targetId"] for t in cdp.targets] == ["T0"]
 
     def test_real_profile_teardown_closes_session_tab_and_keeps_last_page(self, isolated_sessions, monkeypatch):
         from browser.supervisor import SUPERVISOR_REGISTRY
@@ -648,31 +711,102 @@ class TestSharedBrowserTabCleanup:
             assert reloaded == [d1]
             assert d2 in bu_cli._driven_daemons
 
-    def test_janitor_caps_excess_tabs_and_reaps_idle_tabs_preserving_live_tab(
+    def test_janitor_evicts_only_unowned_hermes_tabs_preserving_human_and_sibling_tabs(
             self, fake_sandbox, isolated_sessions, monkeypatch):
         from browser.session_sandbox import create_sandbox_session
         from browser.supervisor import SUPERVISOR_REGISTRY
 
         clock = [1000.0]
-        monkeypatch.setattr(lifecycle, "MAX_SHARED_BROWSER_TABS", 3, raising=False)
+        monkeypatch.setattr(lifecycle, "MAX_SHARED_BROWSER_TABS", 5, raising=False)
         monkeypatch.setattr(lifecycle, "SHARED_TAB_IDLE_TIMEOUT_S", 60.0, raising=False)
         monkeypatch.setattr(lifecycle.time, "monotonic", lambda: clock[0])
         sups = {"task-B": SimpleNamespace(_driven_target_id="T-live", stop=lambda: None)}
         monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", sups.get)
 
-        targets = [_page(f"T{i}") for i in range(5)] + [_page("T-live")]
+        targets = ([_page(f"U{i}") for i in range(4)]
+                   + [_page("H0"), _page("H1"), _page("T-B-bg"), _page("T-live")])
         with _FakeCdpBrowser(targets) as cdp:
-            isolated_sessions["task-B"] = {**create_sandbox_session("task-B"), "cdp_url": cdp.cdp_url}
+            info_b = {**create_sandbox_session("task-B"), "cdp_url": cdp.cdp_url}
+            lk = info_b["launcher_key"]
+            isolated_sessions["task-B"] = info_b
+            # Record Hermes-created tabs: U0..U3 are unowned (ended session), T-B-bg & T-live belong to task-B.
+            # H0 and H1 are external/human-opened pages never created by Hermes.
+            lifecycle.record_session_created_targets("ended", [f"U{i}" for i in range(4)], launcher_key=lk)
+            lifecycle._session_targets.pop("ended", None)
+            lifecycle.record_session_created_targets("task-B", ["T-B-bg", "T-live"], launcher_key=lk)
 
-            # First sweep caps 6 tabs down to MAX_SHARED_BROWSER_TABS (3), preserving T-live.
+            # First sweep caps 8 pages to 5 by evicting 3 unowned Hermes tabs, keeping human + all sibling tabs.
             lifecycle.cleanup_inactive_sessions()
             remaining = [t["targetId"] for t in cdp.targets]
-            assert len(remaining) == 3 and "T-live" in remaining
+            assert len(remaining) == 5
+            assert {"H0", "H1", "T-B-bg", "T-live"}.issubset(remaining)
 
-            # After SHARED_TAB_IDLE_TIMEOUT_S, un-driven idle tabs close while T-live stays open.
+            # After idle timeout, the last unowned Hermes tab closes; human and sibling non-current tabs stay.
             clock[0] += 120.0
             lifecycle.cleanup_inactive_sessions()
-            assert [t["targetId"] for t in cdp.targets] == ["T-live"]
+            assert [t["targetId"] for t in cdp.targets] == ["H0", "H1", "T-B-bg", "T-live"]
+
+            # Teardown of another session also protects sibling non-current T-B-bg and human tabs even under cap=1.
+            monkeypatch.setattr(lifecycle, "MAX_SHARED_BROWSER_TABS", 1, raising=False)
+            isolated_sessions["task-A"] = {**info_b, "target_ids": []}
+            lifecycle.cleanup_single_session("task-A")
+            assert [t["targetId"] for t in cdp.targets] == ["H0", "H1", "T-B-bg", "T-live"]
+
+    def test_concurrent_teardowns_never_close_last_remaining_page(self, isolated_sessions, monkeypatch):
+        from concurrent.futures import ThreadPoolExecutor
+        from browser.supervisor import SUPERVISOR_REGISTRY
+
+        barrier = threading.Barrier(2)
+        with _FakeCdpBrowser([_page("T-A"), _page("T-B")]) as cdp:
+            info = {
+                "session_name": "rp", "cdp_url": cdp.cdp_url, "launcher_key": "hermes-real-profile@h",
+                "shared_profile": True, "features": {"local": True, "real_profile": True},
+            }
+            for key, tid in (("A", "T-A"), ("B", "T-B")):
+                isolated_sessions[key] = dict(info)
+            sups = {
+                "A": SimpleNamespace(_driven_target_id="T-A", stop=lambda: None),
+                "B": SimpleNamespace(_driven_target_id="T-B", stop=lambda: None),
+            }
+            monkeypatch.setattr(SUPERVISOR_REGISTRY, "get", sups.get)
+            monkeypatch.setattr(SUPERVISOR_REGISTRY, "stop", lambda k: sups.pop(k, None))
+            orig_release = lifecycle.release_session_backend
+
+            def fenced(*args):
+                barrier.wait(5)
+                orig_release(*args)
+
+            monkeypatch.setattr(lifecycle, "release_session_backend", fenced)
+            with ThreadPoolExecutor(2) as pool:
+                list(pool.map(lifecycle.cleanup_single_session, ["A", "B"]))
+
+            assert len(cdp.closed) == 1
+            assert len(cdp.targets) == 1
+
+    def test_unresponsive_browser_aborts_after_one_bounded_deadline(self, monkeypatch):
+        import time as _time
+
+        monkeypatch.setattr(lifecycle, "_TAB_CDP_TIMEOUT_S", 0.4, raising=False)
+        lock_free: list[bool] = []
+
+        def _check_lock(_tid):
+            got = bs._cleanup_lock.acquire(blocking=False)
+            lock_free.append(got)
+            if got:
+                bs._cleanup_lock.release()
+
+        targets = [_page("T0")] + [_page(f"U{i}") for i in range(5)]
+        with _FakeCdpBrowser(targets, hang_close=True, on_close=_check_lock) as cdp:
+            t0 = _time.monotonic()
+            closed = lifecycle._prune_shared_browser_tabs(
+                "lk", cdp.cdp_url, close_ids={f"U{i}" for i in range(5)},
+            )
+            elapsed = _time.monotonic() - t0
+
+        assert closed == 0
+        assert len(cdp.closed) == 1, f"expected immediate abort after 1st timeout, got {cdp.closed}"
+        assert elapsed < 1.5, f"prune stalled for {elapsed:.2f}s"
+        assert lock_free == [True], "global _cleanup_lock must stay free during CDP I/O"
 
     def test_human_lease_prevents_shared_tab_closing(self, fake_sandbox, isolated_sessions, monkeypatch):
         from browser.session_sandbox import create_sandbox_session

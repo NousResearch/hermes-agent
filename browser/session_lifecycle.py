@@ -15,6 +15,7 @@ import json
 import logging
 import threading
 import time
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Optional
@@ -33,8 +34,44 @@ SHARED_TAB_IDLE_TIMEOUT_S = 1800.0
 _TAB_CDP_TIMEOUT_S = 3.0
 
 _tab_state_lock = threading.Lock()
-_shared_tab_activity: dict[str, dict[str, float]] = {}  # launcher_key -> {target_id: last_active_monotonic}
+_shared_tab_activity: dict[str, dict[str, float]] = {}  # launcher_key -> {hermes_target_id: last_active_monotonic}
 _session_targets: dict[str, set[str]] = {}  # cache_key -> page target_ids attributed to this session
+_hermes_created_tabs: dict[str, set[str]] = {}  # launcher_key -> page target_ids positively created by Hermes
+_browser_prune_locks: dict[str, threading.Lock] = {}  # cdp_url/launcher_key -> per-browser CDP prune lock
+
+
+def _browser_prune_lock(key: str) -> threading.Lock:
+    with _tab_state_lock:
+        return _browser_prune_locks.setdefault(key, threading.Lock())
+
+
+def record_session_created_targets(cache_key: str, target_ids: Iterable[str], *,
+                                   launcher_key: Optional[str] = None,
+                                   cdp_url: str = "") -> None:
+    """Attribute Hermes-created page target IDs to ``cache_key`` and its shared browser."""
+    tids = {tid for tid in target_ids if isinstance(tid, str) and tid}
+    if not tids:
+        return
+    lk = launcher_key or ""
+    if not lk:
+        bs = _bs()
+        with bs._cleanup_lock:
+            info = bs._active_sessions.get(cache_key)
+            if info:
+                lk = str(info.get("launcher_key") or "")
+            elif cdp_url:
+                for active in bs._active_sessions.values():
+                    if active.get("cdp_url") == cdp_url and active.get("launcher_key"):
+                        lk = str(active["launcher_key"])
+                        break
+    now = time.monotonic()
+    with _tab_state_lock:
+        _session_targets.setdefault(cache_key, set()).update(tids)
+        if lk:
+            _hermes_created_tabs.setdefault(lk, set()).update(tids)
+            activity = _shared_tab_activity.setdefault(lk, {})
+            for tid in tids:
+                activity[tid] = now
 
 
 def _bs():
@@ -225,10 +262,13 @@ def _live_session_targets(cache_key: str, session_info: dict[str, Any]) -> set[s
     return targets
 
 
-def _cdp_rpc(ws, msg_id: int, method: str, params: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def _cdp_rpc(ws, msg_id: int, method: str, params: Optional[dict[str, Any]] = None, *,
+             deadline: Optional[float] = None) -> dict[str, Any]:
+    rpc_deadline = (time.monotonic() + _TAB_CDP_TIMEOUT_S) if deadline is None else deadline
+    if rpc_deadline - time.monotonic() <= 0:
+        raise TimeoutError(f"{method} timed out")
     ws.send(json.dumps({"id": msg_id, "method": method, "params": params or {}}))
-    deadline = time.monotonic() + _TAB_CDP_TIMEOUT_S
-    while (remaining := deadline - time.monotonic()) > 0:
+    while (remaining := rpc_deadline - time.monotonic()) > 0:
         msg = json.loads(ws.recv(timeout=remaining))
         if msg.get("id") == msg_id:
             if "error" in msg:
@@ -238,26 +278,40 @@ def _cdp_rpc(ws, msg_id: int, method: str, params: Optional[dict[str, Any]] = No
 
 
 def _sync_shared_tab_activity(launcher_key: str, pages: list[str],
-                              protected: set[str], now: float) -> dict[str, float]:
+                              protected: set[str], now: float) -> tuple[dict[str, float], set[str]]:
+    """Prune vanished tabs and track idle timestamps ONLY for positively identified Hermes-created tabs."""
     page_set = set(pages)
     with _tab_state_lock:
+        created = _hermes_created_tabs.get(launcher_key)
+        if created is not None:
+            created.intersection_update(page_set)
+            if not created:
+                _hermes_created_tabs.pop(launcher_key, None)
+                created = None
+        hermes_pages = set(created) if created else set()
         activity = _shared_tab_activity.setdefault(launcher_key, {})
         for tid in list(activity):
-            if tid not in page_set:
+            if tid not in page_set or tid not in hermes_pages:
                 activity.pop(tid, None)
         for tid in pages:
+            if tid not in hermes_pages:
+                continue
             if tid in protected:
                 activity[tid] = now
             else:
                 activity.setdefault(tid, now)
-        return dict(activity)
+        if not activity:
+            _shared_tab_activity.pop(launcher_key, None)
+        return dict(activity), hermes_pages
 
 
 def _select_tabs_to_close(pages: list[str], ages: dict[str, float], now: float, *,
                           close_ids: set[str], protected_ids: set[str],
+                          evictable_ids: set[str],
                           max_tabs: int, idle_timeout_s: float) -> list[str]:
-    """Pick page targets to close on a shared browser: ended session's tabs, idle tabs, and excess
-    above ``max_tabs`` (oldest first), always preserving ``protected_ids`` and at least one page."""
+    """Pick page targets to close on a shared browser: ended session's tabs, plus idle or excess
+    tabs strictly from positively identified Hermes-created ``evictable_ids``, always preserving
+    ``protected_ids`` and at least one page."""
     if len(pages) <= 1:
         return []
     remaining = list(pages)
@@ -275,26 +329,37 @@ def _select_tabs_to_close(pages: list[str], ages: dict[str, float], now: float, 
             _mark(tid)
     if idle_timeout_s > 0:
         for tid in list(remaining):
-            if now - ages.get(tid, now) >= idle_timeout_s:
+            if tid in evictable_ids and now - ages.get(tid, now) >= idle_timeout_s:
                 _mark(tid)
     if max_tabs > 0 and len(remaining) > max_tabs:
-        evictable = sorted((tid for tid in remaining if tid not in protected_ids),
-                           key=lambda tid: ages.get(tid, now))
+        evictable = sorted(
+            (tid for tid in remaining if tid in evictable_ids and tid not in protected_ids),
+            key=lambda tid: ages.get(tid, now),
+        )
         for tid in evictable:
             if len(remaining) <= max_tabs or not _mark(tid):
                 break
     return to_close
 
 
-def _close_targets(ws, launcher_key: str, target_ids: list[str]) -> int:
+def _close_targets(ws, launcher_key: str, target_ids: list[str], *, deadline: float) -> int:
+    from websockets.exceptions import WebSocketException  # health: allow PLC0415 -- ~22ms startup cost; only used on shared-browser tab cleanup
+
     closed = 0
     for msg_id, tid in enumerate(target_ids, start=2):
+        if time.monotonic() >= deadline:
+            logger.debug("Shared browser tab close budget exhausted (%d/%d closed)", closed, len(target_ids))
+            break
         try:
-            _cdp_rpc(ws, msg_id, "Target.closeTarget", {"targetId": tid})
+            _cdp_rpc(ws, msg_id, "Target.closeTarget", {"targetId": tid}, deadline=deadline)
             closed += 1
             with _tab_state_lock:
                 (_shared_tab_activity.get(launcher_key) or {}).pop(tid, None)
-        except Exception as exc:  # health: allow BLE001 -- one failed tab close must not skip the rest
+                (_hermes_created_tabs.get(launcher_key) or set()).discard(tid)
+        except (TimeoutError, OSError, WebSocketException) as exc:
+            logger.debug("Aborting shared browser tab close after %s on %s: %s", type(exc).__name__, tid, exc)
+            break
+        except RuntimeError as exc:
             logger.debug("Could not close shared browser tab %s: %s", tid, exc)
     return closed
 
@@ -302,34 +367,45 @@ def _close_targets(ws, launcher_key: str, target_ids: list[str]) -> int:
 def _prune_shared_browser_tabs(launcher_key: str, cdp_url: str, *,
                                close_ids: Optional[set[str]] = None,
                                protected_ids: Optional[set[str]] = None) -> int:
-    """List page targets on a shared browser over one CDP socket and close owned/idle/excess tabs."""
+    """List page targets on a shared browser over one CDP socket and close owned/idle/excess
+    Hermes-created tabs, serialized per browser endpoint within one bounded wall-clock deadline."""
     if not cdp_url or not cdp_url.startswith(("ws://", "wss://")):
+        return 0
+    close_set = set(close_ids) if close_ids else set()
+    with _tab_state_lock:
+        has_hermes_tabs = bool(_hermes_created_tabs.get(launcher_key))
+    if not close_set and not has_hermes_tabs:
         return 0
     from websockets.exceptions import WebSocketException  # health: allow PLC0415 -- ~22ms startup cost; only used on shared-browser tab cleanup
     from websockets.sync.client import connect  # health: allow PLC0415 -- ~22ms startup cost; only used on shared-browser tab cleanup
 
     protected = protected_ids or set()
-    try:
-        with connect(cdp_url, open_timeout=2.0, close_timeout=1.0, max_size=None,
-                     **loopback_connect_kwargs(cdp_url)) as ws:
-            infos = _cdp_rpc(ws, 1, "Target.getTargets").get("targetInfos") or []
-            pages = [t["targetId"] for t in infos if t.get("type") == "page" and t.get("targetId")]
-            now = time.monotonic()
-            ages = _sync_shared_tab_activity(launcher_key, pages, protected, now)
-            to_close = _select_tabs_to_close(
-                pages, ages, now, close_ids=close_ids or set(), protected_ids=protected,
-                max_tabs=MAX_SHARED_BROWSER_TABS, idle_timeout_s=SHARED_TAB_IDLE_TIMEOUT_S,
-            )
-            return _close_targets(ws, launcher_key, to_close)
-    except (OSError, TimeoutError, ValueError, RuntimeError, WebSocketException) as exc:
-        logger.debug("Shared browser tab cleanup skipped for %s: %s", launcher_key, exc)
-        return 0
+    with _browser_prune_lock(cdp_url):
+        deadline = time.monotonic() + _TAB_CDP_TIMEOUT_S
+        open_timeout = max(0.1, min(2.0, deadline - time.monotonic()))
+        try:
+            with connect(cdp_url, open_timeout=open_timeout, close_timeout=0.5, max_size=None,
+                         **loopback_connect_kwargs(cdp_url)) as ws:
+                infos = _cdp_rpc(ws, 1, "Target.getTargets", deadline=deadline).get("targetInfos") or []
+                pages = [t["targetId"] for t in infos if t.get("type") == "page" and t.get("targetId")]
+                now = time.monotonic()
+                ages, evictable_ids = _sync_shared_tab_activity(launcher_key, pages, protected, now)
+                to_close = _select_tabs_to_close(
+                    pages, ages, now, close_ids=close_set, protected_ids=protected,
+                    evictable_ids=evictable_ids,
+                    max_tabs=MAX_SHARED_BROWSER_TABS, idle_timeout_s=SHARED_TAB_IDLE_TIMEOUT_S,
+                )
+                return _close_targets(ws, launcher_key, to_close, deadline=deadline)
+        except (OSError, TimeoutError, ValueError, RuntimeError, WebSocketException) as exc:
+            logger.debug("Shared browser tab cleanup skipped for %s: %s", launcher_key, exc)
+            return 0
 
 
 def _forget_shared_browser_tabs(cache_key: str, launcher_key: str) -> None:
     with _tab_state_lock:
         _session_targets.pop(cache_key, None)
         _shared_tab_activity.pop(launcher_key, None)
+        _hermes_created_tabs.pop(launcher_key, None)
 
 
 def _session_explicit_targets(session_info: dict[str, Any]) -> set[str]:
@@ -337,8 +413,8 @@ def _session_explicit_targets(session_info: dict[str, Any]) -> set[str]:
 
 
 def _release_shared_session_tabs(cache_key: str, session_info: dict[str, Any]) -> None:
-    """Close tabs attributed to ``cache_key`` (and enforce shared-browser tab limits) when the shared
-    browser stays alive after this session tears down."""
+    """Close tabs attributed to ``cache_key`` (and enforce shared-browser tab limits on unowned
+    Hermes-created tabs) when the shared browser stays alive after this session tears down."""
     bs = _bs()
     launcher_key = str(session_info.get("launcher_key") or "")
     with bs._cleanup_lock:
@@ -359,11 +435,14 @@ def _release_shared_session_tabs(cache_key: str, session_info: dict[str, Any]) -
     daemons = _daemons_for_session(cache_key, session_info)
     close_ids.update(_daemon_current_targets(daemons))
     _stop_session_daemons(daemons)
-    protected = {tid for k, info in siblings for tid in _live_session_targets(k, info)}
-    other_owned.update(protected)
+    other_owned.update(tid for k, info in siblings for tid in _live_session_targets(k, info))
+    to_close = close_ids - other_owned
+    if to_close and launcher_key:
+        with _tab_state_lock:
+            _hermes_created_tabs.setdefault(launcher_key, set()).update(to_close)
     closed = _prune_shared_browser_tabs(
         launcher_key, str(session_info.get("cdp_url") or ""),
-        close_ids=close_ids - other_owned, protected_ids=protected,
+        close_ids=to_close, protected_ids=other_owned,
     )
     if closed:
         logger.info("Closed %d tab(s) on shared browser %s for ended session %s", closed, launcher_key, cache_key)
@@ -375,7 +454,8 @@ def _human_holds_in_scope(cache_key: str, session_info: dict[str, Any]) -> bool:
 
 
 def _sweep_shared_browser_tabs() -> None:
-    """Observe active shared browsers: attribute driven tabs to their sessions and prune idle/excess tabs."""
+    """Prune idle/excess unowned Hermes-created tabs on active shared browsers, protecting all
+    tabs owned or driven by any live session and leaving external/human tabs untouched."""
     bs = _bs()
     with bs._cleanup_lock:
         by_launcher: dict[str, list[tuple[str, dict[str, Any]]]] = {}
@@ -389,13 +469,11 @@ def _sweep_shared_browser_tabs() -> None:
         cdp_url = str(entries[0][1].get("cdp_url") or "")
         if not cdp_url or any(_human_holds_in_scope(k, info) for k, info in entries):
             continue
-        protected: set[str] = set()
+        with _tab_state_lock:
+            protected = {tid for key, _ in entries for tid in _session_targets.get(key, ())}
         for key, info in entries:
-            driven = _live_session_targets(key, info)
-            if driven:
-                with _tab_state_lock:
-                    _session_targets.setdefault(key, set()).update(driven)
-                protected.update(driven)
+            protected.update(_session_explicit_targets(info))
+            protected.update(_live_session_targets(key, info))
         _prune_shared_browser_tabs(launcher_key, cdp_url, protected_ids=protected)
 
 
@@ -532,6 +610,8 @@ def emergency_cleanup_all_sessions() -> None:
     with _tab_state_lock:
         _shared_tab_activity.clear()
         _session_targets.clear()
+        _hermes_created_tabs.clear()
+        _browser_prune_locks.clear()
     _best_effort("Orphan reap on exit", reap_orphaned_browser_sessions)
 
 

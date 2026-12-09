@@ -26,7 +26,8 @@ vi.mock('@/hermes', async importOriginal => ({
   disconnectOAuthProvider: (...args: unknown[]) => DISCONNECT(...args)
 }))
 
-const CHATGPT = { description: 'Use the models in your ChatGPT plan', name: 'ChatGPT', provider: 'openai-codex', slug: 'chatgpt' }
+const CHATGPT = { name: 'ChatGPT', provider: 'openai-codex', slug: 'chatgpt' }
+const OWNER = { connectionId: 'machine-a', profile: 'work' }
 
 function codexRow(loggedIn: boolean): OAuthProvider {
   return {
@@ -53,12 +54,19 @@ const HOSTED = {
   titles: {}
 } as unknown as HostedConnectorsView
 
-function Harness({ card, onVerb, row }: { card: ConnectorCardModel; onVerb: (card: ConnectorCardModel) => void; row: OAuthProvider }) {
+interface HarnessProps {
+  agentControls: boolean
+  card: ConnectorCardModel
+  onVerb: (card: ConnectorCardModel) => void
+  row: OAuthProvider
+}
+
+function Harness({ agentControls, card, onVerb, row }: HarnessProps) {
   const [open, setOpen] = useState<ConnectorCardModel | null>(null)
 
   return (
     <ConnectionsView
-      agentControls
+      agentControls={agentControls}
       cards={[card]}
       controller={{} as McpServersController}
       hosted={HOSTED}
@@ -74,7 +82,7 @@ function Harness({ card, onVerb, row }: { card: ConnectorCardModel; onVerb: (car
       onVerb={onVerb}
       openCard={open}
       profile="work"
-      providers={new Map([[row.id, row]])}
+      providerApps={{ failed: false, owner: OWNER, providers: new Map([[row.id, row]]) }}
     />
   )
 }
@@ -85,12 +93,12 @@ function LocationProbe() {
   return <output data-testid="location">{`${pathname}${search}`}</output>
 }
 
-function renderApp(loggedIn: boolean, onVerb = vi.fn()) {
+function renderApp(loggedIn: boolean, onVerb = vi.fn(), agentControls = true) {
   const row = codexRow(loggedIn)
   render(
     <MemoryRouter>
       <I18nProvider>
-        <Harness card={providerAppCard(CHATGPT, row)} onVerb={onVerb} row={row} />
+        <Harness agentControls={agentControls} card={providerAppCard(CHATGPT, row)} onVerb={onVerb} row={row} />
         <LocationProbe />
       </I18nProvider>
     </MemoryRouter>
@@ -146,8 +154,21 @@ describe('a model provider listed as an app', () => {
     const drawer = await screen.findByRole('dialog', { name: 'ChatGPT' })
     fireEvent.pointerDown(within(drawer).getByRole('button', { name: 'More options' }), { button: 0 })
     fireEvent.click(await screen.findByRole('menuitem', { name: 'Disconnect' }))
+
+    // The confirmation says what the provider-wide sign-out removes, and it acts on the pinned owner.
+    expect(within(screen.getByRole('alertdialog')).getByText(/every ChatGPT account saved for this agent/)).toBeTruthy()
     fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'Disconnect' }))
 
-    await waitFor(() => expect(DISCONNECT).toHaveBeenCalledWith('openai-codex', 'work'))
+    await waitFor(() => expect(DISCONNECT).toHaveBeenCalledWith('openai-codex', OWNER))
+  })
+
+  it('offers no sign-out while the page is still resolving its agent', async () => {
+    renderApp(true, vi.fn(), false)
+    const connected = screen.getByRole('heading', { level: 2, name: 'Connected' }).closest('section') as HTMLElement
+
+    fireEvent.click(within(connected).getByRole('button', { name: 'Manage' }))
+
+    const drawer = await screen.findByRole('dialog', { name: 'ChatGPT' })
+    expect(within(drawer).queryByRole('button', { name: 'More options' })).toBeNull()
   })
 })

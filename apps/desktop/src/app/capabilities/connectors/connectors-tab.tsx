@@ -40,6 +40,7 @@ import { HostedConnectorDialog, type PendingRename } from './hosted-dialog'
 import { HostedNotice } from './hosted-notice'
 import { LocalConnectorDialog } from './local-dialog'
 import { RemoveServerConfirm } from './local-slots'
+import { useConnectionsCopy } from './redesign/connections-copy'
 import { ConnectionsView } from './redesign/connections-view'
 import { openToolsList, resetOpenedTools } from './tools-summary'
 import type { AccountRow, ConnectorCardModel, ConnectorsFilter } from './types'
@@ -71,6 +72,7 @@ export function ConnectorsTab({
   const { t } = useI18n()
   const navigate = useNavigate()
   const copy = t.connectorsPage
+  const connectionsCopy = useConnectionsCopy()
   const agentCopy = useAgentCapabilityCopy()
 
   const redesigned = redesignLayout && !agentLayout
@@ -129,9 +131,9 @@ export function ConnectorsTab({
         local: servers,
         titles: hosted.titles
       }),
-      ...providerApps.cards
+      ...providerApps.cards.map(card => ({ ...card, description: connectionsCopy.provider.descriptions[card.slug] }))
     ],
-    [abandoned, hosted.rows, hosted.titles, providerApps.cards, servers]
+    [abandoned, connectionsCopy.provider.descriptions, hosted.rows, hosted.titles, providerApps.cards, servers]
   )
 
   useEffect(startConnectorPersistence, [])
@@ -151,8 +153,9 @@ export function ConnectorsTab({
 
   const runVerb = (card: ConnectorCardModel) => {
     if (card.provider !== undefined) {
-      if (card.verb === 'connect') {
-        startProviderAppSignIn(card, profile)
+      // Until the page's agent resolves, the drawer opens without acting: a sign-in needs its real owner.
+      if (card.verb === 'connect' && agentControls) {
+        startProviderAppSignIn(card, providerApps.owner)
       } else {
         setOpenKey(cardKey(card))
       }
@@ -310,7 +313,7 @@ export function ConnectorsTab({
           openCard={openCard}
           pendingRename={pendingRename}
           profile={profile}
-          providers={providerApps.providers}
+          providerApps={providerApps}
           togglePendingKey={switcher.pending}
         />
       ) : (

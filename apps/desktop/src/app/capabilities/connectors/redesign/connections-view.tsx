@@ -6,11 +6,11 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react'
 import { useSheetExitPayload } from '@/components/ui/sheet'
 import type { ProfileScope } from '@/hermes'
 import { $interfaceMode } from '@/store/interface-mode'
-import type { OAuthProvider } from '@/types/hermes'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
 import type { AccountOperation } from '../data/account-operations'
 import type { WriteOutcome } from '../data/mutations'
+import type { ProviderAppsView } from '../data/provider-apps'
 import type { HostedConnectorsView } from '../data/queries'
 import { cardKey } from '../derive'
 import type { PendingRename } from '../hosted-dialog'
@@ -61,7 +61,8 @@ export interface ConnectionsViewProps {
   pendingRename?: PendingRename | null
   profile: ProfileScope
   /** Model provider rows behind the provider apps (ChatGPT), by provider id. */
-  providers?: ReadonlyMap<string, OAuthProvider>
+  /** Model provider apps (ChatGPT): their rows, failed state and the pinned owner their drawer acts on. */
+  providerApps?: Pick<ProviderAppsView, 'failed' | 'owner' | 'providers'>
   togglePendingKey?: null | string
 }
 
@@ -103,7 +104,7 @@ export function ConnectionsView({
   openCard,
   pendingRename = null,
   profile,
-  providers,
+  providerApps,
   togglePendingKey = null
 }: ConnectionsViewProps) {
   const interfaceMode = useStore($interfaceMode)
@@ -266,13 +267,15 @@ export function ConnectionsView({
 
       {activeSheet !== null && sheetProvider !== undefined ? (
         <ProviderConnectionSheet
+          agentControls={agentControls}
           card={activeSheet.card}
           key={cardKey(activeSheet.card)}
           onClose={closeSheet}
           onExitComplete={releaseSheet}
           open={sheetOpen}
-          profile={profile}
-          provider={providers?.get(sheetProvider)}
+          profile={providerApps?.owner ?? profile}
+          provider={providerApps?.providers.get(sheetProvider)}
+          stale={providerApps?.failed ?? false}
         />
       ) : activeSheet !== null ? (
         <ConnectionSheet

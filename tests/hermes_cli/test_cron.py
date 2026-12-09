@@ -311,6 +311,38 @@ class TestCronListStatusRendering:
         assert "not delivered" not in last_run_line
 
 
+class TestCronListLegacyJobShapes:
+    """`cron list` must survive legacy/MCP-shaped records: `schedule` can be a raw string
+    (even when `list_jobs` derived `schedule_display`) and `repeat` can be a non-dict."""
+
+    def test_list_tolerates_string_schedule_and_non_dict_repeat(
+        self, tmp_cron_dir, capsys, monkeypatch
+    ):
+        monkeypatch.setattr("hermes_cli.gateway.find_gateway_pids", lambda: [1])
+        monkeypatch.setattr(
+            "cron.jobs.list_jobs",
+            lambda include_disabled=False: [
+                {
+                    "id": "legacy-1",
+                    "name": "Legacy job",
+                    "schedule": "every 60m",
+                    "schedule_display": "every 60m",
+                    "repeat": "forever",
+                    "deliver": None,
+                    "enabled": True,
+                }
+            ],
+        )
+
+        cron_command(Namespace(cron_command="list", all=True))
+
+        out = capsys.readouterr().out
+        assert "Legacy job" in out
+        assert "every 60m" in out
+        assert "∞" in out
+        assert "local" in out
+
+
 class TestGatewayNotRunningWarning:
     """`cron create` / `cron list` must warn when the gateway (and thus the
     cron ticker) isn't running, since jobs only fire inside the gateway.

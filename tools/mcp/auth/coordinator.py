@@ -539,8 +539,11 @@ class HermesMCPOAuthProvider(_SDKOAuthClientProvider):
             if meta is not None:
                 self.context.oauth_metadata = meta
                 self._hermes_metadata_labelled = (meta, *storage.loaded_metadata_server)
-                if self._hermes_presents_configured_secret_elsewhere() and not storage.loaded_metadata_server[0]:
-                    self.context.oauth_metadata = None  # a cache that never recorded its server: fetch it again
+                # A cache the grant would be refused under may be older than the grant (a sign-in whose
+                # retried request failed before it saved its metadata, or one that never recorded its
+                # server): fetch the current document; the grant is dropped only if that refuses it too.
+                if self._hermes_presents_configured_secret_elsewhere():
+                    self.context.oauth_metadata = None
         enforce_refresh_token_issuer(self.context)
         tokens = self.context.current_tokens
         if tokens is not None and tokens.expires_in is not None:

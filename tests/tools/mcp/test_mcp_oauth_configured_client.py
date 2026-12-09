@@ -175,9 +175,13 @@ class _FlakyDiscoveryServer(_MovingAuthServer):
         super().__init__(*args, **kwargs)
         self.prm_plan: list[str] = []
         self.metadata_5xx: set[str] = set()
+        self.drop_retried = False  # the next authorized resource request fails at the network
 
     def _handle(self, request):
         url = urlsplit(str(request.url))
+        if url.path == "/mcp" and self.drop_retried and request.headers.get("authorization"):
+            self.drop_retried = False
+            raise self.httpx2.ConnectError("connection reset on the retried request")
         if url.netloc == "mcp.example.com" and url.path.startswith("/.well-known/oauth-protected-resource"):
             current = self.prm_plan.pop(0) if self.prm_plan else self.current
             return self.httpx2.Response(200, json={"resource": self.MCP_URL, "authorization_servers": [current]})
@@ -691,6 +695,83 @@ def test_removing_a_server_that_never_signed_in_writes_nothing(hermes_home) -> N
     storage.forget_configured_client()
     storage.remove()
     assert not storage._client_binding_path().parent.exists()
+
+
+def _stale_sibling_cache_then_sign_in(srv, tenant_a: str, tenant_b: str):
+    """Bound to /tenant-b, a provider that cannot sign in meets a PRM flap to /tenant-a, which leaves
+    /tenant-a's document saved. `hermes mcp login` then signs in at /tenant-b again, but its retried
+    request fails before the metadata is saved: fresh /tenant-b tokens on disk, /tenant-a's cache kept.
+    Returns that non-interactive provider, which still holds /tenant-a's document."""
+    srv.refresh_tokens, srv.issued_by_origin, srv.current = True, True, tenant_b
+    srv.connect()
+    srv.forget_metadata()
+    srv.expire_tokens()
+    gateway = srv.provider()
+
+    async def no_browser(_url):
+        raise RuntimeError("non-interactive")
+
+    gateway.context.redirect_handler = no_browser
+    srv.current = tenant_a
+    with pytest.raises(Exception):  # the flap: no sign-in completes without a browser
+        srv.connect(gateway)
+    srv.current = tenant_b
+    srv.login_wipe()
+    srv.drop_retried = True
+    with pytest.raises(Exception):  # the sign-in completes; the retried resource request fails
+        srv.connect()
+    return gateway
+
+
+def test_configured_client_grant_after_a_sign_in_over_a_stale_sibling_cache(hermes_home, monkeypatch) -> None:
+    """A sign-in at the bound /tenant-b whose retried request failed leaves its fresh grant with an older
+    /tenant-a document on disk (labelled, or saved by a Hermes from before the label). The next start, or
+    the running provider re-reading the grant, keeps that grant and refreshes it at /tenant-b; the
+    configured secret never goes to /tenant-a."""
+    as1 = "https://as1.example.com"
+    tenant_a, tenant_b = f"{as1}/tenant-a", f"{as1}/tenant-b"
+    for name, label, reader in (("stale_cache_restart", True, "restart"), ("stale_cache_gateway", True, "gateway"),
+                                ("stale_unlabelled_cache_restart", False, "restart")):
+        srv = _FlakyDiscoveryServer(hermes_home, monkeypatch, name=name)
+        gateway = _stale_sibling_cache_then_sign_in(srv, tenant_a, tenant_b)
+        storage = HermesTokenStorage(name)
+        if not label:
+            meta = json.loads(storage._meta_path().read_text())
+            meta.pop("hermes_server")
+            storage._meta_path().write_text(json.dumps(meta))
+        fresh = json.loads(storage._tokens_path().read_text())["refresh_token"]
+        provider = gateway if reader == "gateway" else srv.provider()
+        provider._initialized = False  # the disk watch, for the running provider
+        srv.connect(provider)  # access token still valid
+        assert json.loads(storage._tokens_path().read_text()).get("refresh_token") == fresh, name
+        srv.expire_tokens()
+        provider._initialized = False
+        srv.connect(provider)
+        assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (tenant_b, "configured", True)), name
+        assert srv.secret_posts_outside(tenant_b) == [], name
+
+
+def test_configured_client_upgrade_with_an_unlabelled_sibling_cache(hermes_home, monkeypatch) -> None:
+    """A Hermes from before the label saved /tenant-a's origin-issued document. After the upgrade, a sign-in
+    at /tenant-b whose retried request failed leaves that cache under the fresh grant: the refresh goes to
+    /tenant-b, never to /tenant-a with the configured secret."""
+    as1 = "https://as1.example.com"
+    tenant_a, tenant_b = f"{as1}/tenant-a", f"{as1}/tenant-b"
+    srv = _FlakyDiscoveryServer(hermes_home, monkeypatch, name="unlabelled_upgrade")
+    srv.refresh_tokens, srv.issued_by_origin, srv.current, srv.configured_client = True, True, tenant_a, False
+    srv.connect()
+    storage = HermesTokenStorage(srv.name)
+    meta = json.loads(storage._meta_path().read_text())
+    meta.pop("hermes_server")
+    storage.remove()
+    storage._meta_path().write_text(json.dumps(meta))
+    srv.configured_client, srv.current, srv.drop_retried = True, tenant_b, True
+    with pytest.raises(Exception):  # the sign-in completes; the retried resource request fails
+        srv.connect()
+    srv.expire_tokens()
+    srv.connect()
+    assert (srv.grants[-1], srv.token_posts[-1]) == ("refresh_token", (tenant_b, "configured", True))
+    assert srv.secret_posts_outside(tenant_b) == []
 
 
 def _without_redirect_iss(provider):

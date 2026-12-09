@@ -868,10 +868,10 @@ export const en: Translations = {
         enableAgent: 'Enable agent plugin after install',
         forceReinstall: 'Force reinstall (replace if already installed)',
         pinToCommit: 'Pin to commit (optional)',
-        pinToCommitPlaceholder: 'Full 40-character commit SHA',
+        pinToCommitPlaceholder: 'Full 40- or 64-character commit SHA',
         pinToCommitHint:
           'Everyone installing this SHA gets the same code; the plugin then refuses updates until re-pinned. Leave empty for the latest commit.',
-        pinToCommitInvalid: 'Must be a full 40-character commit SHA (branches and tags are not accepted).',
+        pinToCommitInvalid: 'Must be a full 40- or 64-character commit SHA (branches and tags are not accepted).',
         install: 'Install',
         installing: 'Installing…',
         probing: 'Inspecting repository…',

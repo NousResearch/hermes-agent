@@ -95,7 +95,10 @@ def test_parse_pack_accepts_nested_pack_meta_and_source_alias():
     assert pack.plugins[0].install_identifier == "owner/repo/sub/dir"
 
 
-@pytest.mark.parametrize("bad_ref", ["main", "v1.2.0", "a" * 39, "a" * 41, "", None])
+@pytest.mark.parametrize(
+    "bad_ref",
+    ["main", "v1.2.0", "a" * 39, "a" * 41, "a" * 63, "a" * 65, "g" * 64, "", None],
+)
 def test_parse_pack_rejects_non_sha_refs_naming_the_entry(bad_ref):
     text = yaml.safe_dump(
         {"name": "p", "plugins": [{"repo": "owner/repo", "ref": bad_ref}]}
@@ -103,6 +106,7 @@ def test_parse_pack_rejects_non_sha_refs_naming_the_entry(bad_ref):
     with pytest.raises(PackError) as exc:
         parse_pack(text)
     assert "40-character" in str(exc.value)
+    assert "64-character" in str(exc.value)
     assert "owner/repo" in str(exc.value)
 
 
@@ -549,6 +553,36 @@ def test_export_enabled_only_filters(tmp_path, monkeypatch):
     text, _ = export_pack(enabled_only=True)
     pack = parse_pack(text)
     assert [p.repo for p in pack.plugins] == ["o/on"]
+
+
+def test_parse_pack_accepts_and_lowercases_sha256_ref():
+    sha256_upper = "B" * 64
+    text = yaml.safe_dump(
+        {"name": "p-sha256", "plugins": [{"repo": "o/r", "ref": sha256_upper}]}
+    )
+    assert parse_pack(text).plugins[0].ref == "b" * 64
+
+
+def test_export_round_trips_sha256_revision_through_parse(tmp_path, monkeypatch):
+    sha256 = "c" * 64
+    metadata = {
+        "sha256plug": {
+            "pinned": True,
+            "revision": sha256,
+            "source": "https://github.com/owner/sha256-plug.git",
+        }
+    }
+    config = {"plugins": {"enabled": ["sha256plug"]}}
+    _seed_install_state(
+        tmp_path, monkeypatch, metadata=metadata, config=config,
+        plugins=("sha256plug",),
+    )
+
+    text, warnings = export_pack(pack_name="exported-sha256")
+    assert warnings == []
+    pack = parse_pack(text)
+    assert len(pack.plugins) == 1
+    assert pack.plugins[0].ref == sha256
 
 
 # ---------------------------------------------------------------------------

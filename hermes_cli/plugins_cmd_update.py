@@ -119,7 +119,7 @@ def _update_one_locked(name: str, target: Path, console, *, interactive: bool = 
         lambda rec: (
             f"Plugin '{name}' is pinned to {rec.get('revision')}. To move it, run "
             f"`hermes plugins install {escape(str(rec.get('source', '<source>')))} --force "
-            "--ref <40-character commit SHA>`."),
+            "--ref <commit SHA>`."),
         lambda: f"Plugin '{name}' was not installed from git (no .git directory). Cannot update.",
         before_pull=lambda: console.print(f"[dim]Updating {name}...[/dim]"),
         interactive=interactive,
@@ -387,7 +387,7 @@ def _dashboard_update_locked(name: str, target: Path, *, accept_capabilities: bo
             lambda rec: (
                 f"Plugin '{name}' is pinned to {rec.get('revision')}; "
                 f"run `hermes plugins install {rec.get('source', '<source>')} --force "
-                "--ref <40-character commit SHA>` to move it."),
+                "--ref <commit SHA>` to move it."),
             lambda: f"Plugin '{name}' is not a git checkout; cannot pull updates.",
             force=force, surface_gate=surface_gate)
     except catalog.RepinConsentRequired as exc:

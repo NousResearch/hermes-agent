@@ -26,7 +26,7 @@ def build_plugins_parser(subparsers, *, cmd_plugins: Callable) -> None:
         help="Reinstall over an existing plugin (from the same source, your untracked files are kept)")
     plugins_install.add_argument(
         "--ref", metavar="COMMIT_SHA",
-        help="Install exactly one immutable 40-character Git commit SHA")
+        help="Install exactly one immutable Git commit SHA (40-character SHA-1 or 64-character SHA-256)")
     plugins_install.add_argument(
         "--allow-removed", action="store_true",
         help="DANGEROUS: bypass the catalog removed-plugin blocklist check")

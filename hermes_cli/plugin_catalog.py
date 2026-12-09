@@ -1,7 +1,7 @@
 """Plugin catalog — curated, Nous-approved Hermes plugins shipped with the repo.
 
 One YAML file per entry under the in-tree ``plugin-catalog/`` directory, pinned to an exact
-40-character commit SHA. Presence in the directory IS the human-merged approval gate; SHA bumps are
+40- or 64-character commit SHA. Presence in the directory IS the human-merged approval gate; SHA bumps are
 new, re-reviewed PRs; ``removed.yaml`` is the kill list (installs of a removed name/repo are refused
 with the recorded reason). Full policy: ``plugin-catalog/README.md``.
 
@@ -54,7 +54,7 @@ _MAX_LIVE_BYTES = 16 * 1024 * 1024
 _LIVE_CATALOG_HOSTS = frozenset({"hermes-agent.nousresearch.com", "nousresearch.github.io"})
 _MAX_LIVE_REDIRECTS = 5
 
-_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+_SHA_RE = re.compile(r"^[0-9a-f]{40}(?:[0-9a-f]{24})?$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]{0,31}$")
 # Catalog images may only come from GitHub: the Desktop catalog browser never fans out to
 # third-party hosts, and a raw URL pinned to the entry's commit is as immutable as the sha.
@@ -234,7 +234,7 @@ def entry_from_mapping(data: Any, label: str) -> Optional[PluginCatalogEntry]:
     problem = (
         f"invalid name {name!r} (must match [a-z0-9_-]{{1,64}})" if not _NAME_RE.match(name)
         else f"repo must be an https:// URL (got {repo!r})" if not repo.startswith("https://")
-        else f"sha must be a full 40-character hex commit SHA (got {data.get('sha')!r})" if not _SHA_RE.match(sha)
+        else f"sha must be a full 40- or 64-character hex commit SHA (got {data.get('sha')!r})" if not _SHA_RE.match(sha)
         else f"tier must be one of {'/'.join(CATALOG_TIERS)} (got {tier!r})" if tier not in CATALOG_TIERS
         else f"category must be one of {'/'.join(CATALOG_CATEGORIES)} (got {category!r})"
         if category not in CATALOG_CATEGORIES

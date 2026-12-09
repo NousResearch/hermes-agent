@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import errno
+import functools
 import os
 import re
 import shutil
@@ -605,11 +606,11 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     return env
 
 
-_FILTER_COMMAND_KEY = re.compile(r"^filter\..+\.(?:clean|smudge|process)$", re.IGNORECASE)
+_FILTER_COMMAND_KEY = re.compile(r"^filter\..*\.(?:clean|smudge|process)$", re.IGNORECASE | re.DOTALL)
 # git 2.54+ runs ``hook.<name>.command`` for every event ``hook.<name>.event`` lists, whatever
 # core.hooksPath says. The event-level ``hook.<event>.enabled`` switch is void once a repository also
 # sets ``hook.<event>.command``, so each discovered name is disabled on its own.
-_HOOK_EVENT_KEY = re.compile(r"^hook\.(.+)\.event$", re.IGNORECASE)
+_HOOK_EVENT_KEY = re.compile(r"^hook\.(.*)\.event$", re.IGNORECASE | re.DOTALL)  # an empty name runs too
 # ``includeIf`` is evaluated against the CURRENT checkout: ``onbranch:`` against the current branch,
 # ``gitdir:`` against the current git dir (``.git/worktrees/<name>`` during ``worktree add``), so
 # the spawned git can load an include this discovery's ``--includes`` skipped. Every include target
@@ -727,6 +728,23 @@ def _initialized_submodules(cwd: str | os.PathLike[str], env: Mapping[str, str])
     return roots
 
 
+@functools.lru_cache(maxsize=8)
+def _git_binary_reads_config_env(git: str, _stamp: int) -> bool:
+    proc = bounded_probe_run([git, "--version"], timeout=5)
+    match = re.search(r"(\d+)\.(\d+)", proc.stdout) if proc is not None and proc.returncode == 0 else None
+    return match is not None and (int(match[1]), int(match[2])) >= (2, 31)
+
+
+def _git_reads_config_env(path_env: str | None) -> bool:
+    """Whether the ``git`` on *path_env* honours ``GIT_CONFIG_COUNT``, which carries every pin here:
+    git before 2.31 ignores it, so each automatic call would run with none (cached per binary)."""
+    git = shutil.which("git", path=path_env)
+    try:
+        return git is not None and _git_binary_reads_config_env(git, os.stat(git).st_mtime_ns)
+    except OSError:
+        return False
+
+
 def noninteractive_repo_git_env(
     cwd: str | os.PathLike[str],
     base: Mapping[str, str] | None = None,
@@ -741,7 +759,7 @@ def noninteractive_repo_git_env(
     bounded and fail-closed: if filter discovery cannot be trusted, callers skip the
     automatic git operation instead of running with only partial hardening.
     """
-    if not _git_usable(base):
+    if not _git_usable(base) or not _git_reads_config_env((base if base is not None else os.environ).get("PATH")):
         return None
     env = noninteractive_git_env(base)
     # Transport of a workspace Hermes did not create (its automatic fetch/ls-remote, a lazy fetch): an

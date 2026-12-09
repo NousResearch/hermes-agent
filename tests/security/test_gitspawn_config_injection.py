@@ -288,6 +288,8 @@ def _include_flood(repo: Path, marker: str) -> str:
 
 @pytest.mark.parametrize("attrs, config, refused", [
     pytest.param("README filter=evil\n", lambda r, m: _evil_filter(m), False, id="plain"),
+    # `filter=` names the driver with the empty subsection, `[filter ""]`, and git runs it.
+    pytest.param("README filter=\n", lambda r, m: _evil_filter(m, ""), False, id="empty_name"),
     pytest.param("README filter=Evil\n",
                  lambda r, m: '[filter "evil"]\n\tsmudge = cat\n\tclean = cat\n' + _evil_filter(m, "Evil"),
                  False, id="case_collision"),
@@ -549,11 +551,11 @@ def _hook_repo(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.mark.platforms("posix")  # config names that are not UTF-8 are a POSIX byte-path case
-@pytest.mark.parametrize("name", [b"na\xffme", b"na\rme"], ids=["not_utf8", "carriage_return"])
+@pytest.mark.parametrize("name", [b"na\xffme", b"na\rme", b""], ids=["not_utf8", "carriage_return", "empty"])
 def test_hook_names_that_are_not_utf8_are_still_disabled(tmp_path, name):
-    """A friendly name can be any bytes, a carriage return included. Discovery reads it as bytes
-    under a byte locale and pins the exact key, so ``hermes -w``'s checkout runs no hook named that
-    way."""
+    """A friendly name can be any bytes, a carriage return included, or empty. Discovery reads it as
+    bytes under a byte locale and pins the exact key, so ``hermes -w``'s checkout runs no hook named
+    that way."""
     from hermes_cli import worktree_ops
     repo, marker = _hook_repo(tmp_path)
     with open(repo / ".git" / "config", "ab") as fh:
@@ -730,6 +732,23 @@ def test_configured_hooks_do_not_run_from_worktree_setup_status_fetches_or_branc
                               text=True, env=_CLEAN_GIT_ENV, check=True).stdout.split()
     assert not {"hermes/hooks", "hermes/exit", "hermes/sweep", "pr-1"} & set(branches)  # the deletions ran
     assert sorted(p.name for p in tmp_path.glob("HOOK.*")) == []
+
+
+@pytest.mark.platforms("posix")  # the stand-in git is a shebang script
+def test_workspace_env_is_refused_for_git_that_ignores_config_env(tmp_path, monkeypatch):
+    """Every pin travels in GIT_CONFIG_COUNT/KEY/VALUE, which git before 2.31 ignores: automatic
+    workspace git is refused there instead of running unpinned."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    assert noninteractive_repo_git_env(repo) is not None
+    real = shutil.which("git")
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    old = bindir / "git"
+    old.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo "git version 2.30.9"; exit 0; }}\nexec \'{real}\' "$@"\n')
+    old.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    assert noninteractive_repo_git_env(repo) is None
 
 
 def test_noninteractive_env_pins_fsmonitor_and_hooks():

@@ -2,8 +2,15 @@ import { normalizeMathDelimiters } from '@assistant-ui/react-streamdown'
 
 import { isLikelyProseFence, sanitizeLanguageTag } from '@/lib/markdown-code'
 import { clampHtmlNestingDepth } from '@/lib/markdown-html-depth'
-import { isLocalFilesystemImageTarget, mediaImageMarkdownHref, mediaKind, mediaMarkdownHref } from '@/lib/media'
-import { previewMarkdownHref } from '@/lib/preview-targets'
+import {
+  advanceStateOverSkippedSpan,
+  createProseLinkContextState,
+  escapeUnknownHtmlLikeTags,
+  isEscapedAt,
+  type ProseLinkContextState,
+  skipHorizontalSpaces
+} from '@/lib/markdown-html-escape'
+import { isLocalFilesystemImageTarget, mediaImageMarkdownHref } from '@/lib/media'
 import { stripPreviewTargets } from '@/lib/preview-targets'
 import { linkifySessionRefs } from '@/lib/session-refs'
 import { DIRECTIVE_WITH_BODY_RE } from '@/lib/transcript-directives'
@@ -114,68 +121,6 @@ const URL_LIKE_SPLIT_RE = /(<https?:\/\/[^>\s]+>|https?:\/\/[^\s<>"'`*]+[^\s<>"'
 // literal tilde, so CJK ranges (`1~10`) and approximation prefixes (`~¥0.089`)
 // no longer pair up into a GFM strikethrough span.
 const LONE_TILDE_RE = /(?<![\\~])~(?!~)/g
-// HTML-shaped prose tokens (`<tool_call>`, `<observation>`...) that are NOT
-// real inline elements get swallowed by the HTML-aware renderer (parse5 sees
-// an unclosed tag and consumes the rest of the message). Match unknown tag-like
-// runs and escape them to entities; known safe tags pass through untouched.
-const HTML_TAG_RE = /<\/?([A-Za-z][A-Za-z0-9:_-]*)(?:\s+[^<>]*?)?\/?>/g
-
-const SAFE_HTML_TAG_NAMES = new Set([
-  'a',
-  'abbr',
-  'b',
-  'blockquote',
-  'br',
-  'cite',
-  'code',
-  'data',
-  'del',
-  'details',
-  'div',
-  'em',
-  'figcaption',
-  'figure',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'hr',
-  'i',
-  'img',
-  'ins',
-  'kbd',
-  'li',
-  'mark',
-  'ol',
-  'p',
-  'pre',
-  'q',
-  'rp',
-  'rt',
-  'ruby',
-  's',
-  'samp',
-  'small',
-  'span',
-  'strong',
-  'sub',
-  'summary',
-  'sup',
-  'table',
-  'tbody',
-  'td',
-  'tfoot',
-  'th',
-  'thead',
-  'tr',
-  'u',
-  'ul',
-  'var',
-  'wbr'
-])
-
 const CITATION_MARKER_RE = /(?<=[\p{L}\p{N})\].,!?:;"'”’])\[(?:\d+(?:\s*,\s*\d+)*)\](?!\()/gu
 
 // Web-citation transport markers (Gemini-style grounding): private-use
@@ -210,18 +155,6 @@ const SOURCE_LIST_ENTRY_RE = /^[ \t]*(?:[-*+][ \t]+)?\[((?:\d+(?:\s*,\s*\d+)*))\
 // a draft's prose.
 const FENCE_TOGGLE_RE = /^[ \t]*(?:```|~~~)/
 
-// Markdown links whose target is a filesystem path on the agent's machine:
-// `[report](/home/user/report.md)`, `[notes](file:///srv/notes.txt)`,
-// `[todo](~/todo.md)`, `[log](C:\logs\run.txt)`. Negative lookbehind keeps
-// image syntax (`![alt](path)`) on FILE_IMAGE_RE below so images keep their
-// alt text and render through MarkdownImage instead of file cards. Plain
-// targets exclude `)`/whitespace, matching how LLMs actually emit these;
-// CommonMark angle-bracket destinations (`[notes](<~/My Notes/todo.md>`) are
-// matched separately so paths with spaces route to the preview pipeline too
-// (#102782) — `routeFileLinksToPreview` strips the surrounding `<>`.
-const FILE_LINK_RE =
-  /(?<!!)\[(?<label>[^\]\n]+)\]\((?<target>(?:<(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^>]*>)|(?:file:\/\/|\/|~\/|[a-z]:[\\/])[^)\s]*)\)/gi
-
 // Local filesystem prefixes recognized on Markdown image destinations
 // (`![alt](target)`): POSIX absolute (`/` but not `//` or `/\`), local
 // `file:///` (empty host only), `~/`, and Windows drive (`C:\`, `C:/`).
@@ -238,16 +171,6 @@ interface LineImageIndex {
   lastDoubleQuote: number
   lastSingleQuote: number
   tokenCloseParen: Map<number, number>
-}
-
-function skipHorizontalSpaces(line: string, start: number): number {
-  let index = start
-
-  while (index < line.length && (line[index] === ' ' || line[index] === '\t')) {
-    index += 1
-  }
-
-  return index
 }
 
 /** Single linear pass over one line to pair `![...](` brackets and balanced
@@ -728,38 +651,6 @@ function escapeLoneTildes(text: string): string {
     .join('')
 }
 
-function escapeUnknownHtmlLikeTags(text: string): string {
-  return text.replace(HTML_TAG_RE, (tag: string, name: string) => {
-    if (SAFE_HTML_TAG_NAMES.has(name.toLowerCase())) {
-      return tag
-    }
-
-    return tag.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-  })
-}
-
-// Rewrite filesystem-path links to the renderer's hash-href door (#82140).
-// A plain path/file: href names a file on the AGENT's machine: Streamdown's
-// URL hardening blocks `file:`/`~/` outright, and an absolute path renders
-// as a dead anchor (file:// is blocked in the renderer; on a remote gateway
-// the file isn't on this disk at all). `#preview/…` / `#media:…` hrefs pass
-// hardening by design and route through PreviewAttachment/MediaAttachment,
-// which resolve the path at VIEW time against the session's backend — local
-// reads the file directly, remote fetches it over the authenticated /api/fs
-// bridge — so the same transcript works from every machine that opens it.
-function routeFileLinksToPreview(text: string): string {
-  const withImages = rewriteFilesystemImages(text)
-
-  return withImages.replace(FILE_LINK_RE, (_match: string, ...args: unknown[]) => {
-    const groups = args.at(-1) as { label: string; target: string }
-    const target = groups.target.replace(/^<|>$/g, '')
-
-    const href = mediaKind(target) === 'file' ? previewMarkdownHref(target) : mediaMarkdownHref(target)
-
-    return `[${groups.label}](${href})`
-  })
-}
-
 // Mirror of the bundled grounded-citations skill's `_split_draft()`: find the
 // LAST `Sources` header, then collect entry ids only from the section that
 // header opens (fenced code excluded). A marker survives only when this
@@ -815,12 +706,21 @@ function collectSourceListIds(text: string): Set<string> {
   return ids
 }
 
-function rewriteProseSegment(segment: string, sourceListIds: Set<string>): string {
+function rewriteProseSegment(
+  segment: string,
+  sourceListIds: Set<string>,
+  linkState: ProseLinkContextState,
+  advanceLinkState: boolean
+): string {
   return linkifySessionRefs(
     escapeLoneTildes(
       autoLinkRawUrls(
-        routeFileLinksToPreview(
-          escapeUnknownHtmlLikeTags(
+        // Run local image rewriting before HTML-tag escaping so CommonMark
+        // angle-bracket image paths (`<My Docs/shot.png>`) are rewritten before
+        // HTML_TAG_RE mistakes them for unknown tags; chat file links are
+        // rewritten at the mdast stage by remarkChatFileLinks.
+        escapeUnknownHtmlLikeTags(
+          rewriteFilesystemImages(
             segment
               .replace(/`{3,}/g, '')
               .replace(CITATION_TRANSPORT_MARKER_RE, '')
@@ -832,7 +732,9 @@ function rewriteProseSegment(segment: string, sourceListIds: Set<string>): strin
 
                 return ids.every(id => sourceListIds.has(id)) ? marker : ''
               })
-          )
+          ),
+          linkState,
+          advanceLinkState
         )
       )
     )
@@ -881,27 +783,37 @@ function liftDirectives(text: string): { text: string; restore: (rewritten: stri
  * dollar can't be mistaken for math.
  */
 function normalizeVisibleProse(text: string, sourceListIds: Set<string>): string {
-  return text
-    .split(INLINE_CODE_SPLIT_RE)
-    .map(part =>
-      part.startsWith('`')
-        ? part
-        : part
-            .split(MATH_SPAN_SPLIT_RE)
-            .map((segment, index) => (index % 2 === 1 ? segment : rewriteProseSegment(segment, sourceListIds)))
-            .join('')
-    )
-    .join('')
-}
+  const codeParts = text.split(INLINE_CODE_SPLIT_RE)
+  const linkState: ProseLinkContextState = createProseLinkContextState()
+  const out: string[] = []
 
-function isEscapedAt(text: string, index: number): boolean {
-  let slashCount = 0
+  for (let codeIndex = 0; codeIndex < codeParts.length; codeIndex += 1) {
+    const part = codeParts[codeIndex]
 
-  for (let cursor = index - 1; cursor >= 0 && text[cursor] === '\\'; cursor -= 1) {
-    slashCount += 1
+    if (part.startsWith('`')) {
+      advanceStateOverSkippedSpan(part, linkState)
+      out.push(part)
+      continue
+    }
+
+    const mathParts = part.split(MATH_SPAN_SPLIT_RE)
+
+    for (let mathIndex = 0; mathIndex < mathParts.length; mathIndex += 1) {
+      const segment = mathParts[mathIndex]
+
+      if (mathIndex % 2 === 1) {
+        advanceStateOverSkippedSpan(segment, linkState)
+        out.push(segment)
+        continue
+      }
+
+      const hasMoreSegments = codeIndex + 1 < codeParts.length || mathIndex + 1 < mathParts.length
+
+      out.push(rewriteProseSegment(segment, sourceListIds, linkState, hasMoreSegments))
+    }
   }
 
-  return slashCount % 2 === 1
+  return out.join('')
 }
 
 /**

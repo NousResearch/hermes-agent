@@ -62,8 +62,11 @@ describe('remote HTML previews', () => {
 
     await expect(normalizeOrLocalPreviewTarget('/srv/report.html')).resolves.toEqual({
       ...remoteTarget,
-      dataUrl
+      dataUrl,
+      language: 'html'
     })
+    // Remote paths live on the gateway, never probed via local Electron IPC.
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
     // No session scope: the read names none.
     expect(readDesktopFileDataUrl).toHaveBeenCalledWith('/srv/report.html', undefined)
   })

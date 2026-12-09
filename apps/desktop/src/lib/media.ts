@@ -9,9 +9,23 @@ import {
 } from '@/api/client'
 import type { HermesConnection } from '@/global'
 import { translateNow } from '@/i18n'
-import { desktopFsCacheKey, type DesktopFsSessionScope, isReadFileErrorResult, readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import {
+  desktopFsCacheKey,
+  type DesktopFsSessionScope,
+  isReadFileErrorResult,
+  readDesktopFileDataUrl
+} from '@/lib/desktop-fs'
 import { hostHas } from '@/lib/host-capabilities'
 import { LruCache } from '@/lib/lru-cache'
+import {
+  hasAmbiguousRootedPrefix,
+  hasAsciiControlChar,
+  KNOWN_FILE_LINK_EXTENSIONS,
+  MAX_FILE_LINK_TARGET_LENGTH,
+  normalizeUrlForPrefixCheck,
+  stripFileLinkFragment,
+  trimAsciiSpaces
+} from '@/lib/preview-targets'
 import { capitalize } from '@/lib/text'
 import { notify, notifyError } from '@/store/notifications'
 import { $connection } from '@/store/session'
@@ -89,6 +103,113 @@ export function mediaKind(path: string): MediaKind {
 // MEDIA delivery path routes these to a preview instead of a download link.
 const MARKDOWN_EXTENSIONS = new Set(['md', 'markdown', 'mdown', 'mkd'])
 
+const FILE_LINK_EXTENSIONS = new Set([...KNOWN_FILE_LINK_EXTENSIONS, ...Object.keys(MEDIA_BY_EXT)])
+
+const URI_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
+
+// Common web TLDs rejected when they appear on the first path segment of a
+// multi-segment relative link without `./` or `../` (`example.com/file.md`,
+// `github.com/org/repo/README.md`) so scheme-less host/path strings are not
+// mistaken for workspace directories.
+const COMMON_HOST_TLDS = new Set([
+  'ai',
+  'app',
+  'au',
+  'biz',
+  'ca',
+  'cloud',
+  'cn',
+  'co',
+  'com',
+  'de',
+  'dev',
+  'edu',
+  'eu',
+  'fr',
+  'gg',
+  'gov',
+  'info',
+  'io',
+  'jp',
+  'me',
+  'net',
+  'nl',
+  'org',
+  'page',
+  'site',
+  'so',
+  'tech',
+  'to',
+  'tv',
+  'uk',
+  'xyz'
+])
+
+function hasHostLikeFirstSegment(filePart: string): boolean {
+  const slashIndex = filePart.search(/[\\/]/)
+
+  if (slashIndex <= 0) {
+    return false
+  }
+
+  const first = filePart.slice(0, slashIndex)
+
+  if (first.startsWith('.')) {
+    return false
+  }
+
+  const dot = first.lastIndexOf('.')
+
+  return dot > 0 && COMMON_HOST_TLDS.has(first.slice(dot + 1).toLowerCase())
+}
+
+/**
+ * True when `path` is a workspace-relative destination naming a file in the
+ * session's working directory (`docs/guide.md`, `docs/project-status.md#todo`,
+ * `./notes.txt`, `../other.md`).
+ *
+ * The known-extension check keeps web-style relative links and version labels
+ * (`[plans](pricing)`, `[release](release.v2)`, `example.com/file.md`) out of
+ * the preview pipeline. Bare single-segment filenames sharing a real TLD
+ * (such as `README.md`, `setup.sh`, `main.rs`) remain eligible so root-level
+ * workspace files resolve cleanly; prefer explicit `https://` for web URLs.
+ */
+export function isRelativeFileLinkTarget(path: string): boolean {
+  if (!path || path.length > MAX_FILE_LINK_TARGET_LENGTH || hasAsciiControlChar(path)) {
+    return false
+  }
+
+  const target = trimAsciiSpaces(path)
+  const prefixCheck = normalizeUrlForPrefixCheck(target)
+
+  if (
+    !prefixCheck ||
+    prefixCheck !== target ||
+    prefixCheck.startsWith('#') ||
+    /^www\./i.test(prefixCheck) ||
+    URI_SCHEME_RE.test(prefixCheck) ||
+    /^(?:[\\/]|~(?:[\\/]|$))/.test(prefixCheck) ||
+    isBlockedRemoteFileMediaPath(target)
+  ) {
+    return false
+  }
+
+  const filePart = stripFileLinkFragment(prefixCheck)
+
+  if (filePart.includes('?') || hasHostLikeFirstSegment(filePart)) {
+    return false
+  }
+
+  const base = filePart.split(/[\\/]/).pop() ?? ''
+  const dot = base.lastIndexOf('.')
+
+  if (dot <= 0 || dot === base.length - 1) {
+    return false
+  }
+
+  return FILE_LINK_EXTENSIONS.has(base.slice(dot + 1).toLowerCase())
+}
+
 export function isMarkdownDocumentPath(path: string): boolean {
   const ext = pathExtension(path, value => MARKDOWN_EXTENSIONS.has(value))
 
@@ -113,21 +234,26 @@ export function mediaName(path: string): string {
 }
 
 export function mediaMarkdownHref(path: string): string {
-  return `#media:${encodeURIComponent(path)}`
+  return `#media:${encodeURIComponent(path).replace(/\(/g, '%28').replace(/\)/g, '%29')}`
 }
 
 const MEDIA_IMAGE_HREF_PREFIX = '#media-image:'
 const LOCAL_FILESYSTEM_IMAGE_TARGET_RE = /^(?:\/(?!(?:[/\\]|%2f|%5c))|~\/|[a-z]:[\\/])/i
-const REMOTE_UNC_OR_MIXED_PREFIX_RE = /^(?:[\\/]{2}|[\\/](?:%2f|%5c))/i
 
-/** Whether a markdown or tool image path targets the local filesystem rather
- *  than a remote UNC/SMB share (`\\host\share`, `file://host/...`,
- *  `file:////host/...`, `/\host\...`). Auto-rendered images must never open
- *  outbound SMB sessions on Windows. */
+/** Whether a markdown or tool image/file path targets the local filesystem
+ *  rather than a remote UNC/SMB share (`\\\\host\\share`, `file://host/...`,
+ *  `file:////host/...`, `/\\host\\...`) or contains ASCII control characters.
+ *  Auto-rendered images and preview cards must never open outbound SMB
+ *  sessions on Windows. */
 export function isLocalFilesystemImageTarget(target: string): boolean {
-  const trimmed = target.trim()
+  if (!target || target.length > MAX_FILE_LINK_TARGET_LENGTH || hasAsciiControlChar(target)) {
+    return false
+  }
 
-  if (!trimmed) {
+  const trimmed = trimAsciiSpaces(target)
+  const normalized = normalizeUrlForPrefixCheck(trimmed)
+
+  if (!trimmed || normalized !== trimmed || hasAmbiguousRootedPrefix(trimmed)) {
     return false
   }
 
@@ -152,27 +278,70 @@ export function isLocalFilesystemImageTarget(target: string): boolean {
 
     const nativePath = fileUrlToNativePath(trimmed)
 
-    return Boolean(nativePath && !REMOTE_UNC_OR_MIXED_PREFIX_RE.test(nativePath))
+    // `file:///C:docs/x.md` parses with an empty host yet names a drive-relative
+    // path, and `%00` decodes to a control character: judge the native form too.
+    return Boolean(
+      nativePath &&
+      !hasAsciiControlChar(nativePath) &&
+      LOCAL_FILESYSTEM_IMAGE_TARGET_RE.test(nativePath) &&
+      !hasAmbiguousRootedPrefix(nativePath)
+    )
   }
 
   return LOCAL_FILESYSTEM_IMAGE_TARGET_RE.test(trimmed)
 }
 
-/** Whether a candidate image/media src names a remote UNC/SMB or remote-host
- *  `file://` path (including mixed `\/`, `/\`, and percent-encoded separator
- *  prefixes) that must not be auto-fetched on render. */
+/** Whether a candidate image/media/file target names a remote UNC/SMB,
+ *  ambiguous dot-segment rooted (`/.//evil`, `/..//evil`, `/docs/..//evil`), or
+ *  remote-host `file://` path (including mixed `\/`, `/\`, embedded tab/CR/LF,
+ *  leading NBSP/bidi/invisible format chars, and percent-encoded separator
+ *  prefixes) that must not be auto-fetched or auto-classified on render. */
 export function isBlockedRemoteFileMediaPath(target: string): boolean {
-  const trimmed = target.trim()
+  const trimmed = trimAsciiSpaces(target)
+  const normalized = normalizeUrlForPrefixCheck(target)
 
-  if (!trimmed) {
+  if (!trimmed && !normalized) {
     return false
   }
 
-  if (REMOTE_UNC_OR_MIXED_PREFIX_RE.test(trimmed)) {
+  if (hasAmbiguousRootedPrefix(trimmed) || hasAmbiguousRootedPrefix(normalized)) {
     return true
   }
 
-  return isFileMediaPath(trimmed) && !isLocalFilesystemImageTarget(trimmed)
+  return (isFileMediaPath(trimmed) || isFileMediaPath(normalized)) && !isLocalFilesystemImageTarget(trimmed)
+}
+
+/** Shared consumer validator for decoded `#preview/...` targets in chat:
+ *  accepts validated `http(s)` preview URLs, local filesystem paths, and
+ *  (when enabled) eligible workspace-relative file links. Crafted targets like
+ *  `#preview/pricing` or ambiguous `/docs/..//guide.md` stay inert. */
+export function isEligibleChatPreviewTarget(target: string, options?: { allowRelative?: boolean }): boolean {
+  if (!target || target.length > MAX_FILE_LINK_TARGET_LENGTH || hasAsciiControlChar(target)) {
+    return false
+  }
+
+  const trimmed = trimAsciiSpaces(target)
+  const normalized = normalizeUrlForPrefixCheck(trimmed)
+
+  if (!trimmed || normalized !== trimmed || isBlockedRemoteFileMediaPath(trimmed)) {
+    return false
+  }
+
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      const parsed = new URL(trimmed)
+
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+    } catch {
+      return false
+    }
+  }
+
+  if (isLocalFilesystemImageTarget(trimmed)) {
+    return true
+  }
+
+  return options?.allowRelative !== false && isRelativeFileLinkTarget(trimmed)
 }
 
 export function mediaImageMarkdownHref(path: string): string {
@@ -494,7 +663,7 @@ export function mediaImagePathFromMarkdownHref(href?: string): string | null {
     // emits; reject hand-authored remote/protocol-relative/data URLs and UNC or
     // remote-host file:// targets so they cannot bypass Streamdown's hardening
     // or trigger zero-click Windows SMB authentication.
-    return isLocalFilesystemImageTarget(decoded) ? decoded.trim() : null
+    return isLocalFilesystemImageTarget(decoded) ? trimAsciiSpaces(decoded) : null
   } catch {
     return null
   }

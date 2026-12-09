@@ -1856,6 +1856,9 @@ export { SESSION_ROW_AREAS, type SessionRowSlotContribution, type SessionRowSlot
 /** A sibling WebSocket beside the route's `/api/ws` (voice PCM, Bot Screen RFB):
  *  same origin, same auth resolution as chat. */
 export { resolveSiblingWsUrl, type SiblingWsRoute } from '@/lib/sibling-ws-url'
+/** Markdown renderer (same pipeline core chat surfaces use) so plugins render
+ *  message text as a preview instead of raw Markdown source. */
+export { DesktopStreamdown as Streamdown } from '@/lib/streamdown-rehype'
 /** Canonical time formatting — every surface pulls from here so timestamps read
  *  the same app-wide. For a row's AGE, bucket with `coarseElapsed` and render
  *  the compact suffixes (`t.sidebar.row.ageMin` → "52m"), which is what the
@@ -1987,6 +1990,3 @@ export { Blobatar } from 'blobatar/react'
 /** Plugin-local reactive state (share between a trigger and its panel, poll
  *  loops, cross-component signals) — the same primitive `host.state` uses. */
 export { atom, computed } from 'nanostores'
-/** Markdown renderer (same pipeline core chat surfaces use) so plugins render
- *  message text as a preview instead of raw Markdown source. */
-export { Streamdown } from 'streamdown'

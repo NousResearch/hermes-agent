@@ -9,7 +9,7 @@ import type {
   ReactNode
 } from 'react'
 import { createContext, Fragment, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
-import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown'
+import { defaultRemarkPlugins, Streamdown } from 'streamdown'
 
 import { getApiRequestConnection } from '@/api/client'
 import { requestComposerFocus, requestComposerInsertRefs } from '@/app/chat/composer/focus'
@@ -42,12 +42,14 @@ import { shikiLanguageForFilename } from '@/lib/markdown-code'
 import { normalizeFilePreviewMath } from '@/lib/markdown-preprocess'
 import {
   decodeHashFragment,
+  isPreviewFileHref,
   noteDirectory,
   rehypePreviewHeadingIds,
   remarkPreviewFileLinks,
   scrollPreviewHeading
 } from '@/lib/preview-markdown-links'
 import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { DESKTOP_REHYPE_PLUGINS } from '@/lib/streamdown-rehype'
 import { cn } from '@/lib/utils'
 import { getFileRenameSeq, wasFilePathRenamedSince, withFileSaveLock } from '@/store/file-actions'
 import {
@@ -435,6 +437,10 @@ function MarkdownLink({ children, className, href, node: _node, ...rest }: Compo
     return <span className={linkClass}>{children}</span>
   }
 
+  if (fileTarget && !isPreviewFileHref(fileTarget)) {
+    return <span>{children}</span>
+  }
+
   if (!fileTarget && !raw.startsWith('#')) {
     return (
       <ExternalLink className={linkClass} href={raw}>
@@ -494,7 +500,7 @@ const MARKDOWN_COMPONENTS = {
 
 // Passing either plugin list REPLACES Streamdown's defaults, so both spread them.
 const PREVIEW_REMARK_PLUGINS = [...Object.values(defaultRemarkPlugins), remarkPreviewFileLinks]
-const PREVIEW_REHYPE_PLUGINS = [...Object.values(defaultRehypePlugins), rehypePreviewHeadingIds]
+const PREVIEW_REHYPE_PLUGINS = [...DESKTOP_REHYPE_PLUGINS, rehypePreviewHeadingIds]
 
 export function MarkdownPreview({ filePath, text }: { filePath?: string; text: string }) {
   const mathText = useMemo(() => normalizeFilePreviewMath(text), [text])

@@ -32,8 +32,16 @@ vi.mock('@hermes/plugin-sdk', async () => {
     DialogHeader: () => null,
     DialogTitle: () => null,
     Input: () => null,
-    MessageTextContent: ({ media = true, text }: { media?: boolean; text: string }) => (
-      <span data-media={String(media)} data-testid="message-text-content">
+    MessageTextContent: ({
+      media = true,
+      previewOnly = false,
+      text
+    }: {
+      media?: boolean
+      previewOnly?: boolean
+      text: string
+    }) => (
+      <span data-media={String(media)} data-preview-only={String(previewOnly)} data-testid="message-text-content">
         {text}
       </span>
     ),
@@ -78,12 +86,16 @@ it('renders member replies through the shell message renderer, resolving media o
   const { getAllByTestId } = render(<GroupChatWorkspace group="Room" members={members} />)
   // The room paints once the async group-driver gate resolves to the legacy workspace.
   await waitFor(() => expect(getAllByTestId('message-text-content')).toHaveLength(3))
-  const bodies = getAllByTestId('message-text-content').map(el => [el.textContent, el.dataset.media])
+  const bodies = getAllByTestId('message-text-content').map(el => [
+    el.textContent,
+    el.dataset.media,
+    el.dataset.previewOnly
+  ])
 
   expect(bodies).toEqual([
-    ['Show me', 'true'],
-    ['MEDIA:/tmp/local.png', 'true'],
-    ['MEDIA:/tmp/remote.png', 'false']
+    ['Show me', 'true', 'false'],
+    ['MEDIA:/tmp/local.png', 'true', 'false'],
+    ['MEDIA:/tmp/remote.png', 'false', 'true']
   ])
 })
 

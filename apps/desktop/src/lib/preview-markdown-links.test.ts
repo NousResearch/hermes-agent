@@ -57,6 +57,8 @@ describe('remarkPreviewFileLinks', () => {
     const tree = {
       children: [
         link('../other.md'),
+        link('../other.md#todo'),
+        link('notes.xyz#backup.xyz'),
         link('/abs/note.md'),
         link('file:///tmp/a.md'),
         link('https://example.com'),
@@ -72,6 +74,8 @@ describe('remarkPreviewFileLinks', () => {
 
     expect(tree.children.map(node => node.url)).toEqual([
       `#preview/${encodeURIComponent('../other.md')}`,
+      `#preview/${encodeURIComponent('../other.md')}`,
+      `#preview/${encodeURIComponent('notes.xyz#backup.xyz')}`,
       `#preview/${encodeURIComponent('/abs/note.md')}`,
       `#preview/${encodeURIComponent('file:///tmp/a.md')}`,
       'https://example.com',
@@ -82,11 +86,120 @@ describe('remarkPreviewFileLinks', () => {
     ])
   })
 
-  it('classifies hrefs', () => {
-    expect(isPreviewFileHref('notes/a.md')).toBe(true)
-    expect(isPreviewFileHref('C:\\notes\\a.md')).toBe(true)
-    expect(isPreviewFileHref('javascript:alert(1)')).toBe(false)
-    expect(isPreviewFileHref('')).toBe(false)
+  it('classifies hrefs and rejects remote network, UNC, control-char, and oversized targets', () => {
+    for (const valid of ['notes/a.md', 'C:\\notes\\a.md', 'file:///tmp/a.md', 'file:///C:/docs/a.md']) {
+      expect(isPreviewFileHref(valid)).toBe(true)
+    }
+
+    for (const rejected of [
+      '',
+      '#heading',
+      'javascript:alert(1)',
+      'www.example.com',
+      '//cdn.example.com/a.md',
+      String.raw`\\server\share\a.md`,
+      String.raw`\windows\a.md`,
+      String.raw`/\server/share/a.md`,
+      String.raw`\/server/share/a.md`,
+      '/%2f/server/a.md',
+      '/%5c/server/a.md',
+      '/docs/..//archive/guide.md',
+      '/docs/%2e%2e//evil.com/a.md',
+      'file://server/share/a.md',
+      'file://localhost/tmp/a.md',
+      'file:////server/share/a.md',
+      'file:///%2f/server/a.md',
+      'file:///%5c/server/a.md',
+      '\u00a0//server/share/a.md',
+      '\u00a0notes/a.md',
+      '\u00ad//server/share/a.md',
+      '\u180e//server/share/a.md',
+      '\u200b//server/share/a.md',
+      '\u200bnotes/a.md',
+      '\u200bfile://server/share/a.md',
+      '\u200bhttps://example.com/a.md',
+      '\u200bjavascript:alert(1)',
+      '\u200bwww.example.com',
+      '\u200b#heading',
+      '\u202e//server/share/a.md',
+      '\u2066notes/a.md',
+      '\ufefffile://server/share/a.md',
+      '\ufeffnotes/a.md',
+      'notes/\ta.md',
+      `${'a'.repeat(4097)}.md`
+    ]) {
+      expect(isPreviewFileHref(rejected), rejected).toBe(false)
+    }
+  })
+
+  it('rewrites same-tree linkReference nodes without mutating shared definitions used by images', () => {
+    const tree = {
+      children: [
+        {
+          children: [{ type: 'text', value: 'Guide' }],
+          identifier: 'doc',
+          type: 'linkReference'
+        },
+        {
+          identifier: 'doc',
+          type: 'imageReference'
+        },
+        {
+          identifier: 'doc',
+          title: 'Sibling guide',
+          type: 'definition',
+          url: '../guide.md#intro'
+        }
+      ],
+      type: 'root'
+    }
+
+    remarkPreviewFileLinks()(tree)
+
+    expect(tree.children[0]).toEqual({
+      children: [{ type: 'text', value: 'Guide' }],
+      title: 'Sibling guide',
+      type: 'link',
+      url: `#preview/${encodeURIComponent('../guide.md')}`
+    })
+    expect(tree.children[1]).toEqual({ identifier: 'doc', type: 'imageReference' })
+    expect(tree.children[2]).toEqual({
+      identifier: 'doc',
+      title: 'Sibling guide',
+      type: 'definition',
+      url: '../guide.md#intro'
+    })
+  })
+
+  it('honors an empty first definition per CommonMark 4.7 instead of falling through to a later definition', () => {
+    const tree = {
+      children: [
+        {
+          children: [{ type: 'text', value: 'Empty' }],
+          identifier: 'doc',
+          type: 'linkReference'
+        },
+        {
+          identifier: 'doc',
+          type: 'definition',
+          url: ''
+        },
+        {
+          identifier: 'doc',
+          type: 'definition',
+          url: '../secret.md'
+        }
+      ],
+      type: 'root'
+    }
+
+    remarkPreviewFileLinks()(tree)
+
+    expect(tree.children[0]).toEqual({
+      children: [{ type: 'text', value: 'Empty' }],
+      identifier: 'doc',
+      type: 'linkReference'
+    })
   })
 })
 

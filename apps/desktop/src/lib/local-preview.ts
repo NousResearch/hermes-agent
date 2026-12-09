@@ -767,6 +767,61 @@ export async function openPreviewTargetInBrowser(target: PreviewTarget): Promise
   await bridge.openPreviewInBrowser(pathToFileUrl(filePath))
 }
 
+function hasDecodedSeparatorOrControl(segment: string): boolean {
+  for (let i = 0; i < segment.length; i += 1) {
+    const code = segment.charCodeAt(i)
+
+    if (code < 0x20 || code === 0x7f || code === 0x2f || code === 0x5c) {
+      return true
+    }
+  }
+
+  return false
+}
+
+/** Decode percent-encoded path segments from Markdown links (`quarter%20one.md`,
+ *  `report%231.md`) for renderer-side fallback resolution, rejecting escapes
+ *  that decode to path separators, ASCII controls, or dot-traversal segments. */
+function decodeMarkdownPreviewPath(rawPath: string): string | null {
+  for (let i = 0; i < rawPath.length; i += 1) {
+    const code = rawPath.charCodeAt(i)
+
+    if (code < 0x20 || code === 0x7f) {
+      return null
+    }
+  }
+
+  if (!/%[0-9a-fA-F]{2}/.test(rawPath)) {
+    return rawPath
+  }
+
+  const tokens = rawPath.split(/([/\\])/)
+
+  for (let i = 0; i < tokens.length; i += 2) {
+    const segment = tokens[i]
+
+    if (!segment || !/%[0-9a-fA-F]{2}/.test(segment)) {
+      continue
+    }
+
+    let decoded: string
+
+    try {
+      decoded = decodeURIComponent(segment)
+    } catch {
+      continue
+    }
+
+    if (hasDecodedSeparatorOrControl(decoded) || (decoded !== segment && (decoded === '.' || decoded === '..'))) {
+      return null
+    }
+
+    tokens[i] = decoded
+  }
+
+  return tokens.join('')
+}
+
 export function localPreviewTarget(rawTarget: string, cwd?: string | null): PreviewTarget | null {
   const raw = rawTarget.trim().replace(/^`|`$/g, '')
 
@@ -783,8 +838,14 @@ export function localPreviewTarget(rawTarget: string, cwd?: string | null): Prev
   if (/^file:\/\//i.test(raw)) {
     // A URL that does not parse, or encodes a separator, keeps its text undecoded.
     path = fileUrlToNativePath(raw) ?? raw.replace(/^file:\/\//i, '')
-  } else if (!raw.startsWith('/') && !isWindowsAbsolutePath(raw) && cwd) {
-    path = joinPath(cwd, raw)
+  } else {
+    const decoded = decodeMarkdownPreviewPath(raw)
+
+    if (decoded === null) {
+      return null
+    }
+
+    path = !decoded.startsWith('/') && !isWindowsAbsolutePath(decoded) && cwd ? joinPath(cwd, decoded) : decoded
   }
 
   const classified = classifyLocalPreviewFile(path)
@@ -818,9 +879,12 @@ export async function prepareRemoteHtmlTarget(
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
+async function enrichPreviewTarget(
+  target: PreviewTarget | null,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget | null> {
   if (
-    !isDesktopFsRemoteMode() ||
+    !isDesktopFsRemoteMode(scope) ||
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
@@ -854,6 +918,12 @@ export async function normalizeOrLocalPreviewTarget(
   cwd?: string | null,
   scope?: DesktopFsSessionScope
 ): Promise<PreviewTarget | null> {
+  // A remote backend's paths live on that gateway, not on this machine: never
+  // probe the desktop filesystem via native IPC for a remote session (#101683).
+  if (isDesktopFsRemoteMode(scope)) {
+    return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+  }
+
   try {
     const normalized = await window.hermesDesktop?.normalizePreviewTarget?.(rawTarget, cwd || undefined)
 
@@ -861,23 +931,20 @@ export async function normalizeOrLocalPreviewTarget(
       // Directories and dead links arrive as typed non-previewable results
       // (#101683). Locally they must not fall through to the renderer's blind
       // classification below, which would fabricate a text tab for a path
-      // that cannot be previewed. A remote backend's paths are not on this
-      // machine, so remote mode keeps the fabricated fallback the gateway
-      // read resolves later.
+      // that cannot be previewed.
       if (normalized.previewKind === 'directory' || normalized.previewKind === 'missing') {
-        return isDesktopFsRemoteMode() ? enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope) : null
+        return null
       }
 
-      return enrichPreviewTarget(normalized, scope)
+      return normalized
     }
 
     // The main process resolved the target against the real filesystem and
     // found nothing openable (`null`); an absent bridge yields `undefined` from
     // the optional call above instead. In local mode the main process's answer
     // is authoritative — the fallback below can only fabricate a broken
-    // preview tab (#101683). Remote-backend paths, and a dev server without
-    // the bridge, keep it.
-    if (!isDesktopFsRemoteMode() && normalized === null) {
+    // preview tab (#101683).
+    if (normalized === null) {
       return null
     }
   } catch {
@@ -885,5 +952,5 @@ export async function normalizeOrLocalPreviewTarget(
     // through to renderer-side local classification so text/images still open.
   }
 
-  return enrichPreviewTarget(localPreviewTarget(rawTarget, cwd), scope)
+  return localPreviewTarget(rawTarget, cwd)
 }

@@ -108,12 +108,45 @@ describe('MarkdownPreview', () => {
     })
   })
 
-  it('does not navigate a scriptable link', () => {
+  it('opens a relative markdown link with a fragment as the sibling file', async () => {
+    $previewTabs.set([])
+    render(<MarkdownPreview filePath="/vault/notes/index.md" text={'[next](../other.md#todo)'} />)
+
+    fireEvent.click(screen.getByRole('link', { name: 'next' }))
+
+    await waitFor(() => {
+      expect($previewTabs.get().some(tab => tab.target.kind === 'file' && tab.target.path === '/vault/other.md')).toBe(
+        true
+      )
+    })
+  })
+
+  it('does not navigate scriptable, protocol-relative, UNC, or crafted remote preview links and omits literal [blocked]', () => {
     $previewTabs.set([])
 
-    const { container } = render(<MarkdownPreview text={'[bad](javascript:alert(1))'} />)
+    const { container } = render(
+      <MarkdownPreview
+        text={`${String.raw`[bad](javascript:alert(1)), [cdn](//cdn.example.com/a.js), [unc](\\\\evil\\share\\a.md), [bs](\\evil\share\a.md), [remote](file://evil/share/a.md), [nested](/docs/..//archive/guide.md), [crafted-dot](#preview/%2Fdocs%2F..%2F%2Farchive%2Fguide.md), [crafted-unc](#preview/%5C%5Cevil%5Cshare%5Ca.md), [crafted-file](#preview/file%3A%2F%2Fevil%2Fshare%2Fa.md)`}, [bidi](\u202e//evil.com/a.md), and [bom](\ufeff//evil.com/a.md)`}
+      />
+    )
 
-    expect(container.querySelector('a[href^="javascript:"]')).toBeNull()
+    expect(container.querySelector('a')).toBeNull()
+    for (const label of [
+      'bad',
+      'cdn',
+      'unc',
+      'bs',
+      'remote',
+      'nested',
+      'crafted-dot',
+      'crafted-unc',
+      'crafted-file',
+      'bidi',
+      'bom'
+    ]) {
+      expect(container.textContent).toContain(label)
+    }
+    expect(container.textContent).not.toContain('[blocked]')
     expect($previewTabs.get()).toEqual([])
   })
 })

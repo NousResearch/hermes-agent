@@ -15,7 +15,7 @@ import {
   markRemoteFsRenameSupport,
   watchRemoteFsRenameSupport
 } from '@/lib/remote-fs-rename'
-import { $connection } from '@/store/session'
+import { $connection, getSessionOwnerHint } from '@/store/session'
 import { $workspaceChangeTick } from '@/store/workspace-events'
 
 export interface DesktopFsRemotePicker {
@@ -52,8 +52,38 @@ export function desktopFsCacheKey(connection: HermesConnection | null = $connect
   return connectionCacheKey(connection)
 }
 
-export function isDesktopFsRemoteMode() {
-  return $connection.get()?.mode === 'remote' || !hostHas('nativeHostFiles')
+export function isDesktopFsRemoteMode(scope?: DesktopFsSessionScope) {
+  if (!hostHas('nativeHostFiles')) {
+    return true
+  }
+
+  if (scope?.owner?.mode) {
+    return scope.owner.mode === 'remote'
+  }
+
+  if (scope?.owner?.connectionId) {
+    return scope.owner.connectionId !== 'local'
+  }
+
+  if (scope?.sessionId) {
+    const resolvedOwner = sessionFileOwnerScope(scope.sessionId)
+
+    if (resolvedOwner?.connectionId) {
+      return resolvedOwner.connectionId !== 'local'
+    }
+
+    const hint = getSessionOwnerHint(scope.sessionId)
+
+    if (hint?.mode) {
+      return hint.mode === 'remote'
+    }
+
+    if (hint?.connectionId) {
+      return hint.connectionId !== 'local'
+    }
+  }
+
+  return $connection.get()?.mode === 'remote'
 }
 
 // Active profile for FS/git REST calls. Without it the Electron api bridge
@@ -65,7 +95,7 @@ export function desktopFsProfile(): string | undefined {
 /** The chat a gateway file belongs to. A Docker agent's `/workspace` is that session's own
  *  sandbox, so a gateway read names it; a local (native) read has no use for it. */
 export interface DesktopFsSessionScope {
-  owner?: { connectionId?: string; profile?: string }
+  owner?: { connectionId?: string; mode?: 'local' | 'remote'; profile?: string }
   sessionId?: null | string
 }
 
@@ -94,7 +124,7 @@ export function desktopFsRequestRouteKey(options?: {
   sessionScope?: DesktopFsSessionScope
 }): string {
   const connection = $connection.get()
-  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode() ? 'remote' : 'local')
+  const mode = options?.operationScope?.mode ?? (isDesktopFsRemoteMode(options?.sessionScope) ? 'remote' : 'local')
 
   if (mode === 'local') {
     return 'local'
@@ -179,9 +209,7 @@ export async function readDesktopFileText(
   path: string,
   scope?: DesktopFsSessionScope
 ): Promise<HermesReadFileTextResult> {
-  const remoteOwner = Boolean(scope?.owner?.connectionId && scope.owner.connectionId !== 'local')
-
-  if (!isDesktopFsRemoteMode() && !remoteOwner) {
+  if (!isDesktopFsRemoteMode(scope)) {
     const result = await bridge().readFileText(path)
 
     if (isReadFileErrorResult(result)) {
@@ -208,7 +236,7 @@ export async function writeDesktopFileText(
 ): Promise<{ path: string }> {
   const desktop = bridge()
 
-  if (!isDesktopFsRemoteMode()) {
+  if (!isDesktopFsRemoteMode(scope)) {
     if (!desktop.writeTextFile) {
       throw new Error('Saving is not available')
     }
@@ -236,7 +264,7 @@ export async function createRemoteDir(path: string): Promise<string> {
 }
 
 export async function readDesktopFileDataUrl(path: string, scope?: DesktopFsSessionScope): Promise<string> {
-  if (!isDesktopFsRemoteMode()) {
+  if (!isDesktopFsRemoteMode(scope)) {
     const result = await bridge().readFileDataUrl(path)
 
     if (isReadFileErrorResult(result)) {

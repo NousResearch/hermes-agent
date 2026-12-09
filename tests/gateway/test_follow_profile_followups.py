@@ -374,3 +374,38 @@ async def test_follow_session_drops_removed_mcp_servers_and_cached_secrets_on_em
     finally:
         await owner.close()
         store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_follow_session_keeps_cached_mcp_secrets_when_the_profile_is_missing_or_unreadable(home):
+    """A missing or unreadable ``config.yaml`` falls back to the frozen ``mcp_servers`` with their cached
+    private values (in-process and managed-worker config); a valid empty ``{}`` profile drops both."""
+    import shutil
+    from gateway.session_managed_worker import _worker_config
+    from gateway.session_policy import policy_for_source, policy_scope
+    from hermes_cli import config_effective
+
+    srv = {'url': 'http://127.0.0.1:8/mcp', 'headers': {'Authorization': 'Bearer cached-tok'}}
+    _profile(home, 'm', 1, 'k', mcp_servers={'srv': srv})
+    store, runner, authority, owner = _owner(home)
+    try:
+        policy = policy_for_source(runner, (await _create_bot_chat(owner, authority, home, 'cached-mcp')).source)
+        path = home / 'config.yaml'
+        shutil.rmtree(home / 'backups', ignore_errors=True)
+
+        def unreadable():
+            path.write_text('mcp_servers: [unclosed\n')
+            config_effective._LAST_GOOD_USER_RAW.pop(str(path), None)
+            config_effective._EFFECTIVE_CACHE.pop(str(path), None)
+        for broken in (path.unlink, unreadable):
+            broken()
+            assert policy.read_profile(authority) is None
+            with policy_scope(policy, authority=authority):
+                for cfg in (policy.config(authority), _worker_config(authority, policy)):
+                    assert cfg['mcp_servers']['srv']['headers'] == {'Authorization': 'Bearer cached-tok'}
+        path.write_text('{}\n')
+        with policy_scope(policy, authority=authority):
+            assert 'cached-tok' not in json.dumps(policy.config(authority))
+    finally:
+        await owner.close()
+        store.close_all_db_handles()

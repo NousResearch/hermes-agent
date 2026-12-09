@@ -1545,6 +1545,11 @@ def _start_server_runtime(
     # The SPA bootstrap reads this so profile-less deep links (/chat?resume=<id>) inherit the
     # launcher's preselected profile instead of silently running in the launch scope (#73085).
     app.state.initial_profile = str(initial_profile or "")
+    # A headless backend whose spawner handed it the token (Desktop's SSH token file, a
+    # HERMES_DASHBOARD_SESSION_TOKEN pin or token file) serves a client that already holds it, so
+    # GET / does not publish it to every local account or sandbox that can reach the port.
+    if headless and (ssh_session_token or os.environ.get("HERMES_DASHBOARD_SESSION_TOKEN")):
+        app.state.withhold_session_token = True
     # Before multi-profile activation can mirror a turn's profile into HERMES_HOME.
     from hermes_cli.isolated_scope import record_launch_scope
     record_launch_scope(isolated=isolated, desktop_owned=is_desktop_owned_backend())

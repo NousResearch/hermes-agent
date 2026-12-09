@@ -24,19 +24,30 @@ PROMPT_EXPANSIONS = [
     pytest.param("a='\\140reboot\\140'; echo ${a@P}", id="single-quoted-value"),
     pytest.param("a='$(touch marker)'; echo \"${a@P}\"", id="double-quoted-expansion"),
     pytest.param("a='\\140reboot\\140'; ${a[0]@P}", id="array-element"),
+    pytest.param("echo ${a[ 0 ]@P}", id="subscript-with-spaces"),
+    pytest.param("i=0; echo ${a[${i}]@P}", id="subscript-with-braces"),
+    pytest.param("echo ${a[$(echo 0 )]@P}", id="subscript-with-substitution"),
     pytest.param("a='\\140reboot\\140'; echo $(echo ${a@P})", id="in-substitution"),
     pytest.param("a='\\140reboot\\140'; echo ${a@\\\nP}", id="line-continuation"),
     pytest.param("bash -c 'a=\"\\140touch marker\\140\"; echo ${a@P}'", id="shell-carrier-argument"),
+    pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body"),
+    pytest.param("echo $'\\'' ${a@P} \\'", id="after-ansi-c-quote"),
+    pytest.param("echo \"$(echo \"'\")${a@P}'\"", id="quote-in-substitution"),
+    pytest.param("echo x | xargs -I{} bash -c 'echo ${a@P}'", id="xargs-carrier"),
+    pytest.param("find . -exec bash -c 'echo ${a@P}' \\;", id="find-exec-carrier"),
+    pytest.param("trap 'echo ${a@P}' EXIT", id="trap-carrier"),
+    # A mention bash does not expand is flagged too: telling it apart needs bash's own lexer.
+    pytest.param("echo '${a@P}'", id="single-quoted-mention"),
+    pytest.param("echo \\${a@P}", id="escaped-mention"),
+    pytest.param("echo ok  # ${a@P}", id="commented-mention"),
+    pytest.param("echo ${a//@P}", id="pattern-text"),
 ]
 
 NOT_RUN = [
     pytest.param(f"a=x; echo ${{a@{op}}}", id=f"transform-{op}") for op in "QEAKakuUL"
 ] + [
     pytest.param("echo ${a}", id="plain"),
-    pytest.param("echo '${a@P}'", id="single-quoted"),
-    pytest.param("echo \\${a@P}", id="escaped"),
-    pytest.param("echo \"literal \\${a@P}\"", id="escaped-in-double-quotes"),
-    pytest.param("echo ok  # ${a@P}", id="comment"),
+    pytest.param("echo ${a@p}", id="lowercase-p"),
 ]
 
 
@@ -77,12 +88,15 @@ def test_prompt_expansion_is_a_finding_only_a_human_may_approve_once(command, ga
 
 
 @pytest.mark.parametrize("bypass", ["yolo", "off"])
-def test_yolo_and_off_refuse_a_prompt_expansion(bypass, gate, monkeypatch):
+@pytest.mark.parametrize("command", [
+    pytest.param("${a=\\140reboot\\140}${a@P}", id="default-assign"),
+    pytest.param("echo ${a[ 0 ]@P}", id="subscript-with-spaces"),
+    pytest.param("cat <<EOF\n'${a@P}'\nEOF", id="quotes-in-heredoc-body")])
+def test_yolo_and_off_refuse_a_prompt_expansion(bypass, command, gate, monkeypatch):
     if bypass == "yolo":
         monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", True)
     else:
         gate("off")
-    command = "${a=\\140reboot\\140}${a@P}"
     assert check_all_command_guards(command, "local", approval_callback=MagicMock())["approved"] is False
     assert check_preconfirmed_command_guards(command, "local")["approved"] is False
     assert check_all_command_guards("echo ${a@Q}", "local", approval_callback=MagicMock())["approved"] is True

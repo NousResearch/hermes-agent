@@ -168,7 +168,7 @@ If you hit the blocklist, the tool call returns an explanatory error to the agen
 
 The floor also fails closed on a command whose shell quoting cannot be parsed (`grep 'unterminated`): the error says `malformed executable payload`. Quoting is judged on the command exactly as written, so shell-valid escapes inside a quoted pattern (`grep -o "[^\"]*" file`) are not malformed, and an escaped quote before a separator (`echo "a\"b"; reboot`) does not hide the command that follows it.
 
-A command that expands a variable as a prompt string (`${name@P}`, unquoted or in double quotes) can run command substitutions held in the variable's value, which the scan reads as plain data. It is handled like a command too complex to scan fully: only a person may approve it, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) run nothing and are unaffected.
+A command that may expand a variable as a prompt string (any `${name@P}`, quoted, commented or not) is handled like a command too complex to scan fully: only a person may approve it, once (smart approval does not decide it), and YOLO, `approvals.mode: off` and unattended approve modes refuse it. Bash runs command substitutions held in such a value, which the scan reads as plain data. Because quoting cannot be judged reliably here, a literal `@P}` in a quoted argument (a `grep` pattern, an `echo` text) gets the same prompt. The other `${name@…}` transforms (`@Q`, `@E`, `@A`, `@U` and so on) run nothing and are unaffected.
 
 ### User-Defined Deny Rules (`approvals.deny`)
 

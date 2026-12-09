@@ -27,12 +27,7 @@ import type { LocalRuntimeJob } from '@/types/hermes'
 
 import { ModelCatalogMenu, ModelMenuCloseContext, type ModelMenuController } from '../../model-catalog-menu'
 import { resetRecentModels } from '../filter-state'
-import {
-  resetWebTelemetry,
-  setWebTelemetryConsent,
-  setWebTelemetrySink,
-  type WebTelemetryEvent
-} from '../telemetry'
+import { resetWebTelemetry, setWebTelemetryConsent, setWebTelemetrySink, type WebTelemetryEvent } from '../telemetry'
 
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -382,7 +377,7 @@ describe('the portal picker filters the displayed catalog', () => {
 
     const floatingCss = readFileSync(resolve(__dirname, '../../../redesign/portal-floating.css'), 'utf8')
 
-    expect(floatingCss).toContain("[data-model-picker-heading]")
+    expect(floatingCss).toContain('[data-model-picker-heading]')
     expect(floatingCss).toContain('text-transform: none;')
     expect(floatingCss).toContain('letter-spacing: 0;')
     expect(floatingCss).toContain('font-size: var(--portal-type-compact-size);')
@@ -403,7 +398,9 @@ describe('the portal picker filters the displayed catalog', () => {
     expect(floatingCss).toContain('background-color: var(--portal-surface-floating);')
     expect(floatingCss).toContain('border: 1px solid var(--portal-stroke-floating-menu);')
     // Global dialogs and toasts stay on --portal-surface-elevated.
-    expect(floatingCss).toMatch(/\[data-slot='dialog-content'\][\s\S]*background-color: var\(--portal-surface-elevated\);/)
+    expect(floatingCss).toMatch(
+      /\[data-slot='dialog-content'\][\s\S]*background-color: var\(--portal-surface-elevated\);/
+    )
     expect(filtersCss).toContain('background: var(--portal-surface-floating);')
     expect(filtersCss).toContain('border: 1px solid var(--portal-stroke-floating-menu);')
   })

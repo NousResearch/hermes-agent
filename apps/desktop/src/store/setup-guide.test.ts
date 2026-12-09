@@ -134,23 +134,26 @@ it.each([
   ['old schema', 'Invalid params: sessionless Extra inputs are not permitted [type=extra_forbidden]', true, 2],
   ['version skew', 'App and backend out of sync (different versions)', true, 1],
   ['network failure', 'Gateway disconnected', false, 1]
-])('offers explicit recovery for %s without falling back to a setup chat', async (_name, message, upgradeRequired, calls) => {
-  const run = await import('./setup-guide')
-  const { $setupGuidePhase } = await import('./onboarding-phase')
-  const request = vi.fn().mockRejectedValue(new Error(message))
+])(
+  'offers explicit recovery for %s without falling back to a setup chat',
+  async (_name, message, upgradeRequired, calls) => {
+    const run = await import('./setup-guide')
+    const { $setupGuidePhase } = await import('./onboarding-phase')
+    const request = vi.fn().mockRejectedValue(new Error(message))
 
-  await run.decideOnboarding(request as never)
-  expect(run.$guideRecovery.get()).toMatchObject({ message, upgradeRequired })
-  expect($setupGuidePhase.get()).toBe('idle')
-  expect(request).toHaveBeenCalledTimes(calls)
-  expect(request).toHaveBeenCalledWith('onboarding.state', { sessionless: true }, 0, undefined)
+    await run.decideOnboarding(request as never)
+    expect(run.$guideRecovery.get()).toMatchObject({ message, upgradeRequired })
+    expect($setupGuidePhase.get()).toBe('idle')
+    expect(request).toHaveBeenCalledTimes(calls)
+    expect(request).toHaveBeenCalledWith('onboarding.state', { sessionless: true }, 0, undefined)
 
-  request.mockResolvedValue({ run: true, eligible: false, started: true, step: 'model' })
-  await run.$guideRecovery.get()!.retry()
-  expect(run.$guideRecovery.get()).toBeNull()
-  expect($setupGuidePhase.get()).toBe('shown')
-  expect(request.mock.calls.every(([method]) => method === 'onboarding.state')).toBe(true)
-})
+    request.mockResolvedValue({ run: true, eligible: false, started: true, step: 'model' })
+    await run.$guideRecovery.get()!.retry()
+    expect(run.$guideRecovery.get()).toBeNull()
+    expect($setupGuidePhase.get()).toBe('shown')
+    expect(request.mock.calls.every(([method]) => method === 'onboarding.state')).toBe(true)
+  }
+)
 
 it('offers recovery for Run again and keeps classic mode free of guide recovery', async () => {
   const run = await import('./setup-guide')
@@ -217,7 +220,8 @@ it('pins recovery retries to the failed gateway and profile, not the new foregro
   const gateway = await import('./gateway')
   const api = await import('@/api/client')
   vi.spyOn(gateway, 'activeGateway').mockReturnValue({} as never)
-  const routed = vi.spyOn(gateway, 'requestGatewayForAgent')
+  const routed = vi
+    .spyOn(gateway, 'requestGatewayForAgent')
     .mockRejectedValueOnce(new Error('sessionless: extra_forbidden'))
     .mockResolvedValue({ run: true, eligible: false, started: true, step: 'model' })
   api.setApiRequestConnection('alpha')

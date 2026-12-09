@@ -1,0 +1,19 @@
+name: ioconnex-price-tracker
+title: IOConnex Price Tracker
+repo: https://github.com/Anon2052/ioconnex-hermes-plugins
+sha: 2fa580f2073d53440a978baf4d69cb620cdb1b74
+subdir: ioconnex-price-tracker
+description: "Live product prices and best-price comparison across reputable stores through IOConnex's hosted MCP server. Agent Plugins v1 package (plugin.json + mcp.json + one workflow skill), configuration only. Disclosure — every tool call goes to IOConnex's hosted server (prices.ioconnex.dev); product queries and URLs are sent there to be answered, prices are read from public store pages at call time and can change before purchase, and the tool set is served by that server at runtime, not covered by the pinned sha. No account or API key: a free tier covers 50 calls per IP per month, then calls cost $0.005-$0.03 USDC via x402 (Base, Solana, Arbitrum, Polygon) — the live price is always in the server's 402 challenge, and paying requires an x402-capable wallet Hermes does not provide. The package marks the server untrusted, so Hermes asks before any tool the server does not mark read-only (all three tools are marked read-only) and refuses them in unattended runs."
+maintainer: Anon2052
+tier: community
+category: web
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/Anon2052/ioconnex-hermes-plugins/tree/main/ioconnex-price-tracker#readme
+version: "1.0.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

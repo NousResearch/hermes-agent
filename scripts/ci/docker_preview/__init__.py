@@ -1,4 +1,4 @@
-"""Preview images of pull requests, built on request and published to the preview registry.
+"""Preview images of pull requests, built on request and published to Docker Hub.
 
 A member of the ``all-of-nous`` team comments ``/preview`` on a pull request; the workflow
 ``.github/workflows/docker-preview.yml`` runs the subcommands of ``__main__`` from the
@@ -12,7 +12,7 @@ default-branch commit of the event. Modules, in the order the workflow uses them
 - ``plan`` — base, version, tags and the variants still to build, from git metadata;
 - ``stamp`` — the trusted install stamp staged into the PR's build context;
 - ``oci`` — offline validation of the untrusted build artifacts;
-- ``registry`` — anonymous reads of the preview registry;
+- ``registry`` — anonymous reads of Docker Hub's ``nousresearch/hermes-agent``;
 - ``publish`` — write-once copy of validated archives, per-variant outcomes;
 - ``report`` — the machine-readable result, job summary and verdict;
 - ``github`` — GitHub API transport behind one ``Fetch`` seam; ``actions`` — step I/O.

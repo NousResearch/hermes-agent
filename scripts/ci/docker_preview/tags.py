@@ -1,6 +1,6 @@
 """Preview image tag names: the one place that renders and parses them.
 
-A preview image of a pull request is published to the preview registry under
+A preview image of a pull request is published to Docker Hub under
 ``v<base>-pr<N>-<sha7>`` (slim) and ``…-desktop`` (desktop). The contract also names
 single-arch forms ``…-<arch>`` and ``…-<arch>-desktop``; they are never published and never
 selectable. ``<base>`` is the

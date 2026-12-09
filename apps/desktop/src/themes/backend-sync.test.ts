@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   $backendCustomCSS,
+  $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
   __resetBackendSkinSync,
@@ -166,5 +167,38 @@ describe('ingestBackendSkin', () => {
     const fresh = await import('./backend-sync')
 
     expect(fresh.$backendThemes.get()).toEqual({})
+  })
+
+  it('tracks per-profile lastSynced baselines and backend profile skins independently', () => {
+    ingestBackendSkin(skin('neon'), { apply: true, profile: 'default' })
+    expect($pendingSkinApply.get()).toBe('neon')
+    $pendingSkinApply.set(null)
+
+    // Another profile applying the same skin name must not be suppressed by default's baseline.
+    ingestBackendSkin(skin('neon'), { apply: true, profile: 'hermes-contributor' })
+    expect($pendingSkinApply.get()).toBe('neon')
+    expect($backendProfileSkins.get()).toEqual({
+      default: 'neon',
+      'hermes-contributor': 'neon'
+    })
+
+    // Switching back to stock default removes that profile's backend fallback without touching others.
+    $pendingSkinApply.set(null)
+    ingestBackendSkin(skin('default'), { apply: true, profile: 'hermes-contributor' })
+    expect($pendingSkinApply.get()).toBe('default')
+    expect($backendProfileSkins.get()).toEqual({ default: 'neon' })
+  })
+
+  it('registers a non-active profile skin without clobbering active $backendCustomCSS when updateCustomCSS=false', () => {
+    ingestBackendSkin(skinWithCSS('mono', '.active { color: gold; }'), { apply: false, profile: 'default' })
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+
+    ingestBackendSkin(skinWithCSS('mono', '.other { color: red; }'), {
+      apply: false,
+      profile: 'hermes-contributor',
+      updateCustomCSS: false
+    })
+    expect($backendCustomCSS.get().mono).toBe('.active { color: gold; }')
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('mono')
   })
 })

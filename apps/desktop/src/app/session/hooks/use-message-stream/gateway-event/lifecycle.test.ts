@@ -5,6 +5,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useStatusSnapshot } from '@/app/shell/hooks/use-status-snapshot'
 import { getStatus } from '@/hermes'
 import { $setupReadyTick } from '@/store/live-sync'
+import { $activeGatewayProfile } from '@/store/profile'
+import {
+  $backendCustomCSS,
+  $backendProfileSkins,
+  $backendThemes,
+  $pendingSkinApply,
+  __resetBackendSkinSync
+} from '@/themes/backend-sync'
 
 import { handleLifecycleEvent } from './lifecycle'
 import type { GatewayEventContext } from './types'
@@ -103,5 +111,103 @@ describe('handleLifecycleEvent setup.ready', () => {
 
     expect(requestGateway).not.toHaveBeenCalled()
     expect($setupReadyTick.get()).toBe(0)
+  })
+})
+
+describe('handleLifecycleEvent multiplexed profile skins (HADESK-628)', () => {
+  const skinEventCtx = (
+    type: 'gateway.ready' | 'skin.changed',
+    payload: Record<string, unknown>,
+    opts: { eventProfile?: string; fromActiveSource?: boolean } = {}
+  ): GatewayEventContext => ({
+    deps: {} as GatewayEventContext['deps'],
+    event: { payload, profile: opts.eventProfile, type },
+    explicitSid: '',
+    fromActiveSource: () => opts.fromActiveSource ?? true,
+    isActiveEvent: false,
+    occurredAt: 1_700_000_200,
+    payload: payload as GatewayEventContext['payload'],
+    scheduleConfigRefresh: vi.fn(),
+    sessionId: null
+  })
+
+  const synthwave = {
+    name: 'synthwave-84',
+    profile: 'hermes-contributor',
+    colors: { background: '#262335', ui_accent: '#ff7edb', banner_text: '#f4eee4' },
+    customCSS: ':root { --portal-skin-window: #1c1528; }'
+  }
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    __resetBackendSkinSync()
+    $activeGatewayProfile.set('hermes-contributor')
+  })
+
+  afterEach(() => {
+    $activeGatewayProfile.set('default')
+    __resetBackendSkinSync()
+    window.localStorage.clear()
+  })
+
+  it('seeds served secondary profile skins from gateway.ready without misattributing launch-home skin', () => {
+    // Primary socket stamps event.profile to the active profile (hermes-contributor),
+    // while ready.skin belongs to default (skin_profile: 'default').
+    const readyPayload = {
+      skin: { name: 'ares', colors: { background: '#111111', ui_accent: '#ff0000' }, customCSS: '.def {}' },
+      skin_profile: 'default',
+      profile_skins: {
+        'hermes-contributor': synthwave
+      }
+    }
+
+    expect(
+      handleLifecycleEvent(skinEventCtx('gateway.ready', readyPayload, { eventProfile: 'hermes-contributor' }))
+    ).toBe(true)
+
+    expect($backendThemes.get()['synthwave-84']?.name).toBe('synthwave-84')
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('synthwave-84')
+    expect($backendProfileSkins.get().default).toBe('ares')
+    expect($pendingSkinApply.get()).toBeNull()
+    // Default's built-in customCSS must not clobber the active secondary profile's CSS store.
+    expect($backendCustomCSS.get().ares).toBeUndefined()
+  })
+
+  it('applies skin.changed for the active secondary profile on the shared primary socket', () => {
+    expect(handleLifecycleEvent(skinEventCtx('skin.changed', synthwave, { eventProfile: 'hermes-contributor' }))).toBe(
+      true
+    )
+
+    expect($backendThemes.get()['synthwave-84']?.name).toBe('synthwave-84')
+    expect($pendingSkinApply.get()).toBe('synthwave-84')
+  })
+
+  it('does not hijack the active secondary profile when launch-home default emits skin.changed', () => {
+    const defaultChanged = {
+      name: 'slate',
+      profile: 'default',
+      colors: { background: '#10141c', ui_accent: '#7aa2f7' },
+      customCSS: '.default-only {}'
+    }
+
+    // Even though use-gateway-boot stamps event.profile='hermes-contributor' on session-less
+    // shared-primary events, payload.profile='default' must keep it off hermes-contributor.
+    expect(
+      handleLifecycleEvent(skinEventCtx('skin.changed', defaultChanged, { eventProfile: 'hermes-contributor' }))
+    ).toBe(true)
+
+    expect($pendingSkinApply.get()).toBeNull()
+    expect($backendCustomCSS.get().slate).toBeUndefined()
+    expect($backendProfileSkins.get().default).toBe('slate')
+  })
+
+  it('registers a background secondary profile custom skin without repainting active default', () => {
+    $activeGatewayProfile.set('default')
+
+    expect(handleLifecycleEvent(skinEventCtx('skin.changed', synthwave, { eventProfile: 'default' }))).toBe(true)
+
+    expect($pendingSkinApply.get()).toBeNull()
+    expect($backendThemes.get()['synthwave-84']?.name).toBe('synthwave-84')
+    expect($backendProfileSkins.get()['hermes-contributor']).toBe('synthwave-84')
   })
 })

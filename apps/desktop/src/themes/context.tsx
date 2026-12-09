@@ -25,6 +25,7 @@ import { setAppearance } from '@/store/translucency'
 import { $accentOverride } from './accent-override'
 import {
   $backendCustomCSS,
+  $backendProfileSkins,
   $backendThemes,
   $pendingSkinApply,
   localDisplaySkinName,
@@ -145,8 +146,12 @@ const BOOT_PROFILE_KEY = typeof window === 'undefined' ? 'default' : (localDispl
 // for the rest of the session — it paints as soon as the registry can resolve it.
 // Null is "no pick": normalizeSkin resolves it to the shell's default at paint
 // time, so it follows a live shell flip.
+// Precedence: saved Desktop appearance > non-default backend skin configured
+// for this profile > Electron boot-time local bridge fallback.
 const storedSkin = (profile: string): null | string =>
-  skinPref.stored(profile) ?? (profile === BOOT_PROFILE_KEY ? localDisplaySkinName : null)
+  skinPref.stored(profile) ??
+  $backendProfileSkins.get()[profile] ??
+  (profile === BOOT_PROFILE_KEY ? localDisplaySkinName : null)
 
 /** The live profile's committed theme: what the ThemeProvider paints without a preview. */
 export const committedTheme = (): DesktopTheme =>
@@ -582,6 +587,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   // grid, and `/skin` without a reload.
   const userThemes = useStore($userThemes)
   const backendThemes = useStore($backendThemes)
+  const backendProfileSkins = useStore($backendProfileSkins)
   const backendCustomCSS = useStore($backendCustomCSS)
   const registryVersion = useStore($registryVersion)
 
@@ -648,12 +654,16 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
   // The committed skin, resolved against the CURRENT registry — so a stored
   // backend skin that failed to resolve at boot paints once the gateway seeds it.
+  // When no Desktop appearance is saved, follow a non-default backend skin
+  // reported for this profile (e.g. from `gateway.ready.profile_skins`).
+  const effectiveThemeName = themeName ?? backendProfileSkins[profileKey] ?? null
+
   const committedName = useMemo(
-    () => normalizeSkin(themeName, portalShell),
+    () => normalizeSkin(effectiveThemeName, portalShell),
     // normalizeSkin resolves through the merged registry and the shell's default;
     // the stores are its reactivity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [themeName, portalShell, userThemes, backendThemes, registryVersion]
+    [effectiveThemeName, portalShell, userThemes, backendThemes, registryVersion]
   )
 
   const paintedName = preview ? preview.name : committedName

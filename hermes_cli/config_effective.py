@@ -28,7 +28,7 @@ from hermes_cli import config as _config
 from hermes_cli import managed_scope
 from hermes_cli.config_backend import read_config_doc, user_config_ignored
 from hermes_cli.config_env_refs import _env_ref_lookup, one_override_scope_per_read
-from hermes_cli.config_read_errors import _warn_config_parse_failure
+from hermes_cli.config_read_errors import _warn_config_parse_failure, section_mapping
 from hermes_constants import get_default_hermes_root, get_hermes_home
 
 # path -> raw user mapping from the last successful parse in this process; served (through the
@@ -69,6 +69,8 @@ def _store_effective_cache(path_key: str, cache_sig: Optional[tuple[Any, ...]], 
 
 
 def _effective(raw: dict[str, Any]) -> dict[str, Any]:
+    if "agent" in raw:  # a non-mapping `agent:` reads as {}, as in load_config (#144067)
+        raw = {**raw, "agent": section_mapping(raw, "agent")}
     expanded = _config._expand_env_vars(raw)
     merged = managed_scope.apply_managed_overlay(expanded if isinstance(expanded, dict) else {})
     return _config._normalize_root_model_keys(merged if isinstance(merged, dict) else {})

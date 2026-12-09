@@ -851,6 +851,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,
       notConnectedErrorMessage: GATEWAY_NOT_CONNECTED_MESSAGE,
+      onCapabilitiesError: (error, info) =>
+        console.warn(
+          `[gateway] capability handshake (${info.method}) failed after ${info.attempts} ${info.attempts === 1 ? 'attempt' : 'attempts'}:`,
+          error
+        ),
       // The channel already answered -32603; surface the crash in devtools like the dial-failure sink.
       onRequestHandlerError: (error, request) =>
         console.error(`[gateway] server request handler crashed for ${request.method} (${request.id}):`, error),

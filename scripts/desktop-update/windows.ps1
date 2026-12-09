@@ -220,6 +220,8 @@ try {
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hWnd);
 [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
 [DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);
+[DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+public static extern uint GetLongPathName(string lpszShortPath, System.Text.StringBuilder lpszLongPath, uint cchBuffer);
 '@ -ErrorAction Stop
     $script:Win32 = $true
 } catch { $script:Win32 = $false }
@@ -804,11 +806,110 @@ $script:FollowupText = New-Object System.Collections.Generic.List[string]
 $script:ManualFollowup = $false
 $script:Committed = $false
 $script:UpdateInterrupted = $false
+$script:SkipRelaunch = $false
+$script:RelaunchGateChecked = $false
+$script:DesktopBuildOwed = $false
 function Add-Followup([string]$Warning, [string]$Sentence, [switch]$Manual) {
     $script:Warnings.Add($Warning)
     $script:FollowupText.Add($Sentence)
     if ($Manual) { $script:ManualFollowup = $true }
     Write-HandoffLog "WARNING: $Warning"
+}
+
+function Resolve-WindowsLongPath([string]$FullPath) {
+    if (-not $script:Win32 -or [string]::IsNullOrWhiteSpace($FullPath)) { return $FullPath }
+    $probe = $FullPath
+    $tail = New-Object System.Collections.Generic.List[string]
+    while ($probe -and -not (Test-Path -LiteralPath $probe)) {
+        $parent = Split-Path -Parent $probe
+        if (-not $parent -or $parent -eq $probe) { return $FullPath }
+        $tail.Add((Split-Path -Leaf $probe))
+        $probe = $parent
+    }
+    if (-not $probe) { return $FullPath }
+    try {
+        $sb = New-Object System.Text.StringBuilder 32768
+        $len = [HermesHandoff.Win32]::GetLongPathName($probe, $sb, [uint32]$sb.Capacity)
+        if ($len -le 0 -or $len -ge $sb.Capacity) { return $FullPath }
+        $resolved = $sb.ToString()
+        for ($i = $tail.Count - 1; $i -ge 0; $i--) {
+            $resolved = Join-Path $resolved $tail[$i]
+        }
+        return $resolved
+    } catch {
+        return $FullPath
+    }
+}
+
+function ConvertTo-CanonicalWindowsPath([string]$RawPath) {
+    if ([string]::IsNullOrWhiteSpace($RawPath)) { return $null }
+    $trimmed = $RawPath.Trim()
+    if ($trimmed -match '^(?i)[\\/]{2}\?[\\/]UNC[\\/](.+)$') {
+        $trimmed = '\\' + $Matches[1]
+        if ($trimmed -match '(^|[\\/])\.\.([\\/]|$)') { return $null }
+    } elseif ($trimmed -match '^(?i)[\\/]{2}\?[\\/](.+)$') {
+        $trimmed = $Matches[1]
+        if ($trimmed -match '(^|[\\/])\.\.([\\/]|$)') { return $null }
+    }
+    # Require a fully qualified drive path (C:\...) or UNC path (\\server\share\...)
+    # before GetFullPath so relative paths cannot resolve against the checkout cwd.
+    if ($trimmed -notmatch '^(?:[A-Za-z]:[\\/]|[\\/]{2}[^\\/]+[\\/][^\\/]+)') {
+        return $null
+    }
+    try {
+        $full = Resolve-WindowsLongPath ([System.IO.Path]::GetFullPath($trimmed))
+        return $full.TrimEnd('\', '/')
+    } catch {
+        return $null
+    }
+}
+
+function Test-WindowsRelaunchInsideCheckout([string]$RootPath, [string]$ExePath) {
+    # Parity with posix.sh::linux_gate: the relaunch target must live strictly inside
+    # <InstallRoot>\apps\desktop\release\win*-unpacked\ (case-insensitive, segment-bounded).
+    $canonRoot = ConvertTo-CanonicalWindowsPath $RootPath
+    $canonExe = ConvertTo-CanonicalWindowsPath $ExePath
+    if (-not $canonRoot -or -not $canonExe) { return $false }
+    $releasePrefix = ($canonRoot + '\apps\desktop\release\')
+    if (-not $canonExe.StartsWith($releasePrefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+        return $false
+    }
+    $tail = $canonExe.Substring($releasePrefix.Length)
+    $sepIdx = $tail.IndexOf('\')
+    if ($sepIdx -le 0 -or $sepIdx -ge ($tail.Length - 1)) {
+        return $false
+    }
+    $unpackedDir = $tail.Substring(0, $sepIdx)
+    return ($unpackedDir -imatch '^win(?:-[a-z0-9]+)?-unpacked$')
+}
+
+function Get-WindowsRebuiltDesktopExe([string]$RootPath) {
+    if ([string]::IsNullOrWhiteSpace($RootPath)) { return $null }
+    $releaseDir = Join-Path $RootPath 'apps\desktop\release'
+    if (-not (Test-Path -LiteralPath $releaseDir -PathType Container)) { return $null }
+    foreach ($dir in @('win-unpacked', 'win-arm64-unpacked', 'win-ia32-unpacked')) {
+        $candidate = Join-Path (Join-Path $releaseDir $dir) 'Hermes.exe'
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            return $candidate
+        }
+    }
+    return $null
+}
+
+function Invoke-WindowsRelaunchSkewGate {
+    if ($script:RelaunchGateChecked) { return }
+    if (-not $script:Committed -or $finalCode -ne 0 -or [string]::IsNullOrWhiteSpace($RelaunchExe)) { return }
+    $script:RelaunchGateChecked = $true
+    if (-not (Test-WindowsRelaunchInsideCheckout $InstallRoot $RelaunchExe)) {
+        $script:SkipRelaunch = $true
+        $rebuiltExe = if (-not $script:DesktopBuildOwed) { Get-WindowsRebuiltDesktopExe $InstallRoot } else { $null }
+        $skewSentence = if ($rebuiltExe) {
+            "the external Windows Desktop install at $RelaunchExe was not replaced. Launch the rebuilt app at $rebuiltExe, or update or reinstall the Desktop app to match."
+        } else {
+            "the external Windows Desktop install at $RelaunchExe was not replaced. Update or reinstall the Desktop app to match."
+        }
+        Add-Followup "relaunch: skew: $skewSentence" $skewSentence -Manual
+    }
 }
 
 function Test-DesktopAlive {
@@ -1892,6 +1993,7 @@ try {
         }
         if ($rebuildFailure) {
             $desktopBuildFailed = $true
+            $script:DesktopBuildOwed = $true
             Add-Followup "desktop rebuild: $rebuildFailure" "the Desktop app rebuild failed, so you may still be running the previous build. Run 'hermes desktop --force-build' in a terminal to retry." -Manual
         }
     }
@@ -1900,6 +2002,7 @@ try {
     # (exit 0); the CLI prints one whole "Desktop app build owed:" line for it. The user is on
     # the new Hermes but this app was not rebuilt: a manual outcome, never plain success.
     if (-not $desktopBuildFailed -and $res.Output -match '(?m)^\s*Desktop app build owed: ') {
+        $script:DesktopBuildOwed = $true
         # #101789: a program that is not part of Hermes (an IME cloud helper, an AV
         # component) has its working folder inside release\ and Windows refuses the swap.
         # hermes_cli/desktop_release_holders.py names each one on its own line; the
@@ -1937,12 +2040,24 @@ try {
         Add-Followup ("followup: owed by the committed update: " + ($owedSteps -join ', ')) ("some follow-up steps did not finish (" + ($owedSteps -join ', ') + "). The next launch or 'hermes update' retries them; the update log has the details." + $owedHint) -Manual
     }
 
+    # Windows relaunch skew gate (parity with posix.sh::linux_gate): `hermes update`
+    # only rebuilds <InstallRoot>\apps\desktop\release\win*-unpacked\. An external
+    # Desktop install (e.g. a legacy NSIS/MSI install under %LOCALAPPDATA%\Programs\Hermes
+    # or %ProgramFiles%\Hermes) is untouched by the checkout update, so silently
+    # relaunching it strands the user on an older frontend behind the updated backend.
+    Invoke-WindowsRelaunchSkewGate
+
     # A zero-exit update is not proof that the runtime survived the update.
-    if (-not $desktopBuildFailed) {
+    # Skip when relaunch skew already gated an external install to avoid a duplicate
+    # or spurious verify warning for a checkout that does not own $RelaunchExe.
+    if (-not $desktopBuildFailed -and -not $script:SkipRelaunch) {
         $verifyFailure = $null
         try {
             $verifyCommand = @(Get-HermesRuntimeCommand -InstallRoot $InstallRoot -Module 'hermes_cli.desktop_update_verify')
             $verifyArgs = @($verifyCommand | Select-Object -Skip 1)
+            if (-not [string]::IsNullOrWhiteSpace($RelaunchExe)) {
+                $verifyArgs += @('--relaunch-exe', $RelaunchExe)
+            }
             $verify = Invoke-HermesStep $verifyCommand[0] $verifyArgs 'verify'
             if ($verify.Code -ne 0) { $verifyFailure = "exit $($verify.Code)" }
         } catch {
@@ -2030,6 +2145,7 @@ try {
         }
         Close-ProgressWindow
     } else {
+        Invoke-WindowsRelaunchSkewGate
         if ($finalCode -eq 0 -and $script:FollowupText.Count -gt 0) {
             $finalMsg = "Hermes was updated, but " + ($script:FollowupText -join " Also, ")
         }
@@ -2052,13 +2168,23 @@ try {
             } else {
                 [void](Start-DesktopRelaunch)
             }
+        } elseif ($script:SkipRelaunch) {
+            # Relaunch was intentionally gated (external Desktop install skew):
+            # never silently reopen the stale binary; hold the manual finale on screen.
+            Write-HandoffLog "relaunch skipped: $finalMsg"
+            Show-ManualFinale $finalMsg
+            Close-ProgressWindow
         } else {
             Publish-UiProgress "Opening Hermes"
             $cameBack = Start-DesktopRelaunch
             if (-not $cameBack -and $RelaunchExe) {
                 # Launch was due and did not verifiably land: truthful result
                 # for the next boot, manual state held on screen now.
-                $finalMsg = "Update complete. Reopen Hermes to finish (it could not restart itself)."
+                if ($script:FollowupText.Count -gt 0) {
+                    $finalMsg = "$finalMsg Hermes also could not reopen itself - open it manually."
+                } else {
+                    $finalMsg = "Update complete. Reopen Hermes to finish (it could not restart itself)."
+                }
                 Write-Result $true 0 $finalMsg $true
                 Show-ManualFinale $finalMsg
             }

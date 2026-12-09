@@ -1,6 +1,14 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { JSON_RPC_SESSION_NOT_SHOWN, JsonRpcGatewayError, JsonRpcRequestChannel, type JsonRpcTransport } from './json-rpc-channel.js'
+import {
+  CAPABILITIES_RETRY_DELAYS_MS,
+  type CapabilitiesErrorInfo,
+  JSON_RPC_METHOD_NOT_FOUND,
+  JSON_RPC_SESSION_NOT_SHOWN,
+  JsonRpcGatewayError,
+  JsonRpcRequestChannel,
+  type JsonRpcTransport
+} from './json-rpc-channel.js'
 
 const spyTransport = () => {
   const sent: string[] = []
@@ -527,5 +535,256 @@ describe('JsonRpcRequestChannel', () => {
     const third = sent.at(-1)!
     expect((JSON.parse(third) as { id: string }).id).toBe('srq-3')
     expect((JSON.parse(third) as { result?: { answer?: string } }).result?.answer).toBe('yes')
+  })
+
+  it('defers pre-attach gateway.ready until attach(), sends desktop_local then server_requests, and discards on detach()', () => {
+    const events: string[] = []
+    const channel = new JsonRpcRequestChannel({
+      desktopLocal: () => true,
+      onEvent: ev => void events.push(ev.type),
+      requestIdPrefix: 'c'
+    })
+    const ready = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } })
+
+    // Arrives before any transport is attached: neither handshake nor event runs yet.
+    channel.handleFrame(ready)
+    expect(events).toEqual([])
+
+    const first = spyTransport()
+    channel.attach(first.transport)
+    expect(first.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([
+      { desktop_local: true },
+      { server_requests: true }
+    ])
+    expect(events).toEqual(['gateway.ready'])
+
+    // Detaching before attach() discards any buffered pre-attach ready frame so it cannot leak.
+    channel.detach(new Error('closed'))
+    channel.handleFrame(ready)
+    channel.detach(new Error('aborted before attach'))
+
+    const second = spyTransport()
+    channel.attach(second.transport)
+    expect(second.sent.map(frame => (JSON.parse(frame) as { params: unknown }).params)).toEqual([{ desktop_local: true }])
+    expect(events).toEqual(['gateway.ready'])
+  })
+
+  it('retries transient capability errors (5035, 4001 runtime_draining, timeout) on the same transport without warning', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const warnings: Array<{ error: unknown; info: CapabilitiesErrorInfo }> = []
+      const channel = new JsonRpcRequestChannel({
+        onCapabilitiesError: (error, info) => void warnings.push({ error, info }),
+        requestIdPrefix: 'c',
+        requestTimeoutMs: 500
+      })
+      const ready = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } })
+
+      // 1) 5035 then 4001 runtime_draining, succeeding on attempt 3.
+      const first = spyTransport()
+      channel.attach(first.transport)
+      channel.handleFrame(ready)
+      expect(first.sent).toHaveLength(1)
+
+      channel.handleFrame(
+        JSON.stringify({ error: { code: 5035, message: 'backend is retiring; reconnect to continue' }, id: first.last().id, jsonrpc: '2.0' })
+      )
+      await vi.advanceTimersByTimeAsync(CAPABILITIES_RETRY_DELAYS_MS[0] - 1)
+      expect(first.sent).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(first.sent).toHaveLength(2)
+
+      channel.handleFrame(
+        JSON.stringify({
+          error: { code: 4001, data: { reason: 'runtime_draining' }, message: 'runtime_draining' },
+          id: first.last().id,
+          jsonrpc: '2.0'
+        })
+      )
+      await vi.advanceTimersByTimeAsync(CAPABILITIES_RETRY_DELAYS_MS[1])
+      expect(first.sent).toHaveLength(3)
+
+      channel.handleFrame(JSON.stringify({ id: first.last().id, jsonrpc: '2.0', result: { client_activity: true } }))
+      await channel.waitForCapabilities()
+      expect(channel.clientActivity).toBe(true)
+      expect(warnings).toEqual([])
+
+      // 2) Timeout on attempt 1 retries and succeeds on attempt 2.
+      const second = spyTransport()
+      channel.attach(second.transport)
+      channel.handleFrame(ready)
+      expect(second.sent).toHaveLength(1)
+
+      await vi.advanceTimersByTimeAsync(500 + CAPABILITIES_RETRY_DELAYS_MS[0])
+      expect(second.sent).toHaveLength(2)
+      channel.handleFrame(JSON.stringify({ id: second.last().id, jsonrpc: '2.0', result: { client_activity: true } }))
+      await channel.waitForCapabilities()
+      expect(channel.clientActivity).toBe(true)
+      expect(warnings).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('cancels a pending capability retry timer cleanly on detach() without leaking or firing on a later transport', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const warnings: Array<{ error: unknown; info: CapabilitiesErrorInfo }> = []
+      const channel = new JsonRpcRequestChannel({
+        onCapabilitiesError: (error, info) => void warnings.push({ error, info }),
+        requestIdPrefix: 'c'
+      })
+      const first = spyTransport()
+
+      channel.attach(first.transport)
+      channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } }))
+      const pendingCapabilities = channel.waitForCapabilities()
+
+      channel.handleFrame(
+        JSON.stringify({ error: { code: 5035, message: 'backend is retiring' }, id: first.last().id, jsonrpc: '2.0' })
+      )
+      await Promise.resolve()
+      expect(vi.getTimerCount()).toBe(1)
+
+      channel.detach(new Error('socket closed'))
+      expect(vi.getTimerCount()).toBe(0)
+      await pendingCapabilities
+
+      const second = spyTransport()
+      channel.attach(second.transport)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(second.sent).toHaveLength(0)
+      expect(warnings).toEqual([])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports permanent and exhausted capability failures via onCapabilitiesError while keeping -32601 silent', async () => {
+    vi.useFakeTimers()
+
+    try {
+      const warnings: Array<{ error: unknown; info: CapabilitiesErrorInfo }> = []
+      const channel = new JsonRpcRequestChannel({
+        onCapabilitiesError: (error, info) => void warnings.push({ error, info }),
+        requestIdPrefix: 'c'
+      })
+      const ready = JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } })
+
+      // Legacy -32601: no retry, no warning.
+      const legacy = spyTransport()
+      channel.attach(legacy.transport)
+      channel.handleFrame(ready)
+      channel.handleFrame(
+        JSON.stringify({ error: { code: JSON_RPC_METHOD_NOT_FOUND, message: 'unknown method' }, id: legacy.last().id, jsonrpc: '2.0' })
+      )
+      await channel.waitForCapabilities()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(legacy.sent).toHaveLength(1)
+      expect(warnings).toEqual([])
+
+      // Permanent 4000: no retry, reports immediately with attempts: 1.
+      const invalid = spyTransport()
+      channel.attach(invalid.transport)
+      channel.handleFrame(ready)
+      channel.handleFrame(
+        JSON.stringify({ error: { code: 4000, message: 'invalid params' }, id: invalid.last().id, jsonrpc: '2.0' })
+      )
+      await channel.waitForCapabilities()
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(invalid.sent).toHaveLength(1)
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0].info).toEqual({ attempts: 1, method: 'client.capabilities' })
+      expect((warnings[0].error as JsonRpcGatewayError).code).toBe(4000)
+
+      // Exhausted transient 5035: retries twice (3 attempts total), then reports once.
+      const retiring = spyTransport()
+      channel.attach(retiring.transport)
+      channel.handleFrame(ready)
+      channel.handleFrame(
+        JSON.stringify({ error: { code: 5035, message: 'backend is retiring' }, id: retiring.last().id, jsonrpc: '2.0' })
+      )
+      await vi.advanceTimersByTimeAsync(CAPABILITIES_RETRY_DELAYS_MS[0])
+      channel.handleFrame(
+        JSON.stringify({ error: { code: 5035, message: 'backend is retiring' }, id: retiring.last().id, jsonrpc: '2.0' })
+      )
+      await vi.advanceTimersByTimeAsync(CAPABILITIES_RETRY_DELAYS_MS[1])
+      channel.handleFrame(
+        JSON.stringify({ error: { code: 5035, message: 'backend is retiring' }, id: retiring.last().id, jsonrpc: '2.0' })
+      )
+      await channel.waitForCapabilities()
+      expect(retiring.sent).toHaveLength(3)
+      expect(warnings).toHaveLength(2)
+      expect(warnings[1].info).toEqual({ attempts: 3, method: 'client.capabilities' })
+      expect((warnings[1].error as JsonRpcGatewayError).code).toBe(5035)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reports client.hello failure when fallback client.capabilities returns -32601, but stays silent when both return -32601', async () => {
+    const warnings: Array<{ error: unknown; info: CapabilitiesErrorInfo }> = []
+    const channel = new JsonRpcRequestChannel({
+      helloHandshake: {
+        onResult: () => undefined,
+        onUnsupported: () => undefined,
+        params: () => ({ capabilities: { server_requests: true }, watermarks: {} })
+      },
+      onCapabilitiesError: (error, info) => void warnings.push({ error, info }),
+      requestIdPrefix: 'h'
+    })
+    const ready = JSON.stringify({
+      jsonrpc: '2.0',
+      method: 'event',
+      params: { payload: { resumed_handshake: true }, type: 'gateway.ready' }
+    })
+
+    // Both -32601 -> legacy silent.
+    const bothMissing = spyTransport()
+    channel.attach(bothMissing.transport)
+    channel.handleFrame(ready)
+    channel.handleFrame(
+      JSON.stringify({ error: { code: JSON_RPC_METHOD_NOT_FOUND, message: 'unknown method' }, id: bothMissing.last().id, jsonrpc: '2.0' })
+    )
+    await Promise.resolve()
+    channel.handleFrame(
+      JSON.stringify({ error: { code: JSON_RPC_METHOD_NOT_FOUND, message: 'unknown method' }, id: bothMissing.last().id, jsonrpc: '2.0' })
+    )
+    await channel.waitForCapabilities()
+    expect(warnings).toEqual([])
+
+    // client.hello failed with 5035 and fallback returned -32601 -> surface the client.hello failure.
+    const helloFailed = spyTransport()
+    channel.attach(helloFailed.transport)
+    channel.handleFrame(ready)
+    channel.handleFrame(
+      JSON.stringify({ error: { code: 5035, message: 'retiring' }, id: helloFailed.last().id, jsonrpc: '2.0' })
+    )
+    await Promise.resolve()
+    channel.handleFrame(
+      JSON.stringify({ error: { code: JSON_RPC_METHOD_NOT_FOUND, message: 'unknown method' }, id: helloFailed.last().id, jsonrpc: '2.0' })
+    )
+    await channel.waitForCapabilities()
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0].info).toEqual({ attempts: 1, method: 'client.hello' })
+    expect((warnings[0].error as JsonRpcGatewayError).code).toBe(5035)
+  })
+
+  it('keeps waitForCapabilities() non-rejecting even if onCapabilitiesError throws', async () => {
+    const channel = new JsonRpcRequestChannel({
+      onCapabilitiesError: () => {
+        throw new Error('observer boom')
+      },
+      requestIdPrefix: 'e'
+    })
+    const { transport, last } = spyTransport()
+
+    channel.attach(transport)
+    channel.handleFrame(JSON.stringify({ jsonrpc: '2.0', method: 'event', params: { payload: {}, type: 'gateway.ready' } }))
+    channel.handleFrame(JSON.stringify({ error: { code: 4000, message: 'invalid params' }, id: last().id, jsonrpc: '2.0' }))
+
+    await expect(channel.waitForCapabilities()).resolves.toBeUndefined()
   })
 })

@@ -89,6 +89,8 @@ export {
   type TranslationOverride
 } from './i18n'
 export {
+  CAPABILITIES_RETRY_DELAYS_MS,
+  type CapabilitiesErrorInfo,
   DEFAULT_HEARTBEAT_DEADLINE_MS,
   DEFAULT_HEARTBEAT_INTERVAL_MS,
   type GatewayRequestId,

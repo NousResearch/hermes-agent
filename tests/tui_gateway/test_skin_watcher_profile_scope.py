@@ -618,3 +618,36 @@ def test_resolve_served_profile_skins_seeds_sibling_baseline_from_same_snapshot(
     pushed = [(p["profile"], p["name"]) for p in _skin_events(tab)]
     assert switched
     assert (served["work"]["name"], pushed) in [("mono", [("work", "slate")]), ("slate", [])]
+
+
+def test_skin_baseline_matches_across_symlinked_and_resolved_profile_paths(homes, tmp_path, monkeypatch):
+    """A profile home reached through a symlink (e.g. macOS /var vs /private/var) shares one
+    watcher baseline across ready seeding, watcher ticks, and config.set ``_note_skin_broadcast``."""
+    server, default, work = homes
+    _write_skin(work, "mono")
+    link = tmp_path / "home_link"
+    link.symlink_to(default)
+    work_via_link = link / "profiles" / "work"
+    work_resolved = work.resolve()
+    _cold_multiplexed_gateway(server, monkeypatch, default, work_resolved)
+    server._note_skin_broadcast()
+
+    served = server.resolve_served_profile_skins()
+    assert served["work"]["name"] == "mono"
+
+    host_tab = _Peer(host_scoped=True)
+    work_tui = _Peer(skin_home=str(work_via_link))
+    server.register_live_transport(host_tab)
+    server.register_live_transport(work_tui)
+
+    # Idle tick with no change must not fire a spurious skin.changed to host tabs.
+    server._broadcast_skin_if_changed()
+    assert _skin_events(host_tab) == []
+
+    # config.set writes under the resolved home and calls _note_skin_broadcast; the next tick must
+    # not re-broadcast to either the host tab or the symlink-bound TUI.
+    _write_skin(work, "slate")
+    _under(work_resolved, server._note_skin_broadcast)
+    server._broadcast_skin_if_changed()
+    assert _skin_events(host_tab) == []
+    assert _skins(work_tui) == []

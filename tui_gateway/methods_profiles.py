@@ -381,7 +381,7 @@ def _(rid, params: dict) -> dict:
             "model": {"provider": str(model_cfg.get("provider") or ""),
                       "default": str(model_cfg.get("default") or "")},
             "skills": installed, "toolsets": toolsets_out,
-            "toolsets_pinned": pinned_set is not None, "mcp_servers": mcp_out})
+            "toolsets_pinned": pinned_set is not None, "takes_offered_toolsets": True, "mcp_servers": mcp_out})
 
 
 @_profile_handler("profiles.configure", 5064)
@@ -609,20 +609,18 @@ def _clean_names(values) -> set:
     return {str(v).strip() for v in values if str(v).strip()}
 
 
-def _save_toolset_pin(cfg, enabled, save_config) -> None:
+def _save_toolset_pin(cfg, enabled, save_config, offered=None) -> None:
     """Pin ``platform_toolsets.cli``: the key ``_load_enabled_toolsets`` reads and ``hermes tools`` writes.
     An empty selection clears the pin so the platform default applies again."""
     from hermes_cli.tools_config import _configurable_keys, _save_platform_tools
 
     wanted = _clean_names(enabled)
     if wanted:
-        # The profile editor submits a complete replacement pin, not a per-row toggle. Use the same
-        # currently visible plugin rows as profiles.describe so omitted rows are intentional opt-outs,
-        # while plugins absent from that editor remain preserved by the shared saver.
-        toolset_rows, _ = _describe_toolsets(cfg)
-        offered_plugins = {
-            row["name"] for row in toolset_rows if row["name"] not in _configurable_keys()
-        }
+        # A complete replacement pin: an omitted row the editor DISPLAYED is an opt-out. ``offered`` is the
+        # editor's snapshot of those rows, so a plugin discovered after it opened stays default-on; a
+        # client without one falls back to the rows profiles.describe would show now.
+        shown = _clean_names(offered) if isinstance(offered, list) else {r["name"] for r in _describe_toolsets(cfg)[0]}
+        offered_plugins = shown - _configurable_keys()
         _save_platform_tools(
             cfg, "cli", wanted, offered_plugin_toolset_keys=offered_plugins,
         )
@@ -678,7 +676,8 @@ def _configure_cfg_sections(profile_dir, params, applied) -> None:
             except Exception:
                 applied["skills"] = False
         if isinstance(params.get("enabled_toolsets"), list):
-            applied["toolsets"] = _best_effort(lambda: _save_toolset_pin(cfg, params["enabled_toolsets"], save_config)) \
+            applied["toolsets"] = _best_effort(lambda: _save_toolset_pin(
+                cfg, params["enabled_toolsets"], save_config, params.get("offered_toolsets"))) \
                 and _landed(cfg, ("platform_toolsets", "cli"))
         if want_mcp:
             mcp_cfg = load_config() or {}

@@ -41,23 +41,36 @@ def _unattended_unknown(records):
 
 def settle_recovered_unattended(store, epoch) -> int:
     """Boot recovery, right after ``admissions.recover`` fenced lost turns ``unknown`` and before
-    any FIFO is scheduled: settle every unattended one. Synchronous; runs off the owner loop.
+    any FIFO is scheduled: settle every unattended one, and warn about the remaining barriers
+    even when native route recovery cannot mount them. Synchronous; runs off the owner loop.
     *store* is the profile's storage interface handle."""
     from agent.turn_failure_copy import AUTOMATION_INTERRUPTED_NOTICE
     from gateway.session_ingress_media import release_admission_media
     from persistence.core.errors import AuthorityRefusal
     settled = 0
-    for row in _unattended_unknown(store.admissions.list_unknown()):
-        try:
-            store.admissions.resolve_unknown(epoch=epoch, admission_id=row['admission_id'],
-                                             generation=row['generation'], notice=AUTOMATION_INTERRUPTED_NOTICE)
-        except AuthorityRefusal as exc:
-            logger.warning('Lost automation admission %s left unknown: %s', row['admission_id'], exc.reason)
+    records = store.admissions.list_unknown()
+    unattended = {row['admission_id'] for row in _unattended_unknown(records)}
+    for record in records:
+        if record.admission_id not in unattended:
+            # Native recovery can say not_found (no envelope or adapter), but the durable FIFO
+            # barrier still exists. Do not mount, settle or replay a person's turn to report it.
+            logger.warning(
+                'Session %s admission %s remains unknown_execution '
+                '(profile=%s owner_epoch=%s generation=%s); queued input is blocked, not replayed. '
+                'Use /discard (Slack: /hermes discard) to acknowledge the lost turn, or /reset for a fresh conversation',
+                record.target_session_id, record.admission_id, store.scope.hermes_home_key,
+                record.owner_epoch, record.generation)
             continue
-        release_admission_media(store, row['admission_id'])
+        try:
+            store.admissions.resolve_unknown(epoch=epoch, admission_id=record.admission_id,
+                                             generation=record.generation, notice=AUTOMATION_INTERRUPTED_NOTICE)
+        except AuthorityRefusal as exc:
+            logger.warning('Lost automation admission %s left unknown: %s', record.admission_id, exc.reason)
+            continue
+        release_admission_media(store, record.admission_id)
         settled += 1
         logger.info('Lost automation admission %s on session %s settled interrupted (not replayed)',
-                    row['admission_id'], row['target_session_id'])
+                    record.admission_id, record.target_session_id)
     return settled
 
 

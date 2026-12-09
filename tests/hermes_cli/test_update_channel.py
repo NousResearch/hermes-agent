@@ -205,6 +205,341 @@ class TestSetChannel:
         with pytest.raises(ValueError, match="Invalid channel name"):
             set_install_channel("../beta", root)
 
+    @pytest.mark.parametrize(
+        "stamp",
+        [
+            {
+                "schemaVersion": 1,
+                "payload": "bundled",
+                "distribution": "desktop-app",
+                "updateMechanism": "electron-updater",
+                "tag": "v1.0.0",
+                "source": "ci",
+            },
+            {
+                "schemaVersion": 1,
+                "payload": "bundled",
+                "distribution": "desktop-app",
+                "updateMechanism": "app-installer",
+                "tag": "v1.0.0",
+                "source": "ci",
+            },
+            {
+                "schemaVersion": 2,
+                "payload": "bundled",
+                "distribution": "desktop-app",
+                "updateMechanism": "external",
+                "tag": "v1.0.0",
+                "source": "ci",
+            },
+        ],
+        ids=["electron-updater-stable", "app-installer-stable", "external-bundled-desktop-stable"],
+    )
+    def test_standalone_stable_desktop_bundle_refuses_with_canary_hint(self, tmp_path, monkeypatch, stamp):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nmodel:\n  provider: fixture\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-stable"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(json.dumps(stamp), encoding="utf-8")
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("canary", root)
+
+        message = str(exc.value)
+        assert message.startswith("channels don't apply here; updates are owned by desktop-app\n")
+        assert "Hermes Agent Canary" in message
+        assert "hermes-canary" in message
+        assert "nightly preview builds" in message
+        assert "https://hermes-assets.nousresearch.com/releases/canary/index.html" in message
+        assert "hermesagent.com/docs/getting-started/updating#canary-nightly-builds" not in message
+        assert cfg.read_bytes() == before
+
+    @pytest.mark.parametrize(
+        "stamp,expected_owner",
+        [
+            (
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "microsoft-store",
+                    "tag": "v1.0.0",
+                    "source": "ci",
+                },
+                "desktop-app",
+            ),
+            (
+                {"schemaVersion": 2, "updateMechanism": "microsoft-store"},
+                "an external steward",
+            ),
+        ],
+        ids=["store-full-stamp", "store-minimal-stamp"],
+    )
+    def test_microsoft_store_stable_refuses_with_docs_hint_not_r2_installer(
+        self, tmp_path, monkeypatch, stamp, expected_owner
+    ):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-store"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(json.dumps(stamp), encoding="utf-8")
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("canary", root)
+
+        message = str(exc.value)
+        assert message.startswith(f"channels don't apply here; updates are owned by {expected_owner}\n")
+        assert "Microsoft Store" in message
+        assert "side by side" in message
+        assert "https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds" in message
+        assert "hermes-assets.nousresearch.com" not in message
+        assert cfg.read_bytes() == before
+
+    @pytest.mark.parametrize(
+        "mechanism",
+        ["electron-updater", "app-installer", "external"],
+    )
+    def test_packaged_canary_desktop_bundle_refuses_with_stable_hint(self, tmp_path, monkeypatch, mechanism):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / f"desktop-canary-{mechanism}"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": mechanism,
+                    "tag": "canary.20261208T064730Z-v1.0.0",
+                    "source": "ci",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("stable", root)
+
+        message = str(exc.value)
+        assert message.startswith("channels don't apply here; updates are owned by desktop-app\n")
+        assert "Canary" in message
+        assert "nightly preview builds" in message
+        assert "Hermes Agent Canary" in message
+        assert "hermes-canary" in message
+        assert "https://hermesagent.com/" in message
+        assert "hermes-assets.nousresearch.com" not in message
+        assert cfg.read_bytes() == before
+
+    def test_packaged_custom_channel_bundle_refuses_with_stable_hint(self, tmp_path, monkeypatch):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-custom-channel"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "source": "channel-build",
+                    "tag": None,
+                    "channelBuild": {"channel": "r2-preview"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("stable", root)
+
+        message = str(exc.value)
+        assert message.startswith("channels don't apply here; updates are owned by desktop-app\n")
+        assert "r2-preview" in message
+        assert "https://hermesagent.com/" in message
+        assert "hermes-assets.nousresearch.com" not in message
+        assert cfg.read_bytes() == before
+
+    def test_malformed_channel_build_bundle_falls_back_to_plain_refusal(self, tmp_path, monkeypatch):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        for name, extra in (
+            ("missing-request", {}),
+            ("invalid-channel", {"channelBuild": {"channel": "../bad"}}),
+        ):
+            root = tmp_path / f"desktop-bad-channel-build-{name}"
+            root.mkdir()
+            (root / "install-stamp.json").write_text(
+                json.dumps(
+                    {
+                        "schemaVersion": 1,
+                        "payload": "bundled",
+                        "distribution": "desktop-app",
+                        "updateMechanism": "electron-updater",
+                        "source": "channel-build",
+                        "tag": None,
+                        **extra,
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            with pytest.raises(ValueError) as exc:
+                set_install_channel("stable", root)
+
+            assert str(exc.value) == "channels don't apply here; updates are owned by desktop-app"
+            assert cfg.read_bytes() == before
+
+    def test_bundled_desktop_commit_build_preserves_commit_build_refusal(self, tmp_path, monkeypatch):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-commit-build"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "external",
+                    "source": "commit-build",
+                    "tag": "commit.20261208T064730Z-v1.0.0",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("canary", root)
+
+        assert str(exc.value) == (
+            "This build doesn't get updates. Ask the developer who gave it to you for a new build."
+        )
+        assert cfg.read_bytes() == before
+
+    @pytest.mark.parametrize(
+        "stamp,expected_owner",
+        [
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "runtime",
+                    "distribution": "apt-termux",
+                    "updateMechanism": "external",
+                    "tag": "v1.0.0",
+                    "source": "bundle",
+                },
+                "apt-termux",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "runtime",
+                    "distribution": "apt-termux",
+                    "updateMechanism": "external",
+                    "tag": "canary.20261208T064730Z-v1.0.0",
+                    "source": "bundle",
+                },
+                "apt-termux",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bootstrap",
+                    "distribution": "nix",
+                    "updateMechanism": "external",
+                    "tag": None,
+                    "source": "nix",
+                },
+                "nix",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "bootstrap",
+                    "distribution": "docker",
+                    "updateMechanism": "external",
+                    "tag": None,
+                    "source": "ci",
+                },
+                "docker",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "distribution": "homebrew",
+                    "updateMechanism": "external",
+                },
+                "homebrew",
+            ),
+            (
+                {"schemaVersion": 2, "updateMechanism": "external"},
+                "an external steward",
+            ),
+        ],
+        ids=[
+            "termux-stable",
+            "termux-canary",
+            "nix",
+            "docker",
+            "homebrew",
+            "generic-external",
+        ],
+    )
+    def test_unrelated_external_stewards_preserve_plain_refusal_without_desktop_links(
+        self, tmp_path, monkeypatch, stamp, expected_owner
+    ):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "external-install"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(json.dumps(stamp), encoding="utf-8")
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("canary", root)
+
+        assert str(exc.value) == f"channels don't apply here; updates are owned by {expected_owner}"
+        assert cfg.read_bytes() == before
+
+    def test_bootstrap_desktop_install_keeps_source_channel_switching(self, tmp_path, monkeypatch):
+        import hermes_yaml as yaml
+
+        home = self._home(tmp_path, monkeypatch)
+        root = tmp_path / "bootstrap-desktop"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "bootstrap",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "self",
+                    "tag": None,
+                    "source": "ci",
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        sha16 = set_install_channel("canary", root)
+        written = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8-sig"))
+        assert written["update"]["installs"][sha16]["channel"] == "canary"
+
 
 class TestSetChannelCLI:
     """cmd_update --set-channel: the switch texts (design record)."""
@@ -369,6 +704,85 @@ class TestSetChannelCLI:
         assert "Back up your data" in out
         assert "older stable release" in out
         assert "Wait" not in out
+
+    @pytest.mark.parametrize(
+        "stamp,requested,expected_url,forbidden_url",
+        [
+            (
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "tag": "v1.0.0",
+                },
+                "canary",
+                "https://hermes-assets.nousresearch.com/releases/canary/index.html",
+                "hermesagent.com/docs/getting-started/updating#canary-nightly-builds",
+            ),
+            (
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "microsoft-store",
+                    "tag": "v1.0.0",
+                },
+                "canary",
+                "https://hermesagent.com/docs/getting-started/updating#canary-nightly-builds",
+                "hermes-assets.nousresearch.com",
+            ),
+            (
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "app-installer",
+                    "tag": "canary.20261208T064730Z-v1.0.0",
+                },
+                "stable",
+                "https://hermesagent.com/",
+                "hermes-assets.nousresearch.com",
+            ),
+            (
+                {
+                    "schemaVersion": 2,
+                    "payload": "runtime",
+                    "distribution": "apt-termux",
+                    "updateMechanism": "external",
+                    "tag": "v1.0.0",
+                },
+                "canary",
+                None,
+                "https://",
+            ),
+        ],
+        ids=["desktop-stable-cli", "microsoft-store-cli", "desktop-canary-cli", "termux-external-cli"],
+    )
+    def test_packaged_set_channel_cli_exits_2_with_hint_and_preserves_config(
+        self, tmp_path, monkeypatch, capsys, stamp, requested, expected_url, forbidden_url
+    ):
+        from hermes_cli.main import cmd_update
+
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# retain user comment\nmodel:\n  provider: fixture\n"
+        cfg.write_bytes(before)
+        (tmp_path / "install-stamp.json").write_text(json.dumps(stamp), encoding="utf-8")
+
+        with pytest.raises(SystemExit) as exc:
+            cmd_update(self._args(set_channel=requested))
+
+        assert exc.value.code == 2
+        out = capsys.readouterr().out
+        owner = stamp["distribution"]
+        assert out.startswith(f"channels don't apply here; updates are owned by {owner}")
+        if expected_url is not None:
+            assert expected_url in out
+        if forbidden_url is not None:
+            assert forbidden_url not in out
+        assert cfg.read_bytes() == before
+        assert not (home / "logs" / "update_receipts").exists()
 
 
 

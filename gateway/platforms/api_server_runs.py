@@ -732,7 +732,7 @@ async def run_internal_session_turn(self, *, session_id: str, text: str, profile
                 user_message=text, conversation_history=history, session_id=resolved,
                 gateway_session_key=None, **overrides, route=route, requested_runtime={},
                 route_source="global", session_history_delivery="1",
-                notification_category=notification_category,
+                notification_category=notification_category, internal_wake=True,
             )
             return
         raise RuntimeError(
@@ -1033,7 +1033,8 @@ def _run_agent_sync(self, run: _RunLaunch, agent, approval_notify, *, _api_serve
                 for token, reset in resets:
                     with suppress(Exception):
                         reset(token)
-        return r, _run_usage(agent), _served_runtime(agent)
+        from gateway.session_api_turn import require_api_answer
+        return require_api_answer(r if isinstance(r, dict) else {}), _run_usage(agent), _served_runtime(agent)
 
 
 def _make_approval_notify(self, run: _RunLaunch, *, _api_server) -> Callable[[dict[str, Any]], None]:
@@ -1194,7 +1195,8 @@ async def _execute_run(self, run: _RunLaunch, *, _api_server) -> None:
             _finish("cancelled", fields)
         elif result.get("failed"):
             # Non-retryable client errors (401/400) return failed=True rather than raising.
-            _finish("failed", fields, error=_redact_api_error_text(result.get("error") or "agent run failed"))
+            _finish("failed", fields, error=_redact_api_error_text(result.get("error") or "agent run failed"),
+                    **({"failure_reason": "empty_response"} if result.get("failure_reason") == "empty_response" else {}))
         else:
             # ``runtime`` rides on both the pollable status and the run.completed event via _finish, in the
             # canonical shape every other api_server surface emits (route_source/requested, cleaned ids).

@@ -958,7 +958,7 @@ class OpenAICompatRoutesMixin:
             # id from a header-less client is NOT: delegate_task keeps its forced-sync fallback
             # there — the wake would hard-fail or land in history that client never reloads.
             session_history_delivery=("1" if provided_session_id else ""))
-        run_kwargs.update(self._authority_chat_kwargs(request, provided_session_id))
+        run_kwargs.update(self._authority_chat_kwargs(request, provided_session_id, user_message))
         # This is presentation only. The ordinary API-key/session authorization
         # above still applies; it grants no internal ingress or control authority.
         if provided_session_id and body.get("hermes_notification_category") == "diagnostic":
@@ -1070,12 +1070,18 @@ class OpenAICompatRoutesMixin:
         key = request.headers.get('Idempotency-Key')
         return f'chat:{self._run_idempotency_scope(request)}:{key}' if key else None
 
-    def _authority_chat_kwargs(self, request: web.Request, provided_session_id) -> dict:
-        """Admission identity of a Chat Completions turn under session authority; none before it."""
+    def _authority_chat_kwargs(self, request: web.Request, provided_session_id, user_message) -> dict:
+        """Admission identity and server-owned wake provenance for a canonical chat turn."""
+        from gateway.platforms.api_server import _api_request_profile
+        from gateway.wake import consume_wake_receipt
         if getattr(self.gateway_runner, 'session_authority', None) is None:
             return {}
-        return dict(request_id=self._chat_request_id(request), history_from_session=bool(provided_session_id),
-                    run_owner_scope=self._run_idempotency_scope(request))
+        kwargs = dict(request_id=self._chat_request_id(request), history_from_session=bool(provided_session_id),
+                      run_owner_scope=self._run_idempotency_scope(request))
+        if provided_session_id and not _api_request_profile.get() and consume_wake_receipt(
+                self, request.headers, provided_session_id, user_message):
+            kwargs['internal_wake'] = True
+        return kwargs
 
     async def _implicit_chat_session(self, request: web.Request, session_id: str) -> tuple:
         """A derived (header-less) id whose session was deleted names a new conversation with the

@@ -61,9 +61,11 @@ async def busy_config(connection, ref, params, *, write=False):
         # interrupt loses work. Only an explicit ``display.busy_input_mode`` overrides it; every other
         # surface keeps the framework default ``interrupt``.
         fallback = 'queue' if policy is not None and getattr(policy, 'source', None) == 'tui' else 'interrupt'
-        display = (policy.config().get('display') or {}) if policy else {}
-        value = (display.get('busy_input_mode') or fallback if policy else
-                 authority.runner._effective_busy_input_mode(live.source))
+        if policy is not None:
+            from gateway.session_setting_commands import policy_busy_mode
+            value = policy_busy_mode(authority, policy) or fallback
+        else:
+            value = authority.runner._effective_busy_input_mode(live.source)
         if value not in ('interrupt', 'steer', 'queue'):
             value = fallback
     return {'key': 'busy', 'value': value, 'scope': 'session'}

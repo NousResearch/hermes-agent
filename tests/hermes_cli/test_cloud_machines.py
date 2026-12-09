@@ -1115,12 +1115,14 @@ def test_only_a_cloud_machine_names_the_viewer(monkeypatch):
     from hermes_cli import hosting
     from hermes_cli.cloud_agents.passes import actor_of
 
-    session = SimpleNamespace(access_token="viewer-token")
+    session = SimpleNamespace(access_token="viewer-token", provider="nous")
     monkeypatch.setattr(hosting, "on_hermes_cloud_machine", lambda: False)
     assert actor_of(session) == ""
     monkeypatch.setattr(hosting, "on_hermes_cloud_machine", lambda: True)
     assert actor_of(session) == "viewer-token"
     assert actor_of(None) == ""
+    # Only a Portal sign-in: a deployment session token stays on the machine.
+    assert actor_of(SimpleNamespace(access_token="deploy-secret", provider="session_token")) == ""
 
 
 def test_a_relay_socket_ticket_keeps_the_viewer_server_side():

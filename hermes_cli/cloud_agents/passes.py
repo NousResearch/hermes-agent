@@ -41,14 +41,22 @@ _EARLY_S = 60.0
 _DEFAULT_TTL_S = 300.0
 
 
+#: The dashboard-auth provider whose sessions hold a Portal sign-in (``plugins/dashboard_auth/nous``).
+_PORTAL_PROVIDER = "nous"
+
+
 def actor_of(session: object) -> str:
     """The viewer's Portal sign-in to send as ``actor_token``, on a Hermes Cloud machine only: there
     the pass is minted with the machine's own login, so the portal must learn who it is for.
-    *session* is the request's verified dashboard session (``request.state.session``), or None."""
+    *session* is the request's verified dashboard session (``request.state.session``), or None.
+    Only a Portal sign-in is forwarded: another provider's token (a deployment session token) is
+    a secret of this machine, and the portal would refuse it anyway."""
     from hermes_cli.hosting import on_hermes_cloud_machine
 
     token = getattr(session, "access_token", "")
-    return token if isinstance(token, str) and token and on_hermes_cloud_machine() else ""
+    if getattr(session, "provider", "") != _PORTAL_PROVIDER or not isinstance(token, str):
+        return ""
+    return token if token and on_hermes_cloud_machine() else ""
 
 
 def _slot(machine_id: str, actor_token: str) -> str:

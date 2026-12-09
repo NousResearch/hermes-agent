@@ -1,5 +1,6 @@
-"""Matrix sync-loop helpers split out of adapter.py: which sync errors are permanent."""
+"""Matrix sync-loop helpers split out of adapter.py: auth vs rejected-cursor classification."""
 
+from typing import Optional
 
 # Auth errcodes that genuinely require re-authentication (never retried).
 _MATRIX_PERMANENT_ERRCODES = frozenset({
@@ -7,6 +8,21 @@ _MATRIX_PERMANENT_ERRCODES = frozenset({
     "m_missing_token",
     "m_forbidden",
 })
+
+_MATRIX_TOKEN_FAILURE_ERRCODES = frozenset({
+    "m_unknown_token",
+    "m_missing_token",
+})
+
+
+def _sync_errcode(exc: BaseException) -> str:
+    errcode = getattr(exc, "errcode", None)
+    return errcode.strip().lower() if isinstance(errcode, str) else ""
+
+
+def _sync_http_status(exc: BaseException) -> Optional[int]:
+    status = getattr(exc, "http_status", None)
+    return status if isinstance(status, int) else None
 
 
 def _is_permanent_matrix_auth_error(exc: BaseException) -> bool:
@@ -24,8 +40,24 @@ def _is_permanent_matrix_auth_error(exc: BaseException) -> bool:
     belong to unrelated exception shapes (aiohttp responses, OS errno) and can
     misclassify on a coincidental integer.
     """
-    errcode = getattr(exc, "errcode", None)
-    if isinstance(errcode, str) and errcode.strip().lower() in _MATRIX_PERMANENT_ERRCODES:
+    if _sync_errcode(exc) in _MATRIX_PERMANENT_ERRCODES:
         return True
-    status = getattr(exc, "http_status", None)
-    return isinstance(status, int) and status in (401, 403)
+    return _sync_http_status(exc) in (401, 403)
+
+
+def _is_rejected_sync_cursor(exc: BaseException, *, has_cursor: bool) -> bool:
+    """Return True when a live ``since`` token was rejected as unknown/expired.
+
+    Structured attrs only — never substring-scan HTML/message text. Only
+    Matrix ``M_UNKNOWN_POS`` with a live cursor triggers a cursor reset; token
+    failures (401 / ``M_UNKNOWN_TOKEN`` / ``M_MISSING_TOKEN``) and HTTP 403 /
+    ``M_FORBIDDEN`` (including proxy 403s) stay permanent auth errors and leave
+    the saved cursor untouched.
+    """
+    if not has_cursor:
+        return False
+    errcode = _sync_errcode(exc)
+    status = _sync_http_status(exc)
+    if errcode in _MATRIX_TOKEN_FAILURE_ERRCODES or status == 401:
+        return False
+    return errcode == "m_unknown_pos"

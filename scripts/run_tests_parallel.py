@@ -1338,6 +1338,60 @@ def _summary_notes(
     return notes
 
 
+def _add_pooled_arguments(parser: argparse.ArgumentParser) -> None:
+    """Register pooled-worker CLI options (env defaults read and popped once)."""
+    env_pooled = os.environ.pop("HERMES_TEST_POOLED", "").strip().lower() in ("1", "true", "yes")
+    env_batch = int(os.environ.pop("HERMES_TEST_BATCH_SIZE", "30") or "30")
+    env_shuffle = os.environ.pop("HERMES_TEST_SHUFFLE", "").strip() or None
+    env_strict = os.environ.pop("HERMES_TEST_POOLED_STRICT", "").strip().lower() in ("1", "true", "yes")
+    parser.add_argument("--pooled", dest="pooled", action="store_true", default=env_pooled, help="Batch unit files into pooled persistent pytest workers.")
+    parser.add_argument("--no-pooled", dest="pooled", action="store_false", help="Force per-file subprocess isolation even when HERMES_TEST_POOLED=1.")
+    parser.add_argument("--batch-size", type=int, default=env_batch, help="Max files per pooled worker batch (default: 30).")
+    parser.add_argument("--shuffle", nargs="?", const="1", default=env_shuffle, help="Shuffle file order inside pooled workers via pytest_collection_modifyitems (optional seed).")
+    parser.add_argument("--strict-pooled", action="store_true", default=env_strict, help="Fail immediately on pooled batch failures without isolated per-file retry.")
+
+
+def _dispatch_suite_work(
+    files: list[Path],
+    args: argparse.Namespace,
+    pytest_passthrough: list[str],
+    repo_root: Path,
+    record_result,
+    on_done,
+) -> None:
+    """Execute *files* via pooled batches when ``--pooled`` is on, else per-file."""
+    if getattr(args, "pooled", False) and len(files) > 1:
+        if str(repo_root / "scripts") not in sys.path:
+            sys.path.insert(0, str(repo_root / "scripts"))
+        import run_tests_pooled  # type: ignore[import-not-found]
+        run_tests_pooled.execute_pooled_work(
+            sys.modules[__name__], files, args, pytest_passthrough, repo_root, record_result,
+        )
+        return
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        timeout_durations = _load_durations(repo_root)
+        futures: list[Future] = []
+        for file in _longest_first(files, timeout_durations, repo_root):
+            t0 = time.monotonic()
+            fut = pool.submit(
+                _run_one_file, file, pytest_passthrough, repo_root,
+                _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations),
+                args.file_retries,
+            )
+            fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+            futures.append(fut)
+        for fut in futures:
+            fut.result() if fut.exception() is None else None
+
+
+def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_count: int, repo_root: Path, test_counts: dict[Path, int]) -> tuple[list[Path], dict[Path, int], int]:
+    if slice_index is not None:
+        durations = _load_durations(repo_root)
+        files = _slice_files(files, slice_index, slice_count, durations, repo_root)
+        test_counts = {f: test_counts[f] for f in files if f in test_counts}
+    return files, test_counts, sum(test_counts.values())
+
+
 def main() -> int:
     _make_stdio_glyph_safe()
     parser = argparse.ArgumentParser(
@@ -1444,45 +1498,14 @@ def main() -> int:
         ),
     )
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
-    parser.add_argument(
-        "--fail-on-skip",
-        action="store_true",
-        help=(
-            "Fail the run if any test is skipped. For lanes whose whole point "
-            "is coverage a skip would hide (e.g. the real SSH/Docker backend "
-            "tests, which skip when their host is not wired through)."
-        ),
-    )
-    parser.add_argument(
-        "paths_positional",
-        nargs="*",
-        metavar="PATH",
-        help=(
-            "Restrict discovery to these paths (directories or .py files). "
-            "Mutually exclusive with --paths. Anything after a literal '--' "
-            "separator is passed through to each per-file pytest invocation."
-        ),
-    )
-    # Split argv into "our flags + positional paths" vs "pytest passthrough".
-    #
-    # Two ways to pass args through to the per-file pytest invocation:
-    #   1. Explicit ``--`` separator: everything after it goes to pytest.
-    #   2. Bare pytest flags anywhere before ``--``: any token starting with
-    #      ``-`` that isn't one of OUR options is routed to pytest, so a bare
-    #      ``-q`` / ``-v`` / ``-x`` / ``--tb=long`` / ``-k expr`` "just works"
-    #      without the developer remembering the ``--``. This matches the
-    #      docstring's promise and pytest muscle-memory.
-    #
-    # The subtlety bare-flag routing must handle: value-taking pytest flags
-    # given in space-separated form (``-k expr``, ``-m mark``, ``-p plugin``,
-    # ``-o name=val``). Naively, ``expr`` would look like a positional path and
-    # clobber discovery. We peel the following token along with such flags so
-    # it never reaches our positional ``paths``. ``=``-joined forms
-    # (``-k=expr``, ``--tb=long``) are self-contained and need no lookahead.
+    _add_pooled_arguments(parser)
+    parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
+    parser.add_argument("paths_positional", nargs="*", metavar="PATH", help="Restrict discovery to these paths (directories or .py files); '--' forwards trailing flags to pytest.")
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
-        "--files-from", "--fail-on-skip", "--require-paths",
+        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled",
+        "--batch-size", "--shuffle", "--strict-pooled",
     }
     # pytest short flags that consume the NEXT token as their value.
     PYTEST_VALUE_FLAGS = {"-k", "-m", "-p", "-o", "-c", "-r", "-W"}
@@ -1605,17 +1628,11 @@ def main() -> int:
         _print_slice_matrix(files, args.generate_slices, repo_root)
         return 0
 
-    # Count individual tests per file
+    # Count individual tests per file and apply slicing if requested.
     test_counts = _approximately_count_tests(files, repo_root)
-    approx_total_tests = sum(test_counts.values())
-
-    # Apply slicing if requested (partition from the checkout alone; see _slice_files).
-    if slice_index is not None:
-        durations = _load_durations(repo_root)
-        files = _slice_files(files, slice_index, slice_count, durations, repo_root)
-        # Recount after slicing.
-        test_counts = {f: test_counts[f] for f in files if f in test_counts}
-        approx_total_tests = sum(test_counts.values())
+    files, test_counts, approx_total_tests = _apply_slice_if_requested(
+        files, slice_index, slice_count, repo_root, test_counts,
+    )
 
     if roots:
         roots_str = [str(r.relative_to(repo_root)) if r.is_relative_to(repo_root) else str(r) for r in roots]
@@ -1656,30 +1673,19 @@ def main() -> int:
     files_crashed = 0
     lock = threading.Lock()
 
-    def _on_done(file: Path, started_at: float, fut: Future[tuple[Path, int, str, dict[str, int], float]]) -> None:
+    def _record_result(
+        fpath: Path,
+        rc: int,
+        output: str,
+        summary: dict[str, int],
+        subproc_wall: float,
+        dur: float | None = None,
+    ) -> None:
         nonlocal files_done, tests_done, pass_count, fail_count, tests_passed, tests_failed, tests_skipped
         nonlocal tests_collected, files_crashed, tests_errored
-        n_tests = test_counts.get(file, 0)
-        try:
-            fpath, rc, output, summary, subproc_wall = fut.result()
-        except Exception as exc:
-            with lock:
-                files_done += 1
-                tests_done += n_tests
-                fail_count += 1
-                failures.append((file, f"runner crashed: {exc!r}", {}))
-                _print_progress(
-                    tests_done, approx_total_tests, file, 1,
-                    time.monotonic() - started_at,
-                    repo_root, tests_passed, tests_failed,
-                    test_counts,
-                    subproc_wall=0.0,
-                )
-            return
         with lock:
             files_done += 1
-            tests_done += n_tests
-            # Accumulate test-level counts from parsed summary.
+            tests_done += test_counts.get(fpath, 0)
             tests_passed += summary.get("passed", 0)
             tests_failed += summary.get("failed", 0)
             tests_skipped += summary.get("skipped", 0)
@@ -1699,7 +1705,7 @@ def main() -> int:
                 failures.append((fpath, output, summary))
             _print_progress(
                 tests_done, approx_total_tests, fpath, rc,
-                time.monotonic() - started_at,
+                subproc_wall if dur is None else dur,
                 repo_root, tests_passed, tests_failed,
                 test_counts,
                 file_summary=summary,
@@ -1708,32 +1714,18 @@ def main() -> int:
             if rc != 0:
                 _print_inline_failure(fpath, output, repo_root, pytest_passthrough)
 
+    def _on_done(file: Path, started_at: float, fut: Future[tuple[Path, int, str, dict[str, int], float]]) -> None:
+        try:
+            fpath, rc, output, summary, subproc_wall = fut.result()
+        except Exception as exc:  # health: allow BLE001 -- worker boundary records the exception as a test failure
+            _record_result(file, 1, f"runner crashed: {exc!r}", {"crashed": 1}, 0.0, time.monotonic() - started_at)
+            return
+        _record_result(fpath, rc, output, summary, subproc_wall, time.monotonic() - started_at)
+
     if str(repo_root) not in sys.path:
         sys.path.insert(0, str(repo_root))
     _sweep_killed_run_roots(_runner_scratch_root())
-
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        # Duration cache for the timeout scaler: known-slow files get
-        # proportional headroom instead of a false timeout-kill under
-        # CI load (see _effective_file_timeout).
-        timeout_durations = _load_durations(repo_root)
-        futures: list[Future] = []
-        for file in _longest_first(files, timeout_durations, repo_root):
-            t0 = time.monotonic()
-            fut = pool.submit(
-                _run_one_file, file, pytest_passthrough, repo_root,
-                _effective_file_timeout(
-                    file, repo_root, args.file_timeout, timeout_durations
-                ),
-                args.file_retries,
-            )
-            fut.add_done_callback(lambda f, file=file, t0=t0: _on_done(file, t0, f))
-            futures.append(fut)
-        # Block until everything's done. ThreadPoolExecutor.__exit__ waits
-        # for all submitted work, but doing it explicitly here makes the
-        # control flow obvious.
-        for fut in futures:
-            fut.result() if fut.exception() is None else None
+    _dispatch_suite_work(files, args, pytest_passthrough, repo_root, _record_result, _on_done)
 
     elapsed = time.monotonic() - started
     print()

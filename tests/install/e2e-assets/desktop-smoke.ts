@@ -34,7 +34,6 @@ type SmokeOptions = z.infer<typeof optionsSchema>
 
 const launchSpecSchema = z.object({
   argv: z.array(z.string()).min(1), cwd: absolutePath,
-  // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
   env: z.record(z.string(), z.string()), matchedShape: z.enum(['source', 'packaged']),
 })
 
@@ -123,7 +122,6 @@ export function resolveSmokeLaunch(options: SmokeOptions): Launch {
       throw new Error('Source launch cwd is outside the expected installation')
     }
     cwd = spec.cwd
-    // oxlint-disable-next-line anti-slop/no-shape-in-symbol-names -- This is the existing launch-capture wire field.
     if (spec.matchedShape === 'source') {
       const index = spec.argv.indexOf('electron')
       if (index < 0 || !spec.argv.includes('.')) {

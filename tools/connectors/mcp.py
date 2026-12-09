@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 
 from hermes_cli.mcp_config import _get_mcp_servers
 from hermes_constants import hermes_home_key
@@ -86,7 +86,7 @@ class _McpBackend:
         process, so an unserialised write here drops whichever landed first."""
         from hermes_cli.config import load_config, save_config
         from hermes_cli.web_routers._common import config_write_scope
-        from tools.mcp.state import write_mcp_server_enabled
+        from tools.mcp.models import write_mcp_server_enabled
 
         with config_write_scope(None):
             config = load_config()
@@ -122,7 +122,7 @@ class _Runner:
         self.op_id: Optional[str] = None
         self.work: dict[str, _Work] = {}
 
-    def run(self, table: dict[str, Callable], operation: ConnectionOperation, target: Target) -> None:
+    def run(self, table: Mapping[str, Callable[..., Any]], operation: ConnectionOperation, target: Target) -> None:
         table[self.action](self, operation, target)
 
     def prepare(self, operation: ConnectionOperation) -> None:
@@ -215,8 +215,8 @@ def adopt_late_connections(agent: Any) -> list[str]:
         if snapshot["status"] != "approved" or snapshot.get("discovery_error"):
             continue
         try:
-            from tools.mcp.config import _load_mcp_config
-            from tools.mcp.discovery import register_mcp_servers
+            from tools.mcp.transport import _load_mcp_config
+            from tools.mcp.manager import register_mcp_servers
 
             config = _load_mcp_config().get(name)
             if isinstance(config, dict):
@@ -291,8 +291,8 @@ def _fail(operation: ConnectionOperation, target: Target, detail: str) -> None:
 def _register_connected(runner: _Runner, target: Target, name: str) -> tuple[list[str], str]:
     """Register one committed server in the current profile scope and report its callable names."""
     try:
-        from tools.mcp.config import _load_mcp_config
-        from tools.mcp.discovery import register_mcp_servers
+        from tools.mcp.transport import _load_mcp_config
+        from tools.mcp.manager import register_mcp_servers
 
         config = _load_mcp_config().get(name)
         if not isinstance(config, dict):

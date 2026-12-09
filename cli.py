@@ -847,6 +847,13 @@ class _SeededQueryMessage:
         return self.text
 
 
+class _LeftoverSteerMessage(_SeededQueryMessage):
+    """A /steer the turn finished before absorbing, sent as the next turn as LITERAL text: a leading
+    ``/`` or ``!`` is still the user's words, never a command, and a bare number never picks a /resume entry."""
+
+    __slots__ = ()
+
+
 def _should_seed_interactive(query, image, quiet: bool, oneshot: bool) -> bool:
     """``-q`` seeds an interactive session only on a real TTY without ``--oneshot``/``-Q`` (automation answers and exits).
     A ``-q`` a Hermes turn ran stays single-query even under a pty: its turn is that turn's request."""
@@ -1135,7 +1142,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
         "statusbar": ("_cmd_statusbar", True), "verbose": ("_handle_verbose_command", True), "yolo": ("_toggle_yolo", False),
         "compress": ("_manual_compress", True), "insights": ("_show_insights", True), "update": ("_cmd_update", True),
         "version": ("_cmd_version", True), "paste": ("_handle_paste_command", False), "reload": ("_cmd_reload", True),
-        "plugins": ("_cmd_plugins", True), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
+        "plugins": ("_cmd_plugins", True), "mcp": ("_cmd_mcp", False), "backup": ("_cmd_backup", True), "stop": ("_handle_stop_command", False),
         "agents": ("_handle_agents_command", False), "bg": ("_handle_background_command", True),
         "queue": ("_cmd_queue", True), "steer": ("_cmd_steer", True), "moa": ("_cmd_moa", True),
     }
@@ -1143,6 +1150,10 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
     def _cmd_backup(self, cmd: str) -> None:
         from hermes_cli.cli_backup_command import run_backup_command
         run_backup_command(self, cmd)
+
+    def _cmd_mcp(self) -> None:
+        from hermes_cli.mcp_picker import run_mcp_picker
+        run_mcp_picker(on_reload=self._reload_mcp)
 
     @classmethod
     def _slash_handler(cls, canonical: str) -> tuple[str, bool] | None:
@@ -1269,7 +1280,7 @@ class HermesCLI(CLIBacktrackMixin, CLIInitMixin, CLITuiRuntimeMixin, CLIProcessN
             # the env is sanitized because this process holds every API key.
             from terminal_backends.local import build_subprocess_env
             from hermes_cli._subprocess_compat import windows_hide_flags
-            result = subprocess.run(
+            result = subprocess.run(  # noqa: S602 -- quick_commands are user-authored shell snippets from config, never model input
                 exec_cmd, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace",
                 timeout=30, env=build_subprocess_env(),
                 creationflags=windows_hide_flags(),  # no console flash on Windows (#56747),
@@ -1612,7 +1623,7 @@ def _build_cli_from_args(model, toolsets, provider, reasoning, api_key, base_url
                     cli._auto_load_skills_result = build_auto_load_prompt(task_id=cli.session_id, user_config=CLI_CONFIG)
                 if parsed_skills:
                     cli._preload_skills_result = build_preloaded_skills_prompt(
-                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]))
+                        parsed_skills, task_id=cli.session_id, excluded_loaded_names=set(cli._auto_load_skills_result[1]) if cli._auto_load_skills_result else set())
             except Exception as exc:  # surfaced by finalize
                 cli._preload_skills_error = exc
 
@@ -1629,9 +1640,17 @@ def _run_legacy_gateway():
     with suppress(Exception):
         from hermes_startup_watchdog import arm_startup_watchdog
         arm_startup_watchdog()
-    from gateway.run import start_gateway
+    from gateway.run import _exit_after_graceful_shutdown, start_gateway
+    from gateway.run_exit_backstop import exit_after_teardown
     print(_t("cli.gateway.starting"))
-    asyncio.run(start_gateway())
+    try:
+        success = asyncio.run(exit_after_teardown(start_gateway))
+        exit_code = 0 if success else 1
+    except SystemExit as exc:
+        exit_code = 0 if exc.code is None else exc.code if isinstance(exc.code, int) else 1
+    except KeyboardInterrupt:
+        exit_code = 0
+    _exit_after_graceful_shutdown(exit_code)
 
 
 def _start_worktree_setup(list_tools, list_toolsets, worktree, w):

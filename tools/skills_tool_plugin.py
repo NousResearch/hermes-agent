@@ -47,7 +47,10 @@ def _safe_frontmatter(path: Path | None = None, *, content: str | None = None) -
     Parses via ``tools.skills_tool._parse_frontmatter`` so test patches are honored."""
     from tools import skills_tool as _st
     with suppress(Exception):
-        return _st._parse_frontmatter(_read_skill_text(path) if content is None else content)[0]
+        text = content if content is not None else (_read_skill_text(path) if path is not None else None)
+        if text is None:
+            return {}
+        return _st._parse_frontmatter(text)[0]
     return {}
 
 

@@ -600,6 +600,12 @@ export interface PaginatedSessions {
   errors?: Array<{ profile: string; error: string }>
   /** `{profile: 'corrupt'}` for each listed profile whose state.db is structurally damaged. */
   storage?: Record<string, 'corrupt'>
+  /** The lower-cased search `/api/profiles/sessions` matched these rows against; absent when the
+   *  request had none or the server predates server-side search. */
+  search?: string
+  /** Saved gateways this all-profiles answer holds no rows from (not connected, or their read
+   *  failed): their known rows are kept, not dropped. Set by the native app's main process. */
+  uncovered_connections?: string[]
 }
 
 export interface SessionCreateResponse {
@@ -679,6 +685,14 @@ export interface SessionInfo {
   _reset_from?: null | string
   /** Parent of a genuine /branch fork. The sidebar nests only these. */
   _branched_from?: null | string
+  /** Durable SQLite message row id of the last inherited message copied when this branch
+   *  was created (0 when forked from an empty parent). Authoritative fork boundary across reloads. */
+  fork_after_row_id?: null | number
+  /** Number of inherited parent messages copied when this branch was created
+   *  (stamped for desktop-created branches; optional on older backends). */
+  fork_message_count?: null | number
+  /** First new user message sent on a branch after forking. */
+  first_branch_message?: null | string
   /** True for an internal delegate_task child. Exact-id endpoints return these
    *  rows for direct watch/resume, but ordinary session lists must not surface
    *  them. Undefined against backends predating the projection. */
@@ -706,6 +720,8 @@ export interface SessionInfo {
   source: null | string
   started_at: number
   title: null | string
+  /** Title provenance from the backend (`'derived' | 'llm' | 'user'`). */
+  title_source?: 'derived' | 'llm' | 'user' | null
   tool_call_count: number
   /** Origin platform when this session was handed off from a messaging
    *  platform (e.g. a Telegram thread continued in the desktop app). The live
@@ -726,6 +742,10 @@ export interface SessionInfo {
    *  rows served by the primary/local backend. Opens must route through the
    *  connection-scoped gateway (`ensureGatewayAgent`) when present. */
   connection_id?: string
+  /** Client-only marker for a new chat that has not had its first prompt sent.
+   *  The sidebar paints it as the muted provisional row under its agent; it is
+   *  never part of session history and disappears with its unsent tab. */
+  provisional?: boolean
 }
 
 export type TimelineDisplayMetadata =
@@ -765,6 +785,13 @@ export interface SessionMessage {
    *  user-visible reply when `content` persisted empty (#68321). */
   codex_message_items?: unknown
   content: unknown
+  /** True when the backend sent a bounded preview of this tool result (`tool_preview_chars`);
+   *  fetch `GET /api/sessions/{id}/messages/{rowId}` on demand for the full body. */
+  content_truncated?: boolean
+  /** Full UTF-8 byte length of the stored content before preview truncation. */
+  content_bytes?: number
+  /** Full character length of the stored content before preview truncation. */
+  content_chars?: number
   /** Backend-projected user-visible content when a physical row also carries internal model scaffolding. */
   display_content?: unknown
   /** Sanitized, profile-authorized public commentary supplied by the history backend. Never recover this from raw replay. */
@@ -813,13 +840,21 @@ export interface SessionMessage {
   tool_name?: string
 }
 
+export interface SessionMessageResponse {
+  message: SessionMessage
+  profile?: string
+  session_id: string
+}
+
 export interface SessionMessagesResponse {
   /** Profile the page was read from (the serving process's own when the
    *  request named none). Absent on backends that predate the field. */
   profile?: string
   messages: SessionMessage[]
   pagination?: {
+    has_more?: boolean
     limit: number
+    next_cursor?: null | string
     offset: number
     /** Order the backend actually applied, echoed back from the request.
      *  Absent on backends that predate the `order` param: they answered from
@@ -916,6 +951,8 @@ export interface SessionResumeResult {
 export interface SessionRuntimeInfo {
   stored_session_id?: string
   pending_submissions?: unknown
+  /** Canonical snapshot only: a Stop held the queued rows (`session.interrupt` `hold_queue`). */
+  queue_held?: boolean
   /** Canonical snapshot only: the session replay epoch and event sequence its pending set reflects. */
   replay_epoch?: string
   last_sequence?: number
@@ -1399,6 +1436,10 @@ export interface SessionSearchResult {
    *  for untitled sessions. The sidebar maps it onto the synthesized row so
    *  search hits show the actual name, not the matched-message snippet. */
   title?: string | null
+  /** Profile that served the hit. Search is profile-scoped, so this is the
+   *  owning profile — the one a synthesized row's actions must route to.
+   *  Older gateways omit it; callers fall back to the requested scope. */
+  profile?: string | null
 }
 
 export interface SessionSearchResponse {
@@ -1420,6 +1461,17 @@ export interface PlatformStatus {
 export interface StatusResponse {
   shared_profile_warning?: boolean
   active_sessions: number
+  /** False on a config backend with no config.yaml (Remote Config): backup and restore copy that
+   *  file and the backend refuses them. Signed-in callers only; absent on an older backend. */
+  config_file_tooling?: boolean
+  /** Config blocks whose entries PUT /api/config can remove (its `unset` field), e.g.
+   *  `personalities`. Absent on an older backend, which keeps a removed entry. */
+  config_unset?: string[]
+  /** Whether server-backed File Browser rename (`POST /api/fs/rename`) is supported for the
+   *  requested profile. Signed-in callers only; absent on an older backend. */
+  fs_rename?: boolean
+  /** True while an SSH profile's asynchronous `fs_rename` capability probe is still in flight. */
+  fs_rename_pending?: boolean
   config_path: string
   config_version: number
   env_path: string
@@ -1438,6 +1490,12 @@ export interface StatusResponse {
   gateway_updated_at: string | null
   hermes_home: string
   latest_config_version: number
+  /** Whether `browser.use_real_profile` can work on the machine running Hermes (a supported default
+   *  Chromium is installed there). Signed-in callers only; absent on an older backend. */
+  real_browser_profile?: boolean
+  /** Why `real_browser_profile` is false: no supported default Chromium, or one that has never been
+   *  launched and so has no profile to copy yet. Absent when it is true. */
+  real_browser_profile_blocker?: 'no_default_browser' | 'no_profile'
   release_date: string
   version: string
 }
@@ -1554,6 +1612,33 @@ export interface ActionResponse {
   pid: number
   action_id?: string
   already_running?: boolean
+  forced?: boolean
+}
+
+export interface UpdateActiveWorkUnit {
+  kind: 'chat' | 'managed' | 'session' | 'cron' | 'delegation' | 'process' | string
+  session_key?: string | null
+  session_id?: string | null
+  profile?: string | null
+  title?: string | null
+  model?: string | null
+  current_tool?: string | null
+  elapsed_s?: number | null
+  waiting_for_user?: boolean
+  pid?: number | null
+  job_id?: string | null
+  work_id?: string | null
+}
+
+export interface UpdateActiveWorkResponse {
+  active_work: UpdateActiveWorkUnit[]
+  count: number
+}
+
+export interface CancelUpdateResponse {
+  ok: boolean
+  cancelled: boolean
+  pending_exit?: boolean
 }
 
 export interface UpdateReceiptSummary {
@@ -1583,6 +1668,18 @@ export interface ActionStatusResponse {
    *  the authoritative outcome record, present even when the dashboard
    *  restarted itself mid-action and lost its in-memory registries. */
   receipt?: UpdateReceiptSummary
+  /** hermes-update only: true while waiting on in-flight work before pausing. */
+  waiting_for_idle?: boolean
+  /** hermes-update only: true before checkout/package mutation begins. */
+  can_cancel?: boolean
+  /** hermes-update only: true after Cancel won the pre-commit gate while rollback finishes. */
+  cancelling?: boolean
+  /** hermes-update only: true when the finished run ended via cancellation (durable across polls/gate cleanup). */
+  cancelled?: boolean
+  /** hermes-update only: remaining seconds reported in the current wait window. */
+  wait_remaining_s?: number | null
+  /** hermes-update only: structured active work holding the pause. */
+  active_work?: UpdateActiveWorkUnit[]
 }
 
 export interface BackendUpdateCommit {
@@ -1604,11 +1701,14 @@ export interface BackendUpdateCheckResponse {
   rollback_to?: null | string
   /** A stable release `hermes update` refuses: the backend stays on its build. */
   held?: 'downgrade' | null
-  /** Update-available only; absent on older backends. */
-  channel?: string
+  /** Resolved update channel (absent/null on main/branch tracks or older backends). */
+  channel?: null | string
   branch?: null | string
-  /** Stable: the release version the update installs, e.g. `0.22.0`. */
+  /** Resolved release version for pinned release channels, e.g. `0.22.0`. */
   source_version?: null | string
+  /** True when the checkout is proven ahead of the channel's latest published release; null when
+   *  that relation is unknown (the backend still keeps its build) or the track pins no release. */
+  ahead_of_release?: boolean | null
   can_apply: boolean
   update_command: string | null
   message: string | null

@@ -6,9 +6,12 @@ while the install lock is held. The stdlib boot journal owns crash recovery.
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import io
 import json
+import os
+import tempfile
 import threading
 from pathlib import Path
 
@@ -126,6 +129,29 @@ def _admitted(source: Path, *, new: bool) -> bool:
     return not core_requirement_error(declaration)
 
 
+def _durable_create_bytes(path: Path, data: bytes) -> bool:
+    """Create ``path`` with ``data`` only if absent (never replacing or following a symlink); return whether created."""
+    from utils.atomic_rename import publish_file_exclusive
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".publish-")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        created = publish_file_exclusive(temporary, str(path))
+        if created and os.name != "nt":
+            directory = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+        return created
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
 class PluginSelection:
     def __init__(self, selection: dict):
         self.configs = selection_snapshot()
@@ -149,9 +175,17 @@ class PluginSelection:
         from pm.plugin_eviction import settle_record
 
         yaml = roundtrip_yaml()
-        config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
-        if config is None:
-            config = {}
+        if previous is None:
+            created = self.selection.get("created_config")
+            if not isinstance(created, dict) or "_config_version" not in created:
+                raise SelectionChanged(
+                    "fresh config creation requires first-stamp adoption from the client; retry plugin selection",
+                )
+            config = copy.deepcopy(created)
+        else:
+            config = yaml.load(previous.decode("utf-8-sig")) if previous else {}
+            if config is None:
+                config = {}
         if not isinstance(config, dict):
             raise ValueError(f"configuration must be a mapping: {self.path}")
         plugins = config.setdefault("plugins", {})
@@ -172,12 +206,20 @@ class PluginSelection:
             # Only keys outside the selection moved meanwhile: keep them, and journal them as the
             # bytes a crash restores.
             self.previous, self.proposed = current, self._render(current)
+        if self.previous is None and self.path.is_symlink():
+            raise ValueError(f"refusing fresh plugin publication through dangling symlink: {self.path}")
+        journal_path = install_state_dir(project) / "publication.json"
         row = {"config": str(self.path),
                "previous": base64.b64encode(self.previous).decode() if self.previous is not None else None,
                "facts_before": file_digest(runtime_facts_path(project)),
                "config_after": hashlib.sha256(self.proposed).hexdigest()}
-        durable_write_bytes(install_state_dir(project) / "publication.json", json.dumps(row).encode())
-        durable_write_bytes(self.path, self.proposed)
+        durable_write_bytes(journal_path, json.dumps(row).encode())
+        if self.previous is None:
+            if not _durable_create_bytes(self.path, self.proposed):
+                journal_path.unlink(missing_ok=True)
+                raise SelectionChanged("plugin configuration appeared while publishing; retry")
+        else:
+            durable_write_bytes(self.path, self.proposed)
 
 
 def _warn_acl_not_inherited(target: Path) -> None:

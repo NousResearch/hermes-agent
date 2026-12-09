@@ -375,9 +375,13 @@ _ACTIVE_VENV_MARKER_VARS = ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME")
 # ``hermes update`` compares to tell it runs inside a job), INVOCATION_ID/JOURNAL_STREAM (systemd
 # sets them for every process of the unit, and the gateway-child dispatch reads them there), and the
 # launch markers HERMES_SUPERVISED_CHILD / HERMES_S6_SUPERVISED_CHILD (profile pinning, s6 redirect).
+# HERMES_SERVE_HEADLESS is the headless ``hermes serve`` process's own mode flag: inherited by a
+# descendant shell or restarted gateway, it disables the gateway's Webapp SPA (#158262).
 _SUPERVISED_PROCESS_IDENTITY_VARS = (
     "HERMES_LAUNCHD_LABEL", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID",
+    "HERMES_SERVE_HEADLESS",
 )
+_SUPERVISED_PROCESS_IDENTITY_FOLDED = frozenset(k.upper() for k in _SUPERVISED_PROCESS_IDENTITY_VARS)
 # The supervisor markers are also profile pins: a CLI under them skips the sticky active_profile
 # (``hermes_cli.main._under_gateway_supervisor``, #74872), and HERMES_GATEWAY_EXTERNAL_SUPERVISOR is an
 # --external-supervisor gateway's ONLY one. A child that loses a marker keeps the pin under a name the
@@ -398,8 +402,8 @@ def strip_supervised_process_identity(env: dict) -> dict:
     """Drop :data:`_SUPERVISED_PROCESS_IDENTITY_VARS` from a child env, in place; returns *env*.
     The profile pin they carried survives (:func:`carry_gateway_profile_pin`)."""
     carry_gateway_profile_pin(env)
-    for name in _SUPERVISED_PROCESS_IDENTITY_VARS:
-        env.pop(name, None)
+    for key in [k for k in env if k.upper() in _SUPERVISED_PROCESS_IDENTITY_FOLDED]:
+        del env[key]
     return env
 
 
@@ -647,6 +651,12 @@ def _plugin_terminal_env_strip_keys() -> frozenset:
         return plugin_strip_env_keys() | _provider_profile_secret_env()
     except Exception:
         return _provider_profile_secret_env()
+
+
+def _plugin_terminal_env_strip_folded() -> frozenset:
+    """:func:`_plugin_terminal_env_strip_keys` upper-cased. A strip key matches every spelling of
+    its name (a Windows env block is case-insensitive), so membership is ``name.upper() in`` this."""
+    return frozenset(k.upper() for k in _plugin_terminal_env_strip_keys())
 
 
 def _provider_profile_secret_env() -> frozenset:

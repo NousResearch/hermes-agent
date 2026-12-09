@@ -1,7 +1,7 @@
 name: wazoo
 repo: https://github.com/wazootech/wazoo-hermes
-sha: 2d7e76d9c7c4ac5023a38a45a49af762995c5464
-version: "1.0.1"
+sha: 4812c12b39b3a7386dd54b5e12b6304b0a13f948
+version: "1.0.2"
 description: Wazoo world-model memory provider — typed memories (decision, preference, person,
   project, finding, correction) in an RDF graph with retraction provenance, background recall
   prefetch, keyword search (plus vector search with your own embedding key), and SPARQL for

@@ -266,8 +266,33 @@ const ar: UsageStatsCopy = {
 
 const COPY: Record<BundledLocale, UsageStatsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
+const tr: UsageStatsCopy = {
+  card: {
+    title: 'Kullanım istatistikleri paylaşılsın mı?',
+    body: 'Hermes kullanımını paylaşarak deneyiminizi iyileştirmeye yardımcı olun.',
+    details: 'Ayrıntılar',
+    share: 'Nous ile paylaş',
+    decline: 'Hayır, teşekkürler',
+    later: 'Bildirimlere taşı'
+  },
+  dialog: {
+    title: 'Hermes’i iyileştirmeye yardımcı olun',
+    intro: 'Hataları bulabilmemiz ve neyin işe yaradığını görebilmemiz için kullanım istatistiklerini paylaşın. Sohbetleriniz ve dosyalarınız asla paylaşılmaz.',
+    sending: 'Rastgele bir kimlikle günde bir kez gönderilir. İstediğiniz zaman Ayarlardan kapatın.',
+    seeShared: 'Nelerin paylaşıldığını gör',
+    share: 'İstatistikleri paylaş',
+    notNow: 'Şimdi değil'
+  },
+  tray: {
+    title: 'Kullanım istatistikleri paylaşılsın mı?',
+    description: 'Hermes’i iyileştirmeye yardımcı olun. Sohbetleriniz ve dosyalarınız asla paylaşılmaz.',
+    action: 'Gözden geçir',
+    clear: 'Temizle'
+  }
+}
+
 export function usageStatsCopy(locale: string): UsageStatsCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useUsageStatsCopy(): UsageStatsCopy {

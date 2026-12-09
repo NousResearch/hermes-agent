@@ -165,7 +165,10 @@ export function FallbackModelsField({
     )
   }
 
-  const addRow = () => commit([...rows, { provider: '', model: '' }])
+  // A new row starts from the previous row's provider (chains usually stay on
+  // one provider), so adding a fallback is one model pick, not two selects.
+  const addRow = () =>
+    commit([...rows, { provider: rows[rows.length - 1]?.provider ?? '', model: '' }])
 
   if (variant === 'card') {
     return (

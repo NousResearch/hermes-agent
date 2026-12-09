@@ -1,5 +1,6 @@
 import { DEFAULT_REASONING_EFFORT, isReasoningEffort, type ReasoningEffort } from '@hermes/shared'
 
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import { normalize } from '@/lib/text'
 
 /** Compact labels for chrome where space is tight (pill, picker rows). Menus
@@ -12,6 +13,17 @@ const SHORT_LABELS: Record<string, string> = {
   high: 'High',
   xhigh: 'XHigh',
   max: 'Max',
+  ultra: 'Ultra'
+}
+
+const TR_SHORT_LABELS: Record<string, string> = {
+  none: 'Kapalı',
+  minimal: 'Min',
+  low: 'Düşük',
+  medium: 'Orta',
+  high: 'Yüksek',
+  xhigh: 'ÇokYüksek',
+  max: 'Maks',
   ultra: 'Ultra'
 }
 
@@ -41,14 +53,15 @@ export function reasoningEffortClamp(
 /** Compact label; a clamped pick shows both ends ("Ultra→Max") so the pill
  *  never presents a Hermes step as a wire level the route does not have. */
 export function reasoningEffortLabel(effort: string, wire?: string): string {
+  const labels = isTurkishUiLocale() ? TR_SHORT_LABELS : SHORT_LABELS
   const key = normalize(effort)
   const clamp = reasoningEffortClamp(effort, wire)
 
   if (clamp) {
-    return `${SHORT_LABELS[clamp.effort]}→${SHORT_LABELS[clamp.wire]}`
+    return `${labels[clamp.effort]}→${labels[clamp.wire]}`
   }
 
-  return key ? (SHORT_LABELS[key] ?? effort) : ''
+  return key ? (labels[key] ?? effort) : ''
 }
 
 /** Thinking is on unless a level explicitly says otherwise; an empty value

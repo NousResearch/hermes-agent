@@ -849,8 +849,96 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   }
 }
 
+const tr: SettingsPagesCopy = {
+  archive: 'Arşiv',
+  newSessions: 'Yeni sohbetler',
+  version: 'Sürüm',
+  hostIntro: {
+    notifications: {
+      browser: 'Sekme arka plandayken Hermes’in size ihtiyacı olduğunda bu tarayıcıdan uyarılar.',
+      device: 'Uygulama arka plandayken Hermes’in size ihtiyacı olduğunda bu bilgisayardan uyarılar.'
+    },
+    keybinds: {
+      browser: 'Bu tarayıcı için kısayol tuşları. Değiştirmek için bir kısayola tıklayın.',
+      device: 'Bu bilgisayar için kısayol tuşları. Değiştirmek için bir kısayola tıklayın.'
+    }
+  },
+  savedHere: { browser: 'Bu tarayıcıya kaydedildi', device: 'Bu bilgisayara kaydedildi' },
+  archiveChats: {
+    period: 'Şu süreden sonra arşivle',
+    off: 'Asla',
+    afterDays: days => (days === 1 ? '1 gün sonra' : `${days} gün sonra`),
+    archived: 'Arşivlenmiş sohbetler',
+    archivedDesc: 'Sohbetlerin arşivini kaldırın veya kalıcı olarak silin.',
+    view: 'Arşivi görüntüle',
+    hide: 'Arşivi gizle'
+  },
+  intro: {
+    account: 'Nous hesabınız: plan, krediler ve ödeme. Oturum açtığınız her cihazda aynıdır.',
+    gateways:
+      'Ajanlarınızın çalıştığı yer ve Hermes’in erişebildiği makineler. Ajanlar bağladığınız makinelerden bulunur.',
+    sessions: 'Tüm ajanlarda sohbet geçmişi ve yeni sohbetlerin başlatılacağı yer.',
+    about: 'Bu uygulama ve makineleriniz için sürüm ayrıntıları.'
+  },
+  gateway: {
+    connectionMode: 'Bağlantı modu',
+    thisHost: 'Bu makine',
+    saved: 'Kaydedilmiş bağlantılar',
+    savedDesc: 'Bu uygulamanın erişebildiği, Hermes çalıştıran her makine.',
+    manage: 'Yönet',
+    advancedDesc: 'Uzak güncellemeler, başlatma ve tanılama',
+    agents: count => (count === 1 ? '1 ajan' : `${count} ajan`)
+  },
+  about: {
+    app: 'Masaüstü uygulaması',
+    agentThisComputer: 'Hermes ajanı (bu bilgisayar)',
+    connectedMachine: 'Bağlı makine',
+    whatsNew: 'Yenilikler',
+    checkForUpdates: 'Güncellemeleri denetle',
+    detailsDesc: 'Derleme, çalışma zamanı ve kurulum ayrıntıları'
+  },
+  keybinds: {
+    bindings: 'Kısayol tuşları',
+    all: 'Tüm kısayollar',
+    allDesc: 'Düzenlenebilir kısayol tuşlarının tam listesi.',
+    reset: 'Kısayolları varsayılanlara sıfırla'
+  },
+  notifications: {
+    advancedDesc: 'Daha az kullanılan uyarılar',
+    browserAlerts: 'Tarayıcı bildirimleri',
+    completionSound: 'Tamamlanma sesi'
+  },
+  account: { planCredits: 'Plan ve krediler' },
+  schedules: { scheduled: 'Zamanlanmış', scheduledDesc: 'Her çalıştırma yeni başlar ve seçtiğiniz yere gönderir.' },
+  model: { fallbacks: 'Yedekler', fallbacksDesc: 'Ana model başarısız olursa sırayla denenir.' },
+  providers: { addKey: 'Anahtar ekle' },
+  messaging: {
+    channels: 'Kanallar',
+    channelsDesc: 'Buraya gönderilen mesajlar bu ajana ulaşır.',
+    addChannel: 'Kanal ekle',
+    manage: 'Yönet',
+    reconnect: 'Yeniden bağlan'
+  },
+  vault: {
+    credentials: 'Kaydedilmiş kimlik bilgileri',
+    credentialsDesc: 'Oturum açmalar, kartlar ve adresler şifreli saklanır. Model parolayı görmez.',
+    managers: 'Parola yöneticileri',
+    managersDesc: 'Ajanın kullanabilmesi için oturum başına bir kez kilidi açın.',
+    offline: 'Hermes çevrimdışı. Kaydedilmiş kimlik bilgileri yeniden bağlandığında görünür.'
+  },
+  configuration: {
+    title: 'Yapılandırma',
+    exportDesc: 'Bu ajanın ayarlarını bir JSON dosyası olarak indirin.',
+    importDesc: 'Ayarları daha önce dışa aktarılan bir JSON dosyasıyla değiştirin.',
+    resetDesc: 'Her ayarı Hermes varsayılanlarına döndürün. Bu işlem geri alınamaz.',
+    export: 'Dışa aktar',
+    import: 'İçe aktar',
+    reset: 'Sıfırla…'
+  }
+}
+
 export function settingsPagesCopy(locale: string): SettingsPagesCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {

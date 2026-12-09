@@ -70,6 +70,13 @@ export function getRuntimeI18nLocale(): Locale {
   return $runtimeLocale.get()
 }
 
+/** True when the user asked for Turkish, even before the pack catalog has
+ *  promoted the runtime locale — module-level translators and first renders
+ *  must not flash English copy while the pack is still loading. */
+export function isTurkishUiLocale(): boolean {
+  return getRuntimeI18nLocale() === 'tr' || ($requestedLocale.get() ?? '').split('-')[0] === 'tr'
+}
+
 /** The merged catalog for the active runtime locale (bundled + registered
  *  packs) — for module-level code that reads whole copy blocks rather than
  *  one key. React should keep using `useI18n().t`. */

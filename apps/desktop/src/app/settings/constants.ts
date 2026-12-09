@@ -880,3 +880,31 @@ export const MODE_OPTIONS: ModeOption[] = [
   { id: 'dark', label: 'Dark', icon: Moon },
   { id: 'system', label: 'System', icon: Monitor }
 ]
+
+export const PROVIDER_DESCRIPTIONS_TR: Record<string, string> = {
+  'Nous Portal': 'Barındırılan Hermes ve Nous’ta eğitilmiş modeller',
+  'Fireworks AI': 'OpenAI uyumlu doğrudan model API’si',
+  OpenRouter: 'Yüzlerce öncü modelin toplayıcısı',
+  Anthropic: 'Claude API erişimi (Sonnet, Opus, Haiku)',
+  xAI: 'Grok modelleri (SuperGrok / Premium+ için OAuth ile oturum açın)',
+  Gemini: 'Google AI Studio (Gemini 1.5 / 2.0 / 2.5)',
+  DeepSeek: 'Doğrudan DeepSeek API’si (V3.x, R1)',
+  'DashScope (Qwen)': 'Alibaba Cloud DashScope — Qwen ve çok satıcılı modeller',
+  'GLM / Z.AI': 'Zhipu GLM-4.6 ve Z.AI barındırılan uç noktaları',
+  'Kimi / Moonshot': 'Moonshot Kimi K2 / kodlama uç noktaları',
+  'Kimi (China)': 'Moonshot Çin uç noktası',
+  MiniMax: 'MiniMax-M2 ve Hailuo uluslararası uç noktaları',
+  'MiniMax (China)': 'MiniMax Çin ana kara uç noktası',
+  'Hugging Face': 'Inference Providers — router.huggingface.co üzerinden 20’den fazla açık model',
+  'OpenCode Zen': 'Seçilmiş kodlama modellerine kullandıkça öde erişimi',
+  'OpenCode Go': 'Açık kodlama modelleri için aylık 10 dolarlık abonelik',
+  'NVIDIA NIM': 'build.nvidia.com veya kendi yerel NIM uç noktanız',
+  'Ollama Cloud': 'ollama.com’da bulutta barındırılan açık modeller',
+  'LM Studio': 'Yerel LM Studio sunucusu (OpenAI uyumlu)',
+  StepFun: 'StepFun Step Plan kodlama modelleri',
+  'Xiaomi MiMo': 'MiMo-V2.5 ve Xiaomi’nin kendi modelleri',
+  'Arcee AI': 'Arcee’de barındırılan küçük ve orta boy modeller',
+  'GMI Cloud': 'GMI Cloud GPU ve model hizmeti',
+  'Azure Foundry': 'Azure AI Foundry özel uç noktaları (OpenAI / Anthropic uyumlu)',
+  'AWS Bedrock': 'AWS profili ve bölgeyle kimlik doğrulama'
+}

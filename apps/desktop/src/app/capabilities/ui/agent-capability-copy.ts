@@ -494,8 +494,59 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
   }
 }
 
+const tr: AgentCapabilityCopy = {
+  showAll: count => `Tümünü göster (${count})`,
+  moreTools: count => `+${count} tane daha`,
+  less: 'Daha az',
+  notAdded: 'Bu ajana eklenmedi',
+  notAddedDesc: 'Katalogda var, henüz bu ajanda değil.',
+  tools: {
+    summary: (toolsets, tools) =>
+      `${toolsets} araç kümesi açık · ${tools} araç. Bu ajanın kullanmaması gerekenleri kapatın.`,
+    bannerTitle: 'Katalogda daha fazla araç kümesi',
+    bannerBody: 'Arama, medya, masaüstü denetimi ve daha fazlası. Tümü yerleşik.',
+    onDesc: 'Bir araç kümesi, araçlarının tümünü birlikte açar veya kapatır.',
+    offDesc: (shown, total) =>
+      shown < total
+        ? `${total} araçtan ${shown} tanesi gösteriliyor. Bu ajanın araçlarını vermek için birini açın.`
+        : 'Bu ajanın araçlarını vermek için birini açın.',
+    otherKeys: 'Diğer'
+  },
+  skills: {
+    summary: count =>
+      `Bu ajan için ${count} beceri açık. Kullanmaması gerekenleri kapatın.`,
+    bannerTitle: 'Bu ajana yeni uzmanlık kazandırın',
+    bannerBody: count => `Tek tıklamayla eklenebilen ${count} hazır beceri.`,
+    browse: 'Beceri kataloğuna göz at',
+    builtIn: 'Yerleşik',
+    builtInDesc: (shown, total) =>
+      shown < total ? `Her ajanla birlikte gelir. ${total} içinden ${shown} tanesi gösteriliyor.` : 'Her ajanla birlikte gelir.',
+    added: 'Katalogdan eklendi',
+    addedDesc: 'Yalnızca bu ajan için kurulu. Birini kaldırmak diğer ajanları etkilemez.'
+  },
+  connectors: {
+    bannerTitle: 'Uygulamalarınızı sohbete getirin',
+    bannerBody: 'Bir kez oturum açın, her ajanda kullanın.',
+    browse: 'Uygulama bağla ve MCP sunucusu ekle',
+    connected: 'Bağlı uygulamalar',
+    connectedDesc: 'Her ajan için bir kez oturum açıldı. Bu ajanın kullanmaması gerekenleri kapatın.',
+    servers: 'MCP sunucuları',
+    serversDesc: 'Yalnızca bu ajan için kurulu; kendi sunucu adresi ve bağımsız değişkenleriyle.',
+    addServer: 'MCP sunucusu ekle'
+  },
+  plugins: {
+    bannerTitle: 'Hermes’i eklentilerle genişletin',
+    bannerBody: count => `Nous ve topluluktan ${count} eklenti.`,
+    browse: 'Eklenti kataloğuna göz at',
+    onAgent: 'Bu ajanda',
+    onAgentDesc: 'Her eklentinin bu ajandaki kopyası. Birini buradan kaldırmak diğer ajanları etkilemez.',
+    inApp: 'Uygulamada çalışır',
+    inAppDesc: 'Masaüstü eklentileri bütün ajanlar için aynı anda çalışır. Birini buradan açmak veya kaldırmak hepsi için geçerlidir.'
+  }
+}
+
 export function agentCapabilityCopy(locale: string): AgentCapabilityCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useAgentCapabilityCopy(): AgentCapabilityCopy {

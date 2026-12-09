@@ -438,7 +438,9 @@ export function createBrowserConnectionBridge({
             connected: false,
             error: shellCopy({
               classic: 'Signing in to another gateway is not available here.',
-              redesign: 'Signing in to another machine is not available here.'
+              redesign: 'Signing in to another machine is not available here.',
+              trClassic: 'Başka bir ağ geçidinde oturum açmak burada kullanılamıyor.',
+              trRedesign: 'Başka bir makinede oturum açmak burada kullanılamıyor.'
             }),
             ok: false
           }
@@ -462,7 +464,9 @@ export function createBrowserConnectionBridge({
               connected: false,
               error: shellCopy({
                 classic: 'Only this gateway can be signed out here.',
-                redesign: 'Only this machine can be signed out here.'
+                redesign: 'Only this machine can be signed out here.',
+                trClassic: 'Burada yalnızca bu ağ geçidinden oturum kapatılabilir.',
+                trRedesign: 'Burada yalnızca bu makineden oturum kapatılabilir.'
               }),
               ok: false
             }
@@ -516,7 +520,11 @@ export function createBrowserConnectionBridge({
             baseUrl: payload.remoteUrl,
             error: shellCopy({
               classic: 'Save this connection, then use Test on its row: the Webapp tests it through this gateway.',
-              redesign: 'Save this connection, then use Test on its row: the web app tests it through this machine.'
+              redesign: 'Save this connection, then use Test on its row: the web app tests it through this machine.',
+              trClassic:
+                'Bu bağlantıyı kaydedin, sonra satırındaki Denetle’yi kullanın: Web uygulaması onu bu ağ geçidi üzerinden sınar.',
+              trRedesign:
+                'Bu bağlantıyı kaydedin, sonra satırındaki Denetle’yi kullanın: web uygulaması onu bu makine üzerinden sınar.'
             }),
             ok: false
           }

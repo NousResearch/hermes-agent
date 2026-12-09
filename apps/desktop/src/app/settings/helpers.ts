@@ -3,7 +3,15 @@ import { asText, normalize } from '@/lib/text'
 import { localShowReasoning } from '@/store/reasoning-disclosure'
 import type { ConfigFieldSchema, HermesConfig, HermesConfigRecord, ToolsetInfo } from '@/types/hermes'
 
-import { BUILTIN_PERSONALITIES, ENUM_OPTIONS, PROVIDER_GROUPS, SECTIONS } from './constants'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
+
+import {
+  BUILTIN_PERSONALITIES,
+  ENUM_OPTIONS,
+  PROVIDER_DESCRIPTIONS_TR,
+  PROVIDER_GROUPS,
+  SECTIONS
+} from './constants'
 
 // Canonical implementations live in @/lib/text; re-exported here so the many
 // settings/capabilities call sites keep their import path.
@@ -59,9 +67,17 @@ export const providerGroup = (key: string) => {
   return best?.name ?? 'Other'
 }
 
-export const providerMeta = (name: string) =>
-  PROVIDER_GROUPS.find(g => g.name === name && (g.description || g.docsUrl)) ??
-  PROVIDER_GROUPS.find(g => g.name === name)
+export const providerMeta = (name: string) => {
+  const meta =
+    PROVIDER_GROUPS.find(g => g.name === name && (g.description || g.docsUrl)) ??
+    PROVIDER_GROUPS.find(g => g.name === name)
+
+  if (meta && getRuntimeI18nLocale() === 'tr' && PROVIDER_DESCRIPTIONS_TR[meta.name]) {
+    return { ...meta, description: PROVIDER_DESCRIPTIONS_TR[meta.name] }
+  }
+
+  return meta
+}
 
 export const providerPriority = (name: string) => providerMeta(name)?.priority ?? 99
 

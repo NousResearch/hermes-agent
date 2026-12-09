@@ -18,6 +18,7 @@ import { RowButton } from '@/components/ui/row-button'
 import { OverflowTip } from '@/components/ui/tooltip'
 import type { CronJob, MessagingPlatformsResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isTurkishUiLocale } from '@/i18n/runtime'
 import { isDesktopToolsetVisible } from '@/lib/desktop-toolsets'
 import { platformStatusTone } from '@/lib/platform-status'
 import { withTimeout } from '@/lib/with-timeout'
@@ -710,11 +711,13 @@ function useAgentMachineLabel(owner: AgentRouteOwner) {
     roster?.sources.find(source => source.connectionId === owner.connectionId)?.label ??
     gatewayLabel(owner.connectionId, registry, t.settings.gateway.webappHostTitle)
 
-  return (
+  const label =
     agents.find(
       agent => agent.profile === owner.profile && agentMachine(agent.connectionId) === owner.connectionId
     )?.gateway ?? gateway
-  )
+
+  // The local gateway's label arrives in English from the main process.
+  return label === 'This device' && isTurkishUiLocale() ? 'Bu cihaz' : label
 }
 
 /** Actions this agent has switched on but cannot use until they are set up, as the Actions row's

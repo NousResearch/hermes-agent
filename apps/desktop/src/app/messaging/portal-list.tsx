@@ -14,6 +14,7 @@ import { normalize, prettyName } from '@/lib/text'
 import { cn } from '@/lib/utils'
 
 import { PageStickyControls } from '../page-search-shell'
+import { catalogDescription } from '../capabilities/connectors/connector-row-card'
 import { PageCard, PageSection } from '../redesign/page-section'
 
 import { PlatformAvatar } from './platform-icon'
@@ -283,7 +284,7 @@ function MessagingRow({
             {/* A "Not set up" row is its own state: its Set up button is the only cue it needs. */}
             {setup ? <MessagingChips pending={pending} platform={platform} /> : null}
           </span>
-          <span className="conn-app-desc msg-app-desc">{platform.description}</span>
+          <span className="conn-app-desc msg-app-desc">{catalogDescription(platform.description)}</span>
         </span>
       </button>
       <button className="conn-cta-btn is-manage msg-row-action" onClick={onOpen} type="button">
@@ -313,7 +314,7 @@ function CatalogRow({
             <span className="conn-app-name">{row.title}</span>
             <CatalogInfoBadge badge={row.badge} />
           </span>
-          <span className="conn-app-desc msg-app-desc">{row.summary}</span>
+          <span className="conn-app-desc msg-app-desc">{catalogDescription(row.summary)}</span>
         </span>
       </button>
       <button className="conn-cta-btn is-manage msg-row-action" onClick={onOpen} type="button">

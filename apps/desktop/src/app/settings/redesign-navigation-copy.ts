@@ -85,6 +85,15 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   }
 }
 
+const tr: RedesignNavigationCopy = {
+  accountPlan: 'Hesap ve Plan',
+  gateways: 'Makineler',
+  sessions: 'Sohbetler ve Geçmiş',
+  about: 'Hakkında ve Güncellemeler',
+  agentSettings: 'Ajan ayarları',
+  agentSettingsDescription: 'Model, güvenlik, bellek ve daha fazlası; her ajan için ayrı'
+}
+
 export function redesignNavigationCopy(locale: string): RedesignNavigationCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }

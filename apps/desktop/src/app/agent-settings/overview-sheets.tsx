@@ -8,6 +8,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isTurkishUiLocale } from '@/i18n/runtime'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { useRootAttribute } from '@/lib/root-attribute'
 import { asText } from '@/lib/text'
@@ -110,15 +111,28 @@ interface ChoiceSheetProps {
   onClose: () => void
   onSelect: (value: string) => Promise<unknown>
   options: readonly ChoiceOption[]
+  searchEmptyLabel?: string
+  searchPlaceholder?: string
   title: string
   value: string
 }
 
 /** One option per row; picking one saves at once, and a failed write puts the previous choice back
  *  while the failure banner offers a retry. A sheet that stands in for a fuller page links to it. */
-export function ChoiceSheet({ description, moreHref, onClose, onSelect, options, title, value }: ChoiceSheetProps) {
+export function ChoiceSheet({
+  description,
+  moreHref,
+  onClose,
+  onSelect,
+  options,
+  searchEmptyLabel,
+  searchPlaceholder,
+  title,
+  value
+}: ChoiceSheetProps) {
   const copy = useAgentOverviewCopy()
   const name = useId()
+  const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(value)
   const [pending, setPending] = useState<null | typeof selected>(null)
   const [error, setError] = useState(false)
@@ -151,6 +165,14 @@ export function ChoiceSheet({ description, moreHref, onClose, onSelect, options,
     }
   }
 
+  const lang = isTurkishUiLocale() ? 'tr' : undefined
+  const normalize = (text: string) => text.toLocaleLowerCase(lang)
+  const needle = normalize(query.trim())
+  const filtered =
+    searchPlaceholder && needle
+      ? options.filter(option => normalize(`${option.label} ${option.description ?? ''}`).includes(needle))
+      : options
+
   return (
     <SheetFrame description={description} onClose={onClose} title={title}>
       {error && (
@@ -160,8 +182,18 @@ export function ChoiceSheet({ description, moreHref, onClose, onSelect, options,
           retryLabel={copy.tryAgain}
         />
       )}
+      {searchPlaceholder && (
+        <input
+          autoFocus
+          className="agent-sheet-search"
+          onChange={event => setQuery(event.target.value)}
+          placeholder={searchPlaceholder}
+          type="search"
+          value={query}
+        />
+      )}
       <div className="agent-sheet-card" role="radiogroup">
-        {options.map(option => (
+        {filtered.map(option => (
           <label className="agent-choice-option" data-selected={selected === option.value ? '' : undefined} key={option.value}>
             <input
               checked={selected === option.value}
@@ -181,6 +213,7 @@ export function ChoiceSheet({ description, moreHref, onClose, onSelect, options,
             </span>
           </label>
         ))}
+        {filtered.length === 0 && searchEmptyLabel && <p className="agent-sheet-search-empty">{searchEmptyLabel}</p>}
       </div>
       {moreHref && <SheetMoreLink href={moreHref} label={copy.moreSettings} />}
     </SheetFrame>
@@ -450,6 +483,8 @@ export function ModelSheet({
       onClose={onClose}
       onSelect={choose}
       options={options}
+      searchEmptyLabel={copy.noModelsMatch}
+      searchPlaceholder={copy.searchModels}
       title={copy.aiModel}
       value={`${currentProvider}\u0000${currentModel}`}
     />

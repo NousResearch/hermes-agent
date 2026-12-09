@@ -24,6 +24,7 @@ import { formatDate } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { readableError } from '@/store/notifications'
 
+import { catalogDescription } from '../connector-row-card'
 import { StatusLabel } from '../../../redesign/status-label'
 import { canReauthenticate, okProbe, type Probe } from '../../mcp/mcp-status'
 import type { McpServersController } from '../../mcp/use-mcp-servers'
@@ -261,7 +262,7 @@ export function SheetHeader({ card, connected, menu, onClose }: SheetHeaderProps
             </SheetTitle>
             {connected ? <StatusLabel tone="ok">{copy.sheet.connected}</StatusLabel> : null}
           </div>
-          {card.description ? <p className="conn-sheet-subtitle">{card.description}</p> : null}
+          {card.description ? <p className="conn-sheet-subtitle">{catalogDescription(card.description)}</p> : null}
         </div>
       </div>
     </header>

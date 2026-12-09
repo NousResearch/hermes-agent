@@ -503,8 +503,60 @@ const COPY: Record<BundledLocale, SettingsHomeCopy> = {
   }
 }
 
+const tr: SettingsHomeCopy = {
+  description: {
+    firstVisit:
+      'Hermes’in sizin için her ajanınızda nasıl çalıştığı. Tek bir ajana ilişkin ayarlar o ajanın sayfasındadır.',
+    dismissed:
+      'Bu ayarlar bütün ajanlarınız için geçerlidir. Her ajanın kullandığı model ve bağlandığı sağlayıcılar için kendi ayarları vardır.'
+  },
+  agentSettingsLink: 'Ajan ayarlarına git',
+  banner: {
+    title: 'Bu ayarlar her ajan için geçerlidir',
+    body: 'Her ajanın ayrıca kendi ayarları vardır: yapay zekâ modeli, yönergeleri, araçları ve sizden ne zaman izin isteyeceği. Bunları ajanın sayfasından değiştirin.',
+    dismiss: 'Anlaşıldı',
+    agentSettings: 'Ajan ayarlarına git'
+  },
+  sections: {
+    account: {
+      title: 'Hesabınız ve verileriniz',
+      description: 'Kimle oturum açıldığı, planınız, ne kadar kullandığınız ve geçmiş sohbetleriniz.'
+    },
+    models: {
+      title: 'Yapay zekâ modelleri',
+      description: 'Bu ajanın yapay zekâ modellerine erişmek için kullandığı hesaplar ve anahtarlar.'
+    },
+    look: {
+      title: 'Görünüm',
+      description: 'Hermes’in görünümü ve dikkatinizi nasıl çektiği.'
+    },
+    computers: {
+      title: 'Bilgisayarlarınız',
+      description: 'Ajanlarınızın nerede çalıştığı ve Hermes’in orada sorunsuz çalışıp çalışmadığı.'
+    },
+    help: {
+      title: 'Yardım ve gelişmiş',
+      description: 'Güncellemeler, kılavuzlar ve ileri düzey seçenekler. Çoğu kullanıcıya Gelişmiş bölümü hiç gerekmez.'
+    }
+  },
+  rows: {
+    billing: 'Nous hesabınız, planınız ve faturalandırma',
+    usage: 'Model ve ajan bazında ne kadar yapay zekâ kullandığınız',
+    sessions: 'Eski sohbetleri arşivleme ve yeni sohbetlerin nerede başlatılacağı',
+    providers: 'Etkin ajanın yapay zekâ modellerine erişmek için kullandığı hesapları ve API anahtarlarını yönetin.',
+    appearance: 'Açık veya koyu tema, metin boyutu, dil ve arka plan',
+    notifications: 'Hermes’in size ihtiyacı olduğunda uyarılar ve sesleri',
+    keybinds: 'Ortak eylemler için kısayol tuşları ve bunların değiştirilmesi',
+    gateway: 'Ajanlarınızın çalıştığı bilgisayarlar ve daha fazlasını bağlama',
+    system: 'Hermes’in bu bilgisayarda sorunsuz çalıştığını denetleyin ve sorunları giderin',
+    about: 'Sürümünüz ve en güncel sürümü edinme',
+    documentation: 'Hermes web sitesinde kılavuzlar ve yanıtlar',
+    advanced: 'Başlatma, sınırlar, içe ve dışa aktarma ve diğer teknik seçenekler'
+  }
+}
+
 export function settingsHomeCopy(locale: string): SettingsHomeCopy {
-  return COPY[isBundledLocale(locale) ? locale : 'en']
+  return locale === 'tr' ? tr : COPY[isBundledLocale(locale) ? locale : 'en']
 }
 
 export function useSettingsHomeCopy(): SettingsHomeCopy {

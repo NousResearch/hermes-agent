@@ -7,6 +7,7 @@ import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/compon
 import { RowButton } from '@/components/ui/row-button'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import { ChevronDown, MoreHorizontal, Plus } from '@/lib/icons'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -61,7 +62,10 @@ export function SimplifiedGatewayHeader({
   moveUpDisabled = false,
   onMove
 }: SimplifiedGatewayHeaderProps) {
-  const { connectionId, label, selected, state } = machine
+  const { connectionId, label: machineLabel, selected, state } = machine
+  // The local machine's label arrives derived in English; show it in the UI language.
+  const label =
+    machineLabel === 'This device' && isTurkishUiLocale() ? 'Bu cihaz' : machineLabel
   const { t } = useI18n()
   const copy = t.shell.gatewayMenu
   const statusId = useId()

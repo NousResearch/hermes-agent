@@ -11,6 +11,7 @@ import { ResponsiveTabs } from '@/components/ui/tab-dropdown'
 import { getLogs } from '@/hermes'
 import type { SessionInfo, StatusResponse } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { isTurkishUiLocale } from '@/i18n/runtime'
 import { platformStatusTone } from '@/lib/platform-status'
 import type { RuntimeReadinessResult } from '@/lib/runtime-readiness'
 import { cn } from '@/lib/utils'
@@ -148,7 +149,9 @@ function SystemStatusSection() {
   const { inferenceStatus, statusSnapshot } = useSystemStatus()
   const [restarting, setRestarting] = useState(false)
 
-  const machineName = agents.find(agent => agent.connectionId === owner)?.gateway ?? cc.thisDevice
+  const ownerGateway = agents.find(agent => agent.connectionId === owner)?.gateway
+  const machineName =
+    ownerGateway === 'This device' && isTurkishUiLocale() ? 'Bu cihaz' : (ownerGateway ?? cc.thisDevice)
   // The connection row reads the machine status every surface shows; inference reads the socket.
   const machineStatus = useMachineState(useStore($activeConnectionId))
   const gatewayOpen = gatewayState === 'open'

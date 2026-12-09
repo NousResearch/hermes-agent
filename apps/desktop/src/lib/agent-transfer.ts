@@ -7,6 +7,8 @@
 
 import type { HermesApiRequest } from '@/global'
 
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
+
 /** Which gateway and profile a call acts on. Captured once per flow, so a profile switch
  *  mid-transfer cannot split it across two profiles. */
 export interface TransferEndpoint {
@@ -220,7 +222,7 @@ async function backupAction(
   })
 
   if (!started.archive) {
-    throw new Error('The backup did not say where it was written.')
+    throw new Error(getRuntimeI18nLocale() === 'tr' ? 'Yedek, nereye yazıldığını söylemedi.' : 'The backup did not say where it was written.')
   }
 
   const status = await waitForAction(request, owner, started.name, onLine, { signal, timing })
@@ -306,7 +308,7 @@ export async function copyArchive(
     )
 
     if (size !== null && part.size !== size) {
-      throw new Error(BACKUP_CHANGED)
+      throw new Error(getRuntimeI18nLocale() === 'tr' ? 'Yedek okunurken değişti. Yeniden deneyin.' : BACKUP_CHANGED)
     }
 
     size = part.size
@@ -355,7 +357,7 @@ export async function copyArchive(
   }
 
   if (offset !== size || !uploadId) {
-    throw new Error(BACKUP_CHANGED)
+    throw new Error(getRuntimeI18nLocale() === 'tr' ? 'Yedek okunurken değişti. Yeniden deneyin.' : BACKUP_CHANGED)
   }
 
   return { size, uploadId }
@@ -370,7 +372,7 @@ export async function undoTransfer(
   timing: TransferTiming = realTiming
 ): Promise<void> {
   if (!undoArchive) {
-    throw new Error('The cloud agent did not keep a backup to undo with.')
+    throw new Error(getRuntimeI18nLocale() === 'tr' ? 'Bulut ajanı, geri alınacak bir yedeği tutmadı.' : 'The cloud agent did not keep a backup to undo with.')
   }
 
   const started = await request<{ name: string }>(target, {
@@ -405,12 +407,12 @@ export async function transferAgent(
   })
 
   if (!status?.import_keep_host) {
-    throw new Error('This cloud agent needs a Hermes update before it can receive a transfer.')
+    throw new Error(getRuntimeI18nLocale() === 'tr' ? 'Bu bulut ajanının aktarım alabilmesi için bir Hermes güncellemesi gerekir.' : 'This cloud agent needs a Hermes update before it can receive a transfer.')
   }
 
   // Its restore writes config.yaml; a cloud agent on remote configuration has none and refuses it.
   if (status.config_file_tooling === false) {
-    throw new Error('This cloud agent keeps its settings in remote configuration, so it cannot receive a transfer.')
+    throw new Error(getRuntimeI18nLocale() === 'tr' ? 'Bu bulut ajanı ayarlarını uzak yapılandırmada tutar, bu yüzden aktarım alamaz.' : 'This cloud agent keeps its settings in remote configuration, so it cannot receive a transfer.')
   }
 
   onProgress({ phase: 'backup' })
@@ -465,7 +467,7 @@ export async function transferAgent(
   }
 
   if (!undoArchive) {
-    throw new TransferRestoreError('The cloud agent did not report its undo point.', null)
+    throw new TransferRestoreError(getRuntimeI18nLocale() === 'tr' ? 'Bulut ajanı, geri alma noktasını bildirmedi.' : 'The cloud agent did not report its undo point.', null)
   }
 
   return {

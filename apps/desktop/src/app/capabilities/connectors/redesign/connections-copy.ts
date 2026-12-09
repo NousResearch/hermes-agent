@@ -453,7 +453,218 @@ function bundledLocaleOf(locale: string): BundledLocale {
   return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : 'en'
 }
 
+const tr: ConnectionsCopy = {
+  badges: { destructive: 'Silme', off: 'Kapalı', read: 'Okuma', write: 'Yazma' },
+  bulk: { someOn: 'Bazıları açık', turnAllOff: 'Tümünü kapat', turnAllOn: 'Tümünü aç', undo: 'Geri al' },
+  card: {
+    add: 'Ekle',
+    connect: 'Bağlan',
+    connected: 'Bağlı',
+    disconnect: 'Bağlantıyı kes',
+    manage: 'Yönet',
+    menu: 'Diğer seçenekler',
+    notConnected: 'Bağlı değil',
+    reconnect: 'Yeniden bağlan',
+    refreshTools: 'Araç listesini yenile',
+    remove: 'Kaldır',
+    rename: 'Yeniden adlandır',
+    toolsOff: count => `${count} araç kapalı`,
+    toolsOn: count => `${count} araç açık`,
+    toolsSomeOn: (on, total) => `${total} araçtan ${on} tanesi açık`,
+    waiting: 'Oturum açma bekleniyor'
+  },
+  categories: {
+    'customers-growth': { name: 'Müşteriler ve büyüme', subtitle: 'Pazarlama, satış ve destek.' },
+    'data-analytics': { name: 'Veri ve analiz', subtitle: 'Ürününüzü ve verilerinizi anlayın.' },
+    'design-content': { name: 'Tasarım ve içerik', subtitle: 'Oluşturun, tasarlayın ve yayımlayın.' },
+    engineering: { name: 'Mühendislik', subtitle: 'Geliştirin, barındırın ve izleyin.' },
+    money: { name: 'Para', subtitle: 'Ödemeler, bankacılık ve yatırımlar.' },
+    reference: { name: 'Başvuru', subtitle: 'Sohbetten ayrılmadan bilgilere bakın.' },
+    'travel-fitness': { name: 'Seyahat ve fitness', subtitle: 'Seyahatlerinizi planlayın ve antrenmanınızı izleyin.' },
+    'work-productivity': { name: 'İş ve verimlilik', subtitle: 'Belgeler, projeler, toplantılar ve ekibinizin kullandığı uygulamalar.' }
+  },
+  disconnect: {
+    body: name => `Her ajan ${name} erişimini kaybeder. İstediğiniz zaman yeniden bağlanabilirsiniz.`,
+    cancel: 'Vazgeç',
+    confirm: 'Bağlantıyı kes',
+    title: name => `${name} bağlantısı kesilsin mi?`
+  },
+  errors: {
+    connectBody: 'Oturum açmayı tamamladığınızı denetleyin, sonra yeniden deneyin.',
+    connectTitle: name => `${name} bağlanamadı`,
+    dismiss: 'Kapat',
+    loadBody: 'Uygulamalarınız denetlenemedi. Daha önce yüklenenler hâlâ burada.',
+    loadTitle: 'Bağlantılar yüklenemedi',
+    tryAgain: 'Yeniden dene'
+  },
+  facetTooltips: {
+    destructive: 'Silme: verileri silebilir veya yapılan işi geri alabilir.',
+    read: 'Okuma: verilerinize bakabilir ama değiştiremez.',
+    write: 'Yazma: veri oluşturabilir ve değiştirebilir.'
+  },
+  filters: {
+    activeFilters: count => `${count} filtre`,
+    addMcpServer: 'MCP sunucusu ekle',
+    all: 'Tümü',
+    allCategories: 'Tüm kategoriler',
+    apply: 'Sonuçları göster',
+    backToConnections: 'Bağlantılar',
+    button: 'Filtreler',
+    categories: 'Kategoriler',
+    categoryChipLabel: 'Kategori',
+    chooseOne: 'Birini seçin',
+    clear: 'Tümünü temizle',
+    close: 'Kapat',
+    findCategory: 'Kategori bulun',
+    noResultsBody: 'Bu filtrelerle hiçbir şey eşleşmiyor. Tüm uygulamaları görmek için filtreleri temizleyin.',
+    noResultsQuery: query => `“${query}” ile hiçbir şey eşleşmiyor. Başka bir arama deneyin veya filtrelerinizi temizleyin.`,
+    noResultsTitle: 'Eşleşen bağlantı yok',
+    resultCount: count => `${count} bağlantı`,
+    searchCategory: name => `${name} içinde ara`,
+    selectedCount: count => `${count} seçili`,
+    showConnections: count => `${count} bağlantıyı göster`,
+    status: 'Durum',
+    statusAny: 'Tümü',
+    statusChipLabel: 'Durum',
+    statusConnected: 'Bağlı',
+    statusNotConnected: 'Bağlı değil',
+    title: 'Filtreler'
+  },
+  page: {
+    appsTab: 'Uygulamalar',
+    subtitle: 'Zaten kullandığınız uygulamaları bağlayın. Bağlantılar hesabınızı izler; her birini hangi ajanların kullanacağını Ajan ayarlarından seçin.',
+    title: 'Bağlantılar'
+  },
+  removeAccount: {
+    body: name => `${name} bu bağlantıdan kaldırılacak. Uygulama diğer hesaplarınızla bağlı kalır.`,
+    cancel: 'Vazgeç',
+    confirm: 'Kaldır',
+    title: 'Bu hesap kaldırılsın mı?'
+  },
+  search: { clear: 'Aramayı temizle', placeholder: 'Uygulama ve anahtar sözcük arayın' },
+  sections: {
+    connected: 'Bağlı',
+    other: 'Diğer uygulamalar',
+    seeAll: count => `${count} uygulamanın tümünü gör`,
+    shownAbove: 'Yukarıda zaten listeleniyor',
+    suggested: 'Sizin için önerilenler'
+  },
+  sheet: {
+    account: 'Hesap',
+    accounts: 'Hesaplar',
+    addAnAccount: '+ Hesap ekle',
+    addAnotherAccount: '+ Başka hesap ekle',
+    availableLocalSubtitle: 'Kapalıyken bu ajan sunucunun araçlarını görmez. Yüklü ve yapılandırılmış kalır.',
+    availableLocalTitle: 'Bu ajana açık',
+    availableSubtitle: 'Kapalıyken bu hesaba oturum açan ajanlar uygulamanın araçlarını görmez. Hesap bağlı kalır.',
+    availableToAgents: 'Ajanlara açık',
+    cancelConnection: 'Bağlantıyı iptal et',
+    changeAfterConnect: 'Bunları bağlandıktan sonra değiştirebilirsiniz.',
+    close: 'Kapat',
+    connected: 'Bağlı',
+    connectedOn: date => `${date} tarihinde bağlandı`,
+    disconnectFailed: app => `${app} bağlantısı kesilemedi. Bağlantınızı denetleyin ve `,
+    facetDescriptions: { destructive: 'Kalıcı silme', read: 'Yalnızca görüntüleme', write: 'Oluşturma ve düzenleme' },
+    finishSignIn: 'Oturum açmayı tamamla',
+    finishSignInBody: app => `Tarayıcınızda ${app} sayfasında erişimi onaylayın, sonra buraya dönün.`,
+    notConnected: 'Bağlı değil',
+    permissionsTooltip: app =>
+      `${app}, her aracın okuma, yazma ya da silme aracı olup olmadığına karar verir. Hangilerinin açık olacağını siz seçersiniz.`,
+    previewAll: count => `${count} aracın tümünü önizle`,
+    removeAccountBody: app => `Ajanlar artık bu ${app} hesabını kullanamaz. Diğer hesaplar bağlı kalır.`,
+    removeAccountTitle: alias => `“${alias}” kaldırılsın mı?`,
+    removeFailed: alias => `“${alias}” kaldırılamadı. Bağlantınızı denetleyin ve `,
+    removedSuccess: alias => `“${alias}” başarıyla kaldırıldı`,
+    renamePlaceholder: 'Hesap adı',
+    reopenSignIn: 'Oturum açma sayfasını yeniden aç',
+    reviewAll: count => `${count} aracın tümünü gözden geçir`,
+    reviewTools: 'Tüm araçları gözden geçir',
+    signInBody: app => `${app} uygulamasını tarayıcınızda açar. Hermes parolanızı asla görmez.`,
+    signInWith: app => `${app} ile oturum aç`,
+    startsOff: 'Kapalı başlar',
+    startsOn: 'Açık başlar',
+    toolPermissions: 'Araç izinleri',
+    tools: 'Araçlar',
+    toolsCount: count => `${count} araç`,
+    waiting: 'Oturum açma bekleniyor',
+    waitingFor: app => `${app} bekleniyor…`
+  },
+  subgroups: {
+    'ai-media-presentations': 'Yapay zekâ, medya ve sunumlar',
+    'automation-ai-apis': 'Otomasyon, yapay zekâ ve API’ler',
+    'bi-search-warehouses': 'BI, arama ve veri depoları',
+    'code-review-ci': 'Kod gözden geçirme ve CI',
+    communication: 'İletişim',
+    'customer-support': 'Müşteri desteği',
+    'design-whiteboards': 'Tasarım ve beyaz tahtalar',
+    'docs-files': 'Belgeler ve dosyalar',
+    'docs-knowledge': 'Belgeler ve bilgi',
+    'hiring-people': 'İşe alım ve kişiler',
+    'hosting-databases': 'Barındırma ve veritabanları',
+    'marketing-seo': 'Pazarlama ve SEO',
+    'meetings-scheduling': 'Toplantılar ve zamanlama',
+    'monitoring-incidents': 'İzleme ve olaylar',
+    'outdoors-fitness': 'Açık hava ve fitness',
+    'payments-commerce': 'Ödemeler ve ticaret',
+    'product-analytics': 'Ürün analizi',
+    'projects-tasks': 'Projeler ve görevler',
+    'sales-crm': 'Satış ve CRM',
+    'spend-investing-crypto': 'Harcama, yatırım ve kripto',
+    travel: 'Seyahat',
+    'websites-assets': 'Web siteleri ve varlıklar'
+  },
+  toast: {
+    connected: name => `${name} bağlandı.`,
+    disconnected: name => `${name} bağlantısı kesildi.`,
+    removed: name => `${name} kaldırıldı.`,
+    renamed: name => `${name} olarak yeniden adlandırıldı.`,
+    toolsOff: count => `${count} araç kapatıldı.`,
+    toolsOn: count => `${count} araç açıldı.`
+  },
+  toolFilters: {
+    all: 'Tümü',
+    apply: 'Sonuçları göster',
+    areas: 'Alanlar',
+    behavior: 'Davranış',
+    clear: 'Tümünü temizle',
+    close: 'Kapat',
+    status: 'Durum',
+    title: 'Araçları filtrele',
+    uncategorised: 'Kategorisiz'
+  },
+  tools: {
+    allAreas: 'Tüm alanlar',
+    areaChipLabel: 'Alan',
+    emptyBody: 'Bu uygulama hiç araç paylaşmadı.',
+    emptyTitle: 'Henüz araç yok',
+    errorBody: 'Araç listesi okunamadı. Yeniden deneyin.',
+    errorTitle: 'Araçlar yüklenemedi',
+    filter: 'Filtreler',
+    findArea: 'Alan bulun',
+    loading: 'Araçlar yükleniyor',
+    lockedByOrg: 'Kuruluşunuz tarafından kapatıldı',
+    noResultsBody: 'Bu arama veya filtrelerle hiçbir şey eşleşmiyor.',
+    noResultsTitle: 'Eşleşen araç yok',
+    off: 'Kapalı',
+    on: 'Açık',
+    pageSummary: (on, total, app) =>
+      `${total} araçtan ${on} tanesi açık. Değişiklikler ${app} kullanan her ajan için geçerlidir.`,
+    pageTitle: app => `${app} Araçları`,
+    permissionChipLabel: 'İzin',
+    searchAppTools: app => `${app} araçlarında ara`,
+    searchPlaceholder: 'Araç ara',
+    showTools: count => `${count} aracı göster`,
+    subtitle: name => `${name} ne yapabilir seçin.`,
+    summary: (on, total) => `${total} araçtan ${on} tanesi açık`,
+    title: 'Tüm araçlar',
+    toolNamePrefix: 'Araç adı:',
+    whatItDoes: 'Ne yapar',
+    whatItDoesHint: 'Bir veya daha fazlasını seçin. Tümü, diğer seçimleri temizler.'
+  }
+}
+
 export function connectionsCopy(locale: string): ConnectionsCopy {
+  if (locale === 'tr') return tr
   return COPY[bundledLocaleOf(locale)]
 }
 

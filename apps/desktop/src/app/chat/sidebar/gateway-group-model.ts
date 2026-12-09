@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -23,8 +24,10 @@ export function gatewayLabel(
   localLabel: string
 ): string {
   const registered = registry?.connections.find(connection => connection.id === connectionId)?.label
+  const label = registered || (connectionId === LOCAL_CONNECTION_ID ? localLabel : connectionId)
 
-  return registered || (connectionId === LOCAL_CONNECTION_ID ? localLabel : connectionId)
+  // The derived local-connection label arrives in English; show it in the UI language.
+  return label === 'This device' && isTurkishUiLocale() ? 'Bu cihaz' : label
 }
 
 /** Whether a profile group header shows the profile-keyed usage totals. Those totals are keyed only

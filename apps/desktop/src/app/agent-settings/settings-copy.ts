@@ -553,7 +553,67 @@ const general = {
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 
+const trCopy = {
+  general: 'Genel',
+  access: 'Erişim',
+  runtime: 'Çalışma zamanı',
+  limits: 'Çalışma Zamanı ve Sınırlar',
+  browser: 'Tarayıcı ve Oturum Açmalar',
+  providers: 'Sağlayıcılar ve Anahtarlar',
+  safety: 'Güvenlik ve Onaylar',
+  invalid: 'Bu ayar bu ajana ait değildir. Aşağıdan bir bölüm seçin.',
+  soulDescription: 'Düz metin veya Markdown. Değişiklikler yeni sohbetlere uygulanır.',
+  characters: 'Karakter',
+  voiceGroups: { conversation: 'Konuşma', listening: 'Dinleme', speaking: 'Seslendirme' },
+  voiceAdvancedDescription: 'Kayıt, yazıya dökme ve sağlayıcı seçenekleri',
+  voiceModeDescription:
+    'Zincirli: konuşmayı metne çevirme, ajan, sonra metni konuşmaya çevirme. GPT-Live: gerçek görevleri ajana devreden tek bir canlı ses modeli.',
+  descriptions: {
+    general: 'Ad, renk ve bu ajanın çalıştığı yer.',
+    instructions: 'Bu ajanın sistem istemi ve kişiliği. Her yeni sohbet buradan başlar.',
+    model: 'Bu ajanın hangi modelleri kullandığı ve biri başarısız olduğunda ne olacağı.',
+    chat: 'Bu ajanın sizinle nasıl konuştuğu ve gönderdiklerinizi nasıl işlediği.',
+    memory: 'Bu ajanın sohbetler arasında neleri hatırladığı ve uzun sohbetleri nasıl işlediği.',
+    voice: 'Bu ajanın nasıl dinlediği ve nasıl yanıt verdiği.',
+    tools: 'Bu ajanın kullanmaması gereken araçları kapatın.',
+    skills: 'Bu ajanın kullanabileceği becerileri seçin.',
+    plugins: 'Bu ajana kurulan eklentiler.',
+    messaging: 'Hermes dışında bu ajanla konuşabileceğiniz kanallar.',
+    schedules: 'Bu ajanın zamanlamayla çalıştırdığı görevler ve sonuçları gönderdiği yerler.',
+    safety: 'Bu ajanın ne zaman önce sorduğu ve neyi görüp erişebildiği.',
+    browser: 'Bu ajanın kullanabileceği kaydedilmiş oturumlar ve tarayıcısının davranışı.',
+    providers: 'Bu ajanın modellere erişmek için kullandığı hesaplar ve anahtarlar.',
+    workspace: 'Bu ajanın çalıştığı yer ve kodunun nasıl çalıştığı.',
+    limits: 'Bu ajanın komutlarının çalıştığı yer ve bir çalışmanın ne kadar ilerleyebileceği.'
+  }
+}
+
+const trDuplicate = 'Çoğalt'
+
+const trGeneral: GeneralCopy = {
+  identity: 'Kimlik',
+  nameDescription: 'Ajan listesinde ve sohbet başlıklarında görünür.',
+  profile: 'Dosyalar',
+  folder: 'Ajan klasörü',
+  folderDescription: 'Bu ajanın yapılandırmasının, SOUL.md dosyasının ve belleğinin bulunduğu yer.',
+  manage: 'Yönet',
+  duplicateDescription: 'Bu ajanın bir kopyasından yeni bir ajan başlatın.',
+  deleteTitle: 'Ajanı sil',
+  deleteDescription: 'Bu ajanı ve ayarlarını kalıcı olarak kaldırır.',
+  color: 'Renk',
+  colorDescription: 'Bu ajanı listede renklendirir.',
+  colorSwatch: 'Renk',
+  envKeys: 'Ortam anahtarları',
+  envKeysDescription: 'Bu ajanın .env dosyasındaki değişkenler ve API anahtarları.',
+  editKeys: 'Anahtarları düzenle',
+  defaultAgent: 'Varsayılan ajan',
+  defaultAgentDescription: 'Ajan seçmediğinizde yeni sohbetler için kullanılır.',
+  isDefaultAgentDescription:
+    'Ajan seçmediğinizde yeni sohbetler için kullanılır. Değiştirmek için başka bir ajanı varsayılan yapın.'
+}
+
 export const agentSettingsEditorCopy = (locale: string) => {
+  if (locale === 'tr') return { ...trCopy, duplicate: trDuplicate, generalPage: trGeneral }
   const bundled = isBundledLocale(locale) ? locale : 'en'
 
   return { ...copy[bundled], duplicate: duplicate[bundled], generalPage: general[bundled] }

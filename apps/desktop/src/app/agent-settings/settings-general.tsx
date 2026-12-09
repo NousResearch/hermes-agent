@@ -23,6 +23,7 @@ import { PathText } from '@/components/ui/path-text'
 import { Switch } from '@/components/ui/switch'
 import { getProfileSoul, updateProfileSoul } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { PORTAL_AGENT_MASKS } from '@/lib/portal-profile-color'
 import { PROFILE_SWATCHES, resolveProfileColor } from '@/lib/profile-color'
 import { notifyError } from '@/store/notifications'
@@ -352,24 +353,24 @@ function normalizeAvatarPhoto(file: File, edge = 256): Promise<string> {
   }
 
   if (file.type && !ALLOWED_AVATAR_MIME.has(file.type.toLowerCase())) {
-    return Promise.reject(new Error('Unsupported image type. Use PNG, JPEG, WebP, or GIF.'))
+    return Promise.reject(new Error(getRuntimeI18nLocale() === 'tr' ? 'Desteklenmeyen görüntü türü. PNG, JPEG, WebP ya da GIF kullanın.' : 'Unsupported image type. Use PNG, JPEG, WebP, or GIF.'))
   }
 
   const { promise, reject, resolve } = Promise.withResolvers<string>()
   const reader = new FileReader()
 
-  reader.onerror = () => reject(reader.error ?? new Error('Could not read the photo.'))
+  reader.onerror = () => reject(reader.error ?? new Error(getRuntimeI18nLocale() === 'tr' ? 'Fotoğraf okunamadı.' : 'Could not read the photo.'))
   reader.onload = () => {
     const image = new Image()
 
-    image.onerror = () => reject(new Error('Could not read the photo.'))
+    image.onerror = () => reject(new Error(getRuntimeI18nLocale() === 'tr' ? 'Fotoğraf okunamadı.' : 'Could not read the photo.'))
     image.onload = () => {
       try {
         const width = image.naturalWidth || image.width
         const height = image.naturalHeight || image.height
 
         if (width <= 0 || height <= 0) {
-          reject(new Error('Could not read the photo dimensions.'))
+          reject(new Error(getRuntimeI18nLocale() === 'tr' ? 'Fotoğraf boyutları okunamadı.' : 'Could not read the photo dimensions.'))
 
           return
         }
@@ -441,7 +442,7 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
       const image = await normalizeAvatarPhoto(file)
       await applyAppearance({ image })
     } catch (error) {
-      notifyError(error, 'Could not save that photo.')
+      notifyError(error, getRuntimeI18nLocale() === 'tr' ? 'Fotoğraf kaydedilemedi.' : 'Could not save that photo.')
     } finally {
       setUploading(false)
 
@@ -496,7 +497,7 @@ export function PortalAvatarRow({ owner, label }: PortalAppearanceProps) {
             />
           </div>
         }
-        description="Pick one of 256 cyanotype artworks and mask mode for this agent."
+        description={getRuntimeI18nLocale() === 'tr' ? 'Bu ajan için 256 siyanotip görselinden birini ve maske kipini seçin.' : 'Pick one of 256 cyanotype artworks and mask mode for this agent.'}
         title="Artwork"
       />
       {pickerOpen ? (

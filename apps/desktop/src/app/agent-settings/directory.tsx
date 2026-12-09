@@ -12,6 +12,7 @@ import { ContextMenu, ContextMenuContent, ContextMenuTrigger } from '@/component
 import { ErrorState } from '@/components/ui/error-state'
 import { SearchField } from '@/components/ui/search-field'
 import { useI18n } from '@/i18n'
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import { ChevronDown } from '@/lib/icons'
 import { $lastRoster } from '@/plugins/hermes-bots/data'
 import { useBots } from '@/plugins/hermes-bots/i18n'
@@ -197,7 +198,9 @@ function AgentDirectoryGrid({ agents, isDefault, onNewSection }: AgentDirectoryG
       <div className="agent-directory-grid">
         {agents.map(agent => {
           const defaultAgent = isDefault(agent)
-          const subtitle = defaultAgent ? `${t.profiles.defaultBadge} · ${agent.gateway}` : agent.gateway
+          const gatewayLabel =
+            agent.gateway === 'This device' && isTurkishUiLocale() ? 'Bu cihaz' : agent.gateway
+          const subtitle = defaultAgent ? `${t.profiles.defaultBadge} · ${gatewayLabel}` : gatewayLabel
 
           const card = (
             <button
@@ -434,7 +437,7 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
           />
         )}
         <div className="agent-directory-sections">
-          <PageSection meta={visible.length} title="Your agents">
+          <PageSection meta={visible.length} title={isTurkishUiLocale() ? 'Ajanlarınız' : 'Your agents'}>
             {visible.length === 0 ? (
               <PanelEmpty title={t.commandCenter.noResults} />
             ) : sectionsOf ? (
@@ -443,19 +446,25 @@ export function AgentDirectory({ onClose }: { onClose: () => void }) {
               <AgentDirectoryGrid agents={visible} isDefault={isDefault} />
             )}
           </PageSection>
-          <PageSection title="All agents">
+          <PageSection title={isTurkishUiLocale() ? 'Tüm ajanlar' : 'All agents'}>
             <PageCard>
               <div className="agent-directory-shared-row">
                 <div className="agent-directory-card-copy">
-                  <span className="agent-directory-card-name">AI accounts &amp; keys</span>
-                  <span className="agent-directory-card-meta">Shared by all your agents. Managed in Settings.</span>
+                  <span className="agent-directory-card-name">
+                    {isTurkishUiLocale() ? 'Yapay zekâ hesapları ve anahtarlar' : 'AI accounts & keys'}
+                  </span>
+                  <span className="agent-directory-card-meta">
+                    {isTurkishUiLocale()
+                      ? 'Tüm ajanlarınız arasında paylaşılır. Ayarlardan yönetilir.'
+                      : 'Shared by all your agents. Managed in Settings.'}
+                  </span>
                 </div>
                 <button
                   className="agent-directory-settings-link"
                   onClick={() => navigate(`${SETTINGS_ROUTE}?tab=billing`)}
                   type="button"
                 >
-                  Open in Settings
+                  {isTurkishUiLocale() ? 'Ayarlarda aç' : 'Open in Settings'}
                 </button>
               </div>
             </PageCard>

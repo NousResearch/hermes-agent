@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useFirstTimeCopy } from '@/app/discovery/first-time-copy'
 import { useI18n } from '@/i18n'
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import { $backendTransitions, backendTransitionLabel, transitionProfileKey } from '@/store/backend-transition'
 import { isFreshDraftScope } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -11,6 +12,27 @@ import { usePortalShell } from '@/store/shell-variant'
 import { $landingMoment, $starterIdeas } from '@/store/starter-ideas'
 
 import { pickPlaceholder } from '../composer-utils'
+
+/** Placeholder rotations the text-only language pack cannot supply as arrays. */
+const TR_NEW_SESSION_PLACEHOLDERS = [
+  'Ne inşa ediyoruz?',
+  'Hermes’e bir görev verin',
+  'Aklınızda ne var?',
+  'İhtiyacınızı anlatın',
+  'Neyle başlayalım?',
+  'Her şeyi sorun',
+  'Bir hedefle başlayın'
+]
+
+const TR_FOLLOW_UP_PLACEHOLDERS = [
+  'Takip mesajı gönder',
+  'Ek bağlam ekleyin',
+  'İsteği iyileştirin',
+  'Sırada ne var?',
+  'Devam edin',
+  'Daha ileri götürün',
+  'Düzenleyin veya devam edin'
+]
 
 interface UseComposerPlaceholderOptions {
   disabled: boolean
@@ -76,12 +98,14 @@ export function useComposerPlaceholder({
   placeholder: string
   sessionCreated: (scope: string) => void
 } {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const redesign = usePortalShell()
   const activeProfile = useStore($activeGatewayProfile)
   const transition = useStore($backendTransitions)[transitionProfileKey(profile || activeProfile)] ?? null
-  const newSessionPlaceholders = t.composer.newSessionPlaceholders
-  const followUpPlaceholders = t.composer.followUpPlaceholders
+  const newSessionPlaceholders =
+    isTurkishUiLocale() ? TR_NEW_SESSION_PLACEHOLDERS : t.composer.newSessionPlaceholders
+  const followUpPlaceholders =
+    isTurkishUiLocale() ? TR_FOLLOW_UP_PLACEHOLDERS : t.composer.followUpPlaceholders
   const identity = redesign ? scope : sessionId
   const ideas = useStore($starterIdeas)
   const moment = useStore($landingMoment)
@@ -127,6 +151,16 @@ export function useComposerPlaceholder({
       pickPlaceholder(inConversation(identity, redesign) ? followUpPlaceholders : newSessionPlaceholders)
     )
   }, [followUpPlaceholders, newSessionPlaceholders, identity, redesign])
+
+  // The resting line was picked on first mount, possibly before the language
+  // pack promoted the locale; re-pick it once the locale settles.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate local state refresh on locale change
+  useEffect(() => {
+    setRestingPlaceholder(
+      pickPlaceholder(inConversation(identity, redesign) ? followUpPlaceholders : newSessionPlaceholders)
+    )
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- locale-only re-pick; arrays/identity have their own effect above
+  }, [locale])
 
   // When the transport is disabled it's because the gateway isn't open.
   // Distinguish a cold start ("Starting Hermes...") from a dropped connection

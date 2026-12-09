@@ -10,6 +10,7 @@ import { cn } from '@/lib/utils'
 
 import { PageStickyControls } from '../../../page-search-shell'
 import { PageCard, PageSection } from '../../../redesign/page-section'
+import { catalogDescription } from '../connector-row-card'
 import { cardKey } from '../derive'
 import type { ConnectorCardModel } from '../types'
 
@@ -43,7 +44,7 @@ export const ConnectorAppRow = memo(function ConnectorAppRow({
   const kind = cardCtaKind(card)
   const category = categoryOfCard(card)
   const description =
-    card.description?.trim() || (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
+    catalogDescription(card.description?.trim() ?? '') || (category === 'other' ? copy.sections.other : copy.categories[category].subtitle)
   const label = busy ? copy.card.waiting : copy.card[kind]
 
   return (

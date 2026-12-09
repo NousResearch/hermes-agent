@@ -579,7 +579,7 @@ import {
   SESSION_WINDOW_MIN_WIDTH
 } from './session-windows'
 import { ensureLoginShellPath } from './shell-path'
-import { adoptShellPreference, shellMessages } from './shell-wording'
+import { adoptShellPreference, pickLanguage, shellMessages } from './shell-wording'
 import { removeStaleSingletonLock } from './singleton-lock'
 import { createSourcePythonBackend, resolveSourceInstallationBackend, type SourceBackend } from './source-backend'
 import { resolveSourcePython } from './source-python'
@@ -1983,7 +1983,7 @@ let bootProgressState = {
   errorKind: null as null | string,
   fakeMode: BOOT_FAKE_MODE,
   isCloudBackendDown: false,
-  message: 'Waiting to start Hermes backend',
+  message: pickLanguage('Waiting to start Hermes backend', 'Hermes arka ucu başlatılmayı bekliyor'),
   phase: 'idle',
   progress: 0,
   retryable: false,
@@ -2547,7 +2547,7 @@ function promptFirstRunSetupChoice(backend) {
   updateBootProgress(
     {
       error: null,
-      message: 'Waiting for first-run setup choice',
+      message: pickLanguage('Waiting for first-run setup choice', 'İlk kurulum seçimi bekleniyor'),
       phase: 'bootstrap.choice',
       progress: 12,
       running: true
@@ -5431,7 +5431,7 @@ async function saveImageFromUrl(rawUrl) {
   }
 
   const saveOpts = {
-    title: 'Save Image',
+    title: pickLanguage('Save Image', 'Görseli kaydet'),
     defaultPath: downloadsDir ? path.join(downloadsDir, fallbackName) : fallbackName,
     filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg'] }, { name: 'All Files', extensions: ['*'] }]
   }
@@ -6619,7 +6619,7 @@ function installDownloadHandling() {
 
     try {
       item.setSaveDialogOptions({
-        title: 'Save File',
+        title: pickLanguage('Save File', 'Dosyayı kaydet'),
         defaultPath: path.join(app.getPath('downloads'), filename),
         filters:
           extension || /^image\//i.test(item.getMimeType() || '')
@@ -9649,7 +9649,7 @@ function resetBootProgressForReconnect() {
   updateBootProgress(
     {
       error: null,
-      message: 'Restarting desktop connection',
+      message: pickLanguage('Restarting desktop connection', 'Masaüstü bağlantısı yeniden başlatılıyor'),
       phase: 'backend.resolve',
       progress: 4,
       running: true
@@ -11266,7 +11266,7 @@ async function startHermes(requestedProfile?: string, inheritsPrimary = false) {
     backendStartFailure = null
     getFirstRunSetupGate().markLocalGatewayReady()
     rememberLog('[backend] Hermes gateway is ready')
-    updateBootProgress({ phase: 'backend.ready', message: 'Hermes gateway is ready', progress: 94, running: true, error: null })
+    updateBootProgress({ phase: 'backend.ready', message: pickLanguage('Hermes gateway is ready', 'Hermes ağ geçidi hazır'), progress: 94, running: true, error: null })
     bootstrapRepairAttempt = 0
 
     // The primary descriptor names its own profile: a profile-less descriptor
@@ -15623,7 +15623,7 @@ ipcMain.handle('hermes:selectPaths', async (_event, options: any = {}) => {
   }
 
   const openOpts = {
-    title: options?.title || 'Add context',
+    title: options?.title || pickLanguage('Add context', 'Bağlam ekle'),
     defaultPath: resolvedDefaultPath,
     properties: properties as any,
     filters: Array.isArray(options?.filters) ? options.filters : undefined
@@ -16030,18 +16030,18 @@ const quickEntrySubmitRelay = createQuickEntrySubmitRelay({
 // the primary renderer confirms delivery (#85590).
 ipcMain.handle('hermes:quick-entry:submit', (event, payload) => {
   if (!quickEntryWindow || event.sender !== quickEntryWindow.webContents) {
-    return { code: 'forbidden', message: 'Quick Entry sender is not authorized.', ok: false, retryable: false }
+    return { code: 'forbidden', message: pickLanguage('Quick Entry sender is not authorized.', 'Hızlı giriş göndericisinin yetkisi yok.'), ok: false, retryable: false }
   }
 
   const text =
     typeof payload === 'string' ? payload.trim() : typeof payload?.text === 'string' ? payload.text.trim() : ''
 
   if (!text) {
-    return { code: 'empty', message: 'Enter a prompt before submitting.', ok: false, retryable: false }
+    return { code: 'empty', message: pickLanguage('Enter a prompt before submitting.', 'Göndermeden önce bir istem girin.'), ok: false, retryable: false }
   }
 
   if (!mainWindow || mainWindow.isDestroyed()) {
-    return { code: 'no-primary', message: 'The primary Hermes window is unavailable.', ok: false, retryable: true }
+    return { code: 'no-primary', message: pickLanguage('The primary Hermes window is unavailable.', 'Birincil Hermes penceresi kullanılamıyor.'), ok: false, retryable: true }
   }
 
   const target =
@@ -16210,7 +16210,7 @@ ipcMain.handle('hermes:setting:defaultProjectDir:set', async (_event, dir) => {
 
 ipcMain.handle('hermes:setting:defaultProjectDir:pick', async () => {
   const result = await dialog.showOpenDialog({
-    title: 'Choose default project directory',
+    title: pickLanguage('Choose default project directory', 'Varsayılan proje dizinini seçin'),
     properties: ['openDirectory', 'createDirectory'],
     defaultPath: readDefaultProjectDir() || app.getPath('home')
   })

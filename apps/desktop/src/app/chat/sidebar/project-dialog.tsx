@@ -40,7 +40,7 @@ import { baseName } from './projects/workspace-groups'
 // add-folder flows driven by the $projectDialog atom. Folders are chosen via
 // the native directory picker (reused from the default-project-dir setting).
 export function ProjectDialog() {
-  const { t } = useI18n()
+  const { locale, t } = useI18n()
   const p = t.sidebar.projects
   const state = useStore($projectDialog)
   const open = state !== null
@@ -75,7 +75,7 @@ export function ProjectDialog() {
       setName(state?.name ?? '')
       setFolders([])
       setIdea('')
-      setTemplates(randomIdeaTemplates())
+      setTemplates(randomIdeaTemplates(6, locale))
       setGeneratingIdea(false)
       setSubmitting(false)
 
@@ -320,7 +320,7 @@ export function ProjectDialog() {
                   aria-label={p.ideaShuffle}
                   className="size-5 text-(--ui-text-quaternary) hover:text-foreground"
                   disabled={submitting}
-                  onClick={() => setTemplates(randomIdeaTemplates())}
+                  onClick={() => setTemplates(randomIdeaTemplates(6, locale))}
                   size="icon-xs"
                   type="button"
                   variant="ghost"

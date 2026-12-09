@@ -915,6 +915,27 @@
   background: var(--portal-settings-card);
 }
 
+.agent-sheet-search {
+  width: 100%;
+  border: 1px solid var(--portal-stroke-divider);
+  border-radius: var(--portal-radius-frame);
+  background: var(--portal-settings-card);
+  padding: 0.625rem 0.875rem;
+  color: inherit;
+  font: inherit;
+}
+
+.agent-sheet-search:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: 0;
+}
+
+.agent-sheet-search-empty {
+  padding: 1rem 1.5rem;
+  margin: 0;
+  color: var(--portal-text-muted, inherit);
+}
+
 :root[data-shell='portal']:not(.dark) .agent-sheet-card {
   background: var(--portal-surface-card);
 }

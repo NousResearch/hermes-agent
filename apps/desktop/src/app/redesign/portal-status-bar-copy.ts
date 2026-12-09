@@ -74,8 +74,16 @@ const copy = {
   }
 } satisfies Record<BundledLocale, StatusBarCopy>
 
+const tr: StatusBarCopy = {
+  collapse: 'Durum çubuğunu daralt',
+  open: 'Durum çubuğunu aç',
+  resetOrder: 'Sırayı sıfırla',
+  reorderInstructions:
+    'Bu öğeyi taşımak için Boşluk veya Enter tuşuna basın. Taşımak için ok tuşlarını kullanın, bırakmak için Boşluk veya Enter, iptal etmek için Escape tuşuna basın.'
+}
+
 export function usePortalStatusBarCopy(): StatusBarCopy {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return locale === 'tr' ? tr : isBundledLocale(locale) ? copy[locale] : copy.en
 }

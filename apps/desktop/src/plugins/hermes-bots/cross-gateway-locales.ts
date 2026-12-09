@@ -42,6 +42,23 @@ export const CROSS_GATEWAY_GROUP_LOCALES = {
       `Members not saved, and the change already made for ${bot} on ${connection} could not be undone: ${connection} may still have it. The group chat shows what ${connection} last reported; reconnect it and check the members.`,
     selectionElsewhere: connection => `These bots all live on ${connection}. Add a bot from this connection, or switch to ${connection} to start a group of its bots.`
   },
+  tr: {
+    gatewayPeer: (owner, local = false) => `${local ? 'Bu cihazda' : owner + ' üzerinde'} çalışır; bu Masaüstü uygulaması kapalıyken bile. Başka bilgisayarlardaki botlara yalnızca metin gönderilir.`,
+    pickBots: max => `2–${max} bot seçin.`,
+    gatewayMembership: 'Üyelik, bu grup sohbetiyle birlikte onun bilgisayarında kaydedilir.',
+    checkingPeers: 'Bu grup sohbetindeki her bilgisayarın hazır olduğu denetleniyor…',
+    peerCheckFailed: (connection, local = false) => `${local ? 'Bu cihaz' : connection} denetlenemedi. Hermes’in orada çalıştığından emin olun, sonra yeniden deneyin.`,
+    ownerUpdateRequired: place => `${place} üzerindeki Hermes grup sohbetleri çalıştırmak için çok eski. Hermes’i orada güncelleyin, sonra yeniden deneyin.`,
+    ownerCannotSeatPeers: place => `${place} üzerindeki Hermes henüz başka bilgisayarlardaki botlara yer ayıramıyor. Hermes’i orada güncelleyin ve ağ geçidini çalıştırın (hermes gateway run), sonra yeniden deneyin.`,
+    peerRouteMissing: 'Seçili bir botun bilgisayarı bağlı değil. Yeniden bağlayın, sonra yeniden deneyin.',
+    peerGatewayChanged: place => `${place} artık bu botun geldiğinden farklı bir Hermes kurulumu çalıştırıyor. Yeniden bağlayın, sonra yeniden deneyin.`,
+    groupsOffline: (connection, bot) => `${connection} çevrimdışı — ${bot} gruplarını değiştirmek için yeniden bağlanın.`,
+    memberOffline: (connection, bot) => `${connection} çevrimdışı — ${bot} botunu kaldırmak için yeniden bağlanın.`,
+    memberSaveFailed: (connection, bot) => `Üyeler kaydedilmedi: ${connection}, ${bot} için değişikliği almadı. Hiçbir şey değişmedi; ulaşılabilir olduğunda yeniden deneyin.`,
+    memberRollbackFailed: (connection, bot) =>
+      `Üyeler kaydedilmedi ve ${bot} için ${connection} üzerinde yapılan değişiklik geri alınamadı: ${connection} hâlâ sahip olabilir. Grup sohbeti ${connection}in son bildirdiğini gösterir; yeniden bağlayın ve üyeleri denetleyin.`,
+    selectionElsewhere: connection => `Bu botların hepsi ${connection} üzerinde yaşıyor. Bu bağlantıdan bir bot ekleyin ya da botlarının grubunu başlatmak için ${connection}a geçin.`
+  },
   ja: {
     gatewayPeer: (owner, local = false) => `このデスクトップを閉じていても ${local ? 'このデバイス' : owner} で動作します。ほかのコンピューターのボットはテキストのみを受け取ります。`,
     pickBots: max => `2〜${max} 個のボットを選択してください。`,

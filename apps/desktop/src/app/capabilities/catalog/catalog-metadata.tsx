@@ -36,12 +36,20 @@ interface CatalogChip {
 
 /** Source and version, leading the card footer. Stars sit opposite them. */
 export function CatalogHeaderMeta({ entry }: { entry: CatalogEntry }) {
+  const { t } = useI18n()
+  const sourceLabel =
+    entry.source && entry.source in t.catalog.tierLabels
+      ? t.catalog.tierLabels[entry.source as keyof typeof t.catalog.tierLabels]
+      : entry.source
+    ? catalogLabel(entry.source)
+    : entry.source
+
   return (
     <span className="flex min-w-0 items-center justify-start gap-1">
       {entry.source && (
         <Badge className="max-w-full" size="xs" variant={SOURCE_TONE[entry.source] ?? 'muted'}>
           {entry.source === 'verified' && <CheckCircle2 aria-hidden className="size-3 shrink-0" />}
-          <span className="truncate">{catalogLabel(entry.source)}</span>
+          <span className="truncate">{sourceLabel}</span>
         </Badge>
       )}
       {entry.updateAvailable && <CatalogUpdateBadge />}

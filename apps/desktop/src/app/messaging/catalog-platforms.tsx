@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils'
 import { notify } from '@/store/notifications'
 
 import { PlatformAvatar } from './platform-icon'
+import { catalogDescription } from '../capabilities/connectors/connector-row-card'
 import { CatalogInfoBadge } from './portal-list'
 
 /** Selection id of a catalog row; installed platforms keep their bare id. */
@@ -206,10 +207,10 @@ export function CatalogPlatformDetail({
                 </SheetTitle>
                 <CatalogInfoBadge badge={row.badge} />
               </div>
-              <p className="msg-sheet-desc">{row.summary}</p>
+              <p className="msg-sheet-desc">{catalogDescription(row.summary)}</p>
               {row.disclosure && (
                 <p className="msg-sheet-help">
-                  <span className="font-medium">{c.disclosure}</span> {row.disclosure}
+                  <span className="font-medium">{c.disclosure}</span> {catalogDescription(row.disclosure)}
                 </p>
               )}
             </div>
@@ -269,10 +270,10 @@ export function CatalogPlatformDetail({
             <BadgePill badge={row.badge} />
             <span className={CAPTION}>{c.notInstalled}</span>
           </div>
-          <p className={cn('mt-1', CAPTION)}>{row.summary}</p>
+          <p className={cn('mt-1', CAPTION)}>{catalogDescription(row.summary)}</p>
           {row.disclosure && (
             <p className={cn('mt-1', CAPTION)}>
-              <span className="font-medium">{c.disclosure}</span> {row.disclosure}
+              <span className="font-medium">{c.disclosure}</span> {catalogDescription(row.disclosure)}
             </p>
           )}
         </div>

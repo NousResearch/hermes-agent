@@ -21,8 +21,8 @@ import { cn } from '@/lib/utils'
  * Exported for tests.
  */
 export function rankSearchOption(option: string, search: string): number {
-  const lower = search.toLowerCase()
-  const itemLower = option.toLowerCase()
+  const lower = search.toLocaleLowerCase()
+  const itemLower = option.toLocaleLowerCase()
   const slash = itemLower.lastIndexOf('/')
 
   if (slash !== -1 && itemLower.slice(slash + 1).includes(lower)) {
@@ -47,17 +47,30 @@ export function rankSearchOption(option: string, search: string): number {
  * `ConfigField` routes here when `schema.searchable === true`.
  */
 export function SearchableSelect({
+  'aria-invalid': ariaInvalid,
+  'aria-label': ariaLabel,
+  className,
+  customItemLabel,
+  onCustomItem,
   value,
   onChange,
   options,
   placeholder = 'Search…',
+  searchPlaceholder,
   emptyMessage = 'No results found.',
   clearLabel
 }: {
+  'aria-invalid'?: boolean
+  'aria-label'?: string
+  className?: string
+  /** Footer row that hands off to a free-text editor instead of choosing. */
+  customItemLabel?: string
+  onCustomItem?: () => void
   value: string
   onChange: (value: string) => void
   options: string[]
   placeholder?: string
+  searchPlaceholder?: string
   emptyMessage?: string
   /** When set, prepends a "clear" item that sets the value to ''.
    *  Matches the existing <Select> pattern of EMPTY_SELECT_VALUE + "(none)". */
@@ -82,15 +95,13 @@ export function SearchableSelect({
         <button
           aria-expanded={open}
           aria-haspopup="listbox"
+          aria-invalid={ariaInvalid}
+          aria-label={ariaLabel}
           className={cn(
             controlVariants(),
             'flex items-center justify-between gap-2 whitespace-nowrap',
-            // Width floor: the settings action cell shrink-wraps to content
-            // (flex + justify-self-end), so a blank value collapses `w-full`
-            // to the "Search…" placeholder (~70px) and the popover, which
-            // floors at the trigger width, inherits the squish (#99751).
-            // Same min-width-floor convention as the model-settings selects.
             'min-w-44',
+            className,
             !value && 'text-muted-foreground'
           )}
           data-slot="searchable-select-trigger"
@@ -108,7 +119,7 @@ export function SearchableSelect({
           trigger wider than that. */}
       <PopoverContent align="start" className="min-w-(--radix-popover-trigger-width)" variant="menu">
         <Command filter={rankSearchOption} variant="menu">
-          <CommandInput autoFocus placeholder={placeholder} />
+          <CommandInput autoFocus placeholder={searchPlaceholder ?? placeholder} />
           <CommandList>
             <CommandEmpty>{emptyMessage}</CommandEmpty>
             <CommandGroup>
@@ -124,6 +135,20 @@ export function SearchableSelect({
                   <CommandItemCheck checked={option === value} />
                 </CommandItem>
               ))}
+              {customItemLabel && (
+                <CommandItem
+                  onSelect={() => {
+                    setOpen(false)
+                    onCustomItem?.()
+                  }}
+                  value="__custom__"
+                >
+                  <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+                    <Codicon name="add" />
+                    {customItemLabel}
+                  </span>
+                </CommandItem>
+              )}
             </CommandGroup>
           </CommandList>
         </Command>

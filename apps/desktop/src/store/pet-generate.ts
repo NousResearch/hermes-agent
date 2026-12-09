@@ -1,4 +1,6 @@
 import { randomUuid } from '@hermes/shared'
+
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { atom } from 'nanostores'
 
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
@@ -428,7 +430,7 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
     $petGenDrafts.set(result.drafts)
     $petGenSelected.set(result.drafts[0]?.index ?? 0)
     $petGenStatus.set('ready')
-    notifyPetGenDone('Pet drafts ready', 'Your pet looks finished — pick one to hatch.', 'success')
+    notifyPetGenDone(getRuntimeI18nLocale() === 'tr' ? 'Evcil hayvan taslakları hazır' : 'Pet drafts ready', getRuntimeI18nLocale() === 'tr' ? 'Evcil hayvanınız tamamlanmış görünüyor — yumurtadan çıkarmak için birini seçin.' : 'Your pet looks finished — pick one to hatch.', 'success')
 
     return true
   } catch (e) {
@@ -441,7 +443,7 @@ export async function generateDrafts(request: GatewayRequest, options: GenerateO
     } else {
       $petGenStatus.set('error')
       $petGenError.set(e instanceof Error ? e.message : 'Could not generate pet drafts.')
-      notifyPetGenDone('Pet generation failed', 'Reopen to try again.', 'error')
+      notifyPetGenDone(getRuntimeI18nLocale() === 'tr' ? 'Evcil hayvan oluşturulamadı' : 'Pet generation failed', getRuntimeI18nLocale() === 'tr' ? 'Yeniden denemek için yeniden açın.' : 'Reopen to try again.', 'error')
     }
 
     return false
@@ -545,7 +547,7 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
 
     $petGenPreview.set({ ...result.pet, enabled: true })
     $petGenStatus.set('preview')
-    notifyPetGenDone('Your pet hatched', 'Reopen to name and adopt it.', 'success')
+    notifyPetGenDone(getRuntimeI18nLocale() === 'tr' ? 'Evcil hayvanınız yumurtadan çıktı' : 'Your pet hatched', getRuntimeI18nLocale() === 'tr' ? 'Adlandırıp sahiplenmek için yeniden açın.' : 'Reopen to name and adopt it.', 'success')
 
     return true
   } catch (e) {
@@ -554,8 +556,8 @@ export async function hatchSelected(request: GatewayRequest, options: HatchOptio
     }
 
     $petGenStatus.set('error')
-    $petGenError.set(e instanceof Error ? e.message : 'Could not hatch the pet.')
-    notifyPetGenDone('Hatching failed', 'Reopen to try again.', 'error')
+    $petGenError.set(e instanceof Error ? e.message : (getRuntimeI18nLocale() === 'tr' ? 'Evcil hayvan yumurtadan çıkarılamadı.' : 'Could not hatch the pet.'))
+    notifyPetGenDone(getRuntimeI18nLocale() === 'tr' ? 'Yumurtadan çıkarma başarısız oldu' : 'Hatching failed', getRuntimeI18nLocale() === 'tr' ? 'Yeniden denemek için yeniden açın.' : 'Reopen to try again.', 'error')
 
     return false
   } finally {
@@ -624,7 +626,7 @@ export async function adoptHatched(request: GatewayRequest, name?: string): Prom
     return { ok: true, slug: result.slug, displayName: result.displayName }
   } catch (e) {
     $petGenStatus.set('preview')
-    $petGenError.set(e instanceof Error ? e.message : 'Could not adopt the pet.')
+    $petGenError.set(e instanceof Error ? e.message : (getRuntimeI18nLocale() === 'tr' ? 'Evcil hayvan sahiplenilemedi.' : 'Could not adopt the pet.'))
 
     return { ok: false }
   }

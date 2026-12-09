@@ -32,6 +32,7 @@ const SHARED_KEYS: ReadonlySet<string> = new Set([
   'hermes.desktop.portalDensity.v1',
   'hermes.desktop.portalReadingWidth.v1',
   'hermes.desktop.textDirection',
+  'hermes.desktop.language',
   'hermes.desktop.translucency.v2',
   'hermes.desktop.user-bubble-transparency.v1',
   // Sessions sidebar and profile rail.

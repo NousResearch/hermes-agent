@@ -16,6 +16,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import type { DesktopRegistryConnection } from '@/global'
 import { useI18n } from '@/i18n'
+import { getRuntimeI18nLocale, isTurkishUiLocale } from '@/i18n/runtime'
 import {
   CONNECTION_SEARCH_THRESHOLD,
   connectionMatchesQuery,
@@ -274,10 +275,15 @@ function ManageGatewaysLabel({ label }: { label: string }) {
 }
 
 function ConnectionLabel({ connection }: { connection: DesktopRegistryConnection }) {
+  const label =
+    connection.kind === 'local' && connection.label === 'This device' && isTurkishUiLocale()
+      ? 'Bu cihaz'
+      : connection.label
+
   return (
     <span className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden" title={connectionTooltip(connection)}>
       <ConnectionGlyph connection={connection} />
-      <span className="truncate">{connection.label}</span>
+      <span className="truncate">{label}</span>
     </span>
   )
 }

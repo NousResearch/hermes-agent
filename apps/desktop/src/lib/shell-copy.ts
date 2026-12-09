@@ -1,3 +1,4 @@
+import { getRuntimeI18nLocale } from '@/i18n/runtime'
 import { portalPresentation } from '@/store/shell-presentation'
 
 /**
@@ -9,10 +10,17 @@ import { portalPresentation } from '@/store/shell-presentation'
 export interface ShellCopy<T = string> {
   classic: T
   redesign: T
+  /** Turkish wording, used when the display language is Turkish. */
+  trClassic?: T
+  trRedesign?: T
 }
 
 /** THIS window's wording of `copy`, read per call (the popped-out Browser renders classic).
  *  Depends only on the presentation leaf, so dependency-free modules can use it. */
 export function shellCopy<T>(copy: ShellCopy<T>): T {
+  if (getRuntimeI18nLocale() === 'tr') {
+    return portalPresentation() ? (copy.trRedesign ?? copy.redesign) : (copy.trClassic ?? copy.classic)
+  }
+
   return portalPresentation() ? copy.redesign : copy.classic
 }

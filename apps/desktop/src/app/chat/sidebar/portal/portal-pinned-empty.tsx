@@ -16,9 +16,14 @@ const copy = {
 
 /** What an empty Pinned shows while a session drag is in flight (HADESK-132): the section stands
  *  down at rest, so this hint comes out with its drop target and goes away with it. */
+const trPinned: readonly [string, string] = [
+  'Sık kullandığınız sohbetleri sabitleyin.',
+  'Sabitleme için bir sohbeti buraya bırakın.'
+]
+
 export function PortalPinnedEmpty() {
   const { locale } = useI18n()
-  const [title, hint] = copy[isBundledLocale(locale) ? locale : 'en']
+  const [title, hint] = locale === 'tr' ? trPinned : copy[isBundledLocale(locale) ? locale : 'en']
 
   return (
     <div className="portal-pinned-empty" data-slot="pinned-empty">

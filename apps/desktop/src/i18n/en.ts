@@ -4244,6 +4244,8 @@ export const en: Translations = {
     customModel: 'Custom model',
     addCustomModelAction: 'Add custom model…',
     customModelPlaceholder: 'Type a model id, e.g. openai/gpt-5',
+    searchModels: 'Search models',
+    noModelsMatch: 'No models match your search.',
     today: 'Today',
     week: 'Week',
     month: 'Month',

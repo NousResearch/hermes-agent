@@ -49,8 +49,14 @@ const copy = {
   }
 } satisfies Record<BundledLocale, { newSessionIn: string; blank: string; blankHint: string }>
 
+const tr: { newSessionIn: string; blank: string; blankHint: string } = {
+  newSessionIn: 'Şurada yeni sohbet:',
+  blank: 'Boş sohbet başlat',
+  blankHint: 'Bu makinedeki varsayılan ajanı kullanır.'
+}
+
 export function useNewSessionCopy() {
   const { locale } = useI18n()
 
-  return isBundledLocale(locale) ? copy[locale] : copy.en
+  return locale === 'tr' ? tr : isBundledLocale(locale) ? copy[locale] : copy.en
 }

@@ -14,6 +14,8 @@ export interface ModelSettingsTranslations {
   moaAddPreset: string
   customModel: string
   customModelPlaceholder: string
+  searchModels: string
+  noModelsMatch: string
   chooseFromList: string
   moaDefault: string
   moaReferenceToggle: (enabled: boolean, index: number) => string

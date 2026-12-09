@@ -885,12 +885,13 @@ class SshConnection {
       }
     }
 
-    if (await this.isAlive({ signal })) {
+    // Without a master, isAlive() is itself a login. Let the one-shot below report its failure.
+    if (this._mux && (await this.isAlive({ signal }))) {
       // -O check passing is not proof the master works: a ControlPersist master
       // can survive a failed teardown with wedged channels (observed on macOS
       // after a mode switch — check succeeds, every exec times out). Verify with
       // a real exec before trusting it; on failure, evict and dial fresh.
-      if (!this._mux || (await this._verifyMuxChannel({ signal }))) {
+      if (await this._verifyMuxChannel({ signal })) {
         this._opened = true
 
         return

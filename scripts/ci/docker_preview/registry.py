@@ -11,6 +11,7 @@ skopeo holds them.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import re
 import urllib.error
@@ -55,7 +56,8 @@ class RegistryError(RuntimeError):
 
 def https_transport(opener: urllib.request.OpenerDirector | None = None) -> Transport:
     """The real transport: https only, no redirects followed (a 3xx is returned as a response),
-    30 seconds per request, bodies over ``max_bytes`` refused."""
+    30 seconds per request, bodies over ``max_bytes`` refused. A connection error, a timeout and
+    a broken or truncated HTTP answer raise ``RegistryError``."""
     transport = opener or no_redirect_opener()
 
     def send(method: str, url: str, headers: Mapping[str, str], max_bytes: int) -> Response:
@@ -68,7 +70,7 @@ def https_transport(opener: urllib.request.OpenerDirector | None = None) -> Tran
                 body = answer.read(max_bytes + 1)
         except urllib.error.HTTPError as error:
             status, answer_headers, body = error.code, error.headers, b""
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
             raise RegistryError(f"{method} {url}: {type(error).__name__}") from None
         if len(body) > max_bytes:
             raise RegistryError(f"{method} {url}: body over {max_bytes} bytes")

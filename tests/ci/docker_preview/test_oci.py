@@ -143,9 +143,11 @@ def set_label(key, value=None, delete=False):
     return set_config("config", "Labels", key, value=value, delete=delete)
 
 
-def many_blobs(entries, parts):
-    for n in range(510):
-        entries.append(blob(f"filler {n}".encode()))
+def up_to(total):
+    """Add valid, unreferenced filler blobs until the archive has ``total`` members."""
+    def members(entries, parts):
+        entries.extend(blob(f"filler {n}".encode()) for n in range(total - len(entries)))
+    return members
 
 
 ARCHIVE_REFUSALS = {
@@ -163,7 +165,7 @@ ARCHIVE_REFUSALS = {
     "unknown-blob-name": {"members": add(entry("blobs/sha256/" + "F" * 64, b"x"))},
     "other-directory": {"members": add(entry("blobs/sha512", kind=tarfile.DIRTYPE))},
     "blobs-is-a-file": {"members": replace_member("blobs", entry("blobs", b"x"))},
-    "too-many-members": {"members": many_blobs},
+    "too-many-members": {"members": up_to(oci.MAX_MEMBERS + 1)},
     "layout-version": {"layout": b'{"imageLayoutVersion":"1.1.0"}'},
     "layout-extra-key": {"layout": b'{"imageLayoutVersion":"1.0.0","x":1}'},
     "layout-missing": {"members": lambda entries, parts: entries.pop(2)},
@@ -214,6 +216,25 @@ def test_every_archive_difference_is_refused(tmp_path, case):
     build(path, **ARCHIVE_REFUSALS[case])
 
     with pytest.raises(oci.ArchiveRefused):
+        oci.validate_archive(path, expected())
+
+
+def test_an_archive_of_exactly_512_members_passes(tmp_path):
+    path = tmp_path / "slim.oci.tar"
+    built = build(path, members=up_to(512))
+
+    with tarfile.open(path) as archive:
+        assert len(archive.getmembers()) == 512
+    assert oci.validate_archive(path, expected()).manifest_digest == built["digest"]
+
+
+def test_an_archive_of_513_members_is_refused(tmp_path):
+    path = tmp_path / "slim.oci.tar"
+    build(path, members=up_to(513))
+
+    with tarfile.open(path) as archive:
+        assert len(archive.getmembers()) == 513
+    with pytest.raises(oci.ArchiveRefused, match="more than 512 members"):
         oci.validate_archive(path, expected())
 
 

@@ -8,6 +8,7 @@ only JSON bodies.
 """
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -23,7 +24,8 @@ API_VERSION = "2022-11-28"
 
 
 class FetchError(RuntimeError):
-    """The request got no usable answer: redirect, timeout, connection error or a body that is not JSON."""
+    """The request got no usable answer: redirect, timeout, connection error, a broken or truncated
+    HTTP answer, or a body that is not JSON."""
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -39,7 +41,8 @@ def no_redirect_opener() -> urllib.request.OpenerDirector:
 def http_fetch(base: str, token: str | None = None, *, opener: urllib.request.OpenerDirector | None = None) -> Fetch:
     """``Fetch`` to ``base`` (the GitHub API). An HTTP 4xx/5xx answers its status with no body;
     callers decide what a status means. A redirect, a path that would leave ``base``'s host, a
-    timeout or connection error and a body that is not JSON raise ``FetchError``."""
+    timeout or connection error, a broken or truncated HTTP answer and a body that is not JSON
+    raise ``FetchError``."""
     origin = urlsplit(base).netloc
     transport = opener or no_redirect_opener()
 
@@ -66,7 +69,7 @@ def http_fetch(base: str, token: str | None = None, *, opener: urllib.request.Op
             if 300 <= error.code < 400:
                 raise FetchError(f"{method} {path}: HTTP {error.code} redirect refused") from None
             return error.code, None
-        except (urllib.error.URLError, OSError) as error:
+        except (urllib.error.URLError, OSError, http.client.HTTPException) as error:
             raise FetchError(f"{method} {path}: {type(error).__name__}") from None
         if not payload:
             return status, None

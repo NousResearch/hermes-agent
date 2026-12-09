@@ -16,19 +16,26 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
   const { ConfirmDialog } = await import('@/components/ui/confirm-dialog')
 
-  return { ...await pluginSdkMock(gateway.host), atom, useValue: useStore, ConfirmDialog,
-    Dialog: ({ children, open }: { children: ReactNode; open: boolean }) => (open ? <div role="dialog">{children}</div> : null),
+  return {
+    ...(await pluginSdkMock(gateway.host)),
+    atom,
+    useValue: useStore,
+    ConfirmDialog,
+    Dialog: ({ children, open }: { children: ReactNode; open: boolean }) =>
+      open ? <div role="dialog">{children}</div> : null,
     DialogContent: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     DialogFooter: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     DialogHeader: ({ children }: { children: ReactNode }) => <div>{children}</div>,
     DialogTitle: ({ children }: { children: ReactNode }) => <h2>{children}</h2>,
     usePortalShell: () => portalMode.value,
     useI18n: () => ({ t: en }),
-    usePluginI18n: () => (key: string) => CANONICAL_GROUP_LOCALES.en[key.replace('canonical.', '') as keyof typeof CANONICAL_GROUP_LOCALES.en] ?? key,
+    usePluginI18n: () => (key: string) =>
+      CANONICAL_GROUP_LOCALES.en[key.replace('canonical.', '') as keyof typeof CANONICAL_GROUP_LOCALES.en] ?? key,
     Button: (p: ComponentProps<'button'>) => <button {...p} />,
     Input: (p: ComponentProps<'input'>) => <input {...p} />,
     RowButton: (p: ComponentProps<'button'>) => <button type="button" {...p} />,
-    host: { ...gateway.host, requestProfile: request, toggleOverviewPane } }
+    host: { ...gateway.host, requestProfile: request, toggleOverviewPane }
+  }
 })
 
 import { $groupOverviews } from './canonical-group-overview'
@@ -52,9 +59,17 @@ it('opens Group chat settings directly from the room title in Classic (!portal)'
   const binding = { connectionId: 'local', profile: 'team', roomId: 'with-purpose' }
   const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
 
-  request.mockImplementation(async (_route, method) => method === 'groups.state'
-    ? { room: { name: 'Release room', members }, context: { purpose: 'Ship the release', notes: '' }, driver_status: {} }
-    : method === 'groups.log' ? { events: [] } : {})
+  request.mockImplementation(async (_route, method) =>
+    method === 'groups.state'
+      ? {
+          room: { name: 'Release room', members },
+          context: { purpose: 'Ship the release', notes: '' },
+          driver_status: {}
+        }
+      : method === 'groups.log'
+        ? { events: [] }
+        : {}
+  )
   render(<CanonicalGroupWorkspace binding={binding} />)
 
   await waitFor(() => expect(Object.values($groupOverviews.get())[0]?.context?.purpose).toBe('Ship the release'))
@@ -71,9 +86,17 @@ it('toggles Overview with its paneId in Portal and does not mount a bespoke deta
   const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
   const paneId = 'plugin-workspace:hermes-bots:group:portal-room'
 
-  request.mockImplementation(async (_route, method) => method === 'groups.state'
-    ? { room: { name: 'Release room', members }, context: { purpose: 'Ship the release', notes: '' }, driver_status: {} }
-    : method === 'groups.log' ? { events: [] } : {})
+  request.mockImplementation(async (_route, method) =>
+    method === 'groups.state'
+      ? {
+          room: { name: 'Release room', members },
+          context: { purpose: 'Ship the release', notes: '' },
+          driver_status: {}
+        }
+      : method === 'groups.log'
+        ? { events: [] }
+        : {}
+  )
   render(<CanonicalGroupWorkspace binding={binding} paneId={paneId} />)
 
   const entry = await waitFor(() => {
@@ -96,9 +119,13 @@ it('omits onOpenSettings when a runtime reports context: null', async () => {
   const binding = { connectionId: 'local', profile: 'team', roomId: 'no-context' }
   const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name: 'Ops' }]
 
-  request.mockImplementation(async (_route, method) => method === 'groups.state'
-    ? { room: { name: 'Legacy room', members }, context: null, driver_status: {} }
-    : method === 'groups.log' ? { events: [] } : {})
+  request.mockImplementation(async (_route, method) =>
+    method === 'groups.state'
+      ? { room: { name: 'Legacy room', members }, context: null, driver_status: {} }
+      : method === 'groups.log'
+        ? { events: [] }
+        : {}
+  )
   render(<CanonicalGroupWorkspace binding={binding} />)
 
   const entry = await waitFor(() => {

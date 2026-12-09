@@ -338,7 +338,8 @@ function posixExecCommand(script: string, { framed = true }: { framed?: boolean 
     ? `printf '%s\\n' ${EXEC_OUT_BEGIN}\n(\n${script}\n)\n__hrc=$?\nprintf '\\n%s\\n' ${EXEC_OUT_END}\nexit $__hrc`
     : `printf '%s\\n' ${EXEC_OUT_BEGIN}\n${script}`
 
-  const encoded = body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n')
+  // `!` goes as octal too: tcsh/csh run history substitution even inside single quotes.
+  const encoded = body.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/!/g, '\\0041')
   const posixQuoted = `'${encoded.replace(/'/g, `'\\''`)}'`
 
   return `sh -c ${loginShellQuote(`eval "$(printf %b ${posixQuoted})"`)}`

@@ -15,7 +15,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import socket
 import stat
 import subprocess
@@ -23,6 +22,8 @@ import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+
+from terminal_backends.remote_common import login_shell_quote, posix_exec_command, unframe_exec_output
 
 logger = logging.getLogger(__name__)
 
@@ -223,40 +224,6 @@ def forward_spec(local_port: int, remote_port: int, remote_host: str = "127.0.0.
     # The local end binds 127.0.0.1 ONLY, never 0.0.0.0: the tunnel must not re-expose the remote
     # dashboard to this machine's LAN.
     return f"127.0.0.1:{int(local_port)}:{remote_host}:{int(remote_port)}"
-
-
-def login_shell_quote(value: str) -> str:
-    """Quote for the login shell sshd invokes. fish treats ``\\`` inside ``'…'``; POSIX does not, so
-    close the quote and escape outside it so both decode identically."""
-    return "'" + re.sub(r"['\\]", lambda m: "'\\''" if m.group(0) == "'" else "'\\\\'", str(value)) + "'"
-
-
-EXEC_OUT_BEGIN = "__HERMES_SSH_OUT_BEGIN__"
-EXEC_OUT_END = "__HERMES_SSH_OUT_END__"
-
-
-def posix_exec_command(script: str) -> str:
-    """The one line sshd hands the login shell for a POSIX ``script``, with its stdout framed.
-
-    Whatever the login shell prints while starting (an ``echo`` in ``config.fish``, ``.zshenv``,
-    ``.tcshrc``) lands outside the frame, so ``unframe_exec_output`` returns only the script's
-    stdout. tcsh/csh refuse a newline inside quotes, so the script travels with ``\\`` and newline
-    escaped and ``printf %b`` restores it byte for byte inside ``sh``.
-    """
-    framed = (f"printf '%s\\n' {EXEC_OUT_BEGIN}\n(\n{script}\n)\n__hrc=$?\n"
-              f"printf '\\n%s\\n' {EXEC_OUT_END}\nexit $__hrc")
-    encoded = framed.replace("\\", "\\\\").replace("\n", "\\n")
-    return "sh -c " + login_shell_quote('eval "$(printf %b ' + shlex.quote(encoded) + ')"')
-
-
-def unframe_exec_output(stdout: str) -> str:
-    """The framed script's stdout; unframed text (a Windows remote, a killed script) is returned as is."""
-    start = stdout.find(f"{EXEC_OUT_BEGIN}\n")
-    body = start + len(EXEC_OUT_BEGIN) + 1
-    end = stdout.rfind(f"\n{EXEC_OUT_END}\n")
-    if start < 0 or end < body:
-        return stdout
-    return stdout[body:end]
 
 
 def with_remote_timeout(remote_command: str, timeout_s: int = REMOTE_PROBE_TIMEOUT_S) -> str:

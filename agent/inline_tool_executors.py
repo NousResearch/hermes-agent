@@ -443,6 +443,15 @@ def is_context_engine_tool(agent, function_name: str) -> bool:
     return bool(names) and function_name in names
 
 
+def context_engine_tool_defs(agent) -> list:
+    """Tool defs of this agent's own context-engine tools (empty without an engine: subagents, forks)."""
+    names = getattr(agent, "_context_engine_tool_names", None)
+    if not names:
+        return []
+    return [t for t in (getattr(agent, "tools", None) or [])
+            if isinstance(t, dict) and (t.get("function") or {}).get("name") in names]
+
+
 def pre_registry_route(function_name: str, agent: Any = None) -> Optional[str]:
     """Which seam dispatches ``function_name`` instead of its tool-registry handler on some path
     (``tools.calls.handle_function_call``, the sequential path, ``invoke_tool``), or None when every

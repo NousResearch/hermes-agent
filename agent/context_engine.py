@@ -221,6 +221,11 @@ class ContextEngine(ABC):
         """Tool schemas this engine exposes to the agent (default: none)."""
         return []
 
+    def system_prompt_block(self) -> str:
+        """Optional text for the system prompt (default: none). Built once per session with the
+        prompt, so it must be stable: the same text on every request, or the prompt cache breaks."""
+        return ""
+
     def handle_tool_call(self, name: str, args: dict[str, Any], **kwargs) -> str:
         """Handle a call to one of this engine's tools; must return a JSON string.
         kwargs may include ``messages`` (live in-memory list)."""

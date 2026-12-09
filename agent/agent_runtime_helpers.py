@@ -1991,8 +1991,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     no display logic. Used by the concurrent path; the sequential path keeps its own inline
     invocation for display."""
     from agent.inline_tool_executors import (
-        InlineToolContext, apply_transform_tool_result, emit_on_tool_start, emit_terminal_post_tool_call,
-        resolve_invoke_tool_executor, tool_hook_ids,
+        InlineToolContext, apply_transform_tool_result, context_engine_tool_defs, emit_on_tool_start,
+        emit_terminal_post_tool_call, resolve_invoke_tool_executor, tool_hook_ids,
     )
     if not isinstance(function_args, dict):
         function_args = {}
@@ -2052,6 +2052,8 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
                 disabled_toolsets=getattr(agent, "disabled_toolsets", None),
                 tool_request_middleware_trace=list(_tool_middleware_trace),
             )
+            if engine_defs := context_engine_tool_defs(agent):
+                dispatch_kwargs["engine_tool_defs"] = engine_defs
             if skip_tool_execution_middleware:
                 dispatch_kwargs["skip_tool_execution_middleware"] = True
             from tools import calls as call_path

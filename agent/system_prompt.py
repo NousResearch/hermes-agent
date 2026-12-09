@@ -570,6 +570,14 @@ def _memory_parts(agent: Any) -> list[str]:
                 _ext_mem_block = None
             if _ext_mem_block:
                 parts.append(_ext_mem_block)
+    # Context engine block, gated like its tools: only when the engine's tools are in this session.
+    if getattr(agent, "_context_engine_tool_names", None) and getattr(agent, "context_compressor", None):
+        try:
+            _engine_block = agent.context_compressor.system_prompt_block()
+        except Exception:
+            _engine_block = None
+        if isinstance(_engine_block, str) and _engine_block.strip():
+            parts.append(_engine_block.strip())
     return parts
 
 

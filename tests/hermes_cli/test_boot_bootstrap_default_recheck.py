@@ -197,3 +197,31 @@ def test_settled_marker_fallback_spawns_for_unrecorded_home(install, tmp_path, m
     res = default_plugins.step_install_default_plugins()
     assert res == {"ok": True, "spawned": True, "owed": True}
     assert len(spawned) == 1
+
+
+def test_settled_marker_fast_path_holds_for_every_profile_copy(install, tmp_path, monkeypatch):
+    """Each profile has its own catalog copy: once settled, a start of ANY profile skips the parse, not
+    only the profile whose copy the last installer pass stamped (#163457)."""
+    home = tmp_path / ".hermes"
+    profile = home / "profiles" / "work"
+    monkeypatch.delenv("HERMES_DISABLE_LAZY_INSTALLS", raising=False)
+    monkeypatch.setattr(default_plugins, "_identity", lambda: "aaaa1111")
+    monkeypatch.setattr(pm.plugins_state, "dependency_homes", lambda: [home, profile])
+    monkeypatch.setattr(pc, "get_catalog_dir", lambda: tmp_path / "empty-in-tree")
+    monkeypatch.setattr(default_plugins, "spawn_install", lambda h=None: pytest.fail("settled: no installer"))
+    entry = {"name": "p", "repo": "https://github.com/NousResearch/p", "sha": "a" * 40, "description": "p",
+             "maintainer": "NousResearch", "tier": "official", "default": False}
+    for i, h in enumerate((home, profile)):
+        (h / "cache").mkdir(parents=True)
+        (h / "config.yaml").write_text("{}\n", encoding="utf-8")
+        (h / "cache" / "plugin-catalog.json").write_text(json.dumps({"entries": [entry], "removed": []}), encoding="utf-8")
+        os.utime(h / "cache" / "plugin-catalog.json", (time.time() - i, time.time() - i))
+    default_plugins._write_settled(default_plugins._state(home, "settled"), "aaaa1111",
+                                   default_plugins._defaults_hash([]), default_names=[],
+                                   live_cache_sig=default_plugins._live_cache_signature())
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    assert default_plugins.step_install_default_plugins() == {"ok": True}  # parses once, records its copy
+    monkeypatch.setattr(default_plugins, "_cached_default_entries", lambda *_a: pytest.fail("re-parsed"))
+    assert default_plugins.step_install_default_plugins() == {"ok": True}
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    assert default_plugins.step_install_default_plugins() == {"ok": True}

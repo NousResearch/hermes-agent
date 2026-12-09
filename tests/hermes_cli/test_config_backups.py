@@ -165,3 +165,38 @@ def test_save_config_backs_up_before_shrink(tmp_path: Path, monkeypatch):
     save_config({"platform_toolsets": {"cli": ["web"]}})
     pre_shrink = list_config_backups(cfg, "pre-shrink")
     assert len(pre_shrink) == 1 and pre_shrink[0].read_text() == original
+
+
+def test_good_backup_rotation_retains_largest_across_two_stage_shrink(tmp_path: Path, monkeypatch):
+    cfg = tmp_path / "config.yaml"
+    stamps = iter(f"20260101-0000{i:02d}" for i in range(20))
+    monkeypatch.setattr("hermes_cli.config_backups.time.strftime", lambda _fmt: next(stamps))
+
+    full = "model:\n  default: full\n" + ("# full\n" * 1200)
+    cfg.write_text(full)
+    orig = backup_config(cfg, "good", keep=2)
+    for i in range(3):
+        cfg.write_text(f"model:\n  default: mid_{i}\n" + ("# mid\n" * 300))
+        backup_config(cfg, "good", keep=2)
+    for i in range(4):
+        cfg.write_text(f"platform_toolsets:\n  cli: [web_{i}]\n")
+        backup_config(cfg, "good", keep=2)
+    assert orig in list_config_backups(cfg, "good")
+
+
+@pytest.mark.parametrize(
+    "original, proposed",
+    [
+        ("model:\n  default: a\nplatform_toolsets:\n  cli: [web]\n", {"platform_toolsets": {"cli": ["web"]}}),
+        ("a: 1\nb: 2\nc: 3\nd: 4\n", {"a": 1, "b": 2}),
+    ],
+)
+def test_save_config_backs_up_single_anchor_or_half_key_drop(tmp_path: Path, monkeypatch, original, proposed):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    from hermes_cli.config import save_config
+    cfg = tmp_path / "config.yaml"
+    body = original + ("# pad\n" * 200)
+    cfg.write_text(body)
+    save_config(proposed)
+    pre_shrink = list_config_backups(cfg, "pre-shrink")
+    assert len(pre_shrink) == 1 and pre_shrink[0].read_text() == body

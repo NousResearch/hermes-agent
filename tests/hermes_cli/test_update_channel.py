@@ -353,7 +353,19 @@ class TestSetChannel:
                     "updateMechanism": "electron-updater",
                     "source": "channel-build",
                     "tag": None,
-                    "channelBuild": {"channel": "r2-preview"},
+                    "channelBuild": {
+                        "channel": "r2-preview",
+                        "identity": {
+                            "token": "0123456789abcdef",
+                            "displayName": "Hermes r2-preview",
+                            "appId": "ai.hermes.channel.h0123456789abcdef",
+                            "appNamePascal": "HermesChannel0123456789abcdef",
+                            "artifactNamePascal": "HermesChannel0123456789abcdef",
+                            "cliName": "hermes-r2-preview",
+                            "windowsExecutableName": "HermesChannel0123456789abcdef",
+                            "msixAppIdWithOrg": "NousResearch.HermesChannel0123456789abcdef",
+                        },
+                    },
                 }
             ),
             encoding="utf-8",
@@ -365,8 +377,93 @@ class TestSetChannel:
         message = str(exc.value)
         assert message.startswith("channels don't apply here; updates are owned by desktop-app\n")
         assert "r2-preview" in message
+        assert "side by side" in message
         assert "https://hermesagent.com/" in message
         assert "hermes-assets.nousresearch.com" not in message
+        assert cfg.read_bytes() == before
+
+    def test_packaged_stable_branded_custom_channel_does_not_promise_side_by_side_stable(
+        self, tmp_path, monkeypatch
+    ):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-stable-branded-channel"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "source": "channel-build",
+                    "tag": None,
+                    "channelBuild": {
+                        "channel": "r2-stable-rehearsal",
+                        "identity": {
+                            "token": "fedcba9876543210",
+                            "displayName": "Hermes Agent",
+                            "appId": "com.nousresearch.hermes-bundled",
+                            "appNamePascal": "HermesBundled",
+                            "artifactNamePascal": "HermesBundled",
+                            "cliName": "hermes",
+                            "windowsExecutableName": "Hermes Agent",
+                            "msixAppIdWithOrg": "NousResearch.HermesBundled",
+                        },
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("stable", root)
+
+        message = str(exc.value)
+        assert message.startswith("channels don't apply here; updates are owned by desktop-app\n")
+        assert "r2-stable-rehearsal" in message
+        assert "shares the Stable" in message
+        assert "side-by-side" not in message
+        assert "side by side" not in message
+        assert "https://hermesagent.com/" in message
+        assert "hermes-assets.nousresearch.com" not in message
+        assert cfg.read_bytes() == before
+
+    def test_packaged_custom_channel_without_identity_avoids_side_by_side_claim(
+        self, tmp_path, monkeypatch
+    ):
+        home = self._home(tmp_path, monkeypatch)
+        cfg = home / "config.yaml"
+        before = b"# preserve\nupdate: {}\n"
+        cfg.write_bytes(before)
+        root = tmp_path / "desktop-custom-no-identity"
+        root.mkdir()
+        (root / "install-stamp.json").write_text(
+            json.dumps(
+                {
+                    "schemaVersion": 1,
+                    "payload": "bundled",
+                    "distribution": "desktop-app",
+                    "updateMechanism": "electron-updater",
+                    "source": "channel-build",
+                    "tag": None,
+                    "channelBuild": {"channel": "r2-minimal"},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with pytest.raises(ValueError) as exc:
+            set_install_channel("stable", root)
+
+        message = str(exc.value)
+        assert message.startswith("channels don't apply here; updates are owned by desktop-app\n")
+        assert "r2-minimal" in message
+        assert "side-by-side" not in message
+        assert "side by side" not in message
+        assert "https://hermesagent.com/" in message
         assert cfg.read_bytes() == before
 
     def test_malformed_channel_build_bundle_falls_back_to_plain_refusal(self, tmp_path, monkeypatch):

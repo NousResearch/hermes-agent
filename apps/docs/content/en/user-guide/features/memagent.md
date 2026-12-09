@@ -113,6 +113,12 @@ of keys, roughly 1,500 characters of input and at most 900 tokens of output. A 3
 model is enough. It never sees the full transcript — only the current turn, the open thoughts
 and the top project entries — so the context cost stays flat as the project grows.
 
+Small models are best-effort. A 1.5B model tends to return partial objects and to promote
+project-only facts into the shared book, so the parser drops template values, FOLD accepts only
+resolved ids, and the deterministic fallback still records the turn. If the project book stays
+empty across several real turns, move up to a 3B+ instruct model before assuming the plugin is
+broken; vision-tuned models are not better at this text task.
+
 If the endpoint is unreachable, returns prose, or returns malformed JSON, the turn is still
 recorded: the runtime falls back to a deterministic thought built from the first lines of the
 request and the answer, and skips entry extraction. Nothing is lost silently; nothing blocks
@@ -256,3 +262,6 @@ recall, `memagent` handles task-aligned memory and project scoping.
   `min_turn_chars` is skipped on purpose.
 - **Wrong project.** Run `/memagent path` and compare `project root` with your expectation; the
   root is the nearest ancestor carrying a project marker.
+- **A weak model writes bad entries.** `/memagent show` prints exactly what the next turn will
+  read and `/memagent forget <id>` removes one entry. A model that over-promotes into the shared
+  book can be contained with `include_global: false` until it is cleaned up.

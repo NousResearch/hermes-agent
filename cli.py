@@ -6984,8 +6984,14 @@ class HermesCLI:
         state = self._model_picker_state
         if not state:
             return
-        if persist_global is None:
-            persist_global = bool(state.get("persist_global"))
+        # The flag captured when the picker opened is the invocation's resolved
+        # persistence scope and is authoritative: a caller must not re-resolve
+        # it from config, or --global loses to a false config default and
+        # --session loses to persist_switch_by_default=true.
+        if "persist_global" in state:
+            persist_global = bool(state["persist_global"])
+        elif persist_global is None:
+            persist_global = False
         selected = state.get("selected", 0)
         stage = state.get("stage")
         if stage == "provider":
@@ -12070,7 +12076,11 @@ class HermesCLI:
             # --- /model picker modal ---
             if self._model_picker_state:
                 try:
-                    self._handle_model_picker_selection()
+                    # Consume the persistence scope the picker resolved when it
+                    # opened -- do not re-resolve from config here.
+                    self._handle_model_picker_selection(
+                        persist_global=bool(self._model_picker_state.get("persist_global"))
+                    )
                 except Exception as _exc:
                     _cprint(f"  ✗ Model selection failed: {_exc}")
                     self._close_model_picker()

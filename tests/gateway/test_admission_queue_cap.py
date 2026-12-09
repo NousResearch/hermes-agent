@@ -1,4 +1,6 @@
 """A session's durable FIFO holds at most main's busy-queue cap of queued inputs (N62), paused or not (B2-07)."""
+import logging
+
 import pytest
 
 from persistence.authority.vocabulary import ADMISSION_QUEUE_MAX
@@ -8,16 +10,19 @@ from tests.gateway.test_session_authority_cancel_settlement import _authority, _
 
 
 @pytest.mark.asyncio
-async def test_queued_inputs_past_the_cap_are_refused_queue_full_and_retries_replay(tmp_path, monkeypatch):
+async def test_queued_inputs_past_the_cap_are_refused_queue_full_and_retries_replay(tmp_path, monkeypatch, caplog):
     db, authority = _authority(tmp_path, monkeypatch)
     store = authority.persistence
     monkeypatch.setattr(authority, '_schedule', lambda ref: None)  # one turn runs forever: nothing drains
     with db:
         for n in range(ADMISSION_QUEUE_MAX):
             await _submit(authority, f'r{n}')
-        with pytest.raises(AuthorityRefusal) as refused:
-            await _submit(authority, 'overflow')
+        with caplog.at_level(logging.WARNING, logger='persistence.sqlite.authority._admission_store'):
+            with pytest.raises(AuthorityRefusal) as refused:
+                await _submit(authority, 'overflow')
         assert refused.value.reason == 'queue_full'
+        assert any('queue_full' in rec.message and f'{ADMISSION_QUEUE_MAX}/{ADMISSION_QUEUE_MAX}' in rec.message
+                   for rec in caplog.records)
         assert len(store.admissions.list(session_id='s')) == ADMISSION_QUEUE_MAX
         # An exact retry of accepted input is a replay, never a refusal.
         assert (await _submit(authority, 'r0')).status == 'queued'

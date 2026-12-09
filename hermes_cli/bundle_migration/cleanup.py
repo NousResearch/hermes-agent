@@ -22,6 +22,7 @@ from hermes_cli.bundle_migration._paths import _norm_path_key, _profile_homes, _
 from hermes_cli.bundle_migration.inspect import inspect_source_install
 from hermes_cli.bundle_migration.launchers import _process_cmdline, is_valid_source_checkout
 from hermes_cli.bundle_migration.models import MigrationResult, SourceInstallInspection, SourceServiceRef
+from hermes_cli.bundle_migration.services import save_pending_reregister_services
 
 _SUBPROCESS_TIMEOUT_S = 30.0
 _STOP_GRACE_S = 8.0
@@ -570,6 +571,12 @@ def _remove_source_services(
     services_to_reregister: list[tuple[str, bool]] = []
     gateway_kinds = {"systemd_user", "systemd_system", "launchd_gateway", "windows_task", "windows_startup"}
     for svc in services:
+        if svc.kind == "pending_reregister":
+            removed_services.append(f"{svc.kind}:{svc.identifier}")
+            entry = (svc.profile, svc.identifier.endswith(":system"))
+            if entry not in services_to_reregister:
+                services_to_reregister.append(entry)
+            continue
         removed_ok = (
             remove_service_fn(svc, platform, warnings)
             if remove_service_fn is not None
@@ -613,17 +620,24 @@ def _reregister_bundled_services(
     reregister_service_fn: Callable[[str, bool, Path], bool] | None,
     warnings: list[str],
 ) -> list[str]:
-    if not re_register_service or not services_to_reregister:
+    if not re_register_service:
+        if services_to_reregister:
+            save_pending_reregister_services(home, [])
+        return []
+    if not services_to_reregister:
         return []
     rereg = reregister_service_fn or (
         lambda prof, is_sys, h: _default_reregister_service(prof, system=is_sys, hermes_home=h)
     )
     reregistered: list[str] = []
+    failed_pairs: list[tuple[str, bool]] = []
     for profile, is_system in services_to_reregister:
         if rereg(profile, is_system, home):
             reregistered.append(f"{profile}{':system' if is_system else ''}")
         else:
+            failed_pairs.append((profile, is_system))
             warnings.append(f"Could not re-register bundled gateway service for profile '{profile}'.")
+    save_pending_reregister_services(home, failed_pairs)
     return reregistered
 
 
@@ -684,6 +698,27 @@ def _cleanup_dangling_artifacts_only(
         if platform == "win32" and removed_shims
         else []
     )
+    handoff_failures = _collect_handoff_failures(
+        inspection=inspection,
+        removed_services=removed_services,
+        stopped_pids=[],
+        services_to_reregister=services_to_reregister,
+        reregistered=reregistered,
+        re_register_service=re_register_service,
+    )
+    if handoff_failures:
+        return MigrationResult(
+            ok=False,
+            status="failed",
+            source_root=None,
+            deleted_checkout=False,
+            removed_services=tuple(removed_services),
+            reregistered_services=tuple(reregistered),
+            removed_shims=tuple(removed_shims),
+            cleaned_path_entries=tuple(cleaned_path),
+            warnings=tuple(warnings),
+            error="Could not finish leftover source service handoff: " + "; ".join(handoff_failures),
+        )
     return MigrationResult(
         ok=True,
         status="cleaned_dangling_shims",

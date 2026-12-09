@@ -56,6 +56,7 @@ ServiceKind = Literal[
     "launchd_dashboard",
     "windows_task",
     "windows_startup",
+    "pending_reregister",
 ]
 
 
@@ -120,6 +121,7 @@ MigrationStatus = Literal[
     "cleaned_dangling_shims",
     "live_work_blocked",
     "refused",
+    "failed",
     "nothing_to_migrate",
 ]
 

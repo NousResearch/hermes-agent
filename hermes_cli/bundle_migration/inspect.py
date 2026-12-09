@@ -23,6 +23,7 @@ from hermes_cli.bundle_migration.models import SourceInstallInspection
 from hermes_cli.bundle_migration.services import (
     discover_dangling_source_services,
     discover_source_services_with_foreign,
+    load_pending_reregister_services,
 )
 
 
@@ -109,9 +110,21 @@ def inspect_source_install(
     )
 
     if source_root is None:
-        dangling_services = (
-            tuple(discover_dangling_source_services(home, platform=plat)) if explicit_source_root is None else ()
-        )
+        if explicit_source_root is None:
+            raw_dangling = discover_dangling_source_services(home, platform=plat)
+            covered_dangling = {(s.profile, s.kind == "systemd_system") for s in raw_dangling}
+            dangling_services = tuple(
+                [
+                    *raw_dangling,
+                    *[
+                        p
+                        for p in load_pending_reregister_services(home)
+                        if (p.profile, p.identifier.endswith(":system")) not in covered_dangling
+                    ],
+                ]
+            )
+        else:
+            dangling_services = ()
         risk = assess_downgrade_risk(
             None,
             home,
@@ -149,7 +162,17 @@ def inspect_source_install(
         git_cmd=git_cmd,
     )
     owned_services, has_foreign_services = discover_source_services_with_foreign(source_root, home, platform=plat)
-    services = tuple(owned_services)
+    pending_services = load_pending_reregister_services(home)
+    covered_keys = {(s.profile, s.kind == "systemd_system") for s in owned_services}
+    merged_services = [
+        *owned_services,
+        *[
+            p
+            for p in pending_services
+            if (p.profile, p.identifier.endswith(":system")) not in covered_keys
+        ],
+    ]
+    services = tuple(merged_services)
     if has_foreign_services:
         reasons = tuple(dict.fromkeys((*git_state.keep_reasons, "foreign_home_service")))
         git_state = replace(git_state, safe_to_delete=False, keep_reasons=reasons)

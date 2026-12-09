@@ -1311,3 +1311,69 @@ def test_macos_launchd_osascript_jxa_wrapper_is_discovered_and_respects_boundari
     shutil.rmtree(source_root)
     insp_dangling = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="darwin")
     assert [s.identifier for s in insp_dangling.services] == ["ai.hermes.gateway"]
+
+
+def test_dangling_service_cleanup_failure_is_not_marked_complete_and_retries_reregistration(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake_home, hermes_home = _seed_hermes_home(tmp_path, monkeypatch)
+    bundle_root = _fake_bundle_root(tmp_path)
+    missing_checkout = hermes_home / "hermes-agent"
+
+    unit_dir = fake_home / ".config" / "systemd" / "user"
+    unit_dir.mkdir(parents=True)
+    stale_unit = unit_dir / "hermes-gateway.service"
+    stale_unit.write_text(
+        f"[Service]\nEnvironment=HERMES_HOME={hermes_home}\nExecStart={missing_checkout}/venv/bin/hermes gateway run\n",
+        encoding="utf-8",
+    )
+
+    # 1. Service removal fails -> MUST return ok=False (not cleaned_dangling_shims).
+    res_rm_fail = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        remove_service_fn=lambda _svc, _plat, _w: False,
+    )
+    assert res_rm_fail.ok is False
+    assert res_rm_fail.status == "failed"
+    assert res_rm_fail.error
+
+    # 2. Removal succeeds (unit deleted!), then bundled re-registration fails -> MUST return ok=False
+    #    AND retain pending re-registration state for the next launch!
+    def _delete_unit(svc, _plat, _w) -> bool:
+        if svc.path:
+            Path(svc.path).unlink(missing_ok=True)
+        return True
+
+    res_rereg_fail = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        remove_service_fn=_delete_unit,
+        reregister_service_fn=lambda _prof, _sys, _h: False,
+    )
+    assert res_rereg_fail.ok is False
+    assert res_rereg_fail.status == "failed"
+    assert not stale_unit.exists()
+
+    # Next launch MUST still detect pending service registration even though the old unit is gone!
+    insp_retry = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert len(insp_retry.services) == 1
+    assert insp_retry.services[0].kind == "pending_reregister"
+    assert insp_retry.services[0].profile == "default"
+
+    # Retrying with working re-registration succeeds and clears the pending marker!
+    rereg_calls: list[tuple[str, bool]] = []
+    res_retry = migrate_from_source(
+        hermes_home=hermes_home,
+        running_bundle_root=bundle_root,
+        platform="linux",
+        reregister_service_fn=lambda prof, is_sys, _h: (rereg_calls.append((prof, is_sys)) or True),
+    )
+    assert res_retry.ok is True
+    assert res_retry.status == "cleaned_dangling_shims"
+    assert rereg_calls == [("default", False)]
+
+    insp_done = inspect_source_install(hermes_home, running_bundle_root=bundle_root, platform="linux")
+    assert insp_done.services == ()

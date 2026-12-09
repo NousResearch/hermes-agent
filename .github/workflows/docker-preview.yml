@@ -294,6 +294,10 @@ jobs:
           HEAD_SHA: ${{ needs.auth.outputs.head-sha }}
           BASE: ${{ needs.plan.outputs.base }}
           VERSION: ${{ needs.plan.outputs.version }}
+          # The PR's tree is never a git repository, even if it commits HEAD/config/objects.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: safe.bareRepository
+          GIT_CONFIG_VALUE_0: explicit
         run: |
           mkdir -p "$RUNNER_TEMP/out"
           docker buildx build \

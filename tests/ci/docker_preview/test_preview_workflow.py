@@ -531,9 +531,19 @@ def test_buildx_uses_a_plain_docker_container_builder():
     assert step("build", "buildx-setup").get("with") == {"driver": "docker-container"}
 
 
+# Git must never treat the PR's tree as a repository: a PR can commit `HEAD`, `config` and
+# `objects/` at its root, which git would otherwise discover as an implicit bare repository.
+NO_IMPLICIT_BARE_REPO = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "safe.bareRepository",
+                         "GIT_CONFIG_VALUE_0": "explicit"}
 BUILD_ENV = {"SOURCE_DIR": "${{ runner.temp }}/src", "VARIANT": "${{ matrix.variant }}",
              "DESKTOP": "${{ matrix.variant == 'desktop' && '1' || '0' }}",
-             "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV}
+             "PR": out("auth", "pr"), "HEAD_SHA": out("auth", "head-sha"), **PLAN_ENV,
+             **NO_IMPLICIT_BARE_REPO}
+
+
+def test_git_on_the_build_runner_never_reads_a_bare_repository_planted_by_the_pr():
+    env = step("build", "build").get("env") or {}
+    assert {k: env.get(k) for k in NO_IMPLICIT_BARE_REPO} == NO_IMPLICIT_BARE_REPO
 
 
 def build_argv(variant: str, tmp_path: Path) -> list[str]:

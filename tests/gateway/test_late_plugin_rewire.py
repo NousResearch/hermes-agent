@@ -24,6 +24,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from gateway.config import PlatformConfig, Platform
+from gateway.platforms import base
 from gateway.run_plugin_rewire import GatewayPluginRewireMixin, reload_plugins_verb
 from hermes_cli.plugins import PluginContext, PluginManager, PluginManifest, discover_plugins, get_plugin_manager
 from plugins.platforms.telegram.adapter import TelegramAdapter
@@ -267,6 +268,76 @@ def test_on_plugin_loaded_schedules_loop_callbacks_in_clean_context(tmp_path, mo
 
     assert seen_rewire_entry == [(None, launch)]
     assert seen_reconcile == [("x", "plugin-loaded", None, launch)]
+
+
+def test_discovery_between_snapshot_and_wire_does_not_skip_fresh_factory():
+    """#166360: a sweep finishing after the factories are read must not pair the old factory with the new
+    module in ``_plugin_handlers_wired``; the follow-up rewire installs the fresh generation exactly once."""
+    home = Path(os.environ["HERMES_HOME"])
+    _write_state_capture_plugin(home)
+    discover_plugins(force=True)
+    adapter = TelegramAdapter(PlatformConfig(enabled=True, token="t", extra={}))
+    app = _PtbApp()
+    wire = base.wire_platform_handlers
+
+    def reload_before_wire(*args):
+        discover_plugins(force=True)
+        wire(*args)
+
+    with patch.object(base, "wire_platform_handlers", reload_before_wire):
+        adapter._wire_plugin_handlers(app)
+    fresh = sys.modules["hermes_plugins.capture_demo"]
+    adapter.rewire_plugin_handlers()
+    adapter.rewire_plugin_handlers()
+    assert fresh._state["calls"] == 1
+    assert len(app.handlers[0]) == 1 and app.handlers[0][0]() is fresh.__dict__
+
+
+class _MautrixClient:
+    """mautrix 0.21.1 ``Syncer`` handler storage: ``event_handlers`` is ``dict[EventType, dict[handler,
+    props]]`` and ``EventType.ALL`` handlers live in the flat ``global_event_handlers`` dict."""
+
+    def __init__(self):
+        self.global_event_handlers: dict = {}
+        self.event_handlers: dict = {}
+
+    def add_event_handler(self, event_type, handler, wait_sync=False, sync_stream=None):
+        target = self.global_event_handlers if event_type == "ALL" else self.event_handlers.setdefault(event_type, {})
+        target[handler] = (wait_sync, sync_stream)
+
+
+def test_matrix_reload_retires_prior_mautrix_event_handlers():
+    """#166360: Matrix connect() hands plugins a mautrix Client; repeated reloads must leave exactly one
+    plugin callback per event type (the newest module's) beside core's, never stacked generations."""
+    from plugins.platforms.matrix.adapter import MatrixAdapter
+
+    home = Path(os.environ["HERMES_HOME"])
+    d = home / "plugins" / "matrix_demo"
+    d.mkdir(parents=True)
+    (d / "plugin.yaml").write_text("name: matrix_demo\nversion: '0.1'\ndescription: t\n")
+    (d / "__init__.py").write_text(textwrap.dedent('''
+        async def _on_reaction(evt):
+            return globals()
+        async def _on_any(evt):
+            return globals()
+        def register(ctx):
+            ctx.register_platform_handler("matrix", lambda client, adapter: (
+                client.add_event_handler("m.reaction", _on_reaction), client.add_event_handler("ALL", _on_any)))
+    '''))
+    (home / "config.yaml").write_text("plugins:\n  enabled: [matrix_demo]\n")
+    discover_plugins(force=True)
+    client = _MautrixClient()
+    adapter = MatrixAdapter(PlatformConfig(enabled=True, token="syt_test_token", extra={
+        "homeserver": "https://matrix.example.org", "user_id": "@bot:example.org"}))
+    adapter._wire_plugin_handlers(client)
+    core = object()
+    client.add_event_handler("m.reaction", core)
+    for _ in range(2):
+        discover_plugins(force=True)
+        adapter.rewire_plugin_handlers()
+    mod = sys.modules["hermes_plugins.matrix_demo"]
+    assert list(client.event_handlers["m.reaction"]) == [core, mod._on_reaction]
+    assert list(client.global_event_handlers) == [mod._on_any]
 
 
 def _write_state_capture_plugin(home: Path, name: str = "capture_demo") -> None:

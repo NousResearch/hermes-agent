@@ -292,7 +292,9 @@ def _page_intro(
             "and provides the <code>hermes-canary</code> CLI, without replacing your Stable installation.</p>",
             '<p class="caution"><strong>Back up your Hermes home directory before switching:</strong> '
             "Stable and Canary share the same Hermes home (<code>~/.hermes/</code> on macOS/Linux, "
-            r"<code>%LOCALAPPDATA%\hermes\</code> on Windows, or <code>HERMES_HOME</code> if set) "
+            r"<code>%LOCALAPPDATA%\hermes\</code> on fresh Windows installs, "
+            r"<code>%USERPROFILE%\.hermes\</code> on Windows installs still using the legacy directory, "
+            "or <code>HERMES_HOME</code> if set) "
             "for sessions, config, and state. Reopening Stable restores the older app, not older data.</p>",
             release_line,
         ]

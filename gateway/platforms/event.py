@@ -288,6 +288,15 @@ class MessageEvent:
         if (latest_message_id := getattr(other, "message_id", None)) is not None:
             self.message_id = str(latest_message_id)
 
+    def absorb_text_chunk(self, other: "MessageEvent") -> None:
+        """One turn now carries *other*'s text on its own line, and its quote if this one has none
+        (on a conflict this one keeps its own: callers that must not lose a quote check
+        ``reply_context_conflicts`` first)."""
+        if other.text:
+            self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self.absorb_turn_input(other)
+        self.absorb_reply_context(other)
+
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only

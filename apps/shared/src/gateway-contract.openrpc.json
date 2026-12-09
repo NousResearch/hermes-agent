@@ -20349,6 +20349,33 @@
             "title": "Skin Etag",
             "type": "string"
           },
+          "skin_profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Skin Profile"
+          },
+          "profile_skins": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/SkinPayload"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile Skins"
+          },
           "resumed_handshake": {
             "anyOf": [
               {
@@ -46162,6 +46189,18 @@
             "default": "",
             "title": "Help Header",
             "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Profile"
           }
         },
         "title": "SkinPayload",

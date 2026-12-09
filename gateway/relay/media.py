@@ -120,8 +120,8 @@ class RelayMediaClient:
 
         try:
             parts = urllib.parse.urlsplit(url)
-            origin = url_origin(url)
-            if origin == url_origin(self._base_url):
+            origin, base_origin = url_origin(url), url_origin(self._base_url)
+            if origin == base_origin:
                 return
         except ValueError:
             return
@@ -129,9 +129,9 @@ class RelayMediaClient:
             return
         self._warned_foreign_rehosts.add(origin)
         logger.warning(
-            "relay media: %s://%s serves a /relay/media/ path but is not on the relay origin %s, "
+            "relay media: %s://%s:%s serves a /relay/media/ path but is not on the relay origin %s://%s:%s, "
             "so it is fetched without the gateway bearer; if it is the connector, its "
-            "PUBLIC_BASE_URL must share GATEWAY_RELAY_URL's origin", parts.scheme, parts.netloc, self._base_url,
+            "PUBLIC_BASE_URL must share GATEWAY_RELAY_URL's origin", *origin, *base_origin,
         )
 
     async def upload(
@@ -248,11 +248,21 @@ class RelayMediaClient:
                 # Inside the try: a malformed URL (`https://[::1/…`) raises ValueError here.
                 req = urllib.request.Request(url, headers=headers)
                 with open_credentialed_url(req, timeout=_REQUEST_TIMEOUT_S) as resp:
-                    if int(resp.headers.get("Content-Length") or 0) > MEDIA_MAX_BYTES:
-                        logger.warning("relay media download too large: %s", url)
+                    length_header = resp.headers.get("Content-Length")
+                    declared_length = int(length_header) if length_header is not None else None
+                    if declared_length is not None and declared_length < 0:
+                        raise ValueError("negative content length")
+                    if declared_length is not None and declared_length > MEDIA_MAX_BYTES:
+                        logger.warning("relay media download failed: response too large")
                         return None
                     data = resp.read(MEDIA_MAX_BYTES + 1)
+                    # A bounded read can return a short fixed-length body without raising.
+                    # Without a declared length, clean EOF cannot prove completeness.
+                    if declared_length is not None and len(data) != declared_length:
+                        logger.warning("relay media download failed: incomplete response")
+                        return None
                     if not data or len(data) > MEDIA_MAX_BYTES:
+                        logger.warning("relay media download failed: empty or oversized response")
                         return None
                     # Extension matters: vision/file tools sniff by extension.
                     # Prefer suggested/content-disposition name, then mime, then .bin.
@@ -269,8 +279,17 @@ class RelayMediaClient:
                     with os.fdopen(fd, "wb") as fh:
                         fh.write(data)
                     return tmp_path, name
-            except (urllib.error.URLError, ValueError, OSError) as exc:
-                logger.warning("relay media download failed for %s: %s", url, exc)
+            except urllib.error.HTTPError as exc:
+                logger.warning("relay media download failed: HTTP %d", exc.code)
+                return None
+            except http.client.HTTPException:
+                logger.warning("relay media download failed: incomplete response")
+                return None
+            except (urllib.error.URLError, OSError):
+                logger.warning("relay media download failed: transport error")
+                return None
+            except ValueError:
+                logger.warning("relay media download failed: invalid response or URL")
                 return None
 
         return await asyncio.get_running_loop().run_in_executor(None, _get)

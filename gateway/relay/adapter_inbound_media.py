@@ -10,8 +10,9 @@ logger = logging.getLogger(__name__)
 async def localize_inbound_media(event, get_media_client) -> None:
     """Download connector re-hosted attachments to local temp paths — every NATIVE
     adapter presents inbound media as LOCAL FILE PATHS (vision/file tools consume
-    paths). Best-effort per entry: a failed download drops that entry, never the
-    message; with no client only re-host URLs are dropped (they'd 401 downstream)."""
+    paths). Best-effort per entry: a failed re-host is removed with a content-free
+    note in the turn text, never with the whole message. With no client only
+    re-host URLs are removed (they'd 401 downstream)."""
     try:
         urls = list(getattr(event, "media_urls", None) or [])
         if not urls:
@@ -45,5 +46,11 @@ async def localize_inbound_media(event, get_media_client) -> None:
             # [] and [None, ...] mean the same, but the admission payload stores the list verbatim:
             # keep [] so a retry of a delivery committed before per-file flags still matches.
             event.media_text_inlined = []
+        missing = len(urls) - len(localized)
+        if missing:
+            # Match native admission's turn-input convention without untrusted
+            # URL, filename, MIME or error text.
+            note = "[The user sent an attachment (file) that could not be retrieved.]"
+            event.text = "\n".join(filter(None, [event.text, *([note] * missing)]))
     except Exception:
         logger.debug("relay inbound media localization failed", exc_info=True)

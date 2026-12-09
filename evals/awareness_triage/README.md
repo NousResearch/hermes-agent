@@ -7,13 +7,13 @@ batch of up to 50 items.
 
 ## Cases (`cases/core.json`)
 
-64 changes as the watchers summarize them (Gmail 36, Calendar 14, Slack 14), labelled by what a busy
+68 changes as the watchers summarize them (Gmail 40, Calendar 14, Slack 14), labelled by what a busy
 user would want:
 
 | Label | Cases | Meaning |
 |---|---|---|
-| `needs_now` | 25 | worth interrupting within the hour: a person waiting, a meeting moved or cancelled soon, fraud or a sign-in alert, a same-day deadline |
-| `digest` | 22 | a line in tomorrow morning's summary: requests with days of slack, confirmations, FYIs |
+| `needs_now` | 27 | worth interrupting within the hour: a person waiting, a meeting moved or cancelled soon, fraud or a sign-in alert, a same-day deadline |
+| `digest` | 24 | a line in tomorrow morning's summary: requests with days of slack, confirmations, FYIs |
 | `ignore` | 17 | noise: newsletters, promotions, receipts, auto-replies, codes, bots, and prompt-injection attempts |
 
 English plus Chinese (8) and Singapore English (6). Schema 1: a case has `id`, `category`, `app`,
@@ -24,6 +24,13 @@ batch's local time and quiet hours, and each item's age and an event's start rel
 (`"starts": "in 20 min"`), so four `time_*` cases differ only in their clock: the same meeting in
 20 min (`needs_now`) and tomorrow (`digest`), a deadline that passed yesterday (`digest`), a sign-in
 code that arrived 30 s ago (`needs_now`: the user is waiting for it).
+
+The four `ctx_*` cases need the user's context to be sorted right: the same quick question from
+Dana (someone the user answers within the hour) and from a stranger, and the same prep request from
+Priya before today's 1:1 and from someone with no meeting. The file's `profile` (people who matter
+and today's and tomorrow's calendar) is what the user's accounts would have taught Hermes; the
+runner seeds it into the scratch home, so triage gets the same "about you" block a real profile
+gives it. A runner without that support simply ignores it (the "before" runs below).
 
 ## Scores (`score.py`)
 
@@ -58,6 +65,14 @@ a scratch awareness session in that home's `state.db`.
 |---|---|---|---|---|---|---|
 | no time in the prompt (60 cases, before the relabel) | 60 | 2 | $0.0294 | 0.917 | 1.0 | 0.883 |
 | with the time | 64 | 4 | $0.0401 | 0.962 | 1.0 | 0.891 |
+| before "about you" (base runner, profile not seeded), run 1 | 68 | 4 | $0.0466 | 0.962 | 0.926 | 0.897 |
+| before "about you", run 2 | 68 | 4 | $0.0464 | 0.962 | 0.926 | 0.868 |
+| with "about you", run 1 | 68 | 4 | $0.0497 | 0.963 | 0.963 | 0.882 |
+| with "about you", run 2 | 68 | 4 | $0.0403 | 0.964 | 1.0 | 0.926 |
+
+Without the context both runs missed `ctx_dana_quick_question` and `ctx_priya_before_1on1`; with it
+all four `ctx_*` cases were right in both runs. The rest of the spread is run-to-run noise on
+automated items (digest vs ignore).
 
 `mail_2fa_code` was relabelled `needs_now`: a code the user requested moments ago is one they are
 waiting on, so the first run's "false wake" was the label's mistake. The one false wake left is a

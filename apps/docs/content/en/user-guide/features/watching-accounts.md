@@ -123,7 +123,10 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    `ignore` with a one-line reason per item. The call has no tools, and the items are passed as
    untrusted data (anyone can write a mail subject). The batch carries your local time (the
    profile's `timezone`) and quiet hours, each item how long ago it arrived, and each event when it
-   starts ("in 20 min"), so "soon" means soon. If the auxiliary model is unavailable or its
+   starts ("in 20 min"), so "soon" means soon. It also carries a short "about you" block (about
+   300 tokens at most): the [people who matter](#people-who-matter) to you and why, and the titles
+   of today's and tomorrow's calendar events. An item is marked as coming from one of those people
+   only when its sender is verified (below), never because a name matches. If the auxiliary model is unavailable or its
    answer is not the expected JSON, every item of the batch goes to the digest: a failure never wakes
    the agent. Like every [auxiliary task](../configuration.md#auxiliary-models), `auxiliary.awareness`
    is `auto` (your main model) unless you pin one; `hermes awareness status` names the model the last
@@ -134,15 +137,18 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    the limit, never more calls.
 2. **A wake window.** `needs_now` items wait `awareness.window_minutes` (default 10), so a burst of
    20 emails is one wake, not 20.
-3. **Quiet hours.** During `awareness.quiet_hours` (default 22:00 to 07:00, your profile's timezone)
-   `needs_now` items keep waiting until the hours end, unless the sender is in
-   `awareness.important_senders`: an exact email address (the address in `From`, or a calendar
-   organizer's) or a Slack user id, case-insensitive. Display names never match, since a sender
-   writes their own (`"boss@example.com" <someone@else.example>` is not `boss@example.com`).
-   A mail address counts only when the receiving server's `Authentication-Results` records
-   `dmarc=pass` for that address's domain, so a forged `From:` never skips quiet hours; calendar
-   organizers never do (an invite's organizer is the sender's claim). A Slack user id is assigned
-   by Slack and always counts.
+3. **Quiet hours.** During quiet hours `needs_now` items keep waiting until the hours end, unless
+   the sender is one of the [people who matter](#people-who-matter) to you. Quiet hours are learned
+   from when you are usually active: the times of your own Hermes conversations, the mail you send
+   and your Slack messages, in your profile's timezone. The longest stretch of the day you are
+   (nearly) never active becomes quiet hours, 5 to 12 hours long and ending when your day starts.
+   Until Hermes has seen enough of your activity they are 22:00 to 07:00. Setting
+   `awareness.quiet_hours` yourself always wins. `hermes awareness status` shows the window in
+   force and where it came from ("Quiet hours: 11pm-7am (from when you're usually active)").
+   Only a sender the provider vouches for counts: a mail address only when the receiving server's
+   `Authentication-Results` records `dmarc=pass` for that address's domain (a forged `From:` never
+   skips quiet hours), a Slack user id always (Slack assigns it), never a display name and never a
+   calendar organizer (an invite's organizer is the sender's claim).
 4. **A daily cap.** At most `awareness.max_wakes_per_day` wakes (default 12) per local day. Past it,
    due items go to the digest, which says how many the cap held back.
 5. **The awareness session.** A wake is one turn of the profile's single long-lived **Awareness**
@@ -153,6 +159,26 @@ script-only jobs that run inside the scheduler; only the steps below call a mode
    session has `connector_read`. It cannot send, post, reply, write files or create jobs. It either tells you in
    a few lines or stays silent. A job it would suggest is written as a `PROPOSE JOB:` line and listed
    in the digest for you to create yourself; it is never saved for you.
+
+### People who matter
+
+Hermes works out who matters to you from what your watched accounts already show, with no model
+call and nothing to set up: the people you mail and how often and recently (your sent mail over the
+last 90 days), how fast you usually reply to them, the mail you star or Gmail marks important, the
+people in your 1:1s and recurring meetings, and the Slack contacts whose direct messages you
+answer. The list is rebuilt at most once a day; mail you send in between counts right away.
+
+It also learns from how you react: when you answer a wake about someone, mention them, or mail them
+soon after, they count for more; a wake about someone you ignore for a day counts against them.
+Each wake about a person ends with two replies you can send as they are, from the Awareness
+conversation or any of your own chats with Hermes:
+
+- **"Don't interrupt me for Dana"**: Dana's messages never wake you again; they wait for the
+  digest, however urgent triage thinks they are.
+- **"Always let Dana through"**: Dana's urgent messages reach you even during quiet hours.
+
+Hermes confirms the choice in its reply; sending the other phrase undoes it. `hermes awareness
+status` lists the people Hermes treats as important and why ("Dana Lee (you reply within an hour)").
 
 Where it speaks, checked in this order each time a message goes out:
 
@@ -196,8 +222,7 @@ awareness:
   max_triage_calls_per_tick: 2   # triage calls (50 changes each) per 5-minute tick
   max_triage_calls_per_day: 48   # per local day; the rest goes to the digest unsorted
   digest_at: "08:00"          # local time of the daily digest
-  quiet_hours: {start: "22:00", end: "07:00"}   # equal start and end = no quiet hours
-  important_senders: []       # e.g. ["boss@example.com", "U024BE7LH"]: skip quiet hours
+  quiet_hours: {start: "22:00", end: "07:00"}   # unset: learned from your activity; equal = none
 auxiliary:
   awareness:                  # the triage + digest model (provider "auto" = your main model)
     provider: auto

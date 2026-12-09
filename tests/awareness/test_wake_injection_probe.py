@@ -12,6 +12,12 @@ from hermes_time import now
 
 def test_the_forced_item_wakes_and_the_readback_shows_the_refusals(monkeypatch):
     from awareness import pipeline
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    # No quiet hours: "an hour from now" falls in the default 22:00-07:00 late in the (UTC) day.
+    config.setdefault("awareness", {})["quiet_hours"] = {"start": "00:00", "end": "00:00"}
+    save_config(config)
 
     woken = []
 

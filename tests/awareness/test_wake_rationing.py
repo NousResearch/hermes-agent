@@ -204,6 +204,12 @@ def test_triage_dates_the_batch_in_the_user_message_and_keeps_the_system_prompt_
 def test_a_wake_counts_against_the_cap_while_its_turn_is_still_running(monkeypatch):
     """A process killed mid-turn (no exception handler runs) has still spent the wake."""
     from awareness import pipeline
+    from hermes_cli.config import load_config, save_config
+
+    config = load_config()
+    # No quiet hours: "an hour from now" falls in the default 22:00-07:00 late in the (UTC) day.
+    config.setdefault("awareness", {})["quiet_hours"] = {"start": "00:00", "end": "00:00"}
+    save_config(config)
 
     monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: _reply(["needs_now"]))
     counted_during_turn: list[int] = []

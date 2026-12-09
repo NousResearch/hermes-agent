@@ -841,7 +841,7 @@ class SessionPersistenceMixin:
                 "(end_reason=%r) to recovered %s", key, entry.session_id, row.end_reason,
                 recovered_entry.session_id)
             if entry.prompt_pin and (
-                self._compression_tip_for_session_id(entry.session_id) == recovered_entry.session_id
+                self._compression_tip_for_session_id(entry.session_id, session_key=key) == recovered_entry.session_id
             ):
                 # The compression child continues this conversation: its internal turns keep the
                 # pinned system bytes (the rebuilt entry is minimal and would drop them).

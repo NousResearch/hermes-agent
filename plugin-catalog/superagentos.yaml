@@ -1,0 +1,27 @@
+name: superagentos
+title: Super Agent OS
+repo: https://github.com/super-agent-os/plugins
+sha: "55617b639b9c165ceedffc41282875ac6129f5a6"
+subdir: hermes
+description: "The one MCP you need: publish live private pages and read back what people submit, read and send screened mail, and keep a shared memory, through one hosted MCP server and its skills. Portable Agent Plugins v1 package (mcp.json + skills/), no code. Disclosure — hosted-only connector: every tool call goes to mcp.superagentos.sh/mcp with the key the person pastes into the plugin's secret setting (SUPERAGENTOS_API_KEY, kept in the profile .env by Hermes); published pages, submissions, mail and memory are stored by Super Agent OS. The server is declared trust: untrusted, so publish, share, send and delete calls go through Hermes's approval prompt. No telemetry. Replaces the super-artifacts entry."
+maintainer: super-agent-os
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+version: "0.307.3"
+docs_url: https://github.com/super-agent-os/plugins/tree/55617b639b9c165ceedffc41282875ac6129f5a6/hermes#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []
+known_issues: []
+image: https://raw.githubusercontent.com/super-agent-os/plugins/55617b639b9c165ceedffc41282875ac6129f5a6/assets/social/hero-1280x640.jpg
+screenshots:
+  - https://raw.githubusercontent.com/super-agent-os/plugins/55617b639b9c165ceedffc41282875ac6129f5a6/assets/screenshots/02-artifact-on-phone.png
+  - https://raw.githubusercontent.com/super-agent-os/plugins/55617b639b9c165ceedffc41282875ac6129f5a6/assets/screenshots/03-data-read-back.png
+  - https://raw.githubusercontent.com/super-agent-os/plugins/55617b639b9c165ceedffc41282875ac6129f5a6/assets/screenshots/05-gallery.png
+  - https://raw.githubusercontent.com/super-agent-os/plugins/55617b639b9c165ceedffc41282875ac6129f5a6/assets/screenshots/06-artifact-versions.png
+  - https://raw.githubusercontent.com/super-agent-os/plugins/55617b639b9c165ceedffc41282875ac6129f5a6/assets/screenshots/04-agents-connected.png

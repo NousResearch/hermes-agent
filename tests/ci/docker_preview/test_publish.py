@@ -39,8 +39,10 @@ def remote_image(which, **changes):
     """Manifest bytes, config bytes of an image already in the registry under ``which``'s tag."""
     labels = {"org.opencontainers.image.revision": HEAD,
               "org.opencontainers.image.source": "https://github.com/NousResearch/hermes-agent",
+              "org.opencontainers.image.version": "0.23.3+12.g1a2b3c4",
               "com.nousresearch.hermes-agent.preview.pr": "1234",
-              "com.nousresearch.hermes-agent.preview.variant": which}
+              "com.nousresearch.hermes-agent.preview.variant": which,
+              "com.nousresearch.hermes-agent.preview.base": "0.23.3"}
     config = {"os": "linux", "architecture": "amd64", "config": {"Labels": labels}}
     for key, value in changes.items():
         if key.startswith("label:"):
@@ -189,6 +191,24 @@ def commands(world):
     return [call[0][1] for call in world["skopeo"].calls]
 
 
+def already_published(world, which, **changes):
+    """``which``'s tag already held an image when the run planned: not built, no local archive."""
+    world["registry"].tags[TAGS[which]] = remote_image(which, **changes)
+    path = world["temp"] / "validated.json"
+    data = json.loads(path.read_text())
+    data.pop(which, None)
+    path.write_text(json.dumps(data))
+    world["env"]["VARIANTS"] = json.dumps([name for name in TAGS if name in data])
+
+
+def built_as(world, variant, manifest: bytes):
+    """This run validated a local archive of ``variant`` whose manifest is ``manifest``."""
+    path = world["temp"] / "validated.json"
+    data = json.loads(path.read_text())
+    data[variant]["manifestDigest"] = sha(manifest)
+    path.write_text(json.dumps(data))
+
+
 def nothing_happened(world):
     return world["skopeo"].calls == [] and world["registry"].calls == [] and world["pulls"].calls == []
 
@@ -281,7 +301,7 @@ def fail_after(world, command):
 ], ids=lambda value: value if isinstance(value, str) else "")
 def test_a_copy_that_cannot_be_confirmed_is_an_error_and_logs_out(world, case, setup, detail):
     setup(world)
-    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+    already_published(world, "desktop")
 
     assert run(world) == 0
 
@@ -312,7 +332,7 @@ def test_no_skopeo_or_no_disk_space_is_an_error_before_login(world, failing):
         world["free"] = 2 * 100 + 1024**3 - 1
     else:
         world["skopeo"].fail.add("--version")
-    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+    already_published(world, "desktop")
 
     assert run(world) == 0
     assert outcomes(world)["slim"] == "error"
@@ -332,15 +352,22 @@ def test_a_display_version_with_a_longer_unique_abbreviation_publishes(world):
     assert outcomes(world) == {"slim": "published", "desktop": "published"}
 
 
-def test_an_existing_identical_image_is_recorded_never_copied(world):
-    for variant, tag in TAGS.items():
-        world["registry"].tags[tag] = remote_image(variant)
+METADATA_MATCH = "metadata match"
+
+
+def test_an_existing_image_with_this_head_s_platform_and_six_labels_is_a_metadata_match(world):
+    # Both tags held an image when the run planned, so nothing was built: there are no local bytes
+    # to compare, and "existing" says only that the platform and all six labels are this head's.
+    for variant in TAGS:
+        already_published(world, variant)
 
     assert run(world) == 0
 
     outputs = read_outputs(world["out"])
     assert outcomes(world) == {"slim": "existing", "desktop": "existing"}
     assert outputs["slim-digest"] == sha(remote_image("slim")[0])
+    assert outputs["slim-detail"].startswith(METADATA_MATCH)
+    assert "not compared" in outputs["slim-detail"]
     assert world["skopeo"].calls == []
 
 
@@ -349,6 +376,8 @@ CONFLICTS = {
     "pr": {"label:com.nousresearch.hermes-agent.preview.pr": "1235"},
     "variant-label": {"label:com.nousresearch.hermes-agent.preview.variant": "desktop"},
     "source": {"label:org.opencontainers.image.source": "https://github.com/someone/hermes-agent"},
+    "version": {"label:org.opencontainers.image.version": "0.23.3+13.g1a2b3c4"},
+    "base": {"label:com.nousresearch.hermes-agent.preview.base": "0.23.2"},
     "os": {"os": "windows"},
     "architecture": {"architecture": "arm64"},
     "arch-variant": {"variant": "v8"},
@@ -358,8 +387,8 @@ CONFLICTS = {
 
 @pytest.mark.parametrize("case", sorted(CONFLICTS) + ["body-hash"])
 def test_an_existing_different_image_is_a_conflict_never_overwritten(world, case):
-    world["registry"].tags[TAGS["slim"]] = remote_image("slim", **CONFLICTS.get(case, {}))
-    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+    already_published(world, "slim", **CONFLICTS.get(case, {}))
+    already_published(world, "desktop")
     if case == "body-hash":
         world["registry"].header_digest[TAGS["slim"]] = "sha256:" + "7" * 64
 
@@ -368,10 +397,38 @@ def test_an_existing_different_image_is_a_conflict_never_overwritten(world, case
     assert world["skopeo"].calls == []
 
 
+@pytest.mark.parametrize("labels", ["this-head", "other-pr"])
+def test_a_tag_that_appeared_since_planning_with_another_digest_than_this_build_is_a_conflict(world, labels):
+    # This run built and validated the slim image; the tag appeared after planning with other
+    # bytes. Matching labels do not make it this run's image.
+    image = remote_image("slim", **({} if labels == "this-head" else CONFLICTS["pr"]))
+    world["registry"].tags[SLIM] = image
+
+    assert run(world) == 0
+
+    outputs = read_outputs(world["out"])
+    assert (outputs["slim-outcome"], outputs["slim-digest"]) == ("conflict", sha(image[0]))
+    assert LOCAL["slim"] in outputs["slim-detail"]
+    assert slim_copies(world) == []
+
+
+def test_a_tag_that_appeared_since_planning_with_this_build_s_digest_is_existing(world):
+    manifest, _ = remote_image("slim")
+    built_as(world, "slim", manifest)
+    world["registry"].tags[SLIM] = remote_image("slim")
+
+    assert run(world) == 0
+
+    outputs = read_outputs(world["out"])
+    assert (outputs["slim-outcome"], outputs["slim-digest"]) == ("existing", sha(manifest))
+    assert "same manifest digest as this run's build" in outputs["slim-detail"]
+    assert slim_copies(world) == []
+
+
 @pytest.mark.parametrize("error", [registry.RegistryError("HTTP 500"), registry.RegistryError("HTTP 401")])
 def test_a_registry_error_is_an_error_and_nothing_is_copied(world, error):
     world["registry"].tags[TAGS["slim"]] = error
-    world["registry"].tags[TAGS["desktop"]] = remote_image("desktop")
+    already_published(world, "desktop")
 
     assert run(world) == 0
     assert outcomes(world) == {"slim": "error", "desktop": "existing"}
@@ -431,9 +488,12 @@ def slim_copies(world):
 @pytest.mark.parametrize(("second", "expected"), [
     (remote_image("slim"), "existing"),
     (remote_image("slim", **CONFLICTS["pr"]), "conflict"),
+    (remote_image("slim", created="2026-12-10T00:00:00Z"), "conflict"),
     (registry.RegistryError("HTTP 429"), "error"),
-], ids=["w1-identical", "w2-different", "w3-registry-error"])
+], ids=["w1-this-build", "w2-different", "w4-same-labels-other-bytes", "w3-registry-error"])
 def test_a_tag_written_after_the_first_check_is_never_copied_over(world, second, expected):
+    # w1: the bytes this run built; w4: this head's labels but other bytes than this run's build.
+    built_as(world, "slim", remote_image("slim")[0])
     world["registry"].tags[SLIM] = Queue([None, second])
 
     assert run(world) == 0

@@ -44,7 +44,7 @@ SUCCESS = ("**Preview images published** for commit `1a2b3c4`, requested by `oct
            f"- desktop: `{DESKTOP_REF}`\n\n"
            f"[Workflow run]({RUN_URL})")
 SUCCESS_EXISTING_SLIM = ("**Preview images published** for commit `1a2b3c4`, requested by `octocat`.\n\n"
-                         f"- slim: `{SLIM_REF}` (already published earlier)\n"
+                         f"- slim: `{SLIM_REF}` (already published earlier; its platform and labels match this commit)\n"
                          f"- desktop: `{DESKTOP_REF}`\n\n"
                          f"[Workflow run]({RUN_URL})")
 CANCELLED = ("**Preview build cancelled** for commit `1a2b3c4`, requested by `octocat`. "
@@ -205,7 +205,7 @@ def test_success_body():
 def test_success_body_notes_an_existing_image():
     assert final(*variants("existing", "published")) == SUCCESS_EXISTING_SLIM
     assert final(*variants("published", "existing")) == SUCCESS.replace(
-        f"`{DESKTOP_REF}`\n", f"`{DESKTOP_REF}` (already published earlier)\n")
+        f"`{DESKTOP_REF}`\n", f"`{DESKTOP_REF}` (already published earlier; its platform and labels match this commit)\n")
 
 
 @pytest.mark.parametrize("outcome", list(REASONS))

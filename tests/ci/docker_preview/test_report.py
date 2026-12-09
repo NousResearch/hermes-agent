@@ -219,6 +219,19 @@ def test_main_writes_the_result_and_a_summary_without_the_title(env, tmp_path):
     assert "```json" in summary
 
 
+@pytest.mark.parametrize(("outcome", "detail"), [
+    ("existing", "metadata match: linux/amd64 and this head's six labels; the bytes were not compared"),
+    ("existing", "the same manifest digest as this run's build"),
+    ("conflict", "the tag holds another image"),
+])
+def test_the_summary_says_how_each_variant_was_matched(env, outcome, detail):
+    # "existing" is not always a byte comparison: the summary carries publish's own words for it.
+    text = report.summary(result(env, SLIM_OUTCOME=outcome, SLIM_DETAIL=detail))
+    assert (f"| slim | `docker.io/nousresearch/hermes-agent:{SLIM}` | {outcome} | `{DIGEST['slim']}` | {detail} |"
+            in text)
+    assert "| variant | ref | outcome | digest | detail |" in text
+
+
 def test_a_value_with_a_backtick_never_reaches_the_summary(env, tmp_path):
     report.main({**env, "HEAD_REPO": "someone/x`y", "REQUESTER_LOGIN": "a`b"})
 

@@ -49,6 +49,7 @@ def catalog_env(tmp_path, monkeypatch):
     monkeypatch.setattr(st, "SKILLS_DIR", skills_dir)
     monkeypatch.setattr(sc, "_skill_commands_by_key", {})
     monkeypatch.setattr(sc, "_skill_commands_sig_by_key", {})
+    monkeypatch.setattr(sc, "_profile_skill_commands_by_key", {})
     monkeypatch.setattr(sc, "_scope_recency", {})
     st.clear_skills_cache()
     _clear_catalog_cache()
@@ -182,3 +183,70 @@ def test_change_watcher_and_explicit_reload_deliver_fresh_palette(catalog_env, m
         assert "live-plugin-cmd" in after_plugin["plugin_commands"]
     finally:
         mgr._plugin_commands.pop("live-plugin-cmd", None)
+
+
+def test_discover_commands_without_on_refresh_rebuilds_stale_synchronously(catalog_env):
+    """Callers without ``on_refresh`` (e.g. ``gateway.session_discovery.discover_commands``) must
+    rebuild stale entries synchronously instead of serving an unnotified stale palette."""
+    import asyncio
+    from types import SimpleNamespace
+    from gateway.session_discovery import discover_commands
+
+    home, skills_dir, events = catalog_env
+    _write_skill(skills_dir, "initial")
+    authority = SimpleNamespace(profile_id=str(home))
+    actor = SimpleNamespace(profile_id=str(home), capabilities=["session:read"])
+
+    first = asyncio.run(discover_commands(authority, actor, {}))
+    assert "/initial" in first["skills"] and "/added" not in first["canon"]
+
+    _write_skill(skills_dir, "added-skill")
+    (home / "config.yaml").write_text(
+        "quick_commands:\n  added:\n    type: alias\n    target: help\n", encoding="utf-8"
+    )
+    refreshed = asyncio.run(discover_commands(authority, actor, {}))
+    assert "/added" in refreshed["canon"]
+    assert "/added-skill" in refreshed["skills"]
+    assert events == []
+
+
+def test_degraded_refresh_publishes_healthy_sections_retries_quietly_and_recovers(catalog_env):
+    """A failing loader on a warm cache must publish newly discovered healthy skills + failure
+    diagnostics, retry degraded entries without duplicate ``skills.changed`` events, and recover."""
+    home, skills_dir, events = catalog_env
+    _write_skill(skills_dir, "alpha")
+
+    first = server.handle_request({"id": "1", "method": "commands.catalog", "params": {}})["result"]
+    assert "/alpha" in first["skills"] and first["warning"] == ""
+
+    # Deep copy check: mutating nested lists on returned command metadata must not poison the cache.
+    cmd_with_subs = next(k for k, v in first["commands"].items() if isinstance(v.get("desktop_subcommands"), list))
+    first["commands"][cmd_with_subs]["desktop_subcommands"].append("caller-edit")
+    clean = server.handle_request({"id": "2", "method": "commands.catalog", "params": {}})["result"]
+    assert "caller-edit" not in clean["commands"][cmd_with_subs]["desktop_subcommands"]
+
+    # Break quick_commands and install a healthy new skill while the cache is warm.
+    (home / "config.yaml").write_text("quick_commands:\n  typo:\n    type: [alias]\n", encoding="utf-8")
+    _write_skill(skills_dir, "after-typo")
+    cd.note_skills_changed()
+
+    server.handle_request({"id": "3", "method": "commands.catalog", "params": {}})
+    _drain_catalog_refreshes()
+    assert events == [("skills.changed", {})]
+
+    degraded = server.handle_request({"id": "4", "method": "commands.catalog", "params": {}})["result"]
+    assert "quick_commands discovery unavailable" in degraded["warning"]
+    assert "/after-typo" in degraded["skills"]
+    _drain_catalog_refreshes()
+    # Retry while still identically degraded must NOT emit a duplicate skills.changed broadcast.
+    assert events == [("skills.changed", {})]
+
+    # Fix quick_commands: next refetch triggers recovery and broadcasts skills.changed once.
+    (home / "config.yaml").write_text("display: {}\n", encoding="utf-8")
+    server.handle_request({"id": "5", "method": "commands.catalog", "params": {}})
+    _drain_catalog_refreshes()
+    assert len(events) == 2
+
+    recovered = server.handle_request({"id": "6", "method": "commands.catalog", "params": {}})["result"]
+    assert recovered["warning"] == ""
+    assert "/after-typo" in recovered["skills"]

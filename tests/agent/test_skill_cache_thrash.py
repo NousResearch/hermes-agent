@@ -298,3 +298,74 @@ def test_plugin_skill_projection_cache_survives_profile_switching(tmp_path, monk
     finally:
         plugins._reset_plugin_managers_for_tests()
         sc_mod.invalidate_plugin_skill_commands()
+
+
+def test_profile_global_skills_reused_across_workspaces_with_project_override(tmp_path, monkeypatch):
+    """Opening workspace B under the same profile must reuse cached profile-global skills with zero
+    global file reads — both when project B is empty and when project B overrides a global skill (#166416)."""
+    import agent.skill_commands as sc_mod
+    import tools.skills_tool as st
+    from agent import skill_utils
+    from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+
+    home = tmp_path / "home"
+    for name in ("global-a", "global-b"):
+        _make_skill(home / "skills", name)
+    repo_a = tmp_path / "repo-a"
+    repo_b_empty = tmp_path / "repo-b-empty"
+    repo_b_override = tmp_path / "repo-b-override"
+    for repo in (repo_a, repo_b_empty, repo_b_override):
+        (repo / ".git").mkdir(parents=True)
+    _make_skill(repo_b_override / ".hermes" / "skills", "global-a")
+    (repo_b_override / ".hermes" / "skills" / "global-a" / "SKILL.md").write_text(
+        "---\nname: global-a\ndescription: Project B override.\n---\n# override\n", encoding="utf-8"
+    )
+    _make_skill(repo_b_override / ".hermes" / "skills", "proj-only")
+    (home / "config.yaml").write_text(
+        f"skills:\n  trusted_project_dirs:\n    - {repo_b_override}\n", encoding="utf-8"
+    )
+
+    active_repo = {"root": repo_a}
+    global_scans: list[Path] = []
+    global_reads: list[Path] = []
+    real_scan_md = sc_mod._scan_skill_md
+    real_read_text = st._read_skill_text
+
+    def track_scan(path: Path, *args):
+        if path.is_relative_to(home):
+            global_scans.append(path)
+        return real_scan_md(path, *args)
+
+    def track_read(path: Path):
+        if path.is_relative_to(home):
+            global_reads.append(path)
+        return real_read_text(path)
+
+    monkeypatch.setattr(sc_mod, "_skill_commands_by_key", {})
+    monkeypatch.setattr(sc_mod, "_skill_commands_sig_by_key", {})
+    monkeypatch.setattr(sc_mod, "_profile_skill_commands_by_key", {})
+    monkeypatch.setattr(st, "_SKILLS_CACHE", {})
+    monkeypatch.setattr(skill_utils, "find_project_root", lambda start=None: active_repo["root"])
+    monkeypatch.setattr(sc_mod, "_scan_skill_md", track_scan)
+    monkeypatch.setattr(st, "_read_skill_text", track_read)
+
+    token = set_hermes_home_override(home)
+    try:
+        cmds_a = get_skill_commands()
+        assert {"/global-a", "/global-b"} <= set(cmds_a)
+        assert len(global_scans) == 2
+
+        global_scans.clear()
+        global_reads.clear()
+        active_repo["root"] = repo_b_empty
+        cmds_b_empty = get_skill_commands()
+        assert {"/global-a", "/global-b"} <= set(cmds_b_empty)
+        assert global_scans == [] and global_reads == []
+
+        active_repo["root"] = repo_b_override
+        cmds_b_override = get_skill_commands()
+        assert cmds_b_override["/global-a"]["description"] == "Project B override."
+        assert {"/global-b", "/proj-only"} <= set(cmds_b_override)
+        assert global_scans == [] and global_reads == []
+    finally:
+        reset_hermes_home_override(token)

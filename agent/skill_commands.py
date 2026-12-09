@@ -47,6 +47,13 @@ _last_interactive_skill_commands_by_key: dict[tuple, dict[str, dict[str, Any]]] 
 # local session for its whole lifetime, so a skill installed or removed from another terminal must
 # move this signature and rescan on the next lookup instead of waiting for /reload skills (CFG-8).
 _skill_commands_sig_by_key: dict[tuple, Optional[tuple]] = {}
+# Parsed profile-global skill commands keyed by (platform, home):
+#   (profile_sig, {skill_md_path_str: (cmd_key, info_dict) | None})
+# Reused across workspaces under the same profile so switching repos only scans
+# project-local skills while preserving project > local > external precedence.
+_profile_skill_commands_by_key: dict[
+    tuple[Optional[str], str], tuple[tuple, dict[str, Optional[tuple[str, dict[str, Any]]]]]
+] = {}
 _publish_lock = threading.Lock()
 # ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
 # instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
@@ -416,6 +423,43 @@ def _scan_skill_md(skill_md: Path, disabled: set, seen_names: set, commands: dic
                          "skill_md_path": str(skill_md), "skill_dir": str(skill_md.parent)}
 
 
+def _profile_signature_from(signature: Optional[tuple]) -> Optional[tuple]:
+    """Strip project-tier roots from *signature* so workspaces under one profile share its cache."""
+    if not (isinstance(signature, tuple) and len(signature) == 3 and isinstance(signature[0], tuple)):
+        return None
+    from agent.skill_utils import TIER_PROJECT
+    from tools.skills_tool import skill_search_dirs
+    try:
+        roots, _ = skill_search_dirs()
+    except OSError:
+        return None
+    if len(roots) != len(signature[0]):
+        return None
+    global_roots = tuple(sig for (tier, _d), sig in zip(roots, signature[0]) if tier != TIER_PROJECT)
+    return (global_roots, signature[1], signature[2])
+
+
+def _register_parsed_skill_command(
+    cmd_key: str,
+    info: dict[str, Any],
+    disabled: set,
+    seen_names: set,
+    commands: dict[str, dict[str, Any]],
+) -> None:
+    """Register one parsed profile-global skill entry with workspace-level dedup and collision logging."""
+    name = info["name"]
+    if name in seen_names or name in disabled:
+        return
+    seen_names.add(name)
+    if cmd_key in commands:
+        logger.warning(
+            "Skill %r maps to slash command %s already claimed by %r; keeping the first and skipping this one.",
+            name, cmd_key, commands[cmd_key]["name"],
+        )
+        return
+    commands[cmd_key] = dict(info)
+
+
 def scan_skill_commands() -> dict[str, dict[str, Any]]:
     """Scan skill dirs and return {"/skill-name": {name, description, skill_md_path, skill_dir}}.
     Builds a local map and publishes once at the end: writing straight into the
@@ -423,16 +467,30 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
     bogus "already claimed" collisions against their own incumbents."""
     if _skills_off():
         return {}
-    key = (_resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project())
-    # Build into a local map and publish once, at the end. Writing straight into the global made a scan's
-    # partial results visible to everything else in the process: a second, overlapping scan deduped against
-    # its own (empty) ``seen_names`` but collided against the first scan's already- published slugs, logging
-    # one bogus "already claimed" warning per skill — each naming the same skill as its own incumbent
-    # (#74574).
+    platform, home, project = (
+        _resolve_skill_commands_platform(), _resolve_skill_commands_home(), _resolve_skill_commands_project(),
+    )
+    key = (platform, home, project)
     # Taken BEFORE the scan: an install racing the scan moves it, so the next lookup rescans.
     signature = _skill_dirs_signature()
+    profile_key = (platform, home)
+    profile_sig = _profile_signature_from(signature)
+    cached_profile: dict[str, Optional[tuple[str, dict[str, Any]]]] | None = None
+    if profile_sig is not None:
+        with _publish_lock:
+            # A direct scan_skill_commands() call on an already-fresh scope is an explicit rescan.
+            explicit_rescan = key in _skill_commands_by_key and _skill_commands_sig_by_key.get(key) == signature
+            if not explicit_rescan:
+                slot = _profile_skill_commands_by_key.get(profile_key)
+                if slot is not None and slot[0] == profile_sig:
+                    cached_profile = dict(slot[1])
+                    _profile_skill_commands_by_key.pop(profile_key, None)
+                    _profile_skill_commands_by_key[profile_key] = slot
     commands: dict[str, dict[str, Any]] = {}
+    new_profile_entries: dict[str, Optional[tuple[str, dict[str, Any]]]] = {}
+    scan_ok = False
     try:
+        from agent.skill_utils import TIER_PROJECT
         from tools.skills_tool import _get_disabled_skill_names, _skill_catalog
         disabled = _get_disabled_skill_names()
         seen_names: set = set()
@@ -440,20 +498,46 @@ def scan_skill_commands() -> dict[str, dict[str, Any]]:
         # project > local > create_dir > external precedence (live profile dir, #67277) and leaves
         # same-tier duplicates to their exact paths (`/skill a/one`), so a bare slug never guesses.
         for entry in _skill_catalog():
-            if entry["status"] == "unique":
+            if entry["status"] != "unique":
+                continue
+            path = Path(entry["path"])
+            if profile_sig is None or entry.get("tier") == TIER_PROJECT:
                 try:
-                    _scan_skill_md(Path(entry["path"]), disabled, seen_names, commands)
+                    _scan_skill_md(path, disabled, seen_names, commands)
                 except Exception:
+                    logger.debug("Skipping skill %s during command scan", path, exc_info=True)
                     continue
+                continue
+            path_str = str(path)
+            if cached_profile is not None and path_str in cached_profile:
+                parsed = cached_profile[path_str]
+            else:
+                entry_seen: set = set()
+                entry_cmds: dict[str, dict[str, Any]] = {}
+                try:
+                    _scan_skill_md(path, disabled, entry_seen, entry_cmds)
+                except Exception:
+                    logger.debug("Skipping skill %s during command scan", path, exc_info=True)
+                    continue
+                parsed = next(iter(entry_cmds.items()), None)
+                new_profile_entries[path_str] = parsed
+            if parsed is not None:
+                _register_parsed_skill_command(parsed[0], parsed[1], disabled, seen_names, commands)
+        scan_ok = True
     except Exception:
         logger.debug("Skill command scan failed", exc_info=True)
     # Publish the scanned map atomically: a reader must see a consistent
     # (key, map) pair. Only the publish/lookup pair is locked; the scan above
     # (file I/O, deferred imports) stays outside it (#14536, #74574).
     with _publish_lock:
-        # Publishing under the lock keeps the (key, map) pair consistent for any
-        # reader between the lookup and this store (#14536, #74574); the scan above
-        # (file I/O, deferred imports) stays outside it.
+        if scan_ok and profile_sig is not None and (new_profile_entries or cached_profile is None):
+            existing = _profile_skill_commands_by_key.get(profile_key)
+            merged = dict(existing[1]) if (existing is not None and existing[0] == profile_sig) else {}
+            merged.update(new_profile_entries)
+            _profile_skill_commands_by_key.pop(profile_key, None)
+            _profile_skill_commands_by_key[profile_key] = (profile_sig, merged)
+            while len(_profile_skill_commands_by_key) > _MAX_CACHED_SCOPES:
+                _profile_skill_commands_by_key.pop(next(iter(_profile_skill_commands_by_key)), None)
         _skill_commands_sig_by_key[key] = signature
         _publish_scope(_skill_commands_by_key, key, commands)
     return commands
@@ -782,6 +866,7 @@ def reload_skills() -> dict[str, Any]:
         # platform/profile combination, so every cached identity must rescan.
         _skill_commands_by_key.clear()
         _skill_commands_sig_by_key.clear()
+        _profile_skill_commands_by_key.clear()
     from tools.skills_tool import clear_skills_cache
     clear_skills_cache()  # the scan reads the shared catalog; an explicit reload must not hit its TTL
     invalidate_plugin_skill_commands()

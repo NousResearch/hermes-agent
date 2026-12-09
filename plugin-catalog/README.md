@@ -10,7 +10,7 @@ Curated, Nous-approved Hermes plugins. Each YAML file in this directory
 Presence in this directory **is** the trust signal. The rules that keep it
 meaningful:
 
-<!-- admission-rules:start (mirrored in website/docs/developer-guide/plugins/catalog-submission.md; tests/website/test_catalog_rules_mirror.py keeps them identical) -->
+<!-- admission-rules:start (mirrored in apps/docs/content/en/developer-guide/plugins/catalog-submission.md; tests/docs_site/test_catalog_rules_mirror.py keeps them identical) -->
 1. **Human-merged gate.** Entries are added *only* via a PR to the
    `hermes-agent` repository, reviewed and merged by a maintainer. There is
    no self-serve registry, no automated ingestion.
@@ -113,8 +113,8 @@ meaningful:
 11. **Credentials come through Hermes, never from files.** A plugin gets
    secrets only through Hermes's routes. Its declared `requires_env` and
    `config_schema` secrets are read with `agent.secret_scope.get_secret(NAME)`,
-   which honours the active profile (a bare `os.environ` read can pick up another
-   profile's key under multiplexing). A subscription sign-in (Codex / ChatGPT
+   which honours the active agent (a bare `os.environ` read can pick up another
+   agent's key under multiplexing). A subscription sign-in (Codex / ChatGPT
    today) is used only through `credentialed_provider_request` with
    `requires_auth`, so Hermes attaches the token and the plugin never holds it. An
    OAuth client for a third-party API (the user's own Google Cloud client, for

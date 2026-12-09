@@ -906,6 +906,7 @@ export interface ModelCapabilities {
   context_window?: number | null
   reasoning: boolean
   can_disable_reasoning?: boolean | null
+  reasoning_efforts?: string[] | null
 }
 /** ``hermes_cli/inventory.py::_apply_pricing`` — formatted $/Mtok strings (``""`` unknown, ``"free"``); the sale fields are Nous Portal-only. */
 export interface ModelPricing {
@@ -2093,6 +2094,7 @@ export interface ClientCapabilitiesParams {
   server_requests?: boolean
   desktop_local?: boolean
   client?: CanonicalClientIdentity | null
+  device?: UserDeviceDescriptor | UserDeviceOff | null
 }
 /** A client naming itself: ``name`` matches ``[a-z0-9][a-z0-9._-]{0,63}``, ``version`` is 1-64 printable ASCII without spaces, ``kind`` is 1-32 characters (``desktop``, ``webapp``, ``tui`` and ``mobile`` are known; another is kept off the label, not refused). Attribution only: on ``session.create`` (owners advertising ``session-client-v1``) and in the per-connection hello (``client.capabilities`` ``client``). */
 export interface CanonicalClientIdentity {
@@ -2100,12 +2102,36 @@ export interface CanonicalClientIdentity {
   version?: string | null
   kind?: string | null
 }
+/** The user's own computer, declared by the Hermes Desktop app (Electron only, never the Webapp) when its "Execution on this computer" setting is on and the connection reaches a backend on ANOTHER machine. The backend offers ``device="user"`` on its device-capable tools and describes this computer in the system prompt; every action then crosses the ``device.*`` server requests to this connection only. Electron is the authority: it refuses ``device.exec`` without a grant it minted itself. */
+export interface UserDeviceDescriptor {
+  device_id: string
+  mode: 'ask' | 'always'
+  os: 'windows' | 'macos' | 'linux'
+  os_version: string
+  arch: string
+  hostname: string
+  username: string
+  home: string
+  shell: string
+  shell_available: boolean
+  cwd: string
+  temp_dir: string
+  computer_use?: boolean
+  app_version?: string
+}
+/** The Desktop's "Execution on this computer" setting is Off: only the install id, never the machine's facts (hostname, user, home, OS), so a backend learns "turned off" and nothing about the computer. It withdraws the device from a session that already had it (its calls get the turned-off error, its tools and prompt stay) and never gives it to one that did not. ``device: null`` still means Off for a connection that declared before. */
+export interface UserDeviceOff {
+  device_id: string
+  mode: 'off'
+}
 export interface ClientCapabilitiesResult {
   server_requests: string[]
   declines_not_shown?: boolean
   canonical_clarify_batch?: boolean
   client_activity?: boolean
+  client_activity_connection?: boolean
   project_sessions_paging?: boolean
+  device_bridge?: boolean
 }
 export interface ClientActivityParams {
   sessions: string[]
@@ -2524,6 +2550,17 @@ export interface VaultAddParams {
 }
 export type VaultKind = 'login' | 'payment' | 'address'
 export interface VaultAddResult {
+  id: string
+}
+/** A field left out keeps its stored value; ``secret`` is partial: omit ``password`` to keep the saved one (an empty ``password`` is rejected, a login needs one), and an empty optional field (``otp_secret``, ``address_line2``, ...) removes it. ``kind`` is fixed at creation. The result carries only the id. */
+export interface VaultUpdateParams {
+  profile?: string | null
+  id?: string | null
+  label?: string | null
+  origin?: string | null
+  secret?: Record<string, unknown> | null
+}
+export interface VaultUpdateResult {
   id: string
 }
 export interface VaultRemoveParams {
@@ -5066,6 +5103,7 @@ export interface CanonicalSessionInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null
@@ -5496,6 +5534,7 @@ export interface CanonicalSnapshotInfo {
   started_at?: number | null
   last_active_at?: number | null
   yolo?: boolean | null
+  approval_mode?: string | null
   api_mode?: string | null
   tool_count?: number | null
   credential_hint?: string | null
@@ -6081,6 +6120,56 @@ export interface ThemeValues {
   accent?: string | null
   mode?: ThemeMode | null
   layout?: string | null
+}
+/** Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a ``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny). */
+export interface DeviceAuthorizeRequestParams {
+  session_id: string
+  device_id: string
+  tool: string
+  summary: string
+  detail?: string | null
+  tool_call_id?: string | null
+}
+/** ``grant`` to carry on each ``device.exec`` of this tool call, or ``denied``. A ``session`` grant covers later calls in the same chat until it expires, the app restarts or the setting changes. */
+export interface DeviceAuthorizeResult {
+  grant?: string | null
+  scope?: 'once' | 'session' | null
+  expires_in_s?: number | null
+  denied?: boolean | null
+  reason?: string | null
+}
+/** Run one shell script on the user's computer with the device's POSIX shell (``bash -c``; ``-l`` when ``login``), stdin from ``stdin``, combined stdout+stderr captured. */
+export interface DeviceExecRequestParams {
+  session_id: string
+  device_id: string
+  exec_id: string
+  grant: string
+  command: string
+  login?: boolean
+  timeout_s?: number
+  stdin?: string | null
+  cwd?: string | null
+}
+export interface DeviceExecResult {
+  output: string
+  exit_code: number
+  truncated?: boolean
+}
+export interface DeviceCancelRequestParams {
+  session_id: string
+  device_id: string
+  exec_id: string
+}
+export interface DeviceCancelResult {
+  cancelled: boolean
+}
+export interface DeviceReleaseRequestParams {
+  session_id: string
+  device_id: string
+  grant: string
+}
+export interface DeviceReleaseResult {
+  released?: boolean
 }
 export interface DisplayInstallSudoParams {
   session_id: string
@@ -7152,6 +7241,8 @@ export interface RpcMethods {
   'vault.sources': { params: ProfileParams; result: VaultSourcesResult }
   /** Unlock a password manager for this session with its master password. */
   'vault.unlock': { params: VaultUnlockParams; result: VaultUnlockResult }
+  /** Edit a local vault item in place (fields left out keep their stored values). */
+  'vault.update': { params: VaultUpdateParams; result: VaultUpdateResult }
   /** Best known verification evidence for a cwd/session; read-only, never runs checks. */
   'verification.status': { params: VerificationStatusParams; result: VerificationStatusResult }
   /** VAD-bounded push-to-talk; the transcript arrives as a voice.transcript event. */
@@ -7432,6 +7523,7 @@ export const RPC_METHODS = [
   'vault.source.set',
   'vault.sources',
   'vault.unlock',
+  'vault.update',
   'verification.status',
   'voice.record',
   'voice.toggle',
@@ -7622,6 +7714,14 @@ export interface ServerRequestMap {
   approval: { params: ApprovalRequestParams; result: ApprovalResult }
   /** The clarify tool: ask the user 1-5 questions. */
   clarify: { params: ClarifyRequestParams; result: ClarifyResult }
+  /** Ask (or, with Always allow, grant at once) before a tool call acts on the user's computer. */
+  'device.authorize': { params: DeviceAuthorizeRequestParams; result: DeviceAuthorizeResult }
+  /** Kill a running device.exec (its whole process tree). */
+  'device.cancel': { params: DeviceCancelRequestParams; result: DeviceCancelResult }
+  /** Run one shell script on the user's computer under a grant device.authorize minted. */
+  'device.exec': { params: DeviceExecRequestParams; result: DeviceExecResult }
+  /** Drop a once-grant when its tool call ends. */
+  'device.release': { params: DeviceReleaseRequestParams; result: DeviceReleaseResult }
   /** Masked sudo password for the Bot Screen package install; app-level (empty session). */
   'display.install.sudo': { params: DisplayInstallSudoParams; result: ValueResult }
   /** Click / type / scroll / annotate inside the in-app browser preview. */
@@ -7655,6 +7755,10 @@ export type ServerRequestMethod = keyof ServerRequestMap
 export const SERVER_REQUEST_METHODS = [
   'approval',
   'clarify',
+  'device.authorize',
+  'device.cancel',
+  'device.exec',
+  'device.release',
   'display.install.sudo',
   'preview.act',
   'preview.read',

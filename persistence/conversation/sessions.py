@@ -1081,7 +1081,7 @@ class SessionRepository(Protocol):
         ...
 
     def delete_empty(self, *, media_root: str) -> tuple[SessionId, ...]:
-        """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; returns the removed ids; ``media_root`` as for ``delete``."""
+        """Delete every ended, unarchived row with no messages whose ledger is idle, orphaning children; a pinned row and the continuations its pinned segment covers are kept (pinned is the durable keep flag every bulk sweep honours); returns the removed ids; ``media_root`` as for ``delete``."""
         ...
 
     def backfill_repo_roots(self, cwd_to_root: Mapping[str, str]) -> None:

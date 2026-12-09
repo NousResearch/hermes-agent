@@ -6,7 +6,6 @@ import { BROWSER_BRIDGE_STUBS } from '@/lib/browser-bridge-stubs'
 import { createBrowserClientLogs } from '@/lib/browser-client-logs'
 import { createBrowserClipboardBridge } from '@/lib/browser-clipboard'
 import { createBrowserCloudBridge } from '@/lib/browser-cloud'
-import { offerNousSignIn } from '@/lib/browser-cloud-open'
 import { createBrowserConnectionBridge } from '@/lib/browser-connection'
 import { createBrowserDesktopPluginsBridge } from '@/lib/browser-desktop-plugins'
 import { createBrowserFilesBridge } from '@/lib/browser-files'
@@ -18,22 +17,32 @@ import {
 } from '@/lib/browser-notifications'
 import { createBrowserPreviewWatchBridge } from '@/lib/browser-preview-watch'
 import { createBrowserProfileBridge } from '@/lib/browser-profile'
-import { type BrowserSavedConnections, createBrowserSavedConnections } from '@/lib/browser-saved-connections'
+import {
+  type BrowserSavedConnections,
+  createBrowserSavedConnections,
+  relayBasePath
+} from '@/lib/browser-saved-connections'
+import { fetchMergedBrowserSessions } from '@/lib/browser-session-merge'
 import { browserFolderBasePath, createBrowserSettings } from '@/lib/browser-settings'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
-import { browserApi, type BrowserBootstrap, browserBootstrap, ticketedWebsocketUrl } from '@/lib/browser-transport'
+import {
+  browserApi,
+  type BrowserBootstrap,
+  browserBootstrap,
+  forgetParkedSignIn,
+  ticketedWebsocketUrl
+} from '@/lib/browser-transport'
 import { createBrowserUiPreferences } from '@/lib/browser-ui-preferences'
 import { createBrowserUploadsBridge } from '@/lib/browser-uploads'
 import { announceWebappWindow, createBrowserWindowOpener, sessionWindowTarget } from '@/lib/browser-window'
 import { createBrowserZoom } from '@/lib/browser-zoom'
-import { onCloudSignInRefused } from '@/lib/cloud-signin-refusal'
 import { shellCopy } from '@/lib/shell-copy'
 import { failDesktopBoot } from '@/store/boot'
 import { $connection } from '@/store/session'
-import { windowProfileOverride } from '@/store/windows'
+import { secondaryWindowOwnerRoute, windowProfileOverride } from '@/store/windows'
 
 import { resolveGatewayVersion } from '../../electron/gateway-version'
-import { tagRegistrySessionResponse } from '../../electron/profile-session-routing'
+import { isAllProfilesSessionListRequest, tagRegistrySessionResponse } from '../../electron/profile-session-routing'
 
 /**
  * Install a capability-limited Desktop bridge when the real renderer is served
@@ -75,10 +84,12 @@ export function installBrowserDesktopBridge(): boolean {
     ? createBrowserSavedConnections({ api, bootstrap })
     : null
 
-  // Any relayed request the user made that meets a refused Nous login offers the one sign-in prompt.
-  if (relays) {
-    onCloudSignInRefused(offerNousSignIn)
-  }
+  // A sign-in refusal parked for a relayed connection was its old target's once it is edited or removed.
+  relays?.connections.onChanged?.(change => {
+    if (change.reason !== 'saved') {
+      forgetParkedSignIn(relayBasePath(bootstrap, change.connectionId))
+    }
+  })
 
   const bootstrapFor = (connectionId?: null | string) => relays?.bootstrapFor(connectionId) ?? bootstrap
   const activeConnectionId = () => $connection.get()?.connectionId ?? LOCAL_CONNECTION_ID
@@ -109,7 +120,29 @@ export function installBrowserDesktopBridge(): boolean {
   // new chat read as two owners, which split one gateway's sessions into an unowned group and a
   // `local` gateway group.
   const rendererApi = async <T>(request: HermesApiRequest): Promise<T> => {
+    if (relays && isAllProfilesSessionListRequest(request.method, request.path)) {
+      const pinnedSecondary = secondaryWindowOwnerRoute()
+      const pinnedRelayedId =
+        pinnedSecondary && pinnedSecondary.connectionId !== LOCAL_CONNECTION_ID ? pinnedSecondary.connectionId : null
+
+      // A relayed secondary pop-out tab is pinned to one remote gateway and must
+      // not fan session-list reads out to Hub or other saved gateways (HADESK-151),
+      // while still keeping the single-gateway legacy `/api/sessions` fallback.
+      return fetchMergedBrowserSessions<T>(
+        request,
+        relays,
+        bootstrapFor,
+        pinnedRelayedId ? { pinnedConnectionId: pinnedRelayedId } : undefined
+      )
+    }
+
     const owner = request.connectionId || LOCAL_CONNECTION_ID
+
+    // A cold tab deep-linked to a relayed session reads REST before connections.list() runs.
+    if (relays && owner !== LOCAL_CONNECTION_ID && !relays.gateway(owner)) {
+      await relays.gateways()
+    }
+
     const response = await browserApi<T>(bootstrapFor(owner), request)
 
     return (request.method || 'GET').toUpperCase() === 'GET'
@@ -222,7 +255,14 @@ export function installBrowserDesktopBridge(): boolean {
     notify: async payload => showBrowserNotification(payload),
     // A browser has no idle clock that counts other apps; the reporter falls back to input in this tab.
     presence: {
-      get: async () => ({ system: false, idleSeconds: null, locked: false, suspended: false, seq: 0, sampledAt: Date.now() }),
+      get: async () => ({
+        system: false,
+        idleSeconds: null,
+        locked: false,
+        suspended: false,
+        seq: 0,
+        sampledAt: Date.now()
+      }),
       onChange: () => () => undefined
     },
     onFocusSession: onBrowserFocusSession,
@@ -315,7 +355,8 @@ export function installBrowserDesktopBridge(): boolean {
       bootstrap: activeBootstrap,
       bootstrapFor: relays ? bootstrapFor : undefined,
       currentProfile,
-      openWindow
+      openWindow,
+      relays
     }),
     uiPreferences: createBrowserUiPreferences(api),
     zoom: createBrowserZoom(bootstrap.basePath)

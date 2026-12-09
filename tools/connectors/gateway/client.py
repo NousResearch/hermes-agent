@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import time
 import uuid
 from dataclasses import dataclass
@@ -15,6 +16,7 @@ from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
 import requests
 from pydantic import ValidationError
 
+from agent.redact import redact_sensitive_text
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.config import session_platform
 from tools.connectors.gateway.errors import (
@@ -49,6 +51,12 @@ _MAX_RETRY_AFTER_SECONDS = 10.0
 # Gateway origins that rejected the single-call execute form; they get the array form for the process.
 _LEGACY_EXECUTE_ORIGINS: set[str] = set()
 _EXECUTE_ROUTE = "connectors.execute"
+# The outcome code of a connect whose 200 envelope says an app's sign-in could not start.
+_CONNECT_FAILED = "CONNECT_FAILED"
+# A vendor's failure text is kept to one readable line in the log.
+_MAX_LOGGED_REASON_CHARS = 300
+# A vendor may paste its sign-in link (state, codes) into the reason; the log keeps only that one was there.
+_LOGGED_REASON_URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://\S+")
 
 
 @dataclass(frozen=True)
@@ -161,7 +169,11 @@ class ConnectorClient:
             return_to=return_to, op=op, initiator=self._initiator,
         ).model_dump(by_alias=True, exclude_none=True)
         reply = self._post(wire.CONNECTOR_CONNECTIONS_PATH, body, retries=0)
-        return self._checked(wire.ConnectorConnectionsResponse, reply, "connector connections").model_dump()
+        parsed = self._checked(wire.ConnectorConnectionsResponse, reply, "connector connections")
+        for result in parsed.results:
+            if result.status == "failed":
+                _log_connect_failure(result, op=op, request_id=reply.request_id)
+        return parsed.model_dump()
 
     def list_connectors(self, *, timeout: float = DEFAULT_TIMEOUT_SECONDS) -> list[dict[str, Any]]:
         """Every page of the session's toolkit list, each typed whole. ``timeout`` applies per page: the
@@ -253,11 +265,15 @@ class ConnectorClient:
             exc.status, exc.request_id = reply.status, reply.request_id
             self._log(reply, exc.code)
             raise
-        if not isinstance(parsed, wire.ConnectorExecuteResponse):
+        if isinstance(parsed, wire.ConnectorConnectionsResponse):
+            # A connect answers 200 even when an app's sign-in could not start; each such app is a failure line.
+            failed = [_CONNECT_FAILED for result in parsed.results if result.status == "failed"]
+        elif isinstance(parsed, wire.ConnectorExecuteResponse):
+            # The execute envelope answers 200 even when a call failed; each failed call is a failure line.
+            failed = [result.error.code for result in parsed.results if result.error is not None]
+        else:
             self._log(reply)
             return parsed
-        # The execute envelope answers 200 even when a call failed; each failed call is a failure line.
-        failed = [result.error.code for result in parsed.results if result.error is not None]
         for code in failed or [None]:
             self._log(reply, code)
         return parsed
@@ -463,6 +479,20 @@ def return_to_args(*, op: Optional[str] = None) -> dict[str, Any]:
         return {}
     target = "hermes-desktop-dev" if os.environ.get("HERMES_DESKTOP_DEV_SERVER") else "hermes-desktop"
     return {"return_to": target, "op": op} if op else {"return_to": target}
+
+
+def _log_connect_failure(
+    result: wire.ConnectorConnectionResult, *, op: Optional[str], request_id: Optional[str]
+) -> None:
+    """One WARNING per app whose sign-in could not start, with what a backend trace needs: the
+    operation id, the gateway's request id and the vendor's reason. Never the link or a token."""
+    reason = " ".join(str(result.status_reason or result.instruction or "").split())
+    reason = _LOGGED_REASON_URL.sub("[redacted-url]", reason)
+    reason = redact_sensitive_text(reason, force=True, redact_url_credentials=True)[:_MAX_LOGGED_REASON_CHARS]
+    logger.warning(
+        "connector %s: sign-in could not start op=%s request_id=%s reason=%s",
+        result.connector, op or "-", request_id or "-", reason or "-",
+    )
 
 
 def _route_key(path: str) -> str:

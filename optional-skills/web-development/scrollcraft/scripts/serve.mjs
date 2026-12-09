@@ -47,6 +47,6 @@ http.createServer((req, res) => {
     "Accept-Ranges": "bytes",
   });
   fs.createReadStream(file).pipe(res);
-}).listen(PORT, () => {
-  console.log(`scrollcraft: ${ROOT}\n  http://localhost:${PORT}`);
+}).listen(PORT, "127.0.0.1", () => {
+  console.log(`scrollcraft: ${ROOT}\n  http://127.0.0.1:${PORT}`);
 });

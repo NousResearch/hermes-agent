@@ -7,6 +7,9 @@ export const enRedesign: RedesignOverlay = {
       "This Inbox shows results that this agent's routines send here. Check a routine's delivery settings and recent runs in Routines.",
     newResultsTitle: (count: number) => `${count} new routine results`
   },
+  gatewayAutostart: {
+    changeLater: 'You can change this anytime in Settings → System → Startup.'
+  },
   sharedMetrics: {
     collectedReliability:
       'App health: crashes, startup and reply speed, updates, messaging connections, how many machines of each type you connect to, how they sign in and start up, and whether connecting works',
@@ -735,7 +738,11 @@ export const enRedesign: RedesignOverlay = {
     newSessionIn: label => `New chat in ${label}`
   },
   composer: {
-    portalPlaceholders: ['Ask Hermes anything', 'Give Hermes a task', 'Make a routine with Hermes'],
+    portalPlaceholders: [
+      agent => `Ask ${agent} anything`,
+      agent => `Give ${agent} a task`,
+      agent => `Make a routine with ${agent}`
+    ],
     voiceEngineChained: 'Speech-to-text + agent voice',
     voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
     commandDescs: {

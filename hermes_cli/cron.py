@@ -35,10 +35,10 @@ def _cron_api(**kwargs):
 
 
 def _active_cron_provider_name() -> str:
-    """Resolved cron scheduler provider name ('builtin', 'chronos', …); 'builtin' on failure."""
+    """Name of the scheduler this host runs ('builtin', 'chronos', …); 'builtin' on failure."""
     try:
-        from cron.scheduler_provider import resolve_cron_scheduler
-        return resolve_cron_scheduler().name or "builtin"
+        from cron.scheduler_provider import effective_cron_scheduler
+        return effective_cron_scheduler().name or "builtin"
     except Exception:
         return "builtin"
 
@@ -349,8 +349,26 @@ def cron_tick():
     return 0
 
 
+# Ledger ``delivery_outcome`` -> what happened to the run's message, as `cron runs` prints it.
+_DELIVERY_OUTCOME_LABELS = {
+    "delivered": ("delivered", Colors.GREEN),
+    "failed": ("NOT delivered", Colors.RED),
+    "queued": ("delivery pending", Colors.YELLOW),
+    "not_configured": ("not delivered: no target", Colors.YELLOW),
+    "suppressed": ("nothing sent", Colors.DIM),
+    "suppressed_acked": ("notice withheld", Colors.DIM),
+}
+
+
+def _delivery_outcome_label(outcome: Optional[str]) -> str:
+    if not outcome:
+        return "-"
+    label, label_color = _DELIVERY_OUTCOME_LABELS.get(outcome, (outcome, Colors.DIM))
+    return color(label, label_color)
+
+
 def cron_runs(job_id: Optional[str] = None, limit: int = 20):
-    """Show indexed durable cron execution history."""
+    """Show indexed durable cron execution history, with what became of each run's message."""
     from cron.executions import list_executions
     records = list_executions(job_id=job_id, limit=limit)
     if not records:
@@ -358,6 +376,7 @@ def cron_runs(job_id: Optional[str] = None, limit: int = 20):
         return
     for record in records:
         print(f"{record.get('id', '?')}  {record.get('status', '?'):<9}  "
+              f"delivery={_delivery_outcome_label(record.get('delivery_outcome'))}  "
               f"job={record.get('job_id', '?')}  source={record.get('source', '?')}  "
               f"{record.get('claimed_at', '?')}")
         if record.get("error"):

@@ -1,9 +1,10 @@
 /**
- * HADESK-420 / #164243: Hermes Market → Skills detail dialog must expose a real
- * working lock/unlock toggle (no inert lock glyph beside Close) and open the
- * SKILL.md editor visibly inside the dialog viewport immediately on Edit click,
- * even for a 250-line skill, across Dark/Light themes, Agent → Skills, and
- * Classic two-pane list layout.
+ * HADESK-420 / #164243 & HADESK-380 / #164498: Hermes Market → Skills detail
+ * dialog exposes a real working lock/unlock toggle (no inert lock glyph beside
+ * Close) and opens the SKILL.md editor visibly inside the dialog viewport on
+ * Edit click, even for a 250-line skill, across Dark/Light themes, Layer 2
+ * Agent Settings → Skills (switch list + "Find more" into agent-scoped Market),
+ * and Classic two-pane list layout.
  */
 
 import * as fs from 'node:fs'
@@ -54,11 +55,7 @@ function seedLockedLongSkill(hermesHome: string): { skillMdPath: string; usagePa
   return { skillMdPath, usagePath }
 }
 
-async function openMarketSkillDialog(page: Page) {
-  await page.evaluate(() => {
-    window.location.hash = '#/capabilities?tab=skills'
-  })
-
+async function openLoadedMarketSkillDialog(page: Page) {
   const search = page.getByRole('textbox', { name: 'Search skills' })
   await expect(search).toBeVisible({ timeout: 30_000 })
   await search.fill(SKILL_NAME)
@@ -72,6 +69,14 @@ async function openMarketSkillDialog(page: Page) {
   await expect(dialog.getByText('Path Simulation Checklist')).toBeVisible({ timeout: 15_000 })
 
   return dialog
+}
+
+async function openMarketSkillDialog(page: Page) {
+  await page.evaluate(() => {
+    window.location.hash = '#/capabilities?tab=skills'
+  })
+
+  return openLoadedMarketSkillDialog(page)
 }
 
 async function measureEditorViewportGeometry(page: Page) {
@@ -176,21 +181,49 @@ async function verifyMarketDialogLockAndEdit(page: Page, usagePath: string, skil
   await expect(dialog).toHaveCount(0)
 }
 
-async function verifyAgentSkillsAndClassicList(page: Page) {
-  // Agent → Skills parity: enable switch + lock toggle + visible inline editor, no inert header padlock.
+async function verifyAgentSkillsAndClassicList(page: Page, configPath: string) {
+  // Agent → Skills (HADESK-380 Layer 2): save-on-change switch collection + "Find more" hand-off
+  // into agent-scoped Hermes Market for detail, lock toggle, and visible inline SKILL.md editor.
   await page.evaluate(() => {
     window.location.hash = '#/settings?agentProfile=default&panel=capabilities&tab=skills'
   })
-  const agentSearch = page.getByRole('textbox', { name: 'Search skills' })
+  const agentSearch = page.getByRole('textbox', { name: /^Search \d+ skills$/ })
   await expect(agentSearch).toBeVisible({ timeout: 30_000 })
   await agentSearch.fill(SKILL_NAME)
-  await page.getByRole('button', { name: new RegExp(SKILL_NAME) }).first().click()
 
-  const agentDialog = page.getByRole('dialog', { name: SKILL_NAME })
-  await expect(agentDialog).toBeVisible({ timeout: 15_000 })
+  const skillOnSwitch = page.getByRole('switch', { name: `${SKILL_NAME}: On` })
+  const skillOffSwitch = page.getByRole('switch', { name: `${SKILL_NAME}: Off` })
+  await expect(skillOnSwitch).toBeVisible({ timeout: 15_000 })
+  await expect(skillOnSwitch).toBeChecked()
+  await skillOnSwitch.click()
+  await expect(skillOffSwitch).toBeVisible({ timeout: 15_000 })
+  await expect(skillOffSwitch).not.toBeChecked()
+  await expect(skillOffSwitch).toBeEnabled({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { exact: true, name: 'Off' })).toBeVisible()
+  await expect.poll(() => fs.readFileSync(configPath, 'utf8')).toContain(SKILL_NAME)
+
+  await skillOffSwitch.click()
+  await expect(skillOnSwitch).toBeVisible({ timeout: 15_000 })
+  await expect(skillOnSwitch).toBeChecked()
+  await expect(skillOnSwitch).toBeEnabled({ timeout: 15_000 })
+  await expect(page.getByRole('heading', { exact: true, name: 'On' })).toBeVisible()
+  await expect.poll(() => fs.readFileSync(configPath, 'utf8')).not.toContain(SKILL_NAME)
+
+  await page.getByRole('button', { name: 'Find more' }).click()
+  await expect
+    .poll(() => {
+      const hash = new URL(page.url()).hash
+      const [route, query = ''] = hash.replace(/^#/, '').split('?')
+      const params = new URLSearchParams(query)
+
+      return { agentProfile: params.get('agentProfile'), route, tab: params.get('tab') }
+    })
+    .toEqual({ agentProfile: 'default', route: '/capabilities', tab: 'skills' })
+
+  const agentDialog = await openLoadedMarketSkillDialog(page)
   await expect(agentDialog.locator('[data-slot="skill-locked-indicator"]')).toHaveCount(0)
-  await expect(agentDialog.getByRole('switch', { name: SKILL_NAME })).toBeVisible()
   await expect(agentDialog.locator('[data-slot="skill-lock-toggle"]')).toBeVisible()
+  await expect(agentDialog.locator('[data-slot="skill-lock-toggle"]')).toHaveAttribute('aria-pressed', 'true')
   await agentDialog.getByRole('button', { exact: true, name: 'Edit' }).click()
   await expect(agentDialog.locator('[data-slot="skill-editor"] .cm-content')).toBeVisible({ timeout: 15_000 })
   expect(await measureEditorViewportGeometry(page)).toMatchObject({
@@ -225,6 +258,7 @@ async function verifyAgentSkillsAndClassicList(page: Page) {
   const editClassic = page.locator('.master-detail main').getByRole('button', { exact: true, name: 'Edit' })
   await expect(editClassic).toBeVisible({ timeout: 30_000 })
   await expect(page.locator('.master-detail main [data-slot="skill-locked-indicator"]')).toHaveCount(0)
+  await expect(page.locator('.master-detail main').getByRole('switch', { name: SKILL_NAME })).toBeVisible()
   await expect(page.locator('.master-detail main [data-slot="skill-lock-toggle"]')).toBeVisible()
   await editClassic.click()
 
@@ -287,7 +321,7 @@ test('Hermes Market skill detail toggles lock and opens SKILL.md editor visibly 
       await page.keyboard.press('Escape')
       await expect(lightDialog).toHaveCount(0)
 
-      await verifyAgentSkillsAndClassicList(page)
+      await verifyAgentSkillsAndClassicList(page, path.join(sandbox.hermesHome, 'config.yaml'))
     } finally {
       await context.close()
     }

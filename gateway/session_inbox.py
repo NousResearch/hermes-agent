@@ -44,13 +44,16 @@ def continuing_surface(actor, transport):
     own declaration on a native ticket (``transport.desktop_local``), else the operator capability of a
     dashboard-listener socket (the Web app and a remote Desktop run the Desktop renderer). A native
     ticket without the Desktop's declaration is the CLI or TUI: it holds the operator capability too,
-    so that capability alone never makes it ``gui``."""
+    so that capability alone never makes it ``gui``. The one native ticket that is a renderer's is the
+    one the dashboard minted to relay a signed-in client's chat (``relayed_login``, from the ticket's
+    grant): that client reached the dashboard's listener, as above."""
     if getattr(transport, 'desktop_local', False):
         return 'gui'
     identity = getattr(transport, 'auth_identity', None) or {}
     # A native ticket is the CLI/TUI here (the Desktop said ``desktop_local``); the server-internal
     # credential is the dashboard's embedded TUI child. Both hold the operator capability.
-    terminal = identity.get('native_bootstrap') is True or identity.get('provider') == INTERNAL_PROVIDER
+    native = identity.get('native_bootstrap') is True and identity.get('relayed_login') is not True
+    terminal = native or identity.get('provider') == INTERNAL_PROVIDER
     return 'gui' if not terminal and 'session:operator' in getattr(actor, 'capabilities', ()) else 'cli'
 
 

@@ -138,7 +138,7 @@ def _assert_refused(name: str, marker: Path, caplog, reason: str) -> None:
     assert [w.getMessage() for w in warnings] == [error]
 
 
-# ── Refused unless the operator names the plugin ─────────────────────────────
+# ── Refused under host, its hosted siblings kept ─────────────────────────────
 
 
 @pytest.mark.platforms("any")  # the extraction child is a separate process: its env/home resolution is per-OS
@@ -195,6 +195,26 @@ def test_a_cached_answer_that_marks_a_profile_in_process_is_refused_without_an_i
     with caplog.at_level(logging.WARNING, logger="providers"):
         _assert_refused("cachedprov", marker, caplog, "recorded by an earlier build")
     assert len(_pids(marker)) == runs, "the cached answer is read; no child ran again"
+
+
+@pytest.mark.platforms("any")
+def test_a_config_edit_during_extraction_does_not_turn_the_refusal_into_an_import(home, caplog, monkeypatch):
+    """The load took the plugin-host path on one read of plugins.isolation; config.yaml switching to
+    in_process while the extraction child runs does not import the refused profile here."""
+    import hermes_cli.plugin_host_profiles as host_profiles
+
+    real = host_profiles.load_hosted_profiles
+
+    def edited_meanwhile(*args, **kwargs):
+        answer = real(*args, **kwargs)
+        _config(home, isolation="in_process")
+        return answer
+
+    monkeypatch.setattr(host_profiles, "load_hosted_profiles", edited_meanwhile)
+    marker = _plugin(home, "editedprov", _OWN_CLIENT)
+    _config(home, isolation="host")
+    with caplog.at_level(logging.WARNING, logger="providers"):
+        _assert_refused("editedprov", marker, caplog, "overrides create_client()")
 
 
 # ── Controls: the same on the base and with this change ──────────────────────

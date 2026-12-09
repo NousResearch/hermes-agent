@@ -53,7 +53,8 @@ def _service_belongs_to_home(service_home: Path | None, hermes_home: Path) -> bo
     allowed = _allowed_home_keys(hermes_home)
     if service_home is not None:
         return _norm_path_key(service_home) in allowed
-    return _norm_path_key(Path.home() / ".hermes") in allowed
+    # When a service omits HERMES_HOME, the OS launches it against the user's default ~/.hermes root.
+    return _norm_path_key(Path.home() / ".hermes") in allowed  # health: allow HX001 -- default home fallback for service unit without HERMES_HOME
 
 
 def _parse_systemd_hermes_home(unit_text: str) -> Path | None:

@@ -22,7 +22,8 @@ import type { Dialog } from 'electron'
 import {
   type CompletedAppImageBuild,
   listCompletedAppImageBuilds,
-  payloadCopiesRoot
+  payloadCopiesRoot,
+  updateCompletedAppImagePath
 } from './appimage-payload'
 import type { InstallStamp } from './install-stamp'
 import { compareBundleVersions } from './mac-applications-guard'
@@ -91,7 +92,9 @@ export interface LinuxAppImageGuardDeps {
   /** Refresh ~/.local/bin CLI symlinks to point at the new verified payload. */
   refreshCliLinks?: (payloadRoot: string) => Promise<void> | void
   /** Refresh a user systemd gateway service if it pointed at the previous bundle payload. */
-  refreshGatewayService?: (payloadRoot: string) => Promise<void> | void
+  refreshGatewayService?: (payloadRoot: string, previousPayloadDir?: string | null) => Promise<void> | void
+  /** Update complete.json's appImagePath after moving the AppImage file (overrideable in tests). */
+  updateCompletedAppImagePath?: (buildDir: string, appImagePath: string) => Promise<boolean>
   /** Relaunch the upgraded AppImage target after this process exits. */
   relaunchTarget?: (targetAppImage: string) => void
   /** Replace/clean up the old AppImage file on disk (overrideable in tests). */
@@ -508,7 +511,45 @@ async function performLinuxUpgrade(
   }
 
   // Verify/stage the new payload copy BEFORE removing or replacing the old AppImage file.
-  const prepared = deps.prepareNewPayload ? await deps.prepareNewPayload() : null
+  let prepared: { payloadRoot: string; buildDir: string } | null = null
+
+  if (deps.prepareNewPayload) {
+    try {
+      prepared = await deps.prepareNewPayload()
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+
+      deps.log(`[install] Linux AppImage payload copy failed before replacement: ${message}`)
+      prepared = null
+    }
+
+    if (!prepared?.payloadRoot) {
+      const detail =
+        `Could not prepare the runtime files for ${deps.appName} ${runningVersion} in permanent storage. ` +
+        `Your existing ${deps.appName} ${existing.version} installation was left untouched. ` +
+        'Free up disk space and try launching the new AppImage again.'
+
+      deps.log(`[install] aborting Linux AppImage upgrade (${existing.version} -> ${runningVersion}): payload copy unavailable`)
+      await deps.dialog.showMessageBox({
+        type: 'error',
+        title: `Could not update ${deps.appName}`,
+        message: `Could not prepare ${deps.appName} ${runningVersion} for upgrade`,
+        detail,
+        buttons: ['Continue'],
+        defaultId: 0,
+        cancelId: 0,
+        noLink: true
+      })
+
+      return {
+        action: 'continue',
+        reason: 'upgrade-failed',
+        suppressCliProvision: true,
+        error: 'durable payload copy unavailable'
+      }
+    }
+  }
+
   const { activeAppImage, replacedInPlace } = await swapPreviousAppImage(
     deps,
     runningAppImage,
@@ -516,9 +557,14 @@ async function performLinuxUpgrade(
     runningVersion
   )
 
+  if (prepared?.buildDir && (replacedInPlace || !sameResolvedFile(activeAppImage, runningAppImage))) {
+    const syncMarker = deps.updateCompletedAppImagePath ?? updateCompletedAppImagePath
+    await syncMarker(prepared.buildDir, activeAppImage)
+  }
+
   if (prepared?.payloadRoot) {
     await deps.refreshCliLinks?.(prepared.payloadRoot)
-    await deps.refreshGatewayService?.(prepared.payloadRoot)
+    await deps.refreshGatewayService?.(prepared.payloadRoot, existing.payloadDir)
 
     if (deps.pruneStalePayloads) {
       await deps.pruneStalePayloads(payloadCopiesRoot(env, deps.homeDir), prepared.buildDir)

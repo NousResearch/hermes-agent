@@ -202,7 +202,7 @@ describe('guardLinuxAppImageLaunch', () => {
     expect(fs.existsSync(oldVersioned)).toBe(false)
     expect(fs.readFileSync(appImagePath, 'utf8')).toBe('new-binary-0.25.0')
     expect(refreshCli).toHaveBeenCalledWith('/tmp/bundles/new/agent-payload')
-    expect(refreshSvc).toHaveBeenCalledWith('/tmp/bundles/new/agent-payload')
+    expect(refreshSvc).toHaveBeenCalledWith('/tmp/bundles/new/agent-payload', null)
   })
 
   it('blocks downgrades cleanly: never unpacks, never replaces AppImage, never mutates CLI links or service', async () => {
@@ -326,5 +326,98 @@ describe('guardLinuxAppImageLaunch', () => {
     })
     expect(isVersionedAppImageFilename('/tmp/HermesBundled-0.24.0-linux-x86_64.AppImage')).toBe(true)
     expect(isVersionedAppImageFilename('/tmp/Hermes.AppImage')).toBe(false)
+  })
+
+  it('aborts upgrade without touching the existing AppImage when prepareNewPayload fails (returns null)', async () => {
+    const homeDir = makeTempDir()
+    const replaceSpy = vi.fn()
+    const refreshLinksSpy = vi.fn()
+    const relaunchSpy = vi.fn()
+    const showMessageBox = vi
+      .fn()
+      .mockResolvedValueOnce({ response: 0 }) // confirm upgrade
+      .mockResolvedValueOnce({ response: 0 }) // error dialog
+
+    const result = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp(),
+      execPath: '/tmp/.mount_HermesNew/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env: { APPDIR: '/tmp/.mount_HermesNew', APPIMAGE: '/home/u/Downloads/Hermes-0.25.0.AppImage' },
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-new',
+      detectInstalledBundle: async () => ({
+        version: '0.24.0',
+        buildKey: '0.24.0-old',
+        payloadDir: '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload',
+        appImagePath: '/home/u/Apps/Hermes.AppImage',
+        source: 'cli-link'
+      }),
+      prepareNewPayload: async () => null,
+      replaceAppImageFile: replaceSpy,
+      refreshCliLinks: refreshLinksSpy,
+      relaunchTarget: relaunchSpy,
+      log: () => undefined
+    })
+
+    expect(result).toMatchObject({ action: 'continue', reason: 'upgrade-failed', suppressCliProvision: true })
+    expect(replaceSpy).not.toHaveBeenCalled()
+    expect(refreshLinksSpy).not.toHaveBeenCalled()
+    expect(relaunchSpy).not.toHaveBeenCalled()
+  })
+
+  it('updates complete.json appImagePath to the active path after in-place AppImage replacement', async () => {
+    const homeDir = makeTempDir()
+    const buildDir = path.join(homeDir, '.local', 'share', 'hermes', 'bundles', '0.25.0-new')
+    const payloadRoot = path.join(buildDir, 'agent-payload')
+    fs.mkdirSync(payloadRoot, { recursive: true })
+    fs.writeFileSync(
+      path.join(buildDir, 'complete.json'),
+      JSON.stringify({
+        key: '0.25.0-new',
+        version: '0.25.0',
+        appImagePath: '/home/u/Downloads/Hermes-0.25.0.AppImage',
+        channel: 'stable'
+      })
+    )
+
+    const gatewaySpy = vi.fn()
+    const result = await guardLinuxAppImageLaunch({
+      dialog: { showMessageBox: vi.fn().mockResolvedValue({ response: 0 }) },
+      appName: 'Hermes',
+      isPackaged: true,
+      installStamp: makeStableStamp(),
+      execPath: '/tmp/.mount_HermesNew/hermes-desktop',
+      homeDir,
+      platform: 'linux',
+      env: { APPDIR: '/tmp/.mount_HermesNew', APPIMAGE: '/home/u/Downloads/Hermes-0.25.0.AppImage' },
+      argv: ['hermes-desktop'],
+      runningBuildKey: '0.25.0-new',
+      detectInstalledBundle: async () => ({
+        version: '0.24.0',
+        buildKey: '0.24.0-old',
+        payloadDir: '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload',
+        appImagePath: '/home/u/Apps/Hermes.AppImage',
+        source: 'cli-link'
+      }),
+      prepareNewPayload: async () => ({ payloadRoot, buildDir }),
+      replaceAppImageFile: () => ({ activeAppImage: '/home/u/Apps/Hermes.AppImage', replaced: true }),
+      refreshGatewayService: gatewaySpy,
+      relaunchTarget: () => undefined,
+      log: () => undefined
+    })
+
+    expect(result).toEqual({ action: 'relaunching', target: '/home/u/Apps/Hermes.AppImage', upgraded: true })
+    const marker = JSON.parse(fs.readFileSync(path.join(buildDir, 'complete.json'), 'utf8')) as {
+      appImagePath: string
+    }
+    expect(marker.appImagePath).toBe('/home/u/Apps/Hermes.AppImage')
+    expect(gatewaySpy).toHaveBeenCalledWith(
+      payloadRoot,
+      '/home/u/.local/share/hermes/bundles/0.24.0-old/agent-payload'
+    )
   })
 })

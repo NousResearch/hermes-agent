@@ -31,6 +31,7 @@ import { $showModelPricing, setShowModelPricing } from '@/store/model-pricing'
 import { notifyError } from '@/store/notifications'
 import { $portalDensity, PORTAL_DENSITIES, setPortalDensity } from '@/store/portal-density'
 import { $portalReadingWidth, PORTAL_READING_WIDTHS, setPortalReadingWidth } from '@/store/portal-reading-width'
+import { $portalSidebarStyle, PORTAL_SIDEBAR_STYLES, setPortalSidebarStyle } from '@/store/portal-sidebar-style'
 import { $activeGatewayProfile, $profiles, normalizeProfileKey } from '@/store/profile'
 import { $reactionsEnabled, setReactionsEnabled } from '@/store/reactions-enabled'
 import { $reasoningCollapsedByDefault, setReasoningCollapsedByDefault } from '@/store/reasoning-disclosure'
@@ -78,7 +79,12 @@ import { $marketplaceInstalls, isUserTheme, removeUserTheme } from '@/themes/use
 
 import { setHermesConfigCache, useHermesConfigRecord } from '../hooks/use-config-record'
 
-import { appearanceAdvancedCopy, type AppearanceAdvancedCopy, readingWidthLabels } from './appearance-advanced-copy'
+import {
+  appearanceAdvancedCopy,
+  type AppearanceAdvancedCopy,
+  readingWidthLabels,
+  sidebarStyleLabels
+} from './appearance-advanced-copy'
 import { AppearanceExtraSlot } from './appearance-contrib'
 import { AppearanceOverview } from './appearance-overview'
 import { appearanceOverviewCopy } from './appearance-overview-copy'
@@ -751,6 +757,32 @@ function ReadingWidthRow() {
   )
 }
 
+/** The redesign sidebar's look (store/portal-sidebar-style.ts): two-line cards, slim, or rows. */
+function SidebarStyleRow() {
+  const { locale } = useI18n()
+  const [title, description] = appearanceAdvancedCopy(locale).sidebarStyle
+  const style = useStore($portalSidebarStyle)
+  const labels = sidebarStyleLabels(locale)
+
+  return (
+    <ListRow
+      action={
+        <SegmentedControl
+          onChange={id => {
+            triggerHaptic('selection')
+            setPortalSidebarStyle(id)
+          }}
+          options={PORTAL_SIDEBAR_STYLES.map(id => ({ id, label: labels[id] }))}
+          value={style}
+        />
+      }
+      description={description}
+      id={settingElementId(ids.sidebarStyle)}
+      title={title}
+    />
+  )
+}
+
 function SessionDensityRow() {
   const { t } = useI18n()
   const a = t.settings.appearance
@@ -865,6 +897,7 @@ function AppearanceWindowLayoutSettings() {
       {usePortalShell() ? (
         <>
           <SpacingRow />
+          <SidebarStyleRow />
           <ReadingWidthRow />
         </>
       ) : (
@@ -1399,6 +1432,7 @@ export function AppearanceAdvancedSettings() {
       </AdvancedGroup>
       <AdvancedGroup title={copy.groups.layout}>
         <SpacingRow />
+        <SidebarStyleRow />
         <ReadingWidthRow />
         <ThreadTimelineRow copy={copy.timeline} />
         <ModelPricingRow copy={copy.pricing} />

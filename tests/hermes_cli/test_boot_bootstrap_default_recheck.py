@@ -226,10 +226,22 @@ def test_settled_marker_fast_path_holds_for_every_profile_copy(install, tmp_path
     monkeypatch.setenv("HERMES_HOME", str(home))
     assert default_plugins.step_install_default_plugins() == {"ok": True}
 
-    # Best-effort: a busy lock or read-only cache never raises out of _note_home_settled.
-    def busy(_wait):
-        raise TimeoutError("locked")
-    monkeypatch.setattr(default_plugins, "installer_lock", busy)
-    default_plugins._note_home_settled(home, [], "sig")
+    # Best-effort: real lock contention returns immediately (no 1s wait) and read-only cache never raises.
+    import threading
+    held, release = threading.Event(), threading.Event()
+    def _hold():
+        with default_plugins.installer_lock(5.0):
+            held.set()
+            release.wait(5.0)
+    t = threading.Thread(target=_hold, daemon=True)
+    t.start()
+    assert held.wait(5.0)
+    try:
+        t0 = time.monotonic()
+        default_plugins._note_home_settled(home, [], "sig")
+        assert time.monotonic() - t0 < 0.5
+    finally:
+        release.set()
+        t.join(5.0)
     monkeypatch.setattr(default_plugins, "installer_lock", lambda _w: (_ for _ in ()).throw(OSError("ro")))
     default_plugins._note_home_settled(home, [], "sig")

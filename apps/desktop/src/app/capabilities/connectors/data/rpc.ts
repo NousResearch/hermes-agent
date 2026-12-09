@@ -183,6 +183,3 @@ export const awarenessStatus = (scope: ProfileScope) => call(scope, 'awareness.s
 
 export const setAwarenessWatch = (scope: ProfileScope, account: string, on: boolean) =>
   call(scope, 'awareness.watch.set', { account, on }, 'foreground')
-
-export const setAwarenessConfig = (scope: ProfileScope, key: string, value: string) =>
-  call(scope, 'config.set', { key, value }, 'foreground')

@@ -25,7 +25,7 @@ export const frAwareness: AwarenessCopy = {
     loadFailed: 'Chargement impossible.',
     retry: 'Réessayer',
     today: 'Aujourd’hui',
-    settings: 'Réglages',
+    settings: 'Quand Hermes intervient',
     steppedIn: 'Fois où Hermes est intervenu',
     steppedInValue: (used: number, cap: number) => `${used} sur ${cap} aujourd’hui`,
     itemsSorted: 'Éléments triés',
@@ -43,7 +43,6 @@ export const frAwareness: AwarenessCopy = {
     quietHint: 'Hermes n’intervient que pour les expéditeurs importants',
     quietNow: 'Heures calmes en cours',
     dailyCap: 'Au plus par jour',
-    dailyCapHint: 'Au-delà, Hermes garde tout pour votre résumé',
     digestAt: 'Résumé quotidien',
     nextDigest: (when: string) => `Prochain ${when}`,
     accounts: 'Comptes surveillés',
@@ -65,7 +64,12 @@ export const frAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'vous suivez leurs e-mails'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} et ${second}` : first),
-    saved: 'Enregistré',
-    saveFailed: 'Échec de l’enregistrement'
+    wakeCap: (n: number) => `Jusqu’à ${n} fois par jour`,
+    digestWindow: (at: string, source: string) => `${at} (${source})`,
+    digestSource: {
+      activity: 'peu après le début habituel de votre journée',
+      config: 'tel que défini dans votre configuration',
+      default: 'jusqu’à ce que Hermes sache quand commence votre journée'
+    }
   }
 }

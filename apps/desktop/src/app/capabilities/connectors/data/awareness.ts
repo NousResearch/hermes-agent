@@ -7,7 +7,7 @@ import { normalizeProfileKey } from '@/store/profile'
 
 import type { ConnectorCardModel } from '../types'
 
-import { awarenessStatus, setAwarenessConfig, setAwarenessWatch } from './rpc'
+import { awarenessStatus, setAwarenessWatch } from './rpc'
 
 /**
  * Awareness for one profile: which accounts Hermes may watch (the switch on each app's page) and
@@ -23,9 +23,6 @@ export interface AwarenessState {
 }
 
 export type AwarenessWrite = { ok: false; message: string } | { ok: true; warning: null | string }
-
-/** The `awareness.*` settings the panel edits through `config.set`. */
-export type AwarenessSettingKey = 'awareness.digest_at' | 'awareness.max_wakes_per_day'
 
 const EMPTY: AwarenessState = { error: null, loading: false, pending: [], status: null }
 
@@ -128,22 +125,6 @@ export async function setWatching(scope: ProfileScope, target: string, on: boole
     return { message: messageOf(cause), ok: false }
   } finally {
     patch(scope, { pending: awarenessFor($awareness.get(), scope).pending.filter(item => item !== target) })
-    await refreshAwareness(scope)
-  }
-}
-
-export async function saveAwarenessSetting(
-  scope: ProfileScope,
-  key: AwarenessSettingKey,
-  value: string
-): Promise<AwarenessWrite> {
-  try {
-    await setAwarenessConfig(scope, key, value)
-
-    return { ok: true, warning: null }
-  } catch (cause) {
-    return { message: messageOf(cause), ok: false }
-  } finally {
     await refreshAwareness(scope)
   }
 }

@@ -39,6 +39,8 @@ export interface AwarenessStatusResult {
   next_digest_at?: string | null
   quiet_label?: string
   quiet_source?: string
+  digest_label?: string
+  digest_source?: string
   triage_model?: string
   people?: AwarenessPerson[]
 }

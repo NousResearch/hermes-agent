@@ -27,7 +27,7 @@ export const ruAwareness: AwarenessCopy = {
     loadFailed: 'Не удалось загрузить.',
     retry: 'Повторить',
     today: 'Сегодня',
-    settings: 'Настройки',
+    settings: 'Когда Hermes вмешивается',
     steppedIn: 'Сколько раз Hermes вмешался',
     steppedInValue: (used: number, cap: number) => `${used} из ${cap} сегодня`,
     itemsSorted: 'Разобрано элементов',
@@ -50,7 +50,6 @@ export const ruAwareness: AwarenessCopy = {
     quietHint: 'Hermes вмешивается только ради важных отправителей',
     quietNow: 'Сейчас тихие часы',
     dailyCap: 'Не больше в день',
-    dailyCapHint: 'Всё сверх этого Hermes откладывает для сводки',
     digestAt: 'Ежедневная сводка',
     nextDigest: (when: string) => `Следующая ${when}`,
     accounts: 'Отслеживаемые аккаунты',
@@ -71,7 +70,12 @@ export const ruAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'вы помечаете их письма звёздочкой'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} и ${second}` : first),
-    saved: 'Сохранено',
-    saveFailed: 'Не удалось сохранить'
+    wakeCap: (n: number) => `До ${n} раз в день`,
+    digestWindow: (at: string, source: string) => `${at} (${source})`,
+    digestSource: {
+      activity: 'вскоре после того, как обычно начинается ваш день',
+      config: 'как задано в вашей конфигурации',
+      default: 'пока Hermes не узнает, когда начинается ваш день'
+    }
   }
 }

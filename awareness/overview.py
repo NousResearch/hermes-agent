@@ -63,6 +63,8 @@ class AwarenessOverview:
     next_digest_at: Optional[str]
     quiet_label: str = ""  # "11pm-7am (from when you're usually active)"
     quiet_source: str = ""  # config | activity | default
+    digest_label: str = ""  # "6:30am (shortly after your day usually starts)"
+    digest_source: str = ""  # config | activity | default: where digest_at came from
     triage_model: str = ""  # the model the last triage call ran on
     people: tuple[PersonOverview, ...] = ()  # read-only: who Hermes treats as important, and why
 
@@ -120,5 +122,6 @@ def awareness_overview(*, now: Optional[datetime] = None) -> AwarenessOverview:
         quiet_start=f"{settings.quiet_start:%H:%M}", quiet_end=f"{settings.quiet_end:%H:%M}",
         in_quiet_hours=settings.in_quiet_hours(now), digest_at=f"{settings.digest_at:%H:%M}",
         next_digest_at=digest.get("next_run_at"), quiet_label=report.quiet_hours, quiet_source=report.quiet_source,
+        digest_label=report.digest_at, digest_source=settings.digest_source.value,
         triage_model=report.triage_model,
         people=tuple(PersonOverview(name=p.name, reason=p.reason, reasons=p.reasons, sent=p.sent) for p in report.people))

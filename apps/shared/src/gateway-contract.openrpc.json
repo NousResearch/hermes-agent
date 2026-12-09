@@ -6347,6 +6347,16 @@
             "title": "Quiet Source",
             "type": "string"
           },
+          "digest_label": {
+            "default": "",
+            "title": "Digest Label",
+            "type": "string"
+          },
+          "digest_source": {
+            "default": "",
+            "title": "Digest Source",
+            "type": "string"
+          },
           "triage_model": {
             "default": "",
             "title": "Triage Model",

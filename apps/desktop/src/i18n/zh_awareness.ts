@@ -25,7 +25,7 @@ export const zhAwareness: AwarenessCopy = {
     loadFailed: '无法加载。',
     retry: '重试',
     today: '今天',
-    settings: '设置',
+    settings: 'Hermes 何时提醒你',
     steppedIn: 'Hermes 提醒你的次数',
     steppedInValue: (used: number, cap: number) => `今天 ${used} / ${cap}`,
     itemsSorted: '已分拣项目',
@@ -39,7 +39,6 @@ export const zhAwareness: AwarenessCopy = {
     quietHint: '只有重要发件人时 Hermes 才会提醒',
     quietNow: '当前为免打扰',
     dailyCap: '每天最多',
-    dailyCapHint: '超出部分 Hermes 会留到摘要中',
     digestAt: '每日摘要',
     nextDigest: (when: string) => `下次 ${when}`,
     accounts: '留意中的帐户',
@@ -60,7 +59,12 @@ export const zhAwareness: AwarenessCopy = {
       starred: (_sent: number) => '你会给他们的邮件加星标'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first}，${second}` : first),
-    saved: '已保存',
-    saveFailed: '无法保存'
+    wakeCap: (n: number) => `每天最多 ${n} 次`,
+    digestWindow: (at: string, source: string) => `${at} (${source})`,
+    digestSource: {
+      activity: '在你一天通常开始后不久',
+      config: '按你的配置',
+      default: '在 Hermes 了解你一天何时开始之前'
+    }
   }
 }

@@ -13,13 +13,12 @@ import re
 from dataclasses import dataclass, replace
 from datetime import datetime, time
 from enum import Enum
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable
 
 from awareness.rhythm import inferred_digest_at, inferred_quiet_hours
 from hermes_cli import config_defaults_awareness as defaults
 
-__all__ = ["EDITABLE_KEYS", "AwarenessSettings", "QuietSource", "awareness_settings", "local_day_start",
-           "parse_editable"]
+__all__ = ["AwarenessSettings", "QuietSource", "awareness_settings", "local_day_start"]
 
 _HHMM = re.compile(r"^([01]?\d|2[0-3]):([0-5]\d)$")
 
@@ -146,30 +145,3 @@ def awareness_settings() -> AwarenessSettings:
 def local_day_start(now: datetime) -> datetime:
     """Midnight of ``now``'s local day (``now`` carries the profile's timezone)."""
     return now.replace(hour=0, minute=0, second=0, microsecond=0)
-
-
-def _hhmm(value: Any) -> Optional[str]:
-    match = _HHMM.match(str(value if value is not None else "").strip())
-    return f"{int(match.group(1)):02d}:{match.group(2)}" if match else None
-
-
-def _wake_cap(value: Any) -> Optional[int]:
-    text = str(value if value is not None else "").strip()
-    return int(text) if text.isdigit() and int(text) <= 1000 else None
-
-
-# The settings a settings page may change (``config.set``), each with the parser that refuses a value
-# the runtime reader would otherwise silently replace by its default.
-_EDITABLE = {
-    "awareness.max_wakes_per_day": _wake_cap,
-    "awareness.digest_at": _hhmm,
-    "awareness.quiet_hours.start": _hhmm,
-    "awareness.quiet_hours.end": _hhmm,
-}
-EDITABLE_KEYS = frozenset(_EDITABLE)
-
-
-def parse_editable(key: str, value: Any) -> Optional[Any]:
-    """The value to store for an editable ``awareness.*`` key (``"7:05"`` -> ``"07:05"``), or None
-    when it is not one the runtime reader accepts."""
-    return _EDITABLE[key](value)

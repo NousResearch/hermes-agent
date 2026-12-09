@@ -53,7 +53,6 @@ export interface AwarenessCopy {
     quietHint: string
     quietNow: string
     dailyCap: string
-    dailyCapHint: string
     digestAt: string
     nextDigest: (when: string) => string
     accounts: string
@@ -64,7 +63,8 @@ export interface AwarenessCopy {
     /** Why a person counts, by awareness.people.REASON_TEXT code; ``sent`` is mails sent in 90 days. */
     reasons: Record<PersonReason, (sent: number) => string>
     joinReasons: (first: string, second?: string) => string
-    saved: string
-    saveFailed: string
+    wakeCap: (n: number) => string
+    digestWindow: (at: string, source: string) => string
+    digestSource: { activity: string; config: string; default: string }
   }
 }

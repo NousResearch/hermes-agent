@@ -93,6 +93,9 @@ class AwarenessStatusResult(Result):
     # How the quiet hours in force were decided ("11pm-7am (from when you're usually active)") and from what.
     quiet_label: str = ""
     quiet_source: str = ""
+    # When the digest goes out and why ("6:30am (shortly after your day usually starts)"): learned, read-only.
+    digest_label: str = ""
+    digest_source: str = ""
     triage_model: str = ""  # the model the last triage call ran on; "" before the first
     people: list[AwarenessPerson] = Field(default_factory=list)  # read-only: who Hermes treats as important, and why
 

@@ -1,10 +1,9 @@
 import type { AwarenessAccountStatus } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
-import { type FormEvent, useEffect, useState } from 'react'
+import { useEffect } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
 import type { ProfileScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { WATCHING_ACCOUNTS_DOCS_URL } from '@/lib/docs'
@@ -14,13 +13,11 @@ import { PageCard, PageSection } from '../../../redesign/page-section'
 import {
   $awareness,
   awarenessFor,
-  type AwarenessSettingKey,
   formatClock,
   formatCostToday,
   personReason,
   pollAwareness,
   refreshAwareness,
-  saveAwarenessSetting,
   watchedDisplayName
 } from '../data/awareness'
 import type { ConnectorCardModel } from '../types'
@@ -39,9 +36,9 @@ const META = 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-ter
 
 /**
  * The Connections page's Awareness panel: "Today" (what watching did, from the same code as
- * `hermes awareness status`, and each watched account's last check) and "Settings" (the bounds,
- * saved through `config.set`). Every number is re-read from the backend after a save, and every 30 s
- * while the panel is on screen (a background tick changes them).
+ * `hermes awareness status`, and each watched account's last check) and when Hermes steps in. All of
+ * it is read-only: quiet hours and the digest time are learned, the daily cap is fixed. Re-read every
+ * 30 s while the panel is on screen (a background tick changes them).
  */
 export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
   const { locale, t } = useI18n()
@@ -89,6 +86,9 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
     formatClock(status.quiet_end, locale),
     quietSource
   )
+
+  const digestSource =
+    copy.digestSource[status.digest_source as keyof typeof copy.digestSource] ?? copy.digestSource.default
 
   const people = status.people ?? []
 
@@ -180,28 +180,21 @@ export function AwarenessPanel({ cards, profile }: AwarenessPanelProps) {
                 </span>
                 <span className={META}>{copy.quietHint}</span>
               </div>
-              <SettingField
-                caption={copy.dailyCap}
-                hint={copy.dailyCapHint}
-                label={copy.dailyCap}
-                profile={profile}
-                setting="awareness.max_wakes_per_day"
-                type="number"
-                value={String(status.max_wakes_per_day)}
-              />
-              <SettingField
-                caption={copy.digestAt}
-                hint={
-                  status.next_digest_at
-                    ? copy.nextDigest(formatDayTime(new Date(status.next_digest_at), locale))
-                    : undefined
-                }
-                label={copy.digestAt}
-                profile={profile}
-                setting="awareness.digest_at"
-                type="time"
-                value={status.digest_at}
-              />
+              <div className="grid gap-1" data-slot="awareness-wake-cap">
+                <span className={META}>{copy.dailyCap}</span>
+                <span className="text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
+                  {copy.wakeCap(status.max_wakes_per_day)}
+                </span>
+              </div>
+              <div className="grid gap-1" data-slot="awareness-digest-at">
+                <span className={META}>{copy.digestAt}</span>
+                <span className="text-[length:var(--portal-type-body-size)] text-(--portal-text-primary)">
+                  {copy.digestWindow(formatClock(status.digest_at, locale), digestSource)}
+                </span>
+                {status.next_digest_at ? (
+                  <span className={META}>{copy.nextDigest(formatDayTime(new Date(status.next_digest_at), locale))}</span>
+                ) : null}
+              </div>
             </div>
           </section>
         </div>
@@ -233,74 +226,5 @@ function WatchedAccountRow({ account, name }: WatchedAccountRowProps) {
         </div>
       ) : null}
     </li>
-  )
-}
-
-interface SettingFieldProps {
-  /** The visible caption above the field. */
-  caption?: string
-  hint?: string
-  label: string
-  profile: ProfileScope
-  setting: AwarenessSettingKey
-  type: 'number' | 'time'
-  value: string
-}
-
-function SettingField({ caption, hint, label, profile, setting, type, value }: SettingFieldProps) {
-  const { t } = useI18n()
-  const copy = t.awareness.panel
-  const [draft, setDraft] = useState(value)
-  const [message, setMessage] = useState<{ error: boolean; text: string } | null>(null)
-
-  useEffect(() => setDraft(value), [value])
-
-  const save = async (event?: FormEvent) => {
-    event?.preventDefault()
-
-    if (draft.trim() === value) {
-      return
-    }
-
-    const outcome = await saveAwarenessSetting(profile, setting, draft.trim())
-
-    setMessage(
-      outcome.ok ? { error: false, text: copy.saved } : { error: true, text: `${copy.saveFailed}: ${outcome.message}` }
-    )
-  }
-
-  return (
-    <form className="grid gap-1" data-awareness-setting={setting} onSubmit={event => void save(event)}>
-      {caption ? (
-        <span className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">{caption}</span>
-      ) : null}
-      <Input
-        aria-label={label}
-        className="h-8 text-xs"
-        max={type === 'number' ? 1000 : undefined}
-        min={type === 'number' ? 0 : undefined}
-        onBlur={() => void save()}
-        onChange={event => {
-          setDraft(event.currentTarget.value)
-          setMessage(null)
-        }}
-        type={type}
-        value={draft}
-      />
-      {message ? (
-        <span
-          className={
-            message.error
-              ? 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-danger)'
-              : 'text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)'
-          }
-          role={message.error ? 'alert' : 'status'}
-        >
-          {message.text}
-        </span>
-      ) : hint ? (
-        <span className="text-[length:var(--portal-type-meta-size)] text-(--portal-text-tertiary)">{hint}</span>
-      ) : null}
-    </form>
   )
 }

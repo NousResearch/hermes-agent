@@ -25,7 +25,7 @@ export const arAwareness: AwarenessCopy = {
     loadFailed: 'تعذّر التحميل.',
     retry: 'أعد المحاولة',
     today: 'اليوم',
-    settings: 'الإعدادات',
+    settings: 'متى يتدخل Hermes',
     steppedIn: 'مرات تدخّل Hermes',
     steppedInValue: (used: number, cap: number) => `${used} من ${cap} اليوم`,
     itemsSorted: 'العناصر المفروزة',
@@ -43,7 +43,6 @@ export const arAwareness: AwarenessCopy = {
     quietHint: 'يتدخل Hermes فقط من أجل المرسلين المهمين',
     quietNow: 'ساعات الهدوء الآن',
     dailyCap: 'الحد الأقصى يوميًا',
-    dailyCapHint: 'يحتفظ Hermes بما يزيد عن ذلك لملخصك',
     digestAt: 'الملخص اليومي',
     nextDigest: (when: string) => `التالي ${when}`,
     accounts: 'الحسابات المتابَعة',
@@ -64,7 +63,12 @@ export const arAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'تميّز رسائلهم بنجمة'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first} و${second}` : first),
-    saved: 'تم الحفظ',
-    saveFailed: 'تعذّر الحفظ'
+    wakeCap: (n: number) => `حتى ${n} مرة في اليوم`,
+    digestWindow: (at: string, source: string) => `${at} (${source})`,
+    digestSource: {
+      activity: 'بعد وقت قصير من بداية يومك المعتادة',
+      config: 'كما هو محدد في إعداداتك',
+      default: 'إلى أن يعرف Hermes متى يبدأ يومك'
+    }
   }
 }

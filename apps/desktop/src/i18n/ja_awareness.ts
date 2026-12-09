@@ -27,7 +27,7 @@ export const jaAwareness: AwarenessCopy = {
     loadFailed: '読み込めませんでした。',
     retry: '再試行',
     today: '今日',
-    settings: '設定',
+    settings: 'Hermes が知らせるタイミング',
     steppedIn: 'Hermes が知らせた回数',
     steppedInValue: (used: number, cap: number) => `今日 ${used} / ${cap}`,
     itemsSorted: '仕分けた項目',
@@ -41,7 +41,6 @@ export const jaAwareness: AwarenessCopy = {
     quietHint: '重要な送信者のときだけ知らせます',
     quietNow: '現在おやすみ時間',
     dailyCap: '1 日の上限',
-    dailyCapHint: 'これを超えた分はダイジェストに回します',
     digestAt: '毎日のダイジェスト',
     nextDigest: (when: string) => `次回 ${when}`,
     accounts: '見守り中のアカウント',
@@ -62,7 +61,12 @@ export const jaAwareness: AwarenessCopy = {
       starred: (_sent: number) => 'メールにスターを付けている'
     },
     joinReasons: (first: string, second?: string) => (second ? `${first}、${second}` : first),
-    saved: '保存しました',
-    saveFailed: '保存できませんでした'
+    wakeCap: (n: number) => `1 日 ${n} 回まで`,
+    digestWindow: (at: string, source: string) => `${at} (${source})`,
+    digestSource: {
+      activity: '普段の一日の始まりの少し後',
+      config: '設定どおり',
+      default: '一日の始まりを学習するまでの既定値'
+    }
   }
 }

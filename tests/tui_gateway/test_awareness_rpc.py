@@ -2,7 +2,7 @@
 
 ``awareness.watch.set`` must write the calling profile's ``tools.connectors.watch`` (and only that
 profile's) and create the same watcher job ``hermes connectors watch`` creates; ``awareness.status``
-must list it with the settings the panel edits through ``config.set``.
+must list it with what Hermes learned and fixed (nothing in the panel is a setting).
 """
 
 from __future__ import annotations
@@ -78,18 +78,18 @@ def test_an_unknown_app_is_refused_and_nothing_is_written(homes):
     assert _watched(worker) == []
 
 
-def test_panel_settings_round_trip_and_a_bad_clock_is_refused(homes):
+def test_nothing_in_the_panel_is_a_setting_and_status_shows_what_was_learned(homes):
+    """Nothing to configure: the panel's old settings are no longer config.set keys (nothing is
+    written), and status shows the cap and the digest time read-only, with where the time came from."""
     launch, worker = homes
 
-    assert _call("config.set", key="awareness.quiet_hours.start", value="7:30")["result"]["value"] == "07:30"
-    assert _call("config.set", key="awareness.max_wakes_per_day", value="4")["result"]["value"] == "4"
-    assert _call("config.set", key="awareness.digest_at", value="25:00")["error"]["code"] == 4002
-
-    awareness = _read(worker)["awareness"]
-    assert awareness == {"quiet_hours": {"start": "07:30"}, "max_wakes_per_day": 4}
-    assert "awareness" not in _read(launch)
+    for key, value in (("awareness.max_wakes_per_day", "4"), ("awareness.digest_at", "09:30"),
+                       ("awareness.quiet_hours.start", "07:30")):
+        assert "error" in _call("config.set", key=key, value=value)
+    assert "awareness" not in _read(worker) and "awareness" not in _read(launch)
     status = _call("awareness.status")["result"]
-    assert status["quiet_start"] == "07:30" and status["max_wakes_per_day"] == 4 and status["digest_at"] == "08:00"
+    assert status["max_wakes_per_day"] == 12 and status["digest_at"] == "08:00"
+    assert status["digest_source"] == "default" and status["digest_label"].startswith("8am (the default")
 
 
 def test_status_carries_the_model_the_people_and_how_quiet_hours_were_decided(homes, monkeypatch):

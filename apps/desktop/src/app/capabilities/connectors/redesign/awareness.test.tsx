@@ -68,10 +68,17 @@ function entry(
   }
 }
 
-/** A stand-in gateway that keeps consent and settings the way the backend does and answers status from them. */
+/** A stand-in gateway that keeps consent the way the backend does and answers status from it. */
 function serveAwareness(initial: AwarenessAccountStatus[] = []) {
   const watched = [...initial]
-  const settings = { digest_at: '08:00', max_wakes_per_day: 12, quiet_end: '07:00', quiet_start: '22:00' }
+
+  const settings = {
+    digest_at: '06:30',
+    digest_source: 'activity',
+    max_wakes_per_day: 12,
+    quiet_end: '07:00',
+    quiet_start: '22:00'
+  }
 
   const status = (): AwarenessStatusResult => ({
     accounts: [...watched],
@@ -114,16 +121,6 @@ function serveAwareness(initial: AwarenessAccountStatus[] = []) {
       }
 
       return { changed: true, key, label: key, warning: null, watching: Boolean(params.on) }
-    }
-
-    if (method === 'config.set') {
-      const key = String(params.key)
-
-      if (key === 'awareness.digest_at') {
-        settings.digest_at = String(params.value)
-      }
-
-      return { key, value: params.value }
     }
 
     return new Promise(() => undefined)
@@ -255,7 +252,7 @@ describe('watchedEntry', () => {
 })
 
 describe('Awareness panel', () => {
-  it("shows today's numbers in plain words and saves the digest time through config.set", async () => {
+  it("shows today's numbers in plain words and, read-only, the cap and the learned digest time", async () => {
     const request = serveAwareness([
       entry({
         key: 'mcp:mailfeed',
@@ -287,17 +284,15 @@ describe('Awareness panel', () => {
       )
     ).toBeTruthy()
 
-    const settings = screen.getByRole('region', { name: 'Settings' })
-    expect(within(settings).getByText('Most times per day')).toBeTruthy()
-    expect(within(settings).getByText('Hermes holds anything past this for your digest')).toBeTruthy()
+    const settings = screen.getByRole('region', { name: 'How Hermes steps in' })
+    const value = (label: string) => within(settings).getByText(label).nextElementSibling?.textContent
+    expect(value('Most times per day')).toBe('Up to 12 times a day')
+    expect(value('Daily digest')).toMatch(/^6:30\s?AM \(shortly after your day usually starts\)$/)
     expect(within(settings).getByText('Hermes only steps in for important senders')).toBeTruthy()
-
-    const digest = screen.getByLabelText('Daily digest')
-    fireEvent.change(digest, { target: { value: '09:30' } })
-    fireEvent.blur(digest)
-
-    await waitFor(() => expect(calls(request, 'config.set')).toEqual([{ key: 'awareness.digest_at', value: '09:30' }]))
-    await waitFor(() => expect((screen.getByLabelText('Daily digest') as HTMLInputElement).value).toBe('09:30'))
+    // Nothing to edit, and nothing is ever written.
+    expect(within(settings).queryByRole('textbox')).toBeNull()
+    expect(settings.querySelector('input')).toBeNull()
+    expect(calls(request, 'config.set')).toEqual([])
   })
 
   it('picks up a background tick while it is on screen, and stops polling while hidden', async () => {
@@ -367,7 +362,7 @@ describe('Awareness panel', () => {
     expect(within(today).getByText('Dana Lee')).toBeTruthy()
     expect(within(today).getByText('you reply within an hour and you’ve emailed them 14 times in 90 days')).toBeTruthy()
 
-    const settings = screen.getByRole('region', { name: 'Settings' })
+    const settings = screen.getByRole('region', { name: 'How Hermes steps in' })
     expect(within(settings).getByText('11 PM–7 AM (from when you’re usually active)')).toBeTruthy()
     // Learned, not set: no field to edit them.
     expect(within(settings).queryByLabelText(/Quiet hours/)).toBeNull()

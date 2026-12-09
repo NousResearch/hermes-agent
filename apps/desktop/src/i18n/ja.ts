@@ -3464,6 +3464,14 @@ export const jaOverrides = {
   },
 
   interfaceMode: {
+    statusbarInSimple: {
+      title: 'シンプルモードでステータスバーを表示',
+      description: '選んだ項目のまま、シンプルモードでも下部のステータスバーを表示します。'
+    },
+    showTerminal: {
+      title: 'ターミナルを表示',
+      description: 'オフにすると、ターミナルペイン、ステータスバーのボタン、ショートカットがすべてのレイアウトから消えます。'
+    },
     title: 'インターフェースモード',
     hint: '表示される内容が変わるだけで、Hermes にできることは変わりません。',
     sessionNote:

@@ -5037,6 +5037,14 @@ export const deOverrides = {
     web: dePreviewWeb
   },
   interfaceMode: {
+    statusbarInSimple: {
+      title: 'Statusleiste im einfachen Modus',
+      description: 'Behält die untere Statusleiste im einfachen Modus, mit den Elementen, die Sie dafür ausgewählt haben.'
+    },
+    showTerminal: {
+      title: 'Terminal anzeigen',
+      description: 'Aus entfernt den Terminalbereich, seine Schaltfläche in der Statusleiste und sein Tastenkürzel aus allen Layouts.'
+    },
     title: 'Oberflächenmodus',
     hint: 'Ändert, was angezeigt wird, nicht was Hermes kann.',
     sessionNote:

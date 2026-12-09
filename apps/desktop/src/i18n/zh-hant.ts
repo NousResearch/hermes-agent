@@ -232,6 +232,14 @@ export const zhHantOverrides = {
   rightSidebar: zhHantChrome.rightSidebar,
   preview: zhHantArtifacts.preview,
   interfaceMode: {
+    statusbarInSimple: {
+      title: '簡潔模式下顯示狀態列',
+      description: '在簡潔模式下保留底部狀態列，顯示你為它選擇的項目。'
+    },
+    showTerminal: {
+      title: '顯示終端機',
+      description: '關閉後，終端機面板、狀態列按鈕和快捷鍵會從所有版面配置中移除。'
+    },
     title: '介面模式',
     hint: '只改變顯示的內容，不改變 Hermes 的能力。',
     sessionNote: '由簡潔模式設定。此處的變更僅在本次工作階段內生效；切換到進階模式即可保留為你的設定。',

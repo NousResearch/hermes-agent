@@ -5021,6 +5021,14 @@ export const esOverrides = {
     web: esPreviewWeb
   },
   interfaceMode: {
+    statusbarInSimple: {
+      title: 'Barra de estado en modo Simple',
+      description: 'Mantiene la barra de estado inferior en modo Simple, con los elementos elegidos para ella.'
+    },
+    showTerminal: {
+      title: 'Mostrar terminal',
+      description: 'Desactivado, quita el panel de terminal, su botón de la barra de estado y su atajo de todos los diseños.'
+    },
     title: 'Modo de interfaz',
     hint: 'Cambia lo que se muestra, no lo que Hermes puede hacer.',
     sessionNote:

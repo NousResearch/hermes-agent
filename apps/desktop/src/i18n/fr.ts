@@ -5046,6 +5046,14 @@ export const frOverrides = {
     web: frPreviewWeb
   },
   interfaceMode: {
+    statusbarInSimple: {
+      title: 'Barre d\'état en mode Simple',
+      description: 'Conserve la barre d\'état inférieure en mode Simple, avec les éléments que vous y avez choisis.'
+    },
+    showTerminal: {
+      title: 'Afficher le terminal',
+      description: 'Désactivé, retire le panneau du terminal, son bouton dans la barre d\'état et son raccourci de toutes les dispositions.'
+    },
     title: 'Mode d’interface',
     hint: 'Modifie ce qui est affiché, pas ce que Hermes peut faire.',
     sessionNote:

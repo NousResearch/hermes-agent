@@ -4445,6 +4445,14 @@ export const zhOverrides = {
   },
 
   interfaceMode: {
+    statusbarInSimple: {
+      title: '简洁模式下显示状态栏',
+      description: '在简洁模式下保留底部状态栏，显示你为它选择的项目。'
+    },
+    showTerminal: {
+      title: '显示终端',
+      description: '关闭后，终端面板、状态栏按钮和快捷键将从所有布局中移除。'
+    },
     title: '界面模式',
     hint: '只改变显示的内容，不改变 Hermes 的能力。',
     sessionNote: '由简洁模式设定。此处的更改仅在本次会话内生效；切换到高级模式即可保留为你的设置。',

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import os
 import sys
 import threading
 import time
@@ -360,6 +361,7 @@ async def _start_gateway_start_control_socket(runner):
         def _pause_for_update_handler(params: dict) -> dict:
             # ``{"force": true}`` (hermes update --force): stop live work now instead of waiting for idle.
             force = params.get("force") is True
+            only_if_draining = params.get("only_if_draining") is True
             try:
                 from hermes_cli.gateway import _get_restart_drain_timeout
                 _drain = 0.0 if force else float(_get_restart_drain_timeout())
@@ -370,19 +372,53 @@ async def _start_gateway_start_control_socket(runner):
 
             def _request() -> None:
                 try:
+                    if only_if_draining and not getattr(runner, "_restart_requested", False):
+                        accepted_box.append("not_draining")
+                        return
+                    was_waiting = bool(getattr(runner, "_restart_requested", False))
                     from gateway.restart_when_idle import force_restart, request_service_restart
-                    accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
+                    accepted = force_restart(runner) if force else request_service_restart(runner)
+                    accepted_box.append(accepted)
                     accepted_box.append(runner._describe_active_work())
+                    accepted_box.append(bool(accepted and not force and was_waiting))
                 finally:
                     _done.set()
 
             _main_loop.call_soon_threadsafe(_request)
             _done.wait(timeout=5.0)
+            if accepted_box and accepted_box[0] == "not_draining":
+                return {
+                    "pausing": False, "already_stopping": False,
+                    "pid": os.getpid(), "drain_timeout": _drain, "force": False,
+                    "not_draining": True, "waiting_on": []}
             accepted = bool(accepted_box and accepted_box[0])
+            adopted = bool(len(accepted_box) > 2 and accepted_box[2])
             return {
                 "pausing": accepted, "already_stopping": not accepted,
+                "adopted_existing": adopted,
                 "pid": os.getpid(), "drain_timeout": _drain, "force": force,
                 "waiting_on": accepted_box[1] if len(accepted_box) > 1 else []}
+
+        def _cancel_update_pause_handler() -> dict:
+            """Cancel a pending restart-when-idle wait (or restore an adopted restart) before teardown."""
+            outcome_box: list[dict[str, bool]] = []
+            _done = threading.Event()
+
+            def _cancel() -> None:
+                try:
+                    from gateway.restart_when_idle import cancel_update_pause
+                    outcome_box.append(cancel_update_pause(runner))
+                finally:
+                    _done.set()
+
+            _main_loop.call_soon_threadsafe(_cancel)
+            _done.wait(timeout=5.0)
+            outcome = outcome_box[0] if outcome_box else {"cancelled": False, "plan_restored": False}
+            return {
+                "cancelled": bool(outcome.get("cancelled")),
+                "plan_restored": bool(outcome.get("plan_restored")),
+                "pid": os.getpid(),
+            }
 
         def _rescan_profiles_handler() -> dict:
             """``hermes profile create/delete`` asks the multiplexer to reconcile ``profiles/`` now
@@ -400,7 +436,9 @@ async def _start_gateway_start_control_socket(runner):
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
         _control_server = GatewayControlServer(
-            verb_handlers={"pause-for-update": _pause_for_update_handler, "identify": _identify_runtime,
+            verb_handlers={"pause-for-update": _pause_for_update_handler,
+                           "cancel-update-pause": _cancel_update_pause_handler,
+                           "identify": _identify_runtime,
                            "rescan-profiles": _rescan_profiles_handler,
                            "migrate-profile-identity": migrate_profile_identity_verb(runner),
                            "unserve-profile": unserve_profile_verb(runner),
@@ -444,25 +482,12 @@ async def _start_gateway_start_control_socket(runner):
     return _control_server
 
 
-def _cron_registry_profile_count(ticked: list) -> int:
-    """How many profiles one external provider's registry would hold: the *ticked* ones, plus the profiles
-    a plugin runs elsewhere, which are not ticked here but whose backend may arm its jobs in that registry.
-    By name, as a union: a standalone launch profile is ticked but not listed, a marked default the reverse."""
-    from hermes_cli.profiles import profiles_to_serve
-    try:
-        listed = profiles_to_serve(multiplex=True, include_run_elsewhere=True)
-    except OSError:
-        listed = []
-    return len({name for name, _home in [*ticked, *listed]})
-
-
 def _start_gateway_start_cron_and_housekeeping(runner):
     """Start the cron scheduler thread + gateway housekeeping thread; returns
     ``(cron_stop, cron_provider, cron_thread, housekeeping_thread)``."""
-    from gateway.run import (Dict, Platform, _cron_profile_gate, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, threading)
+    from gateway.run import (Platform, _cron_tick_profile_homes, _start_gateway_housekeeping, asyncio, logger, threading)
     # The event loop is passed so cron delivery can use live adapters (E2EE support).
-    from cron.scheduler_provider import (
-        InProcessCronScheduler, resolve_cron_scheduler, scheduler_for_profile_mode)
+    from cron.scheduler_provider import disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler
     cron_stop = threading.Event()
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
@@ -474,10 +499,38 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         logger.warning("Could not resolve profile homes for cron: %s", exc)
         cron_profile_homes = []
     # External providers own one unscoped remote registry, so they can only serve a single home.
-    cron_provider = scheduler_for_profile_mode(
-        resolve_cron_scheduler(), multiplex_profiles=_cron_registry_profile_count(cron_profile_homes) > 1)
+    configured = resolve_cron_scheduler()
+    cron_provider = effective_cron_scheduler(configured, ticked=cron_profile_homes)
     # The control socket's ``cron-fire`` verb admits fires for THIS scheduler, never a re-resolved one.
     runner._cron_provider = cron_provider
+    from gateway.run_sessions_only import runner_sessions_only
+    # Sessions only: manual Run now (``cron-run-now``) admits through the provider above; nothing ticks,
+    # catches up misfires or respawns a ticker in a gateway the dashboard started for its sessions.
+    cron_thread = None if runner_sessions_only(runner) else _start_cron_ticker(
+        runner, cron_provider, cron_stop, cron_profile_homes)
+    if cron_thread is not None and cron_provider is not configured:
+        logger.warning("cron.provider '%s' does not support multiplex_profiles; using built-in ticker",
+                       configured.name)
+        # The ticker runs these jobs now; cancel their external triggers (network calls, so off the loop).
+        threading.Thread(target=disarm_external_schedules, args=(configured, cron_profile_homes),
+                         daemon=True, name="cron-disarm-external").start()
+
+    # Gateway-only housekeeping runs independently of the cron provider; shares cron_stop for shutdown.
+    housekeeping_thread = threading.Thread(
+        target=_start_gateway_housekeeping, args=(cron_stop,),
+        kwargs={"adapters": runner.adapters, "loop": asyncio.get_running_loop(),
+                "cron_provider": cron_provider if cron_thread is not None else None,
+                "runner": runner, "cron_thread": cron_thread},
+        daemon=True, name="gateway-housekeeping")
+    from gateway.runtime_ownership import process_ownership
+    process_ownership.start_writer(housekeeping_thread)
+    return cron_stop, cron_provider, cron_thread, housekeeping_thread
+
+
+def _start_cron_ticker(runner, cron_provider, cron_stop: threading.Event, cron_profile_homes):
+    """Start the supervised cron ticker for *cron_provider*; returns its thread."""
+    from gateway.run import Dict, _cron_profile_gate, _cron_tick_profile_homes, asyncio, logger
+    from cron.scheduler_provider import InProcessCronScheduler
     cron_start_kwargs: Dict[str, Any] = {"adapters": runner.adapters, "loop": asyncio.get_running_loop()}
 
     if isinstance(cron_provider, InProcessCronScheduler) and cron_profile_homes:
@@ -510,15 +563,7 @@ def _start_gateway_start_cron_and_housekeeping(runner):
         cron_provider.start, args=(cron_stop,), kwargs=cron_start_kwargs, stop_event=cron_stop)
     from gateway.runtime_ownership import process_ownership
     process_ownership.start_writer(cron_thread)
-
-    # Gateway-only housekeeping runs independently of the cron provider; shares cron_stop for shutdown.
-    housekeeping_thread = threading.Thread(
-        target=_start_gateway_housekeeping, args=(cron_stop,),
-        kwargs={"adapters": runner.adapters, "loop": asyncio.get_running_loop(),
-                "cron_provider": cron_provider, "runner": runner, "cron_thread": cron_thread},
-        daemon=True, name="gateway-housekeeping")
-    process_ownership.start_writer(housekeeping_thread)
-    return cron_stop, cron_provider, cron_thread, housekeeping_thread
+    return cron_thread
 
 
 async def _start_gateway_shutdown_tail(
@@ -854,21 +899,37 @@ def _start_gateway_early_environment_probe() -> None:
         logger.debug("early environment probe did not start", exc_info=True)
 
 
+def _start_gateway_own_process_env() -> None:
+    """Settle process-wide env owned by the gateway before config, listener, or dashboard load.
+
+    Set here (not at import) so incidental ``gateway.run`` imports from CLI code do not poison
+    the caller. The gateway is never the headless ``hermes serve`` backend: dropping an inherited
+    ``HERMES_SERVE_HEADLESS`` prevents ``mount_spa()`` from installing the headless 404 catch-all
+    on the Webapp listener and stops the gateway's children from carrying the flag on (#158262).
+    """
+    os.environ["HERMES_EXEC_ASK"] = "1"
+    for key in [k for k in os.environ if k.upper() == "HERMES_SERVE_HEADLESS"]:
+        os.environ.pop(key, None)
+
+
 async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = False,
-                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False) -> bool:
+                        verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
+                        sessions_only: bool = False) -> bool:
     """Run the gateway without ever turning an inherited daemon TTY (tmux respawn loop, hidden
     Windows console) into a lazy-install ``input()`` prompt that blocks the event loop (#125607)."""
     from pm.extras import suppress_interactive_install_prompts
     with suppress_interactive_install_prompts():
-        return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit)
+        return await _start_gateway_runtime(config, replace, verbosity, force, idle_exit, sessions_only)
 
 
 async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace: bool = False,
-                                 verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False) -> bool:
+                                 verbosity: Optional[int] = 0, force: bool = False, idle_exit: bool = False,
+                                 sessions_only: bool = False) -> bool:
     """Start the gateway and run until interrupted; False if it failed to start (non-zero exit so
     systemd can auto-restart). ``replace`` kills any existing instance first (avoids restart-loop
     deadlocks); ``force`` starts without consulting the host owner at all; ``idle_exit`` arms the
-    unmanaged idle exit (``gateway.run_idle_exit``) for a client-started daemon."""
+    unmanaged idle exit (``gateway.run_idle_exit``) for a client-started daemon; ``sessions_only``
+    starts no messaging platform and no cron ticker (``gateway.run_sessions_only``)."""
     from gateway.run import (
         GatewayRunner,
         _enable_multiplex_log_routing,
@@ -885,8 +946,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         threading,
     )
     _refuse_profile_run_elsewhere()
-    # Set here (not at import) so incidental gateway.run imports from CLI code don't poison it.
-    os.environ["HERMES_EXEC_ASK"] = "1"
+    _start_gateway_own_process_env()
     from hermes_cli.update_proxy_env import restore_user_proxy_env
     restore_user_proxy_env()  # a gateway an update restarted keeps the user's proxy env, not the update's
     _start_gateway_resolve_terminal_cwd()
@@ -950,7 +1010,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # long ahead of it: one landing within the head start is in the runner's config; a slower one
         # (a clone, another installer's lock) leaves the ready platforms serving and starts when it lands.
         from gateway.run_platform_reconcile import recover_plugins_for_start, start_recovered_platforms
-        _recovered, _plugin_recovery = await recover_plugins_for_start()
+        _recovered, _plugin_recovery = await recover_plugins_for_start(skip=sessions_only)
         if _recovered and config is None:
             resolved_config = _reload_config_keeping_multiplex_verdict(resolved_config)
 
@@ -960,6 +1020,8 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
             runner = GatewayRunner(resolved_config)
         finally:
             unpin_launch_store(_launch_store_pin)
+        from gateway.run_sessions_only import apply_sessions_only
+        apply_sessions_only(runner, sessions_only)
         await initialize_gateway_runtime(runner)
         # Multiplex: swap the launch-home file handlers for per-profile routers so each profile's records
         # land in its own logs/. Must run after the runner resolved (possibly None) config and setup_logging.

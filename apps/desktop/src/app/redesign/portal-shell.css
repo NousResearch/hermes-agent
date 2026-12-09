@@ -15,16 +15,23 @@
    the same edge for every zone; a tab row that cannot share the band sits on the panel under its
    corner. The header's ::before paints the panel (clipped by the zone) ahead of everything else
    in the zone, so every pane, opaque or not, and the tab row sit on it. */
-:root[data-shell='portal'] [data-tree-group][data-window-top]:not([data-zone-pane='sessions']) {
+:root[data-shell='portal']
+  [data-tree-group]:not(
+    [data-pane-host],
+    [data-composer-owner],
+    [data-zone-pane='sessions'],
+    [data-zone-pane='files'],
+    [data-zone-pane='review'],
+    [data-zone-pane^='preview-tile']
+  ) {
   background: var(--artwork-stage-noise), linear-gradient(var(--artwork-veil));
 }
 
-:root[data-shell='portal'] [data-tree-group][data-window-top][data-zone-pane='sessions'],
-:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] {
+:root[data-shell='portal'] [data-tree-group][data-zone-pane='sessions'] {
   background-color: transparent;
 }
 
-:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] > * {
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header] > * {
   position: relative;
   z-index: 1;
 }
@@ -72,6 +79,27 @@
 
   :root[data-shell='portal'] [data-slot='layout-cover']:has(+ [data-slot='developer-rail']) {
     margin-inline-end: 0;
+  }
+
+  /* Self-drawn - □ × (Windows/Linux/WSLg): seat the cluster inside the rounded workspace
+     card's top-right corner, spanning the 48px chat bar. The card draws a 1px stroke inside its
+     6px inset, so the cluster starts ON the stroke's inner edge on both axes and clears the 14px
+     corner radius concentrically: vertical centre = 6px inset + 1px stroke + 48 / 2 = 31px,
+     exactly the header row's controls, and the outer 15px corner wraps the cluster's 14px one. */
+  :root[data-shell='portal'][data-window-controls-end] [data-window-controls] {
+    top: calc(var(--portal-workspace-inset-top) + 1px);
+    right: calc(var(--portal-workspace-inset-end) + 1px);
+    height: var(--portal-chat-bar-height);
+    /* token-exempt: clip the red close hover inside the frame's 1px stroke. */
+    border-start-end-radius: calc(var(--portal-radius-frame) - 1px);
+    overflow: hidden;
+  }
+
+  /* A right developer rail (none today: DeveloperRail is a no-op) ends the card at its edge;
+     keep the window controls flush with the window instead of floating over the rail. */
+  :root[data-shell='portal'][data-window-controls-end][data-developer-rail] [data-window-controls] {
+    right: 0;
+    border-start-end-radius: 0;
   }
 
   /* The 6px of canvas above the frame is the window's drag strip (the frame itself starts below
@@ -153,6 +181,11 @@
     box-shadow: var(--portal-shadow-workspace-highlight);
     pointer-events: none;
   }
+}
+
+/* Full-page route overlays sit beneath the nav resize handle and z-50 sheets, menus and popovers. */
+:root[data-shell='portal'] [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+  z-index: var(--portal-layer-page);
 }
 
 /* A workspace page's own shell repaints the page background; on the frame the panel's veiled art
@@ -307,6 +340,28 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   border-radius: var(--portal-radius-chip);
   background-color: var(--portal-surface-brand);
   color: var(--portal-text-on-brand);
+}
+
+/* Compact renders the badge as a decorative span; only the control carries interaction affordances. */
+:root[data-shell='portal'] button.portal-nav-wing-badge {
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  transition: background-color var(--portal-motion-fast) var(--portal-ease);
+  -webkit-app-region: no-drag;
+}
+
+:root[data-shell='portal'] button.portal-nav-wing-badge:hover {
+  background-color: var(--portal-surface-brand-hover);
+}
+
+:root[data-shell='portal'] button.portal-nav-wing-badge:active {
+  background-color: var(--portal-surface-brand-pressed);
+}
+
+:root[data-shell='portal'] button.portal-nav-wing-badge:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-offset);
 }
 
 :root[data-shell='portal'] .portal-nav-wing-glyph {
@@ -503,15 +558,22 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: var(--nav-unread-opacity);
 }
 
-/* Right-edge resize & collapse handle (HADESK-265 §4). */
+/* Right-edge resize & collapse handle (HADESK-265 §4, HADESK-422). */
 :root[data-shell='portal'] .portal-nav-resize-handle {
   position: absolute;
   inset-block: 0;
   inset-inline-end: -0.1875rem;
-  z-index: var(--portal-layer-stage-overlay);
+  z-index: var(--portal-layer-nav-resize);
   width: 0.375rem;
   cursor: col-resize;
   -webkit-app-region: no-drag;
+}
+
+/* Yield to open narrow/medium sheet scrims (including narrow overlays inside layout-cover's
+   isolated stacking context) so the resize handle never pokes through a sheet or backdrop. */
+:root[data-shell='portal'][data-portal-sheet] .portal-nav-resize-handle {
+  z-index: auto;
+  pointer-events: none;
 }
 
 :root[data-shell='portal'] .portal-nav-resize-handle::after {
@@ -574,78 +636,29 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   pointer-events: none;
 }
 
-/* Short viewports set overflow-y: auto on .portal-rail, which would clip an absolute pill past its edge. */
+/* Short viewports set overflow-y: auto on .portal-rail, which would clip absolute rail overlays past its edge. */
 @media (max-height: 30rem) {
+  :root[data-shell='portal'] .portal-nav-resize-handle {
+    position: fixed;
+    inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) - 0.1875rem);
+    inset-inline-end: auto;
+  }
+
   :root[data-shell='portal'] .portal-nav-drag-pill {
     position: fixed;
     inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
   }
 }
 
+:root[data-shell='portal'][data-viewport-short] .portal-nav-resize-handle {
+  position: fixed;
+  inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) - 0.1875rem);
+  inset-inline-end: auto;
+}
+
 :root[data-shell='portal'][data-viewport-short] .portal-nav-drag-pill {
   position: fixed;
   inset-inline-start: calc(var(--global-nav-width, var(--portal-rail-width)) + var(--portal-space-tight));
-}
-
-/* 240px Settings popover menu (HADESK-265 §5 / Figma 2663:16689). */
-:root[data-shell='portal'] .portal-settings-menu-popover {
-  width: 15rem;
-  padding: 0.25rem;
-  border-radius: var(--portal-radius-floating);
-}
-
-:root[data-shell='portal'] .portal-settings-menu-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.125rem;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-item {
-  display: flex;
-  width: 100%;
-  height: 2rem;
-  align-items: center;
-  gap: 0.5rem;
-  padding-inline: 0.625rem;
-  border-radius: var(--portal-radius-control);
-  color: var(--portal-nav-ink);
-  font-family: var(--portal-font-body);
-  font-size: var(--portal-type-body-size);
-  font-weight: var(--portal-weight-regular);
-  text-align: start;
-  cursor: pointer;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-item:hover,
-:root[data-shell='portal'] .portal-settings-menu-item:focus-visible {
-  background-color: var(--portal-nav-fill-hover);
-  color: var(--portal-nav-ink-active);
-  outline: none;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-item[data-active='true'] {
-  background-color: var(--portal-nav-fill-selected);
-  color: var(--portal-nav-brand-ink);
-  font-weight: var(--portal-weight-semibold);
-}
-
-/* The menu's search row: a 32px field-shaped button that hands over to the settings palette. Its
-   placeholder uses the menu's normal ink (the menu is chrome, so it stays at menu contrast). */
-:root[data-shell='portal'] .portal-settings-menu-search {
-  cursor: text;
-}
-
-:root[data-shell='portal'] .portal-settings-menu-search-hint {
-  margin-inline-start: auto;
-  color: var(--portal-nav-count-ink);
-  font-size: var(--portal-type-micro-size);
-  letter-spacing: var(--portal-tracking-chip);
-}
-
-:root[data-shell='portal'] .portal-settings-menu-divider {
-  height: 1px;
-  margin: 0.25rem 0.5rem;
-  background-color: var(--portal-stroke-divider);
 }
 
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-chrome-button {
@@ -756,21 +769,29 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 /* Plugin destinations scroll independently under the divider with a subtle design-system thumb and
    edge fade so built-in destinations stay pinned and overflowing plugins remain discoverable.
-   Balanced gutters keep plugin buttons centred on the exact same vertical axis as core buttons. */
+   Keep the inline-start edge locked to the core group's 3px focus-ring bleed and extend only the
+   inline-end edge into the rail's trailing padding for the scrollbar (1px clear of the 6px resize
+   handle's inner half). Rows size from the rail width instead of the scrollport width so plugin
+   icons and pills stay on the exact core axis across classic, thin, overlay, and non-overflowing
+   scrollbars as well as short viewports (HADESK-438). */
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
   --scroll-fade-pad: 0.1875rem;
   --scroll-fade-size: 1rem;
-  /* One gutter at every progress: the both-edges reservation is pulled outside the rows with
-     matching negative margins, so plugin icons stay on the same axis as core destinations and the
-     scrollbar never shifts them as the sidebar resizes. */
   inline-size: auto;
   min-block-size: 0;
   flex: 1 1 0;
-  margin-inline: calc(-1 * var(--portal-scrollbar-size));
-  padding-inline: 0;
+  margin-inline: -0.1875rem calc(-0.1875rem - var(--portal-scrollbar-size));
+  padding-inline: 0.1875rem;
+  overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable both-edges;
+  scrollbar-gutter: auto;
+}
+
+:root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins .portal-nav-row {
+  flex-shrink: 0;
+  align-self: flex-start;
+  inline-size: calc(max(var(--portal-rail-width), var(--window-native-start, 0px)) - 2.5rem + 1rem * var(--nav-p));
 }
 @supports not selector(::-webkit-scrollbar) {
   :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
@@ -821,6 +842,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   :root[data-shell='portal'] [data-slot='global-nav'] .portal-rail-plugins {
     flex: none;
     gap: var(--portal-space-tight);
+    margin-inline: -0.1875rem;
     overflow: visible;
   }
 }
@@ -842,6 +864,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'][data-viewport-short] [data-slot='global-nav'] .portal-rail-plugins {
   flex: none;
   gap: var(--portal-space-tight);
+  margin-inline: -0.1875rem;
   overflow: visible;
 }
 
@@ -881,7 +904,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 /* Inside a panel, "background" is the panel: pane chrome painted bg-background (the Browser's blank
    page and toolbar, editors' masks) takes the zone's surface instead of the skin's page navy. Kept-
    alive pane hosts float outside their zone, over the stage-coloured panel. */
-:root[data-shell='portal'] :is([data-pane-host], [data-tree-group][data-window-top] > [data-zone-body]) {
+:root[data-shell='portal'] :is([data-pane-host], [data-tree-group] > [data-zone-body]) {
   --color-background: var(--ui-editor-surface-background);
 }
 
@@ -995,7 +1018,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
    (.portal-session-tab-title, Figma 16292:15297) — crisp r3 corners, quiet transparent inactive
    tabs over the band, and a calm filled tile (--portal-surface-chrome + hairline rim) for the
    active tab with no accent underline bar. */
-:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] [data-zone-tabstrip] {
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] {
   --pane-tab-strip-bg: transparent;
   --pane-tab-active-bg: transparent;
   align-items: center;
@@ -1045,7 +1068,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding-inline: 0;
 }
 
-:root[data-shell='portal'] [data-tree-group][data-window-top] > [data-panel-header] [data-zone-tabstrip] [role='tab'] {
+:root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] [role='tab'] {
   block-size: 2rem;
 }
 /* 1x16 vertical divider only between two adjacent inactive tabs (Figma 2366:20737). */
@@ -1096,7 +1119,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal']
-  [data-tree-group][data-window-top]
+  [data-tree-group]
   > [data-panel-header]
   [data-zone-tabstrip]
   :is([data-slot='pane-tab-scroll-left'], [data-slot='pane-tab-scroll-right']) {
@@ -1209,21 +1232,36 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 /* Default (Simple) mode quiet in-flow top strip above the chat scroller so the 32px right-sidebar
-   toggle never covers user message bubbles at rest or while scrolling (HADESK-296). */
+   toggle never covers user message bubbles at rest or while scrolling (HADESK-296). The row itself
+   is window-drag chrome; only the controls it carries carve themselves out (the chip host and the
+   32px toggles), so the whole empty band above the transcript moves the window. */
 :root[data-shell='portal'] .portal-simple-panel-toggle-wrap {
   display: flex;
   flex-shrink: 0;
   align-items: center;
-  justify-content: flex-end;
+  justify-content: flex-start;
+  gap: var(--portal-space-tight);
   padding: 0.5rem 0.75rem 0.25rem;
   pointer-events: auto;
-  -webkit-app-region: no-drag;
+  user-select: none;
 }
 
-/* Below wide the strip carries the trailing pane button and the leading nav button: the auto margin pins
-   the nav button to the inline start while the pane button stays right-aligned (HADESK-318). */
+/* Only the Simple chat zone sitting on the window's top edge drags; a sheet scrim or a split below
+   it must not move the window through the band. */
+:root[data-shell='portal']:not([data-portal-sheet])
+  [data-tree-group][data-window-top]
+  > .portal-simple-panel-toggle-wrap {
+  -webkit-app-region: drag;
+}
+
+/* The chip host leads the band; the nav button follows it, and the pane button keeps the trailing
+   edge (HADESK-318). */
 :root[data-shell='portal'] .portal-simple-panel-toggle-left {
-  margin-inline-end: auto;
+  margin-inline-end: 0;
+}
+
+:root[data-shell='portal'] .portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left) {
+  margin-inline-start: auto;
 }
 
 @media (min-width: 640px) {
@@ -1249,6 +1287,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   box-shadow: var(--portal-shadow-floating);
   color: var(--portal-text-secondary);
   cursor: pointer;
+  -webkit-app-region: no-drag;
   transition:
     background-color var(--portal-motion-fast) var(--portal-ease),
     color var(--portal-motion-fast) var(--portal-ease),
@@ -1338,7 +1377,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] .portal-tab-overflow-row[data-highlighted='true'] {
-  background-color: var(--portal-surface-chrome-hover);
+  background-color: var(--portal-surface-floating-hover);
 }
 
 :root[data-shell='portal'] .portal-tab-overflow-row[data-active='true'] .portal-tab-overflow-name {
@@ -1384,8 +1423,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] .portal-tab-overflow-close {
   display: grid;
   place-items: center;
-  inline-size: 1.25rem;
-  block-size: 1.25rem;
+  inline-size: var(--portal-target-min);
+  block-size: var(--portal-target-min);
   border-radius: var(--portal-radius-control);
   color: var(--portal-text-secondary);
   cursor: pointer;
@@ -1414,7 +1453,7 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 }
 
 :root[data-shell='portal'] .portal-tab-overflow-close-all:hover {
-  background-color: var(--portal-surface-chrome-hover);
+  background-color: var(--portal-surface-floating-hover);
   color: var(--portal-text-primary);
 }
 
@@ -1609,6 +1648,23 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   inset-inline-start: var(--portal-rail-width);
 }
 
+/* A right-side sheet keeps its full height behind the self-drawn - □ × cluster; only its content
+   starts below the 34px bar under [data-window-controls-end] (normally the band's 6px inset). */
+:root[data-shell='portal'] [data-narrow-overlay-side='right'] {
+  padding-block-start: var(--titlebar-band-height, 0px);
+}
+
+:root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
+  padding-block-start: 2.125rem;
+}
+
+@media (min-width: 640px) {
+  /* The card's 6px inset + the 48px chat bar = 54px (3.375rem) under the - □ × cluster. */
+  :root[data-shell='portal'][data-window-controls-end] [data-narrow-overlay-side='right'] {
+    padding-block-start: calc(var(--portal-workspace-inset-top) + var(--portal-chat-bar-height));
+  }
+}
+
 /* The developer rail keeps its column too, wherever it has one (it has no compact form): a sheet
    run to the window's end would put its rows under the rail's buttons. Between two rails, a wide
    pane's sheet stops at the first as well. */
@@ -1687,6 +1743,11 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
     display: none;
   }
 
+  /* Compact rail is a fixed-width slide-over drawer; hide the non-interactive resize strip. */
+  :root[data-shell='portal'] .portal-nav-resize-handle {
+    display: none;
+  }
+
   :root[data-shell='portal']:is([data-portal-sheet='sessions'], [data-portal-sheet='page'], [data-portal-sheet='nav'])
     [data-slot='global-nav'] {
     position: fixed;
@@ -1753,14 +1814,14 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 
 :root[data-shell='portal'] [data-slot='bot-screen-meta'] {
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-badge'] {
   border-radius: var(--portal-radius-chip);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-medium);
   letter-spacing: var(--portal-tracking-chip);
@@ -1801,8 +1862,8 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 :root[data-shell='portal'] [data-slot='bot-screen-state-card'] {
   padding: 1.25rem;
-  border: 1px solid var(--portal-stroke-hairline);
-  border-radius: var(--portal-radius-frame);
+  border: 0;
+  border-radius: var(--portal-radius-card);
   background-color: var(--portal-surface-card);
 }
 
@@ -1859,7 +1920,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 }
 
 :root[data-shell='portal'] [data-slot='bot-screen-hero-sub'] {
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
 }
@@ -1928,7 +1989,7 @@ html[data-hermes-desktop-host='browser'][data-shell='portal'][data-portal-safe-a
 :root[data-shell='portal'] [data-slot='bot_chat_empty'] > div > p:last-child {
   margin: 0;
   color: var(--portal-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-meta-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-ui);

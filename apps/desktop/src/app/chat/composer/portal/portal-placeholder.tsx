@@ -1,6 +1,8 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
+import { en } from '@/i18n/en'
+import { DEFAULT_AGENT_DISPLAY_NAME } from '@/store/profile'
 import { usePortalShell } from '@/store/shell-variant'
 
 /** True when motion is off for this window: the OS preference OR the renderer's own pause switch. */
@@ -21,10 +23,7 @@ export function useAnimationsDisabled(): boolean {
 
     query?.addEventListener?.('change', read)
 
-    const observer =
-      typeof MutationObserver === 'undefined'
-        ? null
-        : new MutationObserver(read)
+    const observer = typeof MutationObserver === 'undefined' ? null : new MutationObserver(read)
 
     observer?.observe(document.documentElement, {
       attributeFilter: ['data-renderer-animations-paused'],
@@ -45,6 +44,8 @@ interface CyclingPlaceholderOptions {
   scopeKey: string
   /** The composer has been touched: settle on the first line, stop all motion. */
   stopped: boolean
+  /** This chat's agent display name, substituted into each starter line. */
+  agent: string
 }
 
 export interface CyclingPlaceholderState {
@@ -58,16 +59,54 @@ export interface CyclingPlaceholderState {
 const HOLD_MS = 9_600
 const EXIT_MS = 300
 
+/** One starter line, from the bundled catalog (a renderer) or a language pack that can only carry
+ *  text (`{0}`/`{agent}` templates, or a plain line). Anything else is skipped, never thrown on. */
+function renderStarter(starter: unknown, name: string): null | string {
+  if (typeof starter === 'function') {
+    const rendered = starter(name)
+
+    return typeof rendered === 'string' && rendered.trim() ? rendered : null
+  }
+
+  if (typeof starter === 'string') {
+    const rendered = starter.replaceAll('{agent}', name).replaceAll('{0}', name)
+
+    return rendered.trim() ? rendered : null
+  }
+
+  return null
+}
+
+/** The starter lines to rotate: the catalog's own when it is a non-empty array, else the bundled
+ *  English ones. Entries a pack left as text still render; broken shapes cannot crash the composer. */
+function portalStarterLines(configured: unknown, name: string): string[] {
+  const rendered = (Array.isArray(configured) ? configured : [])
+    .map(starter => renderStarter(starter, name))
+    .filter((line): line is string => line !== null)
+
+  if (rendered.length) {
+    return rendered
+  }
+
+  return en.composer.portalPlaceholders.map(starter => starter(name))
+}
+
 /**
  * The composer's resting headline. Three phrases hold 9.6s each; the outgoing line fades as a
  * whole while the incoming one rises word by word (260ms first-word delay, 45ms stagger), so the
  * crossfade never shows an empty composer. Any interaction pins the first phrase forever.
  */
-export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderOptions): CyclingPlaceholderState {
+export function useCyclingPlaceholder({
+  agent,
+  scopeKey,
+  stopped
+}: CyclingPlaceholderOptions): CyclingPlaceholderState {
   const { t } = useI18n()
   const redesign = usePortalShell()
   const motionDisabled = useAnimationsDisabled()
-  const phrases = t.composer.portalPlaceholders
+  const name = agent.trim() || DEFAULT_AGENT_DISPLAY_NAME
+  const configuredPlaceholders = t.composer.portalPlaceholders as unknown
+  const phrases = useMemo(() => portalStarterLines(configuredPlaceholders, name), [configuredPlaceholders, name])
   const [index, setIndex] = useState(0)
   const [leaving, setLeaving] = useState<null | string>(null)
   // Enter animations belong to an actual cycle, never the first static paint.
@@ -75,14 +114,14 @@ export function useCyclingPlaceholder({ scopeKey, stopped }: CyclingPlaceholderO
   const indexRef = useRef(0)
   const exitTimer = useRef<number | undefined>(undefined)
 
-  // A fresh draft starts at the first line again.
+  // A fresh draft starts at the first line again; another agent's chat re-rolls with its own name.
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (waveform smoothing / rotation cursor / metric edge)
   useEffect(() => {
     indexRef.current = 0
     setIndex(0)
     setLeaving(null)
     setCycled(false)
-  }, [scopeKey])
+  }, [name, scopeKey])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- local, non-atom bookkeeping (waveform smoothing / rotation cursor / metric edge)
   useEffect(() => {
@@ -151,7 +190,11 @@ export function PortalPlaceholder({ animated, leaving, phrase }: PortalPlacehold
       {leaving && <span className="portal-composer-placeholder-phrase is-leaving">{leaving}</span>}
       <span className="portal-composer-placeholder-phrase is-entering" key={phrase}>
         {phrase.split(' ').map((word, index, words) => (
-          <span className="portal-composer-placeholder-word" key={`${word}-${index}`} style={{ ['--word-index' as string]: index }}>
+          <span
+            className="portal-composer-placeholder-word"
+            key={`${word}-${index}`}
+            style={{ ['--word-index' as string]: index }}
+          >
             {word}
             {index < words.length - 1 ? ' ' : ''}
           </span>

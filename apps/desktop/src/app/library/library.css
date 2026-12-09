@@ -105,14 +105,14 @@
   padding: 0.5rem 0.5rem 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-tile);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
   text-align: start;
 }
 
 .library-card:hover {
   background:
     linear-gradient(var(--portal-surface-row-hover), var(--portal-surface-row-hover)),
-    var(--ui-bg-card);
+    var(--portal-surface-card);
 }
 
 .library-card:focus-visible,
@@ -432,7 +432,7 @@
   padding: 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-preview-image {
@@ -472,7 +472,7 @@
   padding: 0.75rem 1rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-preview-meta dl {
@@ -697,7 +697,7 @@
   padding: 1.5rem;
   border: 0;
   border-radius: var(--portal-radius-settings-card);
-  background: var(--ui-bg-card);
+  background: var(--portal-surface-card);
 }
 
 .library-markdown-skeleton {

@@ -4,6 +4,7 @@ import { type ReactElement, type ReactNode, useState } from 'react'
 import { BrandMark } from '@/components/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { LogView } from '@/components/ui/log-view'
 import type { DesktopUpdateStatus, DesktopVersionInfo } from '@/global'
 import { type Translations, useI18n } from '@/i18n'
 import { AlertTriangle, CheckCircle2, ExternalLink, Loader2, RefreshCw } from '@/lib/icons'
@@ -34,6 +35,8 @@ export interface UpdateStatusView {
   line: string
   tone: UpdateStatusTone
   error?: string
+  /** `error` is raw check output (a traceback, say), not notice prose: show it as a log. */
+  errorIsLog?: boolean
   updateAvailable: boolean
   readyToRestart: boolean
   prestaging: boolean
@@ -146,6 +149,7 @@ function ordinaryUpdateStatus({
     return {
       applying,
       error: [status.message, status.error].filter(l => !!l).join('\n'),
+      errorIsLog: true,
       line: u.cantReach,
       prestaging: false,
       readyToRestart: false,
@@ -342,9 +346,9 @@ export function VersionBundleNotice({ version }: { version: DesktopVersionInfo |
   }
 
   return (
-    <div className="mx-auto w-full max-w-2xl rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-left text-sm">
+    <div className="mx-auto w-full max-w-2xl rounded-xl border border-ds-warning/40 bg-ds-warning/10 px-4 py-3 text-left text-sm">
       <div className="flex items-start gap-2">
-        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <AlertTriangle className="mt-0.5 size-4 shrink-0 text-ds-warning" />
         <div className="min-w-0">
           <p className="font-medium">{version.bundleSwapPending ? u.bundleSwapPending : u.bundleOutOfSync}</p>
           <p className="mt-1 text-xs text-muted-foreground">
@@ -496,11 +500,17 @@ function UpdateStatusCardBody({
         {view.tone === 'available' ? (
           <Codicon className="mt-0.5 size-4 shrink-0 text-primary" name="cloud-download" size="1rem" />
         ) : view.tone === 'error' || view.tone === 'unsupported' ? null : (
-          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+          <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-ds-success" />
         )}
         <div className="min-w-0">
           <p className="font-medium">{view.line}</p>
-          {view.error && <p className="mt-1 text-xs text-muted-foreground">{view.error}</p>}
+          {/* A check error can be a long traceback: it scrolls in place and can be copied. */}
+          {view.error &&
+            (view.errorIsLog ? (
+              <LogView className="mt-1 max-h-40">{view.error}</LogView>
+            ) : (
+              <p className="mt-1 text-xs text-muted-foreground">{view.error}</p>
+            ))}
           {view.tone !== 'unsupported' && (
             <p className="mt-1 text-xs text-muted-foreground">
               {u.lastChecked(relativeTime(status?.fetchedAt, u))}

@@ -25,14 +25,20 @@
   --portal-font-display: var(--dt-font-chosen, 'Oswald'), var(--dt-font-sans);
   /* Every other line of UI. */
   --portal-font-body: var(--dt-font-chosen, 'Mona Sans'), var(--dt-font-sans);
-  /* Paths, ids, code and an agent's own words (the SOUL preview, 877:4245): the theme's mono, the
-     bundled JetBrains Mono standing in for Aeonik Fono. */
+  /* Raw data only: code, paths, ids, slugs and backend output, where columns and glyph shapes carry
+     meaning. The theme's mono, the bundled JetBrains Mono standing in for Aeonik Fono. */
   --portal-font-mono: var(--dt-font-mono);
+  /* Signal text drawn in the mono face (Figma's Nous/Uppercase and Nous/Metadata: tags, statuses,
+     eyebrows, keycaps, captions, status-bar chips, an agent's own words). It is read, not parsed,
+     so a chosen font leads it too; without one it is the mono face Figma draws. */
+  --portal-font-signal: var(--dt-font-chosen, var(--dt-font-mono)), var(--dt-font-mono);
 
   /* Page H1, agent name (1036:7378). */
   --portal-type-display-xl-size: 2.5rem;
   /* Panel title, sub-page H2, dialog and drawer title (1036:7476, 1038:7797). */
   --portal-type-display-lg-size: 1.875rem;
+  /* Messaging platform drawer title (HADESK-411, Figma 2937:10668: Oswald Light 36/44). */
+  --portal-type-display-md-size: 2.25rem;
   /* Global nav brand mark (HADESK-265 / Figma 2659:20401: Oswald Light 20/24, -1%). */
   --portal-type-display-sm-size: 1.25rem;
   /* Section heading, stat value (1036:7481). */
@@ -45,8 +51,10 @@
   --portal-type-ui-size: 0.875rem;
   /* Timestamps, row meta, the composer's model row (906:19738). */
   --portal-type-meta-size: 0.75rem;
-  /* Nav counts, tags, keycaps, the "You" label (1036:7434). */
+  /* Nav counts, tags, the "You" label (1036:7434). */
   --portal-type-micro-size: 0.75rem;
+  /* Keycaps (1038:7401): one step under micro, so ⌘ N sits inside its 20px cap. */
+  --portal-type-keycap-size: 0.6875rem;
   /* The simplified composer's own two steps (HADESK-378, Yuna's prototype): the editor is 15/22, the
      queued line and the sub-row's pills ride the prototype's 13. */
   --portal-type-composer-size: 0.9375rem;

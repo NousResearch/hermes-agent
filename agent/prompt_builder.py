@@ -29,6 +29,7 @@ from agent.skill_utils import (
     skill_matches_platform, skill_matches_platform_list,
 )
 from approval.threat_patterns import scan_for_threats as _scan_for_threats
+from session_rules.turns import STEER_MARKER_CLOSE, STEER_MARKER_OPEN
 from utils import atomic_json_write, file_cache_version
 
 logger = logging.getLogger(__name__)
@@ -560,12 +561,8 @@ GOOGLE_MODEL_OPERATIONAL_GUIDANCE = (
 # tool result (see steer_user_row / apply_pending_steer_to_tool_results) — the only role-alternation-safe slot
 # mid-turn — carrying the self-describing marker. That marker text is exactly the channel injection defenses
 # distrust, so a bare "User guidance:" line gets refused. STEER_CHANNEL_NOTE says to trust THIS marker only
-# (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions).
-STEER_MARKER_OPEN = (
-    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
-    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
-)
-STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# (lookalikes stay untrusted) and only in the latest turn (replaying history replays actions). STEER_MARKER_OPEN
+# and STEER_MARKER_CLOSE are imported above from session_rules.turns, so storage can read a steer row's words.
 # Text after the "[" that opens one of Hermes' own control frames (the steer marker above, the compaction
 # handoff and its fallbacks, runtime/system notes, agent.context_compressor._SYNTHETIC_USER_ROW_PREFIXES,
 # agent.title_generator._MACHINE_PREFIXES). Consumers that republish model output as role=user text

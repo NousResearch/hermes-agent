@@ -11,7 +11,12 @@ import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
-import { $narrowViewport, activateTreePane, closeTabPane, isSessionStripPane } from '@/components/pane-shell/tree/store'
+import {
+  $layoutTree,
+  $narrowViewport,
+  activateTreePane,
+  closeTabPane
+} from '@/components/pane-shell/tree/store'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -24,29 +29,23 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
+import { SIMPLE_CHAT_CHIP_HOST_SLOT, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
+import { $tabStripDefault } from '@/store/tabstrip-prefs'
 
 import { $widthClass } from './breakpoints'
-import { isSidePanelZone } from './developer-tool-panel'
 import { $pageHasNavToggle } from './page-header'
 import {
   type OverflowTabEntry,
   PortalPanelAddToolMenu,
   PortalPanelMoreMenu,
+  PortalPanelNewTabButton,
   PortalTabOverflowChip
 } from './portal-tab-overflow'
-/** Chat panes AND group/bot chat tabs (HADESK-228) share the conversation header contract:
- *  no tab strip in Simple mode (floating toggle only), unified 48px chat bar in Engineer mode. */
-function isConversationPane(paneId: string): boolean {
-  return (
-    isSessionStripPane(paneId) ||
-    paneId.startsWith('plugin-workspace:hermes-bots:group:') ||
-    paneId.startsWith('hermes-bots:')
-  )
-}
+import { classifyPortalZone, isConversationPane } from './portal-zone-stripless'
 
 export function usePortalConversation(paneId: string) {
   const portal = usePortalShell()
@@ -87,9 +86,17 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
   const pageHasNavToggle = useStore($pageHasNavToggle)
-  const conversation = usePortalConversation(options.active)
+  useStore($tabStripDefault)
   const strip = tabStripVisibleForZone({ ...options, mode: node.tabStrip })
-  const sidePanel = portal && !node.minimized && isSidePanelZone(node.panes)
+  const tree = $layoutTree.get()
+  const zoneKind = portal
+    ? classifyPortalZone(node, {
+        active: options.active,
+        headerVeto: paneChrome(options.paneFor(options.active)).headerVeto,
+        tree,
+        workspaceIsPage: page
+      })
+    : 'standard'
 
   const toOverflowEntries = (): OverflowTabEntry[] =>
     options.shown.map(id => {
@@ -109,7 +116,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
       }
     })
 
-  if (portal && options.active === 'sessions') {
+  if (zoneKind === 'sessions') {
     return {
       conversationBar: false,
       conversationHeader: null,
@@ -119,35 +126,45 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
-  if (sidePanel) {
+  if (zoneKind === 'side-panel') {
     const onlyOverview = options.shown.length <= 1 && options.shown[0] === OVERVIEW_PANE_ID
     const overflowCount = Math.max(0, options.shown.length - 3)
+    const stripVisible = advanced || !onlyOverview
+
     return {
       conversationBar: false,
-      conversationHeader: null,
+      // Simple hides the strip while Overview is alone, and the strip carries
+      // the "+": float it over the pane instead, or the first page is unreachable.
+      conversationHeader: stripVisible ? null : (
+        <div className="portal-panel-floating-tools" data-slot="portal-panel-floating-tools">
+          <PortalPanelNewTabButton floating />
+        </div>
+      ),
       hideNewTab: true,
       pinFirstPaneId: OVERVIEW_PANE_ID,
       stripless: true,
       stripTrailing: (
         <>
           {overflowCount > 0 && <PortalTabOverflowChip hiddenCount={overflowCount} tabs={toOverflowEntries()} />}
-          {advanced && (
+          {advanced ? (
             <>
-              <PortalPanelAddToolMenu groupId={node.id} />
+              <PortalPanelAddToolMenu groupId={node.id} shownPanes={options.shown} />
               <PortalPanelMoreMenu shownPanes={options.shown} />
             </>
+          ) : (
+            <PortalPanelNewTabButton />
           )}
         </>
       ),
-      stripVisible: advanced ? true : !onlyOverview
+      stripVisible
     }
   }
 
-  if (conversation && !node.minimized) {
+  if (zoneKind === 'conversation') {
     if (!advanced) {
       return {
         conversationBar: false,
-        conversationHeader: <PortalSimpleFloatingToggle paneId={options.active} />,
+        conversationHeader: <PortalSimpleFloatingToggle groupId={node.id} paneId={options.active} />,
         hideNewTab: true,
         stripless: true,
         stripVisible: false
@@ -182,21 +199,31 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
     }
   }
 
-  if (
-    shouldShowCompactWorkspacePageNav({
-      active: options.active,
-      compact,
-      minimized: node.minimized,
-      page,
-      pageHasNavToggle,
-      pathname,
-      portal
-    })
-  ) {
+  if (zoneKind === 'page') {
+    if (
+      shouldShowCompactWorkspacePageNav({
+        active: options.active,
+        compact,
+        minimized: node.minimized,
+        page,
+        pageHasNavToggle,
+        pathname,
+        portal
+      })
+    ) {
+      return {
+        conversationBar: false,
+        conversationHeader: null,
+        headerLeading: <PortalCompactPageNavToggle />,
+        stripless: true,
+        stripVisible: strip
+      }
+    }
+
     return {
       conversationBar: false,
       conversationHeader: null,
-      headerLeading: <PortalCompactPageNavToggle />,
+      stripless: true,
       stripVisible: strip
     }
   }
@@ -211,7 +238,7 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
 /** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1).
  *  Below wide the rail is already a sheet, so the top strip also carries the left/nav toggle: otherwise a
  *  narrow window loses every way back to the chat list (HADESK-318). Wide keeps the lone right toggle. */
-function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
+function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
   const { t } = useI18n()
   const { left, right } = useSidebarEdges()
@@ -227,14 +254,19 @@ function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
   const navLabel = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
 
   return (
-    <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle">
+    <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
+      <div
+        className="portal-simple-chip-host [-webkit-app-region:no-drag]"
+        data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
+        id={simpleChatChipHostId(groupId)}
+      />
       {narrow ? (
         <Tip label={navLabel} placement="toolbar">
           <button
             aria-expanded={left.expanded}
             aria-label={navLabel}
             aria-pressed={left.open}
-            className="portal-simple-panel-toggle portal-simple-panel-toggle-left"
+            className="portal-simple-panel-toggle portal-simple-panel-toggle-left [-webkit-app-region:no-drag]"
             data-active={left.open || undefined}
             data-slot="portal-simple-nav-toggle"
             onClick={() => left.toggle()}
@@ -250,7 +282,7 @@ function PortalSimpleFloatingToggle({ paneId }: { paneId: string }) {
           aria-expanded={right.expanded}
           aria-label={label}
           aria-pressed={right.open}
-          className="portal-simple-panel-toggle"
+          className="portal-simple-panel-toggle [-webkit-app-region:no-drag]"
           data-active={right.open || undefined}
           onClick={() => right.toggle()}
           onPointerDown={event => event.stopPropagation()}

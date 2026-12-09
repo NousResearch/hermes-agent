@@ -140,7 +140,7 @@ function serveStatic(req, res) {
 http.createServer((req, res) => {
   if (req.url.startsWith('/api')) proxyToApi(req, res);
   else serveStatic(req, res);
-}).listen(PORT, () => console.log(`GitNexus proxy on http://localhost:${PORT}`));
+}).listen(PORT, '127.0.0.1', () => console.log(`GitNexus proxy on http://127.0.0.1:${PORT}`));
 ```
 
 ### 5. Start the Services
@@ -153,7 +153,7 @@ npx gitnexus serve &
 node "$GITNEXUS_DIR/proxy.mjs" "$GITNEXUS_DIR/gitnexus-web/dist" 8888 &
 ```
 
-Verify: `curl -s http://localhost:8888/api/repos` should return the indexed repo(s).
+Verify: `curl -s http://127.0.0.1:8888/api/repos` should return the indexed repo(s).
 
 ### 6. Tunnel with Cloudflare (optional — for remote access)
 
@@ -168,7 +168,7 @@ if ! command -v cloudflared &>/dev/null; then
 fi
 
 # Start tunnel (--config /dev/null avoids conflicts with existing named tunnels)
-cloudflared tunnel --config /dev/null --url http://localhost:8888 --no-autoupdate --protocol http2
+cloudflared tunnel --config /dev/null --url http://127.0.0.1:8888 --no-autoupdate --protocol http2
 ```
 
 The tunnel URL (e.g., `https://random-words.trycloudflare.com`) is printed to stderr.

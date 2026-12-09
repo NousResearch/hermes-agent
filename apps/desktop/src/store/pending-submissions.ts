@@ -1,5 +1,13 @@
+import type { SessionRuntimeInfo } from '@/types/hermes'
+
 import { noteListedSubmissions } from './admitted-submissions'
-import { getQueuedPrompts, type QueuedPromptEntry, queuedSubmissionId, writeSessionQueue } from './composer-queue'
+import {
+  getQueuedPrompts,
+  type QueuedPromptEntry,
+  queuedSubmissionId,
+  reconcileOwnerQueueHold,
+  writeSessionQueue
+} from './composer-queue'
 import { $sessions, resolveComposerSessionKey } from './session'
 
 // One localStorage key per (session, admission). Every Desktop window of the origin shares this
@@ -324,8 +332,14 @@ function updateKnownReceipts(known: Record<string, PendingSubmission>, value: Ra
 }
 
 /** Project one pending snapshot onto the session's queue. `fence` orders canonical snapshots so a
- *  delayed older one cannot retire an admission a newer one still listed. */
-export function reconcilePendingSubmissions(storedId: string, value: unknown, fence?: PendingSnapshotFence): void {
+ *  delayed older one cannot retire an admission a newer one still listed. `held` is the snapshot's
+ *  `queue_held` (absent from an owner that cannot hold its queue on a Stop). */
+export function reconcilePendingSubmissions(
+  storedId: string,
+  value: unknown,
+  fence?: PendingSnapshotFence,
+  held?: unknown
+): void {
   if (!Array.isArray(value)) {
     return
   }
@@ -353,6 +367,34 @@ export function reconcilePendingSubmissions(storedId: string, value: unknown, fe
   if (JSON.stringify(current) !== JSON.stringify(next)) {
     writeSessionQueue(key, next)
   }
+
+  reconcileQueueHold(key, held, fence)
+}
+
+// The newest snapshot fence each queue's hold was read from: the hold has no per-row fence, so a
+// delayed older snapshot must not lift (or set) the pause a newer one reported.
+const holdFences = new Map<string, PendingSnapshotFence>()
+
+function reconcileQueueHold(key: string, held: unknown, fence?: PendingSnapshotFence): void {
+  if (typeof held !== 'boolean' || predates(fence, holdFences.get(key))) {
+    return
+  }
+
+  if (fence) {
+    holdFences.set(key, fence)
+  }
+
+  reconcileOwnerQueueHold(key, held)
+}
+
+/** Project a runtime info snapshot's pending set (and its queue hold) onto `storedId`'s queue. */
+export function reconcileRuntimeInfoPending(storedId: string, info: SessionRuntimeInfo): void {
+  reconcilePendingSubmissions(
+    storedId,
+    info.pending_submissions,
+    pendingSnapshotFence(info.replay_epoch, info.last_sequence),
+    info.queue_held
+  )
 }
 
 /** The fence of a canonical frame or snapshot, when it carries a usable one. */

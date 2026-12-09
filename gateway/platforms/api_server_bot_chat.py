@@ -98,7 +98,11 @@ async def reset_local_title_owner(store, title, include_hidden, source=None):
     It applies the listing's own filters: hidden only with ``include_hidden``, never an archived
     row (a deliberate archive stays put; the reaper-archive resurrection is the caller's), and
     ``source`` when one is given."""
-    return await asyncio.to_thread(_reset_local_title_owner, store, title, include_hidden, source) if title else []
+    if not title:
+        return []
+    gate = getattr(store, '_gate', None)
+    runner = gate.to_thread if gate is not None else asyncio.to_thread
+    return await runner(_reset_local_title_owner, store, title, include_hidden, source)
 
 
 def _reset_local_title_owner(store, title, include_hidden, source=None):

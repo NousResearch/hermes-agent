@@ -127,7 +127,7 @@ def test_web_router_reads_live_reset_transcript_timeline_around_and_single_messa
         )
         assert msgs.status_code == 200, msgs.text
         body = msgs.json()
-        assert body["session_id"] == reset_bot_chat.child
+        assert body["session_id"] == reset_bot_chat.owner
         assert [m["content"] for m in body["messages"]] == [
             "fresh december question",
             "fresh december live reply",
@@ -136,7 +136,7 @@ def test_web_router_reads_live_reset_transcript_timeline_around_and_single_messa
         timeline = client.get(f"/api/sessions/{reset_bot_chat.owner}/timeline")
         assert timeline.status_code == 200, timeline.text
         tl = timeline.json()
-        assert tl["session_id"] == reset_bot_chat.child
+        assert tl["session_id"] == reset_bot_chat.owner
         assert [e["preview"] for e in tl["entries"]] == ["fresh december question"]
 
         around = client.get(
@@ -144,7 +144,7 @@ def test_web_router_reads_live_reset_transcript_timeline_around_and_single_messa
         )
         assert around.status_code == 200, around.text
         ar = around.json()
-        assert ar["session_id"] == reset_bot_chat.child
+        assert ar["session_id"] == reset_bot_chat.owner
         assert [m["content"] for m in ar["messages"]] == [
             "fresh december question",
             "fresh december live reply",
@@ -155,7 +155,7 @@ def test_web_router_reads_live_reset_transcript_timeline_around_and_single_messa
         )
         assert single.status_code == 200, single.text
         sm = single.json()
-        assert sm["session_id"] == reset_bot_chat.child
+        assert sm["session_id"] == reset_bot_chat.owner
         assert sm["message"]["content"] == "fresh december live reply"
 
         # A second reset leaves the intermediate reset segment directly readable without hijacking it.
@@ -173,7 +173,7 @@ def test_web_router_reads_live_reset_transcript_timeline_around_and_single_messa
         _append(reset_bot_chat.store, second, [{"role": "user", "content": "second reset turn", "timestamp": 3000.0}])
 
         latest = client.get(f"/api/sessions/{reset_bot_chat.owner}/messages").json()
-        assert latest["session_id"] == second
+        assert latest["session_id"] == reset_bot_chat.owner
         assert [m["content"] for m in latest["messages"]] == ["second reset turn"]
 
         historical = client.get(f"/api/sessions/{reset_bot_chat.child}/messages").json()
@@ -371,5 +371,5 @@ def test_untracked_compression_after_reset_resolves_to_deepest_tip(reset_bot_cha
     app.include_router(manage_router)
     with TestClient(app) as client:
         msgs = client.get(f"/api/sessions/{reset_bot_chat.owner}/messages").json()
-        assert msgs["session_id"] == comp_tip
+        assert msgs["session_id"] == reset_bot_chat.owner
         assert msgs["messages"][-1]["content"] == "post-compression reply"

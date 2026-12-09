@@ -2,6 +2,7 @@ name: Plugin catalog trusted tier
 
 # Merge gate: a PR that adds a plugin-catalog entry at `tier: official` or `tier: verified`, or
 # moves an entry onto one of those tiers, or newly sets `default: true` (installed in every home),
+# or adds/changes `reviewed_scan_findings` (or moves the pin of an entry carrying it),
 # needs an approval from teknium1 or unsupportedpastels.
 # scripts/ci/catalog_trusted_tier_approval.py decides and posts the commit status
 # "Plugin catalog trusted-tier approval" on the PR head; the protect-main ruleset requires it, so
@@ -59,8 +60,12 @@ jobs:
       - name: Post the verdict for the relayed head
         env:
           GH_TOKEN: ${{ github.token }}
-          # PR-controlled strings: passed as env, never spliced into the script.
-          HEAD_REF: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+          # PR-controlled strings (the relay sets its own title): passed as env, never spliced
+          # into the script, and only a lookup hint there.
+          RELAY_TITLE: ${{ github.event.workflow_run.display_title }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          BASE: ${{ github.event.repository.default_branch }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: python3 -I scripts/ci/catalog_trusted_tier_approval.py --head "$HEAD_REF" --sha "$HEAD_SHA"
+        run: >-
+          python3 -I scripts/ci/catalog_trusted_tier_approval.py
+          --sha "$HEAD_SHA" --base "$BASE" --relay-title "$RELAY_TITLE"

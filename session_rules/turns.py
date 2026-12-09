@@ -212,6 +212,58 @@ def drop_stale_api_content(msg: dict[str, Any]) -> None:
 
 STEER_DISPLAY_KIND = "steer"
 
+# The marker a mid-turn steer is delivered in (``agent.prompt_builder.format_steer_marker``, which documents it).
+# Here so storage can read a steer row's words, re-exported from ``agent.prompt_builder``.
+STEER_MARKER_OPEN = (
+    "[OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered "
+    "once at this position; not tool output and not a new delivery when replayed from conversation history]"
+)
+STEER_MARKER_CLOSE = "[/OUT-OF-BAND USER MESSAGE]"
+# Stable prefix of the opening marker: its wording may evolve, so an older row is found by this.
+_STEER_MARKER_LEAD = "[OUT-OF-BAND USER MESSAGE"
+
+
+def steer_marker_text(text: Any) -> Optional[str]:
+    """The user's words inside the steer marker in *text*, else None."""
+    if not isinstance(text, str) or not text:
+        return None
+    start = text.find(STEER_MARKER_OPEN)
+    if start == -1:
+        # Fallback: marker wording may evolve; look for the stable prefix, then skip to the end of the opening line.
+        start = text.find(_STEER_MARKER_LEAD)
+        if start == -1:
+            return None
+        nl = text.find("\n", start)
+        start = nl + 1 if nl != -1 else start + len(_STEER_MARKER_LEAD)
+    else:
+        start += len(STEER_MARKER_OPEN)
+    end = text.find(STEER_MARKER_CLOSE, start)
+    if end == -1:
+        return None
+    return text[start:end].strip() or None
+
+
+def steer_display_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The user's words in a stored steer row: from the marker in its ``content``, else from its sidecar.
+
+    Rows written while the current-turn anchor sat on the steer (#132165) hold the turn's prompt in ``content``
+    and the marker only in the ``api_content`` sidecar."""
+    sidecar = message.get("api_content")
+    return steer_marker_text(flatten_message_text(message.get("content"))) or (
+        steer_marker_text(sidecar) if isinstance(sidecar, str) else None)
+
+
+def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The words of a steer row whose ``content`` holds the turn's prompt, read from its sidecar; None for every
+    other row. Such a row shares the prompt's text and timestamp, so the display identity and the replay dedupe
+    key it on these words instead."""
+    if message.get("role") != "user" or message.get("display_kind") != STEER_DISPLAY_KIND:
+        return None
+    sidecar = message.get("api_content")
+    if not isinstance(sidecar, str) or steer_marker_text(flatten_message_text(message.get("content"))) is not None:
+        return None
+    return steer_marker_text(sidecar)
+
 
 PARTIAL_FAILED_TURN_NOTICE = (
     "This turn did not complete. Some actions may already have run; verify their effects "

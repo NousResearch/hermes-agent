@@ -1425,6 +1425,8 @@ userMessages.turn.code.contentPolicyBlocked.hint: "Reformúlala y envíala de nu
 userMessages.turn.code.contentPolicyBlocked.title: "El proveedor del modelo rechazó esta solicitud (política de contenido)"
 userMessages.turn.code.contextOverflow.hint: "Ejecuta /compress y luego /retry."
 userMessages.turn.code.contextOverflow.title: "La conversación es demasiado larga para este modelo"
+userMessages.turn.code.dataPolicyDenied.hint: "Cambia a un modelo que no entrene con /model o empieza un chat nuevo con /new."
+userMessages.turn.code.dataPolicyDenied.title: "Este modelo puede entrenarse con tus datos, y este chat contiene un resultado de una app conectada"
 userMessages.turn.code.formatError.hint: "Prueba /retry; si persiste, cambia de modelo con /model."
 userMessages.turn.code.formatError.hintNoRetry: "Elige otro modelo con /model; si persiste, cambia de modelo con /model."
 userMessages.turn.code.formatError.title: "El proveedor del modelo rechazó el formato de la solicitud"

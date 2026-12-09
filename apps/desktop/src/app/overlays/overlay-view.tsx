@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { createContext, type CSSProperties, type ReactNode, useContext, useEffect, useLayoutEffect, useRef } from 'react'
 
-import { useNativeWindowControlsWidth } from '@/app/shell/hooks/use-window-controls-overlay-width'
+import { useNativeWindowControlsReserve } from '@/app/shell/hooks/use-window-controls-overlay-width'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { ShellSheetScrim } from '@/app/shell/shell-sheet-view'
 import { TITLEBAR_HEIGHT } from '@/app/shell/titlebar'
@@ -214,7 +214,7 @@ export function OverlayView({
   // overlay renders beside that subtree, not inside it — so a page that runs flush to the window's
   // end (below) would read 0 and put its close button on top of the native X on Windows/Linux.
   // Re-pin the real footprint here, exactly as --titlebar-height is re-pinned.
-  const nativeControlsWidth = useNativeWindowControlsWidth()
+  const nativeControlsReserve = useNativeWindowControlsReserve()
 
   const closeOverlay = () => {
     triggerHaptic('close')
@@ -292,7 +292,7 @@ export function OverlayView({
           ? undefined
           : ({
               '--titlebar-height': `${page ? titlebarHeight : TITLEBAR_HEIGHT}px`,
-              ...(page ? { '--window-controls-right': `${nativeControlsWidth}px` } : null)
+              ...(page ? { '--window-controls-right': nativeControlsReserve } : null)
             } as CSSProperties)
       }
       // A redesign page's container is programmatically focused (usePageOverlayFocus) so Tab enters

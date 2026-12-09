@@ -1,4 +1,6 @@
 name: Plugin catalog review relay
+# The gate reads the PR number from this title: workflow_run carries no PR for a fork's run.
+run-name: Relay PR ${{ github.event.pull_request.number }}
 
 # Wakes plugin-catalog-trusted-tier.yml (workflow_run) on every PR push and every review, so the
 # trusted-tier status follows new heads and approvals from teknium1 or unsupportedpastels. These

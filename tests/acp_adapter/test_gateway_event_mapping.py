@@ -117,6 +117,32 @@ async def test_an_answered_clarify_card_is_closed():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('kind, prompt', [
+    ('approval', {'command': 'rm -r x', 'description': 'recursive delete', 'choices': ['once', 'deny']}),
+    ('clarify', {'question': 'Which?', 'choices': ['A', 'B']}),
+])
+async def test_a_card_settled_elsewhere_is_closed(kind, prompt):
+    """A prompt answered by another viewer or by Hermes's timeout settles while the editor's card is
+    still waiting: the card closes as ``failed`` instead of staying pending with dead buttons."""
+    editor = agent()
+    shown = asyncio.Event()
+
+    async def never_answered(**_kwargs):
+        shown.set()
+        await asyncio.Event().wait()
+    editor._conn.request_permission.side_effect = never_answered
+    prompt = {'kind': kind, 'prompt_id': 'p', 'execution_generation': 1, **prompt}
+    await project(editor, f'{kind}.request', prompt)
+    await asyncio.wait_for(shown.wait(), 2)
+    await project(editor, f'{kind}.settled', {'prompt_id': 'p', 'execution_generation': 1})
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    card = editor._conn.request_permission.await_args.kwargs['tool_call']
+    (closed,) = updates(editor)
+    assert (closed.tool_call_id, closed.status) == (card.tool_call_id, 'failed')
+
+
+@pytest.mark.asyncio
 async def test_assistant_chunks_carry_a_message_id_that_changes_at_each_new_message():
     """ACP clients group chunks into one reply by ``messageId``; the in-process agent closed the id at each
     tool boundary and at turn end, so separate replies never merge into one bubble."""

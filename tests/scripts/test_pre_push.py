@@ -8,6 +8,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from scripts import pre_push
 
 REPO = Path(__file__).resolve().parents[2]
@@ -631,3 +633,15 @@ def test_hook_from_linked_worktree_runs_subdirectory_checks_against_the_worktree
     monkeypatch.delenv("GIT_WORK_TREE")
     monkeypatch.setattr("sys.stdin", io.StringIO(f"refs/heads/feature {local_sha} refs/heads/feature {'0' * 40}\n"))
     assert pre_push.main(["--repo", str(wt), "--from-stdin"]) == 0
+
+
+def test_oxlint_job_passes_when_every_changed_file_is_ignored_by_the_workspace_config():
+    """Regenerated contracts are oxlint-ignored; a push that only changes them must not fail on an empty selection."""
+    oxlint = REPO / "node_modules/oxlint/bin/oxlint"
+    if shutil.which("node") is None or not oxlint.is_file():
+        pytest.skip("node + root node_modules (just js-install) are needed to run the real oxlint")
+    changed = ["apps/shared/src/gateway-contract.generated.ts"]
+    jobs, _notices = pre_push._plan_js_jobs(REPO, changed, set(changed), "HEAD", has_js_tools=True, oxlint_bin=oxlint)
+    (job,) = [j for j in jobs if j.label.startswith("oxlint (shared")]
+    proc = subprocess.run(job.argv, cwd=job.cwd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=120, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr

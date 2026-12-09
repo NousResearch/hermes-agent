@@ -1,4 +1,4 @@
-import { requestGatewayForAgent } from '@/store/gateway'
+import { activeGatewayConnectionId, requestGatewayForAgent } from '@/store/gateway'
 import {
   $activeGatewayProfile,
   $newChatProfile,
@@ -13,7 +13,9 @@ import {
   $currentFastMode,
   $currentReasoningEffort,
   $currentServiceTier,
-  getComposerModelSelection
+  composerScopeForOwner,
+  getComposerModelSelection,
+  getComposerSelectionScope
 } from '@/store/session'
 import type { SessionCreateResponse } from '@/types/hermes'
 
@@ -125,6 +127,24 @@ export async function createGatewaySession(
   return create(params)
 }
 
+// Snapshot the destination owner's saved composer pick before Send awaits
+// gateway activation (or when a multiplexed profile rides the primary socket).
+function composerPickForCreate(capturedRoute: AgentProfileRoute | null) {
+  if (!capturedRoute) {
+    return getComposerModelSelection()
+  }
+
+  const targetProfile = normalizeProfileKey(capturedRoute.profile)
+  const targetScope = composerScopeForOwner(capturedRoute.connectionId, targetProfile)
+  const activeScope = getComposerSelectionScope()
+  const activeMatchesTarget =
+    capturedRoute.connectionId === activeGatewayConnectionId() &&
+    targetProfile === normalizeProfileKey($activeGatewayProfile.get()) &&
+    (activeScope === '' || activeScope === targetScope)
+
+  return getComposerModelSelection(activeMatchesTarget ? undefined : targetScope)
+}
+
 // `session.create` params from the current profile + sticky-UI model/effort/fast,
 // ensuring the gateway is on that profile first. Shared by the primary send path
 // and the "open in split" tile path; `cwd` is the one thing that differs (the
@@ -152,7 +172,7 @@ export async function desktopSessionCreateParams(
   // the live agent (applySavedMainModel) and only flips the source to 'default'.
   // Shipping that stale value as an override pins every new chat to the old
   // model. Omit model/provider unless the source is 'manual'.
-  const picked = getComposerModelSelection()
+  const picked = composerPickForCreate(capturedRoute)
   const isManualSelection = picked.source === 'manual'
 
   const selection = {

@@ -1,4 +1,4 @@
-"""The per-path ``load_env_file()`` memo in ``agent.secret_scope``.
+"""The per-path ``load_env_file()`` memo in ``hermes_cli.profile_env``.
 
 ``build_profile_secret_scope()`` sits on the gateway's hot paths (every turn, cron fire, MCP/browser
 adoption, housekeeping drain) and used to re-read and re-parse the profile ``.env`` on each call.

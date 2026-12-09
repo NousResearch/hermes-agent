@@ -16,7 +16,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
-from hermes_cli.profile_env import load_env_file
+from hermes_cli import profile_env
 
 logger = logging.getLogger(__name__)
 
@@ -202,11 +202,11 @@ def build_profile_terminal_scope(
             if not isinstance(exc, PermissionError) or managed_scope.pinned_terminal_backend() is None:
                 raise TerminalPolicyUnavailable(f"cannot read {env_path}: {exc}") from exc
 
-        profile_env = load_env_file(env_path)
-        scope.update((k, str(v)) for k, v in profile_env.items() if k.startswith("TERMINAL_"))
+        dotenv = profile_env.load_env_file(env_path)
+        scope.update((k, str(v)) for k, v in dotenv.items() if k.startswith("TERMINAL_"))
         # Provenance, not value: an image WRITTEN in the profile's .env is the user's choice even when
         # it spells the default (same rule apply_terminal_config_to_env applies to a set env var).
-        image_pinned = "TERMINAL_DOCKER_IMAGE" in profile_env
+        image_pinned = "TERMINAL_DOCKER_IMAGE" in dotenv
     else:
         image_pinned = False
     if env_overlay:

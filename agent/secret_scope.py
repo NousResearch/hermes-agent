@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Callable, Dict, Mapping, Optional, Tuple
 
 from hermes_cli import profile_env
-# Old updaters (tests/compat/old_updater_surface.json) and catalog plugins import these names from here.
+# Kept importable from here: old updaters load load_env_file and _is_global_env after the checkout swap
+# (tests/compat/old_updater_surface.json), and catalog plugins import all three
+# (scripts/ci/catalog_core_imports/).
 from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
 from hermes_cli.profile_env import is_global_env as _is_global_env
 

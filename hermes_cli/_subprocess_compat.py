@@ -785,7 +785,8 @@ def _workspace_git(env: Mapping[str, str]) -> tuple[str, tuple[int, int, int]] |
     """Absolute path and version of the ``git`` that *env* resolves. Guarded calls spawn that path
     (Windows' CreateProcess search would not follow *env*'s PATH for a bare ``git``)."""
     resolver = _git_resolver()
-    git = resolver.inspect_git(env).executable if resolver else shutil.which("git", path=env.get("PATH", os.defpath))
+    # Without hermes_platform (cold bootstrap) automatic workspace git is skipped rather than guessed.
+    git = resolver.inspect_git(env).executable if resolver else None
     if git is None:
         return None
     git = os.path.abspath(git)

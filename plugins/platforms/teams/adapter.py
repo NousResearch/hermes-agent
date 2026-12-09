@@ -17,8 +17,10 @@ import asyncio
 import importlib.util
 import json
 import logging
+import os
 import re
 import sys
+import stat
 import uuid
 from collections import deque
 from contextlib import contextmanager, suppress
@@ -29,7 +31,7 @@ from pathlib import Path
 from threading import Lock
 from time import monotonic
 from typing import Any, Callable, Coroutine, Dict, Iterator, Optional
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from weakref import WeakSet
 
 try:
@@ -61,6 +63,7 @@ MessageActivity: Any = None
 ConversationReference: Any = None
 TypingActivityInput: Any = None
 AdaptiveCardInvokeActivity: Any = None
+FileConsentInvokeActivity: Any = None
 AdaptiveCardActionCardResponse: Any = None
 AdaptiveCardActionMessageResponse: Any = None
 AdaptiveCardInvokeResponse: Any = None
@@ -468,6 +471,7 @@ _SDK_IMPORTS = {
     "microsoft_teams.api": ("MessageActivity", "ConversationReference"),
     "microsoft_teams.api.activities.typing": ("TypingActivityInput",),
     "microsoft_teams.api.activities.invoke.adaptive_card": ("AdaptiveCardInvokeActivity",),
+    "microsoft_teams.api.activities.invoke.file_consent": ("FileConsentInvokeActivity",),
     "microsoft_teams.api.models.adaptive_card": ("AdaptiveCardActionCardResponse", "AdaptiveCardActionMessageResponse"),
     "microsoft_teams.api.models.invoke_response": ("InvokeResponse", "AdaptiveCardInvokeResponse"),
     "microsoft_teams.apps.http.adapter": ("HttpMethod", "HttpRequest", "HttpResponse", "HttpRouteHandler"),
@@ -547,6 +551,65 @@ _APPROVAL_LABEL_KEYS = {
     "once": "platform.teams.approval.resolved_once", "session": "platform.teams.approval.resolved_session",
     "always": "platform.teams.approval.resolved_always", "deny": "platform.teams.approval.resolved_deny",
 }
+
+
+# FileConsentCard flow (personal chats only): Bot Framework rejects data: URIs
+# for non-image attachments, so a local document is offered with a consent
+# card, uploaded to the user's OneDrive on accept, then shown as a FileInfoCard.
+_FILE_CONSENT_CARD_TYPE = "application/vnd.microsoft.teams.card.file.consent"
+_FILE_INFO_CARD_TYPE = "application/vnd.microsoft.teams.card.file.info"
+_FILE_CONSENT_TTL_SECONDS = 15 * 60
+_FILE_CONSENT_MAX_BYTES = 10 * 1024 * 1024
+_FILE_CONSENT_MAX_PENDING = 32
+# The token round-trips through Teams and becomes a filename on disk;
+# secrets.token_urlsafe(24) yields 32 chars of exactly this charset.
+_FILE_CONSENT_TOKEN_RE = re.compile(r"^[A-Za-z0-9_\-]{16,64}$")
+# OneDrive upload sessions require every chunk but the last to be a multiple
+# of 320 KiB (and at most 60 MiB).
+_FILE_UPLOAD_CHUNK_BYTES = 320 * 1024 * 32
+# The consent upload URL is a OneDrive-for-Business session on the user's
+# SharePoint host (commercial, GCC High, DoD, Germany, China/21Vianet); never PUT a
+# snapshot elsewhere. The leading dot keeps this a domain match, not a substring one.
+_FILE_UPLOAD_HOST_SUFFIXES = (
+    ".sharepoint.com", ".sharepoint.us", ".sharepoint-mil.us", ".sharepoint.de", ".sharepoint.cn",
+)
+_FILE_CONSENT_REQUIRES_ALLOWLIST = "⛔ File delivery requires TEAMS_ALLOWED_USERS to be configured."
+
+
+def _is_personal_chat_id(chat_id: str) -> bool:
+    """Fallback when no ConversationReference is cached: Graph 1:1 ids end with
+    ``@unq.gbl.spaces``, Bot Framework personal ids start with ``a:``; group and
+    channel ids are ``19:...@thread.*``."""
+    return chat_id.endswith("@unq.gbl.spaces") or chat_id.startswith("a:")
+
+
+def _safe_sharepoint_file_url(url: str) -> Any:
+    parsed = urlparse(url)
+    if (parsed.scheme != "https" or parsed.username is not None or parsed.password is not None
+            or parsed.port not in (None, 443)
+            or not (parsed.hostname or "").endswith(_FILE_UPLOAD_HOST_SUFFIXES)):
+        raise ValueError("Teams returned an unexpected file URL")
+    return parsed
+
+
+def _http_status(exc: Any) -> Optional[int]:
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    return status if isinstance(status, int) else None
+
+
+def _stage_file(path: str, target: Path) -> int:
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    with os.fdopen(fd, "rb") as source:
+        st = os.fstat(source.fileno())
+        if not stat.S_ISREG(st.st_mode) or not 0 < st.st_size <= _FILE_CONSENT_MAX_BYTES:
+            raise ValueError("Choose a non-empty local document up to 10 MiB.")
+        data = source.read(st.st_size)
+        if len(data) != st.st_size:
+            raise OSError("Document changed while being staged.")
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as snapshot:
+        snapshot.write(data)
+    return len(data)
 
 
 def _approval_body(cmd: str, desc: str, *, always: bool = False) -> list:
@@ -640,6 +703,10 @@ class TeamsAdapter(BasePlatformAdapter):
                 ctx: ActivityContext[AdaptiveCardInvokeActivity],
             ) -> InvokeResponse[AdaptiveCardActionMessageResponse]:
                 return await self._on_card_action(ctx)
+
+            @self._app.on_file_consent
+            async def _handle_file_consent(ctx: ActivityContext[FileConsentInvokeActivity]) -> None:
+                await self._on_file_consent(ctx)
 
             self._wire_plugin_handlers(self._app)
             await self._app.initialize()
@@ -894,10 +961,11 @@ class TeamsAdapter(BasePlatformAdapter):
         return self._invoke_card(body)
 
     @staticmethod
-    def _card_action_denied(from_account: Any) -> Optional[str]:
-        """Default-deny gate for approval clicks: require TEAMS_ALLOWED_USERS or an explicit
+    def _card_action_denied(from_account: Any, requires_allowlist_text: Optional[str] = None) -> Optional[str]:
+        """Default-deny gate for card clicks: require TEAMS_ALLOWED_USERS or an explicit
         TEAMS_ALLOW_ALL_USERS=true opt-in, else anyone who can message the bot could approve.
-        Returns the user-facing denial text, or ``None`` when allowed."""
+        Returns the user-facing denial text, or ``None`` when allowed; ``requires_allowlist_text``
+        replaces the approval-button wording when no allowlist is configured."""
         # Scoped reads: under multiplex os.environ is the DEFAULT profile's allow-all/allowlist.
         if _get_scoped_secret("TEAMS_ALLOW_ALL_USERS", "").strip().lower() in {"1", "true", "yes"}:
             return None
@@ -906,7 +974,7 @@ class TeamsAdapter(BasePlatformAdapter):
             logger.warning(
                 "[teams] card action rejected: TEAMS_ALLOWED_USERS not configured "
                 "and TEAMS_ALLOW_ALL_USERS not set — default deny")
-            return t("platform.teams.approval.requires_allowlist")
+            return requires_allowlist_text or t("platform.teams.approval.requires_allowlist")
         clicker_id = getattr(from_account, "aad_object_id", None) or getattr(from_account, "id", "")
         allowed_ids = {uid.strip() for uid in allowed_csv.split(",") if uid.strip()}
         if "*" not in allowed_ids and clicker_id not in allowed_ids:
@@ -981,12 +1049,206 @@ class TeamsAdapter(BasePlatformAdapter):
             with suppress(Exception):
                 await self._app.send(chat_id, TypingActivityInput())
 
+    def _is_personal_chat(self, chat_id: str) -> bool:
+        conv_ref = self._conv_refs.get(chat_id)
+        conv_type = getattr(getattr(conv_ref, "conversation", None), "conversation_type", None)
+        if conv_type:
+            return conv_type == "personal"
+        return _is_personal_chat_id(chat_id)
+
+    @staticmethod
+    def _file_consent_dir() -> Any:
+        from pathlib import Path
+        from hermes_constants import get_hermes_home
+        directory = Path(get_hermes_home()) / "teams_file_consents"
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        return directory
+
+    def _drop_file_consent(self, token: str) -> None:
+        with suppress(OSError):
+            directory = self._file_consent_dir()
+            for suffix in (".bin", ".json", ".claimed"):
+                with suppress(OSError):
+                    (directory / f"{token}{suffix}").unlink()
+
+    def _prune_file_consents(self) -> None:
+        """Drop offers nobody answered within the TTL (their snapshots would otherwise pile up)."""
+        import time
+        cutoff = time.time() - _FILE_CONSENT_TTL_SECONDS
+        for entry in self._file_consent_dir().iterdir():
+            with suppress(OSError):
+                if entry.stat().st_mtime < cutoff:
+                    entry.unlink()
+
+    async def _send_file_consent(
+        self, chat_id: str, path: str, file_name: Optional[str] = None, caption: Optional[str] = None
+    ) -> SendResult:
+        """Offer a local file with a FileConsentCard. The file is snapshotted under
+        ``$HERMES_HOME/teams_file_consents`` because the agent's path may be a temp file that is
+        gone by the time the user accepts; the card context carries only an opaque token."""
+        import secrets
+        import time
+        from microsoft_teams.api import Attachment, MessageActivityInput
+
+        name = os.path.basename(file_name or path) or "file"
+        directory = self._file_consent_dir()
+        token = secrets.token_urlsafe(24)
+        blob = directory / f"{token}.bin"
+        try:
+            lock = self.__dict__.setdefault("_file_offer_lock", asyncio.Lock())
+            async with lock:
+                self._prune_file_consents()
+                if sum(1 for _ in directory.glob("*.bin")) >= _FILE_CONSENT_MAX_PENDING:
+                    return SendResult(success=False, retryable=False, error="Too many pending Teams file offers.")
+                size = await asyncio.to_thread(_stage_file, path, blob)
+            fd = os.open(directory / f"{token}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump({"name": name, "size": size, "chat_id": chat_id, "created": time.time()}, f)
+            card = Attachment(
+                content_type=_FILE_CONSENT_CARD_TYPE, name=name,
+                content={
+                    "description": caption or name,
+                    "sizeInBytes": size,
+                    "acceptContext": {"hermes_file_token": token},
+                    "declineContext": {"hermes_file_token": token},
+                })
+            activity = MessageActivityInput().add_attachments(card)
+            result = await self._send_via_conv_ref(chat_id, activity, activity)
+        except Exception as exc:
+            self._drop_file_consent(token)
+            status = _http_status(exc)
+            logger.warning("[teams] file offer failed (%s, HTTP status=%s)", type(exc).__name__, status)
+            permanent = isinstance(exc, (ValueError, FileNotFoundError, PermissionError, IsADirectoryError))
+            error = "Check that the document exists, is readable, and is between 1 byte and 10 MiB." if permanent else (
+                f"Teams refused the file offer (HTTP {status})." if status else "Teams could not offer the document.")
+            return SendResult(success=False, error=error, retryable=not permanent and
+                              (status is None or status == 429 or status >= 500))
+        logger.info("[teams] offered %s (%d bytes) via file consent card", name, size)
+        return SendResult(success=True, message_id=getattr(result, "id", None))
+
+    async def _on_file_consent(self, ctx: ActivityContext[FileConsentInvokeActivity]) -> None:
+        """Handle the user's Allow / Decline on a FileConsentCard. The invoke must be answered
+        quickly, so the upload runs as a background task; the SDK replies 200 when this returns."""
+        import time
+
+        activity = ctx.activity
+        value = activity.value
+        context = getattr(value, "context", None)
+        if not isinstance(context, dict):
+            context = getattr(context, "__dict__", None) or {}
+        token = str(context.get("hermes_file_token") or "")
+        if not _FILE_CONSENT_TOKEN_RE.fullmatch(token):
+            logger.warning("[teams] file consent invoke without a Hermes token; ignoring")
+            return
+        conv_id = getattr(activity.conversation, "id", None) or ""
+        raw_action = getattr(value, "action", None)
+        action = str(getattr(raw_action, "value", raw_action) or "").lower()
+        if not conv_id or action not in {"accept", "decline"}:
+            return
+        denied = self._card_action_denied(activity.from_, requires_allowlist_text=_FILE_CONSENT_REQUIRES_ALLOWLIST)
+        if denied:
+            await self.send(conv_id, denied)
+            return
+        try:
+            directory = self._file_consent_dir()
+            pending = directory / f"{token}.json"
+            claimed = directory / f"{token}.claimed"
+            meta = json.loads(pending.read_text(encoding="utf-8"))
+            if not isinstance(meta, dict) or meta.get("chat_id") != conv_id:
+                return
+            if float(meta.get("created") or 0) + _FILE_CONSENT_TTL_SECONDS < time.time():
+                self._drop_file_consent(token)
+                await self.send(conv_id, "That file offer has expired; ask me to send it again.")
+                return
+            # Scope and authorization are checked before a click can consume the offer.
+            os.rename(pending, claimed)
+        except FileNotFoundError:
+            await self.send(conv_id, "That file offer has expired or was already answered.")
+            return
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("[teams] could not read or claim a file offer (%s)", type(exc).__name__)
+            await self.send(conv_id, "That file offer could not be processed. Please ask for the file again.")
+            return
+        self._conv_refs[conv_id] = ctx.conversation_ref
+        if action == "decline":
+            self._drop_file_consent(token)
+            await self.send(conv_id, "File offer declined. Nothing was uploaded.")
+            return
+        task = asyncio.create_task(self._complete_file_consent(conv_id, token, meta, getattr(value, "upload_info", None)))
+        tasks = self.__dict__.setdefault("_file_consent_tasks", set())
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+        return
+
+    async def _complete_file_consent(self, chat_id: str, token: str, meta: dict, upload_info: Any) -> None:
+        name = str(meta.get("name") or "file")
+        try:
+            upload_url = str(getattr(upload_info, "upload_url", "") or "")
+            parsed = _safe_sharepoint_file_url(upload_url)
+            # Microsoft allows signed tempauth URLs without app-only authentication until March 1, 2027.
+            # Reject unsigned URLs rather than send documents through an unverified fallback.
+            if not any(k.casefold() == "tempauth" and any(values)
+                       for k, values in parse_qs(parsed.query).items()):
+                await self.send(chat_id, "Teams did not supply a supported signed upload URL. "
+                                "This adapter does not yet support authenticated file uploads.")
+                return
+            download_url = str(getattr(upload_info, "content_url", "") or "")
+            _safe_sharepoint_file_url(download_url)
+            await self._upload_to_consent_url(upload_url, self._file_consent_dir() / f"{token}.bin")
+            from microsoft_teams.api import Attachment, MessageActivityInput
+            card = Attachment(
+                content_type=_FILE_INFO_CARD_TYPE,
+                name=name,
+                content_url=download_url,
+                content={
+                    "uniqueId": getattr(upload_info, "unique_id", None),
+                    "fileType": getattr(upload_info, "file_type", None),
+                })
+            activity = MessageActivityInput().add_attachments(card)
+            await self._send_via_conv_ref(chat_id, activity, activity)
+            logger.info("[teams] delivered %s via file consent", name)
+        except Exception as exc:
+            status = _http_status(exc)
+            # HTTP exceptions can contain the signed URL or the storage response body.
+            reason = f"{type(exc).__name__} (HTTP {status})" if status else type(exc).__name__
+            logger.warning("[teams] file consent delivery failed: %s", reason)
+            with suppress(Exception):
+                await self.send(chat_id, f"Could not deliver the Teams file ({reason}). Ask me to send it again.")
+        finally:
+            self._drop_file_consent(token)
+
+    async def _upload_to_consent_url(self, upload_url: str, blob: Any) -> None:
+        """PUT the snapshot into the pre-authenticated OneDrive upload session, chunked with
+        Content-Range. The URL carries its own auth; no bearer token is sent."""
+        import httpx
+        from utils.url_safety import create_ssrf_safe_async_client
+        total = blob.stat().st_size
+        f = await asyncio.to_thread(open, blob, "rb")
+        with f:
+            async with create_ssrf_safe_async_client(timeout=30, follow_redirects=False, trust_env=False) as client:
+                start = 0
+                while start < total:
+                    chunk = await asyncio.to_thread(f.read, _FILE_UPLOAD_CHUNK_BYTES)
+                    if not chunk:
+                        raise OSError(f"snapshot shrank during upload at byte {start} of {total}")
+                    end = start + len(chunk) - 1
+                    resp = await client.put(
+                        upload_url, content=chunk,
+                        headers={"Content-Range": f"bytes {start}-{end}/{total}", "Content-Length": str(len(chunk))})
+                    expected = (200, 201) if end + 1 == total else (202,)
+                    if resp.status_code not in expected:
+                        raise httpx.HTTPStatusError(
+                            f"Upload did not complete with the expected status ({resp.status_code}).",
+                            request=resp.request, response=resp)
+                    start = end + 1
+
     async def _send_media_attachment(
-        self, chat_id: str, source: str, default_mime: str, caption: Optional[str] = None, media_label: str = "media"
+        self, chat_id: str, source: str, default_mime: str, caption: Optional[str] = None, media_label: str = "media",
+        file_name: Optional[str] = None,
     ) -> SendResult:
         """Send any media file/URL as a Teams attachment (shared by send_image/video/voice/document).
-        Remote ``http(s)://`` URLs are attached by reference; local paths (optional ``file://`` prefix)
-        are base64-encoded into a data URI. MIME is guessed from the path, else ``default_mime``."""
+        Remote URLs and existing media routes keep their existing behavior. Local non-image
+        documents use a FileConsentCard only in personal chats."""
         if not self._app:
             return SendResult(success=False, error="Teams app not initialized")
         try:
@@ -1000,6 +1262,13 @@ class TeamsAdapter(BasePlatformAdapter):
             else:
                 path = source.removeprefix("file://")
                 mime_type = mimetypes.guess_type(path)[0] or default_mime
+                if media_label == "document" and not mime_type.startswith("image/"):
+                    if not self._is_personal_chat(chat_id):
+                        return SendResult(
+                            success=False, retryable=False,
+                            error=("Teams accepts local non-image files only in a personal (1:1) chat, "
+                                   "through a file consent card; this conversation is a group chat or channel."))
+                    return await self._send_file_consent(chat_id, path, file_name=file_name, caption=caption)
                 data = await asyncio.to_thread(Path(path).read_bytes)
                 content_url = f"data:{mime_type};base64,{base64.b64encode(data).decode()}"
             activity = MessageActivityInput().add_attachments(Attachment(content_type=mime_type, content_url=content_url))
@@ -1030,7 +1299,8 @@ class TeamsAdapter(BasePlatformAdapter):
     async def send_document(self, chat_id: str, file_path: str, caption: Optional[str] = None, file_name: Optional[str] = None,
                             reply_to: Optional[str] = None, metadata: Optional[dict[str, Any]] = None, **kwargs) -> SendResult:
         return await self._send_media_attachment(
-            chat_id, file_path, "application/octet-stream", caption=caption, media_label="document")
+            chat_id, file_path, "application/octet-stream", caption=caption, media_label="document",
+            file_name=file_name)
 
     async def get_chat_info(self, chat_id: str) -> dict:
         return {"name": chat_id, "type": "unknown", "chat_id": chat_id}

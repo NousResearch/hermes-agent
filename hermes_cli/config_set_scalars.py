@@ -32,6 +32,12 @@ _SCALAR_WORDS = {
     'null': None, 'none': None, '~': None}
 
 
+# This mode is now string-valued, but its documented compatibility contract accepts
+# YAML booleans. Keep CLI writes for those legacy tokens typed so config files do
+# not misleadingly present them as mode strings.
+_LEGACY_BOOLEAN_CONFIG_KEYS = frozenset({"updates.pre_update_backup"})
+
+
 def _quoted_bool(stripped: str) -> Optional[bool]:
     """The bool a quoted boolean word spells (``'"true"'`` -> True), else None. Shell-quoted
     YAML scalars (``hermes config set gateway.strict '"true"'``) arrive with the quotes as literal

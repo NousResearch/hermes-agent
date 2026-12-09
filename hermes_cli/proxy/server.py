@@ -59,8 +59,8 @@ def _is_loopback_host(host: str) -> bool:
     return addr.is_loopback
 
 
-def _request_is_authorized(request: "web.Request", proxy_token: str) -> bool:
-    """Constant-time bearer check against the configured proxy token.
+def _request_is_authorized(authorization: str, proxy_token: str) -> bool:
+    """Constant-time bearer check of an ``Authorization`` value against the configured proxy token.
 
     With no token configured (loopback-only default), every request is accepted —
     matching the documented "use any bearer token in the client" UX for local
@@ -68,23 +68,10 @@ def _request_is_authorized(request: "web.Request", proxy_token: str) -> bool:
     """
     if not proxy_token:
         return True
-    header = request.headers.get("Authorization", "")
-    if not header.startswith("Bearer "):
+    scheme, _, presented = authorization.partition(" ")
+    if scheme.lower() != "bearer":  # the auth scheme is case-insensitive (RFC 9110 §11.1)
         return False
-    return hmac.compare_digest(header[len("Bearer "):].strip(), proxy_token)
-
-
-def _request_origin_blocked(request: "web.Request") -> bool:
-    """True when the request carries an Origin header (i.e. it came from a browser).
-
-    Non-browser HTTP clients (curl, SDKs, Open WebUI, Karakeep) never send Origin.
-    A browser page can only reach the proxy via CORS-simple cross-site requests
-    (no preflight for text/plain bodies); since the proxy attaches the operator's
-    real upstream credential, a web page must not be able to spend it — reject
-    all browser-originated requests outright rather than playing CORS whack-a-mole.
-    """
-    return bool(request.headers.get("Origin"))
-
+    return hmac.compare_digest(presented.strip().encode(errors="surrogateescape"), proxy_token.encode())
 
 
 def _require_aiohttp() -> None:
@@ -273,17 +260,13 @@ def create_app(adapter: UpstreamAdapter, bound_host: str = DEFAULT_HOST, proxy_t
     app = web.Application(client_max_size=MAX_REQUEST_BYTES, middlewares=[local_only])
     # AppKey: forward-compat with aiohttp versions that strip bare-string keys.
     app[web.AppKey("adapter", UpstreamAdapter)] = adapter
-    app[web.AppKey("proxy_token", str)] = proxy_token
 
     async def handle_health(request: web.Request) -> web.Response:
         authenticated = await asyncio.to_thread(adapter.is_authenticated)
         return web.json_response({"status": "ok", "upstream": adapter.display_name, "authenticated": authenticated})
 
     async def handle_proxy(request: web.Request) -> web.StreamResponse:
-        if _request_origin_blocked(request):
-            # A browser page must never spend the operator's upstream credential.
-            return _json_error(403, "browser-originated requests are not accepted by this proxy", code="origin_blocked")
-        if not _request_is_authorized(request, proxy_token):
+        if not _request_is_authorized(request.headers.get("Authorization", ""), proxy_token):
             return _json_error(401, "invalid or missing proxy bearer token", code="unauthorized")
         rel_path = "/" + request.match_info.get("tail", "").lstrip("/")
         if rel_path not in adapter.allowed_paths:
@@ -339,7 +322,7 @@ async def run_server(
         # who can reach the port spends the operator's upstream subscription.
         raise ValueError(
             f"refusing to bind {host} without an auth token: the proxy attaches your real "
-            f"upstream credential to every forwarded request. Set --token or "
+            f"upstream credential to every forwarded request. Set "
             f"{PROXY_TOKEN_ENV} to expose it beyond loopback."
         )
     app = create_app(adapter, bound_host=host, proxy_token=proxy_token)

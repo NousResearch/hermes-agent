@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import sys
 from typing import Any
 
@@ -39,25 +40,21 @@ def cmd_proxy_start(args: Any) -> int:
 
     host = getattr(args, "host", None) or DEFAULT_HOST
     port = getattr(args, "port", None) or DEFAULT_PORT
-    import os
-    proxy_token = getattr(args, "token", None) or os.environ.get(PROXY_TOKEN_ENV, "")
+    proxy_token = os.environ.get(PROXY_TOKEN_ENV, "")
     if not proxy_token and host and not _is_loopback_host(host):
         _err(
             f"Error: binding {host} without an auth token would expose an open proxy that "
             f"attaches your real {adapter.display_name} credential to anyone who can reach "
             f"that address.\n"
-            f"Pass --token <secret> or set {PROXY_TOKEN_ENV} to expose the proxy beyond loopback."
+            f"Set {PROXY_TOKEN_ENV} in your .env to expose the proxy beyond loopback."
         )
         return 2
     if proxy_token:
-        token_note = (
-            "  Auth required:  Bearer <the --token / "
-            f"{PROXY_TOKEN_ENV} value you set>\n"
-        )
+        token_note = f"  Auth required:  Bearer <the {PROXY_TOKEN_ENV} value you set>\n"
     else:
         token_note = (
             "  Use any bearer token in the client — the proxy attaches your real credential.\n"
-            "  (Loopback only; set --token to also allow remote clients.)\n"
+            f"  (Loopback only; set {PROXY_TOKEN_ENV} to also allow remote clients.)\n"
         )
     _err(
         f"Starting Hermes proxy for {adapter.display_name}\n"

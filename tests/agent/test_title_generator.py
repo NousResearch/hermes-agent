@@ -537,6 +537,9 @@ class TestMaybeAutoTitle:
             ({"provider": "auto"}, True),
             ({"provider": "subscription-cli-test"}, True),  # pinned to the same provider
             ({"provider": "openrouter"}, False),  # a hosted pin multiplexes independently
+            ({"provider": "main"}, True),  # the aux router resolves ``main`` to the turn's own provider
+            ({"provider": "subscription-cli-alias"}, True),  # a registered alias of the same provider
+            ({"provider": "Subscription-CLI-Alias"}, True),
         ],
     )
     def test_external_process_main_provider_defers_title_call_until_turn_settles(
@@ -554,8 +557,12 @@ class TestMaybeAutoTitle:
             base_url="process://subscription-cli-test",
             auth_type="external_process",
             process_command="claude",
+            aliases=("subscription-cli-alias",),
         ))
-        hermes_home.write_config({"auxiliary": {"title_generation": title_cfg}})
+        hermes_home.write_config({
+            "model": {"provider": "subscription-cli-test"},
+            "auxiliary": {"title_generation": title_cfg},
+        })
         main_runtime = {"provider": "subscription-cli-test", "base_url": "process://subscription-cli-test"}
         assert tg.title_upgrade_must_wait_for_turn(main_runtime) is deferred
 

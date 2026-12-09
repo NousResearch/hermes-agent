@@ -258,7 +258,12 @@ def _title_call_shares_external_process_route(main_provider: str) -> bool:
     except Exception:
         logger.debug("Failed to read title_generation.provider", exc_info=True)
         return True
-    return pinned in ("", "auto") or pinned == main_provider
+    if pinned in ("", "auto"):
+        return True
+    # The aux router canonicalises ``main`` and registered provider aliases to the provider they name;
+    # compare after the same resolution or such a pin would slip past as "a different provider".
+    from agent.auxiliary_client import _normalize_aux_provider
+    return _normalize_aux_provider(pinned) == _normalize_aux_provider(main_provider)
 
 
 def _is_self_hosted_provider(provider: str) -> bool:

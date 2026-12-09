@@ -480,14 +480,17 @@ def _reconcile_session_cwd_from_terminal(session: dict | None) -> bool:
     return True
 
 
-def _emit_settled_session_info(sid: str, session: dict, agent) -> None:
+def _emit_settled_session_info(sid: str, session: dict, agent, *, turn_id: str | None = None) -> None:
     """Emit end-of-turn ``session.info``, reconciling a settled cwd first (the agent has stopped moving; riding the
     turn-end event needs no new event type/round trip)."""
     try:
         _reconcile_session_cwd_from_terminal(session)
     except Exception:
         logger.debug("failed to reconcile settled session cwd", exc_info=True)
-    _emit("session.info", sid, _session_info(agent, session))
+    info = _session_info(agent, session)
+    if turn_id:
+        info["turn_id"] = turn_id
+    _emit("session.info", sid, info)
 
 
 def _session_source(session: dict | None) -> str:

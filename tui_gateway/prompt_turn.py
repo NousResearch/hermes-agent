@@ -333,6 +333,8 @@ def _commit_turn_history(
 
 
 def _result_status(result: dict) -> str:
+    if isinstance(terminal := result.get("terminal"), dict):
+        return terminal["status"]
     return (
         "interrupted" if result.get("interrupted")
         else "error" if result.get("error") else "complete")
@@ -531,6 +533,9 @@ class _TurnRun:
     prompt_text: str = ""
     marker_key: str = ""
     receipt_attempted: bool = False
+    turn_id: str = ""
+    user_row_id: int | None = None
+    terminal_sent: bool = False
 
 
 def _adopt_out_of_band_turns(session: dict) -> None:
@@ -830,6 +835,8 @@ def _invoke_agent(
         run_params = {}
     if "task_id" in run_params:
         run_kwargs["task_id"] = session["session_key"]
+    if "native_turn_id" in run_params and st.turn_id:
+        run_kwargs["native_turn_id"] = st.turn_id
     if display_kind and "persist_user_display_kind" in run_params:
         run_kwargs["persist_user_display_kind"] = display_kind
     if display_metadata and "persist_user_display_metadata" in run_params:
@@ -967,10 +974,39 @@ def _pause_mark(session: dict, status: str) -> dict:
     return {"paused": True} if status == "interrupted" and pause is True else {}
 
 
+def _settle_prompt_outcome(session: dict, st: _TurnRun, result: dict) -> dict | None:
+    from agent.turn_outcome import persist_terminal_turn, report_terminal_turn, terminal_row, terminal_turn
+
+    if st.agent is None:
+        return None
+    outcome = result.get("terminal")
+    if not outcome and not st.turn_id:
+        return None
+    created = not outcome
+    outcome = outcome or terminal_turn(result, st.turn_id)
+    if result.get("terminal_row_id"):
+        return outcome
+    receipt = _persisted_turn_receipt(st, "", "") if st.result is result else None
+    row_id = terminal_row(result, row_ids=set(receipt["row_ids"])) if receipt else None
+    if (row_id := row_id or st.user_row_id) is not None:
+        try:
+            with _session_db(session) as db, _persistence_for(db) as store:
+                if store is not None:
+                    outcome = persist_terminal_turn(
+                        store.messages, session.get("session_key") or "", row_id, outcome) or outcome
+        except Exception:
+            logger.warning("Could not persist terminal prompt outcome %s", outcome["id"], exc_info=True)
+    if created:
+        report_terminal_turn(st.agent, outcome, result.get("turn_exit_reason"))
+    return outcome
+
+
 def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None, cols: int):
     """``(payload, raw, status)`` for message.complete; retains/clears the inflight turn and
     settles the hosted-room terminal receipt."""
     result, agent = st.result, st.agent
+    if terminal := _settle_prompt_outcome(session, st, result):
+        result["terminal"] = terminal
     # Advisory {layer, code, retryable} descriptor; computed before the retain so resume
     # replay carries the same one, and before the text so the fallback copy can use it.
     _error_surface = None
@@ -997,6 +1033,8 @@ def _complete_turn_payload(session: dict, st: _TurnRun, status_note: str | None,
     if _is_bot_mode_session(session):
         raw = _bot_mode_delivery_text(raw, successful=status == "complete")
     payload = {"text": raw, "usage": _get_usage(agent), "status": status, **_pause_mark(session, status)}
+    if terminal and not payload.get("paused"):
+        payload["terminal"] = terminal
     if receipt:
         payload["persisted_turn"] = receipt
     if last_reasoning:
@@ -1072,6 +1110,16 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
                 f"{time.strftime('%Y-%m-%d %H:%M:%S')} · sid={sid} ===\n")
             f.write(traceback.format_exc())
     print(f"[gateway-turn] {error_type_name(e)}: {e}", file=sys.stderr, flush=True)
+    if st.terminal_sent:
+        return
+    if isinstance(st.result, dict) and (terminal := st.result.get("terminal")):
+        # The conversation already settled. A rendering or delivery error cannot change its outcome.
+        text, status, _ = _turn_outcome(st.result)
+        _emit("message.complete", sid, {
+            "text": text, "status": status, "terminal": terminal, "partial": bool(st.result.get("partial")),
+        })
+        st.terminal_sent = True
+        return
     # A finalizer exception can leave in-memory history at the turn-start snapshot.
     _restore_agent_history_after_turn_error(session, st.agent)
     if st.terminal_callback is not None and not st.receipt_attempted:
@@ -1083,7 +1131,10 @@ def _recover_turn_exception(sid: str, session: dict, st: _TurnRun, e: BaseExcept
             logger.exception("hosted room terminal receipt commit failed")
     try:
         # Same terminal error frame shape as the returned-error path.
-        _emit_terminal_turn_error(sid, session, e, retire_marker=st.receipt_committed)
+        terminal = _settle_prompt_outcome(session, st, {"failed": True, "turn_exit_reason": "local_processing_error"})
+        options = {"terminal": terminal} if terminal else {}
+        _emit_terminal_turn_error(sid, session, e, retire_marker=st.receipt_committed, **options)
+        st.terminal_sent = True
         st.error_retained = True
         st.error_detail = _turn_failure_detail(e, error_type_name(e), st.prompt_text)
     except Exception as emit_exc:
@@ -1213,8 +1264,12 @@ def _run_prompt_submit(
     # frames are the same here and in a compute-host child; dropped in run_body's finally.
     from tui_gateway.stream_segments import SESSION_KEY, TurnSegments  # bound functions run in server's globals
     session[SESSION_KEY] = segments = TurnSegments()
+    turn_id = segments.turn_id
+    with session["history_lock"]:
+        if isinstance(inflight := session.get("inflight_turn"), dict):
+            inflight["turn_id"] = turn_id
     if not muted:
-        _emit("message.start", sid)
+        _emit("message.start", sid, {"turn_id": turn_id})
 
     def run_body():
         # RPC-dispatcher ContextVars do not follow onto this thread: rebind the transport
@@ -1223,7 +1278,10 @@ def _run_prompt_submit(
         runtime_session_token = _current_runtime_session_record.set(session)
         st = _TurnRun(
             session["agent"], session.pop("one_turn_model_restore", None), terminal_callback,
-            receipt_committed=terminal_callback is None)
+            receipt_committed=terminal_callback is None, turn_id=turn_id)
+        staged = session.get("_submit_user_row") or {}
+        if staged.get("content") == text:
+            st.user_row_id = staged.get("_row_id")
         st.marker_key = _record_turn_marker(session, text, auto_continue=terminal_callback is None,
             notification_category=(display_metadata or {}).get("notification_category"))
         goal_followup = None
@@ -1235,6 +1293,10 @@ def _run_prompt_submit(
                     st.terminal_callback({
                         "status": "failed", "text": "", "error": "Context injection refused."})
                     st.receipt_committed = True
+                terminal = _settle_prompt_outcome(session, st, {"failed": True, "turn_exit_reason": "local_processing_error"})
+                if terminal:
+                    _emit("message.complete", sid, {"text": "", "status": "error", "terminal": terminal})
+                    st.terminal_sent = True
                 return
             prompt, run_message, cols, streamer = prepared
             _invoke_agent(
@@ -1248,6 +1310,7 @@ def _run_prompt_submit(
                 from tui_gateway.free_tier_task_done import note_task_done
                 note_task_done(session, st.result, st.agent, display_kind)
             _emit("message.complete", sid, payload)
+            st.terminal_sent = True
             goal_followup = _goal_followup_after_turn(sid, session, st.result, status, raw)
             if status == "complete":
                 _after_complete_turn(sid, session, st, raw)
@@ -1293,7 +1356,7 @@ def _run_prompt_submit(
                             session.pop("_active_turn_marker_key", None)
                         session.pop("_hosted_room_task", None)
                 session.pop("_auto_continue_scheduled", None)
-                _emit_settled_session_info(sid, session, st.agent)
+                _emit_settled_session_info(sid, session, st.agent, turn_id=st.turn_id)
             finally:
                 _post_turn_housekeeping(sid, session, st)
         return st.result, goal_followup

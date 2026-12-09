@@ -559,6 +559,7 @@ export interface SessionLiveInfo {
   personality?: string
   running?: boolean
   turn_started_at?: number | null
+  turn_id?: string | null
   title?: string
   stored_session_id?: string
   desktop_contract?: number | string | null
@@ -3484,6 +3485,7 @@ export interface InflightTurn {
   assistant?: string
   streaming?: boolean
   user?: string
+  turn_id?: string | null
   display_kind?: string | null
   display_metadata?: Record<string, unknown> | null
   corrections?: string[] | null
@@ -3679,6 +3681,7 @@ export interface SessionCwdSetResult {
   personality?: string
   running?: boolean
   turn_started_at?: number | null
+  turn_id?: string | null
   title?: string
   stored_session_id?: string
   desktop_contract?: number | string | null
@@ -6368,6 +6371,7 @@ export interface MessageCompletePayload {
   partial?: boolean | null
   persisted_turn?: PersistedTurn | null
   paused?: boolean | null
+  terminal?: TerminalTurnPayload | null
 }
 /** ``prompt_turn._result_status``. */
 export type TurnStatus = 'complete' | 'error' | 'interrupted'
@@ -6389,6 +6393,11 @@ export interface PersistedTurn {
   final_assistant_row_id?: number | null
   user_row_ids?: number[] | null
   submission_id?: string | null
+}
+export interface TerminalTurnPayload {
+  id: string
+  status: TurnStatus
+  reason: string
 }
 /** ``server._status_update`` and the direct emitters (goal / loop / heartbeat / process). */
 export interface StatusUpdatePayload {

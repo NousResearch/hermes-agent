@@ -1394,19 +1394,21 @@ def abort_turn_on_interrupt(
     agent: Any, messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int, *,
     abort_message: str, interrupt_text: str,
 ) -> dict[str, Any]:
-    """Announce ``abort_message``, close any open tool sequence with ``interrupt_text``,
-    persist, clear the interrupt and return the ``interrupted`` result dict (with a leftover
-    ``pending_steer`` unless the interrupt is the user's own Stop)."""
-    _vlines(agent, f"⚡ {abort_message}")
-    # Empty-response recovery can leave a synthetic assistant+nudge pair after an
-    # already-executed tool result. Strip only that request-local scaffold before
-    # closing, so this exit owner can persist its specific interrupt reason.
+    """Log the retry diagnostic and persist any real partial reply."""
+    from agent.message_metadata import append_message
+    from agent.turn_outcome import interruption_reason
+
+    reason = interruption_reason(agent)
+    _vlines(agent, f"⚡ {abort_message} {interrupt_text}")
     agent._drop_trailing_empty_response_scaffolding(messages)
-    close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
+    partial = agent._strip_think_blocks(getattr(agent, "_current_streamed_assistant_text", "") or "").strip()
+    if not close_interrupted_tool_sequence(messages, partial, stopped=True) and partial:
+        if not messages or messages[-1].get("role") != "assistant" or messages[-1].get("content") != partial:
+            append_message(messages, {"role": "assistant", "content": partial, "finish_reason": "interrupted"})
     agent._persist_session(messages, conversation_history)
     result = {
-        "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
-        "completed": False, "interrupted": True,
+        "final_response": partial, "messages": messages, "api_calls": api_call_count,
+        "completed": False, "interrupted": True, "interruption_reason": reason,
     }
     # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
     # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless

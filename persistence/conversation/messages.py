@@ -1259,6 +1259,12 @@ class MessageRepository(Protocol):
         """Write an exact snapshot back and verify it; an absent snapshot over an existing row, or a failed verification, raises ``CooldownRestoreRefused``. A session row that vanished is not an error."""
         ...
 
+    def set_turn_outcome(
+        self, session_id: SessionId, message_id: MessageId, outcome: dict,
+    ) -> Optional[dict]:
+        """Durably attach terminal metadata to a row in the session's visible lineage."""
+        ...
+
     def set_reaction(self, session_id: SessionId, message_id: MessageId, emoji: Optional[str], *, author: str) -> Optional[tuple[Reaction, ...]]:
         """Set, replace or clear (same emoji again, or ``None``) ``author``'s one reaction on a row the session's display resume shows, and return the row's reactions after the write; ``None`` for any other row, with nothing written."""
         ...

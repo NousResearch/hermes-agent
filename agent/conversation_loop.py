@@ -1838,6 +1838,7 @@ def run_conversation(
     from agent.prompt_cache_lifecycle import end_turn_prompt_cache_warming
     from agent import turn_tool_tally
     from agent.voice_turn_route import end_voice_turn_route
+    from agent.turn_outcome import settle_terminal_turn
     from tools.vision_tools_history_budget import native_turn_images
 
     # Steer / redirect / interrupt set this mid-turn; the result reports whether the turn ran untouched.
@@ -1845,6 +1846,7 @@ def run_conversation(
     turn_tool_tally.reset(agent)
     # Images attached natively to this user turn stay visible to vision_analyze for the turn, so
     # it does not embed the same pixels a second time into the same request (#76411).
+    previous_turn = getattr(agent, "_current_turn_id", None)
     with native_turn_images(user_message):
         try:
             result = _run_conversation_turn(
@@ -1879,6 +1881,9 @@ def run_conversation(
         result["user_intervened"] = bool(getattr(agent, "_turn_user_intervened", False))
     turn_tool_tally.export(agent, result)
     _close_durable_failed_turn(agent, result)
+    turn_id = getattr(agent, "_current_turn_id", None)
+    if isinstance(turn_id, str) and turn_id != previous_turn:
+        settle_terminal_turn(agent, result, turn_id)
     return result
 
 
@@ -1972,12 +1977,16 @@ def _close_durable_failed_turn(agent, result: Any) -> None:
         # hedge over the whole list rather than under-report a possible side effect.
         start = result.get("current_turn_user_idx")
         turn_messages = messages[start:] if isinstance(start, int) and 0 <= start < len(messages) else messages
-        boundary = {
-            "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
-        }
-        if failure := _failed_turn_display_metadata(agent, result):
-            boundary["display_metadata"] = failure
-        append_message(messages, boundary)
+        if result.get("interrupted"):
+            from agent.turn_outcome import interrupted_boundary
+            append_message(messages, interrupted_boundary())
+        else:
+            boundary = {
+                "role": "assistant", "content": failed_turn_notice(turn_messages), "display_kind": FAILED_TURN_DISPLAY_KIND,
+            }
+            if failure := _failed_turn_display_metadata(agent, result):
+                boundary["display_metadata"] = failure
+            append_message(messages, boundary)
         agent._flush_messages_to_session_db(messages)
     except Exception:
         logger.debug("failed-turn boundary not written", exc_info=True)

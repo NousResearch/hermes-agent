@@ -305,6 +305,12 @@ class PersistedTurn(Payload):
     submission_id: str | None = None
 
 
+class TerminalTurnPayload(Payload):
+    id: str
+    status: TurnStatus
+    reason: str
+
+
 class MessageCompletePayload(Payload):
     """``prompt_turn._complete_turn_payload`` / ``session_auto_continue._emit_terminal_turn_error`` /
     ``agent_callbacks._mirror_subagent_to_child`` (child watch mirror: ``text``, plus ``status`` for a completed child) /
@@ -329,6 +335,7 @@ class MessageCompletePayload(Payload):
     persisted_turn: PersistedTurn | None = None
     #: An interrupted turn its interrupter will continue (``session.interrupt`` ``resume``): not stopped for good.
     paused: bool | None = None
+    terminal: TerminalTurnPayload | None = None
 
 
 event("message.complete", MessageCompletePayload, doc="The turn ended: final text, usage and outcome.")

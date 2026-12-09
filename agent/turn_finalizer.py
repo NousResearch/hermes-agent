@@ -245,7 +245,11 @@ def _close_transcript_tail(agent, messages, final_response, interrupted, _recove
     # providers don't see ``tool → user`` (placeholder: final_response is usually empty).
     if interrupted:
         from agent.message_sanitization import close_interrupted_tool_sequence
-        close_interrupted_tool_sequence(messages, final_response, stopped=True)
+        from agent.conversation_loop import INTERRUPT_WAITING_FOR_MODEL_PREFIX
+        visible = final_response
+        if isinstance(visible, str) and visible.startswith(INTERRUPT_WAITING_FOR_MODEL_PREFIX):
+            visible = ""
+        close_interrupted_tool_sequence(messages, visible, stopped=True)
 
     # Recovery ``break`` sites can return a final_response with no closing assistant
     # row; enforce "delivered final_response ⇒ assistant row" here. Compare content,
@@ -896,8 +900,11 @@ def finalize_turn(
         result["cleanup_errors"] = _cleanup_errors
     agent._response_was_previewed = False
     agent._reused_response_text = None
-    if interrupted and agent._interrupt_message:
-        result["interrupt_message"] = agent._interrupt_message
+    if interrupted:
+        from agent.turn_outcome import interruption_reason
+        result["interruption_reason"] = interruption_reason(agent)
+        if agent._interrupt_message:
+            result["interrupt_message"] = agent._interrupt_message
     _settle_leftover_steer(agent, result)
     agent._stream_callback = None  # don't leak into future calls
 

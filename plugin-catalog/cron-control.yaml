@@ -1,13 +1,13 @@
 name: cron-control
 repo: https://github.com/metamindedu/hermes-cron-control
-sha: a49fe7fae685fb870636a42ce07699ca2eaeb359
+sha: e9c08be581c2ba0687c686b0dc8f9ab4e0f87706
 subdir: ""
 description: >-
   Windows Hermes Desktop dashboard for all same-user local profiles' cron jobs, with
   operational issues, results inbox, untreated/handled follow-up queue, explicit session-resolution/manual
   handled provenance, per-signal operational acknowledgement and native notification
-  preferences. The UI is English-first with a Korean toggle; AI and stored status
-  text currently remain Korean. Disclosure — reads cron jobs.json, executions.db and
+  preferences. The UI is English-first with a Korean toggle; AI prompts and stored
+  status/reason text follow the selected page language. Disclosure — reads cron jobs.json, executions.db and
   bounded saved Markdown run documents through the local default Gateway. Explicit
   dashboard actions can create/edit, pause, resume, run, stop or delete selected jobs
   and save cron.model / cron.model_provider in a profile's config.yaml. Follow-up
@@ -25,12 +25,12 @@ tier: community
 category: desktop
 requires_hermes: ">=0.23.1"
 docs_url: https://github.com/metamindedu/hermes-cron-control#readme
-version: "0.7.0"
+version: "0.7.1"
 title: "Cron Control"
 platforms: [windows]
 readme: true
 screenshots:
-- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/a49fe7fae685fb870636a42ce07699ca2eaeb359/docs/cron-control.png
+- https://raw.githubusercontent.com/metamindedu/hermes-cron-control/e9c08be581c2ba0687c686b0dc8f9ab4e0f87706/docs/cron-control.png
 capabilities:
   provides_tools:
   - cron_control_review
@@ -41,15 +41,13 @@ capabilities:
 known_issues:
 - "Windows-only; requires a running local default Gateway. Remote-Gateway mode is
   not supported."
-- "Pending admission: private cron/session/auth interfaces remain. Maintainers requested
-  public-route replacements; this release does not claim that request is resolved.
-  Some private helpers are unavailable at the declared minimum Hermes version; validate
-  against the target host."
+- "Job and cron-default mutations use public dashboard routes; production code no longer
+  imports private cron/session/authentication helpers. Public route request models and
+  plugin/inspection helpers remain compatibility surfaces; validate against the target host."
 - "Tools and hooks register only in the default profile; loading the entry under another
   profile may report declared capabilities as not registered."
-- "Pending admission: AI prompts and stored reasons remain Korean regardless of the
-  selected page language. Maintainers requested language-following behavior, English
-  by default."
+- "One-shot retry is not offered because Hermes currently has no public re-arm route;
+  use the native scheduled-jobs screen for that operation."
 - "AI diagnosis and triage can incur provider costs, including classification of no-agent
   stdout. Global AI OFF is the master and per-job AI OFF is the opt-out. Producer
   guidance only reaches cron sessions in profiles where the plugin is admitted and

@@ -8223,10 +8223,9 @@ async function saveRegistryConnection(input: any = {}) {
   // connection's pooled backends/tunnels and tell renderers to dispose+redial
   // their secondaries for this connection id.
   if (existing && connectionDialFieldsChanged(existing, entry)) {
-    await stopRegistryConnectionBackends(entry.id)
-    // The id now names a different machine: its cached roster/identity describe the old one,
-    // and a cached ssh inventory is never retried (`shouldRetrySshInventory`).
-    evictConnectionCaches(entry.id)
+    // The id now names a different machine: its cached roster/identity (and agents' grants) describe the old
+    // one, even if the teardown throws; a cached ssh inventory is never retried (`shouldRetrySshInventory`).
+    await stopRegistryConnectionBackends(entry.id).finally(() => evictConnectionCaches(entry.id))
     broadcastConnectionsChanged({ connectionId: entry.id, reason: 'updated' })
   } else {
     // Every OTHER successful save (a brand-new connection, a label rename)
@@ -13918,10 +13917,9 @@ ipcMain.handle('hermes:connections:remove', async (_event, id) => {
     writeRegistry: writeDesktopConnectionsRegistry
   })
 
-  // Tear down owned backends/tunnels and evict per-id metadata: label slugs
+  // Tear down owned backends/tunnels and evict per-id metadata (even if the teardown throws): label slugs
   // are recycled, so cached profiles must not follow a re-added connection.
-  await stopRegistryConnectionBackends(key)
-  evictConnectionCaches(key)
+  await stopRegistryConnectionBackends(key).finally(() => evictConnectionCaches(key))
   // Secondary windows must close remote/cloud sockets with no process to stop.
   broadcastConnectionsChanged({ connectionId: key, reason: 'removed' })
   desktopProfilePreferences.connectionRemoved(key)

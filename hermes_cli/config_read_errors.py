@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Optional
 
@@ -69,6 +70,12 @@ def format_config_parse_failure(config_path: Path, exc: Exception, *, fallback: 
     return f"Your settings file ({config_path}) has a formatting error{at}. {fallback_msg} {repair}"
 
 
+# Set while config_effective.load_user_config_raw_last_good() reads: it words the warning itself
+# once it knows what it recovered, so the raw reader's "running on defaults" must not claim the
+# file signature first.
+RAW_READ_RECOVERING: ContextVar[bool] = ContextVar("RAW_READ_RECOVERING", default=False)
+
+
 def _warn_config_parse_failure(
     config_path: Path, exc: Exception, *, fallback: str = "defaults") -> None:
     """Surface a config.yaml parse failure to log and stderr (once per file signature).
@@ -85,7 +92,7 @@ def _warn_config_parse_failure(
         _CONFIG_PARSE_FAILURES[str(config_path)] = (*_failure_version(config_path), str(exc))
     except OSError:
         key = (str(config_path), 0, 0, 0, 0)
-    if key in _CONFIG_PARSE_WARNED:
+    if key in _CONFIG_PARSE_WARNED or (fallback == "defaults" and RAW_READ_RECOVERING.get()):
         return
     _CONFIG_PARSE_WARNED.add(key)
     from hermes_cli.config_backups import backup_config

@@ -166,7 +166,7 @@ class TestUnparsableConfigFailsClosed:
             encoding="utf-8",
         )
 
-    def test_same_process_keeps_last_good_skill_config(self, tmp_path, monkeypatch):
+    def test_same_process_keeps_last_good_skill_config(self, tmp_path, monkeypatch, capsys):
         from agent.skill_utils import is_project_root_trusted
 
         home = tmp_path / ".hermes"
@@ -179,6 +179,9 @@ class TestUnparsableConfigFailsClosed:
 
         assert get_disabled_skill_names() == {"airtable", "notion"}
         assert is_project_root_trusted(home / "repo")
+        # The one warning says what is actually in force, not "running on default settings".
+        warning = capsys.readouterr().err
+        assert "settings it loaded before the edit" in warning, warning
 
     def test_fresh_process_recovers_from_the_last_good_copy(self, tmp_path):
         import os
@@ -201,6 +204,7 @@ class TestUnparsableConfigFailsClosed:
         (home / "config.yaml").write_text(self.BROKEN, encoding="utf-8")
         broken = subprocess.run(read, cwd=repo, env=env, capture_output=True, text=True, timeout=120, check=False)
         assert broken.stdout.strip().splitlines()[-1] == "['airtable', 'notion']", broken.stderr
+        assert "your last good settings" in broken.stderr, broken.stderr
 
 
 def test_configured_home_paths_expand_against_the_tool_home(tmp_path, monkeypatch):

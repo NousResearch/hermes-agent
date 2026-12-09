@@ -507,6 +507,8 @@ def _resume_paused_before_build(request: dict) -> None:
     from hermes_cli.update_cmd import _m
     try:  # A default plugin's dependency sync starts a new environment: land it before the gateways (#166693).
         from hermes_cli.default_plugins import install_and_record
+        from hermes_cli.update_cmd_maint import _invalidate_live_plugin_catalog_caches
+        _invalidate_live_plugin_catalog_caches()
         install_and_record()
     except Exception as exc:  # health: allow BLE001 -- never keeps the gateways stopped; maintenance retries it
         print(f"  ⚠ Default plugin install before the gateway restart failed ({exc}); retrying after the build")

@@ -1,0 +1,17 @@
+name: variantgate
+repo: https://github.com/Clensh/variantgate-agent
+subdir: integrations/hermes
+sha: "29840367e4b862710f7f654df8c360391185c151"
+title: VariantGate
+description: "Ask a person before Hermes runs a terminal command or code. Before a `terminal` or `execute_code` call runs (pre_tool_call), the plugin sends the command to the user's VariantGate inbox and waits up to 25 seconds; the call runs only if a person approved it. Denied, expired, paused, changed-since-asked, no key, or an unreachable service all block the call with a message saying why; if nobody has answered yet the call is blocked with a note, and making the same call again picks up the same request instead of asking twice. Which tools are gated and how long to wait are settings (exact names or `prefix*`). It only ever adds a block: Hermes's own approval and dangerous-command checks still run after a yes. Disclosure — sends the tool name and its arguments (the command or code) to the VariantGate API (https://api.variantgate.com by default, or the `api_url` setting) with the agent key from VARIANTGATE_KEY, read through Hermes's secret settings; reports `failed` back when an approved request was changed before running. Installs the `variantgate` Python SDK from PyPI (no dependencies of its own). No other network calls, no files outside the plugin, no background processes, no telemetry."
+maintainer: Clensh
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://variantgate.com/docs/integrations/hermes
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: [pre_tool_call]
+  provides_middleware: []
+  requires_env: []

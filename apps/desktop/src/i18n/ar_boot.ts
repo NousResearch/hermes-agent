@@ -1,3 +1,6 @@
+import { arDesktopCommands } from './ar_desktop_commands'
+import { arSessionCommands } from './ar_session_commands'
+import { arUpdateWait } from './ar_update_wait'
 import type { TranslationOverrides } from './define-locale'
 
 export const arBoot = {
@@ -11,6 +14,14 @@ export const arBoot = {
       retryingRemoteBackend: 'جارٍ إعادة الاتصال بخادم Hermes البعيد…',
       startingDesktopConnection: 'جار بدء اتصال سطح المكتب',
       startingHermesDesktop: 'جار تشغيل Hermes Desktop...'
+    },
+    // نصوص تشغيل Webapp: تبويب المتصفح لا يسمّي تطبيق سطح المكتب (lib/boot-copy).
+    webapp: {
+      ready: 'Hermes جاهز',
+      steps: {
+        startingConnection: 'جار بدء الاتصال',
+        startingHermes: 'جار بدء Hermes...'
+      }
     },
     errors: {
       backgroundExited: 'خرجت عملية Hermes الخلفية.',
@@ -54,6 +65,12 @@ export const arBoot = {
       identityProvider: 'مزود الهوية'
     }
   },
+  keepAwakeOffer: {
+    title: 'دخل جهاز الكمبيوتر في وضع السكون أثناء عمل Hermes',
+    message:
+      'يمكن لـ Hermes إبقاء جهازك مستيقظًا أثناء تشغيل مهمة. ستنطفئ الشاشة كالمعتاد، وقد يدخل الجهاز في وضع السكون عند العمل بالبطارية.',
+    action: 'إبقاء الجهاز مستيقظًا أثناء العمل'
+  },
   remoteDisplayBanner: {
     message: reason => `العرض البرمجي نشط — تم اكتشاف شاشة بعيدة (${reason}). تم تعطيل تسريع GPU لمنع الوميض.`
   },
@@ -66,6 +83,18 @@ export const arBoot = {
       privacy: 'سياسة الخصوصية',
       after: ' الخاصة بنا.'
     }
+  },
+  promptNotices: {
+    legacySendUnconfirmed:
+      'تعذّر على هذا الخادم تأكيد الإرسال السابق لهذه الرسالة، لذا ربما تم تنفيذها بالفعل. راجع المحادثة قبل إرسالها مرة أخرى.',
+    restoredDraftAttachmentsDropped: 'لم تتم استعادة مرفقات رسالتك غير المرسلة. أرفقها مرة أخرى قبل إرسالها.',
+    mcpReloadDeferred:
+      'هذه المحادثة مشغولة: يُطبَّق تغيير MCP بعد انتهاء دورها وإعادة تحميل MCP مجددًا، أو عند إعادة فتح المحادثة',
+    mcpReloadUnavailable: servers => `تعذّر الاتصال: ${servers}`,
+    compactedTurnUnavailable: 'تم تلخيص هذه الرسالة عند ضغط المحادثة، لذا لم يعد بالإمكان استعادتها أو تحريرها.',
+    staleTurnUnavailable: 'لم تعد هذه الرسالة موجودة في سجل هذه المحادثة.',
+    sessionCommands: arSessionCommands,
+    desktopCommands: arDesktopCommands
   },
   updates: {
     discontinuedTitle: 'لم يعد إصدار Hermes هذا مدعومًا',
@@ -121,6 +150,8 @@ export const arBoot = {
     versionDetailsTitle: 'تفاصيل الإصدار',
     versionDetailsBody: 'هذا التثبيت مُدار خارج التطبيق. حدّثه بالطريقة نفسها التي استخدمتها لتثبيته.',
     versionDetailsVersion: 'الإصدار',
+    versionDetailsClient: 'هذا الجهاز',
+    versionDetailsBackend: 'الخادم المتصل',
     versionDetailsCommit: 'الالتزام',
     versionDetailsBuildOrigin: 'مصدر البناء',
     versionDetailsDistribution: 'التوزيع',
@@ -141,6 +172,8 @@ export const arBoot = {
     gitUnusable: 'لم يتمكن Hermes من تشغيل Git على هذا الجهاز، لذا لم يتمكن من التحقق من التحديثات.',
     latestBody: 'أنت تستخدم أحدث إصدار.',
     latestBodyBackend: 'الواجهة الخلفية تعمل بأحدث إصدار.',
+    latestBodyBackendTrack: (track: string) => `الواجهة الخلفية تعمل بأحدث إصدار (${track}).`,
+    latestBodyBackendAhead: (track: string) => `الواجهة الخلفية متقدمة على أحدث إصدار (${track}).`,
     allSetTitle: 'كل شيء جاهز',
     availableTitle: 'يتوفر تحديث جديد',
     availableBody: 'إصدار جديد من Hermes جاهز للتثبيت.',
@@ -149,6 +182,9 @@ export const arBoot = {
     availableBodyNoChangelog: 'إصدار أحدث جاهز. ملاحظات الإصدار غير متاحة لنوع التثبيت هذا.',
     availableBodyRelease: (tag: string) => `Hermes ${tag} جاهز للتثبيت.`,
     updateNow: 'التحديث الآن',
+    restartToUpdate: 'أعد التشغيل للتحديث',
+    updateStagedReady: 'التحديث جاهز — أعد التشغيل للتطبيق',
+    updatePreparingBackground: 'جارٍ تحضير التحديث في الخلفية…',
     maybeLater: 'ربما لاحقا',
     moreChanges: count => `+ ${count} تغيير${count === 1 ? '' : 'ات'} إضافي مُضمَّن.`,
     copyFullLog: 'نسخ سجل التغييرات الكامل',
@@ -200,6 +236,7 @@ export const arBoot = {
     changeLogOther: 'تحسينات أخرى',
     changeLogFallbackLabel: 'في هذا التحديث',
     changeLogFallbackItem: 'تحسينات وإصلاحات',
+    wait: arUpdateWait,
     applyStatus: {
       preparing: 'جار تحديث الواجهة الخلفية...',
       pulling: 'جار تحديث الواجهة الخلفية...',
@@ -312,12 +349,14 @@ export const arBoot = {
     signInWith: provider => `تسجيل الدخول عبر ${provider}`,
     openedBrowser: provider => `فتحنا ${provider} في المتصفح.`,
     authorizeThere: 'صرّح لـ Hermes هناك.',
-    copyAuthCode: 'انسخ رمز التفويض وألصقه أدناه.',
-    pasteAuthCode: 'ألصق رمز التفويض',
+    copyAuthCode: 'إذا لم يعد المتصفح إلى هنا تلقائيًا، فانسخ رمز التفويض أو عنوان URL الكامل لإعادة التوجيه من شريط عنوان المتصفح وألصقه أدناه.',
+    pasteAuthCode: 'ألصق رمز التفويض أو عنوان URL لإعادة التوجيه',
     reopenAuthPage: 'إعادة فتح صفحة التفويض',
     waitingAuthorize: 'بانتظار التفويض...',
     externalPending: provider =>
       `${provider} يسجل الدخول عبر أداة سطر الأوامر الخاصة به. شغّل هذا الأمر في الطرفية، ثم عد واختر "سجلت الدخول":`,
+    qwenOAuthDiscontinued:
+      'تم إيقاف تسجيل الدخول إلى Qwen عبر OAuth. شغّل هذا الأمر في الطرفية، واختر موفّر Qwen يستخدم مفتاح API، ثم عد واختر "سجلت الدخول":',
     signedIn: 'سجلت الدخول',
     deviceCodeOpened: provider => `فتحنا ${provider} في المتصفح. أدخل هذا الرمز هناك:`,
     reopenVerification: 'إعادة فتح صفحة التحقق',
@@ -333,5 +372,12 @@ export const arBoot = {
   }
 } satisfies Pick<
   TranslationOverrides,
-  'boot' | 'remoteDisplayBanner' | 'butterbar' | 'updates' | 'install' | 'onboarding'
+  | 'boot'
+  | 'remoteDisplayBanner'
+  | 'butterbar'
+  | 'promptNotices'
+  | 'keepAwakeOffer'
+  | 'updates'
+  | 'install'
+  | 'onboarding'
 >

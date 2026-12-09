@@ -6,6 +6,7 @@ import { BUILTIN_PERSONALITIES } from './constants'
 import { defineFieldCopy, fieldCopyForSchemaKey, schemaKeyToFieldCopyKey } from './field-copy'
 import {
   clearsEnabledToolsets,
+  configFieldValue,
   credentialPreview,
   diffConfig,
   enumOptionsFor,
@@ -13,8 +14,10 @@ import {
   isExternalMemoryProvider,
   providerGroup,
   sectionFieldEntries,
+  setConfigField,
   setNested,
-  stripToolsetLabel
+  stripToolsetLabel,
+  voiceFieldVisible
 } from './helpers'
 
 describe('settings helpers', () => {
@@ -33,7 +36,7 @@ describe('settings helpers', () => {
     })
 
     it('treats built-in aliases and empty values as not external', () => {
-      for (const value of ['', 'builtin', 'built-in', 'Builtin', 'none', '  ', undefined, null, 7]) {
+      for (const value of ['', 'builtin', 'built-in', 'Builtin', 'none', 'Default', '  ', undefined, null, 7]) {
         expect(isExternalMemoryProvider(value)).toBe(false)
       }
     })
@@ -105,6 +108,37 @@ describe('settings helpers', () => {
     expect(getNested(config, 'display.theme')).toBe('mono')
   })
 
+  it('Reasoning Blocks shows and writes the local key a local /reasoning saved', () => {
+    // After a local `/reasoning hide`: the local key wins on every local surface.
+    const config: HermesConfigRecord = { display: { show_reasoning: true, platforms: { cli: { show_reasoning: false } } } }
+
+    expect(configFieldValue(config, 'display.show_reasoning')).toBe(false)
+    const next = setConfigField(config, 'display.show_reasoning', true)
+
+    expect(getNested(next, 'display.platforms.cli.show_reasoning')).toBe(true)
+    expect(getNested(next, 'display.show_reasoning')).toBe(true)
+    expect(configFieldValue(next, 'display.show_reasoning')).toBe(true)
+    // The autosave patch carries the local key, so PUT /api/config's deep merge replaces it.
+    expect(diffConfig(config, next)).toEqual({ display: { platforms: { cli: { show_reasoning: true } } } })
+    // Other fields are untouched.
+    expect(setConfigField({}, 'display.skin', 'ares')).toEqual({ display: { skin: 'ares' } })
+  })
+
+  it('Reasoning Blocks reads a quoted local value as the gateway does', () => {
+    const shown = (value: unknown) =>
+      configFieldValue({ display: { show_reasoning: true, platforms: { cli: { show_reasoning: value } } } } as HermesConfigRecord, 'display.show_reasoning')
+
+    for (const off of ['false', 'False', '0', 'no', 'off', ' false ']) {
+      expect(shown(off)).toBe(false)
+    }
+
+    for (const on of ['true', '1', 'yes', 'on']) {
+      expect(shown(on)).toBe(true)
+    }
+
+    expect(configFieldValue({ display: { show_reasoning: 'false' } }, 'display.show_reasoning')).toBe(false)
+  })
+
   it('rejects prototype-polluting config paths', () => {
     const config: HermesConfigRecord = {}
 
@@ -147,6 +181,17 @@ describe('settings helpers', () => {
 
   describe('enumOptionsFor — backend selector dropdowns', () => {
     const config: HermesConfigRecord = {}
+
+    it('keeps the managed Nous subscription selectable for TTS and STT', () => {
+      // The runtime routes ``nous`` through its OpenAI audio path, so it is a
+      // real selection even though it is not a native OpenAI provider name.
+      // Without it in the display list, switching away from Nous erased the
+      // option for good (the select could only show the current value).
+      expect(enumOptionsFor('tts.provider', 'edge', config)).toContain('nous')
+      expect(enumOptionsFor('stt.provider', 'local', config)).toContain('nous')
+      expect(enumOptionsFor('tts.provider', 'nous', config)).toContain('nous')
+      expect(enumOptionsFor('stt.provider', 'nous', config)).toContain('nous')
+    })
 
     it('narrows OpenAI TTS voice suggestions to what the selected model supports', () => {
       // gpt-4o-mini-tts (and unset/unknown models): full 13-voice set.
@@ -266,6 +311,35 @@ describe('settings helpers', () => {
       // deepinfra is a listed built-in: it appears once, as the native provider.
       expect(opts!.filter(o => o === 'deepinfra')).toHaveLength(1)
       expect(opts).toContain('myasr')
+    })
+  })
+
+  describe('voiceFieldVisible — managed Nous subscription', () => {
+    it('shows the openai TTS fields while Nous is selected', () => {
+      const config: HermesConfigRecord = {
+        tts: { provider: 'nous', openai: { model: 'gpt-4o-mini-tts', voice: 'alloy' }, edge: {} }
+      }
+
+      expect(voiceFieldVisible('tts.openai.model', config)).toBe(true)
+      expect(voiceFieldVisible('tts.openai.voice', config)).toBe(true)
+      expect(voiceFieldVisible('tts.edge.voice', config)).toBe(false)
+    })
+
+    it('shows the openai STT fields while Nous is selected', () => {
+      const config: HermesConfigRecord = {
+        stt: { enabled: true, provider: 'nous', openai: { model: 'whisper-1' }, local: {} }
+      }
+
+      expect(voiceFieldVisible('stt.openai.model', config)).toBe(true)
+      // The managed gateway has no OpenAI Realtime WebSocket.
+      expect(voiceFieldVisible('stt.openai.streaming_model', config)).toBe(false)
+      expect(voiceFieldVisible('stt.local.model', config)).toBe(false)
+    })
+
+    it('still hides every STT sub-field when Nous is selected but STT is off', () => {
+      const config: HermesConfigRecord = { stt: { enabled: false, provider: 'nous', openai: {} } }
+
+      expect(voiceFieldVisible('stt.openai.model', config)).toBe(false)
     })
   })
 

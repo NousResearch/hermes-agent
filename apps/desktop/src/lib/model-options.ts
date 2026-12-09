@@ -1,6 +1,7 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
   Pick<ModelOptionProvider, 'slug'>
@@ -17,6 +18,18 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
     provider.name === currentProvider ||
     (provider.aliases?.includes(currentProvider) ?? false)
   )
+}
+
+/** A row connected by pasting a key: the onboarding key catalog's rule (no auth type, or `api_key`). */
+export function connectsWithApiKey(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
+  return !row.auth_type || row.auth_type === 'api_key'
+}
+
+/** A row the Providers connect flow can set up itself: a pasted key or a sign-in (`oauth_*`). Cloud
+ *  SDK or ambient credentials (`aws_sdk`, `vertex`), local and external-process providers are set
+ *  up outside it, so their rows cannot say whether anything is missing. */
+export function connectableInProviders(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
+  return !!row.auth_type && (connectsWithApiKey(row) || row.auth_type.startsWith('oauth'))
 }
 
 /** The catalog row for `currentProvider`, matched the same way as
@@ -37,6 +50,31 @@ export function currentModelCapabilities(
   model: string
 ): ModelCapabilities | undefined {
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
+}
+
+/** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
+ *  the owner's cached `model.options` catalog — this session's query, else the same owner's
+ *  `global` one, never another profile's or connection's — for callers outside the menu's React
+ *  tree (the reasoning step shortcut). undefined = none known. */
+export function cachedDeclaredEffortLevels(
+  owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
+  provider: string,
+  model: string
+): readonly string[] | undefined {
+  const keys = [
+    modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
+    modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
+  ]
+
+  for (const key of keys) {
+    const caps = currentModelCapabilities(queryClient.getQueryData<ModelOptionsResult>(key), provider, model)
+
+    if (caps) {
+      return caps.reasoning_efforts ?? undefined
+    }
+  }
+
+  return undefined
 }
 
 // A picked (provider, model) pair is never retargeted from catalog membership.
@@ -170,7 +208,11 @@ export async function requestModelOptions({
 
     const profileKey = (profile ?? '').trim()
 
-    if (profileKey) {
+    // An owner-routed session read is scoped by its session_id. The backend lets
+    // an explicit `profile` override that, and callers hand in the window's
+    // ambient profile, so sending it built the launch profile's catalog; the
+    // router adds the owner's own profile where its socket needs one.
+    if (profileKey && !(request && sessionId)) {
       params.profile = profileKey
     }
 

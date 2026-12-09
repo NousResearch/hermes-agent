@@ -10,6 +10,7 @@ import base64
 import hashlib
 import logging
 import os
+import socket
 import ssl
 import sys
 import threading
@@ -17,8 +18,10 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from typing import Any, Callable, Dict, FrozenSet, Optional
 from urllib.parse import parse_qs, urlparse
+from agent.deadline import poll_until
 from hermes_cli.auth_constants import (
     AuthError, DEFAULT_NOUS_PORTAL_URL, DEVICE_AUTH_POLL_INTERVAL_CAP_SECONDS,
     DEVICE_CODE_GRANT_TYPE, OAUTH_OVER_SSH_DOCS_URL, httpx)
@@ -119,8 +122,13 @@ def _make_loopback_callback_handler(
     servers that do not echo an explicit ``state`` parameter.
     """
     result: dict[str, Any] = {"code": None, "state": None, "error": None, "error_description": None}
+    result_lock = threading.Lock()  # connections are served concurrently; keep code and state from one request
 
     class _LoopbackCallbackHandler(BaseHTTPRequestHandler):
+        # Each connection has its own thread (_bind_loopback_callback_server), so an idle browser preconnect
+        # never blocks the redirect; this only bounds how long a silent socket keeps its thread.
+        timeout = 60
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
             if parsed.path != expected_path:
@@ -130,8 +138,8 @@ def _make_loopback_callback_handler(
                 return
 
             params = parse_qs(parsed.query)
-            for key in result:
-                result[key] = params.get(key, [None])[0]
+            with result_lock:
+                result.update({key: params.get(key, [None])[0] for key in result})
 
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -147,6 +155,49 @@ def _make_loopback_callback_handler(
     return _LoopbackCallbackHandler, result
 
 
+class LoopbackHTTPServer(ThreadingMixIn, HTTPServer):
+    """One daemon thread per connection, and closing the server also ends its idle connections.
+
+    Threads: a single-threaded server parked on an idle browser preconnect (Chrome holds one ~60 s)
+    delayed the redirect behind it, and a short read timeout dropped slow but real clients (SSH
+    tunnels). Daemon threads, so ``server_close()`` never joins an idle one.
+
+    Idle connections: ``server_close()`` closes only the listening socket. A spare keep-alive socket
+    the browser opened ahead of time stays attached to its handler, so a second sign-in on the same
+    fixed port sent its redirect over that socket to the OLD handler, which answered the browser
+    while the new listener waited until it timed out. Closing shuts the read side of every open
+    connection: an idle handler reads EOF and closes (the browser retries on a new connection), and
+    a response being written still goes out whole.
+    """
+
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs) -> None:
+        self._open_requests: set[Any] = set()
+        self._open_requests_lock = threading.Lock()
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address) -> None:
+        with self._open_requests_lock:
+            self._open_requests.add(request)
+        super().process_request(request, client_address)
+
+    def shutdown_request(self, request) -> None:
+        with self._open_requests_lock:
+            self._open_requests.discard(request)
+        super().shutdown_request(request)
+
+    def server_close(self) -> None:
+        super().server_close()
+        with self._open_requests_lock:
+            open_requests, self._open_requests = self._open_requests, set()
+        for request in open_requests:
+            try:
+                request.shutdown(socket.SHUT_RD)
+            except OSError:
+                pass
+
+
 def _bind_loopback_callback_server(
     host: str, port: int, handler_cls: type[BaseHTTPRequestHandler], *, err: Callable[..., AuthError],
     bind_failed_code: str,
@@ -154,7 +205,7 @@ def _bind_loopback_callback_server(
     """Bind the loopback listener up front (``port=0`` = OS-assigned) so the redirect URI sent to
     the authorization server names a port we already own — no probe-close-rebind race."""
 
-    class _ReuseHTTPServer(HTTPServer):
+    class _ReuseHTTPServer(LoopbackHTTPServer):
         allow_reuse_address = True
 
     try:
@@ -170,12 +221,9 @@ def _serve_loopback_callback(
     """Serve *server* until the redirect lands in *result* or the deadline passes; always closes."""
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.1}, daemon=True)
     thread.start()
-    deadline = time.monotonic() + max(5.0, timeout_seconds)
     try:
-        while time.monotonic() < deadline:
-            if result["code"] or result["error"]:
-                return result
-            time.sleep(0.1)
+        if poll_until(lambda: result["code"] or result["error"], max(5.0, timeout_seconds), 0.1):
+            return result
     finally:
         server.shutdown()
         server.server_close()
@@ -216,14 +264,19 @@ def _default_verify() -> bool | ssl.SSLContext:
     """Platform-aware default SSL verify for httpx clients.
 
     On macOS with Homebrew Python the system OpenSSL cannot find the system trust store, so pin
-    certifi's bundle when importable; elsewhere defer to httpx's built-in default.
+    certifi's bundle when importable; elsewhere defer to httpx's built-in default. The bundle is
+    resolved through ``agent.ssl_verify``, the one place that re-derives a path an
+    install-environment rotation deleted: the Nous credential exchange builds its context here, and
+    in a long-lived gateway it can be the first TLS client constructed after the rotation.
     """
+    from agent.ssl_verify import certifi_bundle_path, platform_ssl_context
+    bundle = certifi_bundle_path()
+    if bundle is None:
+        # No usable certifi bundle (absent, or deleted by a rotation and not re-derivable):
+        # httpx's ``True`` would still resolve through certifi, so hand over the platform store.
+        return platform_ssl_context()
     if sys.platform == "darwin":
-        try:
-            import certifi
-            return ssl.create_default_context(cafile=certifi.where())
-        except ImportError:
-            pass
+        return ssl.create_default_context(cafile=bundle)
     return True
 
 
@@ -313,12 +366,30 @@ def _print_device_code_instructions(
         print(f"  Could not open browser automatically {failure_dash} use the URL above.")
 
 
+class DeviceFlowCancelled(Exception):
+    """The caller's ``cancelled`` hook fired while the token poll was waiting."""
+
+
+def _cancellable_sleep(seconds: float, cancelled: Optional[Callable[[], bool]]) -> None:
+    """Sleep *seconds*; with a hook, in <= 1 s ticks so a cancel ends the poll within a second."""
+    if cancelled is None:
+        time.sleep(seconds)
+        return
+    wake = time.monotonic() + seconds
+    while not cancelled():
+        remaining = wake - time.monotonic()
+        if remaining <= 0:
+            return
+        time.sleep(min(1.0, remaining))
+    raise DeviceFlowCancelled()
+
+
 def _poll_device_token_generic(
     post: Callable[[], httpx.Response], *, expires_in: int, poll_interval: int,
     validate_success: Callable[[dict[str, Any]], None],
     on_non_json_error: Callable[[httpx.Response], Exception],
     on_error: Callable[[httpx.Response, dict[str, Any]], Exception],
-    on_timeout: Callable[[], Exception]) -> dict[str, Any]:
+    on_timeout: Callable[[], Exception], cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """RFC 8628 device-code polling loop shared by the Nous and xAI flows.
 
     ``authorization_pending`` sleeps and retries; ``slow_down`` grows the interval by 1s (cap 30s).
@@ -326,13 +397,16 @@ def _poll_device_token_generic(
     real OAuth error), backs off — honoring ``Retry-After``, capped at 60s and at the device-code
     deadline — instead of aborting a login the user may still be approving. Every other error, a
     non-JSON error body, and the deadline become provider-specific exceptions via the supplied
-    factories so each caller keeps its exact error contract.
+    factories so each caller keeps its exact error contract. *cancelled* is checked before every
+    request and during every wait; once it fires the poll raises :class:`DeviceFlowCancelled`.
     """
     deadline = time.monotonic() + max(1, expires_in)
     current_interval = poll_interval
     edge_backoff = 0.0  # kept apart from current_interval so slow_down/pending pacing is untouched
     unavailable = 0  # HTTP status of the latest edge/service failure; 0 once the endpoint answers again
     while time.monotonic() < deadline:
+        if cancelled is not None and cancelled():
+            raise DeviceFlowCancelled()
         response = post()
         if response.status_code == 200:
             payload = response.json()
@@ -352,18 +426,18 @@ def _poll_device_token_generic(
                     edge_backoff = min(max(current_interval, retry_after), 60)
                 else:
                     edge_backoff = min(max(edge_backoff * 2, current_interval * 2, 5), 60)
-                time.sleep(max(0.0, min(edge_backoff, deadline - time.monotonic())))
+                _cancellable_sleep(max(0.0, min(edge_backoff, deadline - time.monotonic())), cancelled)
                 continue
             response.raise_for_status()
             raise on_non_json_error(response)
         edge_backoff, unavailable = 0.0, 0
         error_code = str(error_payload.get("error") or "")
         if error_code == "authorization_pending":
-            time.sleep(current_interval)
+            _cancellable_sleep(min(current_interval, max(0.0, deadline - time.monotonic())), cancelled)
             continue
         if error_code == "slow_down":
             current_interval = min(current_interval + 1, 30)
-            time.sleep(current_interval)
+            _cancellable_sleep(current_interval, cancelled)
             continue
         raise on_error(response, error_payload)
     # Still failing when the code ran out: a service outage (``__cause__``), not a sign-in left unapproved.
@@ -372,7 +446,7 @@ def _poll_device_token_generic(
 
 def _poll_for_token(
     client: httpx.Client, portal_base_url: str, client_id: str, device_code: str,
-    expires_in: int, poll_interval: int) -> dict[str, Any]:
+    expires_in: int, poll_interval: int, cancelled: Optional[Callable[[], bool]] = None) -> dict[str, Any]:
     """Poll the Nous token endpoint until the user approves or the code expires."""
     def _validate(payload: dict[str, Any]) -> None:
         if "access_token" not in payload:
@@ -397,8 +471,9 @@ def _poll_for_token(
         on_non_json_error=lambda _r: RuntimeError(
             "Token endpoint returned a non-JSON error response"),
         # Enriched at the SOURCE so the CLI login and the dashboard/desktop poller
-        # (web_server_oauth._nous_promotion_poller surfaces it to the UI) both inherit the guidance.
-        on_timeout=lambda: DeviceCodeExpired(_nous_device_auth_timeout_message(portal_base_url)))
+        # (web_server_oauth._nous_sign_in_poller surfaces it to the UI) both inherit the guidance.
+        on_timeout=lambda: DeviceCodeExpired(_nous_device_auth_timeout_message(portal_base_url)),
+        cancelled=cancelled)
 
 
 def _prompt_yes_no(prompt: str, *, default: str) -> bool:

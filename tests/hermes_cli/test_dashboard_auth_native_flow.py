@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import base64
 import html
+import json
 import re
 import time
 from urllib.parse import parse_qs, urlparse
@@ -33,7 +34,8 @@ from hermes_cli.dashboard_auth import (
     register_provider,
 )
 from hermes_cli.dashboard_auth import native_flow
-from hermes_cli.dashboard_auth.base import Session
+from hermes_cli.dashboard_auth.base import ProviderError, Session
+from hermes_constants import get_hermes_home
 from tests.hermes_cli.conftest_dashboard_auth import StubAuthProvider
 
 
@@ -189,6 +191,31 @@ def _walk_native_login(client, *, redirect_uri, challenge, state="cli-state"):
         f"native callback must NOT set a session cookie; got {set_cookie!r}"
     )
     return loop_qs["code"][0], loop_qs["state"][0]
+
+
+def test_repeated_native_callback_points_back_to_the_app_without_redeeming_again(gated_client):
+    """A second tab opening the same ``/auth/callback`` (Android custom tab, #147738) must not
+    re-redeem the provider's single-use code and show its invalid_grant error: it gets a
+    "return to the app" page, no second loopback code, and the app's code still redeems. The
+    client's cookie jar honours the first response's PKCE-cookie deletion, as a browser does."""
+    verifier, challenge = _make_pkce()
+    r = gated_client.get("/auth/native/authorize", params={
+        "provider": "stub", "code_challenge": challenge, "code_challenge_method": "S256",
+        "redirect_uri": "http://127.0.0.1:53999/cb", "state": "app-state"})
+    assert r.status_code == 302, r.text
+    cb_qs = parse_qs(urlparse(r.headers["location"]).query)
+    params = {"code": cb_qs["code"][0], "state": cb_qs["state"][0]}
+    first = gated_client.get("/auth/callback", params=params)
+    assert first.status_code == 302, first.text
+
+    repeat = gated_client.get("/auth/callback", params=params)
+    assert repeat.status_code == 200, repeat.text
+    assert "return to the app" in repeat.text.lower() and "signed in" not in repeat.text.lower()
+    assert "location" not in repeat.headers and "hermes_session_at" not in repeat.headers.get("set-cookie", "")
+
+    gw_code = parse_qs(urlparse(first.headers["location"]).query)["code"][0]
+    tok = gated_client.post("/auth/native/token", json={"code": gw_code, "code_verifier": verifier})
+    assert tok.status_code == 200, tok.text
 
 
 
@@ -370,6 +397,22 @@ def test_bearer_authenticates_gated_route_without_cookie(gated_client):
     )
     assert r.status_code == 200, r.text
     assert r.json()["user_id"] == "stub-user-1"
+
+
+def test_a_native_bearer_reads_the_full_webapp_status(gated_client, monkeypatch):
+    """The Webapp trims a signed-out ``/api/status``; a Desktop's redeemed bearer is signed in."""
+    monkeypatch.setattr(web_server.app.state, "ui_surface", "webapp", raising=False)
+    monkeypatch.setattr(web_server.app.state, "listener_public_url", "", raising=False)
+    verifier, challenge = _make_pkce()
+    code, _state = _walk_native_login(
+        gated_client, redirect_uri="http://127.0.0.1:53999/cb", challenge=challenge)
+    at = gated_client.post(
+        "/auth/native/token", json={"code": code, "code_verifier": verifier}).json()["access_token"]
+    gated_client.cookies.clear()
+
+    assert "install_id" not in gated_client.get("/api/status").json()
+    full = gated_client.get("/api/status", headers={"Authorization": f"Bearer {at}"}).json()
+    assert full["install_id"] and "profiles" in full
 
 
 
@@ -727,3 +770,30 @@ def test_native_refresh_dead_token_returns_401(gated_client):
     )
     assert r.status_code == 401
     assert r.json()["error"] == "session_expired"
+
+
+class _UnreachableRefreshProvider(StubAuthProvider):
+    """An IdP that is down (or rate-limits, 429) whenever a refresh token is rotated."""
+
+    def refresh_session(self, *, refresh_token: str) -> Session:
+        raise ProviderError("Portal token endpoint returned 429: slow_down")
+
+
+def test_native_refresh_idp_outage_reaches_the_audit_log(gated_client):
+    """An IdP outage on ``/auth/native/refresh`` answers 503 AND writes one ``refresh_failure``
+    audit record per attempt, as the cookie gate's refresh does (#98338); the token never lands
+    in the record."""
+    clear_providers()
+    register_provider(_UnreachableRefreshProvider())
+    canary = "canary-native-rt-must-not-be-logged-0123456789"
+    for _ in range(2):
+        r = gated_client.post("/auth/native/refresh", json={"refresh_token": canary, "provider": "stub"})
+        assert r.status_code == 503, r.text
+
+    log_path = get_hermes_home() / "logs" / "dashboard-auth.log"
+    raw = log_path.read_text(encoding="utf-8-sig") if log_path.exists() else ""
+    assert canary not in raw
+    records = [json.loads(line) for line in raw.splitlines()]
+    failures = [rec for rec in records
+                if rec["event"] == "refresh_failure" and rec.get("reason") == "provider_unreachable"]
+    assert [rec.get("provider") for rec in failures] == ["stub", "stub"], records

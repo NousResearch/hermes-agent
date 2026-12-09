@@ -32,7 +32,7 @@ _last_worker_proc: Optional[subprocess.Popen] = None  # last worker Popen (test 
 
 
 class _SearchInterrupted(Exception):
-    """Raised when tools.interrupt.is_interrupted() trips during a search wait."""
+    """Raised when tools.context.is_interrupted() trips during a search wait."""
 
 
 def _run_ddgs_search(query: str, safe_limit: int) -> list[dict[str, Any]]:
@@ -109,7 +109,8 @@ def _spawn_worker(env: dict[str, str]) -> subprocess.Popen:
     if path_entry and path_entry not in child_pythonpath.split(os.pathsep):
         env["PYTHONPATH"] = path_entry + os.pathsep + child_pythonpath if child_pythonpath else path_entry
     worker_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_search_worker.py")
-    # Own process group/session so terminate/kill also reach a hung primp grandchild.
+    # Own process group/session. The 30 s cap terminates then kills the worker's pid only, not its group.
+    # detached-spawn: ok — awaited under a 30 s cap that kills the worker; an owner killed mid-search leaves it running until that search returns (unbounded if primp hangs)
     extra_kwargs: dict[str, Any] = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if sys.platform == "win32" else {"start_new_session": True}
     # stdin/stdout/stderr stay explicit keyword args so scripts/check_subprocess_stdin.py sees them
     # (TUI gateway inherits stdin). stderr=DEVNULL: a chatty child would deadlock a stdout-only drain.
@@ -143,8 +144,8 @@ def _run_ddgs_search_bounded(query: str, safe_limit: int) -> list[dict[str, Any]
     never joins a child that may be in native code holding *its* GIL — it polls a
     communicator thread and, on timeout/interrupt, kills the OS process.
     Raises ``TimeoutError``, ``_SearchInterrupted``, or ``RuntimeError``."""
-    from tools.interrupt import is_interrupted  # lazy: keep plugin import light
-    from tools.environments.local import _sanitize_subprocess_env
+    from tools.context import is_interrupted  # lazy: keep plugin import light
+    from terminal_backends.local import _sanitize_subprocess_env
     global _last_worker_proc
     request: dict[str, Any] = {"query": query, "safe_limit": safe_limit}
     env = _sanitize_subprocess_env(dict(os.environ))

@@ -23,9 +23,9 @@ from tools.connectors.tool import manage_connections
 
 @pytest.fixture(autouse=True)
 def _clean_live():
-    live.reset_for_tests()
+    live._open.clear()
     yield
-    live.reset_for_tests()
+    live._open.clear()
 
 
 class GatewayFake:
@@ -198,11 +198,9 @@ def test_respond_from_the_card_skips_a_target_and_wakes_the_loop():
     assert out["settled_by"] == "all_resolved"
 
 
-def test_mint_failure_detail_survives_and_only_an_unlisted_catalog_name_is_misrouted():
+def test_mint_failure_detail_survives_on_every_listed_slug():
     gw = GatewayFake(mint_status="failed", status_reason="vendor: bad scope")
-    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05), \
-         patch("tools.connectors.managed.catalog_names", return_value={"notion"}), \
-         patch("tools.connectors.managed.hosted_names", return_value={"gmail", "notion"}):
+    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
         out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw,
                    callback=_desktop_callback(), tick=0.01)
     by = {t["name"]: t for t in out["targets"]}
@@ -210,33 +208,37 @@ def test_mint_failure_detail_survives_and_only_an_unlisted_catalog_name_is_misro
     assert by["gmail"]["detail"] == "vendor: bad scope"
     assert by["notion"]["detail"] == "vendor: bad scope"
 
-    gw = GatewayFake(flips={"gmail": 1}, mint_overrides={"notion": "failed"})
-    card = _desktop_callback()
-    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.2), \
-         patch("tools.connectors.managed.catalog_names", return_value={"notion"}), \
-         patch("tools.connectors.managed.hosted_names", return_value={"gmail"}):
-        out = _run({"action": "connect", "connectors": ["gmail", "notion"]}, gw, callback=card, tick=0.01)
-    by = {t["name"]: t for t in out["targets"]}
-    assert len(gw.mints) == 1 and card.seen
-    assert by["gmail"]["state"] == "connected"
-    assert by["notion"]["detail"].startswith("notion is a local MCP server")
 
-    gw = GatewayFake(mint_status="failed")
+def test_a_guessed_slug_fails_naming_the_listed_one_and_status_names_it_too():
+    # The gateway lists granola as granola_mcp and refuses "granola" as a policy block, with the
+    # reason in its instruction.
+    class Fake(GatewayFake):
+        def list_connectors(self, *, timeout=None):
+            self.lists += 1
+            return [{"connector": s, "enabled": True, "connected": False} for s in ("gmail", "granola_mcp")]
+
+        def connections(self, connectors, **kw):
+            out = super().connections(connectors, **kw)
+            for row in out["results"]:
+                row["instruction"] = "This connector is not allowed by your organization's policy."
+            return out
+
+    gw = Fake(mint_status="failed")
     card = _desktop_callback()
-    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 30.0), \
-         patch("tools.connectors.managed.catalog_names", return_value={"notion"}), \
-         patch("tools.connectors.managed.hosted_names", return_value=set()):
-        out = _run({"action": "connect", "connectors": ["notion"]}, gw, callback=card, tick=0.01)
+    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 30.0):
+        out = _run({"action": "connect", "connectors": ["granola"]}, gw, callback=card, tick=0.01)
     assert card.seen == [] and out["settled_by"] == "all_resolved"
-    assert out["targets"][0]["detail"].startswith("notion is a local MCP server")
+    assert out["targets"][0]["detail"] == "'granola' is not a connector slug; use granola_mcp"
 
-    gw = GatewayFake(mint_status="failed", status_reason="gateway hiccup")
-    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05), \
-         patch("tools.connectors.managed.catalog_names", return_value={"notion"}), \
-         patch("tools.connectors.managed.hosted_names", return_value=None):
-        out = _run({"action": "connect", "connectors": ["notion"]}, gw,
-                   callback=_desktop_callback(), tick=0.01)
-    assert out["targets"][0]["detail"] == "gateway hiccup"
+    gw = Fake(mint_status="failed")
+    with patch("tools.connectors.operation.OPERATION_DEADLINE_SECONDS", 0.05):
+        out = _run({"action": "connect", "connectors": ["gmail"]}, gw, callback=_desktop_callback(), tick=0.01)
+    assert out["targets"][0]["detail"] == "This connector is not allowed by your organization's policy."
+
+    with patch("tools.connectors.managed.portal_accounts", return_value=[]):
+        out = _run({"action": "status", "connectors": ["granola"]}, Fake())
+    assert out["connectors"] == []
+    assert out["unknown"] == {"granola": "'granola' is not a connector slug; use granola_mcp"}
 
 
 # ---------------------------------------------------------------------------
@@ -351,7 +353,7 @@ def test_continue_during_a_connected_read_keeps_the_settled_result():
 
 
 def test_interrupt_wakes_the_loop_and_settles_before_the_next_tick():
-    from tools.interrupt import set_interrupt
+    from tools.context import set_interrupt
 
     gw = GatewayFake()
     worker = {}

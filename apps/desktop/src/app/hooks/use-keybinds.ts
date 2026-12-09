@@ -3,10 +3,13 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { closeActiveTab } from '@/app/chat/close-tab'
 import { hudTargetSessionId } from '@/app/hud/handoff'
+import { toggleDeveloperToolPanel } from '@/app/redesign/developer-tool-panel'
 import { setTerminalTakeover } from '@/app/right-sidebar/store'
 import { toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { closeActiveTerminal, createTerminal, cycleTerminal } from '@/app/right-sidebar/terminal/terminals'
 import { appViewForPath, isOverlayView } from '@/app/routes'
+import { focusSettingsPageSearch } from '@/app/settings/page-search-focus'
+import { goBack, historyForward } from '@/app/shell/history-position'
 import {
   activateTreeTabSlot,
   cycleTreeTabInFocusedZone,
@@ -16,21 +19,31 @@ import {
 import { setWorkspaceScope } from '@/components/pane-shell/workspace-scope'
 import { onReleaseTypingFocus } from '@/components/ui/keyboard-first'
 import { translateNow } from '@/i18n/runtime'
+import { ESCAPE_PRIORITY, isTopEscapeLayer } from '@/lib/escape-layers'
 import { findBarClaimsCombo } from '@/lib/find-in-page'
 import {
   contributedKeybindHandler,
   keybindAction,
+  keybindActionAvailable,
   PROFILE_SLOT_COUNT,
   SESSION_SLOT_COUNT,
   TAB_SLOT_COUNT
 } from '@/lib/keybinds/actions'
 import { handleApprovalKey, releaseApprovalKey } from '@/lib/keybinds/approval-keys'
 import { actionAllowedInInput, comboFromEvent, IS_MAC, isEditableTarget, isFocusWithin } from '@/lib/keybinds/combo'
-import { composerFocusKeysAllowed, isComposerFocusSoftCombo, typeToFocusChar } from '@/lib/keybinds/composer-focus-keys'
+import {
+  composerFocusKeysAllowed,
+  composerFocusSoftTypeChar,
+  isComposerFocusSoftCombo,
+  typeToFocusChar
+} from '@/lib/keybinds/composer-focus-keys'
+import { markKeybindHandled } from '@/lib/keybinds/handled-keys'
 import { registerBuiltinActionRunner } from '@/lib/keybinds/plugin-actions'
+import { cachedDeclaredEffortLevels } from '@/lib/model-options'
 import { stepReasoningEffort, writeSessionReasoningEffort } from '@/lib/reasoning-step'
 import { openWorktreeDialog } from '@/store/coding-status'
 import { $commandPaletteOpen, openCommandPalettePage, toggleCommandPalette } from '@/store/command-palette'
+import { $activeConnectionId } from '@/store/connections'
 import { recordAction, recordDislike } from '@/store/desktop-metrics'
 import {
   $findInPage,
@@ -39,7 +52,7 @@ import {
   openFindBar
 } from '@/store/find-in-page'
 import { toggleHud } from '@/store/hud'
-import { toggleSimpleMode } from '@/store/interface-mode'
+import { $showsAdvancedChrome, toggleSimpleMode } from '@/store/interface-mode'
 import { $capture, $comboIndex, captureStep, endCapture, setBinding } from '@/store/keybinds'
 import {
   cycleSidebarGrouping,
@@ -50,9 +63,12 @@ import {
   toggleRightSide,
   toggleSidebarOpen
 } from '@/store/layout'
+import { requestNewAgent } from '@/store/new-agent-request'
 import { notifyError } from '@/store/notifications'
+import { togglePortalStatusBarOpen } from '@/store/portal-status-bar'
 import { toggleBrowserTab } from '@/store/preview'
 import {
+  $activeGatewayProfile,
   $newChatProfile,
   cycleProfile,
   requestProfileCreate,
@@ -65,6 +81,8 @@ import { openFolderAsProject } from '@/store/projects'
 import { toggleReview } from '@/store/review'
 import {
   $activeSessionId,
+  $currentModel,
+  $currentProvider,
   $currentReasoningEffort,
   $defaultReasoningEffort,
   $selectedStoredSessionId,
@@ -78,6 +96,7 @@ import {
   $switcherOpen,
   closeSwitcher,
   commitOnCtrlUp,
+  noteSwitcherKeyDown,
   onSwitcherTabDown,
   onSwitcherTabUp,
   openOrAdvanceSwitcher,
@@ -85,6 +104,8 @@ import {
   switcherActive,
   switcherJustClosed
 } from '@/store/session-switcher'
+import { $portalShell } from '@/store/shell-variant'
+import { requestSimplifiedNewSession } from '@/store/simplified-new-session'
 import { toggleStatusbarVisible } from '@/store/statusbar-prefs'
 import { requestThreadPageScroll } from '@/store/thread-scroll'
 import { openNewWindow } from '@/store/windows'
@@ -98,7 +119,8 @@ import {
 } from '../chat/composer/focus'
 import { handleComposerFocusChord } from '../chat/composer/focus-chord'
 import { handleWindowPaste } from '../chat/composer/paste-to-focus'
-import { openSession } from '../open-session'
+import { handleSubagentPopoverScrollKey } from '../chat/sidebar/portal/portal-subagent-popover'
+import { openSession, promoteSessionToMain } from '../open-session'
 import {
   $workspaceIsPage,
   AGENTS_ROUTE,
@@ -112,6 +134,33 @@ import {
   sessionRoute,
   SETTINGS_ROUTE
 } from '../routes'
+
+function keybindYieldsToActiveLayer(event: KeyboardEvent, combo: string): boolean {
+  if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+    return true
+  }
+
+  // An in-flight drag owns Escape (HADESK-169): yield so dnd-kit / drag-session cancels the drag
+  // without also aborting a running turn (`composer.cancel`). The open subagent popover owns it the
+  // same way, so its dismissal never also answers a pending approval.
+  return event.key === 'Escape' && !isTopEscapeLayer(ESCAPE_PRIORITY.subagentPopover - 1)
+}
+
+function handlePreComboKey(event: KeyboardEvent): boolean {
+  if (switcherActive()) {
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      event.stopPropagation()
+      closeSwitcher()
+
+      return true
+    }
+
+    return false
+  }
+
+  return handleSubagentPopoverScrollKey(event)
+}
 
 export interface KeybindRuntimeDeps {
   /** Gateway RPC requester for session-scoped model controls (reasoning). */
@@ -131,6 +180,23 @@ export interface KeybindRuntimeDeps {
 /** A handler returns `false` to decline the chord (see `passthrough`); any other
  *  return value (void, a navigate() promise, …) means it ran. */
 type HandlerMap = Record<string, () => unknown>
+
+const SWITCHER_MODIFIER_KEYS = new Set(['Alt', 'Control', 'Meta', 'Shift'])
+// A dialog that is open, not one animating closed (Radix flips data-state before its exit).
+const OPEN_DIALOG = '[role="dialog"][data-state="open"],[role="alertdialog"][data-state="open"]'
+
+function hasWordEraseModifier(event: KeyboardEvent): boolean {
+  return IS_MAC ? event.metaKey && !event.ctrlKey : event.ctrlKey
+}
+
+/** The actions bound to `combo` that this window offers, or undefined when none. An action it does
+ *  not offer (e.g. the statusbar toggle in the redesign) never claims its chord, so the key reaches
+ *  the next action or the page untouched instead of being swallowed as a silent no-op. */
+function offeredActionsFor(combo: string): string[] | undefined {
+  const offered = $comboIndex.get().get(combo)?.filter(keybindActionAvailable)
+
+  return offered?.length ? offered : undefined
+}
 
 // Mount once near the top of the app. Owns the single global keydown listener
 // for every rebindable hotkey: it runs the matched action, or — while capture
@@ -241,7 +307,13 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // back to the persistent profile config and would rewrite the default.
     const rollback = $currentReasoningEffort.get()
     const fallback = $defaultReasoningEffort.get() || undefined
-    const next = stepReasoningEffort(rollback, direction, fallback)
+    // The same owner key the composer's reasoning menu reads (surfaces.tsx), never another profile's catalog.
+    const levels = cachedDeclaredEffortLevels(
+      { ownerConnectionId: $activeConnectionId.get(), profile: $activeGatewayProfile.get(), sessionId },
+      $currentProvider.get(),
+      $currentModel.get()
+    )
+    const next = stepReasoningEffort(rollback, direction, fallback, levels)
 
     if (next === rollback.trim().toLowerCase()) {
       return
@@ -307,8 +379,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'nav.artifacts': () => navigateToWorkspacePage(navigate, ARTIFACTS_ROUTE),
     'nav.cron': () => navigate(CRON_ROUTE),
     'nav.agents': () => navigate(AGENTS_ROUTE),
+    'nav.back': () => goBack(navigate),
+    'nav.forward': historyForward,
 
     'session.new': () => {
+      // The redesigned sidebar's New-chat row claims this command and starts the chat in the agent of
+      // the chat being viewed. Its claim answers whether it opened one, so a row that is unmounted, a
+      // picker-only mount, or a row still loading its roster falls through to the plain fresh draft
+      // below — the chord is never swallowed by a sidebar that cannot service it.
+      if (requestSimplifiedNewSession()) { return }
       // Match the sidebar New Session button. A plain keyboard new chat should
       // target the current live profile, not a stale per-profile quick-create
       // selection from a prior action.
@@ -343,9 +422,14 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // ⌘J toggles the physical right side — whatever column lives there in the
     // live tree (the Browser preview column, the files column). Falls back to
     // the terminal when nothing lives on the right (terminal-on-bottom).
-    'view.toggleRightSidebar': () => (layoutHasRightSide() ? toggleRightSide() : toggleTerminalPane()),
+    // The redesign's right side is its one tool panel (as the band's button, titlebar-controls.tsx).
+    'view.toggleRightSidebar': () =>
+      toggleDeveloperToolPanel() || (layoutHasRightSide() ? toggleRightSide() : toggleTerminalPane()),
     'view.toggleReview': toggleReview,
-    'view.toggleStatusbar': toggleStatusbarVisible,
+    'view.toggleStatusbar': () =>
+      $portalShell.get()
+        ? $showsAdvancedChrome.get() && togglePortalStatusBarOpen()
+        : toggleStatusbarVisible(),
     'view.toggleProfileRail': toggleProfileRailVisible,
     'view.toggleSimpleMode': toggleSimpleMode,
     'view.toggleTabStrip': () => void toggleTargetZoneTabStrip(),
@@ -372,12 +456,24 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     // macOS the menu accelerator owns ⌘W and routes through the same
     // closeActiveTab via IPC (see use-desktop-integrations); this binding is
     // the Win/Linux path where ⌘W reaches the renderer directly.
-    'view.closeTab': () => void closeActiveTab(id => navigate(sessionRoute(id))),
+    'view.closeTab': () => void closeActiveTab((id, owner) => promoteSessionToMain(id, navigate, owner)),
     'view.reopenTab': reopenLastClosedTile,
     'view.findInPage': () => {
-      // Suppress on overlay routes so it doesn't collide with overlay-specific
-      // search surfaces (e.g. Settings search bar).
-      if (!isOverlayView(appViewForPath(location.pathname))) {
+      const view = appViewForPath(location.pathname)
+
+      // Settings owns ⌘F: focus the page's own search when it has one, else
+      // open the settings palette, so the chord never silently does nothing
+      // there (and never reaches the browser's native find).
+      if (view === 'settings') {
+        if (!focusSettingsPageSearch()) {
+          openCommandPalettePage('settings')
+        }
+
+        return
+      }
+
+      // Other overlays have their own search surfaces; chats keep the find bar.
+      if (!isOverlayView(view)) {
         openFindBar()
       }
     },
@@ -396,7 +492,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'profile.next': () => cycleProfile(1),
     'profile.prev': () => cycleProfile(-1),
     'profile.toggleAll': toggleShowAllProfiles,
-    'profile.create': requestProfileCreate
+    'profile.create': requestProfileCreate,
+    'agents.new': requestNewAgent
   }
 
   // Plugins run built-in actions by id (`ctx.runAction`) through this same
@@ -424,11 +521,13 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
   // Deferred one frame and skipped when something else editable has claimed
   // focus, because a palette action can legitimately open a dialog or navigate
   // — the release must never steal focus from the surface it just opened.
+  // Skipped too while focus is still in an open dialog (the compact composer's
+  // controls sheet holds these pills): the composer is behind it.
   useEffect(
     () =>
       onReleaseTypingFocus(() =>
         requestAnimationFrame(() => {
-          if (!isEditableTarget(document.activeElement)) {
+          if (!isEditableTarget(document.activeElement) && !isFocusWithin(OPEN_DIALOG)) {
             requestComposerFocus('active')
           }
         })
@@ -450,6 +549,15 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       stopCapture()
       window.hermesDesktop?.setF12ShortcutActive?.(false)
     }
+  }, [])
+
+  useEffect(() => {
+    // The Linux main process forwards Ctrl/Cmd+F because some compositors grab
+    // it before the renderer sees the keydown (#81727). Run the registered
+    // action, so the IPC path and the chord share one Settings-aware handler.
+    return window.hermesDesktop?.onOpenFindBarRequested?.(() => {
+      handlersRef.current['view.findInPage']?.()
+    })
   }, [])
 
   useEffect(() => {
@@ -475,6 +583,8 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      noteSwitcherKeyDown(event.code)
+
       // An active IME composition owns the keyboard. Windows Chinese IMEs
       // (Microsoft Pinyin, Sogou) use Ctrl+, as their punctuation-mode toggle,
       // so without this guard that keystroke ALSO matched `nav.settings` and
@@ -514,11 +624,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
 
       // While the session switcher is up, Esc abandons it (stay put) before any
       // combo dispatch — ⌃Tab keeps stepping through the existing handler.
-      if (switcherActive() && event.key === 'Escape') {
-        event.preventDefault()
-        event.stopPropagation()
-        closeSwitcher()
-
+      // Otherwise an open, focused, overflowing subagent popover owns bare
+      // PageUp/PageDown even when an event arrives without a physical code.
+      if (handlePreComboKey(event)) {
         return
       }
 
@@ -534,7 +642,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
       // Escape = composer.cancel, which would abort a live turn). Both
       // listeners are on `window`, so stopPropagation in the bar can't
       // suppress this one — the dispatcher has to yield explicitly.
-      if ($findInPage.get().active && findBarClaimsCombo(combo)) {
+      if (keybindYieldsToActiveLayer(event, combo)) {
         return
       }
 
@@ -542,7 +650,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         return
       }
 
-      const actionIds = $comboIndex.get().get(combo)
+      const actionIds = offeredActionsFor(combo)
 
       // Unbound printable → type-to-focus. Bound chords (shift+n, …) win above.
       if (!actionIds) {
@@ -570,8 +678,9 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
             return
           }
 
+          const typeChar = composerFocusSoftTypeChar(event, combo)
           event.preventDefault()
-          requestComposerFocus('active', { typeChar: combo === '/' ? '/' : undefined })
+          requestComposerFocus('active', { typeChar })
 
           return
         }
@@ -583,11 +692,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         // dispatcher anyway, plus a chord rebound onto another key with the
         // same bare shape. Returning without preventDefault hands the key to
         // xterm, whose data handler writes the ^W byte to the PTY. Read-only
-        // agent mirrors carry only [data-terminal], so they keep close.
+        // agent mirrors carry only [data-terminal], so they keep close. A
+        // browser tab's ⌃⌘W is the close chord itself, not ^W.
         if (
           actionId === 'view.closeTab' &&
           event.key.toLowerCase() === 'w' &&
-          (IS_MAC ? event.metaKey : event.ctrlKey) &&
+          hasWordEraseModifier(event) &&
           !event.altKey &&
           !event.shiftKey &&
           isFocusWithin('[data-interactive-terminal]')
@@ -603,12 +713,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
           return
         }
 
-        event.preventDefault()
-
         if (handler() === false && keybindAction(actionId)?.passthrough) {
           continue
         }
 
+        event.preventDefault()
+        markKeybindHandled(event)
         recordAction(actionId, 'shortcut')
 
         return
@@ -623,11 +733,12 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
         releaseApprovalKey()
       }
 
-      if (event.key === 'Tab') {
-        onSwitcherTabUp()
-      }
-
-      if (event.key === 'Control') {
+      // The cycle chord is ⌃Tab natively but Alt+] / ⌃⌘] in a browser tab:
+      // releasing its step key ends the hold, and releasing the last
+      // non-Shift modifier commits.
+      if (!SWITCHER_MODIFIER_KEYS.has(event.key)) {
+        onSwitcherTabUp(event.code)
+      } else if (event.key !== 'Shift' && !event.ctrlKey && !event.altKey && !event.metaKey) {
         commitSwitcherRef.current()
       }
     }

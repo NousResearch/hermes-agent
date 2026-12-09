@@ -38,6 +38,46 @@ def _note_user_input(session: dict) -> None:
             session["_turn_user_input"] = True
 
 
+def _note_turn_pause(session: dict, resume: bool) -> None:
+    """``resume``: the caller pauses the running turn and continues it itself, so its completion says ``paused``
+    (``prompt_turn._complete_turn_payload``). A plain interrupt (the user's Stop) for the same turn wins. Kept on
+    the turn's inflight record (``_pause``; never in ``_inflight_snapshot``): a copy of the record (an accepted
+    steer or redirect) carries it, and a mark the turn never consumed cannot reach a later turn."""
+    with session["history_lock"]:
+        turn = session.get("inflight_turn") if session.get("running") else None
+        if isinstance(turn, dict) and not (resume and "_pause" in turn):
+            turn["_pause"] = resume
+
+
+def _recover_unreachable_compute_host_turn(sid: str, session: dict, inflight_at_interrupt) -> None:
+    """Stop on a compute host that is gone (broken pipe, respawn exhausted, #82603).
+
+    The failed dial raised before ``_interrupt_session_turn`` purged the queue, and no ``turn.end`` will ever
+    clear ``running``, so every later submit would queue forever. Clear the turn only when the supervisor owes
+    no completion for it and the inflight dict is still the one this Stop saw (a successor turn keeps its own).
+    The probe runs outside ``history_lock``: compute-host calls never run under it.
+    """
+    try:
+        pending = _get_compute_host_supervisor().has_pending_turn(sid)
+    except Exception as exc:  # health: allow BLE001 -- an unreadable supervisor is not proof the turn ended; fail closed
+        logger.warning("session.interrupt: compute-host pending-turn probe failed for %s: %s", sid, exc)
+        pending = True
+    with session["history_lock"]:
+        session["_turn_cancel_requested"] = True
+        session["queued_prompt"] = None
+        session.pop("queued_prompts", None)
+        session["_queued_prompt_generation"] = int(session.get("_queued_prompt_generation", 0)) + 1
+        inflight_now = session.get("inflight_turn")
+        if not pending and session.get("running") and inflight_now is not None and inflight_now is inflight_at_interrupt:
+            session["running"] = False
+            _clear_inflight_turn(session)
+    _clear_pending(sid)
+    with contextlib.suppress(Exception):
+        _announce_cancelled_gateway_approvals(session, "interrupt", session_id=sid)
+        from approval.gate import resolve_gateway_approval
+        resolve_gateway_approval(session["session_key"], "deny", resolve_all=True)
+
+
 @method("session.interrupt")
 def _(rid, params: dict) -> dict:
     _tts_stream_stop()  # keypress barge-in also silences streaming TTS (voice is process-global)
@@ -54,15 +94,19 @@ def _(rid, params: dict) -> dict:
                     return _ok(rid, {"status": "not_interrupted", "interrupted": False})
         sid = str(params.get("session_id") or "")
         _note_user_input(session)
+        _note_turn_pause(session, params.get("resume") is True)
         if _session_uses_compute_host(session):
+            with session["history_lock"]:
+                inflight_at_interrupt = session.get("inflight_turn")
             try:
                 _interrupt_session_turn(sid, session, request_id=f"interrupt-{rid}")
-            except Exception as exc:  # health: allow BLE001 -- the bridge raises transport-specific errors unknown here; surfaced verbatim to the client, never swallowed
-                return _err(rid, 5019, f"compute-host interrupt failed: {exc}")
+            except Exception as exc:  # health: allow BLE001 -- the bridge raises transport-specific errors unknown here; logged, and Stop recovers the session instead of failing
+                logger.warning("session.interrupt: compute-host interrupt failed for %s: %s", sid, exc)
+                _recover_unreachable_compute_host_turn(sid, session, inflight_at_interrupt)
             return _ok(rid, {"status": "interrupted", "turn_isolation": True})
-        session, err = _sess(params, rid)
-        if err:
-            return err
+        # No agent wait: a turn parked on the deferred build already honors _turn_cancel_requested. Waiting here
+        # failed Stop with 5032 once the build failed or outlived 30s (and started a build for a lazy session), so
+        # the Desktop, which interrupts before session.close, could not delete such a session (#133262).
         _interrupt_session_turn(sid, session)
         # Retire the crash-recovery marker NOW: until the run thread's finally, a backend exit looks like a crash
         # and session.resume auto-continues the turn the user just stopped (the extra key covers compression
@@ -98,6 +142,27 @@ def _apply_correction(rid, session: dict, verb: str, text: str, accepted_status:
     return _ok(rid, {"status": accepted_status if accepted else "rejected", "text": text})
 
 
+def _queue_correction(rid, session: dict, text: str) -> dict:
+    """Durably queue a correction that cannot reach the live agent yet.
+
+    ``session.steer`` and ``session.redirect`` bypass ``prompt.submit`` on
+    their queue fallback. Write the accept-time row with the envelope, just
+    like a regular busy submit, so a cold resume or a restart keeps it.
+    ``running`` is re-checked under the lock (as ``_handle_busy_submit``
+    does): a turn that ended since the caller's check has no drain left to
+    run the envelope or re-place its row, so nothing is queued and the reply
+    is ``rejected``, which clients send as a normal next prompt.
+    """
+    with session["history_lock"]:
+        if not session.get("running"):
+            return _ok(rid, {"status": "rejected", "text": text})
+        envelope = _enqueue_prompt(session, text, current_transport() or _stdio_transport)
+        if envelope is not None:
+            _persist_queued_user_row(session, envelope, display_kind=None)
+        session["last_active"] = time.time()
+    return _ok(rid, {"status": "queued", "text": text})
+
+
 def _correction_method(name: str, verb: str, accepted_status: str, supported, unsupported: str):
     """steer/redirect RPC: ``params.text`` (4002, checked before the session) into a live session;
     ``supported(agent)`` gates 4010."""
@@ -113,18 +178,14 @@ def _correction_method(name: str, verb: str, accepted_status: str, supported, un
         # Redirect during the turn-build window (running=True, agent None): queue for the next turn instead of
         # a misleading 4010 the client swallows into a lost follow-up.
         if verb == "redirect" and agent is None and session.get("running"):
-            _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-            session["last_active"] = time.time()
-            return _ok(rid, {"status": "queued", "text": text})
+            return _queue_correction(rid, session, text)
         # Compression in flight: queue instead of steering/redirecting. A correction that
         # reaches the provider mid-compression aborts the compression (explicit_interrupt)
         # — the follow-up kills the turn that would answer it (#61042). Queued here, it
         # drains when compression finishes (the Discord-gateway contract; mirrors the
         # interrupt→queue demotion in gateway/run_busy.py for the channel busy path).
         if _session_compression_in_flight(session):
-            _enqueue_prompt(session, text, current_transport() or _stdio_transport)
-            session["last_active"] = time.time()
-            return _ok(rid, {"status": "queued", "text": text})
+            return _queue_correction(rid, session, text)
         if not supported(agent):
             return _err(rid, 4010, unsupported)
         # An idle agent accepts steer() but only the next turn drains it, spliced after an old tool

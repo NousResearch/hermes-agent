@@ -20,24 +20,10 @@ turn.
 
 from __future__ import annotations
 
-import sys
 import threading
-import types
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-
-# Minimal telegram stubs so gateway imports cleanly (mirrors sibling tests).
-_tg = types.ModuleType("telegram")
-_tg.constants = types.ModuleType("telegram.constants")
-_ct = MagicMock()
-_ct.SUPERGROUP = "supergroup"
-_ct.GROUP = "group"
-_ct.PRIVATE = "private"
-_tg.constants.ChatType = _ct
-sys.modules.setdefault("telegram", _tg)
-sys.modules.setdefault("telegram.constants", _tg.constants)
-sys.modules.setdefault("telegram.ext", types.ModuleType("telegram.ext"))
 
 from gateway.platforms.base import (
     SessionSource,
@@ -66,9 +52,7 @@ def _make_internal_event(text: str = "[async delegation completed]") -> MessageE
 def _make_runner() -> GatewayRunner:
     runner = object.__new__(GatewayRunner)
     runner._running_agents = {}
-    runner._running_agents_ts = {}
     runner._pending_messages = {}
-    runner._busy_ack_ts = {}
     runner._draining = False
     runner.adapters = {}
     runner.config = MagicMock()

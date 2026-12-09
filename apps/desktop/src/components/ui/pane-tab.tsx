@@ -3,7 +3,7 @@ import * as React from 'react'
 import { type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
-import { Tip } from '@/components/ui/tooltip'
+import { OverflowTip, Tip } from '@/components/ui/tooltip'
 import { translateNow } from '@/i18n'
 import { isMetaClose, middleClickHandlers } from '@/lib/middle-click'
 import { cn } from '@/lib/utils'
@@ -15,7 +15,7 @@ export const PANE_TAB_STRIP_LINE_RIGHT = 'shadow-[inset_-1px_0_0_var(--ui-stroke
 // Surface tokens become transparent under glass; the body owns the tint.
 // The close-button fade masks the label, so it needs no second surface fill.
 const TAB =
-  'group/tab relative flex shrink-0 items-center border-transparent bg-(--tab-bg) text-[0.6875rem] font-medium [-webkit-app-region:no-drag]'
+  'group/tab relative flex shrink-0 items-center border-transparent bg-(--tab-bg) text-[0.6875rem] font-medium [-webkit-app-region:no-drag] focus-visible:z-10 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ui-accent)'
 
 // Full height: with the strip's rule removed there is no last-pixel row to
 // leave uncovered, so tabs fill the bar and no sliver of gutter shows through.
@@ -51,12 +51,12 @@ const TAB_SELECTED =
 interface PaneTabProps extends React.ComponentProps<'div'> {
   active?: boolean
   dirty?: boolean
+  /** Keyboard activation is separate from pointerdown so drag/tap routing stays intact. */
+  onActivate?: () => void
   /** Close verb. Horizontal tabs reveal a hover ✕ over the label's masked
-   *  right edge; middle-click and ⌘-click always work,
-   *  and stay the only gestures on vertical rails (no room for a chip ✕).
-   *  There is no way to take the ✕ off a tab that HAS this verb: the chip and
-   *  the pointer gestures are one affordance, so a closeable tab always says
-   *  so. Omit `onClose` to make a tab uncloseable. */
+   *  right edge; Delete, middle-click and ⌘-click also close.
+   *  Vertical rails omit the chip ✕ but keep those gestures.
+   *  Omit `onClose` to make a tab uncloseable. */
   onClose?: () => void
   /** Part of a multi-tab selection (⌥/Ctrl-click, Shift-click) — an accent
    *  wash marks every tab that a drag would carry, Chrome-style. */
@@ -78,11 +78,13 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
   {
     active = false,
     dirty = false,
+    onActivate,
     onClose,
     onMouseDown,
     onPointerDown,
     onPointerUp,
     onClickCapture,
+    onKeyDown,
     selected = false,
     vertical = false,
     side = 'left',
@@ -113,7 +115,6 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
       data-active={active}
       data-closeable={(onClose && !vertical) || undefined}
       data-selected={selected || undefined}
-      data-slot="pane-tab"
       data-vertical={vertical || undefined}
       onClickCapture={event => {
         // Sites whose tab activates on the label's own onClick (the preview
@@ -125,6 +126,35 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
         }
 
         onClickCapture?.(event)
+      }}
+      onKeyDown={event => {
+        // Radix asChild and caller handlers run before our defaults. In
+        // particular, leave ContextMenu/Shift+F10 and modified app shortcuts alone.
+        onKeyDown?.(event)
+
+        if (
+          event.defaultPrevented ||
+          event.target !== event.currentTarget ||
+          props.role !== 'tab' ||
+          event.altKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.shiftKey ||
+          event.nativeEvent.isComposing
+        ) {
+          return
+        }
+
+        const action =
+          event.key === 'Delete' ? onClose : event.key === 'Enter' || event.key === ' ' ? onActivate : undefined
+
+        if (!action) {
+          return
+        }
+
+        event.preventDefault()
+        event.stopPropagation()
+        action()
       }}
       onMouseDown={event => {
         middle.onMouseDown(event)
@@ -152,6 +182,7 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
       }}
       ref={ref}
       {...props}
+      data-slot="pane-tab"
     >
       <div
         className={cn('pane-tab-content flex h-full min-w-0 max-w-full flex-1 items-center', vertical && 'contents')}
@@ -166,13 +197,16 @@ export const PaneTab = React.forwardRef<HTMLDivElement, PaneTabProps>(function P
             vertical ? 'bottom-1.5 left-1/2 -translate-x-1/2' : 'right-1.5 top-1/2 -translate-y-1/2'
           )}
         >
-          <span className="size-2 rounded-full bg-amber-500 shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)] dark:bg-amber-400" />
+          <span className="size-2 rounded-full bg-ds-warning shadow-[0_0_0_2px_var(--tab-bg),0_1px_2px_rgba(0,0,0,0.45)]" />
         </span>
       )}
       {onClose && !vertical && (
         // Mask the content beneath the close button instead of painting over it.
         // Geometry stays fixed; the same fade works on solid and glass surfaces.
-        <span className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100">
+        <span
+          className="pointer-events-none absolute inset-y-0 right-0 flex items-stretch opacity-0 transition-opacity group-hover/tab:pointer-events-auto group-hover/tab:opacity-100"
+          data-slot="pane-tab-close"
+        >
           <button
             aria-label={translateNow('common.close')}
             className="grid w-(--pane-tab-close-width) cursor-pointer place-items-center bg-transparent text-(--ui-text-tertiary) outline-none hover:text-foreground"
@@ -218,17 +252,20 @@ export const PaneTabLabel = React.forwardRef<HTMLElement, PaneTabLabelProps>(fun
   return (
     <Comp
       className="flex h-full min-w-0 max-w-full items-center overflow-hidden px-2 text-left outline-none group-data-[vertical]/tab:h-auto group-data-[vertical]/tab:w-full group-data-[vertical]/tab:justify-center group-data-[vertical]/tab:py-2"
+      data-slot="pane-tab-label"
       ref={ref}
       {...props}
     >
-      <span
-        className={cn(
-          'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
-          className
-        )}
-      >
-        {children}
-      </span>
+      <OverflowTip hoverable={false} label={children} placement="toolbar">
+        <span
+          className={cn(
+            'block min-w-0 truncate font-medium tracking-wide uppercase group-data-[closeable]/tab:text-clip',
+            className
+          )}
+        >
+          {children}
+        </span>
+      </OverflowTip>
     </Comp>
   )
 })
@@ -253,10 +290,112 @@ interface PaneTabStripProps extends React.ComponentProps<'div'> {
  * Tabs go in `children` as `PaneTab`s; per-strip extras (drag handlers,
  * `data-zone-tabstrip`, drop carets) ride on the usual div props.
  */
+function assignRef<T>(ref: React.Ref<T> | undefined, value: T | null): void {
+  if (typeof ref === 'function') {
+    ref(value)
+  } else if (ref) {
+    ref.current = value
+  }
+}
+
+const OVERFLOW_EPSILON = 2
+
+function useTabStripOverflow(scrollerRef: React.RefObject<HTMLDivElement | null>) {
+  const [overflow, setOverflow] = React.useState({ left: false, right: false })
+
+  const measure = React.useCallback(() => {
+    const el = scrollerRef.current
+
+    if (!el) {
+      return
+    }
+
+    // Chromium's RTL origin is the right edge: `scrollLeft` starts at 0 there
+    // and runs negative toward the leftmost end, so the edges flip.
+    const rtl = getComputedStyle(el).direction === 'rtl'
+    const max = Math.max(0, el.scrollWidth - el.clientWidth)
+    const offset = Math.abs(el.scrollLeft)
+    const left = rtl ? offset < max - OVERFLOW_EPSILON : el.scrollLeft > OVERFLOW_EPSILON
+    const right = rtl ? offset > OVERFLOW_EPSILON : el.scrollLeft < max - OVERFLOW_EPSILON
+
+    setOverflow(current => (current.left === left && current.right === right ? current : { left, right }))
+  }, [scrollerRef])
+
+  React.useLayoutEffect(() => {
+    const el = scrollerRef.current
+
+    if (!el) {
+      return
+    }
+    const onWheel = (event: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + OVERFLOW_EPSILON) {
+        return
+      }
+
+      if (event.deltaY !== 0 && Math.abs(event.deltaY) >= Math.abs(event.deltaX)) {
+        event.preventDefault()
+        el.scrollLeft += event.deltaY
+        measure()
+      }
+    }
+
+    measure()
+    el.addEventListener('scroll', measure, { passive: true })
+    el.addEventListener('wheel', onWheel, { passive: false })
+
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null
+    ro?.observe(el)
+
+    const mo = typeof MutationObserver === 'function' ? new MutationObserver(measure) : null
+    mo?.observe(el, { childList: true, subtree: true })
+
+    return () => {
+      el.removeEventListener('scroll', measure)
+      el.removeEventListener('wheel', onWheel)
+      ro?.disconnect()
+      mo?.disconnect()
+    }
+  }, [measure, scrollerRef])
+
+  const scrollByDirection = React.useCallback(
+    (direction: -1 | 1) => {
+      const el = scrollerRef.current
+
+      if (!el) {
+        return
+      }
+
+      const step = Math.max(120, Math.round(el.clientWidth * 0.65)) * direction
+
+      if (typeof el.scrollBy === 'function') {
+        el.scrollBy({ behavior: 'smooth', left: step })
+      } else {
+        el.scrollLeft += step
+      }
+
+      measure()
+    },
+    [measure, scrollerRef]
+  )
+
+  return { overflow, scrollByDirection }
+}
+
 export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(function PaneTabStrip(
   { children, className, listRef, trailing, titlebar = false, ...props },
   ref
 ) {
+  const scrollerRef = React.useRef<HTMLDivElement | null>(null)
+  const { overflow, scrollByDirection } = useTabStripOverflow(scrollerRef)
+
+  const bindList = React.useCallback(
+    (node: HTMLDivElement | null) => {
+      scrollerRef.current = node
+      assignRef(listRef, node)
+    },
+    [listRef]
+  )
+
   return (
     <div
       // Strip and active tab both sit on the sidebar surface, so the bar reads
@@ -267,16 +406,46 @@ export const PaneTabStrip = React.forwardRef<HTMLDivElement, PaneTabStripProps>(
         titlebar ? 'h-full flex-1 [-webkit-app-region:drag]' : 'h-7 [-webkit-app-region:no-drag]',
         className
       )}
+      // Marks the strip as a real drag container so styles.css carves its
+      // tabs/`+`/tools out of the region (and nothing in content gets the rule).
+      data-window-drag={titlebar ? '' : undefined}
       ref={ref}
       {...props}
     >
+      {overflow.left ? (
+        <button
+          aria-label="Scroll tabs left"
+          className="grid size-6 shrink-0 place-items-center self-center rounded-md text-(--ui-text-secondary) [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ui-accent)"
+          data-slot="pane-tab-scroll-left"
+          onClick={() => scrollByDirection(-1)}
+          onPointerDown={event => event.stopPropagation()}
+          type="button"
+        >
+          <Codicon aria-hidden name="chevron-left" size="0.75rem" />
+        </button>
+      ) : null}
       <div
+        aria-orientation="horizontal"
         className="flex min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-        ref={listRef}
+        data-overflow-left={overflow.left || undefined}
+        data-overflow-right={overflow.right || undefined}
+        ref={bindList}
         role="tablist"
       >
         {children}
       </div>
+      {overflow.right ? (
+        <button
+          aria-label="Scroll tabs right"
+          className="grid size-6 shrink-0 place-items-center self-center rounded-md text-(--ui-text-secondary) [-webkit-app-region:no-drag] hover:bg-(--ui-control-hover-background) hover:text-foreground focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-(--ui-accent)"
+          data-slot="pane-tab-scroll-right"
+          onClick={() => scrollByDirection(1)}
+          onPointerDown={event => event.stopPropagation()}
+          type="button"
+        >
+          <Codicon aria-hidden name="chevron-right" size="0.75rem" />
+        </button>
+      ) : null}
       {trailing}
     </div>
   )
@@ -335,6 +504,8 @@ export interface PaneTabCloseCounts {
 
 interface PaneTabCloseItemsOptions {
   counts: PaneTabCloseCounts
+  /** Omit a verb with nothing to close instead of showing it disabled. */
+  hideDisabled?: boolean
   /** Omit to hide Close entirely (an uncloseable tab shows no dead action). */
   onClose?: () => void
   onCloseAll: () => void
@@ -350,8 +521,10 @@ interface PaneTabCloseItemsOptions {
  */
 export function paneTabCloseItems(
   kit: MenuKit,
-  { counts, onClose, onCloseAll, onCloseOthers, onCloseToRight }: PaneTabCloseItemsOptions
+  { counts, hideDisabled = false, onClose, onCloseAll, onCloseOthers, onCloseToRight }: PaneTabCloseItemsOptions
 ) {
+  const shown = (count: number) => !hideDisabled || count > 0
+
   return (
     <>
       {onClose &&
@@ -360,24 +533,27 @@ export function paneTabCloseItems(
           label: translateNow('common.close'),
           onSelect: onClose
         })}
-      {renderActionItem(kit, {
-        disabled: !counts.others,
-        icon: 'close-all',
-        label: translateNow('zones.closeOthers'),
-        onSelect: onCloseOthers
-      })}
-      {renderActionItem(kit, {
-        disabled: !counts.right,
-        icon: 'arrow-right',
-        label: translateNow('zones.closeToRight'),
-        onSelect: onCloseToRight
-      })}
-      {renderActionItem(kit, {
-        disabled: !counts.all,
-        icon: 'clear-all',
-        label: translateNow('zones.closeAll'),
-        onSelect: onCloseAll
-      })}
+      {shown(counts.others) &&
+        renderActionItem(kit, {
+          disabled: !counts.others,
+          icon: 'close-all',
+          label: translateNow('zones.closeOthers'),
+          onSelect: onCloseOthers
+        })}
+      {shown(counts.right) &&
+        renderActionItem(kit, {
+          disabled: !counts.right,
+          icon: 'arrow-right',
+          label: translateNow('zones.closeToRight'),
+          onSelect: onCloseToRight
+        })}
+      {shown(counts.all) &&
+        renderActionItem(kit, {
+          disabled: !counts.all,
+          icon: 'clear-all',
+          label: translateNow('zones.closeAll'),
+          onSelect: onCloseAll
+        })}
     </>
   )
 }

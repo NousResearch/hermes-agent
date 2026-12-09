@@ -5,12 +5,15 @@ import { afterEach, assert, beforeEach, describe, expect, it, vi } from 'vitest'
 import { $displayTimestamps } from '@/store/display-timestamps'
 import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { $activeSessionId } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 import { clearDismissedToolRows } from '@/store/tool-dismiss'
 import { $toolDisclosureStates } from '@/store/tool-view'
 
 import { stubThreadEnvironment, stubThreadViewportSize, ThreadRuntime } from '../test-utils'
 import { Thread } from '../thread'
 import { formatTimelineRange } from '../thread/timestamp'
+
+import { ToolRecordViewContext } from './fallback'
 
 // Timeline timestamps render only when `display.timestamps` is enabled.
 $displayTimestamps.set(true)
@@ -355,6 +358,15 @@ const GroupHarness = ({ message }: { message: ThreadMessage }) => (
   </ThreadRuntime>
 )
 
+// A finished record shown outside a chat (a group chat's tool record) is the
+// one place a run of calls still sums into a single line; a chat lists every
+// call and folds the finished turn as a whole (thread/turn-work-fold.tsx).
+const RecordHarness = ({ message }: { message: ThreadMessage }) => (
+  <ToolRecordViewContext.Provider value>
+    <GroupHarness message={message} />
+  </ToolRecordViewContext.Provider>
+)
+
 beforeEach(() => {
   clearAllPrompts()
   $activeSessionId.set('sess-1')
@@ -369,16 +381,16 @@ afterEach(() => {
   clearDismissedToolRows()
 })
 
-describe('settled tool run', () => {
+describe('settled tool run in a record', () => {
   it('collapses to a summary line naming the work', async () => {
-    const { container } = render(<GroupHarness message={settledRunMessage()} />)
+    const { container } = render(<RecordHarness message={settledRunMessage()} />)
 
     expect(await screen.findByText('Explored wiring.tsx, ran 1 command')).toBeTruthy()
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
   })
 
   it('expands to the underlying rows when the summary is clicked', async () => {
-    const { container } = render(<GroupHarness message={settledRunMessage()} />)
+    const { container } = render(<RecordHarness message={settledRunMessage()} />)
 
     fireEvent.click(await screen.findByText('Explored wiring.tsx, ran 1 command'))
 
@@ -397,62 +409,33 @@ describe('settled tool run', () => {
   })
 })
 
-// A diff is what the user reviews, so it is never what gets summarized away.
-// It stays on screen at the point in the turn where it happened, with the
-// activity either side of it collapsing around it.
+// A chat's work log is one row per call, in the order they happened: a diff
+// sits between the activity either side of it, and nothing is summarized away.
 describe('a file edit among ordinary activity', () => {
-  it('stays visible between the two runs it interrupted', async () => {
+  it('stays in place between the rows around it, with no run summary', async () => {
     const { container } = render(<GroupHarness message={editBetweenRunsMessage()} />)
 
-    await screen.findByText('Explored 2 files')
+    await waitFor(() => expect(container.querySelector('[data-tool-row][data-file-edit]')).not.toBeNull())
 
-    const shape = [...container.querySelectorAll('[data-tool-summary],[data-tool-row]')].map(node =>
-      node.hasAttribute('data-tool-summary') ? 'summary' : 'row'
-    )
+    const rows = [...container.querySelectorAll('[data-tool-row]')]
+    const edit = rows.findIndex(row => row.hasAttribute('data-file-edit'))
 
-    expect(shape).toEqual(['summary', 'row', 'summary'])
+    expect(container.querySelector('[data-tool-summary]')).toBeNull()
+    expect(edit).toBeGreaterThan(0)
+    expect(edit).toBeLessThan(rows.length - 1)
   })
 })
 
 describe('live tool run', () => {
-  it('honors explicit disclosure across live updates and completion', async () => {
-    const message = groupedPendingMessage()
-    const { container, rerender } = render(<GroupHarness message={message} />)
-    const toggle = () => container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement
+  it('lists every call as its own row, with no summary or one-line ticker', async () => {
+    const { container } = render(<GroupHarness message={betweenSequentialCallsMessage()} />)
 
-    await waitFor(() => expect(toggle()).not.toBeNull())
-    fireEvent.click(toggle())
-    expect(toggle().getAttribute('aria-expanded')).toBe('true')
+    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]').length).toBeGreaterThan(1))
+    expect(container.querySelector('[data-tool-summary]')).toBeNull()
     expect(container.querySelector('[data-tool-ticker]')).toBeNull()
-    fireEvent.click(toggle())
-    const row = container.querySelector('[data-tool-ticker] [data-tool-row] button[aria-expanded="false"]')
-    expect(row).not.toBeNull()
-    fireEvent.click(row as Element)
-    await waitFor(() => expect(container.querySelector('[data-tool-ticker]')).toBeNull())
-
-    const next = {
-      ...message,
-      content: [
-        ...message.content,
-        {
-          type: 'tool-call',
-          toolCallId: 'read-next',
-          toolName: 'read_file',
-          args: { path: '/tmp/next' },
-          argsText: '{}'
-        }
-      ]
-    } as ThreadMessage
-
-    rerender(<GroupHarness message={next} />)
-    await waitFor(() => expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3))
-    rerender(<GroupHarness message={{ ...next, status: { type: 'complete', reason: 'stop' } }} />)
-    await waitFor(() => expect(toggle().getAttribute('aria-expanded')).toBe('true'))
-    fireEvent.click(toggle())
-    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
   })
 
-  it('updates named skill summaries when identifying arguments arrive late', async () => {
+  it('renames a skill row when its identifying arguments arrive late', async () => {
     const message = groupedPendingMessage()
     const first = { ...message.content[0], toolName: 'skill_view', args: {}, result: { success: true } }
 
@@ -460,54 +443,20 @@ describe('live tool run', () => {
       <GroupHarness message={{ ...message, content: [first, message.content[1]] } as ThreadMessage} />
     )
 
-    const summary = () => container.querySelector('[data-tool-summary]')?.textContent
-    await waitFor(() => expect(summary()).toContain('Loaded skill'))
+    const row = () => container.querySelector('[data-tool-row]')?.textContent
+    await waitFor(() => expect(row()).toContain('Loaded skill'))
     const named = { ...first, args: { name: 'research-notes' } }
     rerender(<GroupHarness message={{ ...message, content: [named, message.content[1]] } as ThreadMessage} />)
-    await waitFor(() => expect(summary()).toContain('research-notes'))
-  })
-
-  // Liveness used to also require an unresolved call, which is false for the
-  // instant between one sequential call finishing and the next arriving — so a
-  // string of commands settled and re-opened between every one, unmounting the
-  // ticker and dropping its reel back to the first row instead of scrolling.
-  it('stays live in the gap between two sequential calls', async () => {
-    const { container } = render(<GroupHarness message={betweenSequentialCallsMessage()} />)
-
-    expect(await screen.findByText('Running 2 commands')).toBeTruthy()
-    expect(container.querySelector('[data-tool-ticker]')).not.toBeNull()
-    expect(container.querySelector('[data-tool-summary] button[aria-expanded]')).not.toBeNull()
-  })
-
-  // The ticker is a one-line window, so a row opened inside it had its output
-  // sliced to that line and then ticked away by the next call. Opening a row
-  // is a request to read it: the run gives up the window until it settles.
-  it('drops the one-line window when a row inside it is opened', async () => {
-    const { container } = render(<GroupHarness message={betweenSequentialCallsMessage()} />)
-
-    await screen.findByText('Running 2 commands')
-
-    const row = container.querySelector('[data-tool-ticker] [data-tool-row] button[aria-expanded="false"]')
-
-    expect(row).not.toBeNull()
-
-    fireEvent.click(row as Element)
-
-    await waitFor(() => {
-      expect(container.querySelector('[data-tool-ticker]')).toBeNull()
-    })
-
-    // ...and the row it opened is still on screen to be read.
-    expect(container.querySelector('[data-tool-row][data-tool-open]')).not.toBeNull()
+    await waitFor(() => expect(row()).toContain('research-notes'))
   })
 })
 
 // A run whose calls never resolved used to read as live forever, which stranded
 // it in the present tense and — because a live run withholds its toggle — left
 // it permanently expanded with no way to collapse it.
-describe('tool run left unresolved', () => {
+describe('tool run left unresolved in a record', () => {
   it('settles with the turn rather than narrating work that stopped', async () => {
-    const { container } = render(<GroupHarness message={abandonedRunMessage()} />)
+    const { container } = render(<RecordHarness message={abandonedRunMessage()} />)
 
     expect(await screen.findByText('Explored 2 files')).toBeTruthy()
     expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(0)
@@ -515,7 +464,7 @@ describe('tool run left unresolved', () => {
   })
 
   it('settles once the agent moves on, even mid-turn', async () => {
-    const { container } = render(<GroupHarness message={movedOnMessage()} />)
+    const { container } = render(<RecordHarness message={movedOnMessage()} />)
 
     expect(await screen.findByText('Explored 2 files')).toBeTruthy()
     expect(container.querySelector('[data-tool-summary] button[aria-expanded]')).not.toBeNull()
@@ -612,8 +561,8 @@ describe('tool lifecycle timestamps', () => {
     expect(timestamps).toContain(formatTimelineRange(startedAt, createdAt.getTime() / 1000 + 12.875))
   })
 
-  it('shows the full lifecycle range when settled calls are collapsed', async () => {
-    const { container } = render(<GroupHarness message={settledRunMessage()} />)
+  it('shows the full lifecycle range when a record collapses settled calls', async () => {
+    const { container } = render(<RecordHarness message={settledRunMessage()} />)
 
     await waitFor(() => expect(container.querySelector('[data-tool-summary]')).toBeTruthy())
 
@@ -624,5 +573,105 @@ describe('tool lifecycle timestamps', () => {
     expect(timestamps).toContain(
       formatTimelineRange(createdAt.getTime() / 1000 + 20, createdAt.getTime() / 1000 + 23.5)
     )
+  })
+})
+
+describe('tool-group grid track containment', () => {
+  afterEach(() => {
+    $shellChoice.set(null)
+  })
+
+  it('constrains a multi-step group, its summary and step-list grids to a single minmax(0, 1fr) track', async () => {
+    for (const [label, portal] of [
+      ['portal', true],
+      ['classic', false]
+    ] as const) {
+      $shellChoice.set(portal)
+      $toolDisclosureStates.set({})
+
+      // A chat's live work log: the group and its rows, always in flow.
+      const chat = render(<GroupHarness message={groupedPendingMessage()} />)
+
+      await waitFor(() => expect(chat.container.querySelector('[data-tool-steps]')).not.toBeNull())
+      expect(
+        chat.container.querySelector('[data-tool-group]')?.classList.contains('grid-cols-1'),
+        `${label}: [data-tool-group] needs grid-cols-1`
+      ).toBe(true)
+      expect(
+        chat.container.querySelector('[data-tool-steps]')?.classList.contains('grid-cols-1'),
+        `${label}: [data-tool-steps] needs grid-cols-1`
+      ).toBe(true)
+      chat.unmount()
+
+      // A record's summary line and the step list it opens onto.
+      const record = render(<RecordHarness message={settledRunMessage()} />)
+
+      await waitFor(() => expect(record.container.querySelector('[data-tool-summary]')).not.toBeNull())
+      expect(
+        record.container.querySelector('[data-tool-summary]')?.classList.contains('min-w-0'),
+        `${label}: [data-tool-summary] needs min-w-0`
+      ).toBe(true)
+      fireEvent.click(record.container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement)
+      await waitFor(() => expect(record.container.querySelector('[data-tool-steps]')).not.toBeNull())
+      expect(
+        record.container.querySelector('[data-tool-steps]')?.classList.contains('grid-cols-1'),
+        `${label}: record [data-tool-steps] needs grid-cols-1`
+      ).toBe(true)
+      record.unmount()
+    }
+  })
+
+  it('constrains expanded tool bodies and search-result lists to a single column track', async () => {
+    const searchMessage = {
+      id: 'assistant-search-grid',
+      role: 'assistant',
+      content: [
+        {
+          type: 'tool-call',
+          toolCallId: 'search-grid-1',
+          toolName: 'web_search',
+          args: { query: 'grid containment' },
+          argsText: '{}',
+          result: {
+            results: [
+              {
+                title: 'https://docs.example.invalid/reference/long-unbroken-segment',
+                url: 'https://docs.example.invalid/reference/long-unbroken-segment',
+                snippet: 'Specification summary'
+              }
+            ]
+          }
+        }
+      ],
+      status: { type: 'complete', reason: 'stop' },
+      createdAt,
+      metadata: {
+        unstable_state: null,
+        unstable_annotations: [],
+        unstable_data: [],
+        steps: [],
+        custom: {}
+      }
+    } as unknown as ThreadMessage
+
+    const { container } = render(<GroupHarness message={searchMessage} />)
+    const toggle = await waitFor(() => {
+      const btn = container.querySelector('[data-tool-row] button[aria-expanded="false"]')
+      expect(btn).not.toBeNull()
+
+      return btn as HTMLButtonElement
+    })
+
+    fireEvent.click(toggle)
+
+    await waitFor(() => expect(container.querySelector('[data-tool-open] ol > li')).not.toBeNull())
+
+    const body = container.querySelector('[data-slot="tool-entry-body"]')
+    const list = container.querySelector('[data-tool-open] ol')
+    const item = container.querySelector('[data-tool-open] ol > li')
+
+    expect(body?.classList.contains('grid-cols-1')).toBe(true)
+    expect(list?.classList.contains('grid-cols-1')).toBe(true)
+    expect(item?.classList.contains('grid-cols-1')).toBe(true)
   })
 })

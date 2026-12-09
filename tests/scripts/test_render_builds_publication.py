@@ -388,6 +388,16 @@ def test_per_tag_attempt_and_commit_pages_omit_appinstaller_and_canary_intro():
     assert 'Hermes Agent Canary' not in per_tag_canary
     assert '\n<!-- hermes-linux-rows -->\n</tbody>' in _section_html(per_tag_canary, 'Hermes Desktop')
 
+    per_tag_with_key = downloads_page.render_page(
+        canary_tag,
+        canary_assets,
+        base,
+        windows_appinstaller_key='releases/win32/canary/canary.appinstaller',
+        channel_page=False,
+    )
+    assert '.appinstaller' not in per_tag_with_key
+    assert 'App Installer (automatic updates)' not in per_tag_with_key
+
     attempt_assets = downloads_page.parse_assets([
         'releases/tag/rc.1-v1.0.0/HermesBundled-1.0.0-win-x64.msixbundle',
     ])

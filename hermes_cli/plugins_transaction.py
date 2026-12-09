@@ -28,10 +28,9 @@ def publish_plugin(staged: Path, target: Path, old_metadata: dict, new_metadata:
 
     if require_consent and not assume_consent:
         from hermes_cli import plugins_cmd
-        from pm.plugins_state import is_active_model_provider_dir
-        from pm.workspace import enabled_plugin_dirs
+        from pm.workspace import staged_plugin_active
 
-        if target.resolve() in enabled_plugin_dirs(installing=target) or is_active_model_provider_dir(staged, target):
+        if staged_plugin_active(staged, target):
             consented, reason = plugins_cmd._install_plugin_python_deps(
                 plugins_cmd._read_manifest_for_install(staged), staged, plugins_cmd._console())
             if not consented:
@@ -63,7 +62,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
     from hermes_cli import plugins_cmd as pc
     from hermes_cli.runtime_state import _bytes
     from pm.plugin_declarations import needs_workspace_member, read_python_declaration, unsatisfied_requirements
-    from pm.workspace import enabled_plugin_dirs, install_node_sidecar
+    from pm.workspace import install_node_sidecar, staged_plugin_active
 
     if (target / "node_modules").is_dir() and (staged / "package.json").is_file() and (
             not (staged / "node_modules").is_dir()
@@ -73,7 +72,7 @@ def _refresh_declared_dependencies(target: Path, staged: Path, manifest: dict, *
             raise pc.PluginOperationError(
                 f"Node dependencies could not be refreshed: {reason}. "
                 "The installed plugin and active environment are unchanged.")
-    if target.resolve() not in enabled_plugin_dirs(installing=target):
+    if not staged_plugin_active(staged, target):
         return  # a disabled plugin's deps are admitted (and consented) by `hermes plugins enable`
     before, after = read_python_declaration(target), read_python_declaration(staged)
     after_needs = needs_workspace_member(after)

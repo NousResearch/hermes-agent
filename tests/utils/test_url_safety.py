@@ -568,6 +568,7 @@ _EMBEDDED_METADATA_FORMS = [
     pytest.param("64:ff9b::a9fe:a9fe", id="nat64-well-known"),
     pytest.param("64:ff9b:1::a9fe:a9fe", id="nat64-local-use-96"),
     pytest.param("64:ff9b:1:a9fe:a9:fe00::", id="nat64-local-use-48"),
+    pytest.param("64:ff9b:1:a9:fe:a9fe::", id="nat64-local-use-56"),
     pytest.param("64:ff9b:1:0:a9:fea9:fe00:0", id="nat64-local-use-64"),
     pytest.param("2002:a9fe:a9fe::1", id="6to4"),
     pytest.param("::a9fe:a9fe", id="ipv4-compatible"),

@@ -1,7 +1,7 @@
 name: fedora-intelligence
 title: Fedora Intelligence
 repo: https://github.com/x0mh0x/fedora-intelligence
-sha: b77e571bfbc1443eba5ca0d13c1e2f1d1c9f3636
+sha: 537d5eab50cc25ec89a37ca7c5a223dfa0aa867a
 subdir: hermes-plugin
 description: >-
   Read-only Fedora Linux system intelligence and diagnostics across six domains
@@ -20,7 +20,7 @@ tier: community
 category: desktop
 requires_hermes: ">=1.0.0"
 version: "0.1.0"
-docs_url: https://github.com/x0mh0x/fedora-intelligence/blob/b77e571bfbc1443eba5ca0d13c1e2f1d1c9f3636/docs/PROJECT-CLOSEOUT.md
+docs_url: https://github.com/x0mh0x/fedora-intelligence/blob/537d5eab50cc25ec89a37ca7c5a223dfa0aa867a/docs/PROJECT-CLOSEOUT.md
 readme: true
 platforms: [linux]
 known_issues:

@@ -1354,6 +1354,7 @@ export const en: Translations = {
       primaryPill: 'Primary',
       managedPill: 'App-managed',
       addConnection: 'Add connection',
+      addMachine: 'Add machine',
       editConnection: 'Edit',
       removeConnection: 'Remove',
       removeConfirmTitle: 'Remove this connection?',

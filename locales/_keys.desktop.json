@@ -3516,6 +3516,7 @@
     "settings.config.voiceShortcutHintDesc",
     "settings.config.voiceShortcutHintTitle",
     "settings.connections.addConnection",
+    "settings.connections.addMachine",
     "settings.connections.cancel",
     "settings.connections.cloudAddHint",
     "settings.connections.currentPill",

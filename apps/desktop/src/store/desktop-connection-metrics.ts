@@ -47,7 +47,13 @@ const PENDING_DAYS_MAX = 7
 const HELD_MAX = 50
 const KINDS: readonly DesktopConnectionKind[] = ['cloud', 'local', 'remote', 'ssh']
 const TRIGGERS: readonly ConnectionSwitchTrigger[] = ['launch', 'switch']
-const OUTCOMES: readonly ConnectionSwitchOutcome[] = ['failed_activate', 'failed_dial', 'failed_sign_in', 'ok', 'timed_out']
+const OUTCOMES: readonly ConnectionSwitchOutcome[] = [
+  'failed_activate',
+  'failed_dial',
+  'failed_sign_in',
+  'ok',
+  'timed_out'
+]
 
 /** The bound scope hash while its collection is on; null between scopes. */
 let activeScope: string | null = null
@@ -97,8 +103,11 @@ function isKind(value: unknown): value is DesktopConnectionKind {
 function isSwitchKey(key: string): boolean {
   const [kind, trigger, outcome] = key.split('|')
 
-  return isKind(kind) && (TRIGGERS as readonly string[]).includes(trigger) &&
+  return (
+    isKind(kind) &&
+    (TRIGGERS as readonly string[]).includes(trigger) &&
     (OUTCOMES as readonly string[]).includes(outcome)
+  )
 }
 
 function readScopeDay(raw: unknown): ScopeDay | null {
@@ -109,8 +118,9 @@ function readScopeDay(raw: unknown): ScopeDay | null {
   const entry = raw as Partial<ScopeDay>
 
   const switches = Object.fromEntries(
-    Object.entries(entry.switches ?? {}).filter(([key, count]) =>
-      isSwitchKey(key) && typeof count === 'number' && count > 0)
+    Object.entries(entry.switches ?? {}).filter(
+      ([key, count]) => isSwitchKey(key) && typeof count === 'number' && count > 0
+    )
   )
 
   return {
@@ -139,7 +149,9 @@ function read(): StoredRecord {
   }
 
   const sent = Object.fromEntries(
-    Object.entries(raw?.v === 1 && raw.sent ? raw.sent : {}).filter(([day, owner]) => day in days && typeof owner === 'string')
+    Object.entries(raw?.v === 1 && raw.sent ? raw.sent : {}).filter(
+      ([day, owner]) => day in days && typeof owner === 'string'
+    )
   )
 
   return { days, sent, v: 1 }
@@ -173,9 +185,13 @@ function commit(scope: string, outcomes: readonly { at: number; key: string }[])
   // Each outcome lands on the UTC day it finished, even when its scope's read came after midnight.
   return serialize(() => {
     for (const { at, key } of outcomes) {
-      mutateScopeDay(scope, entry => {
-        entry.switches[key] = (entry.switches[key] ?? 0) + 1
-      }, at)
+      mutateScopeDay(
+        scope,
+        entry => {
+          entry.switches[key] = (entry.switches[key] ?? 0) + 1
+        },
+        at
+      )
     }
   })
 }
@@ -219,15 +235,20 @@ export function noteConnectionInUse(scope: string, connectionId: string | null, 
   lastNoted = noted
 
   return serialize(() =>
-    mutateScopeDay(scope, entry => {
-      if (!entry.connections.includes(id)) {
-        entry.connections.push(id)
-      }
+    mutateScopeDay(
+      scope,
+      entry => {
+        if (!entry.connections.includes(id)) {
+          entry.connections.push(id)
+        }
 
-      if (kind && !entry.kinds.includes(kind)) {
-        entry.kinds.push(kind)
-      }
-    }, now))
+        if (kind && !entry.kinds.includes(kind)) {
+          entry.kinds.push(kind)
+        }
+      },
+      now
+    )
+  )
 }
 
 /** A new scope was published (`hold`: outcomes wait for its consent read), or the bound scope read
@@ -371,7 +392,8 @@ export function connectionInventory(registry: DesktopConnectionsRegistry): Share
     cloud_manual: saved('cloud').filter(entry => !entry.autoDiscovered).length,
     cloud_synced: saved('cloud').filter(entry => entry.autoDiscovered).length,
     distinct_backends: backends.size,
-    launch_mode: registry.launchMode === 'last-used' ? 'last_used' : registry.launchMode === 'primary' ? 'primary' : 'unknown',
+    launch_mode:
+      registry.launchMode === 'last-used' ? 'last_used' : registry.launchMode === 'primary' ? 'primary' : 'unknown',
     oauth_auth: remoteLike.filter(entry => entry.authMode === 'oauth').length,
     primary_kind: primary ?? 'unknown',
     saved_cloud: saved('cloud').length,
@@ -399,7 +421,11 @@ function mergeDay(scopes: Record<string, ScopeDay>): Omit<SharedMetricsDesktopCo
     used_count: connections.size,
     used_kinds: KINDS.filter(kind => kinds.has(kind)),
     switches: Object.entries(switches).map(([key, count]) => {
-      const [kind, trigger, outcome] = key.split('|') as [DesktopConnectionKind, ConnectionSwitchTrigger, ConnectionSwitchOutcome]
+      const [kind, trigger, outcome] = key.split('|') as [
+        DesktopConnectionKind,
+        ConnectionSwitchTrigger,
+        ConnectionSwitchOutcome
+      ]
 
       return { count, kind, outcome, trigger }
     })
@@ -415,7 +441,9 @@ async function sendFinishedDays(request: SharedMetricsRequester, through: string
 
   const today = utcDay(now)
 
-  for (const day of Object.keys(read().days).filter(entry => entry < today).sort()) {
+  for (const day of Object.keys(read().days)
+    .filter(entry => entry < today)
+    .sort()) {
     const claim: { params?: SharedMetricsDesktopConnectionsParams } = {}
 
     // Claim and acknowledge under the write lock; the request runs outside it, so no window's

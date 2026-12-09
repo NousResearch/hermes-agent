@@ -91,9 +91,13 @@ export function captureBaselineNodeState(): void {
   }
 
   if (!baseline.timerTrackingInstalled) {
-    installTrackedTimers(baseline.timers, globalThis as unknown as Parameters<typeof installTrackedTimers<NodeTimerId>>[1], {
-      preservePromisifyCustom: true
-    })
+    installTrackedTimers(
+      baseline.timers,
+      globalThis as unknown as Parameters<typeof installTrackedTimers<NodeTimerId>>[1],
+      {
+        preservePromisifyCustom: true
+      }
+    )
     // Eagerly construct Vitest's per-worker FakeTimers instance while globalThis.setTimeout
     // still returns a Node Timeout object (with .unref()), matching reset-desktop-state.ts.
     void vi.isFakeTimers()

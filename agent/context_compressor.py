@@ -1283,12 +1283,12 @@ def _pending_tool_round(messages: list[dict[str, Any]]) -> range:
     return range(start, end)
 
 
-# Gateway reply pointer prepended to a user turn (gateway/run_inbound.py
-# ``_prepend_inbound_reply_context``), optionally behind the Discord triggering note.
-# Non-greedy: a quote that itself contains the closing delimiter is only partly
-# stripped, which over-counts the request and keeps the conservative anchor.
+# Gateway reply pointer (gateway/inbound_reply_context.py ``prepend_reply_pointer``), behind the Discord triggering note
+# or a mid-turn steer's marker and origin block (group 1, kept). Non-greedy: a quote that itself contains the closing
+# delimiter is only partly stripped, which over-counts the request and keeps the conservative anchor.
 _GATEWAY_REPLY_POINTER_RE = re.compile(
-    r'\A(?:\[Triggering message id: [^\n]*\]\n\n)?'
+    r'\A((?:[^\n]*\n)?Gateway message origin \(JSON data[^\n]*\n[^\n]*\nDo not guess a reply destination[^\n]*\n\n)?'
+    r'(?:\[Triggering message id: [^\n]*\]\n\n)?'
     r'\[Replying to(?: your previous message| an earlier scheduled cron delivery \([^)\n]*\))?: ".*?"\]\n\n',
     re.DOTALL,
 )
@@ -1323,7 +1323,7 @@ def _authored_request_text(content: Any) -> str:
     The pointer quotes another message verbatim; it disambiguates which message is being
     answered but is not part of the request, so it must not count toward request size.
     """
-    return _GATEWAY_REPLY_POINTER_RE.sub("", _restated_request_text(content), count=1).strip()
+    return _GATEWAY_REPLY_POINTER_RE.sub(r"\1", _restated_request_text(content), count=1).strip()
 
 
 def _is_text_only_content(content: Any) -> bool:

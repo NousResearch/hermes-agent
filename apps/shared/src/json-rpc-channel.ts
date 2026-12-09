@@ -307,6 +307,8 @@ export class JsonRpcRequestChannel {
   private announcedTo: JsonRpcTransport | null = null
   /** The bound generation's backend keeps `client.activity` reports (`client.capabilities`). */
   private backendClientActivity = false
+  /** The bound generation's backend keeps a connection-level presence record (`client_activity_connection`). */
+  private backendClientActivityConnection = false
   /** The bound generation's backend supports cursor-paged project trees/sessions (`client.capabilities`). */
   private backendProjectSessionsPaging = false
   /** The bound generation's backend accepts a user device declaration (`client.capabilities` `device_bridge`). */
@@ -379,6 +381,12 @@ export class JsonRpcRequestChannel {
     return this.backendClientActivity
   }
 
+  /** Whether the bound generation's backend reads `sessions: []` with `can_alert: true` as presence at
+   *  this computer; an older one reads it as a withdrawal, so a client sends it only when this is true. */
+  get clientActivityConnection(): boolean {
+    return this.backendClientActivityConnection
+  }
+
   /** Whether the bound generation's backend supports cursor-paged `projects.tree` / `projects.project_sessions`. */
   get projectSessionsPaging(): boolean {
     return this.backendProjectSessionsPaging
@@ -410,6 +418,7 @@ export class JsonRpcRequestChannel {
     this.backendCountsDeclines = false
     this.backendClarifyBatch = false
     this.backendClientActivity = false
+    this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
     this.backendDeviceBridge = false
     this.capabilitiesReady = null
@@ -428,6 +437,7 @@ export class JsonRpcRequestChannel {
     this.transport = null
     // Nothing is known about the next backend until its own `client.capabilities` answer.
     this.backendClientActivity = false
+    this.backendClientActivityConnection = false
     this.backendProjectSessionsPaging = false
     this.backendDeviceBridge = false
     this.capabilitiesReady = null
@@ -806,6 +816,7 @@ export class JsonRpcRequestChannel {
     this.backendCountsDeclines = result?.declines_not_shown === true
     this.backendClarifyBatch = result?.canonical_clarify_batch === true
     this.backendClientActivity = result?.client_activity === true
+    this.backendClientActivityConnection = result?.client_activity_connection === true
     this.backendProjectSessionsPaging = result?.project_sessions_paging === true
     this.backendDeviceBridge = result?.device_bridge === true
 

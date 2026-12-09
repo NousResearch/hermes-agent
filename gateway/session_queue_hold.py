@@ -1,6 +1,6 @@
 """A person's Stop holds the queued input behind the turn it stopped.
 
-Desktop's Stop pauses the queue (website/docs/user-guide/desktop.md): the queued messages stay listed,
+Desktop's Stop pauses the queue (apps/docs/content/en/user-guide/desktop.md): the queued messages stay listed,
 and none runs until the person resumes the queue, sends new input, or edits/deletes the rows. The
 queue is this owner's FIFO, so the hold is too; a client that only paused its own panel showed
 "paused" while the owner ran the next message.

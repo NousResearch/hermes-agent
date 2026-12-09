@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest'
 
+import { sidebarMessagingStateAreas } from '@/store/sidebar-messaging'
+
 import { appearanceStateAreas } from './use-desktop-metrics'
 
 describe('appearanceStateAreas', () => {
@@ -38,5 +40,23 @@ describe('appearanceStateAreas', () => {
         portal: false
       })
     ).toEqual(['appearance_mode_auto', 'interface_mode_simple'])
+  })
+})
+
+describe('sidebarMessagingStateAreas', () => {
+  it('returns no areas when ineligible or sidebar is closed', () => {
+    expect(sidebarMessagingStateAreas({ eligible: false, hideMessaging: false, sidebarOpen: true })).toEqual([])
+    expect(sidebarMessagingStateAreas({ eligible: false, hideMessaging: true, sidebarOpen: true })).toEqual([])
+    expect(sidebarMessagingStateAreas({ eligible: true, hideMessaging: true, sidebarOpen: false })).toEqual([])
+  })
+
+  it('returns eligible and optional hidden state areas when eligible and sidebar is open', () => {
+    expect(sidebarMessagingStateAreas({ eligible: true, hideMessaging: false, sidebarOpen: true })).toEqual([
+      'sidebar_messaging_eligible'
+    ])
+    expect(sidebarMessagingStateAreas({ eligible: true, hideMessaging: true, sidebarOpen: true })).toEqual([
+      'sidebar_messaging_eligible',
+      'sidebar_messaging_hidden'
+    ])
   })
 })

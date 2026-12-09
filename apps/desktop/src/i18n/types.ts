@@ -2904,6 +2904,9 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       profile: string
       project: string
       archived: string
+      source: string
+      hideMessagingChats: string
+      messagingChatsHidden: string
       resetToDefaults: string
       expandAll: string
       collapseAll: string

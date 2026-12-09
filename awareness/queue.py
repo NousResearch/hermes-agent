@@ -195,6 +195,7 @@ def _transaction() -> Iterator[sqlite3.Connection]:
 # awareness_state keys.
 STATE_LAST_SEEN = "user_last_seen"  # when the user last sent Hermes a message (the come-back note)
 STATE_LAST_DIGEST = "last_digest_text"  # the last daily digest, reused by the come-back note
+STATE_TRIAGE_MODEL = "triage_model"  # the model the last triage call ran on (`hermes awareness status`)
 
 
 def read_state(key: str) -> Optional[tuple[str, str]]:

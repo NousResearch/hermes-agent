@@ -48,6 +48,7 @@ class TriageResult:
     verdicts: dict[int, tuple[Verdict, str]]
     ok: bool  # False: the call failed or its reply was unusable; every item is a digest item
     error: str = ""
+    model: str = ""  # the model that answered, as the provider reported it
 
     def verdict(self, index: int) -> tuple[Verdict, str]:
         return self.verdicts.get(index, (Verdict.digest, "Triage gave no answer for this item."))
@@ -147,11 +148,13 @@ def triage_batch(items: Sequence[QueuedChange], *, now: Optional[datetime] = Non
     try:
         response = call_llm(AUX_TASK, messages=messages, temperature=0, max_tokens=200 + 60 * len(items))
         text = extract_content_or_reasoning(response) if response is not None else ""
+        model = str(getattr(response, "model", "") or "")
     except Exception as exc:  # health: allow BLE001 -- any aux failure means "digest everything", never a wake
         logger.warning("awareness triage: aux call failed: %s", exc)
         return TriageResult(verdicts={}, ok=False, error=f"{type(exc).__name__}: {exc}"[:300])
+    logger.info("awareness triage: %d items sorted by %s", len(items), model or "an unnamed model")
     verdicts = _parse(text, len(items))
     if verdicts is None:
         logger.warning("awareness triage: unparseable reply (%d chars)", len(text or ""))
-        return TriageResult(verdicts={}, ok=False, error="unparseable triage reply")
-    return TriageResult(verdicts=verdicts, ok=True)
+        return TriageResult(verdicts={}, ok=False, error="unparseable triage reply", model=model)
+    return TriageResult(verdicts=verdicts, ok=True, model=model)

@@ -138,6 +138,8 @@ def _triage_all(store: Any, session_id: str, now: datetime) -> None:
             break
         with _measured(store, session_id) as measured:
             result = triage_batch(batch, now=now)
+        if result.model:
+            queue.write_state(queue.STATE_TRIAGE_MODEL, result.model)
         changes = []
         for index, item in enumerate(batch):
             if result.ok:

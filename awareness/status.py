@@ -44,6 +44,7 @@ class StatusReport:
     total_cost_usd: float
     waiting: int
     in_digest: int
+    triage_model: str = ""  # the model the last triage call ran on; "" before the first
 
 
 def _tick(row: AccountStatus, event: dict) -> None:
@@ -116,4 +117,5 @@ def status_report(*, now: Optional[datetime] = None) -> StatusReport:
         digest_cost_usd=digest_cost, comeback_cost_usd=comeback_cost,
         total_cost_usd=digest_cost + comeback_cost + sum(r.cost_usd for r in accounts),
         waiting=len(queue.list_in_states(queue.ChangeState.new, queue.ChangeState.drained, queue.ChangeState.wake)),
-        in_digest=len(queue.list_in_states(queue.ChangeState.digest)))
+        in_digest=len(queue.list_in_states(queue.ChangeState.digest)),
+        triage_model=(queue.read_state(queue.STATE_TRIAGE_MODEL) or ("",))[0])

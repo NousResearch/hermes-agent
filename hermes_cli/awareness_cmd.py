@@ -73,6 +73,8 @@ def _status(args) -> int:
     print(f"Triage calls: {report.triage_calls}. Wakes: {report.wakes}. Digest cost: ${report.digest_cost_usd:.4f}. "
           f"Come-back notes: ${report.comeback_cost_usd:.4f}. Total model cost: ${report.total_cost_usd:.4f}.")
     print(f"Waiting: {report.waiting}. In the next digest: {report.in_digest}.")
+    if report.triage_model:
+        print(f"Sorted by {report.triage_model} (auxiliary.awareness; fast tier by default).")
     return 0
 
 

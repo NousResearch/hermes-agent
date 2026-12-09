@@ -754,7 +754,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # delegation.provider pins. "auto" + "" = main agent's model. api_mode forces transport:
         # chat_completions | anthropic_messages | codex_responses.
         "review": {"provider": "auto", "model": "", "base_url": "", "api_key": "", "api_mode": ""},
-        "mcp": _aux(30), "awareness": _aux(60),  # awareness: batched change triage + the daily digest
+        "mcp": _aux(30), "awareness": {**_aux(60), "prefer_fast_model": True},  # triage + digest, fast tier
         # prefer_fast_model opts in to the provider fast tier; auto otherwise = main model.
         "title_generation": {
             "enabled": True,

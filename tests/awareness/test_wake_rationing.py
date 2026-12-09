@@ -219,7 +219,8 @@ def test_a_zero_window_wakes_in_the_same_tick_that_triaged_the_item(monkeypatch,
     from hermes_cli.config import load_config, save_config
 
     config = load_config()
-    config.setdefault("awareness", {})["window_minutes"] = 0
+    # No quiet hours: run at 23:00 the default 22:00-07:00 would hold the wake, whatever the window.
+    config.setdefault("awareness", {}).update({"window_minutes": 0, "quiet_hours": {"start": "00:00", "end": "00:00"}})
     save_config(config)
     monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: _reply(["needs_now"]))
     commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "call me now"})], "1")
@@ -258,3 +259,20 @@ def test_the_tick_and_a_come_back_note_never_both_take_the_days_last_call(monkey
         store.close()
     assert calls == [pipeline._BATCH]
     assert pipeline._triage_calls_today(now) == 2
+
+
+def test_status_names_the_model_triage_ran_on(monkeypatch, capsys):
+    from awareness.pipeline import run_awareness_tick
+    from awareness.status import status_report
+    from awareness.consent import WatchAccount, set_watching
+    from hermes_cli.awareness_cmd import _status
+
+    set_watching(WatchAccount.parse("gmail"), True)
+    reply = _reply(["digest"])
+    reply.model = "google/gemini-3.6-flash"
+    monkeypatch.setattr("agent.auxiliary_client.call_llm", lambda task, **kw: reply)
+    commit_tick("gmail", [Change(app="gmail", item_id="m1", kind="email", summary={"subject": "fyi"})], "1")
+    run_awareness_tick(now=datetime.now(UTC))
+    assert status_report().triage_model == "google/gemini-3.6-flash"
+    _status(SimpleNamespace(json=False))
+    assert "Sorted by google/gemini-3.6-flash" in capsys.readouterr().out

@@ -10,7 +10,7 @@ class TestMatrixExecApprovalReactions:
 
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("key", ["✅", "✅\ufe0f"])  # Beeper adds U+FE0F
+    @pytest.mark.parametrize("key", ["✅", "✅\ufe0f"])  # Some clients add U+FE0F
     async def test_reaction_resolves_pending_approval(self, monkeypatch, key):
         monkeypatch.setenv("MATRIX_ALLOWED_USERS", "@liizfq:liizfq.top")
         from plugins.platforms.matrix.adapter import MatrixAdapter, _MatrixApprovalPrompt

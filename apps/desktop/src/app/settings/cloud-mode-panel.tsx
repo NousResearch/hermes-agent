@@ -185,10 +185,7 @@ export function CloudModePanel({ activeConnectionId, connectingId, connections, 
                   disconnectTarget.label,
                   activeConnectionId === disconnectTarget.connectionId
                 )
-              : copy.disconnectConfirmDesc(
-                  disconnectTarget.label,
-                  activeConnectionId === disconnectTarget.connectionId
-                )
+              : copy.disconnectConfirmDesc(disconnectTarget.label, activeConnectionId === disconnectTarget.connectionId)
             : ''
         }
         destructive

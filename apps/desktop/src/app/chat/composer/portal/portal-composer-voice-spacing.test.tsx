@@ -16,10 +16,7 @@ import { ChatBar } from '../index'
 import type { ChatBarState } from '../types'
 
 /** The redesign's composer stylesheet: the toggle's own rule is the fix's contract. */
-const CSS = readFileSync(
-  join(dirname(fileURLToPath(import.meta.url)), '../../../redesign/portal-composer.css'),
-  'utf8'
-)
+const CSS = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../../../redesign/portal-composer.css'), 'utf8')
 
 /** The declarations of one rule, found by its exact selector. */
 function ruleBody(selector: string) {
@@ -112,9 +109,10 @@ describe('the split mic dropdown chevron (HADESK-448)', () => {
   // button's glyph inset; that inset's control-size term cancels the same term in the
   // margin, so the gap is the constant below — at 36px desktop and 44px touch alike.
   it('gives the mic chevron the same 6px gap the model and effort pills use', () => {
-    const margin = /margin-inline-start:\s*calc\(([\d.]+)rem - \(var\(--composer-control-size\) - ([\d.]+)rem\) \/ 2\)/.exec(
-      ruleBody(TOGGLE)
-    )
+    const margin =
+      /margin-inline-start:\s*calc\(([\d.]+)rem - \(var\(--composer-control-size\) - ([\d.]+)rem\) \/ 2\)/.exec(
+        ruleBody(TOGGLE)
+      )
 
     expect(margin).toBeTruthy()
     expect(ruleBody(PILLS)).toMatch(/gap:\s*6px/)

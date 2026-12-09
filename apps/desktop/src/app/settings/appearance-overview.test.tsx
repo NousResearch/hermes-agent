@@ -55,14 +55,11 @@ describe('Appearance overview text size', () => {
     const { container } = renderOverview()
     const row = container.ownerDocument.getElementById(settingElementId(SETTING_IDS.appearance.chatTextScale))!
 
-    expect(within(row).getAllByRole('button').map(button => button.textContent)).toEqual([
-      '90%',
-      '100%',
-      '110%',
-      '125%',
-      '150%',
-      '175%'
-    ])
+    expect(
+      within(row)
+        .getAllByRole('button')
+        .map(button => button.textContent)
+    ).toEqual(['90%', '100%', '110%', '125%', '150%', '175%'])
 
     for (const value of CHAT_TEXT_SCALE_PRESETS) {
       fireEvent.click(segment(row, value))

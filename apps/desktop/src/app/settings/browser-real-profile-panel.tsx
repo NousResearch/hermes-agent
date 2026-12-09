@@ -128,7 +128,11 @@ export function BrowserRealProfilePanel({ profile }: BrowserRealProfilePanelProp
 
   return (
     <ToggleRow
-      below={enabled ? <RowFootnoteAction onClick={() => void reimport()}>{copy.reimportSignins}</RowFootnoteAction> : undefined}
+      below={
+        enabled ? (
+          <RowFootnoteAction onClick={() => void reimport()}>{copy.reimportSignins}</RowFootnoteAction>
+        ) : undefined
+      }
       checked={enabled}
       description={unsupported ? realProfileUnavailableText(copy, support.realBrowserProfileBlocker) : copy.description}
       disabled={busy || !config || unsupported}

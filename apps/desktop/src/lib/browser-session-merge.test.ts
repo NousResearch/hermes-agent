@@ -78,7 +78,9 @@ describe('a Webapp sidebar read', () => {
 
     const sidebar = await win.hermesDesktop!.api<{
       recents: { profiles_truncated: Record<string, boolean>; sessions: { profile: string }[] }
-    }>({ path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=550&cron_limit=50&messaging_limit=100' })
+    }>({
+      path: '/api/profiles/sessions/sidebar?recents_profile=all&recents_limit=550&cron_limit=50&messaging_limit=100'
+    })
 
     const count = (profile: string) => sidebar.recents.sessions.filter(row => row.profile === profile).length
 

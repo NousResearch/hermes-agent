@@ -705,6 +705,31 @@ class TestDeclaredFakeIpSentinelRanges:
             assert is_safe_url("https://example.com/file.jpg") is False
 
     @pytest.mark.parametrize(
+        ("declared", "ip", "allowed"),
+        [
+            # An IPv6 declaration keeps naming the NAT64 address itself...
+            (["64:ff9b::c612:0/112"], "64:ff9b::c612:1", True),
+            # ...and an IPv4 declaration matches the IPv4 the NAT64 address carries.
+            (["198.18.0.0/15"], "64:ff9b::c612:1", True),
+            # A declaration over the whole NAT64 prefix does not excuse an embedded RFC 1918 address.
+            (["64:ff9b::/96"], "64:ff9b::a00:5", False),
+        ],
+    )
+    def test_declaration_matches_nat64_answers(self, monkeypatch, declared, ip, allowed):
+        monkeypatch.setattr("hermes_cli.config.read_raw_config", lambda: {"security": {"fake_ip_ranges": declared}})
+        _reset_allow_private_cache()
+        try:
+            with _resolves_to(ip):
+                assert is_safe_url("https://example.com/") is allowed
+                if allowed:
+                    assert _resolved_http_connect_ips("example.com", 443, "https") == [ip]
+                else:
+                    with pytest.raises(SSRFConnectionBlocked):
+                        _resolved_http_connect_ips("example.com", 443, "https")
+        finally:
+            _reset_allow_private_cache()
+
+    @pytest.mark.parametrize(
         ("declared", "ip"),
         [
             (["10.0.0.0/8"], "10.0.0.5"),  # RFC 1918

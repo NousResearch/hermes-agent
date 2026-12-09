@@ -399,8 +399,13 @@ def _is_declared_fake_ip(ip: _IPAddress) -> bool:
     """True when *ip* falls in a block declared in ``security.fake_ip_ranges``. The dial still goes
     to the local proxy, which resolves and connects to the real target, so a declared block grants
     no reach an attacker lacks through the proxy's own DNS; undeclared ranges keep the private verdict."""
-    ip = _embedded_ipv4(ip)
-    return any(ip in net for net in _global_fake_ip_ranges())
+    # A NAT64 address matches by its embedded IPv4 (an IPv4 entry) and as itself (an IPv6 entry
+    # such as ``64:ff9b::c612:0/112``), unless the embedded IPv4 is a class no entry may name.
+    embedded = _embedded_ipv4(ip)
+    readings = [embedded]
+    if ip in _NAT64_WELL_KNOWN_NETWORK and not any(embedded in net for net in _FAKE_IP_UNDECLARABLE_NETWORKS):
+        readings.append(ip)
+    return any(addr in net for addr in readings for net in _global_fake_ip_ranges())
 
 
 def _is_blocked_ip(ip: _IPAddress) -> bool:

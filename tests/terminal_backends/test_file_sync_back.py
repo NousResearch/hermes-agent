@@ -255,6 +255,21 @@ class TestSyncBackNewRemoteFile:
         assert not (skills / "tool" / "node_modules").exists()
         assert (skills / "tool" / "scripts" / "new.py").read_bytes() == b"print('new')"
 
+    def test_sync_back_skips_case_variants_of_pruned_trees(self, tmp_path):
+        """A case-insensitive host filesystem resolves ``.GIT`` to ``.git``, so the match ignores case."""
+        skills = tmp_path / "host" / "skills"
+        skill = _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
+        mapping = [(skill, "/root/.hermes/skills/tool/SKILL.md")]
+        download_fn = _make_download_fn({
+            "root/.hermes/skills/tool/.GIT/config": b"[core]\n",
+            "root/.hermes/skills/tool/Node_Modules/dep/index.js": b"dep",
+        })
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn).sync_back(
+            hermes_home=tmp_path / ".hermes")
+
+        assert sorted(p.name for p in (skills / "tool").iterdir()) == ["SKILL.md"]
+
 
 class TestSyncBackConflict:
     """Host AND remote both changed since push -- warning logged, remote wins."""

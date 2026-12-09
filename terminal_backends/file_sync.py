@@ -43,6 +43,8 @@ _monotonic = time.monotonic
 
 _SYNC_INTERVAL_SECONDS = 5.0
 _FORCE_SYNC_ENV = "HERMES_FORCE_FILE_SYNC"
+# Matched case-insensitively: on a case-insensitive host filesystem ``.GIT/config`` lands in ``.git/``.
+_EXCLUDED_SKILL_NAMES = frozenset(name.casefold() for name in EXCLUDED_SKILL_DIRS)
 # Synced-state key no stat result equals (see _plan_sync): forces a content check next sync.
 _RACY_SYNC_KEY = (-1, -1, -1, -1)
 
@@ -516,7 +518,7 @@ class FileSyncManager:
                 relative = remote_path[len(remote_dir) + 1:]
                 # The upload prunes these trees, so a remote copy was never the host's: writing it back
                 # would let the sandbox plant host state such as a skill's .git/config or .hub/lock.json.
-                if any(part in EXCLUDED_SKILL_DIRS for part in relative.split("/")[:-1]):
+                if any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in relative.split("/")[:-1]):
                     continue
                 return str(Path(host).parent / relative)
         return None

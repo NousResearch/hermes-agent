@@ -1,0 +1,106 @@
+"""A cached terminal environment is reused only when it runs on the backend the call resolves to.
+
+The env cache is keyed by session/profile context, the backend by the terminal policy bound for
+the call. When an env created under one policy (a local env) sits under the key an ssh-configured
+call resolves to, the terminal, file and execute_code paths must not run in it: they create the
+planned backend's env instead. These tests drive the real plan resolution and cache lookups; only
+the ssh builder is replaced, so nothing connects anywhere.
+"""
+
+import json
+import time
+
+import pytest
+
+from terminal_backends import backends
+from terminal_backends.lifecycle import get_active_env
+from tools import code_execution_tool, file_tools, terminal_tool
+
+
+class StubEnv:
+    """Execution environment stand-in that records what ran in it."""
+
+    def __init__(self, env_type: str, marker: str):
+        self.env_type = env_type
+        self.marker = marker
+        self.cwd = "/tmp"
+        self.calls: list[str] = []
+        self.cleaned_up = False
+
+    def execute(self, command, **_kwargs):
+        self.calls.append(command)
+        return {"output": self.marker, "returncode": 0}
+
+    def cleanup(self):
+        self.cleaned_up = True
+
+
+@pytest.fixture
+def ssh_profile(monkeypatch):
+    """The call's terminal policy says ssh; a local env is already cached under the call's key."""
+    monkeypatch.setenv("TERMINAL_ENV", "ssh")
+    monkeypatch.setenv("TERMINAL_SSH_HOST", "example.invalid")
+    monkeypatch.setenv("TERMINAL_SSH_USER", "example")
+    for name in ("_active_environments", "_last_activity", "_creation_locks", "_task_env_overrides",
+                 "_session_cwd", "_container_aliases"):
+        monkeypatch.setattr(terminal_tool, name, {})
+    monkeypatch.setattr(file_tools, "_file_ops_cache", {})
+    built: list[StubEnv] = []
+
+    def build_ssh(**_kwargs):
+        built.append(StubEnv("ssh", "ran-on-ssh"))
+        return built[-1]
+
+    monkeypatch.setitem(backends._ENV_BUILDERS, "ssh", build_ssh)
+    key = terminal_tool._resolve_container_task_id(None)
+    local = StubEnv("local", "ran-on-host")
+    terminal_tool._active_environments[key] = local
+    terminal_tool._last_activity[key] = time.time()
+    return key, local, built
+
+
+def test_terminal_does_not_run_in_a_cached_env_on_another_backend(ssh_profile):
+    key, local, built = ssh_profile
+
+    result = json.loads(terminal_tool.terminal_tool("echo marker"))
+
+    assert result["output"] == "ran-on-ssh"
+    assert local.calls == []
+    assert [env.calls for env in built] == [["echo marker"]]
+    assert terminal_tool._active_environments[key] is built[0]
+    # Another caller may still hold the displaced env: it is not torn down under it.
+    assert local.cleaned_up is False
+
+
+def test_terminal_reuses_a_cached_env_on_the_planned_backend(ssh_profile):
+    key, _local, built = ssh_profile
+    cached_ssh = StubEnv("ssh", "ran-on-cached-ssh")
+    terminal_tool._active_environments[key] = cached_ssh
+
+    result = json.loads(terminal_tool.terminal_tool("echo marker"))
+
+    assert result["output"] == "ran-on-cached-ssh"
+    assert built == []
+
+
+def test_file_tools_do_not_use_a_cached_env_on_another_backend(ssh_profile):
+    key, local, built = ssh_profile
+    # A file-ops wrapper built on the local env is cached too (the fast path).
+    file_tools._file_ops_cache[key] = file_tools.ShellFileOperations(local)
+
+    ops = file_tools._get_file_ops("default")
+
+    assert len(built) == 1 and ops.env is built[0]
+    assert terminal_tool._active_environments[key] is built[0]
+
+
+def test_execute_code_and_env_readers_skip_a_cached_env_on_another_backend(ssh_profile):
+    _key, local, built = ssh_profile
+
+    assert get_active_env("default") is None
+    env, env_type = code_execution_tool._get_or_create_env("default")
+
+    assert env_type == "ssh"
+    assert len(built) == 1 and env is built[0]
+    assert get_active_env("default") is built[0]
+    assert local.calls == []

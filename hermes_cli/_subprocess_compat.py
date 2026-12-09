@@ -619,7 +619,8 @@ _INCLUDE_IF_KEY = re.compile(r"^includeif\..*\.path$", re.IGNORECASE)
 # Any include (conditional or not) inside an include target: discovery does not walk it twice.
 _INCLUDE_KEY = re.compile(r"^include(?:if\..*)?\.path$", re.IGNORECASE)
 # `git config --get-regexp` pattern for the keys discovery reads (filter commands and includes).
-_DISCOVERY_KEYS_REGEXP = r"^(filter\..*\.(clean|smudge|process)|hook\..*\.event|include\.path|includeif\..*\.path)$"
+_DISCOVERY_KEYS_REGEXP = (r"^(filter\..*\.(clean|smudge|process)|hook\..*\.event|include\.path|includeif\..*\.path"
+                          r"|extensions\.partialclone|remote\..*\.promisor)$")
 # Each include target costs one bounded spawn on every hardened git call; refuse past this many.
 _MAX_INCLUDE_TARGETS = 16
 # Each discovered key costs two env entries; a repo with tens of thousands of filters would make
@@ -635,6 +636,17 @@ _DISCOVERY_DECODE = "surrogateescape"
 _DISCOVERY_LOCALE = {"LC_ALL": "C"}
 # First git that reads GIT_CONFIG_COUNT/KEY/VALUE, which carry every workspace pin.
 _MIN_WORKSPACE_GIT = (2, 31, 0)
+# GIT_NO_LAZY_FETCH (promisor-remote.c): 2.45.1 and later, and these maintenance releases of older
+# lines (minor -> first patch), checked against the tagged sources. Same table as the Desktop app.
+_NO_LAZY_FETCH_SINCE = (2, 45, 1)
+_NO_LAZY_FETCH_BACKPORTS = {39: 4, 40: 2, 41: 1, 42: 2, 43: 4, 44: 1}
+# A key that makes the repository a partial clone, whose missing objects git fetches on demand.
+_PARTIAL_CLONE_KEY = re.compile(r"^(?:extensions\.partialclone|remote\..*\.promisor)$", re.IGNORECASE | re.DOTALL)
+
+
+def _honours_no_lazy_fetch(version: tuple[int, int, int]) -> bool:
+    major, minor, patch = version
+    return version >= _NO_LAZY_FETCH_SINCE or (major == 2 and patch >= _NO_LAZY_FETCH_BACKPORTS.get(minor, 1 << 30))
 
 
 def _discovery_probe(argv: Sequence[str], env: Mapping[str, str], timeout: float = 2):
@@ -823,10 +835,12 @@ def noninteractive_repo_git_env(
     required: list[str] = []
     hooks: list[str] = []
     seen: set[str] = set()
+    partial = False
     # Dedup on the exact key name git prints: section and variable lowercased, subsection case kept,
     # and ``[filter "Evil"]`` is a different driver from ``[filter "evil"]``.
     for raw in names:
         key = raw.strip()
+        partial = partial or bool(_PARTIAL_CLONE_KEY.fullmatch(key))
         hook = _HOOK_EVENT_KEY.fullmatch(key)
         if not key or key in seen or not (hook or _FILTER_COMMAND_KEY.fullmatch(key)):
             continue
@@ -843,6 +857,10 @@ def noninteractive_repo_git_env(
                 required.append(required_key)
         if len(keys) + len(hooks) > _MAX_FILTER_KEYS:
             return None
+    # A lazy fetch does not inherit the callers' --upload-pack pin; older git ignores
+    # GIT_NO_LAZY_FETCH, so automatic git in a partial clone (or one of its submodules) is refused there.
+    if partial and not _honours_no_lazy_fetch(version):
+        return None
 
     start = int(env["GIT_CONFIG_COUNT"])  # always set by noninteractive_git_env
     overrides = [(key, "") for key in keys] + [(key, "false") for key in required + hooks]

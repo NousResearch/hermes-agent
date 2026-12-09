@@ -751,6 +751,35 @@ def test_workspace_env_is_refused_for_git_that_ignores_config_env(tmp_path, monk
     assert noninteractive_repo_git_env(repo) is None
 
 
+def _git_reporting(tmp_path: Path, version: str) -> str:
+    """A PATH whose first ``git`` reports *version* and otherwise runs the real git."""
+    bindir = tmp_path / f"git-{version}"
+    bindir.mkdir()
+    stand_in = bindir / "git"
+    stand_in.write_text(f'#!/bin/sh\n[ "$1" = --version ] && {{ echo "git version {version}"; exit 0; }}\n'
+                        f'exec \'{shutil.which("git")}\' "$@"\n')
+    stand_in.chmod(0o755)
+    return f"{bindir}{os.pathsep}{os.environ['PATH']}"
+
+
+@pytest.mark.platforms("posix")  # the stand-in git is a shebang script
+@pytest.mark.parametrize("version, partial_allowed", [
+    ("2.45.0", False), ("2.44.0", False), ("2.39.3", False),
+    ("2.44.1", True), ("2.39.4", True), ("2.45.1", True), ("2.46.0", True),
+])
+def test_partial_clones_are_refused_on_git_without_no_lazy_fetch(tmp_path, version, partial_allowed):
+    """GIT_NO_LAZY_FETCH, which keeps automatic reads in a partial clone from fetching through the
+    repository's unpinned uploadpack, is honoured from 2.45.1 and the listed maintenance releases.
+    On other git only partial clones are refused; a full clone keeps working."""
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    base = {**_CLEAN_GIT_ENV, "PATH": _git_reporting(tmp_path, version)}
+    assert noninteractive_repo_git_env(repo, base) is not None
+    subprocess.run(["git", "-C", str(repo), "config", "remote.origin.promisor", "true"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    assert (noninteractive_repo_git_env(repo, base) is not None) is partial_allowed
+
+
 @pytest.mark.platforms("posix")  # PATH lookup after chdir is the POSIX spawn rule
 def test_workspace_git_is_the_binary_the_version_gate_checked(tmp_path):
     """A relative PATH entry resolves against each call's own cwd, so the repository's own ``git``

@@ -25,6 +25,12 @@ export interface TurnWorkRow {
   id: string
   /** Index of the message's last reasoning or drawn tool-call part; -1 when it holds none. */
   lastWorkIndex: number
+  /**
+   * Index of the message's last non-empty text part; -1 when it holds none. The
+   * turn's answer is the last row's post-work prose, which the fold must never
+   * hide — even when work (a verify-on-stop pass, a post-answer call) trails it.
+   */
+  lastTextIndex: number
   /** Tool calls the fold hides: silent tools such as `todo` draw no row, and an image or a consent
    *  card stays outside the fold, so neither is work it can fold away. */
   tools: number
@@ -61,13 +67,27 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
     return null
   }
 
+  // The turn's answer is its last prose: the final text-bearing row. Work can
+  // trail the answer — a verify-on-stop pass, a pre_verify nudge continuation,
+  // any post-answer call — and the bubble holding the answer then sits before
+  // the boundary. Folding it whole erased the reply the reader just watched
+  // stream (it persisted in the store, painted nowhere). The answer row folds
+  // at most up to its own last work part; its post-work prose always stays.
+  const answerRow = rows.findLastIndex(row => row.lastTextIndex >= 0)
+
   const cutoffs: Record<string, number> = {}
   let startedAt = promptAt
   let completedAt: number | undefined
   let durationS: number | undefined
 
   rows.forEach((row, index) => {
-    cutoffs[row.id] = index < boundary ? ALL_PARTS : index === boundary ? row.lastWorkIndex : -1
+    let cutoff = index < boundary ? ALL_PARTS : index === boundary ? row.lastWorkIndex : -1
+
+    if (index === answerRow && cutoff > row.lastWorkIndex) {
+      cutoff = row.lastWorkIndex
+    }
+
+    cutoffs[row.id] = cutoff
 
     if (row.startedAt !== undefined) {
       startedAt = startedAt === undefined ? row.startedAt : Math.min(startedAt, row.startedAt)
@@ -94,6 +114,7 @@ export function turnWorkFold(rows: readonly TurnWorkRow[], promptAt?: number): n
 interface WorkPart {
   args?: unknown
   completedAt?: number
+  text?: string
   timestamp?: number
   toolName?: string
   type: string
@@ -111,6 +132,7 @@ export const finiteSeconds = (value: unknown): number | undefined =>
 /** The fold's view of one message: its parts, plus the times stamped on the message itself. */
 export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkMessageTimes = {}): TurnWorkRow {
   let lastWorkIndex = -1
+  let lastTextIndex = -1
   let tools = 0
   let userDevice = false
   const starts: number[] = []
@@ -123,6 +145,12 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
 
     if (part.type === 'reasoning' || drawnCall) {
       lastWorkIndex = index
+    }
+
+    // Only prose the reader can see counts as the answer; an empty continuation
+    // part (assistant-ui appends one after a tool starts) must not anchor it.
+    if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) {
+      lastTextIndex = index
     }
 
     if (drawnCall && !isVisibleWhenWorkFolded(part.toolName ?? '')) {
@@ -164,6 +192,7 @@ export function turnWorkRow(id: string, parts: readonly WorkPart[], times: WorkM
   return {
     id,
     lastWorkIndex,
+    lastTextIndex,
     tools,
     userDevice,
     ...(starts.length ? { startedAt: Math.min(...starts) } : {}),

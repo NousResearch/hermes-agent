@@ -51,4 +51,39 @@ describe('turnWorkFold', () => {
       b: -1
     })
   })
+
+  it('keeps the answer visible when work trails it (a verify-on-stop pass)', () => {
+    // The reply seals as its own bubble, THEN a verification call runs. Folding
+    // everything before the last call erased the streamed reply from the
+    // transcript while the store kept it — the reply must stay painted.
+    const prose = (text: string) => ({ type: 'text', text } as const)
+
+    expect(turnWorkFold([turnWorkRow('a-reply', [prose('the answer')]), turnWorkRow('a-verify', [ran(110)])], 100)?.cutoffs).toEqual({
+      'a-reply': -1,
+      'a-verify': 0
+    })
+  })
+
+  it('keeps only the last prose row out of the fold; earlier narration still folds', () => {
+    const prose = (text: string) => ({ type: 'text', text } as const)
+
+    // Narration, a call, the answer, then a trailing call: the answer survives,
+    // the narration and both calls fold.
+    expect(
+      turnWorkFold(
+        [turnWorkRow('a', [prose('narration')]), turnWorkRow('b', [ran(110)]), turnWorkRow('c', [prose('the answer')]), turnWorkRow('d', [ran(130)])],
+        100
+      )?.cutoffs
+    ).toEqual({ a: ALL_PARTS, b: ALL_PARTS, c: -1, d: 0 })
+  })
+
+  it('still folds prose that precedes its own bubble\'s last work (narration, not the answer)', () => {
+    const prose = (text: string) => ({ type: 'text', text } as const)
+
+    // The protection covers post-work prose: text the bubble said BEFORE its
+    // own last call stays narration and folds with the work, as before.
+    expect(turnWorkFold([turnWorkRow('a', [{ type: 'reasoning' }, prose('narration'), ran(110)])], 100)?.cutoffs).toEqual({
+      a: 2
+    })
+  })
 })

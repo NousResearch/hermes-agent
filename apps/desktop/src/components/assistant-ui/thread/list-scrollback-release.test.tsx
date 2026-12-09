@@ -70,8 +70,8 @@ function heavyTranscript(turns: number): ThreadMessage[] {
   ]).flat()
 }
 
-function Harness({ messages }: { messages: ThreadMessage[] }) {
-  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning: false, messages, onNew: async () => {} })
+function Harness({ isRunning = false, messages }: { isRunning?: boolean; messages: ThreadMessage[] }) {
+  const runtime = useExternalStoreRuntime<ThreadMessage>({ isRunning, messages, onNew: async () => {} })
 
   return (
     <AssistantRuntimeProvider runtime={runtime}>
@@ -186,6 +186,73 @@ describe('scrolled-back pages are released at the live bottom', () => {
     await waitMs(SCROLLBACK_RELEASE_DELAY_MS + 200)
 
     expect(await settledGroupCount(container)).toBe(page)
+  })
+
+  it('a mid-stream release keeps the live turn mounted (DT-20261208-171200)', async () => {
+    // H1 (research verdict): the release fires during streaming — its busy gate
+    // never checks isRunning — and was suspected of unmounting the streaming
+    // reply. It cannot: the budget cut walks newest-first and the newest group
+    // is always kept. This pins that contract: the release provably lands
+    // mid-stream and every streamed token stays in the DOM across it.
+    const streamed = heavyTranscript(60)
+    const runMessages = (): ThreadMessage[] => [
+      ...streamed,
+      {
+        id: 'u-live',
+        role: 'user',
+        content: [{ type: 'text', text: 'live prompt' }],
+        attachments: [],
+        createdAt,
+        metadata: { custom: {} }
+      } as ThreadMessage,
+      {
+        id: 'a-live',
+        role: 'assistant',
+        content: [{ type: 'text', text: body }],
+        status: { type: 'running' },
+        createdAt,
+        metadata: { unstable_state: null, unstable_annotations: [], unstable_data: [], steps: [], custom: {} }
+      } as ThreadMessage
+    ]
+
+    let body = 'tok0'
+    const { container, rerender } = render(<Harness isRunning messages={runMessages()} />)
+    const viewport = container.querySelector('[data-slot="aui_thread-viewport"]') as HTMLElement
+    const page = await settledGroupCount(container)
+
+    await readBack(viewport, container, 2)
+    const scrolledBack = mountedGroups(container)
+
+    expect(scrolledBack).toBeGreaterThan(page)
+
+    await returnToBottom(viewport)
+
+    // Stream tokens across the release delay while pinned at the bottom.
+    let vanished: string | null = null
+
+    for (let tick = 0; tick < 30; tick += 1) {
+      body = `${body} STREAMTOKEN-${tick}`
+      await act(async () => {
+        rerender(<Harness isRunning messages={runMessages()} />)
+      })
+      await waitMs(100)
+
+      if (!container.textContent?.includes(`STREAMTOKEN-${tick}`)) {
+        vanished = `STREAMTOKEN-${tick}`
+
+        break
+      }
+
+      if (tick >= 15 && mountedGroups(container) <= page) {
+        // The release cut landed mid-stream (mounted dropped back to the page)
+        // and the token check above already proved the live tail survived it.
+        break
+      }
+    }
+
+    expect(vanished).toBeNull()
+    expect(mountedGroups(container)).toBeLessThanOrEqual(page + 1)
+    expect(container.textContent).toContain('Show earlier messages')
   })
 })
 

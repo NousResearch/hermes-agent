@@ -52,19 +52,6 @@ def _latest_reply_region(
                 break
     tail_end = _reply_insertion_index(followers, compressed, reused_ids=reused_ids, min_pos=summary_floor)
     region_end = len(compressed) if tail_end is None else tail_end
-    if (
-        tail_end == len(compressed)
-        and region_end > summary_floor
-        and isinstance(compressed[region_end - 1], dict)
-        and compressed[region_end - 1].get("role") == "user"
-        # A user row from before the reply (its own prompt) is a boundary, not a trailing row.
-        and not any(
-            isinstance(o, dict) and o.get("role") == "user"
-            and _same_visible_content(compressed[region_end - 1], o, _message_text(o).strip())
-            for o in original_messages[:span_end]
-        )
-    ):
-        region_end -= 1
     while (
         region_end > summary_floor
         and isinstance(compressed[region_end - 1], dict)
@@ -72,6 +59,20 @@ def _latest_reply_region(
         and not _is_real_user_message(compressed[region_end - 1])
     ):
         region_end -= 1
+    # Without a real user follower a trailing real user row is stepped past only when it is not a pre-reply
+    # prompt and the rows it exposes are not opened by an older prompt; otherwise it is a boundary (the reply's
+    # own prompt, or a non-canonical plugin summary) and stepping past it reaches an older turn.
+    prompts = [o for o in original_messages[:span_end] if isinstance(o, dict) and o.get("role") == "user"]
+    def _is_prompt(row: Any, rows: list) -> bool:
+        return any(_same_visible_content(row, o, _message_text(o).strip()) for o in rows)
+    if tail_end == len(compressed) and region_end > summary_floor and _is_real_user_message(compressed[region_end - 1]):
+        opener = region_end - 2
+        while opener >= summary_floor and compressed[opener].get("role") in ("assistant", "tool"):
+            opener -= 1
+        if any(_is_real_user_message(f) for f in followers) or not _is_prompt(compressed[region_end - 1], prompts) and (
+            opener < summary_floor or not _is_prompt(compressed[opener], prompts[:-1])
+        ):
+            region_end -= 1
     region_start = summary_floor
     for pos in range(region_end - 1, summary_floor - 1, -1):
         msg = compressed[pos]
@@ -85,16 +86,16 @@ def _latest_reply_region(
     return region_start, region_end
 
 
-def _reply_turn_start_index(
+def _reply_turn_start_candidates(
     messages: list, end_pos: int, is_summary: Any, *,
     lower_bound: int = 0, is_real_user: Any = None,
-) -> int:
-    """Earliest visible text-bearing assistant row in the same logical reply turn as ``end_pos``."""
+) -> list[int]:
+    """Visible text-bearing assistant rows in the same logical reply turn as ``end_pos``, earliest first."""
     from agent.conversation_compression import _message_text
 
     if is_real_user is not None and sum(1 for m in messages[end_pos + 1:] if is_real_user(m)) > 1:
-        return end_pos
-    start_pos = end_pos
+        return [end_pos]
+    starts = [end_pos]
     for i in range(end_pos - 1, lower_bound - 1, -1):
         msg = messages[i]
         if not isinstance(msg, dict):
@@ -106,8 +107,8 @@ def _reply_turn_start_index(
             if messages[i + 1].get("role") == "assistant":
                 break
             if _message_text(msg).strip():
-                start_pos = i
-    return start_pos
+                starts.insert(0, i)
+    return starts
 
 
 def _row_matches_original(candidate: Any, orig_row: dict, *, reused_ids: frozenset) -> bool:
@@ -270,9 +271,9 @@ def _ensure_compressed_keeps_last_assistant_reply(
     if span_end < 0:
         return None
 
-    span_start = _reply_turn_start_index(
+    span_start = _reply_turn_start_candidates(
         original_messages, span_end, is_compaction_summary_message, is_real_user=_is_real_user_message,
-    )
+    )[0]
     reused_ids = _reused_tool_call_ids(original_messages)
     region_start, region_end = _latest_reply_region(
         original_messages, compressed, span_end, reused_ids=reused_ids,

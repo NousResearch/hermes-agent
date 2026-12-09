@@ -293,6 +293,23 @@ class TestFindTailCutByTokensAnchorsAssistant:
         assert "PART 1 LEADING REPLY" in tail_contents
         assert "PART 2 FINAL REPLY" in tail_contents
 
+    def test_multi_row_reply_over_ceiling_prefix_keeps_later_visible_rows(self, compressor):
+        """#131412 bound on an oversized earlier round falls back to the later rows that fit, not to no anchor."""
+        c = compressor
+        c.tail_token_budget = 100  # soft ceiling 150
+        call = lambda i: {"role": "assistant", "content": f"PART {i}" if i < 2 else None,
+                          "tool_calls": [{"id": f"c{i}", "function": {"name": "t", "arguments": "{}"}}]}
+        messages = [
+            {"role": "user", "content": "head"}, {"role": "assistant", "content": "head reply"},
+            *[{"role": ("user", "assistant")[i % 2], "content": f"old {i} " + "o" * 40} for i in range(10)],
+            {"role": "user", "content": "q1"}, {**call(0), "content": "PART 0 " + "A" * 1000},
+            {"role": "tool", "content": "ok0", "tool_call_id": "c0"}, call(1),
+            {"role": "tool", "content": "ok1", "tool_call_id": "c1"}, {"role": "assistant", "content": "PART 2 FINAL"},
+            {"role": "user", "content": "q2"}, call(2), {"role": "tool", "content": "z" * 600, "tool_call_id": "c2"},
+        ]
+        tail = [m.get("content") for m in messages[c._find_tail_cut_by_tokens(messages, head_end=2):]]
+        assert "PART 1" in tail and "PART 2 FINAL" in tail
+
 # ---------------------------------------------------------------------------
 # End-to-end: compress() preserves the reply
 # ---------------------------------------------------------------------------

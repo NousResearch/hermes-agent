@@ -2029,6 +2029,14 @@ display:
   #   mirror_local_turns_4096_split: false  # false: paginate past the platform cap;
   #                                         # true: split into standalone <=4096 messages
   #   mirror_local_turns_label: "📲"        # first-line marker; "" hides it
+  #   mirror_local_turns_timestamp: false   # append the local completion time to the marker
+  #   mirror_local_turns_allow_groups: false
+  #                                         # group/channel sessions: off by default, because
+  #                                         # quoting a locally typed message there exposes it
+  #                                         # to every member
+  #   mirror_local_turns_attachments: true  # upload user images and reply MEDIA: files
+  # Delivery is persisted in the profile's outbox and drained in order per chat, so a restart,
+  # transient failure or platform rate limit does not silently drop a mirrored turn.
   # Example:
   #   display:
   #     platforms:

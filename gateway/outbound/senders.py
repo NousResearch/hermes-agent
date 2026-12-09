@@ -152,11 +152,11 @@ def _optional_sender_kwargs(sender, **kwargs):
 
 
 async def _registry_standalone_send(platform_name, pconfig, chat_id, message, thread_id=None,
-                                    silent=False, chunk_indicators=True):
+                                    silent=False, chunk_indicators=True, media_files=None):
     """One-shot text send through a plugin's ``standalone_sender_fn``.
 
-    ``silent`` / ``chunk_indicators`` are optional: they are forwarded only to senders that
-    declare them (Telegram does), so older senders keep their existing call shape.
+    ``silent`` / ``chunk_indicators`` / ``media_files`` are optional: they are forwarded only to
+    senders that declare them (Telegram does), so older senders keep their existing call shape.
     """
     sender, err = _plugin_standalone_sender(platform_name)
     if err or sender is None:
@@ -166,6 +166,7 @@ async def _registry_standalone_send(platform_name, pconfig, chat_id, message, th
         thread_id=thread_id,
         silent=True if silent else None,
         chunk_indicators=False if not chunk_indicators else None,
+        media_files=list(media_files) if media_files else None,
     )
     return await sender(pconfig, chat_id, message, **kwargs)
 

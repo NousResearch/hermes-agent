@@ -1112,6 +1112,12 @@ display:
                                         #   platform cap the remainder paginates
                                         # true: split into standalone ≤4096 messages
       mirror_local_turns_label: "📲"    # first-line marker; "" hides it
+      mirror_local_turns_timestamp: false
+                                        # append the local completion time to the marker
+      mirror_local_turns_allow_groups: false
+                                        # group/channel sessions: off by default (see below)
+      mirror_local_turns_attachments: true
+                                        # upload user images and reply MEDIA: files
 ```
 
 Notes:
@@ -1119,9 +1125,19 @@ Notes:
 - Only complete exchanges are mirrored — synthetic activity (compaction notices, auto-continue,
   background-process notes) and silent responses are skipped.
 - Delivery goes through the same standalone sender as `hermes send`, so no live gateway
-  connection is required; failures are logged without affecting the turn.
+  connection is required. Pending mirrors are persisted in the profile's outbox and drained
+  **in order per chat**, with retries and the platform's flood wait, so a restart or a
+  transient failure does not leave a silent hole.
+- **Group and channel sessions are not mirrored by default.** Quoting a message you typed on the
+  desktop into a group would show it to every member; enable `mirror_local_turns_allow_groups`
+  only when that is what you want. A row with no stored `chat_type` is treated as non-DM too,
+  so legacy sessions need that explicit opt-in as well.
+- `mirror_local_turns_attachments` uploads images attached to the local turn and files referenced
+  with `MEDIA:` in the reply (up to 10); the markers are removed from the text.
 - Mirrored sends are silent by default, so a phone that already followed along on the desktop
   is not pinged twice.
+- Mirroring copies your local messages and attachments into the platform chat — enable it only
+  for sessions whose content you want to appear there.
 
 ## Next Steps
 

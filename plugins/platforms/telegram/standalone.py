@@ -415,7 +415,8 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
         int_chat_id = normalize_telegram_chat_id(chat_id)
         media_files = media_files or []
         thread_kwargs = {**_telegram_thread_kwargs(thread_id),
-                         **notification_kwargs(resolve_notifications_mode(), notify)}
+                         **notification_kwargs(resolve_notifications_mode(), notify),
+                         **({"disable_notification": True} if silent else {})}
         # disable_web_page_preview is only valid for send_message, not media sends.
         text_kwargs = _text_send_kwargs(thread_kwargs, disable_link_previews, silent)
         warnings, _tg_caption = [], None
@@ -444,7 +445,7 @@ async def _send_telegram(token, chat_id, message, media_files=None, thread_id=No
             last_msg = await _telegram_send_text_chunk(
                 bot, int_chat_id, chunk, send_parse_mode, _has_html, text_kwargs, outcome=outcome)
             outcome.landed(getattr(last_msg, "message_id", None))
-        if album := _telegram_album_paths(media_files, force_document, _tg_caption):
+        if not silent and (album := _telegram_album_paths(media_files, force_document, _tg_caption)):
             result = await send_album_standalone(bot, extra or {}, chat_id, album, thread_id=thread_id, notify=notify)
             detail = result.raw_response or {}
             warnings += [_sanitize_error_text(f"Failed to send Telegram photo {path}: {err}")

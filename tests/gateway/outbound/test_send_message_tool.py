@@ -1713,6 +1713,20 @@ class TestTelegramSilentAndChunkModes:
 
         assert "disable_notification" not in bot.send_message.await_args.kwargs
 
+    def test_silent_media_also_suppresses_notification(self, monkeypatch, tmp_path):
+        image = tmp_path / "photo.png"
+        image.write_bytes(b"x")
+        bot = MagicMock()
+        bot.send_message = AsyncMock(return_value=SimpleNamespace(message_id=1))
+        bot.send_photo = AsyncMock(return_value=SimpleNamespace(message_id=2))
+        _install_telegram_mock(monkeypatch, bot)
+
+        asyncio.run(_send_telegram("token", "12345", "Hello",
+                                   media_files=[(str(image), False)], silent=True))
+
+        call = bot.send_photo.await_args
+        assert call is not None and call.kwargs.get("disable_notification") is True
+
     def test_split_messages_drop_page_markers(self, monkeypatch):
         sent = []
 

@@ -1255,7 +1255,8 @@ def _run_prompt_submit(
                 try:
                     from tui_gateway.turn_mirror import mirror_turn
 
-                    mirror_turn(session, st.agent, text, raw, display_kind=display_kind, rid=str(rid))
+                    mirror_turn(session, st.agent, text, raw, display_kind=display_kind,
+                                rid=str(rid), images=images)
                 except Exception:  # pragma: no cover - a mirror must never affect the turn
                     logger.debug("turn mirror dispatch failed", exc_info=True)
             goal_followup = _goal_followup_after_turn(sid, session, st.result, status, raw)

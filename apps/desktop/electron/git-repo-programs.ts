@@ -236,9 +236,13 @@ function includeTarget(configFile: string, value: string, home: string | undefin
 
 const isMissing = (error: unknown) => ['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException)?.code ?? '')
 
-// Absolute path of the config file an entry came from; git prints repo-local origins relative to
-// its working directory (the worktree top level), not to *repo*. Null refuses the read.
-async function originFile(origin: string, toplevel: () => Promise<string | null>): Promise<string | null> {
+// Absolute path of the config file an entry came from. Git prints repo-local origins relative to
+// the directory holding `.git` (which differs from `--show-toplevel` when `core.worktree` is set)
+// or relative to the git directory itself when run inside it. Null refuses the read.
+async function originFile(
+  origin: string,
+  gitDir: () => Promise<{ dir: string; inside: boolean } | null>
+): Promise<string | null> {
   if (!origin.startsWith('file:')) {
     return null
   }
@@ -249,9 +253,21 @@ async function originFile(origin: string, toplevel: () => Promise<string | null>
     return file
   }
 
-  const top = await toplevel()
+  const resolved = await gitDir()
 
-  return top === null ? null : `${top}${path.sep}${file}`
+  if (resolved === null) {
+    return null
+  }
+
+  if (resolved.inside) {
+    return `${resolved.dir}${path.sep}${file}`
+  }
+
+  if (file.startsWith('.git/') || (process.platform === 'win32' && file.startsWith('.git\\'))) {
+    return `${resolved.dir}${file.slice('.git'.length)}`
+  }
+
+  return null
 }
 
 // Keys of one conditional include target, read directly whatever its condition. [] for a missing
@@ -311,12 +327,22 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
 
   let names: string[] = []
   const targets = new Set<string>()
-  let top: Promise<string | null> | undefined
+  let dir: Promise<{ dir: string; inside: boolean } | null> | undefined
 
-  const toplevel = () =>
-    (top ??= scan.probe(['-C', repo, 'rev-parse', '--show-toplevel'], 2000, 64 * 1024).then(result =>
-      !result || result.code !== 0 || result.stdout.includes(LOSSY) ? null : result.stdout.replace(/\r?\n$/, '')
-    ))
+  const gitDir = () =>
+    (dir ??= scan
+      .probe(['-C', repo, 'rev-parse', '--absolute-git-dir', '--is-inside-git-dir'], 2000, 64 * 1024)
+      .then(result => {
+        if (!result || result.code !== 0 || result.stdout.includes(LOSSY)) {
+          return null
+        }
+
+        const lines = result.stdout.replace(/\r?\n$/, '').split(/\r?\n/)
+
+        return lines.length === 2 && lines[0] && (lines[1] === 'true' || lines[1] === 'false')
+          ? { dir: lines[0], inside: lines[1] === 'true' }
+          : null
+      }))
 
   // -z --show-scope --show-origin: "<scope>\0<origin>\0<key>\n<value>\0" per entry.
   const fields = listed.split('\0')
@@ -340,7 +366,7 @@ async function repoProgramNames(repo: string, scan: Scan): Promise<string[] | nu
       continue
     }
 
-    const file = await originFile(origin, toplevel)
+    const file = await originFile(origin, gitDir)
     const target = file === null ? null : includeTarget(file, newline < 0 ? '' : entry.slice(newline + 1), scan.home)
     const found = target === null ? null : await includeIfNames(target, targets, scan)
 

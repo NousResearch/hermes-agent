@@ -580,6 +580,39 @@ test.skipIf(process.platform === 'win32')(
 )
 
 test.skipIf(process.platform === 'win32')(
+  'a relative conditional include is still pinned when core.worktree points elsewhere',
+  async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-desktop-git-wt-inc-'))
+    const inner = path.join(dir, 'inner')
+    const markers = makeMarkers()
+
+    tempDirs.push(dir)
+    fs.mkdirSync(inner)
+    git(dir, 'init', '-q')
+    git(dir, 'config', 'user.email', 'hermes-test@example.com')
+    git(dir, 'config', 'user.name', 'Hermes Test')
+    git(dir, 'config', 'core.worktree', '../inner')
+    fs.writeFileSync(path.join(inner, 'tracked.txt'), 'tracked\n')
+    git(inner, 'add', 'tracked.txt')
+    git(inner, 'commit', '-qm', 'initial')
+    fs.writeFileSync(path.join(dir, '.git', 'review.conf'), `[filter "WtInc"]\n\tclean = touch '${markers}/clean'; cat\n`)
+    git(dir, 'config', 'includeIf.onbranch:other.path', 'review.conf')
+    fs.writeFileSync(path.join(dir, '.git', 'info', 'attributes'), '* filter=WtInc\n')
+    fs.writeFileSync(path.join(inner, 'tracked.txt'), 'changed\n')
+
+    const env = await repoProgramEnv(dir, 'git', { ...process.env }, [])
+
+    assert.ok(env)
+    git(dir, 'symbolic-ref', 'HEAD', 'refs/heads/other')
+    execFileSync('git', ['status', '--porcelain'], { cwd: dir, env })
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
   "a `~/` conditional include is found under the HOME git is given, not this process's home",
   async () => {
     const dir = makeRepo()

@@ -120,7 +120,9 @@ class SessionPersistenceMixin:
         """Publish committed retirement; durable fences reject delayed saves."""
         with self._lock:
             targets = set(session_ids)
-            if not self._loaded or not getattr(self, "_routing_db_loaded", False):
+            # Only a load or reconciliation pass reading rows off-lock can bring a retired route
+            # back; a read that starts after this call sees the committed delete.
+            if not self._loaded or getattr(self, "_reconcile_in_progress", False):
                 self._lazy("_retired_during_load", set).update(targets)
             self._drop_routes_locked(self._route_keys_for_sessions_locked(targets))
             for sid in targets:
@@ -138,11 +140,14 @@ class SessionPersistenceMixin:
         the next full save, so the route outlives its removal. Lock held."""
         held = getattr(self, "_unparsed_routes", None) or {}
         key_revs = getattr(self, "_key_revisions", None)
+        fences = getattr(self, "_key_persistence_fences", None)
         for key in keys:
             self._entries.pop(key, None)
             held.pop(key, None)
             if key_revs is not None:
                 key_revs.pop(key, None)
+            if fences is not None:
+                fences.pop(key, None)
 
     def fence_retired_routes(self, session_ids, *, namespace, expiring=()) -> None:
         """Durably retire *session_ids* in the routing index's own database (fences + route
@@ -438,15 +443,14 @@ class SessionPersistenceMixin:
                 (k, owner) for k, owner in deferred_reopens
                 if owner not in retired_ids and self._entries.get(k) is loaded_entries.get(k)
             ]
-            if retired_ids and db_load_succeeded:
-                retired_ids.clear()
+            retired_ids.clear()  # this pass has filtered its rows; later reads see the deletes
             self._loaded = True
             self._routing_db_loaded = db_load_succeeded
             self._routing_fallback_baseline = pre_prune_baseline
             self._promote_held_routes_locked()
             if needs_save:
                 save_data = self._routing_data_locked()
-                save_gen = self._next_routing_generation_locked()
+                save_gen = self._next_full_snapshot_generation_locked()
         for key, owner in reopens_to_run:
             store = self._persistence_for_key(key)
             if store is not None:
@@ -465,6 +469,20 @@ class SessionPersistenceMixin:
         store = self._routing_persistence
         if store is None:
             return
+        with self._lock:
+            self._reconcile_in_progress = True
+        try:
+            self._reconcile_durable_rows_unlocked(store)
+        finally:
+            with self._lock:
+                self._reconcile_in_progress = False
+                retired = getattr(self, "_retired_during_load", None)
+                if retired:
+                    retired.clear()
+
+    def _reconcile_durable_rows_unlocked(self, store) -> None:
+        """Read *store*'s routing rows and merge them over the fallback baseline. Caller holds
+        ``_load_lock`` and has marked the reconciliation pass in progress."""
         try:
             durable = store.routing.load_routing_entries(routing_scope=self._routing_scope())
         except Exception as exc:
@@ -526,6 +544,8 @@ class SessionPersistenceMixin:
             retired_ids.clear()
         self._routing_db_loaded = True
         self._routing_fallback_baseline = None
+        # Snapshots numbered up to here were taken before these rows were merged in.
+        self._db_replace_floor = getattr(self, "_routing_generation", 0)
         return True
 
     def _entry_locked(self, session_key: str) -> Optional[SessionEntry]:
@@ -877,6 +897,13 @@ class SessionPersistenceMixin:
         self._routing_generation = getattr(self, "_routing_generation", 0) + 1
         return self._routing_generation
 
+    def _next_full_snapshot_generation_locked(self) -> int:
+        """Allocate the generation for a whole-index snapshot taken now (lock held) and record it, so a
+        candidate write numbered below it knows the snapshot may lack the candidate and retries."""
+        generation = self._next_routing_generation_locked()
+        self._last_full_snapshot_generation = generation
+        return generation
+
     def _reconcile_recovered_routing_locked(self) -> None:
         """Merge authoritative rows after a fallback-only startup load."""
         baseline = getattr(self, "_routing_fallback_baseline", None)
@@ -897,7 +924,7 @@ class SessionPersistenceMixin:
     def _snapshot_routing_locked(self) -> tuple[dict[str, Any], int]:
         """Capture immutable routing data and a monotonic generation."""
         self._reconcile_recovered_routing_locked()
-        return self._routing_data_locked(), self._next_routing_generation_locked()
+        return self._routing_data_locked(), self._next_full_snapshot_generation_locked()
 
     def _routing_data_locked(self) -> dict[str, Any]:
         """Every row a full write persists: held unparsed rows, then live entries (a live entry under the
@@ -909,15 +936,18 @@ class SessionPersistenceMixin:
         with self._lazy("_save_lock", threading.Lock):
             if generation <= getattr(self, "_persisted_routing_generation", 0):
                 return
-            # Fold in fast upserts numbered above this snapshot: they were serialized after us and
-            # a delayed full rewrite must not regress them.
+            # Fold in fast upserts and externally committed routes numbered above this snapshot:
+            # they were serialized after us and a delayed full rewrite must not regress them.
             fast_persisted = getattr(self, "_fast_persisted_entries", None)
-            if fast_persisted:
-                for key, (revision, entry_json) in fast_persisted.items():
-                    if revision > generation:
-                        data[key] = json.loads(entry_json)
+            newer: dict[str, tuple[int, str]] = {}
+            for source in (fast_persisted or {}, getattr(self, "_key_persistence_fences", None) or {}):
+                for key, (revision, entry_json) in list(source.items()):
+                    if revision > generation and revision > newer.get(key, (0, ""))[0]:
+                        newer[key] = (revision, entry_json)
+            for key, (_, entry_json) in newer.items():
+                data[key] = json.loads(entry_json)
             db_saved = False
-            store = self._routing_persistence
+            store = self._routing_persistence if self._db_index_replace_allowed(generation) else None
             if store is not None:
                 try:
                     retired = store.routing.replace_routing_entries(
@@ -946,6 +976,15 @@ class SessionPersistenceMixin:
             if fast_persisted:
                 for key in [k for k, (rev, _) in fast_persisted.items() if rev <= generation]:
                     del fast_persisted[key]
+
+    def _db_index_replace_allowed(self, generation: int) -> bool:
+        """Whether a whole-index snapshot at *generation* may replace state.db's routing index. Not while a
+        fallback-only load awaits reconciliation, nor for a snapshot taken before reconciliation merged the
+        durable rows: either holds only the fallback map and would delete every DB-only route. Such a save
+        writes the sessions.json mirror alone."""
+        if getattr(self, "_routing_db_loaded", False):
+            return generation > getattr(self, "_db_replace_floor", 0)
+        return getattr(self, "_routing_fallback_baseline", None) is None
 
     def _save_sessions_json(self, data: dict[str, Any]) -> None:
         """Write the legacy sessions.json mirror of the routing index (atomic + fsync)."""
@@ -981,6 +1020,10 @@ class SessionPersistenceMixin:
                 entry_json, revision = json.dumps(serialized), self._bump_key_revision_locked(session_key)
         store = self._routing_persistence
         if store is not None:
+            with guard:
+                if (getattr(self, "_key_revisions", None) or {}).get(session_key) != revision:
+                    return False  # superseded (a newer write or published route) or dropped
+            fences = self._lazy("_key_persistence_fences", dict)
             try:
                 with self._lazy("_save_lock", threading.Lock):
                     if getattr(self, "_persisted_routing_generation", 0) >= revision:
@@ -989,8 +1032,18 @@ class SessionPersistenceMixin:
                     persisted = fast_persisted.get(session_key)
                     if persisted is not None and persisted[0] >= revision:
                         return False
-                    store.routing.upsert_routing_entry(session_key, entry_json, routing_scope=self._routing_scope())
+                    fence = fences.get(session_key)
+                    if fence is not None and fence[0] > revision:
+                        return False
+                    scope = self._routing_scope()
+                    store.routing.upsert_routing_entry(session_key, entry_json, routing_scope=scope)
                     fast_persisted[session_key] = (revision, entry_json)
+                    fence = fences.get(session_key)
+                    if fence is not None and fence[0] > revision:
+                        # A route was published while this upsert ran: write it back over ours.
+                        store.routing.upsert_routing_entry(session_key, fence[1], routing_scope=scope)
+                        fast_persisted[session_key] = fence
+                        return False
                 return True
             except Exception as exc:
                 logger.warning(
@@ -1003,6 +1056,8 @@ class SessionPersistenceMixin:
                 if key_revs.get(session_key, revision) != revision:
                     return False
                 fallback_data = self._routing_data_locked()
+                self._last_full_snapshot_generation = max(
+                    getattr(self, "_last_full_snapshot_generation", 0), revision)
             fallback_data[session_key] = dict(entry_data)
             self._persist_routing_data(fallback_data, revision)
             return True
@@ -1024,26 +1079,29 @@ class SessionPersistenceMixin:
         self._lazy("_key_revisions", dict)[session_key] = rev
         return rev
 
-    def _fence_key_persistence(self, session_key: str, revision: int, entry_json: str) -> None:
-        """Advance *session_key*'s fast-persistence watermark under ``_save_lock`` (never holding ``_lock``)
-        with valid serialized JSON so older candidates skip their SQLite UPSERT and delayed full
-        saves fold in the authoritative row without JSON decode errors."""
-        with self._lazy("_save_lock", threading.Lock):
-            fast_persisted = self._lazy("_fast_persisted_entries", dict)
-            persisted = fast_persisted.get(session_key)
-            if persisted is None or persisted[0] < revision:
-                fast_persisted[session_key] = (revision, entry_json)
+    def _publish_route_locked(self, entry: SessionEntry, entry_json: str) -> int:
+        """Publish *entry* (its committed row serialized as *entry_json*) and fence its key's persistence
+        at a new revision. Lock held; takes no other lock, so the owner event loop may call it. Workers
+        read the fence under ``_save_lock``: an older candidate skips its UPSERT (or writes this row back
+        if its UPSERT was already running) and a delayed full save folds this row in."""
+        key = entry.session_key
+        self._entries[key] = entry
+        revision = self._bump_key_revision_locked(key)
+        fences = self._lazy("_key_persistence_fences", dict)
+        persisted = getattr(self, "_persisted_routing_generation", 0)
+        for stale in [k for k, (rev, _) in fences.items() if rev <= persisted]:
+            del fences[stale]  # a full save at or above it has landed: nothing left to fence
+        fences[key] = (revision, entry_json)
+        return revision
 
     def publish_external_route(self, entry: SessionEntry) -> None:
-        """Publish an independently committed route (reset/compress/API restore) into memory and
-        advance its persistence watermark while holding the key's write stripe so no in-flight
-        candidate save can overwrite it on disk."""
+        """Publish an independently committed route (reset/compress) into memory. Takes only ``_lock``,
+        never a key write stripe or ``_save_lock``, so it does not wait on a worker's SQLite or file I/O.
+        It does not write the row itself (its commit did): a candidate save still running for the old
+        route restores the committed row from the fence on its worker thread (``_save_entry``)."""
         entry_json = json.dumps(entry.to_dict())
-        with self._key_write_lock(entry.session_key):
-            with self._lock:
-                self._entries[entry.session_key] = entry
-                rev = self._bump_key_revision_locked(entry.session_key)
-            self._fence_key_persistence(entry.session_key, rev, entry_json)
+        with self._lock:
+            self._publish_route_locked(entry, entry_json)
 
     def _persist_entry_candidate(self, session_key: str, prepare_locked, publish_locked) -> bool:
         """Shared durable-before-publish protocol for per-entry candidate writes (turn markers,
@@ -1078,7 +1136,10 @@ class SessionPersistenceMixin:
                     if (
                         saved is False
                         or key_rev != revision
+                        or getattr(self, "_last_full_snapshot_generation", 0) > revision
                         or getattr(self, "_persisted_routing_generation", 0) > revision
                     ):
-                        continue  # concurrent write on THIS key or newer full save; re-snapshot and retry
+                        # A concurrent write on THIS key, or a whole-index snapshot taken since the
+                        # revision (it may lack the candidate and land after it): retry above it.
+                        continue
                     return bool(publish_locked(current, state))

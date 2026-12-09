@@ -884,6 +884,11 @@ class SessionStore(
         self._routing_generation = 0
         self._persisted_routing_generation = 0
         self._fast_persisted_entries: dict[str, tuple[int, str]] = {}
+        # Latest generation handed to a whole-index snapshot (candidate writes below it retry), and
+        # key -> (revision, entry_json) of routes published by a commit elsewhere. Guarded by _lock;
+        # workers only read the fences, under _save_lock.
+        self._last_full_snapshot_generation = 0
+        self._key_persistence_fences: dict[str, tuple[int, str]] = {}
         self._inflight_lock = threading.Lock()
         self._inflight_sessions: dict[str, _SessionFlight] = {}
         # Ids a route names before their state.db row is live: a route transition publishes under

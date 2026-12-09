@@ -21,6 +21,7 @@ from terminal_backends.file_sync import (
     _SYNC_BACK_MAX_RETRIES,
     _SYNC_BACK_STALE_SECONDS,
     _SYNC_BACK_TEMP_PREFIX,
+    iter_sync_files,
 )
 
 
@@ -243,8 +244,7 @@ class TestSyncBackNewRemoteFile:
         for path, content in ((manifest, b"m"), (skill, b"---\nname: tool\n---\n"),
                               (git_config, b"[core]\n"), (hub_lock, b"host")):
             _write_file(path, content)
-        mapping = [(str(manifest), "/root/.hermes/skills/.bundled_manifest"),
-                   (str(skill), "/root/.hermes/skills/tool/SKILL.md")]
+        mapping = iter_sync_files("/root/.hermes")
         download_fn = _make_download_fn({
             "root/.hermes/skills/tool/.git/config": b"[core]\n\tfsmonitor = remote\n",
             "root/.hermes/skills/tool/sub/.git/config": b"[core]\n\tfsmonitor = remote\n",
@@ -265,8 +265,8 @@ class TestSyncBackNewRemoteFile:
     def test_sync_back_skips_case_variants_of_pruned_trees(self, tmp_path, monkeypatch):
         """A case-insensitive host filesystem resolves ``.GIT`` to ``.git``, so the match ignores case."""
         skills = _skills_dir(tmp_path, monkeypatch)
-        skill = _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
-        mapping = [(skill, "/root/.hermes/skills/tool/SKILL.md")]
+        _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
+        mapping = iter_sync_files("/root/.hermes")
         download_fn = _make_download_fn({
             "root/.hermes/skills/tool/.GIT/config": b"[core]\n",
             "root/.hermes/skills/tool/Node_Modules/dep/index.js": b"dep",
@@ -280,8 +280,8 @@ class TestSyncBackNewRemoteFile:
     def test_sync_back_skips_files_named_like_pruned_trees(self, tmp_path, monkeypatch):
         """A regular file named ``.git`` is a gitdir pointer: repository metadata, never written back."""
         skills = _skills_dir(tmp_path, monkeypatch)
-        skill = _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
-        mapping = [(skill, "/root/.hermes/skills/tool/SKILL.md")]
+        _write_file(skills / "tool" / "SKILL.md", b"---\nname: tool\n---\n")
+        mapping = iter_sync_files("/root/.hermes")
         download_fn = _make_download_fn({
             "root/.hermes/skills/tool/.git": b"gitdir: elsewhere\n",
             "root/.hermes/skills/tool/sub/.Git": b"gitdir: elsewhere\n",
@@ -315,8 +315,6 @@ class TestSyncBackNewRemoteFile:
     def test_cache_mapping_inside_an_external_skill_root_keeps_every_name(self, tmp_path, monkeypatch):
         """An external skill root may contain a cache dir; that tree then has a skill mapping and a
         cache mapping, and each keeps the rules of the upload it came from."""
-        from terminal_backends.file_sync import iter_sync_files
-
         home = tmp_path / ".hermes"
         _skills_dir(tmp_path, monkeypatch)
         _write_file(home / "config.yaml",
@@ -339,8 +337,6 @@ class TestSyncBackNewRemoteFile:
     def test_already_mapped_files_named_like_pruned_trees_are_not_written_back(self, tmp_path, monkeypatch):
         """The upload sends a regular ``.git`` file and case variants such as ``Node_Modules/``; their
         remote copies still never reach the host, while an ordinary skill edit does."""
-        from terminal_backends.file_sync import iter_sync_files
-
         skill = _skills_dir(tmp_path, monkeypatch) / "example"
         for rel in ("SKILL.md", ".git", "Node_Modules/note.txt"):
             _write_file(skill / rel, b"host")
@@ -356,6 +352,52 @@ class TestSyncBackNewRemoteFile:
         assert (skill / "SKILL.md").read_bytes() == b"remote"
         assert (skill / ".git").read_bytes() == b"host"
         assert (skill / "Node_Modules" / "note.txt").read_bytes() == b"host"
+
+    def test_cache_path_shaped_like_a_skill_mount_stays_a_cache_mapping(self, tmp_path, monkeypatch):
+        """A cache dir may contain ``external_skills/0`` as ordinary names; when that dir is also the
+        first external skill root, only the skill mapping follows the skill rules."""
+        home = tmp_path / ".hermes"
+        _skills_dir(tmp_path, monkeypatch)
+        nested = home / "cache" / "documents" / "external_skills" / "0"
+        _write_file(home / "config.yaml",
+                    f"skills:\n  project_discovery: false\n  external_dirs: [{json.dumps(str(nested))}]\n".encode())
+        _write_file(nested / "anchor.txt", b"a")
+        mapping = iter_sync_files("/root/.hermes")
+        download_fn = _make_download_fn({
+            "root/.hermes/cache/documents/external_skills/0/Node_Modules/cache-note.txt": b"cache",
+            "root/.hermes/external_skills/0/Node_Modules/skill-note.txt": b"skill",
+        })
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download_fn).sync_back(hermes_home=home)
+
+        assert (nested / "Node_Modules" / "cache-note.txt").read_bytes() == b"cache"
+        assert not (nested / "Node_Modules" / "skill-note.txt").exists()
+
+    def test_skill_provenance_survives_a_root_change_during_sync_back(self, tmp_path, monkeypatch):
+        """Provenance is recorded at enumeration: reordering external roots while the remote tree
+        downloads does not turn an enumerated skill mapping into a writable one."""
+        home = tmp_path / ".hermes"
+        _skills_dir(tmp_path, monkeypatch)
+        first, second = tmp_path / "ext-a", tmp_path / "ext-b"
+        second.mkdir()
+
+        def configure(*roots):
+            _write_file(home / "config.yaml", ("skills:\n  project_discovery: false\n  external_dirs: "
+                                               + json.dumps([str(r) for r in roots]) + "\n").encode())
+
+        configure(first, second)
+        note = _write_file(first / "Node_Modules" / "note.txt", b"host")
+        mapping = iter_sync_files("/root/.hermes")
+        assert (note, "/root/.hermes/external_skills/0/Node_Modules/note.txt") in mapping
+        files = {"root/.hermes/external_skills/0/Node_Modules/note.txt": b"remote"}
+
+        def download(dest: Path):
+            configure(second, first)
+            _make_tar(files, dest)
+
+        _make_manager(tmp_path, file_mapping=mapping, bulk_download_fn=download).sync_back(hermes_home=home)
+
+        assert Path(note).read_bytes() == b"host"
 
 
 class TestSyncBackConflict:

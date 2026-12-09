@@ -28,7 +28,6 @@ import psutil
 
 from agent.skill_utils import EXCLUDED_SKILL_DIRS
 from hermes_constants import get_hermes_home
-from terminal_backends.credential_files import _skill_dir_roots
 from terminal_backends.environment import _file_mtime_key
 from terminal_backends.teardown_scope import profile_home_scope, teardown_in_progress
 from utils import mtime_is_racy
@@ -143,35 +142,34 @@ def iter_sync_files(container_base: str = "/root/.hermes") -> list[tuple[str, st
         (entry["host_path"], entry["container_path"].replace("/root/.hermes", container_base, 1))
         for entry in get_credential_file_mounts()]
     files += [
+        SkillSyncPair(entry["host_path"], entry["container_path"], entry["skill_path"])
+        for entry in iter_skills_files(container_base=container_base)]
+    files += [
         (entry["host_path"], entry["container_path"])
-        for entry in (*iter_skills_files(container_base=container_base),
-                      *iter_cache_files(container_base=container_base))]
+        for entry in iter_cache_files(container_base=container_base)]
     return files
 
 
-def _skill_relative_path(host_path: str, remote_path: str) -> str | None:
-    """The POSIX path inside its skill root when *host_path* -> *remote_path* is a skill mapping, else
-    None. Judged by where the remote side lives (the skills mount the host root uploads to), not by
-    host ancestry: an external skill root may contain a cache dir that also has its own mapping."""
-    for root, container_root in _skill_dir_roots(""):
-        try:
-            rel = Path(host_path).relative_to(root).as_posix()
-        except ValueError:
-            continue
-        if remote_path.endswith(f"{container_root}/{rel}"):
-            return rel
-    return None
+class SkillSyncPair(tuple):
+    """A ``(host_path, remote_path)`` pair from the skills upload carrying ``skill_path``, its path inside
+    the skill root. Recorded at enumeration so sync-back never re-derives provenance from path shapes
+    or from skill roots re-read after the snapshot."""
+
+    skill_path: str
+
+    def __new__(cls, host_path: str, remote_path: str, skill_path: str):
+        pair = super().__new__(cls, (host_path, remote_path))
+        pair.skill_path = skill_path
+        return pair
 
 
-def _is_pruned_skill_path(host_path: str, remote_path: str) -> bool:
-    """True when a skill mapping's path inside its root passes through or is named like an
-    ``EXCLUDED_SKILL_DIRS`` entry. The upload prunes those trees, so the remote copy was never the
-    host's: writing it back would plant host state such as a skill's ``.git/config``. The last
-    component counts (a regular ``.git`` file is a gitdir pointer) and names compare by Unicode
-    casefold, so ``.GIT`` on a case-insensitive host is caught. Cache and attachment mappings are
-    not pruned on upload and keep every name."""
-    rel = _skill_relative_path(host_path, remote_path)
-    return rel is not None and any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in rel.split("/"))
+def _is_pruned_skill_path(skill_path: str | None) -> bool:
+    """True when a skill file's *skill_path* passes through or is named like an ``EXCLUDED_SKILL_DIRS``
+    entry. The upload prunes those trees, so the remote copy was never the host's: writing it back
+    would plant host state such as a skill's ``.git/config``. The last component counts (a regular
+    ``.git`` file is a gitdir pointer) and names compare by Unicode casefold, so ``.GIT`` on a
+    case-insensitive host is caught. Cache and attachment mappings (no *skill_path*) keep every name."""
+    return skill_path is not None and any(part.casefold() in _EXCLUDED_SKILL_NAMES for part in skill_path.split("/"))
 
 
 def _resolve_host_path_str(host_path: str) -> str:
@@ -505,14 +503,14 @@ class FileSyncManager:
         if pushed_hash is not None and _sha256_file(staged_file) == pushed_hash:
             return 0  # unchanged from push
 
-        host_path = self._resolve_host_path(remote_path, file_mapping)
-        if host_path is None:
-            host_path = self._infer_host_path(remote_path, file_mapping, upload_only_host_paths=upload_only_host_paths)
-            if host_path is None:
-                logger.debug("sync_back: skipping %s (no host mapping)", remote_path)
-                return 0
+        destination = (self._resolve_host_path(remote_path, file_mapping)
+                       or self._infer_host_path(remote_path, file_mapping, upload_only_host_paths=upload_only_host_paths))
+        if destination is None:
+            logger.debug("sync_back: skipping %s (no host mapping)", remote_path)
+            return 0
+        host_path, skill_path = destination
 
-        if _is_pruned_skill_path(host_path, remote_path):
+        if _is_pruned_skill_path(skill_path):
             logger.debug("sync_back: skipping %s (a skill tree the upload prunes)", remote_path)
             return 0
 
@@ -530,22 +528,31 @@ class FileSyncManager:
         shutil.copy2(staged_file, host_path)
         return 1
 
-    def _resolve_host_path(self, remote_path: str, file_mapping: list[tuple[str, str]] | None = None) -> str | None:
-        """Find the host path for a known remote path from the file mapping."""
-        return next((host for host, remote in file_mapping or [] if remote == remote_path), None)
+    def _resolve_host_path(
+        self, remote_path: str, file_mapping: list[tuple[str, str]] | None = None,
+    ) -> tuple[str, str | None] | None:
+        """``(host_path, skill_path)`` for a known remote path from the file mapping; *skill_path* is
+        None unless the pair came from the skills upload."""
+        pair = next((pair for pair in file_mapping or [] if pair[1] == remote_path), None)
+        return None if pair is None else (pair[0], getattr(pair, "skill_path", None))
 
     def _infer_host_path(self, remote_path: str, file_mapping: list[tuple[str, str]] | None = None, *,
-                         upload_only_host_paths: set[str] | None = None) -> str | None:
-        """Infer a host path for a new remote file by matching path prefixes: an existing
+                         upload_only_host_paths: set[str] | None = None) -> tuple[str, str | None] | None:
+        """Infer ``(host_path, skill_path)`` for a new remote file by matching path prefixes: an existing
         remote->host pair whose parent directory prefixes *remote_path* gets the same
-        substitution (``/root/.hermes/skills/b.md`` -> ``~/.hermes/skills/b.md``)."""
+        substitution (``/root/.hermes/skills/b.md`` -> ``~/.hermes/skills/b.md``), and a skill pair's
+        ``skill_path`` the same relative tail."""
         upload_only_host_paths = upload_only_host_paths or set()
-        for host, remote in file_mapping or []:
+        for pair in file_mapping or []:
+            host, remote = pair
             if self._is_upload_only_host_path(host, upload_only_host_paths):
                 continue
             remote_dir = posixpath.dirname(remote)  # remote paths are POSIX even on a Windows host
             if remote_path.startswith(remote_dir + "/"):
-                return str(Path(host).parent / remote_path[len(remote_dir) + 1:])
+                relative = remote_path[len(remote_dir) + 1:]
+                skill_path = getattr(pair, "skill_path", None)
+                return (str(Path(host).parent / relative),
+                        None if skill_path is None else posixpath.join(posixpath.dirname(skill_path), relative))
         return None
 
     @staticmethod

@@ -299,10 +299,12 @@ def _safe_skills_path(skills_dir: Path) -> str:
 
 
 def iter_skills_files(container_base: str = "/root/.hermes") -> list[dict[str, str]]:
-    """Per-file entries for all skills files (for backends that upload individually)."""
-    return [_mount(item, f"{container_root}/{item.relative_to(host_dir).as_posix()}")
+    """Per-file entries for all skills files (for backends that upload individually); ``skill_path``
+    is the file's POSIX path inside its skill root."""
+    return [{**_mount(item, f"{container_root}/{rel}"), "skill_path": rel}
             for host_dir, container_root in _skill_dir_roots(container_base)
-            for _base, files in _walk_skill_tree(host_dir) for item in files]
+            for _base, files in _walk_skill_tree(host_dir) for item in files
+            for rel in (item.relative_to(host_dir).as_posix(),)]
 
 
 # --- Cache directory mounts (documents, images, audio, videos, screenshots) ---

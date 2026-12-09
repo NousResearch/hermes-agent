@@ -242,6 +242,34 @@ test.skipIf(process.platform === 'win32' || !configuredHooksSupported)(
 )
 
 test.skipIf(process.platform === 'win32')(
+  'an automatic read is refused when a filter name is not valid UTF-8',
+  async () => {
+    const dir = makeRepo()
+    const markers = makeMarkers()
+
+    fs.appendFileSync(
+      path.join(dir, '.git', 'config'),
+      Buffer.concat([
+        Buffer.from('[filter "'),
+        Buffer.from([0xff]),
+        Buffer.from(`"]\n\tclean = touch '${markers}/clean'; cat\n`)
+      ])
+    )
+    fs.writeFileSync(
+      path.join(dir, '.git', 'info', 'attributes'),
+      Buffer.concat([Buffer.from('* filter='), Buffer.from([0xff]), Buffer.from('\n')])
+    )
+    fs.writeFileSync(path.join(dir, 'tracked.txt'), 'changed\n')
+
+    assert.equal(await repoStatus(dir, 'git'), null)
+    assert.deepEqual(fs.readdirSync(markers), [])
+
+    git(dir, 'status', '--porcelain')
+    assert.deepEqual(fs.readdirSync(markers), ['clean'])
+  }
+)
+
+test.skipIf(process.platform === 'win32')(
   "an automatic diff does not fetch a partial clone's missing objects through the repository's transport",
   async () => {
     const origin = makeRepo()

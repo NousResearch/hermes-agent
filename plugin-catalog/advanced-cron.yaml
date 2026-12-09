@@ -1,16 +1,16 @@
 name: advanced-cron
 title: Advanced Cron by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "4fa17d7c8b7847b5a77b64ad1250eb7fcade1be9"
+sha: "896adb2e7aa387de826fe4f0c3272915fe958327"
 subdir: advanced-cron
-description: "Advanced plugins by catduckgnaf. Sends notices for cron failure incidents with rerun, fix, snooze and acknowledge actions. Only the gateway profile is monitored by default; a profiles allowlist opts into other profiles. The incident scan runs only in the root profile's gateway; /cron-review from a chat requires the owner_ids setting. Optional bot chat copy or redirect is off by default. Disclosure: reads selected profiles' cron databases and job metadata, writes plugin state, and invokes public Hermes CLI commands for notices and actions. The optional halt matcher uses fixed wording and does not import private guardrail code. No telemetry."
+description: "Advanced plugins by catduckgnaf. Sends notices for cron failure incidents with rerun, fix, snooze and acknowledge actions. Only the gateway profile is monitored by default; a profiles allowlist opts into other profiles. The incident scan runs only in the root profile's gateway; /cron-review from a chat requires the owner_ids setting and is also accepted from the owner's own CLI, TUI and Desktop. Optional bot chat copy or redirect is off by default. Recovered, copy and redirect lines are notices: with Advanced Inbox installed, a notices setting (auto, inbox, telegram, both) posts them to its Desktop page with the public hermes advanced-inbox notify command. Disclosure: reads selected profiles' cron databases and job metadata, writes plugin state, and invokes public Hermes CLI commands for notices and actions. The optional halt matcher uses fixed wording and does not import private guardrail code. No telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-cron#readme
-version: "1.2.1"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/da8e866f9d779b2bb0fdd914e934a30c08766f97/assets/advanced-cron.jpg
+version: "1.2.4"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/896adb2e7aa387de826fe4f0c3272915fe958327/advanced-cron/assets/catalog-banner.png
 readme: true
 platforms: [linux, macos]
 capabilities:

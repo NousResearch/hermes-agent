@@ -1,16 +1,16 @@
 name: advanced-clarify
 title: Advanced Clarify by catduckgnaf
 repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
-sha: "4fa17d7c8b7847b5a77b64ad1250eb7fcade1be9"
+sha: "896adb2e7aa387de826fe4f0c3272915fe958327"
 subdir: advanced-clarify
-description: "Advanced plugins by catduckgnaf. Lets workers, cron jobs and scripts ask questions through Telegram buttons or typed Revise replies. Inboxes are profile-local by default; shared inboxes require explicit opt-in, and only configured owner_ids can answer, by button or with /clarify-review from a chat. Disclosure: writes its spool and database under plugin-data/advanced-clarify; sends and edits Telegram messages using the gateway bot, invokes the public Hermes CLI for card follow-through (unblocking a card only while it is still blocked) and fallback sends, and runs check commands only from the owner's checks setting in config.yaml, with a 30 second timeout; runbooks.yaml in its data directory never supplies a command. Its one hook, on_kanban_dispatch_tick, only restarts its own Telegram delivery loop after a plugin reload cancelled it. No model calls or telemetry."
+description: "Advanced plugins by catduckgnaf. Lets workers, cron jobs and scripts ask the owner questions and get the answers back later, through Telegram buttons and typed Revise replies or the Advanced Inbox page in Hermes Desktop. A deliver setting (auto, telegram, inbox) keeps new questions off Telegram while the Inbox is in use. Inboxes are profile-local by default; shared inboxes require explicit opt-in. Only configured owner_ids can answer from a chat; /clarify-review also accepts the owner's own CLI, TUI and Desktop. Disclosure: writes its spool and database under plugin-data/advanced-clarify; sends and edits Telegram messages using the gateway bot, invokes the public Hermes CLI for card follow-through (unblocking a card only while it is still blocked) and fallback sends, and runs check commands only from the owner's checks setting in config.yaml, with a 30 second timeout; runbooks.yaml in its data directory never supplies a command. It exposes an in-process seam (inbox_questions, inbox_answer, inbox_mark) that Advanced Inbox calls to list and answer questions through the same code as a Telegram tap, reads Advanced Inbox's core.py by path to see whether the Inbox is in use, and broadcasts plugin.advanced-clarify.questions.changed with no payload. Its one hook, on_kanban_dispatch_tick, only restarts its own Telegram delivery loop after a plugin reload cancelled it. No model calls or telemetry."
 maintainer: catduckgnaf
 tier: community
 category: automation
 requires_hermes: ">=0.23.5"
 docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-clarify#readme
-version: "1.1.5"
-image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/da8e866f9d779b2bb0fdd914e934a30c08766f97/assets/advanced-clarify.jpg
+version: "1.1.9"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/896adb2e7aa387de826fe4f0c3272915fe958327/advanced-clarify/assets/catalog-banner.png
 readme: true
 platforms: [linux, macos]
 capabilities:

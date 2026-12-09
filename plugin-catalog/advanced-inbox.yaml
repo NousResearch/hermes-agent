@@ -1,0 +1,24 @@
+name: advanced-inbox
+title: Advanced Inbox by catduckgnaf
+repo: "https://github.com/catduckgnaf/hermes-advanced-plugins"
+sha: "896adb2e7aa387de826fe4f0c3272915fe958327"
+subdir: advanced-inbox
+description: "Advanced plugins by catduckgnaf. One page in Hermes Desktop, under Kanban in the sidebar, for everything the advanced plugins used to send to Telegram, with a section per source (Questions, Skills & memory, Cron, Kanban, Alerts), and a place to act on it: answer Advanced Clarify questions with the same choices as the Telegram message, approve or reject skill and memory proposals, and read, mark or clear notices. Plugins and host scripts post notices with hermes advanced-inbox notify or the stdlib inbox_spool.py. Optional native pop-ups (off, needs you, everything) and a Needs you badge on Kanban cards. Needs Hermes and Hermes Desktop 1.0; on a gateway serving several profiles, enable it in each profile Desktop connects to. Disclosure: writes only plugin-data/advanced-inbox/inbox.db under the root home. Its backend (items, act, bulk) runs inside Hermes' authenticated dashboard mount and changes questions only through Advanced Clarify's seam, loading Clarify from its installed folder when it is not already loaded and reading Clarify's settings with core's load_config_readonly (the root config.yaml, through set_hermes_home_override, for a profile that shares the root inbox). It broadcasts plugin.advanced-inbox.inbox.changed with no payload. The Desktop page imports only @hermes/plugin-sdk and React, talks only to its own backend and writes no files. Its one hook, on_kanban_dispatch_tick, drops old notices at most every 30 seconds. Runs no commands and sends no Telegram messages; no network, model calls or telemetry."
+maintainer: catduckgnaf
+tier: community
+category: desktop
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/catduckgnaf/hermes-advanced-plugins/tree/main/advanced-inbox#readme
+version: "0.1.0"
+image: https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/896adb2e7aa387de826fe4f0c3272915fe958327/advanced-inbox/assets/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/896adb2e7aa387de826fe4f0c3272915fe958327/advanced-inbox/assets/advanced-inbox-all.png
+  - https://raw.githubusercontent.com/catduckgnaf/hermes-advanced-plugins/896adb2e7aa387de826fe4f0c3272915fe958327/advanced-inbox/assets/advanced-inbox-skills.png
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_kanban_dispatch_tick
+  provides_middleware: []
+  requires_env: []

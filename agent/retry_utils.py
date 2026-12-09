@@ -4,6 +4,7 @@ Jittered delays (vs. fixed exponential) prevent thundering-herd retry spikes
 when many sessions hit the same rate-limited provider concurrently.
 """
 
+import math
 import random
 import re
 import threading
@@ -228,16 +229,23 @@ RETRY_AFTER_CAP_S = 600.0
 
 
 def provider_retry_after_seconds(error: Any) -> Optional[float]:
-    """Provider-declared cooldown: the ``Retry-After`` header, else a ``retry_after`` body field
-    (top level or nested under ``error``). None when absent, unparseable or zero: a zero or expired
-    cooldown carries no usable wait, and treating it as one would hot-loop the provider."""
+    """Read a provider cooldown from response headers, body fields, or router headers."""
     value = parse_retry_after_seconds(getattr(getattr(error, "response", None), "headers", None))
-    if value is None:
-        body = getattr(error, "body", None)
-        if isinstance(body, dict):
-            nested = body.get("error")
-            value = parse_retry_after_seconds((nested if isinstance(nested, dict) else body).get("retry_after"))
-            if value is None and isinstance(nested, dict):
-                # A top-level retry_after can coexist with a nested error object.
-                value = parse_retry_after_seconds(body.get("retry_after"))
+    body = getattr(error, "body", None)
+    if value is None and isinstance(body, dict):
+        nested = body.get("error")
+        details = nested if isinstance(nested, dict) else body
+        value = parse_retry_after_seconds(details.get("retry_after"))
+        if value is None and details is not body:
+            # A top-level retry_after can coexist with a nested error object.
+            value = parse_retry_after_seconds(body.get("retry_after"))
+        if value is None:
+            # OpenAI-compatible routers may forward upstream headers in the error body.
+            fields = details.get("provider_specific_fields")
+            headers = fields.get("headers") if isinstance(fields, dict) else None
+            if isinstance(headers, dict):
+                value = parse_retry_after_seconds(headers)
+                if value is not None and not math.isfinite(value):
+                    value = None
+    # Zero/expired values carry no usable cooldown and must not cause a hot loop.
     return value if value is not None and value > 0 else None

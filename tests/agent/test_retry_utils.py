@@ -8,6 +8,8 @@ from types import SimpleNamespace
 from agent.retry_utils import adaptive_rate_limit_backoff, jittered_backoff
 from datetime import UTC
 
+import pytest
+
 
 def test_backoff_is_exponential():
     """Base delay should double each attempt (before jitter)."""
@@ -165,3 +167,39 @@ class TestParseRetryAfterSeconds:
                 raise RuntimeError("boom")
 
         assert parse_retry_after_seconds(Explosive()) is None
+
+
+@pytest.mark.parametrize(
+    ("headers", "body", "expected"),
+    [
+        ({}, {"error": {"provider_specific_fields": {"headers": {"retry-after": "45"}}}}, 45),
+        ({}, {"provider_specific_fields": {"headers": {"Retry-After": "45"}}}, 45),
+        ({"Retry-After": "4"}, {"provider_specific_fields": {"headers": {"retry-after": "45"}}}, 4),
+        ({}, {"retry_after": 7, "error": {"provider_specific_fields": {"headers": {"retry-after": "45"}}}}, 7),
+        ({}, {"error": {"retry_after": 7, "provider_specific_fields": {"headers": {"retry-after": "45"}}}}, 7),
+        ({}, {"provider_specific_fields": {"headers": "45"}}, None),
+        ({}, {"provider_specific_fields": "malformed"}, None),
+        ({}, {"provider_specific_fields": {"headers": {"retry-after": "0"}}}, None),
+        ({}, {"provider_specific_fields": {"headers": {"retry-after": "inf"}}}, None),
+        ({}, {"provider_specific_fields": {"headers": {"retry-after-ms": "45000"}}}, None),
+    ],
+)
+def test_provider_cooldown_from_router_headers(headers, body, expected):
+    error = SimpleNamespace(response=SimpleNamespace(headers=headers), body=body)
+    assert retry_utils.provider_retry_after_seconds(error) == expected
+
+
+@pytest.mark.parametrize(("retry_after", "expected"), [("45", 45), ("6000", 600)])
+def test_turn_backoff_uses_router_cooldown_and_existing_cap(monkeypatch, retry_after, expected):
+    from unittest.mock import Mock
+
+    from agent.turn_recovery import compute_error_backoff
+
+    monkeypatch.setattr("hermes_cli.anon_auth.on_free_model", lambda *_: False)
+    error = RuntimeError("synthetic router rate limit")
+    error.status_code = 429
+    error.body = {"provider_specific_fields": {"headers": {"retry-after": retry_after}}}
+    assert compute_error_backoff(
+        Mock(), error, retry_count=1, max_retries=3, is_rate_limited=True,
+        is_zai_coding_overload=False, base_url="https://router.example", model="router/model",
+    ) == expected

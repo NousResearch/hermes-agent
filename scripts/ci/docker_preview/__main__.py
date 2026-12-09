@@ -10,7 +10,7 @@ import os
 import sys
 from collections.abc import Callable, Mapping
 
-from scripts.ci.docker_preview import gate, membership, oci, plan, pr, stamp
+from scripts.ci.docker_preview import gate, membership, oci, plan, pr, publish, stamp
 
 Handler = Callable[[Mapping[str, str]], int]
 
@@ -21,6 +21,7 @@ COMMANDS: dict[str, Handler] = {
     "plan": plan.main,
     "prepare-context": stamp.main,
     "validate": oci.main,
+    "publish": publish.main,
 }
 
 

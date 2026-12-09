@@ -325,11 +325,14 @@ def _stage_session_file_attachment(
     source_handle = None
     payload: bytes | None = None
     if resolved is not None:
-        if _referenced_in_place(session, resolved, workspace, staged=staged):
-            return resolved, False
         try:
-            # Open/read the source before allocating in attachments/ so source EPERM (e.g. macOS
-            # TCC on ~/Downloads or ~/Desktop) stays distinct from destination storage errors.
+            # Verify/open the source before returning in-place or allocating in attachments/ so
+            # source EPERM (e.g. macOS TCC on ~/Downloads or ~/Desktop, even when workspace is ~)
+            # stays distinct from destination storage errors and triggers the byte fallback.
+            if _referenced_in_place(session, resolved, workspace, staged=staged):
+                with resolved.open("rb"):
+                    pass
+                return resolved, False
             if max_bytes is None:
                 source_handle = resolved.open("rb")
             else:

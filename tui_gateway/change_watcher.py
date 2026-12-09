@@ -82,6 +82,11 @@ _skin_resolution_lock = threading.Lock()
 _SKIN_RESOLUTION_MAX = 64
 
 
+# The signature of a snapshot whose skin kept moving under every read: real ones carry a name and a
+# non-negative mtime or None, so a watcher baseline seeded from it never matches one.
+_UNSETTLED_SKIN_SIG = ("", -1.0)
+
+
 def resolve_skin_snapshot() -> tuple[dict, str, tuple]:
     """``(skin, etag, signature)`` for the active skin, resolved at most once per skin signature. The
     signature is the one the skin was resolved under: a watcher baseline seeded from it matches
@@ -102,8 +107,9 @@ def resolve_skin_snapshot() -> tuple[dict, str, tuple]:
                     _skin_resolution.clear()  # homes/skins that moved away never come back to this exact sig
                 _skin_resolution[key] = resolved
         return (*resolved, sig)
-    # Still moving after every read: the older signature can only make the next tick repeat the skin.
-    return (*resolved, sig)
+    # Still moving after every read: no signature matches this body. One that matches nothing makes
+    # the next tick send whatever skin is current then (at worst again), even one that moved back.
+    return (*resolved, _UNSETTLED_SKIN_SIG)
 
 
 def resolve_skin_with_etag() -> tuple[dict, str]:

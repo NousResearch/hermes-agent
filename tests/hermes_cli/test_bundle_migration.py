@@ -757,9 +757,11 @@ def test_windows_base64_cmd_launcher_is_detected_and_removed(
     bin_dir.mkdir()
     script_body = f"import sys\nsys.path.insert(0, {str(source_root)!r})\nfrom hermes_cli.main import main\nmain()\n"
     b64 = base64.b64encode(script_body.encode("utf-8")).decode("ascii")
+    decode_expr = f"base64.b64decode('{b64}')"
+    inline_code = f"import base64;exec({decode_expr})"
     cmd_shim = bin_dir / "hermes.cmd"
     cmd_shim.write_text(
-        f'@echo off\r\n"C:\\hermes\\tools\\python.exe" -I -c "import base64;exec(base64.b64decode(\'{b64}\'))" %*\r\n',
+        f'@echo off\r\n"C:\\hermes\\tools\\python.exe" -I -c "{inline_code}" %*\r\n',
         encoding="utf-8",
     )
 

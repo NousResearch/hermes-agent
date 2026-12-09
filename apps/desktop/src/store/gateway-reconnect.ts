@@ -1,5 +1,6 @@
 import type { HermesGateway } from '@/hermes'
 import { translateNow } from '@/i18n'
+import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 
 export type GatewayReconnectSource = 'manual' | 'restart-followthrough'
 
@@ -73,7 +74,14 @@ export function reconnectGateway(options?: GatewayReconnectOptions): Promise<voi
       return inFlight
     }
 
-    return inFlight.catch(() => undefined).then(() => reconnectGateway(options))
+    // Fence the queued forced retry to the selection it was requested for: a
+    // machine switch while waiting must not redirect it onto the new route.
+    const epoch = $gatewayActivationEpoch.get()
+    const owner = activeHandler
+
+    return inFlight
+      .catch(() => undefined)
+      .then(() => (activeHandler === owner && $gatewayActivationEpoch.get() === epoch ? reconnectGateway(options) : undefined))
   }
 
   const handler = activeHandler

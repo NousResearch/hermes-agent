@@ -266,6 +266,19 @@ describe('revalidateRemoteConnection', () => {
     expect(rejected.probe).not.toHaveBeenCalled()
   })
 
+  it('keeps the process primary when forced recovery targets another window route', async () => {
+    const other = harness({ force: true, matchesForcedTarget: () => false })
+
+    await expect(revalidateRemoteConnection(other.options)).resolves.toEqual({ ok: true, rebuilt: false })
+    expect(other.resetConnection).not.toHaveBeenCalled()
+    expect(other.probe).not.toHaveBeenCalled()
+
+    const same = harness({ force: true, matchesForcedTarget: () => true })
+
+    await expect(revalidateRemoteConnection(same.options)).resolves.toEqual({ ok: true, rebuilt: true })
+    expect(same.resetConnection).toHaveBeenCalledOnce()
+  })
+
   it('drops a cached remote descriptor immediately when forced without trusting public /api/status', async () => {
     const test = harness({ force: true })
 

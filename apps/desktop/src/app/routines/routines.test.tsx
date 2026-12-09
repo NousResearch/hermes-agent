@@ -365,6 +365,40 @@ describe('the Routines page', () => {
     expect(screen.queryByRole('button', { name: en.common.retry })).toBeNull()
   })
 
+  it('keeps a known 401 visible while a later background poll is still in flight', async () => {
+    setCronJobs([])
+    api.getCronJobs.mockResolvedValueOnce([])
+    renderPage()
+
+    expect(await screen.findByText(en.cron.emptyTitleNew)).toBeTruthy()
+
+    const { refreshCronJobs } = await import('../cron/cron-actions')
+    const { $sessionListProfileScope, sidebarProfileForScope } = await import('@/store/profile')
+    const poll = () => refreshCronJobs(sidebarProfileForScope($sessionListProfileScope.get()))
+
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await act(async () => {
+      await poll()
+    })
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+
+    let answer: (jobs: CronJob[]) => void = () => undefined
+    api.getCronJobs.mockReturnValueOnce(new Promise<CronJob[]>(resolve => (answer = resolve)))
+    let pending: Promise<unknown> = Promise.resolve()
+    await act(async () => {
+      pending = poll()
+    })
+
+    expect(screen.getByRole('button', { name: en.prompts.reconnect })).toBeTruthy()
+    expect(screen.queryByText(en.cron.emptyTitleNew)).toBeNull()
+
+    await act(async () => {
+      answer([brief])
+      await pending
+    })
+    expect(await screen.findByText('Daily brief')).toBeTruthy()
+  })
+
   it('surfaces a non-auth cron load failure with Retry instead of the empty state', async () => {
     setCronJobs([])
     api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))

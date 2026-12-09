@@ -13398,6 +13398,8 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
         connectionPromise,
         currentConnectionPromise: () => backendConnectionState.getPromise(),
         force,
+        // A window's primary route may be another machine: never force-reset a process primary known to be different.
+        matchesForcedTarget: c => !targetId || [null, targetId].includes(resolvedConnectionId(readDesktopConnectionsRegistry(), c)),
         log: rememberLog,
         probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
         resetConnection: () => resetHermesConnectionState({ soft: true }),
@@ -13407,9 +13409,7 @@ ipcMain.handle('hermes:connection:revalidate', async (_event, opts?: RemoteReval
     ])
 
     if (result.rebuilt) {
-      const conn = await connectionPromise.catch(() => null)
-
-      if (conn?.remoteKind === 'ssh') {
+      if ((await connectionPromise.catch(() => null))?.remoteKind === 'ssh') {
         const profile = primaryProfileKey()
         await sshBootstrapCoordinator.cancelAndWait(sshScopeKey(profile), () => teardownSshConnection(profile))
       }
@@ -13430,9 +13430,7 @@ function revalidatePool(opts?: { force?: boolean; matchKey?: (poolKey: string) =
     probe: (connection, path, options) => fetchJsonForBackend(connection, path, { ...options, freshSocket: true }),
     stopBackend: async poolKey => {
       await stopPoolBackend(poolKey)
-      if (opts?.force) {
-        await sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey))
-      }
+      await (opts?.force && sshBootstrapCoordinator.cancelAndWait(poolKey, () => teardownSshConnection(poolKey)))
     },
     tracker: pooledRemoteLiveness
   })

@@ -1421,6 +1421,7 @@ export function useGatewayBoot({
       // warm profile. A responsive ping does not prove delivery is unstuck.
       if (!isActivePrimary()) {
         if (options?.forceRevalidate) {
+          const epoch = gatewayActivationEpoch()
           await withTimeout(
             revalidateGatewayDescriptor(desktop.revalidateConnection, {
               connectionId: activeGatewayConnectionId(),
@@ -1430,6 +1431,11 @@ export function useGatewayBoot({
             RECONNECT_ATTEMPT_TIMEOUT_MS,
             'Timed out revalidating the gateway connection'
           ).catch(() => undefined)
+
+          // The user switched machines while we waited: never close the newly selected socket.
+          if (cancelled || $gatewaySwitching.get() || gatewayActivationEpoch() !== epoch) {
+            return
+          }
         }
 
         activeGateway()?.close()
@@ -1449,7 +1455,11 @@ export function useGatewayBoot({
 
         const next = await joinInFlightPrimaryReconnect(wakeRecovery, {
           forceRevalidate: options?.forceRevalidate,
-          isCurrent: () => !cancelled && !$gatewaySwitching.get() && isActivePrimary()
+          isCurrent: () =>
+            !cancelled &&
+            !$gatewaySwitching.get() &&
+            isActivePrimary() &&
+            gatewayActivationEpoch() === manualTarget.activationEpoch
         })
 
         if (next === 'done') {

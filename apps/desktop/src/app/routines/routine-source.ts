@@ -6,8 +6,7 @@ import type { CronJob, CronOwnerScope } from '@/hermes'
 import { useI18n } from '@/i18n'
 import {
   $cronJobs,
-  $cronJobsFailedError,
-  $cronJobsFailedScope,
+  $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   invalidateCronJobsRequests
 } from '@/store/cron'
@@ -74,13 +73,12 @@ function useWindowRoutineSource(): RoutineSource {
   const { t } = useI18n()
   const jobs = useStore($cronJobs)
   const snapshotScope = useStore($cronJobsSnapshotScope)
-  const failedScope = useStore($cronJobsFailedScope)
-  const failedError = useStore($cronJobsFailedError)
+  const failure = useStore($cronJobsLoadFailure)
   const apiScope = useStore($apiRequestScope)
   const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
   const requestScope = `${apiScope.connectionId ?? ''}\u0000${listProfile}`
   const hasSnapshot = snapshotScope === requestScope
-  const storeFailed = failedScope === requestScope
+  const storeFailed = failure?.scope === requestScope
 
   const refresh = useCallback(async () => {
     const { refreshError, stale } = await refreshCronJobs(listProfile)
@@ -119,7 +117,7 @@ function useWindowRoutineSource(): RoutineSource {
   return {
     connectionId: null,
     createScope: profile => ({ profile }),
-    error: storeFailed ? (failedError ?? new Error(t.cron.failedLoad)) : null,
+    error: storeFailed ? (failure.error ?? new Error(t.cron.failedLoad)) : null,
     jobs,
     loading: !hasSnapshot && !storeFailed && jobs.length === 0,
     mutate,

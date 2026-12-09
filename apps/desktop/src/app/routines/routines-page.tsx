@@ -1,16 +1,14 @@
 import './routines.css'
 
 import { useStore } from '@nanostores/react'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect } from 'react'
 
-import { recoverCronAuth } from '@/app/cron/cron-actions'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { EmptyState } from '@/components/ui/empty-state'
 import type { CronJob, SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { isCronAuthError } from '@/store/cron'
-import { notifyError } from '@/store/notifications'
 import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 
 import { useJobFocus } from '../cron/use-job-focus'
@@ -35,6 +33,7 @@ import {
 } from './routines-store'
 import { type HeldDelete, useHeldDelete } from './use-held-delete'
 import { type RoutineActions, useRoutineActions } from './use-routine-actions'
+import { useRoutinesLoadRetry } from './use-routines-load-retry'
 
 interface RoutinesPageProps {
   onClose: () => void
@@ -124,12 +123,7 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
   const copy = useRoutinesCopy()
   const listProfile = sidebarProfileForScope(useStore($sessionListProfileScope))
   const scopeKey = `${normalizeRoutineConnectionId(source.connectionId) ?? ''}\u0000${listProfile}`
-  const scopeKeyRef = useRef(scopeKey)
-  scopeKeyRef.current = scopeKey
-  const [retrying, setRetrying] = useState<{ mode: 'auth' | 'generic'; scopeKey: string } | null>(null)
-  const retryingHere = retrying?.scopeKey === scopeKey ? retrying.mode : null
-
-  useEffect(() => () => { scopeKeyRef.current = '' }, [])
+  const { retry: retryLoad, retrying: retryingHere } = useRoutinesLoadRetry(scopeKey, source.refresh)
 
   const newRoutine = (
     <Button onClick={onCreate}>
@@ -137,37 +131,6 @@ function RoutinesStage({ actions, onCreate, onOpenSession, shown, source }: Rout
       {t.cron.newCron}
     </Button>
   )
-
-  const retryLoad = async (authFailed: boolean) => {
-    if (retryingHere !== null) {
-      return
-    }
-
-    const attemptScope = scopeKey
-    setRetrying({ mode: authFailed ? 'auth' : 'generic', scopeKey: attemptScope })
-
-    try {
-      if (authFailed) {
-        const ready = await recoverCronAuth()
-
-        if (!ready || scopeKeyRef.current !== attemptScope) {
-          return
-        }
-      }
-
-      if (scopeKeyRef.current !== attemptScope) {
-        return
-      }
-
-      await source.refresh()
-    } catch (error) {
-      if (scopeKeyRef.current === attemptScope) {
-        notifyError(error, t.cron.failedLoad)
-      }
-    } finally {
-      setRetrying(current => (current?.scopeKey === attemptScope ? null : current))
-    }
-  }
 
   if (shown) {
     return (

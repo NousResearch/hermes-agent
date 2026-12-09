@@ -28,7 +28,10 @@ export const $cronJobsSnapshotScope = atom('')
 // The scope whose newest list request failed. Kept beside the snapshot because any surface's
 // request may be the one that fails for the scope a view waits on; a new request clears it.
 export const $cronJobsFailedScope = atom('')
-export const $cronJobsFailedError = atom<unknown>(null)
+// The newest failed list answer for a scope, kept while a later request for that scope is still
+// in flight (a background poll must not flash "no routines" over a known 401); only a published
+// list, a cache reset or a different scope clears it.
+export const $cronJobsLoadFailure = atom<null | { error: unknown; scope: string }>(null)
 
 const CRON_AUTH_ERROR_RE =
   /(?:^|\b(?:HTTP|status|Error:)\s*)(401|403)(?::|\s|$)|\bUnauthorized\b|\bsession_expired\b|\bno_cookie\b|\binvalid_or_expired_session\b/i
@@ -86,7 +89,10 @@ export function beginCronJobsRequest(scope: string): CronJobsRequest {
   activateCronJobsScope(scope)
   cronJobsRequestGeneration += 1
   $cronJobsFailedScope.set('')
-  $cronJobsFailedError.set(null)
+
+  if ($cronJobsLoadFailure.get()?.scope !== scope) {
+    $cronJobsLoadFailure.set(null)
+  }
 
   return { generation: cronJobsRequestGeneration, scope }
 }
@@ -119,7 +125,7 @@ export function commitCronJobsRequest(request: CronJobsRequest, jobs: CronJob[])
   // can publish after this authoritative snapshot.
   cronJobsRequestGeneration += 1
   $cronJobsFailedScope.set('')
-  $cronJobsFailedError.set(null)
+  $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set(request.scope)
   $cronJobs.set(jobs)
 
@@ -133,7 +139,7 @@ export function failCronJobsRequest(request: CronJobsRequest, error: unknown = n
   }
 
   $cronJobsFailedScope.set(request.scope)
-  $cronJobsFailedError.set(error)
+  $cronJobsLoadFailure.set({ error, scope: request.scope })
 
   return true
 }
@@ -141,7 +147,7 @@ export function failCronJobsRequest(request: CronJobsRequest, error: unknown = n
 export const setCronJobs = (jobs: CronJob[]) => {
   cronJobsRequestGeneration += 1
   $cronJobsFailedScope.set('')
-  $cronJobsFailedError.set(null)
+  $cronJobsLoadFailure.set(null)
   $cronJobsSnapshotScope.set('')
   $cronJobs.set(jobs)
 }

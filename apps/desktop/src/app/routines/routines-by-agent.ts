@@ -5,8 +5,7 @@ import type { CronJob } from '@/hermes'
 import { agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import {
   $cronJobs,
-  $cronJobsFailedError,
-  $cronJobsFailedScope,
+  $cronJobsLoadFailure,
   $cronJobsSnapshotScope,
   isCronAuthError
 } from '@/store/cron'
@@ -74,8 +73,7 @@ export function routinesByAgent(jobs: readonly CronJob[], scope: string): Map<st
 export function useAgentRoutinesState(owner: { connectionId?: null | string; profile?: string }): AgentRoutinesState {
   const jobs = useStore($cronJobs)
   const snapshotScope = useStore($cronJobsSnapshotScope)
-  const failedScope = useStore($cronJobsFailedScope)
-  const failedError = useStore($cronJobsFailedError)
+  const failure = useStore($cronJobsLoadFailure)
   const requestScope = useStore($apiRequestScope)
 
   if (!owner.profile) {
@@ -85,10 +83,10 @@ export function useAgentRoutinesState(owner: { connectionId?: null | string; pro
   // An owner on the ambient source is on the connection the snapshot was read from.
   const connectionId = owner.connectionId ?? (snapshotScope.split('\u0000')[0] || null)
   const agentJobs = routinesByAgent(jobs, snapshotScope).get(agentSidebarKey({ connectionId, profile: owner.profile })) ?? []
-  const failed = agentJobs.length === 0 && cronScopeMatchesOwner(failedScope, owner, requestScope.connectionId)
-  const authFailed = failed && isCronAuthError(failedError)
+  const failed = agentJobs.length === 0 && cronScopeMatchesOwner(failure?.scope ?? '', owner, requestScope.connectionId)
+  const authFailed = failed && isCronAuthError(failure?.error)
 
-  return { authFailed, error: failed ? failedError : null, failed, jobs: agentJobs }
+  return { authFailed, error: failed ? failure?.error : null, failed, jobs: agentJobs }
 }
 
 /** One agent's routines; none while its owner is unknown. */

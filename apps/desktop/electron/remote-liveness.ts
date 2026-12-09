@@ -56,6 +56,8 @@ export interface RevalidateRemoteConnectionOptions<TConnection extends RemoteCon
   currentConnectionPromise: () => null | Promise<TConnection>
   /** Explicit auth-failure recovery: drop the cached remote descriptor without trusting public /api/status. */
   force?: boolean
+  /** With `force`: false when the cached primary belongs to a different machine than the one being recovered. */
+  matchesForcedTarget?: (connection: TConnection) => boolean
   log: (message: string) => void
   probe: (connection: TConnection, path: string, options: { timeoutMs: number }) => Promise<unknown>
   resetConnection: () => void
@@ -664,6 +666,7 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
   connectionPromise,
   currentConnectionPromise,
   force = false,
+  matchesForcedTarget,
   log,
   probe,
   resetConnection,
@@ -689,6 +692,10 @@ export async function revalidateRemoteConnection<TConnection extends RemoteConne
   const baseUrl = connection.baseUrl.replace(/\/+$/, '')
 
   if (force) {
+    if (matchesForcedTarget && !matchesForcedTarget(connection)) {
+      return { ok: true, rebuilt: false }
+    }
+
     log('Forced remote Hermes backend revalidation; dropping cached connection.')
     tracker.recordSuccess(baseUrl)
     resetConnection()

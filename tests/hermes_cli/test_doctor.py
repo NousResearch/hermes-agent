@@ -761,7 +761,25 @@ def test_run_doctor_dashscope_retries_china_endpoint_after_intl_unauthorized(mon
     )
 
 
-def test_run_doctor_alibaba_coding_plan_uses_compatible_models_url(monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    ("base_override", "expected_url", "unexpected_url"),
+    [
+        (
+            None,
+            "https://coding-intl.dashscope.aliyuncs.com/compatible-mode/v1/models",
+            "https://coding-intl.dashscope.aliyuncs.com/v1/models",
+        ),
+        (
+            "https://coding-proxy.example.com/v1",
+            "https://coding-proxy.example.com/v1/models",
+            "https://coding-intl.dashscope.aliyuncs.com/compatible-mode/v1/models",
+        ),
+    ],
+    ids=["default-endpoint", "configured-base-url"],
+)
+def test_run_doctor_alibaba_coding_plan_models_url_precedence(
+    monkeypatch, tmp_path, base_override, expected_url, unexpected_url
+):
     home = tmp_path / ".hermes"
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text("memory: {}\n", encoding="utf-8")
@@ -773,7 +791,10 @@ def test_run_doctor_alibaba_coding_plan_uses_compatible_models_url(monkeypatch, 
     monkeypatch.setattr(doctor_mod, "PROJECT_ROOT", project)
     monkeypatch.setattr(doctor_mod, "_DHH", str(home))
     monkeypatch.setenv("ALIBABA_CODING_PLAN_API_KEY", "sk-test")
-    monkeypatch.delenv("ALIBABA_CODING_PLAN_BASE_URL", raising=False)
+    if base_override:
+        monkeypatch.setenv("ALIBABA_CODING_PLAN_BASE_URL", base_override)
+    else:
+        monkeypatch.delenv("ALIBABA_CODING_PLAN_BASE_URL", raising=False)
 
     fake_model_tools = types.SimpleNamespace(
         check_tool_availability=lambda *a, **kw: ([], []),
@@ -804,14 +825,8 @@ def test_run_doctor_alibaba_coding_plan_uses_compatible_models_url(monkeypatch, 
     out = buf.getvalue()
 
     assert "Alibaba Cloud (Coding Plan)" in out
-    assert any(
-        url == "https://coding-intl.dashscope.aliyuncs.com/compatible-mode/v1/models"
-        for url, _, _ in calls
-    )
-    assert not any(
-        url == "https://coding-intl.dashscope.aliyuncs.com/v1/models"
-        for url, _, _ in calls
-    )
+    assert any(url == expected_url for url, _, _ in calls)
+    assert not any(url == unexpected_url for url, _, _ in calls)
 
 
 @pytest.mark.parametrize("base_url", [None, "https://opencode.ai/zen/go/v1"])

@@ -202,6 +202,26 @@ class TestProviderModelIds:
     def test_zai_returns_glm_models(self):
         assert "glm-5" in provider_model_ids("zai")
 
+    def test_alibaba_coding_plan_forwards_configured_base_url(self):
+        """A configured ALIBABA_CODING_PLAN_BASE_URL must reach fetch_models so
+        models_url only applies to the default endpoint (review on #28778)."""
+        from providers import get_provider_profile
+
+        profile = get_provider_profile("alibaba-coding-plan")
+        with patch(
+            "hermes_cli.auth.resolve_api_key_provider_credentials",
+            return_value={
+                "api_key": "sk-test",
+                "base_url": "https://coding-proxy.example.com/v1",
+            },
+        ), patch.object(profile, "fetch_models", return_value=["qwen3.6-plus"]) as fetch:
+            ids = provider_model_ids("alibaba-coding-plan")
+
+        assert ids == ["qwen3.6-plus"]
+        fetch.assert_called_once_with(
+            api_key="sk-test", base_url="https://coding-proxy.example.com/v1"
+        )
+
     def test_stepfun_prefers_live_catalog(self):
         with patch(
             "hermes_cli.auth.resolve_api_key_provider_credentials",

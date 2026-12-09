@@ -292,3 +292,83 @@ class TestBaseProfile:
         eb, tl = p.build_api_kwargs_extras()
         assert eb == {}
         assert tl == {}
+
+
+class _FakeModelsResponse:
+    def __init__(self, payload: bytes):
+        self._payload = payload
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        return False
+
+    def read(self) -> bytes:
+        return self._payload
+
+
+class TestFetchModelsURLPrecedence:
+    """models_url is a default endpoint, not an override of a configured base URL."""
+
+    @staticmethod
+    def _capture_urls(monkeypatch) -> list[str]:
+        import urllib.request
+
+        urls: list[str] = []
+
+        def fake_urlopen(req, timeout=None):
+            urls.append(req.full_url)
+            return _FakeModelsResponse(b'{"data": [{"id": "m1"}]}')
+
+        monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+        return urls
+
+    @staticmethod
+    def _profile() -> ProviderProfile:
+        return ProviderProfile(
+            name="test",
+            base_url="https://api.example.com/v1",
+            models_url="https://api.example.com/compatible-mode/v1/models",
+        )
+
+    def test_models_url_wins_for_default_endpoint(self, monkeypatch):
+        urls = self._capture_urls(monkeypatch)
+        assert self._profile().fetch_models() == ["m1"]
+        assert urls == ["https://api.example.com/compatible-mode/v1/models"]
+
+    def test_caller_base_url_wins_over_models_url(self, monkeypatch):
+        urls = self._capture_urls(monkeypatch)
+        assert self._profile().fetch_models(
+            api_key="sk-test", base_url="https://proxy.example.com/v1"
+        ) == ["m1"]
+        assert urls == ["https://proxy.example.com/v1/models"]
+
+    def test_caller_passing_profile_default_keeps_models_url(self, monkeypatch):
+        # Callers pass the resolved base URL unconditionally; the profile default
+        # means "not customised" and must not shadow models_url.
+        urls = self._capture_urls(monkeypatch)
+        assert self._profile().fetch_models(
+            base_url="https://api.example.com/v1/"
+        ) == ["m1"]
+        assert urls == ["https://api.example.com/compatible-mode/v1/models"]
+
+    def test_falls_back_to_base_url_without_models_url(self, monkeypatch):
+        urls = self._capture_urls(monkeypatch)
+        p = ProviderProfile(name="test", base_url="https://api.example.com/v1")
+        assert p.fetch_models() == ["m1"]
+        assert urls == ["https://api.example.com/v1/models"]
+
+
+class TestAlibabaCodingPlanProfile:
+    def test_models_url_defaults_to_compatible_mode(self):
+        p = get_provider_profile("alibaba-coding-plan")
+        assert p.models_url == (
+            "https://coding-intl.dashscope.aliyuncs.com/compatible-mode/v1/models"
+        )
+
+    def test_configured_base_url_wins_over_models_url(self, monkeypatch):
+        urls = TestFetchModelsURLPrecedence._capture_urls(monkeypatch)
+        p = get_provider_profile("alibaba-coding-plan")
+        p.fetch_models(base_url="https://coding-proxy.example.com/v1")
+        assert urls == ["https://coding-proxy.example.com/v1/models"]

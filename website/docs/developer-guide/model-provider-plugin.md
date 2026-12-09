@@ -135,11 +135,13 @@ class AcmeProfile(ProviderProfile):
         (OpenRouter's reasoning dict). Default: ({}, {})."""
         return {}, {}
 
-    def fetch_models(self, *, api_key=None, timeout=8.0) -> list[str] | None:
-        """Live catalog fetch. Default hits {models_url or base_url}/models with
-        Bearer auth. Override for: custom auth (Anthropic), no REST endpoint
-        (Bedrock → None), or public/unauthenticated catalogs (OpenRouter)."""
-        return super().fetch_models(api_key=api_key, timeout=timeout)
+    def fetch_models(self, *, api_key=None, base_url=None, timeout=8.0) -> list[str] | None:
+        """Live catalog fetch. A caller-provided base_url that differs from the
+        profile default (a configured override) wins; otherwise the default hits
+        {models_url or base_url}/models with Bearer auth. Override for: custom
+        auth (Anthropic), no REST endpoint (Bedrock → None), or public/
+        unauthenticated catalogs (OpenRouter)."""
+        return super().fetch_models(api_key=api_key, base_url=base_url, timeout=timeout)
 ```
 
 ## Hook reference examples

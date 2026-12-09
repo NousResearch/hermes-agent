@@ -1,7 +1,7 @@
 name: session-navigation
 title: Session navigation
 repo: https://github.com/pureliture/session-navigation
-sha: 353ea920f588848f3a8866a250539fcc03716a88
+sha: a65ed595294d01e3b75c18e0e5ad969d2f59b5cd
 subdir: hermes-plugin
 description: >-
   Reversible request-side context management using deterministic Hide, session-model
@@ -16,7 +16,7 @@ tier: community
 category: memory
 requires_hermes: ">=0.20.1"
 version: "0.1.0"
-docs_url: https://github.com/pureliture/session-navigation/blob/353ea920f588848f3a8866a250539fcc03716a88/docs/hermes-plugin.md
+docs_url: https://github.com/pureliture/session-navigation/blob/a65ed595294d01e3b75c18e0e5ad969d2f59b5cd/docs/hermes-plugin.md
 readme: false
 platforms: []
 known_issues:
@@ -24,7 +24,7 @@ known_issues:
   - Mid-session Hide/Summarize/Unhide request-copy edits invalidate the provider prompt-cache prefix from the first changed position onward; cleanup reminders are batched to mitigate overhead.
   - Local next approximation footer token estimates are rough Unicode-aware approximations (display-only) and may drift from actual model tokenization or future Hermes releases.
   - Requires both host activation and settings.enabled true; settings default to false.
-  - Local state must be shared with Paseo; cross-machine synchronization is not provided.
+  - Local SQLite state is isolated per Hermes profile by default; opt-in sharing with Paseo (settings.share_with_paseo or SESSION_NAVIGATION_STATE_PATH) is local-only and cross-machine synchronization is not provided.
 capabilities:
   provides_tools:
     - hide_context

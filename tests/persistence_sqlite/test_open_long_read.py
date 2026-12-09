@@ -42,6 +42,12 @@ def _open_store(tmp_path, monkeypatch, *, journal_mode=None):
     return db
 
 
+def _long_reads_held(db) -> int:
+    path = persistence_assembly.store_location(db.scope)
+    assert path is not None
+    return readpool._read_budget_for(path).long_reads()
+
+
 def _count_reader_opens(monkeypatch):
     opens = []
     real = persistence_assembly.open_persistence_reader
@@ -98,6 +104,7 @@ def test_low_descriptor_headroom_yields_the_store_without_opening_a_reader(store
     with open_long_read(store) as reader:
         assert reader is not store
     assert len(opens) == 1
+    assert _long_reads_held(store) == 0
 
 
 def test_a_delete_journal_store_yields_the_store(tmp_path, monkeypatch):
@@ -126,7 +133,7 @@ def test_a_fifth_concurrent_long_read_yields_the_store_until_a_slot_frees(store)
         first.close()
         with open_long_read(store) as again:
             assert again is not store
-    assert persistence_assembly._long_reads == {}
+    assert _long_reads_held(store) == 0
 
 
 @pytest.mark.requires_wal
@@ -141,7 +148,7 @@ def test_a_failed_side_reader_open_yields_the_store_and_keeps_the_last_init_erro
         assert reader is store
         assert reader.sessions.first_session_started_at() is not None
     assert storage_user_copy.get_last_init_error() == "earlier: the real cause"
-    assert persistence_assembly._long_reads == {}
+    assert _long_reads_held(store) == 0
 
     # Control: a default reader's failed open does record it.
     path = persistence_assembly.store_location(store.scope)

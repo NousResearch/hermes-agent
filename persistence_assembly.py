@@ -282,36 +282,6 @@ def open_persistence_reader(target: str | Path, *, patience_s: Optional[float] =
         yield handle
 
 
-_LONG_READS_PER_STORE = 4
-_long_reads_lock = threading.Lock()
-# resolved store file -> long-read side readers open on it; an entry is dropped when its count returns to 0.
-_long_reads: dict[Path, int] = {}
-
-
-def _claim_long_read(path: Path) -> bool:
-    with _long_reads_lock:
-        active = _long_reads.get(path, 0)
-        if active >= _LONG_READS_PER_STORE:
-            return False
-        _long_reads[path] = active + 1
-        return True
-
-
-def _release_long_read(path: Path) -> None:
-    with _long_reads_lock:
-        active = _long_reads.pop(path) - 1
-        if active:
-            _long_reads[path] = active
-
-
-def _long_read_fd_headroom() -> bool:
-    """Whether a side reader's descriptor fits one spare beyond the read pool's reserve, after closing an idle pooled
-    read connection when it does not."""
-    from persistence.sqlite._state.readpool import _fd_headroom_ok, _reclaim_idle_read_conn_anywhere
-
-    return _fd_headroom_ok(spare=1) or (_reclaim_idle_read_conn_anywhere() and _fd_headroom_ok(spare=1, fresh=True))
-
-
 @contextmanager
 def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[Any]:
     """A handle for one long read of ``db``'s store that leaves the store's writer free: a side read-only handle on
@@ -319,35 +289,33 @@ def open_long_read(db: Any, *, patience_s: Optional[float] = None) -> Iterator[A
 
     ``db`` is yielded when it is not a writable ``Persistence``, its store has no file yet, the store's open holder
     does not write in WAL mode (a rollback-journal reader's shared lock would block the writer's commits; a store no
-    holder has open yet counts as not WAL), ``_LONG_READS_PER_STORE`` side readers are already open on that file, the
-    process lacks a spare descriptor, or the side reader fails to open. A failed open is logged at debug and is never
-    recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
+    holder has open yet counts as not WAL), the file's side-reader slots are taken or the process lacks a spare
+    descriptor (``readpool.long_read_slot``), or the side reader fails to open. A failed open is logged at debug and is
+    never recorded as the store's init error. ``patience_s`` is the side reader's lock wait (see
     ``open_persistence_reader``). The side reader closes when the block exits."""
     from persistence.core.errors import PersistenceError
     from persistence.sqlite import _registry
+    from persistence.sqlite._state.readpool import long_read_slot
 
     path = store_location(db.scope) if isinstance(db, Persistence) and not db.read_only else None
     if path is not None:
         path = path.resolve(strict=False)
-    if path is None or not path.is_file() or not _registry.wal_active(path) or not _claim_long_read(path):
+    if path is None or not path.is_file() or not _registry.wal_active(path):
         yield db
         return
-    try:
-        with ExitStack() as handles:
-            reader = None
-            if _long_read_fd_headroom():
-                try:
-                    reader = handles.enter_context(
-                        open_persistence_reader(path, patience_s=patience_s, record_init_error=False))
-                    reader.ready()
-                except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
-                    logging.getLogger(__name__).debug("long-read handle for %s unavailable, reading the shared store: %s",
-                                                      path, exc)
-                    handles.close()
-                    reader = None
-            yield db if reader is None else reader
-    finally:
-        _release_long_read(path)
+    with long_read_slot(path) as granted, ExitStack() as handles:
+        reader = None
+        if granted:
+            try:
+                reader = handles.enter_context(
+                    open_persistence_reader(path, patience_s=patience_s, record_init_error=False))
+                reader.ready()
+            except (PersistenceError, sqlite3.Error, OSError, ValueError) as exc:
+                logging.getLogger(__name__).debug("long-read handle for %s unavailable, reading the shared store: %s",
+                                                  path, exc)
+                handles.close()
+                reader = None
+        yield db if reader is None else reader
 
 
 def _admin_door(provider: str, stores: Mapping[str, Path], read_only: bool, open_admin: Callable[[Any], Any]) -> Any:

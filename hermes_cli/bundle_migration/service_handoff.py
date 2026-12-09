@@ -8,12 +8,15 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from typing import Callable
+from collections.abc import Callable, Sequence
 
 from hermes_cli.bundle_migration._paths import _argv_references_source, _profile_homes, _text_references_source
 from hermes_cli.bundle_migration.launchers import _process_argv, _process_cmdline
-from hermes_cli.bundle_migration.models import SourceInstallInspection, SourceServiceRef
-from hermes_cli.bundle_migration.services import save_pending_reregister_services
+from hermes_cli.bundle_migration.models import GATEWAY_SERVICE_KINDS, SourceInstallInspection, SourceServiceRef
+from hermes_cli.bundle_migration.services import (
+    clear_pending_reregister_service,
+    record_pending_reregister_service,
+)
 
 _SUBPROCESS_TIMEOUT_S = 30.0
 _STOP_GRACE_S = 8.0
@@ -96,6 +99,38 @@ def _remove_launchd_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
     return True
 
 
+_WIN_TASK_NOT_FOUND_HINTS = (
+    "cannot find the file",
+    "cannot find the path",
+    "does not exist",
+)
+
+
+def _windows_task_exists(task_name: str) -> bool | None:
+    """Return True if *task_name* exists, False ONLY on confirmed absence, None if inconclusive."""
+    try:
+        proc = subprocess.run(
+            ["schtasks.exe", "/Query", "/TN", task_name],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=_SUBPROCESS_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode == 0:
+        return True
+    output = f"{proc.stderr or ''}\n{proc.stdout or ''}".lower()
+    if "access is denied" in output:
+        return None
+    if any(hint in output for hint in _WIN_TASK_NOT_FOUND_HINTS):
+        return False
+    return None
+
+
 def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
     if svc.kind == "windows_task":
         try:
@@ -106,23 +141,38 @@ def _remove_windows_service(svc: SourceServiceRef, warnings: list[str]) -> bool:
                 timeout=_SUBPROCESS_TIMEOUT_S,
                 check=False,
             )
-            subprocess.run(
+            delete_proc = subprocess.run(
                 ["schtasks.exe", "/Delete", "/TN", svc.identifier, "/F"],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=_SUBPROCESS_TIMEOUT_S,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
             warnings.append(f"Could not remove Scheduled Task {svc.identifier}: {exc}")
+            # Keep launcher files intact so a retry can still rediscover the Scheduled Task.
+            return False
+        if delete_proc.returncode != 0:
+            still_exists = _windows_task_exists(svc.identifier)
+            if still_exists is not False:
+                detail = (delete_proc.stderr or delete_proc.stdout or f"exit {delete_proc.returncode}").strip()
+                warnings.append(f"Could not remove Scheduled Task {svc.identifier}: {detail}")
+                return False
     if svc.path:
         script = Path(svc.path)
-        for suffix in (".vbs", ".cmd"):
-            sibling = script.with_suffix(suffix)
+        targets = [script.with_suffix(s) for s in (".vbs", ".cmd")] if svc.kind == "windows_task" else [script]
+        unlink_failed = False
+        for target in targets:
             try:
-                sibling.unlink(missing_ok=True)
+                target.unlink(missing_ok=True)
             except OSError as exc:
-                warnings.append(f"Could not remove Windows launcher {sibling}: {exc}")
+                warnings.append(f"Could not remove Windows launcher {target}: {exc}")
+                unlink_failed = True
+        if unlink_failed:
+            return False
     return True
 
 
@@ -262,13 +312,14 @@ def _default_reregister_service(profile: str, *, system: bool, hermes_home: Path
 def _remove_source_services(
     services: tuple[SourceServiceRef, ...],
     *,
+    home: Path,
     platform: str,
+    re_register_service: bool,
     remove_service_fn: Callable[[SourceServiceRef, str, list[str]], bool] | None,
     warnings: list[str],
 ) -> tuple[list[str], list[tuple[str, bool]]]:
     removed_services: list[str] = []
     services_to_reregister: list[tuple[str, bool]] = []
-    gateway_kinds = {"systemd_user", "systemd_system", "launchd_gateway", "windows_task", "windows_startup"}
     for svc in services:
         if svc.kind == "pending_reregister":
             removed_services.append(f"{svc.kind}:{svc.identifier}")
@@ -276,6 +327,19 @@ def _remove_source_services(
             if entry not in services_to_reregister:
                 services_to_reregister.append(entry)
             continue
+        is_gateway = svc.kind in GATEWAY_SERVICE_KINDS
+        entry = (svc.profile, svc.kind == "systemd_system")
+        if is_gateway and re_register_service:
+            # Write-ahead: persist re-registration obligation BEFORE deleting the old unit so a mid-run
+            # timeout, crash, or partial removal (e.g. task deleted but launcher unlink failed) never
+            # loses the obligation needed on retry.
+            persisted, _ = record_pending_reregister_service(home, entry)
+            if not persisted:
+                warnings.append(
+                    f"Could not persist pending gateway re-registration for profile '{svc.profile}'; "
+                    f"preserving {svc.identifier}."
+                )
+                continue
         removed_ok = (
             remove_service_fn(svc, platform, warnings)
             if remove_service_fn is not None
@@ -284,10 +348,8 @@ def _remove_source_services(
         if not removed_ok:
             continue
         removed_services.append(f"{svc.kind}:{svc.identifier}")
-        if svc.kind in gateway_kinds:
-            entry = (svc.profile, svc.kind == "systemd_system")
-            if entry not in services_to_reregister:
-                services_to_reregister.append(entry)
+        if is_gateway and entry not in services_to_reregister:
+            services_to_reregister.append(entry)
     return removed_services, services_to_reregister
 
 
@@ -298,26 +360,31 @@ def _reregister_bundled_services(
     re_register_service: bool,
     reregister_service_fn: Callable[[str, bool, Path], bool] | None,
     warnings: list[str],
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
+    clear_failures: list[str] = []
     if not re_register_service:
-        if services_to_reregister:
-            save_pending_reregister_services(home, [])
-        return []
+        for entry in services_to_reregister:
+            if not clear_pending_reregister_service(home, entry):
+                msg = f"could not clear pending gateway marker for profile '{entry[0]}'"
+                warnings.append(msg)
+                clear_failures.append(msg)
+        return [], clear_failures
     if not services_to_reregister:
-        return []
+        return [], clear_failures
     rereg = reregister_service_fn or (
         lambda prof, is_sys, h: _default_reregister_service(prof, system=is_sys, hermes_home=h)
     )
     reregistered: list[str] = []
-    failed_pairs: list[tuple[str, bool]] = []
     for profile, is_system in services_to_reregister:
         if rereg(profile, is_system, home):
             reregistered.append(f"{profile}{':system' if is_system else ''}")
+            if not clear_pending_reregister_service(home, (profile, is_system)):
+                msg = f"could not clear pending gateway marker for profile '{profile}'"
+                warnings.append(msg)
+                clear_failures.append(msg)
         else:
-            failed_pairs.append((profile, is_system))
             warnings.append(f"Could not re-register bundled gateway service for profile '{profile}'.")
-    save_pending_reregister_services(home, failed_pairs)
-    return reregistered
+    return reregistered, clear_failures
 
 
 def _collect_handoff_failures(
@@ -328,6 +395,7 @@ def _collect_handoff_failures(
     services_to_reregister: list[tuple[str, bool]],
     reregistered: list[str],
     re_register_service: bool,
+    clear_failures: Sequence[str] = (),
 ) -> list[str]:
     """Return handoff failures that must block deleting the source checkout or marking cleanup done."""
     failures: list[str] = []
@@ -338,4 +406,5 @@ def _collect_handoff_failures(
         failures.append(f"could not stop source gateway PID(s): {', '.join(str(p) for p in remaining_pids)}")
     if re_register_service and len(reregistered) < len(services_to_reregister):
         failures.append("could not re-register bundled gateway service")
+    failures.extend(clear_failures)
     return failures

@@ -61,6 +61,7 @@ export interface SourceServiceRef {
     | 'launchd_dashboard'
     | 'windows_task'
     | 'windows_startup'
+    | 'pending_reregister'
   profile: string
   identifier: string
   path: string | null

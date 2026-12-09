@@ -38,7 +38,7 @@ def test_the_pull_token_is_anonymous_and_scoped_to_pull():
     transport = CannedRegistry({("GET", TOKEN_URL): TOKEN})
 
     assert registry.pull_token(transport) == "anon"
-    [(method, url, headers)] = transport.calls
+    [(_, _, headers)] = transport.calls
     assert "authorization" not in {key.lower() for key in headers}
 
 

@@ -227,6 +227,17 @@ def test_a_value_with_a_backtick_never_reaches_the_summary(env, tmp_path):
     assert "x`y" not in summary and "a`b" not in summary
 
 
+def test_the_summary_strips_backticks_from_every_code_span(env):
+    data = result(env)
+    data["request"]["login"] = "a`b"
+    data["headRepo"] = "x`y/z"
+
+    text = report.summary(data)
+
+    assert "a`b" not in text.split("```json")[0] and "x`y" not in text.split("```json")[0]
+    assert "`ab`" in text and "`xy/z`" in text
+
+
 @pytest.mark.parametrize(("status", "code"), [("published", 0), ("already-published", 0), ("partial", 1),
                                               ("failed", 1), ("denied", 1), ("ignored", 1), ("busy", 1),
                                               ("not-started", 1)])

@@ -234,7 +234,7 @@ def test_absent_built_variants_are_copied_verified_and_published(world, capsys):
     ]
     assert argvs[6][-1] == f"docker://{HOST}/hermes-agent:{SLIM}-desktop"
     assert [call[1] for call in world["skopeo"].calls if call[0][1] == "login"] == [PASSWORD.encode()] * 2
-    copy_env = [call[2] for call in world["skopeo"].calls if call[0][1] == "copy"][0]
+    copy_env = next(call[2] for call in world["skopeo"].calls if call[0][1] == "copy")
     assert copy_env["TMPDIR"] == str(temp / "skopeo-tmp")
     for argv, _, env in world["skopeo"].calls:
         assert PASSWORD not in " ".join(argv)
@@ -371,7 +371,8 @@ def test_a_head_pushed_between_variants_stops_the_second(world):
 def test_slim_outputs_survive_a_crash_on_desktop(world, capsys):
     world["registry"].tags[TAGS["desktop"]] = RuntimeError("unexpected")
 
-    assert run(world) == 1
+    with pytest.raises(RuntimeError):
+        run(world)
     outputs = read_outputs(world["out"])
     assert outputs.get("slim-outcome") == "published"
     assert "desktop-outcome" not in outputs

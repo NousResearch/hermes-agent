@@ -74,7 +74,7 @@ def raised(call):
     """The exception ``call`` raised (None when it returned), so the type is an assertion."""
     try:
         call()
-    except Exception as error:  # noqa: BLE001 - the test asserts on the type
+    except Exception as error:
         return error
     return None
 

@@ -41,9 +41,10 @@ def _pull(fetch: Fetch, pr: int) -> dict:
 
 
 def _field(data: dict, *keys: str) -> object:
+    value: object = data
     for key in keys:
-        data = data.get(key) if isinstance(data, dict) else None
-    return data
+        value = value.get(key) if isinstance(value, dict) else None
+    return value
 
 
 def resolve_pr(fetch: Fetch, pr: int) -> Resolved:
@@ -70,8 +71,6 @@ def recheck_pr(fetch: Fetch, pr: int, head_sha: str) -> str:
     try:
         data = _pull(fetch, pr)
     except (PrRefused, github.FetchError):
-        return "error"
-    except Exception:  # noqa: BLE001 - an unreadable answer is an error outcome, never a pass
         return "error"
     if data.get("state") != "open":
         return "closed"

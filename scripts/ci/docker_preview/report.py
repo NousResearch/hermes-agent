@@ -55,11 +55,10 @@ def _job(env: Mapping[str, str], name: str) -> str | None:
 
 def _request(env: Mapping[str, str]) -> tuple[dict, int | None]:
     """The request record and the PR number, from auth's outputs or else the event payload."""
-    event = gate.read_event(env)
-    comment = event.get("comment") if isinstance(event, dict) else None
-    comment = comment if isinstance(comment, dict) else {}
-    user = comment.get("user") if isinstance(comment.get("user"), dict) else {}
-    issue = event.get("issue") if isinstance(event, dict) and isinstance(event.get("issue"), dict) else {}
+    event = gate.as_object(gate.read_event(env))
+    comment = gate.as_object(event.get("comment"))
+    user = gate.as_object(comment.get("user"))
+    issue = gate.as_object(event.get("issue"))
     login = env.get("REQUESTER_LOGIN") or user.get("login")
     number = safe_id(env.get("PR") or issue.get("number"))
     request = {
@@ -200,7 +199,7 @@ def main(env: Mapping[str, str]) -> int:
 
 def verdict(env: Mapping[str, str]) -> int:
     try:
-        status = json.loads((Path(env.get("RUNNER_TEMP", "")) / RESULT_NAME).read_text(encoding="utf-8"))["status"]
+        status = json.loads((Path(env.get("RUNNER_TEMP", "")) / RESULT_NAME).read_text(encoding="utf-8-sig"))["status"]
     except (OSError, ValueError, KeyError, TypeError):
         status = None
     if status in GREEN:

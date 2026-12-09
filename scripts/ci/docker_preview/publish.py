@@ -85,7 +85,7 @@ def _inputs(env: Mapping[str, str]) -> Inputs:
     if variants is None:
         raise Refused("VARIANTS is not a list of known variants")
     try:
-        validated = json.loads((Path(temp) / "validated.json").read_text(encoding="utf-8"))
+        validated = json.loads((Path(temp) / "validated.json").read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         raise Refused("validated.json is missing or unreadable") from None
     if not isinstance(validated, dict) or sorted(validated) != sorted(variants):
@@ -173,13 +173,13 @@ def copy(ctx: Context, variant: str, tag: str) -> Outcome:
         auth.unlink(missing_ok=True)
         shutil.rmtree(auth_dir, ignore_errors=True)
         os.umask(old_umask)
-    written = digest_file.read_text(encoding="utf-8").strip() if digest_file.exists() else ""
+    written = digest_file.read_text(encoding="utf-8-sig").strip() if digest_file.exists() else ""
     if written != entry["manifestDigest"]:
         return Outcome("error", "", f"skopeo wrote digest {written or 'nothing'}, not {entry['manifestDigest']}")
     served = registry.head_manifest(ctx.transport, tag)
     if served != entry["manifestDigest"]:
         return Outcome("error", "", f"copied, but the registry serves {served or 'nothing'}")
-    return Outcome("published", served, "")
+    return Outcome("published", entry["manifestDigest"], "")
 
 
 def decide(ctx: Context, variant: str) -> Outcome:
@@ -226,7 +226,8 @@ def main(env: Mapping[str, str], *, run: Commands = run_command, transport: regi
                     # A closed PR, a new head or an unreadable answer stops this and every later write.
                     stopped = Outcome(state, "", f"PR #{inputs.pr} recheck: {state}")
             _write(env, variant, stopped or decide(ctx, variant))
-    except Exception as error:  # noqa: BLE001 - written outcomes stay; the report shows the rest as unknown
+    except Exception as error:
+        # Outcomes already written stay; the report shows the rest as unknown.
         actions.annotate("error", "Preview publish crashed", f"{type(error).__name__}: {error}")
-        return 1
+        raise
     return 0

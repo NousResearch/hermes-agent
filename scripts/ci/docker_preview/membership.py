@@ -28,18 +28,18 @@ def is_active_member(fetch: Fetch, login: str, user_id: int) -> bool:
         if not gate.positive_int(user.get("id")) or user["id"] != user_id:
             return False
         status, team = fetch("GET", f"/orgs/{ORG}/teams/{TEAM_SLUG}/memberships/{login}", None)
-    except Exception:  # noqa: BLE001 - any failure to read is a denial
+    except github.FetchError:
         return False
     return status == 200 and isinstance(team, dict) and team.get("state") == "active"
 
 
 def _author(env: Mapping[str, str]) -> tuple[str, int] | None:
-    event = gate.read_event(env)
-    user = event.get("comment", {}).get("user", {}) if isinstance(event, dict) else {}
-    login, user_id = (user.get("login"), user.get("id")) if isinstance(user, dict) else (None, None)
-    if not isinstance(login, str) or gate.LOGIN_PATTERN.fullmatch(login) is None or not gate.positive_int(user_id):
-        return None
-    return login, user_id
+    user = gate.as_object(gate.as_object(gate.as_object(gate.read_event(env)).get("comment")).get("user"))
+    login, user_id = user.get("login"), user.get("id")
+    if isinstance(login, str) and gate.LOGIN_PATTERN.fullmatch(login) and isinstance(user_id, int) \
+            and gate.positive_int(user_id):
+        return login, user_id
+    return None
 
 
 def main(env: Mapping[str, str]) -> int:

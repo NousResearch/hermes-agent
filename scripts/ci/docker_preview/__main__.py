@@ -12,6 +12,7 @@ process non-zero). The modules are imported when the subcommand runs.
 """
 from __future__ import annotations
 
+import importlib
 import os
 import sys
 import time
@@ -28,28 +29,24 @@ def _api(env: Mapping[str, str]) -> github.Fetch:
     return github.http_fetch(API, env.get("GH_TOKEN"))
 
 
-def _admit(env: Mapping[str, str]) -> int:
-    from scripts.ci.docker_preview import admission
+def _step(module: str):
+    return importlib.import_module(f"scripts.ci.docker_preview.{module}")
 
-    return admission.main(env, _api(env), time.monotonic)
+
+def _admit(env: Mapping[str, str]) -> int:
+    return _step("admission").main(env, _api(env), time.monotonic)
 
 
 def _ack(env: Mapping[str, str]) -> int:
-    from scripts.ci.docker_preview import comments
-
-    return comments.main_ack(env, _api(env))
+    return _step("comments").main_ack(env, _api(env))
 
 
 def _notify(env: Mapping[str, str]) -> int:
-    from scripts.ci.docker_preview import comments
-
-    return comments.main_notify(env, _api(env))
+    return _step("comments").main_notify(env, _api(env))
 
 
 def _finish(env: Mapping[str, str]) -> int:
-    from scripts.ci.docker_preview import comments
-
-    return comments.main_finish(env, _api(env))
+    return _step("comments").main_finish(env, _api(env))
 
 
 COMMANDS: dict[str, Handler] = {

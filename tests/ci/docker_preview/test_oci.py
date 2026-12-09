@@ -162,6 +162,7 @@ ARCHIVE_REFUSALS = {
     "unknown-file": {"members": add(entry("extra.txt", b"x"))},
     "unknown-blob-name": {"members": add(entry("blobs/sha256/" + "F" * 64, b"x"))},
     "other-directory": {"members": add(entry("blobs/sha512", kind=tarfile.DIRTYPE))},
+    "blobs-is-a-file": {"members": replace_member("blobs", entry("blobs", b"x"))},
     "too-many-members": {"members": many_blobs},
     "layout-version": {"layout": b'{"imageLayoutVersion":"1.1.0"}'},
     "layout-extra-key": {"layout": b'{"imageLayoutVersion":"1.0.0","x":1}'},

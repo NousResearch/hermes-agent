@@ -47,30 +47,32 @@ def positive_int(value: object, maximum: int = 2**53 - 1) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= maximum
 
 
-def _object(value: object) -> dict:
+def as_object(value: object) -> dict:
+    """``value`` when it is a JSON object, else an empty one."""
     return value if isinstance(value, dict) else {}
 
 
-def check(*, event_name: str, event: dict, repository: str, run_attempt: str) -> Request:
+def check(*, event_name: str, event: object, repository: str, run_attempt: str) -> Request:
     """The request in ``event``, or ``Refused``."""
     if event_name != "issue_comment":
         raise Refused("ignored", "not an issue comment event")
-    if not isinstance(event, dict) or event.get("action") != "created":
+    event = as_object(event)
+    if event.get("action") != "created":
         raise Refused("ignored", "not a newly created comment")
-    if _object(event.get("repository")).get("full_name") != REPOSITORY or repository != REPOSITORY:
+    if as_object(event.get("repository")).get("full_name") != REPOSITORY or repository != REPOSITORY:
         raise Refused("ignored", f"not a comment in {REPOSITORY}")
-    issue = _object(event.get("issue"))
+    issue = as_object(event.get("issue"))
     if not isinstance(issue.get("pull_request"), dict):
         raise Refused("ignored", "not a pull request comment")
     if not positive_int(issue.get("number"), MAX_PR):
         raise Refused("ignored", "the pull request number is not valid")
-    comment = _object(event.get("comment"))
+    comment = as_object(event.get("comment"))
     body = comment.get("body")
     if not isinstance(body, str) or body.strip(_ASCII_WHITESPACE) != COMMAND:
         raise Refused("ignored", f"the comment is not exactly {COMMAND}")
     if run_attempt != "1":
         raise Refused("denied", "re-runs are refused; comment /preview again")
-    user = _object(comment.get("user"))
+    user = as_object(comment.get("user"))
     if user.get("type") != "User":
         raise Refused("denied", "only a person's comment can request a preview")
     if not positive_int(user.get("id")):
@@ -86,7 +88,7 @@ def check(*, event_name: str, event: dict, repository: str, run_attempt: str) ->
 def read_event(env: Mapping[str, str]) -> object:
     """The event payload at ``$GITHUB_EVENT_PATH``; ``None`` when it cannot be read."""
     try:
-        return json.loads(Path(env.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8"))
+        return json.loads(Path(env.get("GITHUB_EVENT_PATH", "")).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return None
 

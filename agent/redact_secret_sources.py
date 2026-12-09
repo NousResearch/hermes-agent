@@ -1,10 +1,13 @@
 """Exact-value redaction of values applied from external secret sources (Bitwarden, 1Password,
-command sources, ...).
+command sources, ...) and of the home's own ``.env`` / ``.op.env`` values.
 
 The shape-based passes in ``agent.redact`` cannot recognise an arbitrary vault value (a
 ``DATABASE_URL``, an opaque field with no vendor prefix), so ``hermes_cli.env_loader`` publishes
 each home's applied values here whenever it publishes that home's snapshot, and every
-``redact_sensitive_text`` caller plus the tool-result builder scrub them by exact substring.
+``redact_sensitive_text`` caller plus the tool-result builder scrub them by exact substring. A plain
+``.env`` value is just as opaque (a Hetzner token, a Supabase PAT, an app secret), and an env dump
+(``env``, ``print(os.environ)``, a mock call repr carrying ``env=os.environ``) prints every one, so the
+first scrub of a home reads its dotenv files itself (``DOTENV_ORIGIN``, see there).
 
 Keyed by ``hermes_home_key`` so a multiplex gateway never scrubs profile B's output with profile
 A's values (which would also confirm to B that the bytes exist), and by publisher ``origin`` so
@@ -17,11 +20,18 @@ only: never persisted or logged.
 
 from __future__ import annotations
 
+import base64
+import io
 import json
+import logging
+import os
 import re
 import threading
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import quote, quote_plus
+
+logger = logging.getLogger(__name__)
 
 REDACTED_SECRET_SOURCE_VALUE = "«redacted:secret-source»"
 
@@ -55,6 +65,15 @@ _PEM_ARMOR = "-----BEGIN "
 _SECRET_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{16,}")
 
 SECRET_SOURCES_ORIGIN = "secret-sources"
+# The home's own plain env files. Their values are in ``os.environ`` of every process the home
+# launches (and of its managed workers, which never run the dotenv loader), so ``env``, a debug
+# ``print(os.environ)`` or a failing mock assert that shows ``env=os.environ`` echoes them whole.
+# ``.op.env`` holds the 1Password bootstrap token. Read lazily by the first scrub of a home and
+# re-read whenever a file's stat changes, so no publisher has to run first.
+DOTENV_ORIGIN = "dotenv"
+_DOTENV_FILES = (".op.env", ".env")  # later wins on a shared name, as the loader layers them
+_DOTENV_STAMPS: dict[str, tuple] = {}  # home key -> stat signature of _DOTENV_FILES last read
+_DOTENV_LOCK = threading.RLock()
 
 
 @dataclass(frozen=True)
@@ -122,6 +141,18 @@ def _multiline_fragments(value: str) -> list[str]:
     return out
 
 
+def _encoded_forms(value: str) -> list[str]:
+    """How a value travels inside a URL (``?token=…``, ``user:pass@``) or base64 (``Authorization:
+    Basic``, a k8s secret, ``echo $X | base64``). Base64 covers the value when it starts the encoded
+    text: only the whole 3-byte groups, whose chars do not depend on what follows the value."""
+    forms = [quote(value, safe=""), quote_plus(value, safe="")]
+    raw = value.encode("utf-8")
+    whole = raw[:len(raw) - len(raw) % 3]
+    if len(whole) >= _MIN_VALUE_CHARS:  # 6 bytes give 8 chars; shorter encodes as a common run
+        forms += [base64.b64encode(whole).decode("ascii"), base64.urlsafe_b64encode(whole).decode("ascii")]
+    return [form for form in forms if form != value]
+
+
 def _exact_forms(applied: _Applied) -> tuple[str, ...]:
     exact: dict[str, None] = {}
     for name, value in applied.values.items():
@@ -131,6 +162,7 @@ def _exact_forms(applied: _Applied) -> tuple[str, ...]:
             # How a tool that serialises its result as JSON (MCP, read_file of a .json) carries it.
             exact[json.dumps(value)[1:-1]] = None
             exact[json.dumps(value, ensure_ascii=False)[1:-1]] = None
+            exact.update(dict.fromkeys(_encoded_forms(value.strip())))
             exact.update(dict.fromkeys(_multiline_fragments(value)))
     # Longest first, so a value that is a substring of another never shadows its superstring.
     return tuple(sorted(exact, key=len, reverse=True))
@@ -167,8 +199,72 @@ def _registered(key: tuple[str, str]) -> tuple[str, ...]:
     return entry
 
 
+def _dotenv_stamp(home: Path) -> tuple:
+    """What changes when a dotenv file is written, replaced, removed or loses its read permission."""
+    stamp = []
+    for name in _DOTENV_FILES:
+        try:
+            st = (home / name).stat()
+        except FileNotFoundError:
+            stamp.append(None)
+        except OSError as exc:
+            stamp.append(type(exc).__name__)
+        else:
+            stamp.append((st.st_ino, st.st_size, st.st_mtime_ns, st.st_mode, os.access(home / name, os.R_OK)))
+    return tuple(stamp)
+
+
+def _read_dotenv(path: Path) -> dict[str, str]:
+    """``{name: value}`` of one dotenv file as the loader's tokenizer reads it (``export``, quotes,
+    inline comments, CRLF and multi-line values included). ``${VAR}`` references are not values:
+    the variable they name registers from its own line. Raises ``OSError`` when unreadable."""
+    from dotenv.parser import parse_stream
+
+    text = path.read_bytes().decode("utf-8-sig", errors="replace")
+    values, bad = {}, []
+    for binding in parse_stream(io.StringIO(text)):
+        if binding.error:
+            bad.append(binding.original.line)
+        elif binding.key and binding.value and "${" not in binding.value:
+            values[binding.key] = binding.value
+    if bad:  # line numbers only: a malformed line may be half a secret
+        logger.warning("%s: %d line(s) could not be parsed (lines %s); a credential on them is not "
+                       "masked in tool output", path, len(bad), ", ".join(map(str, bad[:10])))
+    return values
+
+
+def _refresh_dotenv_values(home: str) -> None:
+    """Publish the home's dotenv values under ``DOTENV_ORIGIN`` when a file changed since the last
+    read. A file that turned unreadable keeps what it last published (the process env still holds
+    those values) and says so; a file that never was readable registers nothing, loudly."""
+    path = Path(home)
+    stamp = _dotenv_stamp(path)
+    # Held across the read: a concurrent first scrub waits for the values instead of seeing the new
+    # stamp with nothing published yet. Reentrant: the warnings below come back through the log redactor.
+    with _DOTENV_LOCK:
+        if _DOTENV_STAMPS.get(home) == stamp:
+            return
+        _DOTENV_STAMPS[home] = stamp
+        values: dict[str, str] = {}
+        for name in _DOTENV_FILES:
+            file = path / name
+            try:
+                values.update(_read_dotenv(file))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                logger.warning("Cannot read %s (%s): its values are not masked in tool output, logs or the "
+                               "session store until it is readable again", file, type(exc).__name__)
+                return
+        publish_secret_source_values(home, values, origin=DOTENV_ORIGIN)
+
+
 def secret_source_values(home: str) -> list[str]:
     """Every exact value registered for the home key *home*, from every origin, longest first."""
+    from agent.redact import _redact_enabled
+
+    if _redact_enabled():  # the dotenv origin honours ``security.redact_secrets``; sources do not
+        _refresh_dotenv_values(home)
     if not _VALUES_BY_HOME:
         return []
     with _LOCK:
@@ -180,8 +276,8 @@ def secret_source_values(home: str) -> list[str]:
 
 
 def redact_secret_source_values(text: str) -> str:
-    """Exact-substring scrub of the current profile's applied secret-source values."""
-    if not _VALUES_BY_HOME or not isinstance(text, str) or not text:
+    """Exact-substring scrub of the current profile's applied secret-source and dotenv values."""
+    if not isinstance(text, str) or not text:
         return text
     from hermes_constants import hermes_home_key
 

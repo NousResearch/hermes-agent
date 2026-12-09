@@ -204,6 +204,46 @@ def test_reread_conjunct(tmp_path, capsys, reread):
     assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER), run_path(OTHER)]
 
 
+# ── a run status outside the six GitHub documents is doubt, never "finished" ──
+
+
+@pytest.mark.parametrize("listed", [
+    pytest.param([run(RUN_ID), run(OTHER, status="weird_new_status")], id="admitted-run-of-this-pr"),
+    pytest.param([run(RUN_ID), run(OTHER, status="Queued")], id="case-differs"),
+    pytest.param([run(RUN_ID), run(OTHER, status="weird_new_status", title="Docker preview PR #77")],
+                 id="run-of-another-pr"),
+    pytest.param([run(RUN_ID), run(OTHER, status="weird_new_status", attempt=2)], id="attempt-2"),
+    pytest.param([run(RUN_ID, status="weird_new_status")], id="this-run"),
+])
+def test_listed_run_status_outside_the_documented_set(tmp_path, capsys, listed):
+    fetch = world({"in_progress": listed}, jobs={OTHER: [admit()]}, rereads={OTHER: run(OTHER)})
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert fetch.paths == SELF_ONLY
+
+
+@pytest.mark.parametrize("reread", [
+    pytest.param(run(OTHER, status="weird_new_status"), id="unknown"),
+    pytest.param(run(OTHER, status="IN_PROGRESS"), id="case-differs"),
+    pytest.param(run(OTHER, status=""), id="empty"),
+    pytest.param(run(OTHER, status="weird_new_status", attempt=2), id="unknown-on-attempt-2"),
+])
+def test_reread_run_status_outside_the_documented_set(tmp_path, capsys, reread):
+    fetch = active_world(reread=reread)
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER), run_path(OTHER)]
+
+
+def test_reread_unknown_status_is_not_passed_over_for_a_later_candidate(tmp_path, capsys):
+    fetch = world({"in_progress": [run(RUN_ID), run(OTHER), run(OTHER - 1)]},
+                  jobs={OTHER: [admit()], OTHER - 1: [admit()]},
+                  rereads={OTHER: run(OTHER), OTHER - 1: run(OTHER - 1, status="weird_new_status")})
+    code, outputs, env = run_admit(tmp_path, fetch)
+    assert_unavailable(code, outputs, env, capsys)
+    assert fetch.paths == [*SELF_ONLY, jobs_path(OTHER - 1), run_path(OTHER - 1)]
+
+
 # ── AD-closed ────────────────────────────────────────────────────────────────
 
 

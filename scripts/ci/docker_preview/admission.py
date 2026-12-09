@@ -12,6 +12,8 @@ attempt-1 jobs hold exactly one ``ADMIT_JOB_FORMAT`` job for N, completed with `
 (g) a re-read of B immediately before deciding still shows (b) and (e). While this run holds the
 PR's admit group no other admit of the PR can be running, so another run's admit job listed as
 running (or in a state GitHub does not document) is a stale or inconsistent view: unavailable.
+The same holds for a comment run listed, or a candidate re-read, in a run status outside the six
+GitHub documents: it is neither finished nor unfinished, so the check cannot decide.
 
 Before trusting the list, the check requires it to show S itself, titled for N on attempt 1 with
 its own admit job in progress (a self-check on every request). Anything it cannot establish —
@@ -202,6 +204,14 @@ def _self_check(api: _Api, own: _Run | None, pr: int) -> None:
         raise _Unavailable("self-check: this run's admit job is not listed as in progress")
 
 
+def _documented_statuses(runs: Mapping[int, _Run]) -> None:
+    """A comment run listed in a status GitHub does not document is a malformed answer, not a
+    finished run. Runs of other events are PR-modified copies of the workflow (see (c)): ignored."""
+    for run in runs.values():
+        if run.event == "issue_comment" and run.status not in RUN_STATUSES:
+            raise _Unavailable(f"run {run.id} is listed with a run status GitHub does not document")
+
+
 def _candidate(run: _Run, pr: int, run_id: int) -> bool:
     return (run.id != run_id  # (a)
             and run.status in UNFINISHED  # (b)
@@ -232,12 +242,16 @@ def _still_active(api: _Api, run_id: int, seen: _Seen) -> bool:
 def _decide(api: _Api, pr: int, run_id: int, seen: _Seen) -> Decision:
     _unfinished_runs(api, seen.runs)
     _self_check(api, seen.runs.get(run_id), pr)
+    _documented_statuses(seen.runs)
     candidates = sorted((run for run in seen.runs.values() if _candidate(run, pr, run_id)), key=lambda run: run.id)
     if len(candidates) > MAX_CANDIDATES:
         raise _Unavailable(f"more than {MAX_CANDIDATES} unfinished runs of this PR")
     for run in candidates:
         if _admitted(api, run.id, pr, seen) and _still_active(api, run.id, seen):
             return Decision("busy", run.id, f"run {run.id} is the active preview of PR #{pr}")
+        # Not active: a re-read (g) that left the run in an undocumented status is doubt, not "finished".
+        if seen.runs[run.id].status not in RUN_STATUSES:
+            raise _Unavailable(f"run {run.id} is re-read with a run status GitHub does not document")
     return Decision("proceed")
 
 

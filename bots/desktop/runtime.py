@@ -60,16 +60,21 @@ REQUIRED_BINARIES = ("Xvnc", "xfwm4", "xfce4-panel", "xfdesktop", "xfsettingsd",
 # Fedora retired the xorg-x11-utils / xorg-x11-server-utils umbrellas (per-binary packages since F35) and dnf5
 # refuses the whole transaction on one unknown name, so each REQUIRED_BINARIES entry must come from a package
 # listed here that still resolves; tests/bots/desktop/test_bot_desktop_runtime.py holds the binary-to-package map.
+#
+# at-spi2-core is the AT-SPI accessibility bus computer_use reads app element trees from, and the launcher asks
+# for it with dbus-send (dbus-x11 pulls in dbus-bin on Debian; Fedora splits it out as dbus-tools; Arch's dbus
+# ships it). Neither is in REQUIRED_BINARIES: without them the screen works and only the element trees are
+# missing, so a missing bus must never stop a screen from starting.
 PACKAGES = {
     "apt": ["tigervnc-standalone-server", "xfce4-panel", "xfwm4", "xfdesktop4", "xfce4-settings",
             "xfce4-terminal", "dbus-x11", "x11-xserver-utils", "x11-utils", "x11-xkb-utils", "xauth",
-            "fonts-dejavu-core"],
+            "fonts-dejavu-core", "at-spi2-core"],
     "dnf": ["tigervnc-x11-server", "xfce4-panel", "xfwm4", "xfdesktop", "xfce4-settings",
-            "xfce4-terminal", "dbus-daemon", "xsetroot", "xset", "xdpyinfo", "xprop", "xorg-x11-xauth", "setxkbmap",
-            "dejavu-sans-fonts"],
+            "xfce4-terminal", "dbus-daemon", "dbus-tools", "xsetroot", "xset", "xdpyinfo", "xprop", "xorg-x11-xauth",
+            "setxkbmap", "dejavu-sans-fonts", "at-spi2-core"],
     "pacman": ["tigervnc", "xfce4-panel", "xfwm4", "xfdesktop", "xfce4-settings", "xfce4-terminal", "dbus",
                "xorg-xsetroot", "xorg-xset", "xorg-xdpyinfo", "xorg-xprop", "xorg-xauth", "xorg-setxkbmap",
-               "ttf-dejavu"],
+               "ttf-dejavu", "at-spi2-core"],
 }
 
 

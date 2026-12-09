@@ -66,14 +66,20 @@ reverse proxy's access log may record an already-spent ticket.
 
   | Distro | Packages |
   |---|---|
-  | Debian / Ubuntu | `tigervnc-standalone-server xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-terminal dbus-x11 x11-xserver-utils x11-utils xauth fonts-dejavu-core` |
-  | Fedora | `tigervnc-x11-server xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-terminal dbus-daemon xsetroot xset xdpyinfo xprop xorg-x11-xauth setxkbmap dejavu-sans-fonts` |
-  | Arch | `tigervnc xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-terminal xorg-xsetroot xorg-xset xorg-xdpyinfo xorg-xprop xorg-xauth xorg-setxkbmap ttf-dejavu` |
+  | Debian / Ubuntu | `tigervnc-standalone-server xfce4-panel xfwm4 xfdesktop4 xfce4-settings xfce4-terminal dbus-x11 x11-xserver-utils x11-utils xauth fonts-dejavu-core at-spi2-core` |
+  | Fedora | `tigervnc-x11-server xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-terminal dbus-daemon dbus-tools xsetroot xset xdpyinfo xprop xorg-x11-xauth setxkbmap dejavu-sans-fonts at-spi2-core` |
+  | Arch | `tigervnc xfce4-panel xfwm4 xfdesktop xfce4-settings xfce4-terminal xorg-xsetroot xorg-xset xorg-xdpyinfo xorg-xprop xorg-xauth xorg-setxkbmap ttf-dejavu at-spi2-core` |
 
   On Fedora the `Xvnc` binary is in `tigervnc-x11-server` (not
   `tigervnc-server-minimal`) and `dbus-run-session` comes from `dbus-daemon`.
   Deliberately **not** the `xfce4` metapackage: it pulls in the screensaver,
   power manager and polkit agent that lock or prompt a headless desktop.
+  `at-spi2-core` is the accessibility bus Computer Use reads each app's
+  elements from. The screen starts it and switches it on before any app opens.
+  Without it the screen still works, but captures show only bare windows, so
+  the agent can click only by pixel coordinates. A screen started before the
+  package was installed needs a restart (`hermes computer-use screen stop`,
+  then `start`).
 - [Computer Use](./computer-use.md) enabled for the agent (cua-driver installed).
 - Memory. Measured in the official image: the gateway idles at ~300 MB, Xvnc +
   Xfce add ~220 MB, and the headed Chromium a human opens during a takeover adds

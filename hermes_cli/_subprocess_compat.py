@@ -338,8 +338,9 @@ NO_LAZY_FETCH_ENV = {"GIT_NO_LAZY_FETCH": "1"}
 # The option reaches neither a submodule fetch (those fetches also pass --no-recurse-submodules) nor
 # the lazy fetch of a partial clone (``noninteractive_repo_git_env`` sets GIT_NO_LAZY_FETCH).
 UPLOAD_PACK_ARGS = ("--upload-pack=git-upload-pack",)
-# Transports internal git may use. Overrides every ``protocol.*.allow`` a repository sets, so its
-# ``ext::`` URL or ``remote.<name>.vcs`` helper path cannot start a program.
+# Transports automatic git on a user workspace may use (``noninteractive_repo_git_env``). Overrides
+# every ``protocol.*.allow`` a repository sets, so its ``ext::`` URL or ``remote.<name>.vcs`` helper
+# path cannot start a program; a custom remote helper (``codecommit::``, ``hg::``) is refused too.
 _INTERNAL_GIT_PROTOCOLS = "file:git:ssh:http:https"
 
 
@@ -580,9 +581,6 @@ def noninteractive_git_env(base: Mapping[str, str] | None = None) -> dict[str, s
     env["GIT_PAGER"] = "cat"
     env["PAGER"] = "cat"
     env["GIT_EDITOR"] = "true"
-    # An empty GIT_PROXY_COMMAND makes git skip the repository's ``core.gitProxy`` for git:// URLs.
-    env.setdefault("GIT_PROXY_COMMAND", "")
-    env.setdefault("GIT_ALLOW_PROTOCOL", _INTERNAL_GIT_PROTOCOLS)
     overrides = list(_GIT_CONFIG_OVERRIDES.items())
     # safe.directory is honoured ONLY from global/system config (git rejects it from repo-level
     # config so a hostile repo cannot self-authorise), and both are blanked just above. Without
@@ -736,6 +734,12 @@ def noninteractive_repo_git_env(
     if not _git_usable(base):
         return None
     env = noninteractive_git_env(base)
+    # Transport of a workspace Hermes did not create (its automatic fetch/ls-remote, a lazy fetch): an
+    # empty GIT_PROXY_COMMAND skips the repository's ``core.gitProxy``, and GIT_ALLOW_PROTOCOL overrides
+    # its ``protocol.*.allow`` for ``ext::`` URLs and ``remote.<name>.vcs`` helpers. A caller's own
+    # values are kept; plugin and profile clones and user-clicked pushes use noninteractive_git_env.
+    env.setdefault("GIT_PROXY_COMMAND", "")
+    env.setdefault("GIT_ALLOW_PROTOCOL", _INTERNAL_GIT_PROTOCOLS)
     # A partial clone fetches a missing object from its promisor remote without the caller's
     # --upload-pack pin, so a repository-chosen uploadpack would run; automatic git fails soft instead.
     env.update(NO_LAZY_FETCH_ENV)

@@ -764,8 +764,11 @@ def _fetch_remote_branch_heads(repo_root: str, timeout: int = 20) -> Optional[di
     """
     try:
         # Runs from the reclaim sweep, unattended: same transport pins as the base fetch.
+        env = noninteractive_repo_git_env(repo_root)
+        if env is None:
+            return None
         result = _git(["ls-remote", *UPLOAD_PACK_ARGS, "--heads", "origin"], repo_root, timeout=timeout,
-                      stdin=subprocess.DEVNULL, env=noninteractive_git_env())
+                      stdin=subprocess.DEVNULL, env=env)
         if result.returncode != 0:
             return None
         pairs = (line.split("\t", 1) for line in result.stdout.splitlines())

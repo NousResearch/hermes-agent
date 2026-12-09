@@ -596,6 +596,28 @@ def test_archive_ref_creation_disables_the_root_worktrees_hooks(tmp_path):
     assert not marker.exists()
 
 
+@pytest.mark.platforms("posix")  # the helper is a shebang script
+def test_custom_remote_helpers_are_refused_only_for_workspace_transport(tmp_path, monkeypatch):
+    """Automatic transport of a user workspace (noninteractive_repo_git_env) allows only
+    file/git/ssh/http(s), so a repository-chosen helper cannot run there. Hermes' other git
+    (plugin and profile clones, user-clicked pushes: noninteractive_git_env) still reaches a custom
+    remote helper."""
+    marker, bindir, repo = tmp_path / "HELPER", tmp_path / "bin", tmp_path / "repo"
+    bindir.mkdir()
+    helper = bindir / "git-remote-hermestest"
+    helper.write_text(f"#!/bin/sh\ntouch '{marker.as_posix()}'\nexit 1\n")
+    helper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bindir}{os.pathsep}{os.environ['PATH']}")
+    monkeypatch.delenv("GIT_ALLOW_PROTOCOL", raising=False)
+    subprocess.run(["git", "init", "-q", str(repo)], check=True, env=_CLEAN_GIT_ENV)
+    argv = ["git", "-C", str(repo), "ls-remote", "hermestest::x"]
+
+    subprocess.run(argv, env=noninteractive_repo_git_env(repo), capture_output=True, check=False)
+    assert not marker.exists()
+    subprocess.run(argv, env=noninteractive_git_env(), capture_output=True, check=False)
+    assert marker.exists()
+
+
 def test_configured_hooks_never_run_from_unattended_git(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout

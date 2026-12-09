@@ -39,7 +39,7 @@ class TestMatrixExecApprovalReactions:
         assert "sess-1" not in adapter._approval_prompt_by_session
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("key", ["1⃣", "1\ufe0f⃣"])  # Some clients omit U+FE0F
+    @pytest.mark.parametrize("key", ["1\u20e3", "1\ufe0f\u20e3"])  # Some clients omit U+FE0F
     async def test_picker_reaction_resolves_choice(self, monkeypatch, key):
         monkeypatch.setenv("MATRIX_ALLOWED_USERS", "@user:example.org")
         from plugins.platforms.matrix.adapter import MatrixAdapter, _MatrixChoicePickerPrompt

@@ -302,7 +302,8 @@ def snapshot_worktree(repo_root: str, wt_path, *, reason: str, max_untracked_mb:
     finally:
         for leftover in (tmp_index, tmp_index.with_name(tmp_index.name + ".lock"), pathspec):
             leftover.unlink(missing_ok=True)
-    ref = _create_ref(repo_root, wt.name, sha, env)
+    # update-ref runs in repo_root, whose per-worktree config can name hooks the linked tree's does not.
+    ref = _create_ref(repo_root, wt.name, sha, _env(repo_root))
     logger.info("Archived worktree %s -> %s (%s)", wt, ref, reason)
     return Archive(ref=ref, name=ref[len(ARCHIVE_PREFIX):], sha=sha, created=meta["created"], meta=meta,
                    staged=staged)

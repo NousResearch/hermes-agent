@@ -579,6 +579,23 @@ def test_worktree_add_refuses_a_copied_config_with_relative_includes(tmp_path):
     assert worktree_ops._worktree_add(str(repo), tmp_path / "wt", "hermes/copied", "HEAD", "HEAD")
 
 
+def test_archive_ref_creation_disables_the_root_worktrees_hooks(tmp_path):
+    """The sweep's archive ref is written from the repository root, whose ``config.worktree`` is not
+    the linked tree's: a hook named only there does not run when the archive ref is created."""
+    from hermes_cli.worktree_archive import snapshot_worktree
+    repo, marker = _hook_repo(tmp_path)
+    wt = tmp_path / "wt"
+    subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", "hermes/arc", str(wt)], check=True,
+                   env=_CLEAN_GIT_ENV)
+    subprocess.run(["git", "-C", str(repo), "config", "extensions.worktreeConfig", "true"], check=True,
+                   env=_CLEAN_GIT_ENV)
+    (repo / ".git" / "config.worktree").write_text(
+        f'[hook "rootonly"]\n\tevent = reference-transaction\n\tcommand = touch \'{marker.as_posix()}\'\n')
+    (wt / "new.txt").write_text("x\n")
+    assert snapshot_worktree(str(repo), wt, reason="test").ref
+    assert not marker.exists()
+
+
 def test_configured_hooks_never_run_from_unattended_git(tmp_path):
     """git 2.54+ runs ``hook.<name>.command`` for the events ``hook.<name>.event`` lists, whatever
     core.hooksPath says, and ``hook.<event>.command`` voids the event-level off switch. The checkout
